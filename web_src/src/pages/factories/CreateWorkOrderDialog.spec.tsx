@@ -20,6 +20,8 @@ const { createMutate, dispatchMutate, meUser, showErrorToast } = vi.hoisted(() =
   showErrorToast: vi.fn(),
 }));
 
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
+
 vi.mock("@/hooks/useFactoryData", () => ({
   useCreateWorkOrder: () => ({ mutateAsync: createMutate, isPending: false }),
   useDispatchWorkOrder: () => ({ mutateAsync: dispatchMutate, isPending: false }),
@@ -133,6 +135,14 @@ function renderDialog(
 }
 
 describe("CreateWorkOrderDialog", () => {
+  it.each([true, false])("omits the label picker during creation with Planning=%s", async (enabled) => {
+    await act(async () => {
+      renderDialog(factoryWithPlanning(REFUND_FACTORY, { enabled, clarity: true, confidence: true }));
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add label" })).not.toBeInTheDocument();
+  });
+
   it("sends the selected refinement model from the Planning-on composer", async () => {
     createMutate.mockResolvedValue({ id: "order-1", number: "101" });
     renderDialog(factoryWithPlanning(REFUND_FACTORY, { enabled: true, clarity: true, confidence: true }));

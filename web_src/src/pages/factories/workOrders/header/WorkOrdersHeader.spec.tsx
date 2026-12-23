@@ -69,7 +69,7 @@ describe("WorkOrdersHeader", () => {
     ).toBeTruthy();
   });
 
-  it("lists Label after Status, with Review only when merge is off", async () => {
+  it("offers only Review for pull requests when merge is off", async () => {
     const user = userEvent.setup();
     render(<HeaderHarness onCreateWorkOrder={vi.fn()} />);
 
@@ -90,7 +90,7 @@ describe("WorkOrdersHeader", () => {
     expect(screen.queryByTestId("work-orders-filter-labels-mergeable")).not.toBeInTheDocument();
   });
 
-  it("lists Mergeable in Label when the merge pill is on", async () => {
+  it("offers Mergeable for pull requests when the merge pill is on", async () => {
     const user = userEvent.setup();
     render(<HeaderHarness onCreateWorkOrder={vi.fn()} showPullRequestMerge />);
 

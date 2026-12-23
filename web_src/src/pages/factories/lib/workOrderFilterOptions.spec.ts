@@ -197,17 +197,18 @@ describe("buildWorkOrderFilterChips", () => {
       {
         statuses: ["running"],
         labels: ["review", "mergeable"],
+        taskLabelIds: [],
         lineIds: ["line-a"],
         sourceIds: ["github-issues", MANUAL_FILTER_VALUE],
         assigneeIds: ["u1", UNASSIGNED_FILTER_VALUE],
       },
-      { ...options, showPullRequestMerge: true },
+      { ...options, taskLabels: [], showPullRequestMerge: true },
     );
 
     expect(chips.map((chip) => chip.label)).toEqual([
       "Status is Running",
-      "Label is Review",
-      "Label is Mergeable",
+      "Pull request · Review",
+      "Pull request · Mergeable",
       "Line is hotfix",
       "Source is GitHub issues",
       "Created manually",

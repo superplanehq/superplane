@@ -1,6 +1,7 @@
 package public
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -33,9 +35,10 @@ const (
 )
 
 type runnerCreateTaskRequest struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Origin      string `json:"origin"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Origin      string   `json:"origin"`
+	Labels      []string `json:"labels"`
 }
 
 type runnerCloseTaskRequest struct {
@@ -44,9 +47,10 @@ type runnerCloseTaskRequest struct {
 }
 
 var (
-	errRunnerArchiveTaskClosed     = errors.New("Task is closed or archived")
-	errRunnerArchiveTaskActive     = errors.New("Task has a running stage or an open pull request")
-	errRunnerArchiveTaskNotCreator = errors.New("This automation did not create the task")
+	errRunnerTaskClosed        = errors.New("Task is closed or archived")
+	errRunnerArchiveTaskActive = errors.New("Task has a running stage or an open pull request")
+	errRunnerTaskNotCreator    = errors.New("This automation did not create the task")
+	errRunnerTaskScope         = errors.New("Runner scope is invalid")
 )
 
 type runnerRemoveArtifactRequest struct {
@@ -55,13 +59,14 @@ type runnerRemoveArtifactRequest struct {
 }
 
 type runnerTaskView struct {
-	ID     string            `json:"id"`
-	Key    string            `json:"key"`
-	Title  string            `json:"title"`
-	State  string            `json:"state"`
-	Result string            `json:"result,omitempty"`
-	URL    string            `json:"url"`
-	Origin *runnerTaskOrigin `json:"origin,omitempty"`
+	ID     string                    `json:"id"`
+	Key    string                    `json:"key"`
+	Title  string                    `json:"title"`
+	State  string                    `json:"state"`
+	Result string                    `json:"result,omitempty"`
+	URL    string                    `json:"url"`
+	Origin *runnerTaskOrigin         `json:"origin,omitempty"`
+	Labels []models.FactoryTaskLabel `json:"labels,omitzero"`
 }
 
 type runnerTaskOrigin struct {
@@ -93,11 +98,18 @@ func (s *Server) handleRunnerListTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orders, err := factoryModel.ListWorkOrderSummaries(db, models.ListFactoryWorkOrdersFilters{
-		States:          states,
-		Limit:           limit,
-		ExcludeArchived: true,
-	})
+	// The filter and the returned labels must describe the same snapshot.
+	var orders []models.FactoryWorkOrder
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		orders, err = factoryModel.ListWorkOrderSummaries(tx, models.ListFactoryWorkOrdersFilters{
+			States:          states,
+			LabelNames:      r.URL.Query()["label"],
+			Limit:           limit,
+			ExcludeArchived: true,
+		})
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		writeRunnerTaskError(w, err)
 		return
@@ -118,6 +130,9 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 
 	var request runnerCreateTaskRequest
 	if err := decodeRunnerJSON(w, r, &request, runnerTaskCreateBodyMaxBytes); err != nil {
+		return
+	}
+	if len(request.Labels) > 0 && !authorizeRunnerTool(w, r, scope, runneraction.ScopeTaskLabelsWrite) {
 		return
 	}
 	title := strings.TrimSpace(request.Title)
@@ -185,6 +200,10 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 			return createErr
 		}
 		order = created
+		if len(request.Labels) > 0 {
+			_, err = order.UpdateLabels(tx, request.Labels, nil, runnerLabelActor(scope))
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -297,46 +316,22 @@ func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
 // Archived tasks do not block create_task, so a finding that returns gets a
 // new task.
 func (s *Server) archiveRunnerCreatedTask(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope, request runnerCloseTaskRequest) {
-	if request.Task == nil || strings.TrimSpace(*request.Task) == "" {
-		http.Error(w, "Pass task. This run has no task", http.StatusBadRequest)
-		return
-	}
 	if result := strings.ToLower(strings.TrimSpace(request.Result)); result != "" && result != models.FactoryWorkOrderResultArchived {
 		http.Error(w, "A run with no task can only archive a task. Use result archived", http.StatusBadRequest)
 		return
 	}
 
+	target, ok := s.runnerMutationTarget(w, r, scope, request.Task)
+	if !ok {
+		return
+	}
 	db := database.DB(r.Context())
-	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
-	if err != nil {
-		writeRunnerTaskError(w, err)
-		return
-	}
-	order, err := factoryModel.FindWorkOrderByRef(db, *request.Task)
-	if err != nil {
-		if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
-			http.Error(w, "Task not found", http.StatusNotFound)
-		} else {
-			writeRunnerTaskError(w, err)
-		}
-		return
-	}
-
+	factoryModel, order := target.factory, target.order
 	var fromState, leftColumn string
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		// Manual stage starts hold this lock until their work is visible.
-		if err := order.LockForUpdate(tx); err != nil {
+		if err := target.lockForMutation(tx, scope); err != nil {
 			return err
-		}
-		if order.IsClosed() {
-			return errRunnerArchiveTaskClosed
-		}
-		created, err := order.CreatedByCanvas(tx, scope.CanvasID)
-		if err != nil {
-			return err
-		}
-		if !created {
-			return errRunnerArchiveTaskNotCreator
 		}
 		busy, err := order.HasActiveWork(tx, scope.CanvasRunID)
 		if err != nil {
@@ -361,21 +356,80 @@ func (s *Server) archiveRunnerCreatedTask(w http.ResponseWriter, r *http.Request
 		return err
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			http.Error(w, "Task not found", http.StatusNotFound)
-		case errors.Is(err, errRunnerArchiveTaskClosed), errors.Is(err, errRunnerArchiveTaskActive):
-			http.Error(w, err.Error(), http.StatusConflict)
-		case errors.Is(err, errRunnerArchiveTaskNotCreator):
-			http.Error(w, err.Error(), http.StatusForbidden)
-		default:
-			writeRunnerTaskError(w, err)
-		}
+		writeRunnerTaskError(w, err)
 		return
 	}
 	factoryactions.PublishWorkOrderClosed(db, factoryModel.OrganizationID, factoryModel, order, nil, fromState, models.FactoryWorkOrderResultArchived, false, leftColumn)
 	messages.PublishWorkOrderRunCancellations(db, order)
 	_ = writeJSON(w, http.StatusOK, runnerTaskViewFrom(s.BaseURL, factoryModel, order))
+}
+
+// Only workspace runs can supply a task reference. Check the creator under
+// the task lock before writing.
+func (s *Server) runnerMutationTarget(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope, task *string) (*taskOwnerTarget, bool) {
+	if scope.Flow != runneraction.RunnerFlowSchedule {
+		if task != nil {
+			http.Error(w, "Omit task. This run can change only its own task", http.StatusBadRequest)
+			return nil, false
+		}
+		return s.runnerTaskTarget(w, r, scope)
+	}
+	if scope.WorkOrderID != uuid.Nil {
+		http.Error(w, errRunnerTaskScope.Error(), http.StatusForbidden)
+		return nil, false
+	}
+	if task == nil || strings.TrimSpace(*task) == "" {
+		http.Error(w, "Pass task. This run has no task", http.StatusBadRequest)
+		return nil, false
+	}
+	db := database.DB(r.Context())
+	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return nil, false
+	}
+	order, err := factoryModel.FindWorkOrderByRef(db, *task)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return nil, false
+	}
+	return &taskOwnerTarget{factory: factoryModel, order: order}, true
+}
+
+func (target *taskOwnerTarget) lockForMutation(tx *gorm.DB, scope *runneraction.RunnerScope) error {
+	if err := target.order.LockForUpdate(tx); err != nil {
+		return err
+	}
+	if target.order.FactoryID != scope.FactoryID || target.order.OrganizationID != scope.OrganizationID {
+		return errRunnerTaskScope
+	}
+	if target.order.IsClosed() {
+		return errRunnerTaskClosed
+	}
+	// Keep the same task-then-session lock order as task status changes.
+	if scope.Flow == runneraction.RunnerFlowPlanning {
+		if err := target.session.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if draft := target.session.DraftWorkOrderID; draft == nil || *draft != target.order.ID {
+			return errRunnerTaskScope
+		}
+	}
+	// The lock may have waited for a draft change or cancellation.
+	if err := runneraction.ValidateRunnerScope(tx, scope); err != nil {
+		return errRunnerTaskScope
+	}
+	if scope.Flow != runneraction.RunnerFlowSchedule {
+		return nil
+	}
+	created, err := target.order.CreatedByCanvas(tx, scope.CanvasID)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return errRunnerTaskNotCreator
+	}
+	return nil
 }
 
 func (s *Server) handleRunnerRemoveArtifact(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +488,7 @@ func runnerTaskViewFrom(baseURL string, factoryModel *models.Factory, order *mod
 		State:  order.State,
 		Result: result,
 		URL:    runnerTaskURL(baseURL, factoryModel, order.Number),
+		Labels: order.Labels,
 	}
 	if origin := order.Origin(); origin != nil {
 		view.Origin = &runnerTaskOrigin{URL: origin.URL, Label: origin.Label}
@@ -523,6 +578,16 @@ func publishRunnerTaskUpdate(factoryModel *models.Factory, order *models.Factory
 
 func writeRunnerTaskError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, models.ErrTaskLabelsDisabled):
+		http.Error(w, "Not found", http.StatusNotFound)
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, models.ErrFactoryWorkOrderNotFound):
+		http.Error(w, "Task not found", http.StatusNotFound)
+	case errors.Is(err, errRunnerTaskClosed), errors.Is(err, errRunnerArchiveTaskActive):
+		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, errRunnerTaskNotCreator), errors.Is(err, errRunnerTaskScope):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.Is(err, models.ErrInvalidTaskLabel):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound):
 		http.Error(w, "Artifact not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired):
