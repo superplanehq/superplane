@@ -41,7 +41,8 @@ type NotificationChannelSpec struct {
 }
 
 type NotificationChannelWebhookConfig struct {
-	URL string `json:"url"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
 }
 
 type NotificationChannelRouting struct {
@@ -65,7 +66,7 @@ func notificationChannelName(integrationID uuid.UUID) string {
 	return fmt.Sprintf("SuperPlane (%s)", integrationID.String())
 }
 
-func buildNotificationChannelDefinition(name, webhookURL string) NotificationChannelDefinition {
+func buildNotificationChannelDefinition(name, webhookURL, secret string) NotificationChannelDefinition {
 	return NotificationChannelDefinition{
 		Kind: "Dash0NotificationChannel",
 		Metadata: NotificationChannelMetadata{
@@ -74,7 +75,8 @@ func buildNotificationChannelDefinition(name, webhookURL string) NotificationCha
 		Spec: NotificationChannelSpec{
 			Type: "webhook",
 			Config: NotificationChannelWebhookConfig{
-				URL: webhookURL,
+				URL:     webhookURL,
+				Headers: map[string]string{webhookSecretHeader: secret},
 			},
 			Routing: &NotificationChannelRouting{
 				Assets: []NotificationChannelRoutingAsset{},
@@ -101,9 +103,9 @@ func extractNotificationChannelID(def NotificationChannelDefinition) string {
 }
 
 // CreateNotificationChannel creates a webhook notification channel with match-all routing.
-func (c *Client) CreateNotificationChannel(name, webhookURL string) (string, error) {
+func (c *Client) CreateNotificationChannel(name, webhookURL, secret string) (string, error) {
 	apiURL := fmt.Sprintf("%s/api/notification-channels", c.BaseURL)
-	body, err := json.Marshal(buildNotificationChannelDefinition(name, webhookURL))
+	body, err := json.Marshal(buildNotificationChannelDefinition(name, webhookURL, secret))
 	if err != nil {
 		return "", fmt.Errorf("error marshalling notification channel: %v", err)
 	}
@@ -156,9 +158,9 @@ func (c *Client) ListNotificationChannels() ([]NotificationChannel, error) {
 }
 
 // UpdateNotificationChannel updates an existing notification channel's webhook URL and routing.
-func (c *Client) UpdateNotificationChannel(originOrID, name, webhookURL string) error {
+func (c *Client) UpdateNotificationChannel(originOrID, name, webhookURL, secret string) error {
 	apiURL := fmt.Sprintf("%s/api/notification-channels/%s", c.BaseURL, url.PathEscape(originOrID))
-	body, err := json.Marshal(buildNotificationChannelDefinition(name, webhookURL))
+	body, err := json.Marshal(buildNotificationChannelDefinition(name, webhookURL, secret))
 	if err != nil {
 		return fmt.Errorf("error marshalling notification channel: %v", err)
 	}
@@ -198,7 +200,7 @@ func (c *Client) DeleteNotificationChannel(originOrID string) error {
 }
 
 // provisionNotificationChannel finds or creates the SuperPlane notification channel for an integration.
-func provisionNotificationChannel(client *Client, integration core.IntegrationContext, webhookURL string) (string, error) {
+func provisionNotificationChannel(client *Client, integration core.IntegrationContext, webhookURL, secret string) (string, error) {
 	name := notificationChannelName(integration.ID())
 
 	var existing Metadata
@@ -207,29 +209,30 @@ func provisionNotificationChannel(client *Client, integration core.IntegrationCo
 	}
 
 	if existing.NotificationChannelID != "" {
-		if err := client.UpdateNotificationChannel(existing.NotificationChannelID, name, webhookURL); err != nil {
-			return "", fmt.Errorf("error updating notification channel: %w", err)
+		// Provider error bodies can echo callback credentials; do not persist them.
+		if err := client.UpdateNotificationChannel(existing.NotificationChannelID, name, webhookURL, secret); err != nil {
+			return "", fmt.Errorf("error updating notification channel")
 		}
 		return existing.NotificationChannelID, nil
 	}
 
 	channels, err := client.ListNotificationChannels()
 	if err != nil {
-		return "", fmt.Errorf("error listing notification channels: %w", err)
+		return "", fmt.Errorf("error listing notification channels")
 	}
 
 	for _, channel := range channels {
 		if channel.Name == name {
-			if err := client.UpdateNotificationChannel(channel.ID, name, webhookURL); err != nil {
-				return "", fmt.Errorf("error updating notification channel: %w", err)
+			if err := client.UpdateNotificationChannel(channel.ID, name, webhookURL, secret); err != nil {
+				return "", fmt.Errorf("error updating notification channel")
 			}
 			return channel.ID, nil
 		}
 	}
 
-	id, err := client.CreateNotificationChannel(name, webhookURL)
+	id, err := client.CreateNotificationChannel(name, webhookURL, secret)
 	if err != nil {
-		return "", fmt.Errorf("error creating notification channel: %w", err)
+		return "", fmt.Errorf("error creating notification channel")
 	}
 
 	return id, nil

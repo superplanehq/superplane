@@ -14,7 +14,7 @@ import (
 )
 
 func Test__buildNotificationChannelDefinition(t *testing.T) {
-	def := buildNotificationChannelDefinition("SuperPlane (test)", "https://hooks.example.com/webhook")
+	def := buildNotificationChannelDefinition("SuperPlane (test)", "https://hooks.example.com/webhook", "dummy-secret")
 
 	assert.Equal(t, "Dash0NotificationChannel", def.Kind)
 	assert.Equal(t, "SuperPlane (test)", def.Metadata.Name)
@@ -55,7 +55,7 @@ func Test__Client__CreateNotificationChannel(t *testing.T) {
 	client, err := NewClient(httpContext, integrationCtx)
 	require.NoError(t, err)
 
-	id, err := client.CreateNotificationChannel("SuperPlane (test)", "https://hooks.example.com/webhook")
+	id, err := client.CreateNotificationChannel("SuperPlane (test)", "https://hooks.example.com/webhook", "dummy-secret")
 	require.NoError(t, err)
 	assert.Equal(t, "channel-uuid-123", id)
 
@@ -69,6 +69,7 @@ func Test__Client__CreateNotificationChannel(t *testing.T) {
 	var sent NotificationChannelDefinition
 	require.NoError(t, json.Unmarshal(body, &sent))
 	assert.Equal(t, "is_any", sent.Spec.Routing.Filters[0][0].Operator)
+	assert.Equal(t, "dummy-secret", sent.Spec.Config.Headers["X-SuperPlane-Webhook-Secret"])
 }
 
 func Test__Client__ListNotificationChannels(t *testing.T) {
@@ -127,7 +128,7 @@ func Test__Client__UpdateNotificationChannel(t *testing.T) {
 	client, err := NewClient(httpContext, integrationCtx)
 	require.NoError(t, err)
 
-	err = client.UpdateNotificationChannel("channel-uuid-123", "SuperPlane (test)", "https://hooks.example.com/new")
+	err = client.UpdateNotificationChannel("channel-uuid-123", "SuperPlane (test)", "https://hooks.example.com/new", "dummy-secret")
 	require.NoError(t, err)
 
 	require.Len(t, httpContext.Requests, 1)
@@ -223,7 +224,7 @@ func Test__provisionNotificationChannel(t *testing.T) {
 		client, err := NewClient(httpContext, integrationCtx)
 		require.NoError(t, err)
 
-		id, err := provisionNotificationChannel(client, integrationCtx, webhookURL)
+		id, err := provisionNotificationChannel(client, integrationCtx, webhookURL, "dummy-secret")
 		require.NoError(t, err)
 		assert.Equal(t, "new-channel-id", id)
 		require.Len(t, httpContext.Requests, 2)
@@ -255,10 +256,32 @@ func Test__provisionNotificationChannel(t *testing.T) {
 		client, err := NewClient(httpContext, integrationCtx)
 		require.NoError(t, err)
 
-		id, err := provisionNotificationChannel(client, integrationCtx, webhookURL)
+		id, err := provisionNotificationChannel(client, integrationCtx, webhookURL, "dummy-secret")
 		require.NoError(t, err)
 		assert.Equal(t, "existing-channel-id", id)
 		require.Len(t, httpContext.Requests, 1)
 		assert.Equal(t, http.MethodPut, httpContext.Requests[0].Method)
+		var sent map[string]any
+		require.NoError(t, json.NewDecoder(httpContext.Requests[0].Body).Decode(&sent))
+		assert.Equal(t, "dummy-secret", sent["spec"].(map[string]any)["config"].(map[string]any)["headers"].(map[string]any)["X-SuperPlane-Webhook-Secret"])
+	})
+
+	t.Run("discovers existing channel by name", func(t *testing.T) {
+		httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[{"metadata":{"name":"` + channelName + `","labels":{"dash0.com/id":"discovered-channel"}}}]`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))},
+		}}
+		integrationCtx := &contexts.IntegrationContext{IntegrationID: integrationID.String(), Configuration: map[string]any{"apiToken": "dummy-token", "baseURL": "https://dash0.invalid"}}
+		client, err := NewClient(httpContext, integrationCtx)
+		require.NoError(t, err)
+		id, err := provisionNotificationChannel(client, integrationCtx, webhookURL, "dummy-secret")
+		require.NoError(t, err)
+		require.Equal(t, "discovered-channel", id)
+		require.Len(t, httpContext.Requests, 2)
+		require.Equal(t, http.MethodPut, httpContext.Requests[1].Method)
+		require.Equal(t, "/api/notification-channels/discovered-channel", httpContext.Requests[1].URL.Path)
+		var sent map[string]any
+		require.NoError(t, json.NewDecoder(httpContext.Requests[1].Body).Decode(&sent))
+		require.Equal(t, "dummy-secret", sent["spec"].(map[string]any)["config"].(map[string]any)["headers"].(map[string]any)["X-SuperPlane-Webhook-Secret"])
 	})
 }

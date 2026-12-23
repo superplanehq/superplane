@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/oidc"
 )
+
+var ErrIntegrationSecretNotFound = errors.New("integration secret not found")
 
 type Integration interface {
 	/*
