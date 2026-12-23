@@ -124,9 +124,30 @@ describe("task labels", () => {
   });
 
   it("shows the full set without edit controls to readers", () => {
-    render(<TaskLabels {...workspace} orderId="order-1" canUpdate={false} labels={labels} />);
+    feature.canEditWorkspace = false;
+    renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate={false} labels={labels} />);
     expect(screen.getByText("Security review")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("lets a workspace editor delete labels without changing task assignments", async () => {
+    const user = renderLabels(<TaskLabels {...workspace} orderId="order-1" labels={labels} />);
+    expect(screen.queryByRole("button", { name: "Remove Security review" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit labels" }));
+    const option = await screen.findByRole("option", { name: /Security review/ });
+    expect(option).toHaveAttribute("aria-disabled", "true");
+    const search = screen.getByRole("combobox");
+    await user.type(search, "New label{Enter}");
+    expect(screen.queryByRole("option", { name: /Create/ })).not.toBeInTheDocument();
+    await user.clear(search);
+    await user.click(await screen.findByRole("button", { name: /Delete.*Security review/ }));
+    await user.click(await screen.findByRole("button", { name: "Delete label" }));
+    await waitFor(() =>
+      expect(deleteLabel).toHaveBeenCalledWith(
+        expect.objectContaining({ path: { factoryId: "factory-1", labelId: "a" } }),
+      ),
+    );
+    expect(updateLabels).not.toHaveBeenCalled();
   });
 
   it("lets a task editor assign a saved label without workspace deletion rights", async () => {

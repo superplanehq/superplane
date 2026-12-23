@@ -8,15 +8,6 @@ import { taskLabelNames } from "../lib/taskLabels";
 export function CardTaskLabels({ labels }: { labels: FactoriesTaskLabel[] }) {
   const names = useMemo(() => taskLabelNames(labels), [labels]);
   if (!names.length) return null;
-  if (names.length === 1) {
-    return (
-      <div role="group" aria-label="Task labels" className="mt-1 flex">
-        <Badge variant="outline" className="max-w-full">
-          <span className="truncate">{names[0]}</span>
-        </Badge>
-      </div>
-    );
-  }
   return <LabelRow names={names} />;
 }
 

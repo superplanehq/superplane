@@ -71,4 +71,20 @@ describe("CardTaskLabels", () => {
     layout.resize(118);
     expect(screen.getByRole("button", { name: "+10 more" })).toBeInTheDocument();
   });
+
+  it("reveals the full name of a single label that does not fit", async () => {
+    const user = userEvent.setup();
+    const layout = mockLayout(120);
+    const name = "Security review for production releases";
+    render(<CardTaskLabels labels={[{ name }]} />);
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: "+1 more" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "More labels" })).toHaveTextContent(name);
+
+    layout.resize(450);
+    expect(screen.queryByRole("button", { name: "+1 more" })).not.toBeInTheDocument();
+    expect(screen.getByText(name)).toBeVisible();
+  });
 });

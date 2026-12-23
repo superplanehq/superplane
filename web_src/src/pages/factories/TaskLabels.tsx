@@ -35,10 +35,16 @@ interface TaskLabelsProps extends Partial<Workspace> {
 
 export function TaskLabels({ organizationId, factoryId, orderId, labels, canUpdate }: TaskLabelsProps) {
   const enabled = useTaskLabelsEnabled(organizationId);
+  const { canAct, isLoading } = usePermissions();
+  const canDelete = !isLoading && canAct("factories", "update");
   if (!enabled) return null;
   const names = taskLabelNames(labels);
-  if (!canUpdate || !organizationId || !factoryId || !orderId) {
+  const canOpenPicker = canUpdate || canDelete;
+  if (!canOpenPicker || !organizationId || !factoryId || !orderId) {
     return names.length ? <LabelField names={names} /> : null;
+  }
+  if (!canUpdate) {
+    return <LabelField names={names} editor={{ organizationId, factoryId, canDelete }} />;
   }
   return (
     <SavedTaskLabels
@@ -47,6 +53,7 @@ export function TaskLabels({ organizationId, factoryId, orderId, labels, canUpda
       factoryId={factoryId}
       orderId={orderId}
       names={names}
+      canDelete={canDelete}
     />
   );
 }
@@ -56,7 +63,8 @@ function SavedTaskLabels({
   factoryId,
   orderId,
   names,
-}: Workspace & { orderId: string; names: string[] }) {
+  canDelete,
+}: Workspace & { orderId: string; names: string[]; canDelete: boolean }) {
   const save = useUpdateTaskLabels(organizationId, factoryId, orderId);
   const failure = save.isError && (
     <div role="alert" className="flex basis-full items-center gap-2 text-xs text-destructive">
@@ -70,17 +78,19 @@ function SavedTaskLabels({
     <LabelField
       names={names}
       disabled={save.isPending}
-      editor={{ organizationId, factoryId, change: save.mutate, failure }}
+      editor={{ organizationId, factoryId, canDelete, change: save.mutate, failure }}
     />
   );
 }
 
 interface LabelEditor extends Workspace {
-  change: (delta: TaskLabelChange) => void;
+  canDelete: boolean;
+  change?: (delta: TaskLabelChange) => void;
   failure?: ReactNode;
 }
 
 function LabelField({ names, editor, disabled }: { names: string[]; editor?: LabelEditor; disabled?: boolean }) {
+  const change = editor?.change;
   return (
     <div
       role="group"
@@ -90,7 +100,7 @@ function LabelField({ names, editor, disabled }: { names: string[]; editor?: Lab
       {names.map((name) => (
         <Badge key={name} variant="outline" size="xl" className="h-auto min-h-6 max-w-full">
           <span className="wrap-anywhere whitespace-normal">{name}</span>
-          {editor && (
+          {change && (
             <Button
               type="button"
               variant="ghost"
@@ -98,7 +108,7 @@ function LabelField({ names, editor, disabled }: { names: string[]; editor?: Lab
               className="-my-0.5 -mr-1 size-6 text-muted-foreground"
               aria-label={`Remove ${name}`}
               disabled={disabled}
-              onClick={() => editor.change({ remove: [name] })}
+              onClick={() => change({ remove: [name] })}
             >
               <X className="size-3" />
             </Button>
@@ -112,7 +122,7 @@ function LabelField({ names, editor, disabled }: { names: string[]; editor?: Lab
 
 function LabelPicker({ names, editor, disabled }: { names: string[]; editor: LabelEditor; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
-  const atLimit = names.length >= MAX_TASK_LABELS;
+  const canAdd = editor.change && names.length < MAX_TASK_LABELS;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -124,7 +134,7 @@ function LabelPicker({ names, editor, disabled }: { names: string[]; editor: Lab
           disabled={disabled}
         >
           <Tag className="size-3.5" />
-          {atLimit ? "Edit labels" : "Add label"}
+          {canAdd ? "Add label" : "Edit labels"}
         </Button>
       </PopoverTrigger>
       {!open && editor.failure}
@@ -148,15 +158,17 @@ interface SavedLabel {
 
 function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names: string[]; disabled?: boolean }) {
   const catalog = useTaskLabels(editor.organizationId, editor.factoryId);
-  const { canAct, isLoading } = usePermissions();
-  const canDelete = !isLoading && canAct("factories", "update");
+  const { canDelete, change } = editor;
   const [target, setTarget] = useState<SavedLabel>();
   const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const { candidate, matches, atLimit, invalid, empty, canCreate } = taskLabelOptions(search, names, catalog.data);
+  const emptyMessage = change ? "Type a name to create the first label." : "No labels found.";
+  const showEmptyMessage = catalog.isSuccess && (change ? empty : matches.length === 0);
 
   const toggle = (name: string) => {
-    editor.change(names.includes(name) ? { remove: [name] } : { add: [name] });
+    if (!change) return;
+    change(names.includes(name) ? { remove: [name] } : { add: [name] });
     setSearch("");
   };
 
@@ -167,7 +179,7 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
           ref={input}
           value={search}
           onValueChange={setSearch}
-          placeholder="Find or create a label"
+          placeholder={change ? "Find or create a label" : "Find a label"}
           autoFocus
         />
         <CommandList className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))] p-1">
@@ -180,18 +192,16 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
               </Button>
             </div>
           )}
-          {catalog.isSuccess && empty && (
-            <p className="p-2 text-xs text-muted-foreground">Type a name to create the first label.</p>
-          )}
+          {showEmptyMessage && <p className="p-2 text-xs text-muted-foreground">{emptyMessage}</p>}
           {matches.map(([key, { id, name }]) => {
             const checked = names.includes(name);
             const showDelete = canDelete && id;
             return (
               <div key={key} className="group/label relative flex items-center">
                 <CommandItem
-                  className="min-w-0 flex-1 pointer-coarse:min-h-9"
+                  className={cn("min-w-0 flex-1 pointer-coarse:min-h-9", !change && "data-[disabled=true]:opacity-100")}
                   value={key}
-                  disabled={disabled || (!checked && atLimit)}
+                  disabled={disabled || !change || (!checked && atLimit)}
                   onSelect={() => toggle(name)}
                 >
                   <span className={cn("min-w-0 flex-1 wrap-anywhere", showDelete && "pr-8 pointer-coarse:pr-10")}>
@@ -219,18 +229,18 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
               </div>
             );
           })}
-          {invalid && (
+          {change && invalid && (
             <p role="alert" className="p-2 text-xs text-destructive">
               Use up to 64 characters without control characters.
             </p>
           )}
-          {catalog.isSuccess && canCreate && (
+          {catalog.isSuccess && change && canCreate && (
             <CommandItem value={candidate} disabled={disabled} onSelect={() => toggle(candidate)}>
               <Plus />
               <span className="min-w-0 wrap-anywhere">Create “{candidate}”</span>
             </CommandItem>
           )}
-          {atLimit && <p className="p-2 text-xs text-muted-foreground">Remove a label to add another.</p>}
+          {change && atLimit && <p className="p-2 text-xs text-muted-foreground">Remove a label to add another.</p>}
         </CommandList>
       </Command>
       {canDelete && target && (
