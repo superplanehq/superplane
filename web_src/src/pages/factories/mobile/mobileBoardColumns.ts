@@ -7,6 +7,7 @@ import {
   collectLineBacklogOrders,
   collectLineDoneOrders,
   collectLineVerifyOrders,
+  doneColumnTotalCount,
   resolveColumnGlyph,
   visibleLineStageColumns,
   type PhaseGlyphKind,
@@ -42,12 +43,6 @@ function cardsForOrders(orders: FactoriesWorkOrder[]): MobileBoardCard[] {
   return orders.flatMap((order) => (order.id ? [{ key: order.id, order }] : []));
 }
 
-function doneColumnTotalCount(serverTotal: MobileBoardColumn["totalCount"], cards: MobileBoardCard[]) {
-  if (serverTotal == null) return serverTotal;
-  const openOnDoneStep = cards.filter((card) => card.order.state !== "STATE_CLOSED").length;
-  return serverTotal + openOnDoneStep;
-}
-
 /**
  * One flat list of columns for the phone board, in the same order as the
  * desktop line board: Backlog, each line phase, Verify, Done. The phone shows
@@ -64,7 +59,7 @@ export function buildMobileBoardColumns(
   const hasVerifyStage = orderedLineBoardStages(line).some((stage) => stage.key === "verify");
   const stageColumns = visibleLineStageColumns(fullBoard, verifyOrders, hasVerifyStage);
   const backlogOrders = collectLineBacklogOrders(workOrders);
-  const doneCards = cardsForOrders(collectLineDoneOrders(workOrders, line, fullBoard));
+  const doneOrders = collectLineDoneOrders(workOrders, line, fullBoard);
 
   const systemColumns: MobileBoardColumn[] = [
     {
@@ -95,10 +90,10 @@ export function buildMobileBoardColumns(
     {
       key: "done",
       title: "Done",
-      cards: doneCards,
+      cards: cardsForOrders(doneOrders),
       paging: "done",
       emptyDescription: "No tasks in Done.",
-      totalCount: doneColumnTotalCount(totalCounts?.done, doneCards),
+      totalCount: doneColumnTotalCount(totalCounts?.done, doneOrders),
     },
   ];
   const byKey = new Map(systemColumns.map((column) => [column.key, column]));

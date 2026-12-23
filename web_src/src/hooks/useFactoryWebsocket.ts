@@ -1,4 +1,4 @@
-import type { FactoriesWorkOrder, FactoriesWorkOrderSummary } from "@/api-client";
+import type { FactoriesTaskLabel, FactoriesWorkOrder } from "@/api-client";
 import { factoriesDescribeWorkOrder } from "@/api-client";
 import { useWebSocket } from "@/lib/reactUseWebsocket";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
@@ -15,10 +15,8 @@ import {
   invalidateTaskModelQueries,
 } from "./workspaceModelQueries";
 import {
-  applyWorkOrderToListCaches,
+  applyWorkOrderToCaches,
   cachedWorkOrderIdsFromLists,
-  pageKeysWithUnknownWorkOrderMembership,
-  patchCachedWorkOrderList,
   removeWorkOrderFromListCaches,
 } from "./workOrderListCache";
 
@@ -196,21 +194,16 @@ async function refreshUpdatedWorkOrder(
   if (!isCurrent()) {
     return;
   }
-  const unknownMembershipKeys = pageKeysWithUnknownWorkOrderMembership(
-    queryClient,
-    organizationId,
-    factoryId,
-    orderId,
-    order,
-  );
-  queryClient.setQueryData(factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId), order);
-  applyWorkOrderToListCaches(queryClient, organizationId, factoryId, orderId, order);
-  queryClient.setQueryData<FactoriesWorkOrderSummary[]>(
-    factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
-    (orders) => patchCachedWorkOrderList(orders, orderId, order),
-  );
+  applyWorkOrderToCaches(queryClient, organizationId, factoryId, orderId, order);
   refreshOpenRunTaskLabels(queryClient, order);
-  for (const queryKey of unknownMembershipKeys) {
+  // A creation event can also introduce label names.
+  const queryKey = factoryQueryKeys.taskLabels(organizationId, factoryId);
+  const catalog = queryClient.getQueryState<FactoriesTaskLabel[]>(queryKey);
+  if (
+    catalog?.data &&
+    !catalog.isInvalidated &&
+    order.labels?.some(({ id }) => !catalog.data?.some((label) => label.id === id))
+  ) {
     void queryClient.invalidateQueries({ queryKey });
   }
 }
@@ -396,6 +389,7 @@ function invalidateFactoryWorkOrdersOnReconnect(
   factoryId: string,
 ) {
   void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId), exact: true });
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
   invalidateSubscriptionState(queryClient, organizationId, factoryId);
   invalidateOrdersList(queryClient, organizationId, factoryId);
   void queryClient.invalidateQueries({
@@ -462,6 +456,9 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
+      if (data.payload?.reason === "order.labels.updated") {
+        void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
+      }
       if (!orderId) return;
       const detailKey = factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId);
       const archivedLocally = () => queryClient.getQueryData(detailKey) === null;

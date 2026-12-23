@@ -8,7 +8,7 @@ import type {
 import { selectWorkOrderCardPullRequest, workOrderCardPullRequestShowsMergeable } from "./workOrderCardPullRequest";
 import { workOrderListSource } from "./workOrderCardSource";
 import { pullRequestState } from "./workOrderPullRequest";
-import { workOrderMatchesUser } from "./workOrderListPagination";
+import { workOrderMatchesTaskLabels, workOrderMatchesUser } from "./workOrderListPagination";
 import { isActiveWorkOrderExecution } from "./workOrderExecutions";
 import { formatDurationSeconds, formatUsdCents, formatWorkOrderUsage, parseWorkOrderMetric } from "./workOrderUsage";
 import {
@@ -353,7 +353,9 @@ export function visibleWorkOrderFilters(filters: WorkOrderFilters, showPullReque
  */
 export interface WorkOrderFilters {
   statuses: WorkOrderDisplayStatus[];
+  /** Retain the saved key for pull request filters. */
   labels: WorkOrderFilterLabel[];
+  taskLabelIds: string[];
   lineIds: string[];
   sourceIds: string[];
   assigneeIds: string[];
@@ -362,6 +364,7 @@ export interface WorkOrderFilters {
 export const EMPTY_WORK_ORDER_FILTERS: WorkOrderFilters = {
   statuses: [],
   labels: [],
+  taskLabelIds: [],
   lineIds: [],
   sourceIds: [],
   assigneeIds: [],
@@ -371,10 +374,22 @@ export function countWorkOrderFilters(filters: WorkOrderFilters): number {
   return (
     filters.statuses.length +
     filters.labels.length +
+    filters.taskLabelIds.length +
     filters.lineIds.length +
     filters.sourceIds.length +
     filters.assigneeIds.length
   );
+}
+
+/** Label IDs and the current line already scope the server totals. */
+export function hasBoardClientFilters(
+  { search, scope, filters }: { search: string; scope: WorkOrderScope; filters: WorkOrderFilters },
+  showPullRequestMerge: boolean,
+): boolean {
+  const { statuses, labels, sourceIds, assigneeIds } = visibleWorkOrderFilters(filters, showPullRequestMerge);
+  if (search.trim() || statuses.length || labels.length || sourceIds.length) return true;
+  if (!assigneeIds.length) return false;
+  return scope !== "all" || assigneeIds.filter((id) => id !== UNASSIGNED_FILTER_VALUE).length > 1;
 }
 
 export function applyWorkOrderScope(
@@ -434,7 +449,7 @@ export function applyWorkOrderFilters(
   filters: WorkOrderFilters,
   options: { showPullRequestMerge?: boolean } = {},
 ): WorkOrderListEntry[] {
-  const { statuses, labels, lineIds, sourceIds, assigneeIds } = visibleWorkOrderFilters(
+  const { statuses, labels, taskLabelIds, lineIds, sourceIds, assigneeIds } = visibleWorkOrderFilters(
     filters,
     options.showPullRequestMerge ?? false,
   );
@@ -447,6 +462,9 @@ export function applyWorkOrderFilters(
   }
   if (labels.length > 0) {
     result = result.filter((entry) => labels.some((label) => workOrderMatchesFilterLabel(entry.order, label)));
+  }
+  if (taskLabelIds.length > 0) {
+    result = result.filter((entry) => workOrderMatchesTaskLabels(entry.order, taskLabelIds));
   }
   if (lineIds.length > 0) {
     result = result.filter((entry) => entry.lineIds.some((lineId) => lineIds.includes(lineId)));

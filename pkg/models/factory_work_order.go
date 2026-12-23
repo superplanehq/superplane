@@ -94,8 +94,10 @@ type FactoryWorkOrder struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 
-	CreatedBy *User                      `gorm:"foreignKey:CreatedByID"`
-	Assignees []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
+	CreatedBy      *User                      `gorm:"foreignKey:CreatedByID"`
+	LabelsRevision int64                      `gorm:"->"`
+	Labels         []FactoryTaskLabel         `gorm:"-"`
+	Assignees      []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
 }
 
 func (FactoryWorkOrder) TableName() string {
@@ -253,6 +255,9 @@ func FindUnscopedWorkOrder(db *gorm.DB, id uuid.UUID) (*FactoryWorkOrder, error)
 	var order FactoryWorkOrder
 	err := db.Where("id = ?", id).First(&order).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := loadTaskLabels(db, &order); err != nil {
 		return nil, err
 	}
 	return &order, nil
@@ -635,11 +640,15 @@ func (o *FactoryWorkOrder) ClearAutoStart(tx *gorm.DB) (bool, error) {
 
 func (o *FactoryWorkOrder) LockForUpdate(tx *gorm.DB) error {
 	var locked FactoryWorkOrder
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", o.ID).
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", o.ID).
 		First(&locked).
 		Error
 	if err != nil {
+		return err
+	}
+	if o.Labels == nil {
+		locked.LabelsRevision = 0
+	} else if err := loadTaskLabels(tx, &locked); err != nil {
 		return err
 	}
 	*o = locked
@@ -755,8 +764,17 @@ func (o *FactoryWorkOrder) ListAssignees(tx *gorm.DB) ([]FactoryWorkOrderAssigne
 	return assignees, nil
 }
 
+func (o *FactoryWorkOrder) visibleEvents(tx *gorm.DB) *gorm.DB {
+	query := tx.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ?", o.ID)
+	// Exclude label events before the page limit and count when labels are unavailable.
+	if o.Labels == nil {
+		return query.Where("type <> ?", factory.EventTypeOrderLabelsUpdated)
+	}
+	return query
+}
+
 func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time) ([]FactoryWorkOrderEvent, error) {
-	query := tx.Where("work_order_id = ?", o.ID)
+	query := o.visibleEvents(tx)
 
 	if limit > 0 {
 		query = query.Limit(limit)
@@ -782,11 +800,7 @@ func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time)
 func (o *FactoryWorkOrder) CountEvents(tx *gorm.DB) (int64, error) {
 	var count int64
 
-	err := tx.
-		Model(&FactoryWorkOrderEvent{}).
-		Where("work_order_id = ?", o.ID).
-		Count(&count).
-		Error
+	err := o.visibleEvents(tx).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
