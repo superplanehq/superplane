@@ -81,7 +81,20 @@ function entryWithScores(checkScores: FactoriesWorkOrderCheckScore[]) {
 }
 
 describe("WorkOrderCard pull request pill", () => {
-  it("omits task labels from the card and its hover text even when labels are enabled", () => {
+  it("shows labels on workspace cards when enabled", () => {
+    const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
+    renderCard({ entry });
+    expect(screen.getByRole("group", { name: "Task labels" })).toHaveTextContent("Security");
+  });
+
+  it("keeps labels off the public board even with cached workspace data", () => {
+    const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
+    renderCard({ entry, interactive: false });
+    expect(screen.queryByRole("group", { name: "Task labels" })).not.toBeInTheDocument();
+  });
+
+  it("omits task labels when the feature is disabled", () => {
+    experimentalFeatureHas.current = () => false;
     const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
     renderCard({ entry });
     expect(screen.getByText(waitingOrder.title!)).toBeInTheDocument();
