@@ -337,7 +337,6 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     return path?.match(/^\/invitations\/([^/]+)$/)?.[1] ?? "";
   }, [safeRedirect]);
 
-  const magicLinkToken = searchParams.get("magic_link_token");
   const redirectTarget = safeRedirect || "";
   const authError = searchParams.get("auth_error");
   const ssoErrorMessage = ssoAuthErrorMessage(authError);
@@ -388,6 +387,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, [mode]);
 
   useEffect(() => {
+    const handoff = window as Window & { superplaneMagicLinkToken?: string };
+    const magicLinkToken = handoff.superplaneMagicLinkToken;
+    delete handoff.superplaneMagicLinkToken;
     if (!magicLinkToken) return;
 
     const verifyMagicLink = async () => {
@@ -429,7 +431,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     };
 
     verifyMagicLink();
-  }, [magicLinkToken, inviteToken, redirectTarget, mode, handleRedirectAfterAuth]);
+  }, [inviteToken, redirectTarget, mode, handleRedirectAfterAuth]);
 
   useEffect(() => {
     let canceled = false;
