@@ -207,9 +207,8 @@ func TestReviewFixPromptIsIsolatedFromOtherBots(t *testing.T) {
 	source := templateExpressionSource(t, prompt)
 	fix := evalRootDataExpression(t, source, map[string]any{"superplane_review_batch": "batch"})
 	require.Contains(t, fix, "review-findings")
-	require.Contains(t, fix, "review-dispositions.json")
 	require.NotContains(t, fix, "Push commits")
 	other := evalRootDataExpression(t, source, map[string]any{})
-	require.NotContains(t, other, "review-dispositions.json")
+	require.NotContains(t, other, "review-findings")
 	require.Contains(t, other, "Read unresolved review threads.")
 }

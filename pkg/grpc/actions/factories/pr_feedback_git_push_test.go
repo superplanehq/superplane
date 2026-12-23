@@ -63,38 +63,32 @@ func TestGitHubFeedbackPushesSignedCommitWithCleanWorkingTree(t *testing.T) {
 
 func TestSuperPlaneReviewFixPush(t *testing.T) {
 	for _, tc := range []struct {
-		name, scenario, report string
-		mutates, pushes, fails bool
+		name, scenario string
+		pushes, fails  bool
 	}{
-		{name: "only the verified finding is resolved", scenario: "retry", mutates: true, pushes: true},
+		{name: "partial fix leaves same-file findings open", scenario: "partial", pushes: true},
+		{name: "retry cannot publish again", scenario: "retry", pushes: true},
 		{name: "failed push", scenario: "reject", fails: true},
 		{name: "stale before push", scenario: "stale", fails: true},
-		{name: "superseded after push", scenario: "superseded", pushes: true},
-		{name: "missing permission", scenario: "denied", pushes: true},
-		{name: "ownership changed", scenario: "other-author", pushes: true},
-		{name: "mutation denied", scenario: "mutation-denied", pushes: true, mutates: true},
-		{name: "already resolved", scenario: "resolved", pushes: true},
 		{name: "empty patch", scenario: "empty"},
-		{name: "malformed report", report: "{}", pushes: true},
-		{name: "missing verification", scenario: "unverified", pushes: true},
-		{name: "human thread", report: "human", pushes: true},
-		{name: "other bot thread", report: "other", pushes: true},
-		{name: "unknown thread", report: "unknown", pushes: true},
-		{name: "top-level finding", report: "roborev-aaaaaaaaaaaaaaaaaaaaaaaa", pushes: true},
-		{name: "unchanged evidence path", scenario: "wrong-path", pushes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testSuperPlaneReviewFixPush(t, tc.scenario, tc.report, tc.mutates, tc.pushes, tc.fails)
+			testSuperPlaneReviewFixPush(t, tc.scenario, tc.pushes, tc.fails)
 		})
 	}
 }
 
-func testSuperPlaneReviewFixPush(t *testing.T, scenario, report string, mutates, pushes, fails bool) {
+func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bool) {
 	t.Helper()
 	remote := bareRepository(t)
 	commitRemoteBranch(t, remote, "feedback")
 	work := t.TempDir()
 	runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
+	if scenario == "partial" {
+		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("broken\nstill broken\n"), 0o644))
+		runGit(t, work, "commit", "-am", "seed two findings")
+		runGit(t, work, "push", "origin", "feedback")
+	}
 	head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	batch := strings.Repeat("a", 64)
 	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Repository: "acme/app", FixSuperPlaneReviews: true})
@@ -103,15 +97,15 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario, report string, mutates,
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/bash
 set -eu
 thread() {
-  local finding=0123456789abcdef01234567
-  if [[ "$1" == declined ]]; then finding=abcdef0123456789abcdef01; fi
+  local finding=0123456789abcdef01234567 line=1
+  if [[ "$1" == unfixed ]]; then finding=abcdef0123456789abcdef02; line=2; fi
   jq -n --arg id "$1" --arg head "$REVIEW_SHA" --arg current "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" \
-    --arg finding "$finding" \
+    --arg finding "$finding" --argjson line "$line" \
     --argjson own "$2" --argjson resolved "$3" --argjson outdated "$4" --argjson permission "$5" '
     {id:$id, isResolved:$resolved, isOutdated:$outdated, viewerCanResolve:$permission,
      pullRequest:{number:7, repository:{nameWithOwner:"acme/app"}, headRepository:{nameWithOwner:"acme/app"},
        state:"OPEN", isDraft:false, headRefName:"feedback", headRefOid:$current},
-     comments:{nodes:[{id:("comment-" + $id), viewerDidAuthor:$own, path:"file", line:1, url:("https://github.com/acme/app/pull/7#" + $id),
+     comments:{nodes:[{id:("comment-" + $id), viewerDidAuthor:$own, path:"README", line:$line, url:("https://github.com/acme/app/pull/7#" + $id),
      body:("<!-- superplane-reviewer:v1 finding=roborev-" + $finding + " priority=P1 head=" + $head + " -->\nreview root " + $id),
      pullRequestReview:{id:(if $id == "other" then "PRR_2" else "PRR_1" end)}}]}}'
 }
@@ -127,22 +121,16 @@ case "$1 $2" in
     args="$*"
     if [[ "$args" == *resolveReviewThread* ]]; then
       printf '%s\n' "$4" >> "$SUPERPLANE_TASK_DIR/mutations"
-      [[ "$4" == id=fixed && "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]
-      [[ "$SCENARIO" != mutation-denied ]]
-      printf '{"data":{"resolveReviewThread":{"thread":{"id":"fixed","isResolved":true}}}}\n'
+      [[ "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]
+      jq -n --arg id "${4#id=}" '{data:{resolveReviewThread:{thread:{id:$id,isResolved:true}}}}'
     elif [[ "$args" == *--paginate* ]]; then
-      { thread fixed true false false true; thread declined true false false true;
+      { thread fixed true false false true;
+        if [[ "$SCENARIO" == partial ]]; then thread unfixed true false false true; fi
+        thread resolved true true false true; thread outdated true false true true;
         thread human false false false true; thread other true false false true; } |
         jq -s '{data:{review:{viewerDidAuthor:true}, repository:{pullRequest:{reviewThreads:{nodes:.}}}}}'
     else
-      own=true resolved=false permission=true
-      case "$SCENARIO" in
-        denied) permission=false ;;
-        other-author) own=false ;;
-        resolved) resolved=true ;;
-      esac
-      thread fixed "$own" "$resolved" true "$permission" | jq --arg scenario "$SCENARIO" '
-        (if $scenario == "superseded" then .pullRequest.headRefOid = "superseded" else . end) | {data:{node:.}}'
+      thread "${4#id=}" true false true true | jq '{data:{node:.}}'
     fi ;;
   "pr comment") cat >> "$SUPERPLANE_TASK_DIR/published" ;;
   *) exit 1 ;;
@@ -164,35 +152,31 @@ esac
 	require.NoError(t, run("Read SuperPlane review", scenario))
 	input, err := os.ReadFile(filepath.Join(dir, "review-findings"))
 	require.NoError(t, err)
-	require.Contains(t, string(input), "review root")
+	require.Contains(t, string(input), "review root fixed")
 	require.Contains(t, string(input), "roborev-aaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NotContains(t, string(input), "review root human")
 	require.NotContains(t, string(input), "review root other")
+	require.NotContains(t, string(input), "review root resolved")
+	require.NotContains(t, string(input), "review root outdated")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "review-completion.md"), []byte("Fixed one finding. The other needs review."), 0o644))
-	if report != "{}" {
-		verification := "Focused test passed"
-		if scenario == "unverified" {
-			verification = " "
-		}
-		fixed := func(id string) string {
-			return `{"threadId":"` + id + `","status":"fixed","path":"README","patch":"Correct the behavior","verification":"` + verification + `"}`
-		}
-		entries := []string{fixed("fixed"), `{"threadId":"declined","status":"declined","reason":"Existing behavior is intentional"}`}
-		if report != "" {
-			entries = append(entries, fixed(report))
-		}
-		report = "[" + strings.Join(entries, ",") + "]"
+	if scenario == "partial" {
+		require.Contains(t, string(input), "review root unfixed")
+		// A legacy report can claim both findings are fixed even though only line 1 changes.
+		report := `[
+  {"threadId":"fixed","status":"fixed","path":"README","patch":"Correct line 1","verification":"Focused test passed"},
+  {"threadId":"unfixed","status":"fixed","path":"README","patch":"Correct line 2","verification":"Focused test passed"}
+]`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "review-dispositions.json"), []byte(report), 0o644))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "review-dispositions.json"), []byte(report), 0o644))
 	if scenario == "reject" {
 		require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	}
 	if scenario != "empty" {
-		name := "README"
-		if scenario == "wrong-path" {
-			name = "file"
+		contents := "fixed\n"
+		if scenario == "partial" {
+			contents += "still broken\n"
 		}
-		require.NoError(t, os.WriteFile(filepath.Join(work, name), []byte("fixed\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(contents), 0o644))
 	}
 	if scenario == "stale" {
 		require.NoError(t, os.WriteFile(filepath.Join(work, "review-ready"), nil, 0o644))
@@ -209,13 +193,7 @@ esac
 	} else {
 		require.Equal(t, head, strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
 	}
-	if mutates {
-		calls, readErr := os.ReadFile(filepath.Join(dir, "mutations"))
-		require.NoError(t, readErr)
-		require.Equal(t, "id=fixed\n", string(calls))
-	} else {
-		require.NoFileExists(t, filepath.Join(dir, "mutations"))
-	}
+	require.NoFileExists(t, filepath.Join(dir, "mutations"))
 	if fails {
 		require.Error(t, err)
 		require.NoFileExists(t, filepath.Join(dir, "published"))
@@ -224,10 +202,5 @@ esac
 	require.NoError(t, err)
 	published, err := os.ReadFile(filepath.Join(dir, "published"))
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(string(published), "The other needs review."))
-	if (!mutates && scenario != "resolved") || scenario == "mutation-denied" {
-		require.Contains(t, string(published), "Review threads left open")
-	} else {
-		require.NotContains(t, string(published), "Review threads left open")
-	}
+	require.Equal(t, "Fixed one finding. The other needs review.", string(published))
 }
