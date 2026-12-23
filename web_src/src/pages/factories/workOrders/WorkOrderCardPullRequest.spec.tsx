@@ -81,6 +81,14 @@ function entryWithScores(checkScores: FactoriesWorkOrderCheckScore[]) {
 }
 
 describe("WorkOrderCard pull request pill", () => {
+  it("omits task labels from the card and its hover text even when labels are enabled", () => {
+    const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
+    renderCard({ entry });
+    expect(screen.getByText(waitingOrder.title!)).toBeInTheDocument();
+    expect(screen.queryByText("Security")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Security")).not.toBeInTheDocument();
+  });
+
   it("shows Review plus the number and hides Waiting for user review", () => {
     renderCard({ pullRequests: [openPullRequest] });
 

@@ -37,7 +37,8 @@ import {
   workOrderDetailPath,
 } from "../lib/factoryPagePaths";
 import { boardDoneResultsForStatuses, uniqueWorkOrdersById } from "../lib/workOrderListPagination";
-import { useWorkOrderListState, type WorkOrderListState } from "../lib/useWorkOrderListState";
+import type { WorkOrderListState } from "../lib/useWorkOrderListState";
+import { useWorkspaceWorkOrderListState } from "@/hooks/useWorkspaceWorkOrderListState";
 import { useWorkOrdersHeaderShortcuts } from "../lib/useWorkOrdersHeaderShortcuts";
 import {
   buildAssigneeFilterOptions,
@@ -50,6 +51,7 @@ import {
   applyWorkOrderSearch,
   boardWorkOrderScopeQuery,
   buildWorkOrderListEntries,
+  hasBoardClientFilters,
   type WorkOrderScope,
 } from "../lib/workOrderListModel";
 import { canonicalWorkOrderNumber, displayedBoardLineId } from "../lib/workOrderNumberResolution";
@@ -81,6 +83,7 @@ function boardQueryOptions(
   const scope = phoneBoardScope(state.scope);
   return {
     ...boardWorkOrderScopeQuery(scope, state.filters.assigneeIds, currentUserId),
+    ...(state.filters.taskLabelIds.length ? { labelIds: state.filters.taskLabelIds } : {}),
     done: { lineId, results: boardDoneResultsForStatuses(state.filters.statuses) },
   };
 }
@@ -171,7 +174,7 @@ function useMobileBoardModel({
   currentUserId?: string;
 }): MobileBoardModel {
   const { factory } = useFactoriesLayout();
-  const listState = useWorkOrderListState(factoryId);
+  const listState = useWorkspaceWorkOrderListState(organizationId, factoryId);
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
   const showPullRequestMerge = hasExperimentalFeature(FEATURE_FACTORY_PULL_REQUEST_MERGE);
 
@@ -204,8 +207,7 @@ function useMobileBoardModel({
     return uniqueWorkOrdersById(workOrders.filter((order) => order.id && visibleIds.has(order.id)));
   }, [currentUserId, entries, listState.filters, listState.scope, listState.search, showPullRequestMerge, workOrders]);
 
-  const hasClientFilter =
-    Boolean(listState.search.trim()) || listState.filterCount - listState.filters.lineIds.length > 0;
+  const hasClientFilter = isPlaceholderData || hasBoardClientFilters(listState, showPullRequestMerge);
 
   const totalCounts = useMemo(() => {
     if (hasClientFilter) {

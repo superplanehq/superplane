@@ -55,6 +55,7 @@ import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
  * holds the task status, spend, checks, and outputs.
  */
 type AutomationsConsoleVariantProps = {
+  labelControl?: ReactNode;
   fixture: SplitRunFixture;
   organizationId?: string;
   factoryId?: string;
@@ -90,6 +91,7 @@ type AutomationsConsoleVariantProps = {
 };
 
 export function AutomationsConsoleVariant({
+  labelControl,
   fixture,
   organizationId,
   factoryId,
@@ -156,6 +158,7 @@ export function AutomationsConsoleVariant({
         onRerunStep={onRerunStep}
       />
       <ConsoleSummaryPanel
+        labelControl={labelControl}
         fixture={fixture}
         outcome={outcome}
         stages={stages}

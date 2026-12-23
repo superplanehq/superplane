@@ -225,6 +225,12 @@ export function collectLineDoneOrders(
   return ordersInSourceListOrder(workOrders, doneById);
 }
 
+/** The closed-task query excludes open work still on the Done step. */
+export function doneColumnTotalCount(serverTotal: number | null | undefined, orders: FactoriesWorkOrder[]) {
+  if (serverTotal == null) return serverTotal;
+  return serverTotal + orders.filter((order) => order.state !== "STATE_CLOSED").length;
+}
+
 /**
  * Open work that waits for review after the last stage passed.
  * Order follows the board source list. Do not re-sort by updated_at —

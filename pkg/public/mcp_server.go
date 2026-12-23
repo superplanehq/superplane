@@ -268,7 +268,7 @@ func (s *Server) writeConsentPage(
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
-		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes)
+		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes, mcpserver.TaskLabelsEnabled(member.OrganizationID))
 	}
 	token, err := mcpserver.MintConsentToken(s.jwt, consent)
 	if err != nil {

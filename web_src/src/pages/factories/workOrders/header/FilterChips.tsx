@@ -21,6 +21,7 @@ export function FilterChips({
 }: FilterChipsProps) {
   const chips = buildWorkOrderFilterChips(state.filters, {
     lines: lineOptions ?? [],
+    taskLabels: state.taskLabels ? (state.taskLabels.data ?? []) : undefined,
     sources: sourceOptions,
     assignees: assigneeOptions,
     showPullRequestMerge,
@@ -35,9 +36,11 @@ export function FilterChips({
       {chips.map((chip) => (
         <span
           key={`${chip.dimension}:${chip.value}`}
-          className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[12px] text-foreground"
+          className="inline-flex h-7 max-w-full items-center gap-1 rounded-md border border-border bg-background px-2 text-[12px] text-foreground"
         >
-          {chip.label}
+          <span className="max-w-60 truncate" title={chip.label}>
+            {chip.label}
+          </span>
           <button
             type="button"
             onClick={() => state.removeFilter(chip.dimension, chip.value)}

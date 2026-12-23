@@ -129,6 +129,7 @@ export type WorkOrdersPageQuery = {
   unassigned: boolean;
   results: readonly FactoriesWorkOrderResult[];
   lineId?: string;
+  labelIds?: readonly string[];
 };
 
 export function normalizeWorkOrdersPageQuery(query?: Partial<WorkOrdersPageQuery>): WorkOrdersPageQuery {
@@ -137,6 +138,7 @@ export function normalizeWorkOrdersPageQuery(query?: Partial<WorkOrdersPageQuery
     unassigned: Boolean(query?.unassigned),
     results: [...(query?.results ?? [])].sort(),
     lineId: query?.lineId,
+    ...(query?.labelIds?.length ? { labelIds: [...new Set(query.labelIds)].sort() } : {}),
   };
 }
 
@@ -154,6 +156,7 @@ export function factoryWorkOrdersPageKey(
     normalized.unassigned ? "unassigned" : "",
     normalized.results.join(","),
     normalized.lineId ?? "",
+    normalized.labelIds?.join(",") ?? "",
   ] as const;
 }
 
@@ -161,6 +164,7 @@ export function workOrdersPageQueryFromKey(queryKey: readonly unknown[]): WorkOr
   const userId = queryKey[5];
   const resultsJoined = queryKey[7];
   const lineId = queryKey[8];
+  const labelIds = queryKey[9];
   return normalizeWorkOrdersPageQuery({
     userId: typeof userId === "string" && userId.length > 0 ? userId : undefined,
     unassigned: queryKey[6] === "unassigned",
@@ -169,6 +173,7 @@ export function workOrdersPageQueryFromKey(queryKey: readonly unknown[]): WorkOr
         ? (resultsJoined.split(",") as FactoriesWorkOrderResult[])
         : [],
     lineId: typeof lineId === "string" && lineId.length > 0 ? lineId : undefined,
+    labelIds: typeof labelIds === "string" && labelIds ? labelIds.split(",") : undefined,
   });
 }
 
@@ -200,10 +205,20 @@ export function workOrderMatchesUser(
   return (order.assignees ?? []).some((assignee) => assignee.id === userId);
 }
 
+export function workOrderMatchesTaskLabels(
+  order: Pick<FactoriesWorkOrderSummary, "labels">,
+  labelIds: readonly string[],
+): boolean {
+  return order.labels?.some(({ id }) => id && labelIds.includes(id)) ?? false;
+}
+
 export function workOrderMatchesPageQuery(
-  order: Pick<FactoriesWorkOrderSummary, "assignees" | "createdBy" | "lineDispatches">,
+  order: Pick<FactoriesWorkOrderSummary, "assignees" | "createdBy" | "lineDispatches" | "labels">,
   query: WorkOrdersPageQuery,
 ): boolean {
+  if (query.labelIds?.length && !workOrderMatchesTaskLabels(order, query.labelIds)) {
+    return false;
+  }
   if (query.lineId && !belongsToLineBoard(order, query.lineId)) {
     return false;
   }

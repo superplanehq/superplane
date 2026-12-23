@@ -74,7 +74,7 @@ timeout and cancellation behavior apply.
 The SDK uses the same tool handlers and backend permissions as runner MCP tools
 and the task CLI. A method does not grant permission to use its operation.
 
-- A task run can change its own task, owner, checks, artifacts, and PRs. It can
+- A task run can change its own task, labels, owner, checks, artifacts, and PRs. It can
   also find tasks and create new tasks.
 - A workspace run can find, create, and import tasks. It can attach to or move
   eligible tasks that wait in the automation's stage after stage work passes.
@@ -100,10 +100,12 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | Method                                                                            | Inputs and result                                                                                                                                                                         |
 | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `members.list()`                                                                  | Returns `{ members }` with user IDs, names, roles, GitHub logins, and open task counts.                                                                                                   |
-| `tasks.list({ state, limit })`                                                    | Optional state: `draft`, `open`, or `closed`, or a list of states. Limit: 1–100. Returns `{ tasks }`.                                                                                     |
+| `tasks.list({ state, labels, limit })`                                            | Filter by state (`draft`, `open`, or `closed`) and any of the supplied label names. Pass one or more states. Returns `{ tasks }` with up to 100 tasks. |
 | `tasks.get(input)`                                                                | Pass one selector: `task`, `pull_request` URL, PR `number` with optional `repository`, `commit`, or `origin`. Returns task details and stage information.                                 |
 | `tasks.getCurrent()`                                                              | Returns details for the task identified by `SUPERPLANE_TASK_ID`, or `null` when the run has no task.                                                                                       |
-| `tasks.create({ title, description, origin })`                                    | Requires title. Description and HTTP(S) origin URL are optional. Returns task identity and `created`. An existing task with the same origin returns `created: false`.                     |
+| `tasks.create({ title, description, origin, labels })`                            | Supply a title. Description, HTTP(S) origin URL, and label names are optional. A matching draft or open task keeps its labels and returns `created: false`. |
+| `tasks.listLabels({ search, limit, offset })`                                     | Search workspace labels by name. Returns `{ labels, total }` with up to 100 labels. Use `offset` to skip matches. |
+| `tasks.updateLabels({ task, add, remove })`                                      | Supply at least one label name in `add` or `remove`. Returns `{ id, key, labels, added, removed }`. |
 | `tasks.importPullRequest({ pull_request_url, line_id, owner_from_pr })`           | Workspace runs only. Requires a PR URL and line ID. Optional owner assignment uses the GitHub author, then assignees. Imports into Verify; returns task identity and `created`.           |
 | `tasks.close({ task, result })`                                                   | Task runs close their own task and omit `task`. Result: `completed` (default), `rejected`, or `failed`. Workspace runs pass `task` to archive a task that their automation created. The task must have no running stage and no open pull request. Returns the task. |
 | `tasks.move({ task, stage, next, previous })`                                     | Choose exactly one of stage key/name, `next: true`, or `previous: true`. Task runs omit `task`; workspace runs supply it. Returns task identity, `from_stage`, `stage`, and `state`.      |
@@ -139,6 +141,42 @@ To read the current task:
 ```javascript
 const task = await superplane.tasks.getCurrent();
 if (task) console.log(task.key, task.title);
+```
+
+## Task labels
+
+Enable the `factory_task_labels` experimental feature in your organization
+before you start a run that changes labels. A run needs the label write
+permission at dispatch. If you disable the feature, existing runs lose
+access immediately. Task responses omit `labels` and label requests return
+HTTP 404. Existing labels stay on their tasks.
+
+Task details and task lists include `labels`. Each label has an `id` and a
+`name`. Use names to filter tasks and change labels. Reuse matching names
+from the workspace. A new name in `add` creates a label. Removing a label
+from a task keeps the name available in the workspace.
+
+Task runs and planning sessions omit `task` to update their own task or draft.
+Workspace runs must supply a task ID, number, or key. They can update only
+tasks that the same automation created. The runner cannot edit closed tasks.
+
+```javascript
+const { labels } = await superplane.tasks.listLabels({ search: "security" });
+console.log(labels);
+const change = await superplane.tasks.updateLabels({
+  add: ["security", "dependency update"],
+  remove: ["needs triage"],
+});
+console.log(change.key, change.added, change.removed);
+```
+
+Agents use `list_task_labels` and `update_task_labels` with the same inputs.
+In a Bash step, repeat `--label`, `--add`, or `--remove` for multiple names.
+
+```bash
+superplane task label list --search security
+superplane task label update --add security --add "dependency update" --remove "needs triage"
+superplane task list --label security --label "dependency update"
 ```
 
 ## Workspace task creation

@@ -441,13 +441,16 @@ test("task move sends both modes through the runner API and prints the result", 
 
 test("task help lists a command for every global tool", async () => {
   let stdout = "";
-  const code = await main(["task", "--help"], env, fetch, { write: (chunk) => { stdout += chunk; } }, { write() {} });
+  const grants = async () => new Response(JSON.stringify({tools: ["list_task_labels", "update_task_labels"]}));
+  const code = await main(["task", "--help"], env, grants, { write: (chunk) => { stdout += chunk; } }, { write() {} });
   assert.equal(code, 0);
   for (const line of [
     "superplane task members",
     "superplane task owner suggest",
     "superplane task owner assign",
     "superplane task list",
+    "superplane task label list",
+    "superplane task label update",
     "superplane task get",
     "superplane task create",
     "superplane task close",
@@ -470,6 +473,15 @@ test("task help lists a command for every global tool", async () => {
   ]) {
     assert.match(stdout, new RegExp(line));
   }
+});
+
+test("task help hides labels when the server removes the grants", async () => {
+  let stdout = "";
+  const grants = async () => new Response(JSON.stringify({tools: ["list_tasks", "create_task"]}));
+  const code = await main(["task", "--help"], env, grants, { write: (chunk) => { stdout += chunk; } }, { write() {} });
+  assert.equal(code, 0);
+  assert.match(stdout, /superplane task create/);
+  assert.doesNotMatch(stdout, /task label |--label/);
 });
 
 test("task attach sends the task through the runner API", async () => {
@@ -546,15 +558,26 @@ test("each global tool command calls that tool", async () => {
       body: { user: "ada", reason: "Owns payments.", only_if_unassigned: true },
     },
     {
-      argv: ["task", "list", "--state", "open", "--state", "draft", "--limit", "5"],
+      argv: ["task", "list", "--state", "open", "--state", "draft", "--label", "fix", "--label", "docs", "--limit", "5"],
       method: "GET",
-      url: "https://app.example/api/v1/runner/tasks?state=open&state=draft&limit=5",
+      url: "https://app.example/api/v1/runner/tasks?state=open&state=draft&label=fix&label=docs&limit=5",
     },
     {
-      argv: ["task", "create", "--title", "Slow query", "--description", "The daily report query."],
+      argv: ["task", "create", "--title", "Slow query", "--description", "The daily report query.", "--label", "slow query"],
       method: "POST",
       url: "https://app.example/api/v1/runner/tasks",
-      body: { title: "Slow query", description: "The daily report query." },
+      body: { title: "Slow query", description: "The daily report query.", labels: ["slow query"] },
+    },
+    {
+      argv: ["task", "label", "list", "--search", "slow query", "--limit", "2", "--offset", "1"],
+      method: "GET",
+      url: "https://app.example/api/v1/runner/task/labels?search=slow+query&limit=2&offset=1",
+    },
+    {
+      argv: ["task", "label", "update", "--task", "SP-7", "--add", "db", "--add", "query", "--remove", "slow query"],
+      method: "PATCH",
+      url: "https://app.example/api/v1/runner/task/labels",
+      body: { task: "SP-7", add: ["db", "query"], remove: ["slow query"] },
     },
     {
       argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1"],

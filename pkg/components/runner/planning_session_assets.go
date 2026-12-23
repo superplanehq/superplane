@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	_ "embed"
@@ -68,7 +69,28 @@ func PlanningSessionUserPromptReviewMarkdown() string {
 
 // PlanningSessionProtocolMarkdownFile ships the review protocol to runners.
 func PlanningSessionProtocolMarkdownFile() TaskFile {
-	return TaskFile{Path: "analysis_protocol_review.md", Content: PlanningSessionProtocolMarkdown(), Mode: "0644"}
+	return TaskFile{Path: planningProtocolPath, Content: PlanningSessionProtocolMarkdown(), Mode: "0644"}
+}
+
+const planningProtocolPath = "analysis_protocol_review.md"
+
+const planningLabelInstructions = `
+
+## Task labels
+
+Use list_task_labels and update_task_labels only when instructed to classify this draft and the tools are available.
+Reuse matching workspace labels. Omit task so the change applies to this draft.
+Make requested label changes before propose_plan. If you cannot change labels, tell the user and continue the plan.`
+
+func withPlanningLabelInstructions(files []TaskFile) []TaskFile {
+	for i, file := range files {
+		if file.Path == planningProtocolPath {
+			files = slices.Clone(files)
+			files[i].Content += planningLabelInstructions
+			break
+		}
+	}
+	return files
 }
 
 func PlanningSessionReviewProtocolMarkdownFile() TaskFile {
