@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on disposable Linux with Docker, bubblewrap, iproute2, and Python 3.
+# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, Git, and Node.js.
 # Pass the static Linux runner and agent test binaries built from this checkout.
 set -euo pipefail
 
