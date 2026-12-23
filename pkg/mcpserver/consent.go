@@ -353,18 +353,6 @@ func organizationAllowsFactories(orgID uuid.UUID) bool {
 	return err == nil && enabled
 }
 
-func UserAccountBlocked(tx *gorm.DB, userID uuid.UUID) bool {
-	user, err := models.FindActiveUserByIDAnyOrg(tx, userID)
-	if err != nil || user.AccountID == nil {
-		return true
-	}
-	var account models.Account
-	if err := tx.Where("id = ?", *user.AccountID).First(&account).Error; err != nil {
-		return true
-	}
-	return account.IsBlocked()
-}
-
 func ListConsentOrganizations(ctx context.Context, account *models.Account) ([]OrganizationOption, error) {
 	organizations, err := models.FindOrganizationsForAccount(account.Email)
 	if err != nil {
