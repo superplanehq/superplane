@@ -368,6 +368,22 @@ func (s *FactoryService) ListWorkOrderEvents(ctx context.Context, req *pb.ListWo
 	return actions.ListWorkOrderEvents(ctx, organizationID, req, allowed)
 }
 
+func (s *FactoryService) ListTaskLabels(
+	ctx context.Context,
+	req *pb.ListTaskLabelsRequest,
+) (*pb.ListTaskLabelsResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListTaskLabels(ctx, organizationID, req)
+}
+
+func (s *FactoryService) UpdateWorkOrderLabels(
+	ctx context.Context,
+	req *pb.UpdateWorkOrderLabelsRequest,
+) (*pb.UpdateWorkOrderLabelsResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.UpdateWorkOrderLabels(ctx, organizationID, req)
+}
+
 func (s *FactoryService) UpdateWorkOrderAssignees(
 	ctx context.Context,
 	req *pb.UpdateWorkOrderAssigneesRequest,

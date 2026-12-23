@@ -1,4 +1,5 @@
 import type { FactoriesWorkOrderEvent, FactoriesWorkOrderResult } from "@/api-client";
+import { describeTaskLabelChange } from "./taskLabels";
 import { workOrderCheckDisplayName } from "./workOrderChecks";
 import { formatWorkOrderResult } from "./workOrderPresentation";
 import { isPullRequestArtifactType, pullRequestFromEventPayload } from "./workOrderPullRequest";
@@ -76,6 +77,8 @@ interface EventPayload extends LineStepExecutionPayload {
   automation?: EventAutomationRefPayload;
   assigned?: EventUserRef[];
   unassigned?: EventUserRef[];
+  added?: unknown;
+  removed?: unknown;
   source?: string;
   reason?: string;
   order?: {
@@ -102,6 +105,7 @@ interface TimelineBuildState {
 const WORK_ORDER_EVENT_TYPE_ORDER: Record<string, number> = {
   "order.status.updated": 15,
   "order.assignees.updated": 20,
+  "order.labels.updated": 21,
   "step.execution.queued": 25,
   "step.execution.created": 30,
   "step.execution.finished": 40,
@@ -165,6 +169,9 @@ function applyApiEventToTimeline(
       return;
     case "order.assignees.updated":
       appendAssigneesUpdatedEvent(state.events, index, payload, at, resolveUserName);
+      return;
+    case "order.labels.updated":
+      appendLabelsUpdatedEvent(state.events, index, payload, at, resolveUserName);
       return;
     case "step.execution.queued":
       appendStepQueuedEvent(state.events, index, payload, at);
@@ -244,6 +251,27 @@ function superPlaneAssignment(
   }
   const reason = payload.reason?.trim();
   return reason ? { assignedBySuperPlane: true, reason } : { assignedBySuperPlane: true };
+}
+
+function appendLabelsUpdatedEvent(
+  events: WorkOrderTimelineEvent[],
+  index: number,
+  payload: EventPayload,
+  at: string,
+  resolveUserName?: UserNameLookup,
+): void {
+  const title = describeTaskLabelChange(payload.added, payload.removed);
+  if (!title) return;
+  events.push({
+    id: `labels-updated-${index}`,
+    kind: "labelsUpdated",
+    at,
+    actorUserId: payload.user?.id,
+    actorName: resolveUserDisplayName(payload.user?.id, resolveUserName),
+    sourceRunId: payload.run?.id,
+    sourceAppId: payload.app?.id,
+    title,
+  });
 }
 
 function appendAssigneesUpdatedEvent(

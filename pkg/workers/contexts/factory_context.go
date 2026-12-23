@@ -235,11 +235,10 @@ func (c *FactoryContext) CreateWorkOrder(params core.WorkOrderParams) (*core.Wor
 	}
 
 	sourceRunID := c.execution.RunID
-	order, err := c.createFactoryWorkOrder(f, params, sourceRunID)
+	order, err := c.createLabeledWorkOrder(f, params, sourceRunID)
 	if err != nil {
 		return nil, false, err
 	}
-
 	if err := c.prepareWorkOrderFiles(order); err != nil {
 		return nil, false, err
 	}
@@ -437,6 +436,25 @@ func (c *FactoryContext) mergeDependabotWorkOrder(factoryModel *models.Factory) 
 	c.notifyWorkOrderUpdated(factoryModel.ID, order.ID, factory.EventTypeOrderUpdated)
 	log.Infof("merged Dependabot alert for %s in %s into task %s", ref.Name, ref.Repository, order.ID)
 	return true, nil
+}
+
+func (c *FactoryContext) createLabeledWorkOrder(f *models.Factory, params core.WorkOrderParams, runID uuid.UUID) (*models.FactoryWorkOrder, error) {
+	if len(params.Labels) == 0 {
+		return c.createFactoryWorkOrder(f, params, runID)
+	}
+	var order *models.FactoryWorkOrder
+	err := c.tx.Transaction(func(tx *gorm.DB) error {
+		scoped := *c
+		scoped.tx = tx
+		created, err := scoped.createFactoryWorkOrder(f, params, runID)
+		if err != nil {
+			return err
+		}
+		order = created
+		_, err = order.UpdateLabels(tx, params.Labels, nil, models.TaskLabelActor{RunID: runID, CanvasID: c.canvas.ID})
+		return err
+	})
+	return order, err
 }
 
 func (c *FactoryContext) createFactoryWorkOrder(
@@ -1190,12 +1208,19 @@ func (c *FactoryContext) lineStep() (lineStepInfo, bool) {
 
 func workOrderToCore(order *models.FactoryWorkOrder) *core.WorkOrder {
 	item := &core.WorkOrder{
+
 		ID:          order.ID.String(),
 		Title:       order.Title,
 		Description: order.Description,
 		State:       order.State,
 		Result:      order.Result,
 		Number:      order.Number,
+	}
+	if order.Labels != nil {
+		item.Labels = make([]core.TaskLabel, 0, len(order.Labels))
+	}
+	for _, label := range order.Labels {
+		item.Labels = append(item.Labels, core.TaskLabel{ID: label.ID.String(), Name: label.Name})
 	}
 	if origin := order.Origin(); origin != nil {
 		item.Origin = &core.WorkOrderOrigin{

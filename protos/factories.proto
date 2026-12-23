@@ -680,6 +680,27 @@ service Factories {
     };
   }
 
+  rpc ListTaskLabels(ListTaskLabelsRequest) returns (ListTaskLabelsResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/labels"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List workspace task labels";
+      tags: "Factory";
+    };
+  }
+
+  rpc UpdateWorkOrderLabels(UpdateWorkOrderLabelsRequest) returns (UpdateWorkOrderLabelsResponse) {
+    option (google.api.http) = {
+      patch: "/api/v1/factories/{factory_id}/orders/{order_id}/labels"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Add or remove task labels by name";
+      tags: "Factory";
+    };
+  }
+
   rpc UpdateWorkOrderAssignees(UpdateWorkOrderAssigneesRequest) returns (UpdateWorkOrderAssigneesResponse) {
     option (google.api.http) = {
       patch: "/api/v1/factories/{factory_id}/orders/{order_id}/assignees"
@@ -2350,6 +2371,36 @@ message RefreshBacklogResponse {
 
 // Work orders
 
+message TaskLabel {
+  string id = 1;
+  string name = 2;
+}
+
+message ListTaskLabelsRequest {
+  string factory_id = 1;
+  string search = 2;
+  uint32 limit = 3;
+  uint32 offset = 4;
+}
+
+message ListTaskLabelsResponse {
+  repeated TaskLabel labels = 1;
+  uint32 total_count = 2;
+}
+
+message UpdateWorkOrderLabelsRequest {
+  string factory_id = 1;
+  string order_id = 2;
+  repeated string add = 3;
+  repeated string remove = 4;
+}
+
+message UpdateWorkOrderLabelsResponse {
+  WorkOrder order = 1;
+  repeated TaskLabel added = 2;
+  repeated TaskLabel removed = 3;
+}
+
 message ListWorkOrdersRequest {
   string factory_id = 1;
   repeated WorkOrder.State states = 2;
@@ -2368,6 +2419,9 @@ message ListWorkOrdersRequest {
   string source_url = 9;
   // Include archived tasks when resolving historical run identities.
   bool include_archived = 10;
+  // Match any of the selected workspace labels.
+  repeated string label_ids = 11;
+  repeated string label_names = 12;
 }
 
 message ListWorkOrdersResponse {
@@ -2385,6 +2439,7 @@ message CreateWorkOrderRequest {
   // In subscription workspaces, explicitly leave the task without an owner.
   // Otherwise, omitted assignee_ids defaults to the eligible creator.
   bool unassigned = 6;
+  repeated string labels = 7;
 }
 
 message CreateWorkOrderResponse {
@@ -2488,6 +2543,8 @@ message WorkOrder {
   repeated WorkOrderExecution attached_runs = 32;
   // Refinement attempts with a saved model request, oldest first.
   repeated WorkOrderExecution refinement_runs = 33;
+  repeated TaskLabel labels = 34;
+  int64 labels_revision = 35;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2524,6 +2581,8 @@ message WorkOrderSummary {
   string source_run_id = 22;
   string refinement_model = 23;
   PendingHandOff pending_handoff = 24;
+  repeated TaskLabel labels = 25;
+  int64 labels_revision = 26;
 }
 
 // WorkOrderCheckScore is the board-card view of a check.

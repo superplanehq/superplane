@@ -26,6 +26,8 @@ const idleBoardPage = (): {
   totalCount?: number | null;
 } => ({ hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, fetchNextPage: vi.fn() });
 const boardWorkOrders = vi.fn((): FactoriesWorkOrder[] => []);
+vi.mock("@/hooks/useTaskLabels", () => ({ useTaskLabels: () => ({ data: [] }) }));
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
 const backlogPage = vi.fn(idleBoardPage);
 const openPage = vi.fn(idleBoardPage);
 const donePage = vi.fn(idleBoardPage);
@@ -129,12 +131,7 @@ describe("MobileBoardPage", () => {
     openCreateWorkOrder.mockClear();
     importIntakeItem.mockClear();
     boardWorkOrders.mockReturnValue([]);
-    backlogPage.mockReset();
-    openPage.mockReset();
-    donePage.mockReset();
-    backlogPage.mockImplementation(idleBoardPage);
-    openPage.mockImplementation(idleBoardPage);
-    donePage.mockImplementation(idleBoardPage);
+    for (const page of [backlogPage, openPage, donePage]) page.mockReset().mockImplementation(idleBoardPage);
     factoryIntakes.mockReturnValue([]);
     prFeedbackHandlers.mockReturnValue([]);
     factoryAutomations.mockReturnValue([
@@ -565,8 +562,9 @@ describe("MobileBoardPage", () => {
     expect(location).not.toHaveTextContent("lineId=");
   });
 
-  it("displays server total counts on column tabs instead of loaded card counts", () => {
-    boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+  it.each([{}, { taskLabelIds: ["security"] }])("displays server totals for %j", (filters) => {
+    window.localStorage.setItem(`sp:work-orders:filters:${REFUND_FACTORY.id}`, JSON.stringify(filters));
+    boardWorkOrders.mockReturnValue([{ ...DRAFT_WORK_ORDER, labels: [{ id: "security", name: "Security" }] }]);
     backlogPage.mockReturnValue({ ...idleBoardPage(), totalCount: 80 });
     donePage.mockReturnValue({ ...idleBoardPage(), totalCount: 60 });
     renderBoard();

@@ -8,7 +8,7 @@ Read the task and the repository. Ground every claim in files that exist. Do not
 
 Publish one Confidence score built from three sub-parameters: Clarity, Complexity, and Verifiability. SuperPlane derives the headline from the weakest sub-parameter. You never invent the headline number.
 
-Use only the analysis tools in this protocol: propose_plan, get_artifact, list_members, and assign_task_owner. Set an owner by the Owner rules below. Explore the repository only. Do not edit or write repository files.
+Use only propose_plan, get_artifact, list_members, assign_task_owner, and any additional tools this protocol explicitly permits. Set an owner by the Owner rules below. Explore the repository only. Do not edit or write repository files.
 
 ## Turns
 
