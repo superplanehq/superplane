@@ -9,6 +9,7 @@ import { usePermissions } from "@/contexts/usePermissions";
 import { useDeleteTaskLabel, useTaskLabels, useUpdateTaskLabels, type TaskLabelChange } from "@/hooks/useTaskLabels";
 import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { getApiErrorMessage } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -184,23 +185,29 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
           )}
           {matches.map(([key, { id, name }]) => {
             const checked = names.includes(name);
+            const showDelete = canDelete && id;
             return (
-              <div key={key} className="group/label flex items-center gap-1">
+              <div key={key} className="group/label relative flex items-center">
                 <CommandItem
-                  className="min-w-0 flex-1"
+                  className="min-w-0 flex-1 pointer-coarse:min-h-9"
                   value={key}
                   disabled={disabled || (!checked && atLimit)}
                   onSelect={() => toggle(name)}
                 >
-                  <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
+                  <span className={cn("min-w-0 flex-1 wrap-anywhere", showDelete && "pr-8 pointer-coarse:pr-10")}>
+                    {name}
+                  </span>
                   {checked && <Check aria-label="Applied" />}
                 </CommandItem>
-                {canDelete && id && (
+                {showDelete && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="text-muted-foreground opacity-0 group-hover/label:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
+                    className={cn(
+                      "absolute text-muted-foreground opacity-0 group-hover/label:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
+                      checked ? "right-7" : "right-1",
+                    )}
                     aria-label={`Delete label ${name} from workspace`}
                     disabled={disabled}
                     onKeyDown={(event) => event.stopPropagation()}
