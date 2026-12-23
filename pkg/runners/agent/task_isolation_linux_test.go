@@ -130,7 +130,14 @@ test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 `
 				setup := directChecks
 				if mode == "host-pty" || mode == "host-pipe" {
-					setup += "test ! -e /tmp/setup-file\necho setup-content > /tmp/setup-file\n"
+					setup += `
+test "$(id -u)" = 65534 || exit
+git config --global credential.helper cache || exit
+node -e 'require("tls")' || exit
+test -x /etc && test -x /etc/ssl || exit
+test ! -e /tmp/setup-file
+echo setup-content > /tmp/setup-file
+`
 					script += `test "$(cat /tmp/setup-file)" = setup-content` + "\n"
 				}
 				if online {
