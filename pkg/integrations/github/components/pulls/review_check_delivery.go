@@ -77,7 +77,8 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		if !owner.Available {
 			return stopPullRequestCheck(store, snapshot, "The organization or integration is unavailable.")
 		}
-		if owner.Removed {
+		// Removing the optional feedback node must not rewrite a completed result.
+		if owner.Removed && !(state.Configuration.followsFeedbackStep() && state.Configuration.State != "pending" && state.terminalResultDelivered()) {
 			state.markOwnerRemoved()
 		}
 		if state.Configuration.State != "pending" && state.State == state.Configuration.State && state.Delivered != "" && state.Delivered == state.fingerprint() && len(state.Retired) == 0 {
@@ -122,6 +123,9 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	state.SetupFailures = 0
 	monitor, lookupErr := evaluateReviewCheck(client, store, snapshot, &state)
 	if lookupErr != nil {
+		if state.Configuration.followsFeedbackStep() && !permanentCheckError(lookupErr) {
+			return lookupErr
+		}
 		if state.Configuration.State != "" && permanentCheckError(lookupErr) {
 			return stopPullRequestCheck(store, snapshot, "Could not access the pull request. Check the integration permissions and retry this step.")
 		}
@@ -177,6 +181,9 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		current.WakeAt = nil
 		if monitor || activityPending {
 			current.WakeAt = reviewCheckWake(5 * time.Minute)
+			if state.Configuration.followsFeedbackStep() {
+				current.WakeAt = reviewCheckWake(10 * time.Second)
+			}
 		}
 		if state.Delivery != nil || state.Delivered != state.fingerprint() {
 			state.Delivery = &reviewCheckDelivery{ID: uuid.New(), ExpiresAt: time.Now().Add(reviewCheckDeliveryLease)}
@@ -213,6 +220,9 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 			latest.Delivery = nil
 		}
 		current.WakeAt = reviewCheckWake(5 * time.Minute)
+		if state.Configuration.followsFeedbackStep() && monitor {
+			current.WakeAt = reviewCheckWake(10 * time.Second)
+		}
 		if ownsDelivery && writeErr == nil && current.Generation == snapshot.Generation && latest.fingerprint() == state.fingerprint() {
 			latest.Delivered = state.fingerprint()
 			if !monitor && !activityPending {
@@ -226,6 +236,12 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		}
 		if ownsDelivery && current.Generation == snapshot.Generation && state.Configuration.State != "" && permanentCheckError(writeErr) {
 			latest.Error = "Could not publish the check. Check the integration permissions and retry this step."
+			if state.Configuration.followsFeedbackStep() {
+				latest.Error = "Could not publish the feedback check. Check the GitHub App's Checks write permission and repository access."
+				if ctx.Logger != nil {
+					ctx.Logger.WithError(writeErr).Warn(latest.Error)
+				}
+			}
 			current.WakeAt = nil
 		}
 		if !ownsDelivery {
@@ -379,6 +395,9 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 			state.State, state.Description = retired.State, retired.Description
 		}
 		return true, nil
+	}
+	if config.followsFeedbackStep() {
+		return evaluateFeedbackCheck(client, store, record, state)
 	}
 	number, err := parsePullNumber(config.PullNumber)
 	if err != nil {

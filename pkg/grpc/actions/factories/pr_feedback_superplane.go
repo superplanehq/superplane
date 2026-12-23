@@ -55,15 +55,19 @@ const publishSuperPlaneReviewFix = `set -euo pipefail
 if [[ -n "${REVIEW_BATCH:-}" ]]; then
 ` + superPlaneReviewHeadCheck + `
   summary="$SUPERPLANE_TASK_DIR/review-completion.md"
-  [[ -f "$summary" && ! -L "$summary" ]]
-  git add -A
-  if ! git diff --cached --quiet; then
-    [[ -s "$summary" ]]
-    git commit -s -m "fix: Address SuperPlane review findings" -m "SuperPlane-Review-Batch: $REVIEW_BATCH"
-    git push origin "HEAD:refs/heads/$PR_HEAD"
+  [[ -f "$summary" && ! -L "$summary" ]] || exit 1
+  git add -A || exit $?
+  if git diff --cached --quiet; then
+    :
+  else
+    diff_status=$?
+    [[ "$diff_status" -eq 1 ]] || exit "$diff_status"
+    [[ -s "$summary" ]] || exit 1
+    git commit -s -m "fix: Address SuperPlane review findings" -m "SuperPlane-Review-Batch: $REVIEW_BATCH" || exit $?
+    git push origin "HEAD:refs/heads/$PR_HEAD" || exit $?
   fi
   if [[ -s "$summary" ]]; then
-    gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$summary"
+    gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$summary" || exit $?
   fi
 else
 `
