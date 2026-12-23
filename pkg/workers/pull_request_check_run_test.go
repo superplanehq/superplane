@@ -202,6 +202,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 		{"cancelled", "cancelled", "neutral"},
 		{"unrelated push", "head changed", "neutral"},
 		{"missing permission", "", ""},
+		{"removed while running", "canvas or check was removed", "neutral"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newPullRequestCheckFixture(t, "github.setPullRequestCheckRun")
@@ -244,6 +245,9 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
+			case "removed while running":
+				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
+				require.NoError(t, err)
 			case "cancelled":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
 			case "checkout failed", "time limit":
@@ -276,6 +280,18 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			require.Equal(t, runURL, finished.GetDetailsURL())
 			require.Contains(t, finished.GetOutput().GetSummary(), scenario.summary)
 			require.Nil(t, f.record().WakeAt)
+			if scenario.name == "push" || scenario.name == "checkout failed" {
+				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
+				require.NoError(t, err)
+				require.NoError(t, f.processDue())
+				require.Len(t, f.http.checkRuns, 1)
+				preserved := f.http.checkRuns[0]
+				require.Equal(t, finished.GetID(), preserved.GetID())
+				require.Equal(t, "abc", preserved.GetHeadSHA())
+				require.Equal(t, scenario.conclusion, preserved.GetConclusion())
+				require.Contains(t, preserved.GetOutput().GetSummary(), scenario.summary)
+				require.Nil(t, f.record().WakeAt)
+			}
 		})
 	}
 }

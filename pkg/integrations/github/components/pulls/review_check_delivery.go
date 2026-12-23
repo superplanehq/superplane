@@ -77,7 +77,8 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		if !owner.Available {
 			return stopPullRequestCheck(store, snapshot, "The organization or integration is unavailable.")
 		}
-		if owner.Removed {
+		// Removing the optional feedback node must not rewrite a completed result.
+		if owner.Removed && !(state.Configuration.followsFeedbackStep() && state.Configuration.State != "pending" && state.terminalResultDelivered()) {
 			state.markOwnerRemoved()
 		}
 		if state.Configuration.State != "pending" && state.State == state.Configuration.State && state.Delivered != "" && state.Delivered == state.fingerprint() && len(state.Retired) == 0 {

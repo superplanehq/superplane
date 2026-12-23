@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
@@ -36,6 +37,8 @@ const (
 	prFeedbackDefaultDescription  = "Address pull request comments and reviews after a mention."
 	prFeedbackDefaultMention      = "@superplaneagent"
 	prFeedbackCommentScopeReplies = "replies"
+	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
+	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
 
 	prFeedbackRunnerNodeName = "Address PR feedback"
 	prFeedbackMachineType    = runner.MachineTypeE1LargeAMD64
@@ -130,6 +133,15 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 	name := prFeedbackCanvasName(request, prFeedbackDefaultName)
 	mention := strings.TrimSpace(request.Mention)
 
+	// The publisher merges node metadata. An empty reason clears an earlier skip.
+	checkSkipReason := ""
+	if integration := request.Binding.installation(); request.PublishCheck && integration != nil && !integration.HasCapabilityEnabled(prFeedbackCheckComponent) {
+		// Retain the requested setting for export and reset without creating an invalid node.
+		checkSkipReason = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
+		log.WithField("integration_id", integration.ID).Warn(checkSkipReason)
+		request.PublishCheck = false
+	}
+
 	includeReviewSubmissions := false
 	commentFlow := prFeedbackDiscussionFlowNodes(prFeedbackDiscussionFlowRequest{
 		Trigger: yaml.Node{
@@ -139,6 +151,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Component:     "github.onPRComment",
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
+			Metadata:      map[string]any{prFeedbackCheckSkippedKey: checkSkipReason},
 		},
 		FindID:       prFeedbackFindNodeID,
 		FindName:     "Find Pull Request",
@@ -488,7 +501,7 @@ func prFeedbackDiscussionFlowNodes(
 		config["assessedSha"] = `{{ (root().data.superplane_review_batch ?? "") != "" ? root().data.review.commit_id : "" }}`
 	}
 	return spec.insertNodeAfter(flow.ActivityID, "default", yaml.Node{
-		ID: flow.RunnerID + "-check", Name: "Publish Feedback Check", Component: "github.setPullRequestCheckRun",
+		ID: flow.RunnerID + "-check", Name: "Publish Feedback Check", Component: prFeedbackCheckComponent,
 		Type: yaml.NodeTypeAction, Configuration: config, Integration: request.Binding.integrationRef(),
 		Position: yaml.Position{X: prFeedbackRunnerX, Y: flow.Y},
 	})
@@ -723,8 +736,10 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	if request.PublishCheck {
 		// Report the checkout and resulting commit, never a model-supplied check target.
 		publish += `
-export FEEDBACK_START=$(cat "$(git rev-parse --git-path superplane-checkout-head)")
-export FEEDBACK_HEAD=$(git rev-parse HEAD)
+checkout_file=$(git rev-parse --git-path superplane-checkout-head) || exit $?
+FEEDBACK_START=$(cat "$checkout_file") || exit $?
+FEEDBACK_HEAD=$(git rev-parse HEAD) || exit $?
+export FEEDBACK_START FEEDBACK_HEAD
 node -e '
   const fs = require("node:fs");
   const file = process.env.SUPERPLANE_RESULT_FILE;
@@ -751,13 +766,19 @@ node -e '
 
 func prFeedbackCommitPushLines(message, push string) []string {
 	return []string{
-		"git add -A",
-		"if ! git diff --cached --quiet; then",
-		`  git commit -s -m "` + message + `"`,
+		"git add -A || exit $?",
+		"if git diff --cached --quiet; then",
+		"  :",
+		"else",
+		"  diff_status=$?",
+		`  [ "$diff_status" -eq 1 ] || exit "$diff_status"`,
+		`  git commit -s -m "` + message + `" || exit $?`,
 		"fi",
-		`FACTORY_CHECKOUT_HEAD=$(cat "$(git rev-parse --git-path superplane-checkout-head)")`,
-		`if [ "$(git rev-parse HEAD)" != "${FACTORY_CHECKOUT_HEAD}" ]; then`,
-		"  " + push,
+		`checkout_file=$(git rev-parse --git-path superplane-checkout-head) || exit $?`,
+		`FACTORY_CHECKOUT_HEAD=$(cat "$checkout_file") || exit $?`,
+		`head=$(git rev-parse HEAD) || exit $?`,
+		`if [ "$head" != "$FACTORY_CHECKOUT_HEAD" ]; then`,
+		"  " + push + " || exit $?",
 		"fi",
 	}
 }
