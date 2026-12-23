@@ -2391,6 +2391,8 @@ message ListTaskLabelsRequest {
   string search = 2;
   uint32 limit = 3;
   uint32 offset = 4;
+  // When set, return only this label. Ignore search and pagination.
+  string label_id = 5;
 }
 
 message ListTaskLabelsResponse {

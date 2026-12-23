@@ -16,13 +16,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function labelListResponse(data: api.FactoriesListTaskLabelsResponse) {
+  return { data, request: new Request("http://localhost"), response: new Response() };
+}
+
 it("keeps a saved label filter dormant until the organization enables task labels", async () => {
   const client = new QueryClient();
   const label = { id: "a", name: "Security" };
   const key = factoryQueryKeys.taskLabels("org", "workspace");
-  const fetch = vi.spyOn(api, "factoriesListTaskLabels").mockResolvedValue({
-    data: { labels: [label] },
-  } as Awaited<ReturnType<typeof api.factoriesListTaskLabels>>);
+  const fetch = vi.spyOn(api, "factoriesListTaskLabels").mockResolvedValue(labelListResponse({ labels: [label] }));
   window.localStorage.setItem("sp:work-orders:filters:workspace", JSON.stringify({ taskLabelIds: ["a"] }));
   const { result, rerender } = renderHook(() => useWorkspaceWorkOrderListState("org", "workspace"), {
     wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
@@ -43,6 +45,32 @@ it("keeps a saved label filter dormant until the organization enables task label
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a saved label skipped by pagination and clears a confirmed deleted label", async () => {
+  enabled = true;
+  const client = new QueryClient();
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({ id: `label-${i}`, name: `Label ${i}` }));
+  const skipped = { id: "skipped", name: "Skipped label" };
+  vi.spyOn(api, "factoriesListTaskLabels").mockImplementation(async ({ query }) => {
+    const id = query?.labelId;
+    // One label from the first page disappears before the second page loads.
+    const data = id
+      ? { labels: id === skipped.id ? [skipped] : [] }
+      : query?.offset === 0
+        ? { labels: firstPage, totalCount: 101 }
+        : { labels: [], totalCount: 100 };
+    return labelListResponse(data);
+  });
+  const storageKey = "sp:work-orders:filters:workspace";
+  window.localStorage.setItem(storageKey, JSON.stringify({ taskLabelIds: [skipped.id, "deleted"] }));
+
+  const { result } = renderHook(() => useWorkspaceWorkOrderListState("org", "workspace"), {
+    wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+  });
+
+  await waitFor(() => expect(result.current.filters.taskLabelIds).toEqual([skipped.id]));
+  expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toMatchObject({ taskLabelIds: [skipped.id] });
+});
+
 it("keeps other workspace filters when a selected label is deleted", async () => {
   enabled = true;
   const client = new QueryClient();
@@ -56,9 +84,9 @@ it("keeps other workspace filters when a selected label is deleted", async () =>
   vi.spyOn(api, "factoriesDeleteTaskLabel").mockResolvedValue({
     data: {},
   } as Awaited<ReturnType<typeof api.factoriesDeleteTaskLabel>>);
-  vi.spyOn(api, "factoriesListTaskLabels").mockResolvedValue({
-    data: { labels: [keep] },
-  } as Awaited<ReturnType<typeof api.factoriesListTaskLabels>>);
+  vi.spyOn(api, "factoriesListTaskLabels").mockImplementation(async ({ query }) =>
+    labelListResponse({ labels: query?.labelId ? [] : [keep] }),
+  );
   const storageKey = "sp:work-orders:filters:workspace";
   window.localStorage.setItem(storageKey, JSON.stringify({ taskLabelIds: ["a", "b"], lineIds: ["line"] }));
   const { result } = renderHook(

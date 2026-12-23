@@ -36,6 +36,17 @@ func ListTaskLabels(ctx context.Context, organizationID string, req *pb.ListTask
 	if err != nil {
 		return nil, factoryErrorToStatus(err, failure)
 	}
+	if req.GetLabelId() != "" {
+		labelID, err := uuid.Parse(req.GetLabelId())
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "invalid label id")
+		}
+		labels, err := workspace.ListTaskLabelsByID(db, labelID)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, failure)
+		}
+		return &pb.ListTaskLabelsResponse{Labels: serializeTaskLabels(labels), TotalCount: uint32(len(labels))}, nil
+	}
 	labels, count, err := workspace.ListTaskLabels(db, req.GetSearch(), int(req.GetLimit()), int(req.GetOffset()))
 	if err != nil {
 		return nil, factoryErrorToStatus(err, failure)

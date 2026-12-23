@@ -178,6 +178,15 @@ func (f *Factory) ListTaskLabels(tx *gorm.DB, search string, limit, offset int) 
 	return labels, count, err
 }
 
+func (f *Factory) ListTaskLabelsByID(tx *gorm.DB, labelID uuid.UUID) ([]FactoryTaskLabel, error) {
+	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
+		return nil, err
+	}
+	var labels []FactoryTaskLabel
+	err := tx.Where("factory_id = ? AND id = ?", f.ID, labelID).Find(&labels).Error
+	return labels, err
+}
+
 // DeleteTaskLabel removes a workspace label and records its removal on every
 // affected task. The foreign key cascades the deletion to the assignments.
 func (f *Factory) DeleteTaskLabel(db *gorm.DB, labelID uuid.UUID, actor TaskLabelActor) error {
