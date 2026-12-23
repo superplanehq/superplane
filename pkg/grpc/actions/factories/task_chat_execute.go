@@ -90,7 +90,7 @@ func prepareTaskChatStart(
 		}
 		return &stored, nil, nil
 	}
-	if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
+	if reason := chatStartBlock(tx, order, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
 		return nil, nil, grpcerrors.FailedPrecondition(nil, reason)
 	}
 	preview, err := order.PreviewTaskChatStart(tx, canvas.ID)
@@ -319,7 +319,7 @@ func runTaskChatStart(
 		(factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == canvas.ID) {
 		return nil, models.ErrTaskChatRequestConflict
 	}
-	if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
+	if reason := chatStartBlock(tx, order, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
 		return nil, grpcerrors.FailedPrecondition(nil, reason)
 	}
 	started := &taskChatStarted{}
@@ -377,7 +377,7 @@ func runTaskChatStart(
 		started.effects.Runs = append(started.effects.Runs, placement.Started.Run)
 	}
 	if placement.StartCanvas {
-		events, err := workersctx.CreateWorkOrderEventsOnCanvas(tx, factoryModel, order, canvas.ID)
+		events, err := startTaskChatCanvas(tx, factoryModel, order, canvas)
 		if err != nil {
 			return nil, err
 		}
@@ -406,6 +406,21 @@ func runTaskChatStart(
 		return nil, grpcerrors.FailedPrecondition(nil, "This automation did not start a run.")
 	}
 	return started, nil
+}
+
+func startTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, canvas *models.Canvas) ([]models.CanvasEvent, error) {
+	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
+	if models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID {
+		return workersctx.CreateWorkOrderEventsOnCanvas(tx, factoryModel, order, canvas.ID)
+	}
+	event, err := workersctx.StartTaskChatCustomAutomation(tx, factoryModel, canvas, order)
+	if err != nil || event == nil {
+		return nil, err
+	}
+	return []models.CanvasEvent{*event}, nil
 }
 
 func appendAdmittedRuns(effects *TaskChatEffects, admitted []*models.FactoryLineStepResult) {
@@ -462,6 +477,9 @@ func bindTaskChatRequest(tx *gorm.DB, chat *models.TaskChat, input taskChatStart
 	}
 	result, err := json.Marshal(map[string]string{"status": "accepted", "run_id": runID.String()})
 	if err != nil {
+		return err
+	}
+	if err := request.RecordRunInput(tx, runID); err != nil {
 		return err
 	}
 	request.RunID = &runID
@@ -577,11 +595,25 @@ func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string
 	return canvas, canvas.ID.String(), nil
 }
 
-func chatStartBlock(tx *gorm.DB, canvas *models.Canvas, inLine bool) string {
+func chatStartBlock(tx *gorm.DB, order *models.FactoryWorkOrder, canvas *models.Canvas, inLine bool) string {
 	if reason := automationRunBlock(tx, canvas); reason != "" {
 		return reason
 	}
 	if inLine {
+		return ""
+	}
+	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
+	if err != nil {
+		return "This automation is not ready to run."
+	}
+	if models.FactoryAppTemplateID(version.Nodes) == models.FactoryAppTemplateCustomAutomationID {
+		if !workersctx.CanStartTaskChatCustomAutomation(canvas, version) {
+			return "This automation does not start from the task chat."
+		}
+		preview, err := order.PreviewTaskChatStart(tx, canvas.ID)
+		if err != nil || preview == nil || (preview.StageKind == "" && (*canvas.ColumnKey != models.CanvasColumnKeyBacklog || order.State != models.FactoryWorkOrderStateDraft)) {
+			return "The task cannot move to this automation's stage."
+		}
 		return ""
 	}
 	_, triggers := canvasTaskRunContext(tx, canvas)

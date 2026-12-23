@@ -384,7 +384,7 @@ func TestRunnerRemovesOneArtifactByKeyOrTitle(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
-func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
+func TestPlanningRunnerCanEditArtifactsButCannotCloseTheDraft(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	server, session, factory, planningToken := mustPlanningRunnerSession(t, r)
@@ -423,20 +423,16 @@ func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	require.Len(t, otherArtifacts, 1)
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{"result":"rejected"}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	closed := decodeRunnerTask(t, rec.Body.Bytes())
-	assert.Equal(t, draft.ID.String(), closed.ID)
-	assert.Equal(t, "rejected", closed.Result)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	reloaded, err := factory.FindWorkOrder(db, draft.ID)
 	require.NoError(t, err)
-	assert.Equal(t, models.FactoryWorkOrderStateClosed, reloaded.State)
-	assert.Equal(t, models.FactoryWorkOrderResultManualRejected, reloaded.Result)
+	assert.Equal(t, models.FactoryWorkOrderStateDraft, reloaded.State)
 	untouched, err := factory.FindWorkOrder(db, other.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderStateDraft, untouched.State)
 	reloadedSession, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
-	assert.Equal(t, models.PlanningSessionStateEnded, reloadedSession.State)
+	assert.Equal(t, models.PlanningSessionStateRunning, reloadedSession.State)
 	planningRun, err := models.FindUnscopedCanvasRun(db, run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunStateStarted, planningRun.State)

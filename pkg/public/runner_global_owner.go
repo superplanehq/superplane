@@ -25,14 +25,18 @@ func (s *Server) runnerOwnerTarget(required runneraction.RunnerToolScope) ownerT
 		if !ok {
 			return nil, false
 		}
-		if scope.Flow == runneraction.RunnerFlowPlanning {
-			return s.legacyPlanningOwnerTarget(w, r, scope)
-		}
-		if runnerScopeAllowsClosedTask(required) {
-			return s.readableTaskOwnerTarget(w, r, scope)
-		}
-		return s.runnerTaskTarget(w, r, scope)
+		return s.resolveRunnerOwnerTarget(w, r, scope, required)
 	}
+}
+
+func (s *Server) resolveRunnerOwnerTarget(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope, required runneraction.RunnerToolScope) (*taskOwnerTarget, bool) {
+	if scope.Flow == runneraction.RunnerFlowPlanning {
+		return s.legacyPlanningOwnerTarget(w, r, scope)
+	}
+	if runnerScopeAllowsClosedTask(required) {
+		return s.readableTaskOwnerTarget(w, r, scope)
+	}
+	return s.runnerTaskTarget(w, r, scope)
 }
 
 // Planning runner credentials issued before the task chat cutover keep their

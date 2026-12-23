@@ -87,11 +87,8 @@ func staleTaskChatCardIDs(tx *gorm.DB, factoryModel *models.Factory, order *mode
 	if len(proposed) == 0 {
 		return nil, nil
 	}
-	// A later action or question means the assistant has moved on.
-	var latest int64
-	if err := tx.Model(&models.TaskChatMessage{}).
-		Where("chat_id = ? AND kind IN ?", chatID, []string{models.TaskChatMessageAction, models.TaskChatMessageQuestion}).
-		Select("COALESCE(MAX(sequence), 0)").Scan(&latest).Error; err != nil {
+	latest, err := latestTaskChatCardSequence(tx, chatID)
+	if err != nil {
 		return nil, err
 	}
 	stale := []uuid.UUID{}
@@ -113,6 +110,14 @@ func staleTaskChatCardIDs(tx *gorm.DB, factoryModel *models.Factory, order *mode
 		}
 	}
 	return stale, nil
+}
+
+func latestTaskChatCardSequence(tx *gorm.DB, chatID uuid.UUID) (int64, error) {
+	var latest int64
+	err := tx.Model(&models.TaskChatMessage{}).
+		Where("chat_id = ? AND kind IN ?", chatID, []string{models.TaskChatMessageAction, models.TaskChatMessageQuestion}).
+		Select("COALESCE(MAX(sequence), 0)").Scan(&latest).Error
+	return latest, err
 }
 
 func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.SendTaskChatMessageRequest) (*pb.SendTaskChatMessageResponse, error) {
@@ -246,7 +251,7 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		if err != nil {
 			return err
 		}
-		instructions, revision, err := taskChatRunRetryInput(tx, chat.ID, runID)
+		instructions, revision, err := taskChatRunRetryInput(tx, chat.ID, run)
 		if err != nil {
 			return err
 		}
@@ -269,7 +274,13 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 
 // taskChatRunRetryInput returns the instructions and revision that started
 // the run from the chat. A run the chat did not start has neither.
-func taskChatRunRetryInput(tx *gorm.DB, chatID, runID uuid.UUID) (string, datatypes.JSON, error) {
+func taskChatRunRetryInput(tx *gorm.DB, chatID uuid.UUID, run *models.CanvasRun) (string, datatypes.JSON, error) {
+	if run.FactoryContext != nil {
+		if input := run.FactoryContext.Data().TaskChatInput; input != nil {
+			return input.Instructions, input.Revision, nil
+		}
+	}
+	runID := run.ID
 	var request models.TaskChatRunRequest
 	result := tx.Where("chat_id = ? AND run_id = ?", chatID, runID).Order("created_at DESC").Limit(1).Find(&request)
 	if result.Error != nil {
@@ -279,7 +290,7 @@ func taskChatRunRetryInput(tx *gorm.DB, chatID, runID uuid.UUID) (string, dataty
 		return request.Instructions, request.Revision, nil
 	}
 	var message models.TaskChatMessage
-	result = tx.Where("chat_id = ? AND kind = ? AND data->>'run_id' = ?", chatID, models.TaskChatMessageAction, runID.String()).
+	result = tx.Where("chat_id = ? AND kind = ? AND data->>'type' = ? AND data->>'run_id' = ?", chatID, models.TaskChatMessageAction, models.TaskChatActionStartAutomation, runID.String()).
 		Order("sequence DESC").Limit(1).Find(&message)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return "", nil, result.Error
@@ -287,15 +298,6 @@ func taskChatRunRetryInput(tx *gorm.DB, chatID, runID uuid.UUID) (string, dataty
 	var card taskChatCard
 	if err := json.Unmarshal(message.Data, &card); err != nil {
 		return "", nil, err
-	}
-	if card.RequestID != "" {
-		stored, err := findTaskChatRequest(tx, chatID, card.RequestID)
-		if err == nil {
-			return card.Instructions, stored.Revision, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", nil, err
-		}
 	}
 	return card.Instructions, nil, nil
 }
@@ -336,7 +338,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if optionErr != nil {
 			return optionErr
 		}
-		if option.Action != nil {
+		if models.TaskChatQuestionHasActions(message) {
 			if err := order.LockTaskChatExecution(tx); err != nil {
 				return err
 			}
@@ -344,33 +346,35 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if err := chat.LockForUpdate(tx); err != nil {
 			return err
 		}
+		if option.Action != nil {
+			if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
+				return err
+			}
+		}
 		prompt := models.QuestionPrompt(message, questionIndex)
 		answerText := "Question: " + prompt + "\nAnswer: " + option.Label
 		closed, err := models.AnswerTaskChatQuestion(tx, message, questionIndex, option.Label, userID)
 		if err != nil {
 			return err
 		}
-		if option.Action == nil {
-			data := datatypes.JSON([]byte(`{}`))
-			if !closed {
-				data = datatypes.JSON([]byte(`{"hold":true}`))
-			}
-			if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
-				Kind:         models.TaskChatMessageAnswer,
-				Text:         answerText,
-				Data:         data,
-				AuthorUserID: &userID,
-				SourceID:     &message.ID,
-				Delivered:    false,
-			}); err != nil {
-				return err
-			}
-			if !closed {
-				return nil
-			}
-			if err := models.ReleaseHeldTaskChatAnswers(tx, chat.ID, message.ID); err != nil {
-				return err
-			}
+		var data datatypes.JSON
+		if !closed {
+			data = datatypes.JSON(`{"hold":true}`)
+		}
+		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageAnswer, Text: answerText, Data: data,
+			AuthorUserID: &userID, SourceID: &message.ID,
+		}); err != nil || !closed {
+			return err
+		}
+		if err := models.ReleaseHeldTaskChatAnswers(tx, chat.ID, message.ID); err != nil {
+			return err
+		}
+		selected, err := models.SelectedTaskChatQuestionAction(message)
+		if err != nil {
+			return err
+		}
+		if selected == nil {
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 			if wakeErr != nil && !taskChatBillingBlocked(wakeErr) {
 				return wakeErr
@@ -383,13 +387,10 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 			effects = &TaskChatEffects{Events: woke}
 			return nil
 		}
-		if err := requireTaskChatPermission(ctx, deps, userID, orgID, "work_orders", "update"); err != nil {
+		if err := requireTaskChatPermission(ctx, deps, selected.Actor, orgID, "work_orders", "update"); err != nil {
 			return err
 		}
 		if err := assertTaskChatBilling(tx, orgID); err != nil {
-			return err
-		}
-		if err := models.ReleaseHeldTaskChatAnswers(tx, chat.ID, message.ID); err != nil {
 			return err
 		}
 		if err := tx.Model(&models.TaskChatMessage{}).Where(
@@ -398,35 +399,25 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		).Update("delivered", true).Error; err != nil {
 			return err
 		}
-		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, questionIndex, option.Label)
+		answers, err := taskChatCollectedAnswers(tx, chat.ID, message.ID)
+		if err != nil {
+			return err
+		}
+		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, selected.Index, selected.Label)
 		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
-			Automation:   option.Action.Automation,
-			Instructions: optionRunInstructions(option.Action.Instructions, taskChatCollectedAnswers(tx, chat.ID, message.ID, answerText)),
-			Revision:     option.Action.Revision,
+			Automation:   selected.Action.Automation,
+			Instructions: optionRunInstructions(selected.Action.Instructions, answers),
+			Revision:     selected.Action.Revision,
 			RequestID:    requestID,
 			Intent:       models.TaskChatActionIntentExplicit,
 			OriginID:     message.ID,
-			Actor:        userID,
+			Actor:        selected.Actor,
 			NamedByUser:  true,
 		})
 		if startErr != nil {
 			return startErr
 		}
-		if _, replay, linkErr := taskChatLinkedActionMessage(tx, chat, requestID); linkErr != nil {
-			return linkErr
-		} else if replay {
-			effects = startEffects
-			return nil
-		}
-		if _, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
-			Kind:         models.TaskChatMessageAnswer,
-			Text:         answerText,
-			AuthorUserID: &userID,
-			Delivered:    true,
-		}); err != nil {
-			return err
-		}
-		if _, _, err := storeTaskChatStartCard(tx, chat, card, userID, requestID); err != nil {
+		if _, _, err := storeTaskChatStartCard(tx, chat, card, selected.Actor, requestID); err != nil {
 			return err
 		}
 		effects = startEffects
@@ -443,22 +434,19 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 	return &pb.AnswerTaskChatQuestionResponse{Chat: body}, nil
 }
 
-func taskChatCollectedAnswers(tx *gorm.DB, chatID, questionID uuid.UUID, current string) string {
+func taskChatCollectedAnswers(tx *gorm.DB, chatID, questionID uuid.UUID) (string, error) {
 	var earlier []models.TaskChatMessage
 	if err := tx.Where("chat_id = ? AND source_message_id = ? AND kind = ?", chatID, questionID, models.TaskChatMessageAnswer).
-		Order("sequence ASC").Find(&earlier).Error; err != nil || len(earlier) == 0 {
-		return current
+		Order("sequence ASC").Find(&earlier).Error; err != nil {
+		return "", err
 	}
-	lines := make([]string, 0, len(earlier)+1)
+	lines := make([]string, 0, len(earlier))
 	for _, answer := range earlier {
 		if text := strings.TrimSpace(answer.Text); text != "" {
 			lines = append(lines, text)
 		}
 	}
-	if text := strings.TrimSpace(current); text != "" {
-		lines = append(lines, text)
-	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
 }
 
 func ConfirmTaskChatAction(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ConfirmTaskChatActionRequest) (*pb.ConfirmTaskChatActionResponse, error) {
@@ -532,14 +520,22 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			started = &TaskChatEffects{Events: woke}
 			return nil
 		}
-		if len(card.Choices) > 0 && !slices.Contains(card.Choices, choice) {
-			return models.ErrTaskChatChoiceRequired
-		}
-		fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
+		latest, err := latestTaskChatCardSequence(tx, chat.ID)
 		if err != nil {
 			return err
 		}
-		if fresh != card.Fingerprint {
+		stale := message.Sequence < latest
+		if !stale {
+			if len(card.Choices) > 0 && !slices.Contains(card.Choices, choice) {
+				return models.ErrTaskChatChoiceRequired
+			}
+			fresh, err := recomputeTaskChatCard(tx, factoryModel, order, &card)
+			if err != nil {
+				return err
+			}
+			stale = fresh != card.Fingerprint
+		}
+		if stale {
 			card.State = models.TaskChatActionExpired
 			if err := saveTaskChatCard(tx, &message, &card); err != nil {
 				return err

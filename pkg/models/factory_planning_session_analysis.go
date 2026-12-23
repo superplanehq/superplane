@@ -203,7 +203,7 @@ func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact fu
 		if err != nil {
 			return err
 		}
-		stored, err := planningSpecMarkdownForStorage(inner, order, markdown)
+		stored, err := order.PlanningSpecMarkdownForStorage(inner, markdown)
 		if err != nil {
 			return err
 		}
@@ -229,12 +229,12 @@ func unwrapPlanningMarkdown(body string) string {
 	return decoded
 }
 
-func planningSpecMarkdownForStorage(tx *gorm.DB, order *FactoryWorkOrder, markdown string) (string, error) {
-	restored, err := RestoreFileRefs(tx, order.OrganizationID, order.FactoryID, order.ID, markdown)
+func (o *FactoryWorkOrder) PlanningSpecMarkdownForStorage(tx *gorm.DB, markdown string) (string, error) {
+	restored, err := RestoreFileRefs(tx, o.OrganizationID, o.FactoryID, o.ID, markdown)
 	if err != nil {
 		return "", err
 	}
-	return appendMissingDescriptionFileRefs(tx, order, restored)
+	return appendMissingDescriptionFileRefs(tx, o, restored)
 }
 
 func appendMissingDescriptionFileRefs(tx *gorm.DB, order *FactoryWorkOrder, spec string) (string, error) {
@@ -932,6 +932,9 @@ func (f *Factory) AttachPlanningRun(tx *gorm.DB, params AttachAnalysisSessionPar
 		return err
 	}
 	if err := order.RecordRefinementRun(tx, params.CanvasRunID); err != nil {
+		return err
+	}
+	if err := markAnalysisSessionRuns(tx, f.OrganizationID, params.CanvasRunID); err != nil {
 		return err
 	}
 	override := ""

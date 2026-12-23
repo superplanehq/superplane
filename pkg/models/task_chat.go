@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -751,6 +752,24 @@ func (c *TaskChat) AttachmentsForMessages(tx *gorm.DB, messageIDs []uuid.UUID) (
 	var attachments []TaskChatAttachment
 	err := tx.Where("message_id IN ?", messageIDs).Order("created_at ASC").Find(&attachments).Error
 	return attachments, err
+}
+
+// TurnAttachmentIDs returns ready task files up to the current turn. A new
+// runner needs earlier files too; a runner in wait already has those files.
+func (c *TaskChat) TurnAttachmentIDs(tx *gorm.DB, originID uuid.UUID, opening bool) ([]uuid.UUID, error) {
+	query := tx.Model(&TaskChatAttachment{}).
+		Joins("JOIN task_chat_messages m ON m.id = task_chat_attachments.message_id").
+		Joins("JOIN task_chat_messages origin ON origin.chat_id = m.chat_id AND origin.id = ? AND m.sequence <= origin.sequence", originID).
+		Joins("JOIN files f ON f.id = task_chat_attachments.file_id").
+		Where("m.chat_id = ? AND m.kind = ?", c.ID, TaskChatMessageUser).
+		Where("f.organization_id = ? AND f.factory_id = ? AND f.work_order_id = ? AND f.scope = ? AND f.purpose = ? AND f.state = ?",
+			c.OrganizationID, c.FactoryID, c.WorkOrderID, blob.ScopeTask, FilePurposeAttachment, FileStateReady)
+	if !opening {
+		query = query.Where("m.delivered = false")
+	}
+	var ids []uuid.UUID
+	err := query.Order("m.sequence, task_chat_attachments.created_at").Pluck("task_chat_attachments.file_id", &ids).Error
+	return ids, err
 }
 
 func (c *TaskChat) AddAttachment(tx *gorm.DB, messageID, fileID uuid.UUID, filename, contentType string) error {

@@ -42,6 +42,49 @@ func TestPlanningOnADraftLeavesStartFree(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderStateOpen, started.State)
 }
 
+func TestChatStartsTheSelectedImplementColumnAutomation(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, order, _, _ := planningChatLine(t, r)
+	repo, branch := "acme/app", "main"
+	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repo, DefaultBranch: &branch, VCSIntegrationID: &integrationID}))
+	ctx := taskChatUserContext(t, r)
+	deps := taskChatDeps(r)
+	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), ColumnKey: models.CanvasColumnKeyImplement, Name: "Inspect task",
+		Settings: &pb.FactoryCustomAutomation_Settings{
+			StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
+			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
+			Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Read the task"}},
+		},
+	})
+	require.NoError(t, err)
+	canvasID := created.GetCustomAutomation().GetAutomation().GetId()
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	canRun := false
+	for _, view := range views {
+		canRun = canRun || (view.CanvasID == canvasID && view.CanRun)
+	}
+	require.True(t, canRun)
+	var result map[string]any
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, _, err = StartTaskChatAutomationFromRunner(ctx, deps, tx, factory, order, RunnerTaskChatStart{
+			CanvasID: uuid.MustParse(canvasID), RequestID: "inspect", OriginID: uuid.New(), Actor: r.User, Intent: models.TaskChatActionIntentExplicit,
+		})
+		return err
+	}))
+	require.Equal(t, "accepted", result["status"])
+	run, err := models.FindUnscopedCanvasRun(db, uuid.MustParse(result["run_id"].(string)))
+	require.NoError(t, err)
+	assert.Equal(t, canvasID, run.WorkflowID.String())
+}
+
 func TestPlanningCancelsAnOpenTraversal(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

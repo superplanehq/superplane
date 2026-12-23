@@ -121,7 +121,17 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
-	if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
+	restrictedTask := false
+	if scope.Flow == RunnerFlowTask {
+		restrictedTask, err = models.IsAnalysisSessionRun(db, scope.OrganizationID, scope.CanvasRunID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if restrictedTask {
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeOwnerWrite, ScopeTasksRead,
+			ScopeChecksRead, ScopeChecksWrite, ScopeArtifactsRead, ScopeArtifactsWrite, ScopeChatAsk, ScopeChatPost}
+	} else if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
 		// Keep writes on the publication endpoints that redact subscription credentials.
 		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
 	} else {
@@ -130,7 +140,7 @@ func resolveRunnerScope(
 	if len(scope.IntegrationBindings) > 0 {
 		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
 	}
-	if scope.Flow == RunnerFlowTask {
+	if scope.Flow == RunnerFlowTask && !restrictedTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)
 		scope.Scopes = append(scope.Scopes, publishedGitHubPullRequestScopes(db, scope)...)

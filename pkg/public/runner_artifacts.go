@@ -550,7 +550,7 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	markdown := redact(strings.TrimSpace(body.Body))
+	markdown := strings.TrimSpace(body.Body)
 	title := redact(strings.TrimSpace(body.Title))
 	key := redact(strings.TrimSpace(body.Key))
 	if markdown == "" {
@@ -574,6 +574,15 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
 		return
 	}
+	if storedKey == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() {
+		markdown, err = artifactContext.Order.PlanningSpecMarkdownForStorage(db, markdown)
+		if err != nil {
+			logger.WithError(err).Warn("failed to normalize plan attachments")
+			http.Error(w, "Could not prepare plan attachments", http.StatusInternalServerError)
+			return
+		}
+	}
+	markdown = redact(markdown)
 	if strings.HasPrefix(key, "spec:") {
 		title = "plan.md"
 	}
@@ -690,8 +699,8 @@ func writeArtifactVersionConflict(w http.ResponseWriter, artifact *models.Factor
 	payload := map[string]any{"version": version}
 	if artifact != nil {
 		payload["artifact_id"] = artifact.ID.String()
-		if len(artifact.Data) > 0 {
-			payload["content"] = json.RawMessage(artifact.Data)
+		if data := artifact.ReadableData(); len(data) > 0 {
+			payload["content"] = json.RawMessage(data)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

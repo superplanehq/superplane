@@ -35,6 +35,7 @@ var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 type FactoryRunContext struct {
 	CursorChoices   map[string]CursorChoice `json:"cursorChoices,omitempty"`
 	PlanningSession bool                    `json:"planningSession,omitempty"`
+	TaskChatInput   *TaskChatRunInput       `json:"taskChatInput,omitempty"`
 	FactoryID       string                  `json:"factoryId"`
 	LineID          string                  `json:"lineId,omitempty"`
 	StageKey        string                  `json:"stageKey"`

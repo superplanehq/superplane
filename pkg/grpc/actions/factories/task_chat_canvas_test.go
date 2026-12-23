@@ -10,8 +10,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"gorm.io/datatypes"
 
+	eebilling "github.com/superplanehq/superplane/ee/billing"
+	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -28,14 +33,14 @@ func TestEnsureTaskChatCanvasAppliesLaterInstructions(t *testing.T) {
 	}
 	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-user-id", r.User.String()))
 
-	first, err := ensureTaskChatCanvas(ctx, deps, db, factory)
+	first, err := ensureTaskChatCanvas(t.Context(), deps, db, factory)
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil, first)
 
 	require.NoError(t, saveFactoryAssistant(db, factory, &factoryAssistantBlock{
 		Instructions: "Prefer short answers.",
 	}))
-	second, err := ensureTaskChatCanvas(t.Context(), deps, db, factory)
+	second, err := ensureTaskChatCanvas(ctx, deps, db, factory)
 	require.NoError(t, err)
 	assert.Equal(t, first, second)
 
@@ -72,4 +77,29 @@ func TestAssistantCanvasRefreshesWhenTheIntegrationChanges(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "old-account")
 	assert.NotContains(t, string(raw), "old-provider")
+}
+
+func TestCursorWorkspaceStartsChatWithASupportedAssistant(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Cursor assistant")
+	enabled := true
+	harness := models.FactoryOnboardingAgentHarnessCursor
+	provider := string(models.SubscriptionProviderCursor)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled, AgentHarness: &harness, MemberSubscriptionProvider: &provider}))
+	_, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: "Summarize this task",
+	})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, chat.CanvasRunID)
+	require.NotNil(t, chat.CanvasID)
+	node, err := models.FindCanvasNode(db, *chat.CanvasID, taskChatAgentNodeID)
+	require.NoError(t, err)
+	assert.Equal(t, models.SuperPlaneRunnerComponent, node.ComponentName())
 }

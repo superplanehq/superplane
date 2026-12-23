@@ -54,6 +54,23 @@ func FindRefinementWorkOrder(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOrder, e
 	return &order, nil
 }
 
+// IsTaskPlanningRun distinguishes Planning from other linked column runs.
+func IsTaskPlanningRun(tx *gorm.DB, workOrderID, runID uuid.UUID) (bool, error) {
+	order, err := FindRefinementWorkOrder(tx, runID)
+	if errors.Is(err, ErrFactoryWorkOrderNotFound) {
+		return false, nil
+	}
+	if err != nil || order.ID != workOrderID {
+		return false, err
+	}
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if err != nil || run.NodeID != FactoryAppBacklogTriggerID {
+		return false, err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
+	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges), err
+}
+
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older
 // runs have no model snapshot, so keep their original history unchanged.
 func (o *FactoryWorkOrder) ListRefinementAttempts(tx *gorm.DB) ([]FactoryWorkOrderExecutionRecord, error) {

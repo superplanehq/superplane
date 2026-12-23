@@ -286,13 +286,12 @@ func buildSuperPlaneTask(
 		WorkingDirectory:        spec.WorkingDirectory,
 		ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	}
-	planning := runner.HasPlanningSessionToken(environment)
 	task := openrouter.ApplyPlanningFollowUp(
-		openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, planning),
+		openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, runner.HasConversationWait(environment)),
 		environment,
 		openRouterSpec,
 	)
-	if planning {
+	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
 	}
 	return task.Commands, task.Files

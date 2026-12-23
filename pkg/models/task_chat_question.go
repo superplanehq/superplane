@@ -49,12 +49,14 @@ func NormalizeTaskChatQuestions(questions []TaskChatQuestionInput) ([]TaskChatQu
 		return nil, ErrTaskChatQuestionInvalid
 	}
 	normalized := make([]TaskChatQuestionInput, 0, len(questions))
+	actionQuestionSeen := false
 	for _, question := range questions {
 		prompt := strings.TrimSpace(question.Prompt)
 		if prompt == "" {
 			return nil, ErrTaskChatQuestionInvalid
 		}
 		options := make([]TaskChatQuestionOption, 0, len(question.Options))
+		hasAction := false
 		for _, option := range question.Options {
 			label := strings.TrimSpace(option.Label)
 			if label == "" {
@@ -65,6 +67,7 @@ func NormalizeTaskChatQuestions(questions []TaskChatQuestionInput) ([]TaskChatQu
 			}
 			item := TaskChatQuestionOption{Label: label}
 			if option.Action != nil {
+				hasAction = true
 				actionType := strings.TrimSpace(option.Action.Type)
 				automation := strings.TrimSpace(option.Action.Automation)
 				instructions := strings.TrimSpace(option.Action.Instructions)
@@ -80,6 +83,10 @@ func NormalizeTaskChatQuestions(questions []TaskChatQuestionInput) ([]TaskChatQu
 			}
 			options = append(options, item)
 		}
+		if hasAction && actionQuestionSeen {
+			return nil, ErrTaskChatQuestionInvalid
+		}
+		actionQuestionSeen = actionQuestionSeen || hasAction
 		if len(options) == 0 {
 			return nil, ErrTaskChatQuestionInvalid
 		}
@@ -218,6 +225,9 @@ func ChosenQuestionOption(message *TaskChatMessage, index int, label string) (Ta
 	if err != nil {
 		return TaskChatQuestionOption{}, err
 	}
+	if payload.State != "" && payload.State != TaskChatQuestionOpen {
+		return TaskChatQuestionOption{}, ErrTaskChatQuestionClosed
+	}
 	if index < 0 || index >= len(payload.Questions) {
 		return TaskChatQuestionOption{}, ErrTaskChatQuestionInvalid
 	}
@@ -245,6 +255,50 @@ func QuestionPrompt(message *TaskChatMessage, index int) string {
 		return message.Text
 	}
 	return payload.Questions[index].Prompt
+}
+
+func TaskChatQuestionHasActions(message *TaskChatMessage) bool {
+	payload, err := decodeTaskChatQuestions(message)
+	if err != nil {
+		return false
+	}
+	for _, question := range payload.Questions {
+		for _, option := range question.Options {
+			if option.Action != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type TaskChatSelectedQuestionAction struct {
+	Action *TaskChatOptionAction
+	Index  int
+	Label  string
+	Actor  uuid.UUID
+}
+
+func SelectedTaskChatQuestionAction(message *TaskChatMessage) (*TaskChatSelectedQuestionAction, error) {
+	payload, err := decodeTaskChatQuestions(message)
+	if err != nil {
+		return nil, err
+	}
+	var selected *TaskChatSelectedQuestionAction
+	for i, question := range payload.Questions {
+		for _, option := range question.Options {
+			if option.Action == nil || option.Label != question.Answer {
+				continue
+			}
+			actor, err := uuid.Parse(question.AnsweredBy)
+			if err != nil || selected != nil {
+				return nil, ErrTaskChatQuestionInvalid
+			}
+			selected = &TaskChatSelectedQuestionAction{Action: option.Action, Index: i, Label: option.Label, Actor: actor}
+			break
+		}
+	}
+	return selected, nil
 }
 
 // AnswerTaskChatQuestion records one answer and keeps every other field in
@@ -308,6 +362,7 @@ func AnswerTaskChatQuestion(tx *gorm.DB, message *TaskChatMessage, index int, la
 	if err := tx.Model(&locked).Update("data", datatypes.JSON(encoded)).Error; err != nil {
 		return false, err
 	}
+	message.Data = datatypes.JSON(encoded)
 	return closed, nil
 }
 
@@ -413,9 +468,6 @@ func decodeTaskChatQuestions(message *TaskChatMessage) (storedTaskChatQuestions,
 		if err := json.Unmarshal(message.Data, &payload); err != nil {
 			return storedTaskChatQuestions{}, err
 		}
-	}
-	if payload.State != "" && payload.State != TaskChatQuestionOpen {
-		return storedTaskChatQuestions{}, ErrTaskChatQuestionClosed
 	}
 	return payload, nil
 }

@@ -62,7 +62,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 		if stageKey == "" && canvas.ColumnKey != nil {
 			stageKey = *canvas.ColumnKey
 		}
-		block := chatStartBlock(tx, canvas, inLine)
+		block := chatStartBlock(tx, order, canvas, inLine)
 		view := TaskChatAutomationView{
 			ManifestID:   manifestByCanvas[canvas.ID],
 			CanvasID:     canvas.ID.String(),
@@ -468,12 +468,14 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 			if err != nil {
 				return nil, err
 			}
-			if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
+			if reason := chatStartBlock(tx, order, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
 				return nil, errors.New(canvas.Name + ": " + reason)
 			}
-			if _, _, err := models.NormalizeTaskChatRevision(tx, order, option.Action.Revision); err != nil {
+			revision, _, err := models.NormalizeTaskChatRevision(tx, order, option.Action.Revision)
+			if err != nil {
 				return nil, err
 			}
+			option.Action.Revision = revision
 		}
 	}
 	automationID := ""

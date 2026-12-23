@@ -207,6 +207,10 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 		require.Equal(t, runner.RunnerFlowTask, scope.Flow)
 		require.NotEqual(t, uuid.Nil, scope.WorkOrderID)
 		require.True(t, scope.HasScope(runner.ScopeArtifactsWrite))
+		require.True(t, scope.HasScope(runner.ScopeChecksWrite))
+		require.True(t, scope.HasScope(runner.ScopeChatAsk))
+		require.False(t, scope.HasScope(runner.ScopePullRequestsWrite))
+		require.True(t, spec.IsolateRefinementEnv)
 	})
 	factory, stale := dispatch(t, "onWebhook", other.ID.String())
 	claimStale := start(t, stale)
@@ -305,6 +309,7 @@ func emitCursorAutomation(t *testing.T, db *gorm.DB, factory *models.Factory, ac
 		})
 	}
 	if trigger == "onWorkOrder" {
+		nodes[0].NodeID = models.FactoryAppBacklogTriggerID
 		nodes[0].Metadata = datatypes.NewJSONType(models.FactoryAppTemplateMetadata("backlog", 1))
 		nodes[1].Metadata = datatypes.NewJSONType(map[string]any{})
 	}

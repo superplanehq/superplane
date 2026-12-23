@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/blob"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -43,15 +44,38 @@ func (s *Server) taskChatRedactor(r *http.Request, scope *runneraction.RunnerSco
 	return runneraction.NewOutputRedactor(api.TaskPayload{}, bearerToken(r.Header.Get("Authorization")))
 }
 
-func redactTaskChatQuestions(questions []models.TaskChatQuestionInput, redact func(string) string) {
+func redactTaskChatQuestions(questions []models.TaskChatQuestionInput, redact func(string) string) error {
 	for i := range questions {
 		question := &questions[i]
 		question.Prompt = redact(question.Prompt)
 		question.RecommendedOption = redact(question.RecommendedOption)
 		for j := range question.Options {
-			question.Options[j].Label = redact(question.Options[j].Label)
+			option := &question.Options[j]
+			option.Label = redact(option.Label)
+			if option.Action != nil {
+				option.Action.Instructions = redact(option.Action.Instructions)
+				if redact(option.Action.Automation) != option.Action.Automation {
+					return models.ErrTaskChatQuestionInvalid
+				}
+				if err := validateTaskChatRevisionRedaction(option.Action.Revision, redact); err != nil {
+					return err
+				}
+			}
 		}
 	}
+	return nil
+}
+
+// Reject a credential in a revision instead of changing which ref will run.
+func validateTaskChatRevisionRedaction(revision datatypes.JSON, redact func(string) string) error {
+	text, err := models.TaskChatRevisionText(revision)
+	if err != nil {
+		return err
+	}
+	if redact(text) != text {
+		return models.ErrTaskChatRevision
+	}
+	return nil
 }
 
 func (s *Server) handleRunnerTaskChatAutomations(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +132,19 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
 		return
 	}
+	redact, ok := s.requireRunnerPublicationRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if redact(body.RequestID) != body.RequestID || redact(body.Automation) != body.Automation || redact(body.ManifestID) != body.ManifestID {
+		http.Error(w, "Invalid request or automation ID", http.StatusBadRequest)
+		return
+	}
+	if err := validateTaskChatRevisionRedaction(datatypes.JSON(body.Revision), redact); err != nil {
+		writeTaskChatActionError(w, err)
+		return
+	}
+	body.Instructions = redact(body.Instructions)
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -179,7 +216,14 @@ func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request)
 	if err == nil {
 		name = canvas.Name
 	}
-	redactTaskChatQuestions(body.Questions, s.taskChatRedactor(r, scope))
+	redact, ok := s.requireRunnerPublicationRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := redactTaskChatQuestions(body.Questions, redact); err != nil {
+		writeTaskChatActionError(w, err)
+		return
+	}
 	message, err := factoryactions.AskTaskChatUser(db, order, scope.CanvasRunID, name, body.Questions)
 	if err != nil {
 		writeTaskChatActionError(w, err)
@@ -463,10 +507,16 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 			if err != nil {
 				continuation = message.Text
 			}
+			files, err := runneraction.TaskChatTurnAttachments(r.Context(), db, chat, message.ID, false, blob.DispatchDownloadTTL(0))
+			if err != nil {
+				http.Error(w, "Could not load chat attachments", http.StatusInternalServerError)
+				return
+			}
 			if err := writeJSON(w, http.StatusOK, map[string]any{
 				"status":       "message",
 				"text":         message.Text,
 				"continuation": continuation,
+				"files":        runneraction.NewAttachmentManifest(files).Files,
 			}); err != nil {
 				return
 			}

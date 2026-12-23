@@ -69,7 +69,8 @@ func emitWorkOrderCreated(
 	refinementEnabledOverride *bool,
 	customOnly bool,
 ) ([]models.CanvasEvent, error) {
-	if factoryModel.OnboardingConfigValue().CodexSubscription {
+	isCursorAssistant := factoryModel.AssistantCanvasID != nil && onlyCanvas == *factoryModel.AssistantCanvasID && factoryModel.SubscriptionProvider() == models.SubscriptionProviderCursor
+	if !isCursorAssistant && factoryModel.OnboardingConfigValue().CodexSubscription {
 		owners, err := order.ListAssignees(tx)
 		if err != nil {
 			return nil, err

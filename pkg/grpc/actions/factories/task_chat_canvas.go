@@ -9,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/pkg/yaml"
@@ -53,6 +55,16 @@ func ensureTaskChatCanvas(ctx context.Context, deps IntakeDependencies, tx *gorm
 	if err != nil {
 		return uuid.Nil, err
 	}
+	if _, ok := authentication.GetUserIdFromMetadata(ctx); !ok {
+		owners, err := models.ListOrganizationOwners(tx, factoryModel.OrganizationID)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if len(owners) == 0 {
+			return uuid.Nil, grpcerrors.FailedPrecondition(nil, "The workspace needs an owner to create the task assistant.")
+		}
+		ctx = authentication.SetUserIdInMetadata(ctx, owners[0].ID.String())
+	}
 	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
 		tx,
@@ -85,6 +97,16 @@ func assistantAgent(tx *gorm.DB, factoryModel *models.Factory) *intakeAgent {
 	base := resolveIntakeAgent(tx, factoryModel)
 	component := assistantComponent(factoryModel.AssistantConfig().Agent)
 	model := strings.TrimSpace(factoryModel.AssistantConfig().Model)
+	if base != nil && base.Component == models.CursorRunnerComponent {
+		// Cursor does not support assistant replies or waiting for the next turn.
+		base = fillCustomProviderModel(tx, factoryModel, intakeAgentFromInstallations(tx, factoryModel))
+		if base == nil {
+			base = &intakeAgent{Component: models.SuperPlaneRunnerComponent}
+		}
+		if component == "" {
+			return base
+		}
+	}
 	if component == "" {
 		if base == nil || model == "" {
 			return base

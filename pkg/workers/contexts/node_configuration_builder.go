@@ -117,7 +117,7 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 		return nil, err
 	}
 	if captured {
-		return resolved, nil
+		return b.applyTaskChatInstructions(resolved)
 	}
 	if b.nodeID == "refine-task" {
 		resolved, err = b.applyRefinementModel(resolved)

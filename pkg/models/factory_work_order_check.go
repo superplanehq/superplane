@@ -313,16 +313,8 @@ func (o *FactoryWorkOrder) planningAutomationRun(tx *gorm.DB, params []FactoryWo
 			return false
 		}
 	}
-	order, err := FindRefinementWorkOrder(tx, runID)
-	if err != nil || order.ID != o.ID {
-		return false
-	}
-	run, err := FindUnscopedCanvasRun(tx, runID)
-	if err != nil || run.NodeID != FactoryAppBacklogTriggerID {
-		return false
-	}
-	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
-	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges)
+	planning, err := IsTaskPlanningRun(tx, o.ID, runID)
+	return err == nil && planning
 }
 
 func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {

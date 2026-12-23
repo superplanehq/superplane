@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 )
 
 func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask, orgID uuid.UUID) *runner.StoredRunnerTaskPayload {
@@ -34,11 +36,21 @@ func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, sco
 	return redact, true
 }
 
+func (s *Server) requireRunnerPublicationRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope) (func(string) string, bool) {
+	redact := s.loadRunnerRedactor(r, scope)
+	if redact == nil {
+		http.Error(w, "Cannot verify credential protection for this publication", http.StatusForbidden)
+		return nil, false
+	}
+	return redact, true
+}
+
 func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope) func(string) string {
 	if scope.RunnerTaskID == uuid.Nil {
 		return nil
 	}
-	task, err := models.FindRunnerTask(database.DB(r.Context()), scope.RunnerTaskID)
+	db := database.DB(r.Context())
+	task, err := models.FindRunnerTask(db, scope.RunnerTaskID)
 	if err != nil {
 		return nil
 	}
@@ -46,5 +58,21 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope) 
 	if spec == nil || (!spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)) {
 		return nil
 	}
-	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
+	redact := spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
+	if redact == nil {
+		return nil
+	}
+	// Proxy and renewed runner tokens are recorded when issued, outside the payload.
+	lifecycle, err := task.FindLifecycle(db)
+	if errors.Is(err, models.ErrTaskLogLifecycleNotFound) && !spec.ClaudeSubscription && !spec.CursorSubscription {
+		return redact
+	}
+	if err != nil || ((spec.ClaudeSubscription || spec.CursorSubscription) && len(lifecycle.RedactionCiphertext) == 0) {
+		return nil
+	}
+	issued, err := runnerlogs.OpenRedaction(r.Context(), encryption.ForDB(db, s.encryptor), task.ID, lifecycle.RedactionCiphertext)
+	if err != nil {
+		return nil
+	}
+	return func(text string) string { return redact(issued.RedactText(text)) }
 }

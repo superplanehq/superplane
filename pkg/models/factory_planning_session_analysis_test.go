@@ -800,6 +800,14 @@ func TestFactory_MaybeAttachAnalysisSessionForSystemCreatedWorkOrder(t *testing.
 	require.NoError(t, db.Where("run_id = ?", run.ID).Find(&links).Error)
 	require.Len(t, links, 1)
 	assert.Equal(t, order.ID, links[0].WorkOrderID)
+	child, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(child).Update("parent_run_id", run.ID).Error)
+	for _, runID := range []uuid.UUID{run.ID, child.ID} {
+		readOnly, err := IsAnalysisSessionRun(db, org.ID, runID)
+		require.NoError(t, err)
+		assert.True(t, readOnly)
+	}
 }
 
 func TestFactory_MaybeAttachAnalysisSessionLinksRejectedModelRun(t *testing.T) {

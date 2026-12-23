@@ -42,6 +42,21 @@ type TaskChatRunRequestInput struct {
 	MatchesLegacyHash func(automationID, storedHash string) bool
 }
 
+// TaskChatRunInput is the immutable input admitted for one run.
+type TaskChatRunInput struct {
+	Instructions string         `json:"instructions"`
+	Revision     datatypes.JSON `json:"revision,omitempty"`
+}
+
+func (request *TaskChatRunRequest) RecordRunInput(tx *gorm.DB, runID uuid.UUID) error {
+	input, err := json.Marshal(TaskChatRunInput{Instructions: request.Instructions, Revision: request.Revision})
+	if err != nil {
+		return err
+	}
+	return tx.Model(&CanvasRun{}).Where("id = ? AND factory_context->'taskChatInput' IS NULL", runID).
+		UpdateColumn("factory_context", gorm.Expr(`jsonb_set(COALESCE(factory_context, '{}'::jsonb), '{taskChatInput}', CAST(? AS jsonb))`, string(input))).Error
+}
+
 // BeginRunRequest stores a request or returns the first one.
 // created is false when the same payload was already stored.
 func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (*TaskChatRunRequest, bool, error) {
@@ -457,6 +472,9 @@ func MarkTaskChatRunStartedByChat(tx *gorm.DB, runID uuid.UUID) error {
 }
 
 func (request *TaskChatRunRequest) BindRun(tx *gorm.DB, runID uuid.UUID, status string, result datatypes.JSON) error {
+	if err := request.RecordRunInput(tx, runID); err != nil {
+		return err
+	}
 	request.RunID = &runID
 	request.Status = status
 	if len(result) > 0 {

@@ -123,11 +123,19 @@ func TestTaskChatRetryKeepsTheFailedRunInstructions(t *testing.T) {
 	factory, order, _, planning := planningChatLine(t, r)
 	initial, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
 		Automation: planning.ID.String(), Instructions: "Use the billing fixture.", RequestID: "initial",
-		Intent: models.TaskChatActionIntentExplicit, Actor: r.User,
+		Intent: models.TaskChatActionIntentExplicit, Actor: r.User, OriginID: uuid.New(),
+		Revision: datatypes.JSON(`{"branch":"original-branch"}`),
 	})
 	require.NoError(t, err)
 	failedRunID := uuid.MustParse(initial["run_id"].(string))
 	failAssistantRun(t, db, failedRunID)
+	reused, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+		Automation: planning.ID.String(), Instructions: "Use another fixture.", RequestID: "initial",
+		Intent: models.TaskChatActionIntentExplicit, Actor: r.User, OriginID: uuid.New(),
+		Revision: datatypes.JSON(`{"branch":"another-branch"}`),
+	})
+	require.NoError(t, err)
+	failAssistantRun(t, db, uuid.MustParse(reused["run_id"].(string)))
 
 	response, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
 		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(), RetryAttemptId: uuid.NewString(),
@@ -138,6 +146,10 @@ func TestTaskChatRetryKeepsTheFailedRunInstructions(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(messages[len(messages)-1].GetDataJson()), &card))
 	assert.NotEqual(t, failedRunID.String(), card.RunID)
 	assert.Equal(t, "Use the billing fixture.", card.Instructions)
+	dispatch, err := models.TaskChatDispatchInstructions(db, uuid.MustParse(card.RunID))
+	require.NoError(t, err)
+	assert.Contains(t, dispatch, "Branch: original-branch")
+	assert.NotContains(t, dispatch, "another-branch")
 }
 
 func TestFailedAssistantRunStopsAfterTwoAttempts(t *testing.T) {
@@ -471,6 +483,31 @@ func TestConfirmTaskChatActionKeepsAnExpiredCard(t *testing.T) {
 	assert.Equal(t, models.TaskChatActionExpired, stored.State)
 }
 
+func TestConfirmRejectsAProposalSupersededByAQuestion(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Supersede the proposal")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry}})
+	require.NoError(t, err)
+	stage := line.StagesValue()[0]
+	preview, err := order.PreviewTaskChatMove(db, stage.Key)
+	require.NoError(t, err)
+	message := storeProposedCard(t, db, order, r.User, taskChatCard{
+		State: models.TaskChatActionProposed, Type: models.TaskChatActionMoveTask, Stage: stage.Key,
+		Fingerprint: models.TaskChatSideEffectFingerprint(preview.SideEffects),
+	})
+	_, err = AskTaskChatUser(db, order, uuid.New(), "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Continue?", Options: []models.TaskChatQuestionOption{{Label: "Yes"}},
+	}})
+	require.NoError(t, err)
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(),
+	})
+	require.ErrorContains(t, err, "expired")
+	assert.Equal(t, models.TaskChatActionExpired, reloadCard(t, db, message.ID).State)
+}
+
 func TestConfirmStoresTheConfirmerOnTheRunRequest(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
@@ -784,7 +821,7 @@ func TestConfirmQueueKeepsTheCardOnTheRequest(t *testing.T) {
 	assert.Equal(t, models.TaskChatActionQueued, reloadCard(t, db, message.ID).State)
 }
 
-func TestActionAnswerDeliversTheEarlierTextAnswer(t *testing.T) {
+func TestActionAnswerWaitsForTheRemainingQuestion(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
@@ -797,21 +834,24 @@ func TestActionAnswerDeliversTheEarlierTextAnswer(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	message, err := AskTaskChatUser(db, order, uuid.New(), "Implement", []models.TaskChatQuestionInput{
-		{Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
 		{Prompt: "Start the work?", Options: []models.TaskChatQuestionOption{{
 			Label:  "Implement",
 			Action: &models.TaskChatOptionAction{Type: models.TaskChatActionStartAutomation, Automation: canvas.ID.String()},
 		}}},
+		{Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}}},
 	})
 	require.NoError(t, err)
 	ctx := taskChatUserContext(t, r)
 	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
-		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Short",
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Implement",
 	})
 	require.NoError(t, err)
+	var requests int64
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("canvas_id = ?", canvas.ID).Count(&requests).Error)
+	assert.Zero(t, requests)
 
 	_, err = AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
-		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), QuestionIndex: 1, Option: "Implement",
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), QuestionIndex: 1, Option: "Short",
 	})
 	require.NoError(t, err)
 

@@ -16,12 +16,16 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/blob"
+	"github.com/superplanehq/superplane/pkg/blob/filesystem"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -46,6 +50,13 @@ func (w *failingResponseWriter) Write([]byte) (int, error) {
 
 func TestTaskChatWaitRedeliversWhenTheWriteFails(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("BASE_URL", "http://files.test")
+	t.Setenv("BLOB_STORAGE_SIGNING_KEY", "test")
+	store, err := filesystem.New(t.TempDir())
+	require.NoError(t, err)
+	previousStore := blob.Current()
+	blob.SetCurrent(store)
+	t.Cleanup(func() { blob.SetCurrent(previousStore) })
 	signer := jwt.NewSigner("test")
 	server := newRunnerArtifactTestServer(t, r, signer)
 	db := database.DB(t.Context())
@@ -59,10 +70,17 @@ func TestTaskChatWaitRedeliversWhenTheWriteFails(t *testing.T) {
 	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "assistant", models.CanvasRunStateStarted, "")
 	require.NoError(t, err)
 	require.NoError(t, db.Model(chat).Update("canvas_run_id", run.ID).Error)
-	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
-		Kind: models.TaskChatMessageUser, Text: "Why did it fail?", AuthorUserID: &r.User,
+	message, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, AuthorUserID: &r.User,
 	})
 	require.NoError(t, err)
+	file, err := models.CreatePendingFile(db, models.CreateFileParams{
+		OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
+		Scope: blob.ScopeTask, Filename: "recording.mp4", ContentType: "video/mp4", CreatedByID: r.User,
+	})
+	require.NoError(t, err)
+	require.NoError(t, file.MarkReady(db, 100, ""))
+	require.NoError(t, chat.AddAttachment(db, message.ID, file.ID, file.Filename, file.ContentType))
 	token, err := runneraction.MintTaskChatToken(signer, runneraction.TaskChatScope{
 		OrganizationID: r.Organization.ID,
 		FactoryID:      factory.ID,
@@ -85,11 +103,22 @@ func TestTaskChatWaitRedeliversWhenTheWriteFails(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.handleRunnerTaskChatWait(response, again)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "Why did it fail?")
+	var turn struct {
+		Files []runneraction.AttachmentManifestFile `json:"files"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &turn))
+	require.Len(t, turn.Files, 1)
+	assert.Equal(t, file.ID.String(), turn.Files[0].ID)
+	assert.Equal(t, "video", turn.Files[0].Kind)
+	assert.Contains(t, turn.Files[0].URL, "sp_file=1")
 
 	pending, err = chat.ListMessages(db, 10)
 	require.NoError(t, err)
 	assert.True(t, pending[len(pending)-1].Delivered)
+	opening, err := runneraction.MintDispatchForRun(core.ExecutionContext{RunID: run.ID, NodeID: "assistant"}, 60, nil)
+	require.NoError(t, err)
+	require.Len(t, opening.Attachments, 1)
+	assert.Equal(t, file.ID.String(), opening.Attachments[0].ID)
 }
 
 func TestStopTaskChatSkipsBilling(t *testing.T) {
@@ -172,9 +201,10 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	require.NoError(t, err)
 	_, err = chat.BeginWait(db)
 	require.NoError(t, err)
-	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, []runneraction.TaskEnvironmentVariable{{
+	const credential = "opaque-action-instructions-credential"
+	token := verifiedTaskChatTestToken(t, r, ctx, []runneraction.TaskEnvironmentVariable{{
 		Name: runneraction.EnvSuperplaneTaskChatID, Value: chat.ID.String(),
-	}}, 60))
+	}}, credential)
 	require.NotEmpty(t, token)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task-chat/automations", "")
@@ -203,6 +233,17 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 		require.NotNil(t, request.CanvasID)
 		assert.Equal(t, expected, *request.CanvasID, field)
 	}
+	redactedStart := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
+		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"redact","canvas_id":"`+legacyCanvas.ID.String()+`","instructions":"Use `+credential+`"}`)
+	require.Equal(t, http.StatusOK, redactedStart.Code, redactedStart.Body.String())
+	var cardResult struct {
+		CardID uuid.UUID `json:"card_id"`
+	}
+	require.NoError(t, json.Unmarshal(redactedStart.Body.Bytes(), &cardResult))
+	card, err := chat.FindMessage(db, cardResult.CardID)
+	require.NoError(t, err)
+	assert.Contains(t, string(card.Data), "Use [REDACTED]")
+	assert.NotContains(t, string(card.Data), credential)
 	alias := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusOK, alias.Code, alias.Body.String())
@@ -267,7 +308,8 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	const credential = "opaque-example-credential-for-the-test"
+	token := verifiedTaskChatTestToken(t, r, ctx, nil, credential)
 	require.NotEmpty(t, token)
 
 	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task-chat/automations", "")
@@ -290,7 +332,7 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	asked := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
-		`{"questions":[{"prompt":"Start implementation?","options":[{"label":"Start implementation","action":{"type":"start_automation","automation":"`+app.ID.String()+`"}}]}]}`)
+		`{"questions":[{"prompt":"Start implementation?","options":[{"label":"Start implementation","action":{"type":"start_automation","automation":"`+app.ID.String()+`","instructions":"Use `+credential+`","revision":{"branch":"work-branch"}}}]}]}`)
 	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
 	assert.Equal(t, factoryevents.EventTypeOrderAgentQuestion, notice.EventType)
 	assert.Equal(t, "Start implementation?", notice.QuestionPrompt)
@@ -304,6 +346,9 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	require.NotEmpty(t, messages)
 	assert.Contains(t, string(messages[0].Data), app.ID.String())
 	assert.Contains(t, string(messages[0].Data), "start_automation")
+	assert.Contains(t, string(messages[0].Data), "work-branch")
+	assert.Contains(t, string(messages[0].Data), "[REDACTED]")
+	assert.NotContains(t, string(messages[0].Data), credential)
 }
 
 func TestAgentQuestionUsesTheFirstAssigneeWhenTheRunHasNoActor(t *testing.T) {
@@ -311,7 +356,7 @@ func TestAgentQuestionUsesTheFirstAssigneeWhenTheRunHasNoActor(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	token := verifiedTaskChatTestToken(t, r, ctx, nil, "")
 	_, err := order.AddAssignee(database.DB(t.Context()), r.User, r.User)
 	require.NoError(t, err)
 
@@ -396,7 +441,7 @@ func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	token := verifiedTaskChatTestToken(t, r, ctx, nil, "")
 	require.NotEmpty(t, token)
 
 	posted := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/messages",
@@ -417,4 +462,13 @@ func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
 		assert.NotContains(t, string(message.Data), token)
 	}
 	assert.Contains(t, stored[0].Text+stored[1].Text, "[REDACTED]")
+}
+
+func verifiedTaskChatTestToken(t *testing.T, r *support.ResourceRegistry, ctx core.ExecutionContext, environment []runneraction.TaskEnvironmentVariable, credential string) string {
+	t.Helper()
+	payload := api.TaskPayload{}
+	if credential != "" {
+		payload.Environment = []api.EnvironmentVariable{{Name: "TEST_API_KEY", Value: credential}}
+	}
+	return bindPublicationTask(t, r, runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, environment, 60)), payload)
 }

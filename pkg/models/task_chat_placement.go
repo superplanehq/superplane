@@ -305,6 +305,14 @@ func (o *FactoryWorkOrder) planTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*tas
 			return plan, nil
 		}
 		stage, ok := stageByKey(stages, *canvas.ColumnKey)
+		if !ok && *canvas.ColumnKey == CanvasColumnKeyImplement {
+			for _, candidate := range stages {
+				if candidate.Kind == FactoryLineStagePhase && candidate.StepIndex != nil && *candidate.StepIndex == 0 {
+					stage, ok = candidate, true
+					break
+				}
+			}
+		}
 		if !ok {
 			return nil, fmt.Errorf("%w: destination stage not found", ErrFactoryTaskMoveInvalid)
 		}
