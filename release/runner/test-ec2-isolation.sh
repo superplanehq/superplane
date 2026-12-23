@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, Git, and Node.js.
+# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, and Git.
+# Use Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.
 # Pass the static Linux runner and agent test binaries built from this checkout.
 set -euo pipefail
 
