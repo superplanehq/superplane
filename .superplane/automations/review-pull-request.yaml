@@ -3,7 +3,7 @@ apiVersion: v2
 kind: Automation
 name: Review pull request
 icon: git-pull-request
-timeout: 30m
+timeout: 50m
 max_simultaneous_runs: 10
 agent:
   # Request Factory model routing and credentials for the script.
@@ -286,8 +286,8 @@ steps:
             }
           }
 
-          // Leave time for checkout and publication within the 30-minute automation timeout.
-          const reviewMinutes = agent === "opencode" ? 20 : 10;
+          // Leave time for checkout, setup, and publication.
+          const reviewMinutes = agent === "opencode" ? 40 : 10;
           let stdout;
           try {
             stdout = execFileSync("timeout", ["--kill-after=10s", `${reviewMinutes}m`, binary, "review", "--local",
