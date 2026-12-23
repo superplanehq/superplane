@@ -197,6 +197,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	}{
 		{"push", "pushed changes", "success"},
 		{"no changes", "No code changes were needed", "success"},
+		{"GitHub lookup outage", "No code changes were needed", "success"},
 		{"checkout failed", "could not complete", "neutral"},
 		{"time limit", "timed out", "neutral"},
 		{"cancelled", "cancelled", "neutral"},
@@ -258,7 +259,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 				require.NoError(t, stepCtx.ExecutionState.Emit("failed", "runnerClaudeCode.finished", []any{map[string]any{"error": message}}))
 			default:
 				head := "abc"
-				if scenario.name != "no changes" {
+				if scenario.name != "no changes" && scenario.name != "GitHub lookup outage" {
 					f.http.head = "new-head"
 					require.NoError(t, f.processDue())
 					require.Equal(t, "completed", f.http.checkRuns[0].GetStatus())
@@ -269,6 +270,18 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 				require.NoError(t, stepCtx.ExecutionState.Emit("passed", "runnerClaudeCode.finished", []any{map[string]any{
 					"result": map[string]any{"feedbackStart": "abc", "feedbackHead": head},
 				}}))
+			}
+			if scenario.name == "GitHub lookup outage" {
+				f.http.failPR = true
+				writes := len(f.http.checkWrites)
+				// Outlast the integration worker's normal ten-attempt retry limit.
+				for range 11 {
+					require.NoError(t, f.processDue())
+					require.NotNil(t, f.record().WakeAt)
+					require.True(t, f.record().WakeAt.After(time.Now().Add(10*time.Second)))
+				}
+				require.Len(t, f.http.checkWrites, writes)
+				f.http.failPR = false
 			}
 			require.NoError(t, f.processDue())
 			require.Len(t, f.http.checkRuns, 1)

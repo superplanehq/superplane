@@ -39,6 +39,7 @@ const (
 	prFeedbackCommentScopeReplies = "replies"
 	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
 	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
+	prFeedbackCheckSkipCapability = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
 
 	prFeedbackRunnerNodeName = "Address PR feedback"
 	prFeedbackMachineType    = runner.MachineTypeE1LargeAMD64
@@ -137,7 +138,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 	checkSkipReason := ""
 	if integration := request.Binding.installation(); request.PublishCheck && integration != nil && !integration.HasCapabilityEnabled(prFeedbackCheckComponent) {
 		// Retain the requested setting for export and reset without creating an invalid node.
-		checkSkipReason = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
+		checkSkipReason = prFeedbackCheckSkipCapability
 		log.WithField("integration_id", integration.ID).Warn(checkSkipReason)
 		request.PublishCheck = false
 	}

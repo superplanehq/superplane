@@ -124,7 +124,17 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	monitor, lookupErr := evaluateReviewCheck(client, store, snapshot, &state)
 	if lookupErr != nil {
 		if state.Configuration.followsFeedbackStep() && !permanentCheckError(lookupErr) {
-			return lookupErr
+			if ctx.Logger != nil {
+				ctx.Logger.WithError(lookupErr).Warn("Could not refresh the feedback check. SuperPlane will retry.")
+			}
+			// Replace the hook request so a long outage cannot exhaust worker retries.
+			return store.Update(snapshot.Key, func(current *core.OrderedPublication) error {
+				if current.Revision != snapshot.Revision {
+					return core.ErrPublicationUnchanged
+				}
+				current.WakeAt = reviewCheckWake(time.Minute)
+				return nil
+			})
 		}
 		if state.Configuration.State != "" && permanentCheckError(lookupErr) {
 			return stopPullRequestCheck(store, snapshot, "Could not access the pull request. Check the integration permissions and retry this step.")
