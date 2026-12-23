@@ -298,8 +298,9 @@ function AnalysisWorkOrderPopup({
         sourceOnly={sourceOnly}
         sessionLookupError={analysis.queryError?.message}
         panelReview={panelReview}
-        header={(views) => (
+        header={(views, labelControl) => (
           <AnalysisPopupHeader
+            labelControl={labelControl}
             edits={edits}
             fixture={fixture}
             titlePrefix={titlePrefix}

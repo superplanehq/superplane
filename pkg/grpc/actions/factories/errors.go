@@ -47,6 +47,10 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 	}
 
 	switch {
+	case errors.Is(err, models.ErrTaskLabelsDisabled):
+		return grpcerrors.NotFound(err, err.Error())
+	case errors.Is(err, models.ErrInvalidTaskLabel):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, models.ErrFactoryCodexAssignmentModeInvalid), errors.Is(err, models.ErrFactoryCodexAssignmentMembersInvalid):
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
