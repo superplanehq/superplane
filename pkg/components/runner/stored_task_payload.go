@@ -127,15 +127,27 @@ func (c CodexImplementCoverage) validateHistory() error {
 	return nil
 }
 
-func (p StoredRunnerTaskPayload) ImplementRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, secrets ...string) func(string) string {
+func (p StoredRunnerTaskPayload) ImplementCompletionRedactor(tx *gorm.DB, task *models.RunnerTask) func(string) string {
+	if _, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID); err != nil {
+		return nil
+	}
+	// Offers are recorded before delivery, even when the first restore fails.
+	return p.implementOutputRedactor()
+}
+
+func (p StoredRunnerTaskPayload) ImplementPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string) func(string) string {
 	stored, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID)
 	if err != nil || !p.CodexImplement.Restored {
 		return nil
 	}
-	if caller != nil && (caller.Flow != stored.Flow || caller.FactoryID != stored.FactoryID || caller.WorkOrderID != stored.WorkOrderID ||
-		caller.CanvasID != stored.CanvasID || caller.CanvasRunID != stored.CanvasRunID || caller.NodeExecutionID != stored.NodeExecutionID || caller.NodeID != stored.NodeID) {
+	if caller == nil || caller.Flow != stored.Flow || caller.FactoryID != stored.FactoryID || caller.WorkOrderID != stored.WorkOrderID ||
+		caller.CanvasID != stored.CanvasID || caller.CanvasRunID != stored.CanvasRunID || caller.NodeExecutionID != stored.NodeExecutionID || caller.NodeID != stored.NodeID {
 		return nil
 	}
+	return p.implementOutputRedactor(token)
+}
+
+func (p StoredRunnerTaskPayload) implementOutputRedactor(secrets ...string) func(string) string {
 	secrets = append(secrets, p.CodexImplement.Offers...)
 	return NewOutputRedactor(p.TaskPayload, append(secrets, p.CodexImplement.Credentials...)...)
 }

@@ -38,7 +38,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	}
 	redact := spec.OutputRedactor()
 	if spec.CodexImplement != nil {
-		redact = spec.ImplementRedactor(tx, task, nil)
+		redact = spec.ImplementCompletionRedactor(tx, task)
 	}
 	if redact == nil {
 		return withheldTaskCompletion(complete)

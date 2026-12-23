@@ -92,7 +92,7 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, 
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if kind == openPullRequestPublication && spec.CodexImplement != nil {
-		return spec.ImplementRedactor(database.DB(r.Context()), task, scope, token)
+		return spec.ImplementPublicationRedactor(database.DB(r.Context()), task, scope, token)
 	}
 	if !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
 		return nil

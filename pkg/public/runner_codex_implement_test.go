@@ -108,7 +108,9 @@ func TestCodexImplementPullRequest(t *testing.T) {
 		require.NoError(t, err)
 		return runnerRequest(t, server, http.MethodPost, token, path, string(body))
 	}
-	require.Equal(t, http.StatusForbidden, open("before restore").Code)
+	beforeRestore := open("before restore")
+	require.Equal(t, http.StatusForbidden, beforeRestore.Code)
+	require.Contains(t, beforeRestore.Body.String(), "credential protection")
 	restore := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/codex-subscription/credentials", nil)
 		req.Header.Set("Authorization", "Bearer "+codex)

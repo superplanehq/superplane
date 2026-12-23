@@ -66,13 +66,14 @@ func (c *failedTaskDeliveryConnection) Write(frame []byte) (int, error) {
 }
 
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "queued subscription", "legacy queued subscription", "Codex sign-in", "managed Codex Implement", "managed legacy Implement", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
+	for _, scenario := range []string{"complete", "cancel", "queued subscription", "legacy queued subscription", "Codex sign-in", "managed Codex Implement", "managed Codex Implement restore failure", "managed legacy Implement", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
 		t.Run(scenario, func(t *testing.T) {
 			cancelOnHeartbeat := scenario == "cancel" || scenario == "managed early cancellation"
 			managed := strings.HasPrefix(scenario, "managed")
 			claudeSignIn := strings.HasPrefix(scenario, "Claude sign-in")
 			codexSignIn := scenario == "Codex sign-in"
-			implement := scenario == "managed Codex Implement"
+			restoreFailed := scenario == "managed Codex Implement restore failure"
+			implement := scenario == "managed Codex Implement" || restoreFailed
 			legacy := scenario == "managed legacy Implement"
 			codexReceipt := scenario == "queued subscription" || implement || legacy
 			upgradeRequired := strings.HasSuffix(scenario, "runner upgrade required")
@@ -265,6 +266,8 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.Equal(t, models.RunnerTaskStateRunning, stored.State)
 			}
 			result := json.RawMessage(`{"value":"ok"}`)
+			const reconnect = "SuperPlane could not refresh your ChatGPT connection. Reconnect ChatGPT to continue."
+			failure := ""
 			if subscription != nil {
 				var received struct {
 					Environment []runneraction.TaskEnvironmentVariable `json:"environment"`
@@ -275,7 +278,11 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, task.ID, scope.TaskID)
 				assert.Equal(t, subscription.ID, scope.ConnectionID)
-				if implement {
+				if restoreFailed {
+					failure = reconnect + " " + received.Environment[0].Value
+					result, err = json.Marshal(map[string]string{"error": failure, "detail": "previous-offer"})
+					require.NoError(t, err)
+				} else if implement {
 					require.NotContains(t, string(delivered.Task), "codex_implement")
 					require.NotContains(t, string(delivered.Task), "previous-offer")
 					current, err := models.FindRunnerTask(db, task.ID)
@@ -325,7 +332,9 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 
 			requestID := uuid.New()
 			exitCode := int32(0)
-			failure := ""
+			if restoreFailed {
+				exitCode = 1
+			}
 			if legacy {
 				failure = "untracked-credential"
 			}
@@ -354,7 +363,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			reloadedTask, err := models.FindRunnerTask(db, task.ID)
 			require.NoError(t, err)
 			expectedState := models.RunnerTaskStateSucceeded
-			if scenario == "managed early failure" || legacy {
+			if scenario == "managed early failure" || legacy || restoreFailed {
 				expectedState = models.RunnerTaskStateFailed
 			}
 			if cancelOnHeartbeat {
@@ -364,7 +373,11 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			if codexSignIn {
 				assert.True(t, reloadedTask.HasUnclassifiedLogs(), "sign-in can obtain credentials outside the proxy")
 			}
-			if implement {
+			if restoreFailed {
+				assert.JSONEq(t, `{"error":"`+reconnect+` [REDACTED]","detail":"[REDACTED]"}`, string(reloadedTask.Result))
+				require.NotNil(t, reloadedTask.ErrorMessage)
+				assert.Equal(t, reconnect+" [REDACTED]", *reloadedTask.ErrorMessage)
+			} else if implement {
 				assert.JSONEq(t, `{"value":"ok [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, string(reloadedTask.Result))
 			} else if legacy {
 				assert.Empty(t, reloadedTask.Result)
