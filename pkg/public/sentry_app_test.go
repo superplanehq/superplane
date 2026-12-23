@@ -5,10 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/datatypes"
 )
 
@@ -100,60 +102,50 @@ func Test__isHostedSentryAppBrowserCallback(t *testing.T) {
 	assert.False(t, isHostedSentryAppBrowserCallback(webhook, hosted))
 }
 
-func Test__applySentryWebhookErrorTags_setsTagsOnEvent(t *testing.T) {
-	transport := &captureTransport{}
-	client, err := sentry.NewClient(sentry.ClientOptions{
-		Dsn:              "https://examplePublicKey@o0.ingest.sentry.io/0",
-		Transport:        transport,
-		AttachStacktrace: false,
-	})
-	require.NoError(t, err)
-	defer client.Flush(0)
-
-	hub := sentry.NewHub(client, sentry.NewScope())
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sentry/app/webhook", nil)
+func TestCaptureSentryWebhookError_OmitsRequestCredentials(t *testing.T) {
+	const path = "/api/v1/sentry/app/webhook"
+	const cause = "could not store delivery"
+	privateValue := uuid.NewString()
+	query := "token=" + privateValue + "-query"
+	body := privateValue + "-body"
+	transport := sentrytest.BindHub(t)
+	scope := sentry.CurrentHub().PushScope()
+	t.Cleanup(sentry.CurrentHub().PopScope)
+	scope.SetRequestBody([]byte(privateValue + "-buffered-body"))
+	req := httptest.NewRequest(http.MethodPost, path+"?"+query, strings.NewReader(body))
 	req.Header.Set("Sentry-Hook-Resource", "issue")
+	req.Header.Set("Sentry-Hook-Signature", privateValue+"-signature")
+	req.Header.Set("X-Custom-Auth", privateValue+"-custom-token")
+	req.Header.Set("Authorization", "Bearer "+privateValue+"-authorization")
+	req.Header.Set("Cookie", "session="+privateValue+"-cookie")
+	req.Header.Set("X-GitHub-Delivery", privateValue+"-fake-delivery")
+	originalHeaders := req.Header.Clone()
+	originalBody := req.Body
 
-	hub.WithScope(func(scope *sentry.Scope) {
-		applySentryWebhookErrorTags(scope, req, []string{
-			"installation_uuid", "inst-abc",
-			"integration_id", "int-123",
-			"inner_status", "500",
-		})
-		hub.CaptureException(errors.New("test error"))
-	})
-	hub.Flush(0)
+	captureSentryWebhookErrorToSentry(req, errors.New(cause),
+		"installation_uuid", "inst-abc", "integration_id", "int-123", "inner_status", "500")
 
-	require.NotNil(t, transport.lastEvent)
-	assert.Equal(t, "inst-abc", transport.lastEvent.Tags["installation_uuid"])
-	assert.Equal(t, "int-123", transport.lastEvent.Tags["integration_id"])
-	assert.Equal(t, "500", transport.lastEvent.Tags["inner_status"])
-	assert.Equal(t, "issue", transport.lastEvent.Tags["hook_resource"])
-}
-
-func Test__applySentryWebhookErrorTags_noRequestAddsOnlyManualTags(t *testing.T) {
-	transport := &captureTransport{}
-	client, err := sentry.NewClient(sentry.ClientOptions{
-		Dsn:              "https://examplePublicKey@o0.ingest.sentry.io/0",
-		Transport:        transport,
-		AttachStacktrace: false,
-	})
+	assert.Equal(t, originalHeaders, req.Header)
+	assert.Equal(t, query, req.URL.RawQuery)
+	assert.Equal(t, path+"?"+query, req.RequestURI)
+	assert.True(t, req.Body == originalBody, "reporting replaced the live body")
+	readBody, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
-	defer client.Flush(0)
+	assert.Equal(t, body, string(readBody))
 
-	hub := sentry.NewHub(client, sentry.NewScope())
-
-	hub.WithScope(func(scope *sentry.Scope) {
-		applySentryWebhookErrorTags(scope, nil, []string{"installation_uuid", "inst-abc"})
-		hub.CaptureException(errors.New("test error"))
-	})
-	hub.Flush(0)
-
-	require.NotNil(t, transport.lastEvent)
-	assert.Equal(t, "inst-abc", transport.lastEvent.Tags["installation_uuid"])
-	_, hasHookResource := transport.lastEvent.Tags["hook_resource"]
-	assert.False(t, hasHookResource)
+	events := transport.Events()
+	require.Len(t, events, 1)
+	event := events[0]
+	payload, err := json.Marshal(event)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(payload, []byte(privateValue)), "Sentry event contains a private request value")
+	assert.Contains(t, sentrytest.ExceptionText(event), cause)
+	assert.Equal(t, "inst-abc", event.Tags["installation_uuid"])
+	assert.Equal(t, "int-123", event.Tags["integration_id"])
+	assert.Equal(t, "500", event.Tags["inner_status"])
+	assert.Equal(t, "issue", event.Tags["hook_resource"])
+	require.NotNil(t, event.Request)
+	assert.Equal(t, http.MethodPost, event.Request.Method)
 }
 
 func TestHandleSentryAppWebhook_canceledCommitReturnsServerError(t *testing.T) {
@@ -181,18 +173,4 @@ func TestHandleSentryAppWebhook_canceledCommitReturnsServerError(t *testing.T) {
 	server.HandleSentryAppWebhook(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
-type captureTransport struct {
-	lastEvent *sentry.Event
-}
-
-func (t *captureTransport) Configure(options sentry.ClientOptions) {}
-
-func (t *captureTransport) SendEvent(event *sentry.Event) {
-	t.lastEvent = event
-}
-
-func (t *captureTransport) Flush(timeout time.Duration) bool {
-	return true
 }
