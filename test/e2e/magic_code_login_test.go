@@ -1,20 +1,175 @@
 package e2e
 
 import (
+	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	pw "github.com/mxschmitt/playwright-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	q "github.com/superplanehq/superplane/test/e2e/queries"
 	"github.com/superplanehq/superplane/test/e2e/session"
 	"github.com/superplanehq/superplane/test/support"
 )
+
+func TestMagicLinkBrowserHandoff(t *testing.T) {
+	t.Run("rejected link keeps credentials out of telemetry", func(t *testing.T) {
+		steps := &magicCodeSteps{t: t}
+		steps.start()
+		steps.assertRejectedLinkDoesNotLeak()
+	})
+	t.Run("existing account signs in", func(t *testing.T) {
+		steps := &magicCodeSteps{t: t}
+		steps.start()
+		steps.followLegacyMagicLink("e2e@superplane.local")
+		steps.assertRedirectedToOrganization()
+	})
+	t.Run("new account reaches welcome destination", func(t *testing.T) {
+		steps := &magicCodeSteps{t: t}
+		steps.start()
+		email := support.RandomName("magic") + "@superplane.local"
+		steps.followSignupMagicLink(email, "")
+		steps.session.WaitForBrowserPath("/onboarding")
+		steps.assertAccountCreated(email)
+	})
+	t.Run("new account keeps its invitation destination", func(t *testing.T) {
+		steps := &magicCodeSteps{t: t}
+		steps.start()
+		email := support.RandomName("magic") + "@superplane.local"
+		invitations := &invitationSteps{t: t, session: steps.session}
+		destination := invitations.createEmailInvitation(email)
+		steps.followSignupMagicLink(email, destination)
+		steps.assertRedirectedToOrganization()
+		_, err := models.FindActiveUserByEmail(steps.session.OrgID.String(), email)
+		require.NoError(t, err)
+	})
+}
+
+func (s *magicCodeSteps) followSignupMagicLink(email string, destination string) {
+	s.t.Helper()
+	query := url.Values{"token": {s.issueMagicLink(email)}, "signup": {"true"}}
+	if destination != "" {
+		query.Set("redirect", destination)
+	}
+	s.session.Visit("/auth/magic-code/verify?" + query.Encode())
+}
+
+func (s *magicCodeSteps) followLegacyMagicLink(email string) {
+	s.t.Helper()
+	query := url.Values{"magic_link_token": {s.issueMagicLink(email)}}
+	s.session.Visit("/login?" + query.Encode())
+}
+
+func (s *magicCodeSteps) issueMagicLink(email string) string {
+	s.t.Helper()
+	const code = "543210"
+	s.insertKnownMagicCode(email, code)
+	token, err := jwt.NewSigner(os.Getenv("JWT_SECRET")).GenerateWithClaims(time.Minute, map[string]string{
+		"email": email, "code": code, "type": "magic_link",
+	})
+	require.NoError(s.t, err)
+	return token
+}
+
+func (s *magicCodeSteps) assertRejectedLinkDoesNotLeak() {
+	s.t.Helper()
+	const token = "synthetic-magic-credential"
+	const invite = "synthetic-invitation-credential"
+	page := s.session.Page()
+	envelopes := make(chan string, 32)
+	verification := make(chan pw.Route, 4)
+	require.NoError(s.t, page.AddInitScript(pw.Script{Content: pw.String(`
+		Object.defineProperty(window, "SUPERPLANE_SENTRY_DSN", {
+			set() {},
+			get() {
+				window.sentryStartupURL = location.href;
+				return "https://public@telemetry.invalid/1";
+			},
+		});
+	`)}))
+	// End the SDK's transport in memory, without contacting a telemetry server.
+	require.NoError(s.t, page.Route("https://telemetry.invalid/api/1/envelope/**", func(route pw.Route) {
+		body, err := route.Request().PostData()
+		if err != nil {
+			s.t.Errorf("read telemetry envelope: %v", err)
+		}
+		select {
+		case envelopes <- body:
+		default:
+		}
+		_ = route.Fulfill(pw.RouteFulfillOptions{Status: pw.Int(200), Headers: map[string]string{"access-control-allow-origin": "*"}})
+	}))
+	require.NoError(s.t, page.Route("**/auth/magic-code/verify**", func(route pw.Route) {
+		if route.Request().Method() != http.MethodPost {
+			_ = route.Continue()
+			return
+		}
+		verification <- route
+	}))
+
+	query := url.Values{"token": {token}, "redirect": {"/invitations/" + invite}}
+	s.session.Visit("/auth/magic-code/verify?" + query.Encode())
+	var pending pw.Route
+	select {
+	case pending = <-verification:
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("magic-link verification did not start")
+	}
+	postData, err := pending.Request().PostData()
+	require.NoError(s.t, err)
+	body, err := url.ParseQuery(postData)
+	require.NoError(s.t, err)
+	require.Equal(s.t, token, body.Get("token"))
+	require.NotContains(s.t, pending.Request().URL(), token)
+	cleanURL := s.session.BaseURL + "/login?redirect=%2Finvitations%2F" + invite
+	startupURL, err := page.Evaluate("window.sentryStartupURL")
+	require.NoError(s.t, err)
+	require.Equal(s.t, cleanURL, startupURL)
+	require.Equal(s.t, cleanURL, page.URL())
+
+	_, err = page.Evaluate(`([token, invite]) => {
+		const clean = location.href;
+		history.pushState(history.state, "", location.origin + "/invite/" + invite + "#magic_link_token=" + token);
+		history.replaceState(history.state, "", clean);
+	}`, []string{token, invite})
+	require.NoError(s.t, err)
+	s.assertTelemetryEnvelope(envelopes, "verification pending", token, invite, `"to":"/invite/[redacted]"`)
+
+	require.NoError(s.t, pending.Continue())
+	s.session.AssertVisible(q.Text("Invalid or expired link. Request a new verification code."))
+	s.assertMagicCodeFormVisible()
+	require.Equal(s.t, cleanURL, page.URL())
+	s.assertTelemetryEnvelope(envelopes, "verification rejected", token, invite, "/auth/magic-code/verify?redirect=")
+	require.Empty(s.t, verification, "verification must only run once")
+}
+
+func (s *magicCodeSteps) assertTelemetryEnvelope(envelopes <-chan string, message, token, invite, expectedContext string) {
+	s.t.Helper()
+	_, err := s.session.Page().Evaluate("message => console.error(message)", message)
+	require.NoError(s.t, err)
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case envelope := <-envelopes:
+			require.NotContains(s.t, envelope, token)
+			require.NotContains(s.t, envelope, invite)
+			if strings.Contains(envelope, `"message":"`+message+`"`) {
+				require.Contains(s.t, envelope, expectedContext)
+				return
+			}
+		case <-timeout:
+			s.t.Fatalf("no telemetry envelope for %q", message)
+		}
+	}
+}
 
 func TestMagicCodeLogin(t *testing.T) {
 	t.Run("back button returns to email step", func(t *testing.T) {

@@ -2,6 +2,26 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Remove the magic-link handoff before the app and telemetry modules load.
+      (function () {
+        var url = new URL(window.location.href);
+        if (!/^\/(login|signup)\/?$/i.test(url.pathname)) return;
+
+        var key = "magic_link_token";
+        var fragment = new URLSearchParams(url.hash.slice(1));
+        if (!fragment.has(key) && !url.searchParams.has(key)) return;
+
+        var token = fragment.get(key) || url.searchParams.get(key);
+        if (fragment.has(key)) {
+          fragment.delete(key);
+          url.hash = fragment.toString();
+        }
+        if (url.searchParams.has(key)) url.searchParams.delete(key);
+        window.history.replaceState(window.history.state, "", url.href);
+        window.superplaneMagicLinkToken = token;
+      })();
+    </script>
     <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
