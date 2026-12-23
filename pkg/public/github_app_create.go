@@ -83,7 +83,7 @@ func (s *Server) HandleGitHubAppCreated(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	cfg, err := githubapp.ConvertManifest(s.registry.HTTPContext(), r.URL.Query().Get("code"))
+	cfg, err := githubapp.ConvertManifest(s.githubAppManifestHTTP, r.URL.Query().Get("code"))
 	if err != nil {
 		log.WithError(err).Error("failed to convert GitHub App manifest")
 		http.Error(w, "failed to create GitHub App", http.StatusBadGateway)

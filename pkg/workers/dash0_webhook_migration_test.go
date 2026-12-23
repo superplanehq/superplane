@@ -49,7 +49,7 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	require.NoError(t, database.Conn().Delete(deleted).Error)
 	migrated.Metadata = datatypes.NewJSONType(map[string]any{"authenticatedWebhook": true})
 	require.NoError(t, database.Conn().Save(migrated).Error)
-	migration, err := os.ReadFile("../../db/migrations/20261221120000_authenticate-dash0-webhooks.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/20261223120352_authenticate-dash0-webhooks.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)

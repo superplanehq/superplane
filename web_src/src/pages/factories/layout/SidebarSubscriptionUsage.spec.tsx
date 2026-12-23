@@ -15,7 +15,6 @@ import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data: T };
 
 const state = vi.hoisted(() => ({
-  claudeEnabled: true,
   cursorEnabled: false,
   supportSession: false,
   claude: undefined as unknown,
@@ -27,9 +26,6 @@ vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ currentUs
 vi.mock("@/hooks/useSupportSession", () => ({ useIsSupportSession: () => state.supportSession }));
 vi.mock("@/hooks/useCursorSubscriptionAccess", () => ({
   useCursorSubscriptionAccess: () => ({ enabled: state.cursorEnabled }),
-}));
-vi.mock("@/hooks/useClaudeSubscriptionAccess", () => ({
-  useClaudeSubscriptionAccess: () => ({ enabled: state.claudeEnabled }),
 }));
 vi.mock("../claude/useClaudeConnection", () => ({
   useClaudeConnection: () => ({ query: state.claude }),
@@ -72,7 +68,6 @@ function renderUsage(queryClient = new QueryClient()) {
 }
 
 beforeEach(() => {
-  state.claudeEnabled = true;
   state.cursorEnabled = false;
   state.supportSession = false;
   state.claude = loaded(undefined);
@@ -136,13 +131,6 @@ describe("usage icons", () => {
     renderUsage();
     const shown = screen.queryAllByRole("button").map((button) => button.getAttribute("aria-label"));
     expect(shown).toEqual(icons);
-  });
-
-  it("hides the Claude icon when Claude access is off", () => {
-    state.claudeEnabled = false;
-    state.claude = readyClaude();
-    renderUsage();
-    expect(screen.queryByRole("button", { name: "Claude usage" })).not.toBeInTheDocument();
   });
 
   it("hides the ChatGPT icon for a saved snapshot of a disconnected account", () => {

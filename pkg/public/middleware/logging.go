@@ -18,6 +18,14 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 )
 
+const (
+	GitHubAppCreatedRoute    = "github-app-created"
+	SentryAppSetupRoute      = "sentry-app-setup"
+	JiraOAuthCallbackRoute   = "jira-oauth-callback"
+	LinearOAuthCallbackRoute = "linear-oauth-callback"
+	IntegrationRequestRoute  = "integration-request"
+)
+
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +219,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(requestForSentry(r))
+		scope.SetRequest(sanitizeSentryRequest(requestForSentry(r)))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -240,7 +248,7 @@ func captureHTTPError(r *http.Request, status int) {
 			request = requestWithoutBody(request)
 			scope.SetRequestBody(nil)
 		}
-		scope.SetRequest(request)
+		scope.SetRequest(sanitizeSentryRequest(request))
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
@@ -255,14 +263,33 @@ func captureHTTPError(r *http.Request, status int) {
 	})
 }
 
+func sanitizeSentryRequest(r *http.Request) *http.Request {
+	route := mux.CurrentRoute(r)
+	if route == nil {
+		return r
+	}
+	path, err := route.GetPathTemplate()
+	if err != nil || path != "/api/v1/public/files/{file_id}" {
+		return r
+	}
+
+	// The signed download query grants access without an account session.
+	clone := r.Clone(r.Context())
+	clone.URL.RawQuery = ""
+	clone.URL.ForceQuery = false
+	clone.RequestURI, _, _ = strings.Cut(clone.RequestURI, "?")
+	return clone
+}
+
 func requestForSentry(r *http.Request) *http.Request {
 	path := r.URL.Path
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
@@ -273,10 +300,12 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""
 	}
-	if isMCPCallback {
-		// The callback query carries the authorization code.
+	if redactQuery {
+		// These callback queries carry one-time codes.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
+	}
+	if isMCPCallback {
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
 	}
@@ -288,10 +317,28 @@ func requestForSentry(r *http.Request) *http.Request {
 	if isForge {
 		clone.Header.Del("X-Forge-OAuth-System")
 	}
-	if redactPath || isMCPCallback || isIntegrationCallback {
+	if redactPath || redactQuery || isIntegrationCallback {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone
+}
+
+func hasIntegrationOAuthQuery(r *http.Request) bool {
+	route := mux.CurrentRoute(r)
+	if route == nil {
+		return false
+	}
+	switch route.GetName() {
+	case GitHubAppCreatedRoute, SentryAppSetupRoute, JiraOAuthCallbackRoute, LinearOAuthCallbackRoute:
+		return true
+	case IntegrationRequestRoute:
+		// Providers dispatch callbacks by the final path segment on this mount.
+		return strings.HasSuffix(r.URL.Path, "/setup") ||
+			strings.HasSuffix(r.URL.Path, "/redirect") ||
+			strings.HasSuffix(r.URL.Path, "/callback")
+	default:
+		return false
+	}
 }
 
 func isIntegrationEventCallback(path string) bool {

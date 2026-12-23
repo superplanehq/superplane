@@ -73,30 +73,18 @@ export function PRFeedbackSettingsPopup({
   const [draft, setDraft] = useState(settings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
-  const [saving, setSaving] = useState(false);
-  const [localSaveError, setLocalSaveError] = useState<string>();
   const agentDraft = editedAgent ?? agent?.draft;
   const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
-  const busy = saving || savePending;
   const canSave = canEdit && (configurationReadOnly ? settings.source === "checks" : !agentUnavailable);
-
-  const save = async (next: PRFeedbackDraftSettings) => {
-    if (!canSave || busy) return;
-    setSaving(true);
-    setLocalSaveError(undefined);
-    try {
-      if (editedAgent && !configurationReadOnly) {
-        if (!agent?.onSave) throw new Error(PR_FEEDBACK_SETTINGS_COPY.saveError);
-        await agent.onSave(editedAgent);
-      }
-      await onSave(configurationReadOnly ? { ...settings, runnerIntegrationIds: next.runnerIntegrationIds } : next);
-    } catch (error) {
-      setLocalSaveError(getApiErrorMessage(error, PR_FEEDBACK_SETTINGS_COPY.saveError));
-      throw error;
-    } finally {
-      setSaving(false);
-    }
-  };
+  const { save, busy, localSaveError } = usePRFeedbackSettingsSave({
+    canSave,
+    configurationReadOnly,
+    settings,
+    editedAgent,
+    agent,
+    onSave,
+    savePending,
+  });
   const history = useFactoryAutomationNavigation({
     organizationId,
     factoryId,
@@ -179,6 +167,48 @@ export function PRFeedbackSettingsPopup({
       ) : null}
     </PopupShell>
   );
+}
+
+function usePRFeedbackSettingsSave({
+  canSave,
+  configurationReadOnly,
+  settings,
+  editedAgent,
+  agent,
+  onSave,
+  savePending,
+}: {
+  canSave: boolean;
+  configurationReadOnly: boolean;
+  settings: PRFeedbackDraftSettings;
+  editedAgent?: PlanningReviewDraft;
+  agent?: PlanningReviewAgentSlot;
+  onSave: PRFeedbackSettingsPopupProps["onSave"];
+  savePending: boolean;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [localSaveError, setLocalSaveError] = useState<string>();
+  const busy = saving || savePending;
+
+  const save = async (next: PRFeedbackDraftSettings) => {
+    if (!canSave || busy) return;
+    setSaving(true);
+    setLocalSaveError(undefined);
+    try {
+      if (editedAgent && !configurationReadOnly) {
+        if (!agent?.onSave) throw new Error(PR_FEEDBACK_SETTINGS_COPY.saveError);
+        await agent.onSave(editedAgent);
+      }
+      await onSave(configurationReadOnly ? { ...settings, runnerIntegrationIds: next.runnerIntegrationIds } : next);
+    } catch (error) {
+      setLocalSaveError(getApiErrorMessage(error, PR_FEEDBACK_SETTINGS_COPY.saveError));
+      throw error;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return { save, busy, localSaveError };
 }
 
 function PRFeedbackGeneralTab({

@@ -1,6 +1,6 @@
 {
   "maxAllowedInTransactionDefinitions": 119,
-  "maxAllowedDatabaseConnCalls": 127,
+  "maxAllowedDatabaseConnCalls": 126,
   "inTransactionDefinitionKeys": [
     "pkg/models/account.go:MarkPasswordChangedInTransaction",
     "pkg/models/account.go:CreateAccountInTransaction",
@@ -230,7 +230,6 @@
     "pkg/models/user.go:Delete:database.Conn()#1",
     "pkg/models/user.go:Restore:database.Conn()#1",
     "pkg/models/user.go:CreateUser:database.Conn()#1",
-    "pkg/models/user.go:FindUnscopedUserByID:database.Conn()#1",
     "pkg/models/user.go:FindUsersByIDs:database.Conn()#1",
     "pkg/models/user.go:FindHumanUsersByIDs:database.Conn()#1",
     "pkg/models/user.go:FindMaybeDeletedUserByID:database.Conn()#1",
@@ -251,5 +250,5 @@
     "pkg/models/webhook.go:FindActiveWebhookNodes:database.Conn()#1",
     "pkg/models/webhook.go:ListDeletedWebhooks:database.Conn()#1"
   ],
-  "updatedAt": "2026-12-15T17:55:38Z"
+  "updatedAt": "2026-12-22T14:02:59Z"
 }

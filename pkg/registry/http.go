@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -155,6 +156,9 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 		return fmt.Errorf("stopped after 10 redirects")
 	}
 	first := via[0]
+	if core.RequiresSameOriginRedirects(first.Context()) && !sameHTTPOrigin(first.URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
 	if core.UsesCredentialRedirectPolicy(first.Context()) {
 		if first.Method != http.MethodGet && first.Method != http.MethodHead {
 			return http.ErrUseLastResponse
@@ -180,6 +184,48 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 	}
 
 	return nil
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme &&
+		sameOriginHostname(a.Hostname(), b.Hostname()) &&
+		effectiveHTTPPort(a) == effectiveHTTPPort(b)
+}
+
+func sameOriginHostname(a, b string) bool {
+	// An IPv6 zone can name a case-sensitive network interface.
+	hostA, zoneA, hasZoneA := strings.Cut(a, "%")
+	hostB, zoneB, hasZoneB := strings.Cut(b, "%")
+	if zoneA != zoneB || hasZoneA != hasZoneB || len(hostA) != len(hostB) {
+		return false
+	}
+	for i := range len(hostA) {
+		if lowerASCII(hostA[i]) != lowerASCII(hostB[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func effectiveHTTPPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
+	}
+	switch u.Scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {
@@ -211,8 +257,23 @@ func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {
 	}
 }
 
+// ForRequest attributes denials from integrations that construct their own
+// requests. Keep their deadlines and the shared client's connection pool.
+func (c *HTTPContext) ForRequest(ctx context.Context) core.HTTPContext {
+	return &requestHTTPContext{httpCtx: c, ctx: ctx}
+}
+
+type requestHTTPContext struct {
+	httpCtx *HTTPContext
+	ctx     context.Context
+}
+
+func (c *requestHTTPContext) Do(request *http.Request) (*http.Response, error) {
+	return c.httpCtx.sendAndTrack(c.ctx, request, nil)
+}
+
 func (c *HTTPContext) Do(request *http.Request) (*http.Response, error) {
-	return c.doWithTransaction(request, nil)
+	return c.sendAndTrack(nil, request, nil)
 }
 
 // clientFor selects the client for a request: requests whose context carries
@@ -233,7 +294,7 @@ func wantsLongTimeout(request *http.Request) bool {
 }
 
 func (c *HTTPContextInTransaction) Do(request *http.Request) (*http.Response, error) {
-	return c.httpCtx.doWithTransaction(request, c.tx)
+	return c.httpCtx.sendAndTrack(nil, request, c.tx)
 }
 
 // DB returns the transaction this HTTP context is bound to.
@@ -241,7 +302,26 @@ func (c *HTTPContextInTransaction) DB() *gorm.DB {
 	return c.tx
 }
 
-func (c *HTTPContext) doWithTransaction(request *http.Request, tx *gorm.DB) (*http.Response, error) {
+func (c *HTTPContext) sendAndTrack(caller context.Context, request *http.Request, tx *gorm.DB) (*http.Response, error) {
+	response, err := c.send(request, tx)
+	var denial core.NetworkDenial
+	if errors.As(err, &denial) {
+		noteNetworkDenial(request.Context(), tx)
+		if caller != nil {
+			core.NoteNetworkDenial(caller)
+		}
+	}
+	return response, err
+}
+
+func noteNetworkDenial(ctx context.Context, tx *gorm.DB) {
+	core.NoteNetworkDenial(ctx)
+	if tx != nil && tx.Statement != nil && tx.Statement.Context != nil {
+		core.NoteNetworkDenial(tx.Statement.Context)
+	}
+}
+
+func (c *HTTPContext) send(request *http.Request, tx *gorm.DB) (*http.Response, error) {
 	policy, err := c.activePolicy(tx)
 	if err != nil {
 		return nil, err
@@ -362,7 +442,7 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	hostLower := strings.ToLower(host)
 	for _, blocked := range policy.blockedHosts {
 		if matchesBlockedHost(hostLower, blocked) {
-			return fmt.Errorf("access to %s is not allowed", host)
+			return core.NetworkDenial(fmt.Sprintf("access to %s is not allowed", host))
 		}
 	}
 
@@ -402,7 +482,7 @@ func (c *HTTPContext) validateIPWithPolicy(policy compiledHTTPPolicy, ip net.IP)
 
 	for _, ipNet := range policy.privateIPRanges {
 		if ipNet.Contains(ip) {
-			return fmt.Errorf("access to private IP address %s is not allowed", ip.String())
+			return core.NetworkDenial(fmt.Sprintf("access to private IP address %s is not allowed", ip.String()))
 		}
 	}
 

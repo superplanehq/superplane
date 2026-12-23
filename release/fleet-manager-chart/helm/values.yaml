@@ -71,4 +71,5 @@ fleets:
       securityGroupIds:
         - <SECURITY_GROUP_ID>
       iamInstanceProfile: <INSTANCE_PROFILE>
+      taskEgress: {} # Offline workloads. Set destinations and immutable images when needed.
       volumeSizeGb: 30

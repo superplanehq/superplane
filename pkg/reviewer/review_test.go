@@ -86,6 +86,27 @@ func (f *fixture) snapshot() string {
 	return string(b)
 }
 
+func TestReviewWithFactoryGitWrapper(t *testing.T) {
+	f := setup(t)
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	require.NoError(t, os.Mkdir(bin, 0700))
+	require.NoError(t, os.Symlink(git, filepath.Join(bin, "real-git")))
+	wrapper := `#!/bin/sh
+set -eu
+test -z "${GITHUB_TOKEN:-}"
+exec "$SUPERPLANE_TASK_DIR/bin/real-git" "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SUPERPLANE_TASK_DIR", dir)
+	t.Setenv("GITHUB_TOKEN", "private-github-token")
+
+	require.Len(t, f.review(f.head), 1)
+}
+
 func TestReviewLifecycle(t *testing.T) {
 	f := setup(t)
 	first := f.review(f.head)

@@ -193,7 +193,7 @@ func (spec runSpec) planningFollowUp() runner.TaskCommand {
 	}
 	return runner.TaskCommand{
 		Name:    "Wait for the next message",
-		Command: runner.WrapAgentStepCommand(runner.WrapPromptCommandInWorkingDirectory(workdir, spec.withVariant(runner.FollowUpLoopCommand(spec.Model, "")))),
+		Command: runner.WrapAgentStepCommand(runner.WrapPromptCommandInWorkingDirectory(workdir, "SUPERPLANE_STOP_ON_FOLLOW_UP_FAILURE=yes "+spec.withVariant(runner.FollowUpLoopCommand(spec.Model, "")))),
 		Kind:    runner.LiveLogKindPrompt,
 		Preview: "Wait for the next user message",
 	}
