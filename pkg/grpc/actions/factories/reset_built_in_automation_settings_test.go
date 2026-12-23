@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"maps"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
@@ -26,6 +26,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
+	goyaml "gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -845,6 +846,61 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 	}
 }
 
+func TestPRFeedbackManifestAndResetWithScopedGitHubConnection(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	vcsID := uuid.MustParse(f.factory.OnboardingConfigValue().VCSIntegrationID)
+	integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, vcsID)
+	require.NoError(t, err)
+	const checkComponent = "github.setPullRequestCheckRun"
+	require.True(t, integration.HasCapabilityEnabled(checkComponent))
+	capabilities := integration.Capabilities
+	scopedCapabilities := slices.DeleteFunc(slices.Clone(capabilities), func(capability models.CapabilityState) bool {
+		return capability.Name == checkComponent
+	})
+	require.NoError(t, db.Model(integration).Update("capabilities", scopedCapabilities).Error)
+
+	bundle := f.export(t)
+	var manifest factoryConfigurationManifest
+	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+	const name = "Handle pull request feedback"
+	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
+		ID: "handle-feedback", Name: name, Uses: "@superplane/pr-discussion",
+		With: map[string]any{"pr_feedback": map[string]any{"publish_check": true}},
+	})
+	content, err := goyaml.Marshal(manifest)
+	require.NoError(t, err)
+	bundle.Files[0].Content = string(content)
+	applyConfigurationBundle(t, f, bundle)
+	canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, name)
+	require.NoError(t, err)
+	require.NoError(t, resetTestOrganization(t, f.r))
+	live := resetTestLiveVersion(t, canvas)
+	require.Contains(t, live.Edges, models.Edge{SourceID: prFeedbackActivityNodeID, TargetID: prFeedbackRunnerNodeID, Channel: "default"})
+	require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	bundle = f.export(t)
+	require.Contains(t, bundle.Files[0].Content, "publish_check: true")
+
+	require.NoError(t, db.Model(integration).Update("capabilities", capabilities).Error)
+	applyConfigurationBundle(t, f, bundle)
+	live = resetTestLiveVersion(t, canvas)
+	require.NotNil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	require.NoError(t, db.Model(integration).Update("capabilities", scopedCapabilities).Error)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.Changes)
+	applied, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.NotEmpty(t, applied.Changes)
+	live = resetTestLiveVersion(t, canvas)
+	require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	configurationUpdateCatalogAutomation(t, bundle, "handle-feedback", func(automation *factoryConfigurationAutomation) {
+		automation.With["pr_feedback"] = map[string]any{"publish_check": false}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	require.NotContains(t, f.export(t).Files[0].Content, "publish_check: true")
+}
+
 func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 	nonDefaultModel := models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-opus-5")
 	for _, model := range []string{nonDefaultModel, ""} {
@@ -858,6 +914,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
 						FixSuperPlaneReviews: provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+						PublishCheck:         provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
 						CheckNames:           checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
@@ -908,6 +965,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					version := resetTestLiveVersion(t, canvas)
 					spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withRepositoryDefaults(factory, nil)
+					assert.Equal(t, request.PublishCheck, actual.PublishCheck)
 					assert.Equal(t, "acme/app", actual.Repository)
 					if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
 						assert.Equal(t, "@review", actual.Mention)
