@@ -13,6 +13,11 @@ import (
 
 var ErrIntegrationSecretNotFound = errors.New("integration secret not found")
 
+// ErrRetryIntegrationSync marks a transient failure in a queued integration sync.
+var ErrRetryIntegrationSync = errors.New("retry integration sync")
+
+const IntegrationWebhookSecretHeader = "X-SuperPlane-Webhook-Secret"
+
 type Integration interface {
 	/*
 	 * The name of the integration.

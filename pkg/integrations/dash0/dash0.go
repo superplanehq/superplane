@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -34,7 +35,6 @@ type Metadata struct {
 }
 
 const webhookSecretName = "webhookSecret"
-const webhookSecretHeader = "X-SuperPlane-Webhook-Secret"
 
 func (d *Dash0) Name() string {
 	return "dash0"
@@ -131,6 +131,9 @@ func (d *Dash0) Sync(ctx core.SyncContext) error {
 	testQuery := "up"
 	_, err = client.ExecutePrometheusInstantQuery(testQuery, "default")
 	if err != nil {
+		if isTransientDash0Error(err) {
+			return fmt.Errorf("error validating connection: %w", core.ErrRetryIntegrationSync)
+		}
 		return fmt.Errorf("error validating connection: %v", err)
 	}
 
@@ -162,6 +165,16 @@ func (d *Dash0) Sync(ctx core.SyncContext) error {
 
 	ctx.Integration.Ready()
 	return nil
+}
+
+func isTransientDash0Error(err error) bool {
+	var response *responseError
+	if errors.As(err, &response) {
+		return response.status == http.StatusRequestTimeout || response.status == http.StatusTooManyRequests ||
+			(response.status >= 500 && response.status < 600)
+	}
+	var networkErr net.Error
+	return errors.As(err, &networkErr) && networkErr.Timeout()
 }
 
 func (d *Dash0) Cleanup(ctx core.IntegrationCleanupContext) error {
@@ -293,7 +306,7 @@ func (d *Dash0) HandleRequest(ctx core.HTTPRequestContext) {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	credential := ctx.Request.Header.Get(webhookSecretHeader)
+	credential := ctx.Request.Header.Get(core.IntegrationWebhookSecretHeader)
 	if secret == "" || credential == "" || subtle.ConstantTimeCompare([]byte(credential), []byte(secret)) != 1 {
 		ctx.Response.WriteHeader(http.StatusUnauthorized)
 		return

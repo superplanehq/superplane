@@ -3,6 +3,7 @@ package dash0
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -76,7 +77,7 @@ func buildNotificationChannelDefinition(name, webhookURL, secret string) Notific
 			Type: "webhook",
 			Config: NotificationChannelWebhookConfig{
 				URL:     webhookURL,
-				Headers: map[string]string{webhookSecretHeader: secret},
+				Headers: map[string]string{core.IntegrationWebhookSecretHeader: secret},
 			},
 			Routing: &NotificationChannelRouting{
 				Assets: []NotificationChannelRoutingAsset{},
@@ -209,22 +210,21 @@ func provisionNotificationChannel(client *Client, integration core.IntegrationCo
 	}
 
 	if existing.NotificationChannelID != "" {
-		// Provider error bodies can echo callback credentials; do not persist them.
 		if err := client.UpdateNotificationChannel(existing.NotificationChannelID, name, webhookURL, secret); err != nil {
-			return "", fmt.Errorf("error updating notification channel")
+			return "", notificationChannelSyncError("error updating notification channel", err)
 		}
 		return existing.NotificationChannelID, nil
 	}
 
 	channels, err := client.ListNotificationChannels()
 	if err != nil {
-		return "", fmt.Errorf("error listing notification channels")
+		return "", notificationChannelSyncError("error listing notification channels", err)
 	}
 
 	for _, channel := range channels {
 		if channel.Name == name {
 			if err := client.UpdateNotificationChannel(channel.ID, name, webhookURL, secret); err != nil {
-				return "", fmt.Errorf("error updating notification channel")
+				return "", notificationChannelSyncError("error updating notification channel", err)
 			}
 			return channel.ID, nil
 		}
@@ -232,10 +232,18 @@ func provisionNotificationChannel(client *Client, integration core.IntegrationCo
 
 	id, err := client.CreateNotificationChannel(name, webhookURL, secret)
 	if err != nil {
-		return "", fmt.Errorf("error creating notification channel")
+		return "", notificationChannelSyncError("error creating notification channel", err)
 	}
 
 	return id, nil
+}
+
+func notificationChannelSyncError(message string, cause error) error {
+	// Provider error bodies can echo callback credentials; do not persist them.
+	if isTransientDash0Error(cause) {
+		return fmt.Errorf("%s: %w", message, core.ErrRetryIntegrationSync)
+	}
+	return errors.New(message)
 }
 
 // deleteProvisionedNotificationChannel removes the notification channel created for an integration.

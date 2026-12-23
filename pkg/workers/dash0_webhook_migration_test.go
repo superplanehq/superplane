@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -67,22 +69,17 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	legacy.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel"})
 	require.NoError(t, database.Conn().Save(legacy).Error)
 	worker := NewIntegrationRequestWorker(r.Encryptor, r.Registry, nil, "https://superplane.invalid", "https://superplane.invalid")
+	request, err := models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
+	require.NoError(t, err)
 	var persistedSecret string
-	for attempt := 0; attempt < 3; attempt++ {
-		status := http.StatusOK
-		if attempt == 0 {
-			status = http.StatusServiceUnavailable
-		}
+	const providerErrorBody = `{"message":"synthetic provider error body"}`
+	for attempt, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {
 		httpCtx := &testcontexts.HTTPContext{Responses: []*http.Response{
 			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"result":[]}}`))},
-			{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`))},
+			{StatusCode: status, Body: io.NopCloser(strings.NewReader(providerErrorBody))},
 		}}
 		r.Registry.Integrations["dash0"] = mockedDash0Sync{Integration: &dash0.Dash0{}, http: httpCtx}
-		if attempt > 0 {
-			require.NoError(t, legacy.CreateSyncRequest(database.Conn(), &now))
-		}
-		request, err := models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
-		require.NoError(t, err)
+		startedAt := time.Now()
 		require.NoError(t, worker.LockAndProcessRequest(*request))
 		var latest models.Integration
 		require.NoError(t, database.Conn().First(&latest, legacy.ID).Error)
@@ -115,6 +112,26 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 		require.NoError(t, database.Conn().Where("installation_id = ?", legacy.ID).Find(&stored).Error)
 		require.Len(t, stored, 1)
 		require.NotEqual(t, []byte(secret), stored[0].Value)
+
+		var saved models.IntegrationRequest
+		require.NoError(t, database.Conn().First(&saved, request.ID).Error)
+		if attempt == 0 {
+			require.Equal(t, models.IntegrationRequestStatePending, saved.State)
+			require.NotContains(t, saved.Spec.Data().LastError, "synthetic provider error body")
+			require.NotContains(t, latest.StateDescription, "synthetic provider error body")
+			require.True(t, saved.RunAt.After(startedAt))
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				due, err := models.ListIntegrationRequests(database.Conn(), []string{"dash0"})
+				if assert.NoError(c, err) {
+					assert.True(c, slices.ContainsFunc(due, func(candidate models.IntegrationRequest) bool {
+						return candidate.ID == request.ID
+					}))
+				}
+			}, 10*time.Second, 50*time.Millisecond)
+		} else {
+			require.Equal(t, models.IntegrationRequestStateCompleted, saved.State)
+			require.Equal(t, models.IntegrationStateReady, latest.State)
+		}
 	}
 }
 

@@ -28,6 +28,15 @@ type Client struct {
 	http    core.HTTPContext
 }
 
+type responseError struct {
+	status int
+	body   string
+}
+
+func (e *responseError) Error() string {
+	return fmt.Sprintf("request got %d code: %s", e.status, e.body)
+}
+
 func NewClient(http core.HTTPContext, ctx core.IntegrationContext) (*Client, error) {
 	apiToken, err := ctx.GetConfig("apiToken")
 	if err != nil {
@@ -68,7 +77,7 @@ func (c *Client) execRequest(method, url string, body io.Reader, contentType str
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("error executing request: %v", err)
+		return nil, fmt.Errorf("error executing request: %w", err)
 	}
 	defer res.Body.Close()
 
@@ -76,7 +85,7 @@ func (c *Client) execRequest(method, url string, body io.Reader, contentType str
 	limitedReader := io.LimitReader(res.Body, MaxResponseSize)
 	responseBody, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return nil, fmt.Errorf("error reading body: %v", err)
+		return nil, fmt.Errorf("error reading body: %w", err)
 	}
 
 	// Check if we hit the limit (response was truncated)
@@ -85,7 +94,7 @@ func (c *Client) execRequest(method, url string, body io.Reader, contentType str
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("request got %d code: %s", res.StatusCode, string(responseBody))
+		return nil, &responseError{status: res.StatusCode, body: string(responseBody)}
 	}
 
 	return responseBody, nil
