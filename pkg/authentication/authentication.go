@@ -1171,29 +1171,28 @@ func generateMagicCode() (string, error) {
 }
 
 func (a *Handler) handleMagicLinkRedirect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		http.Error(w, "Missing token", http.StatusBadRequest)
 		return
 	}
 
-	authPath := "/login"
+	destination := url.URL{Path: "/login"}
+	query := url.Values{}
 	if isSignupIntentFromRequest(r) {
-		authPath = "/signup"
+		destination.Path = "/signup"
+		query.Set("signup", "true")
 	}
 
-	redirectURL := fmt.Sprintf("%s?magic_link_token=%s", authPath, url.QueryEscape(token))
-
-	// Preserve the redirect parameter so invite context survives the
-	// magic-link round-trip through email.
 	if redirect := r.URL.Query().Get("redirect"); redirect != "" {
-		redirectURL += "&redirect=" + url.QueryEscape(redirect)
+		query.Set("redirect", redirect)
 	}
-	if isSignupIntentFromRequest(r) {
-		redirectURL += "&signup=true"
-	}
+	destination.RawQuery = query.Encode()
+	fragment := url.Values{"magic_link_token": {token}}
 
-	http.Redirect(w, r, redirectURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, destination.String()+"#"+fragment.Encode(), http.StatusTemporaryRedirect)
 }
 
 func stripNonDigits(s string) string {

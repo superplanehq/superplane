@@ -2,6 +2,60 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Remove the magic-link handoff before the app and telemetry modules load.
+      (function () {
+        var url = new URL(window.location.href);
+        if (!/^\/(login|signup)\/?$/i.test(url.pathname)) return;
+
+        var key = "magic_link_token";
+        var stateKey = "superplaneMagicLinkToken";
+        var fragment = new URLSearchParams(url.hash.slice(1));
+        var fromLink = fragment.has(key) || url.searchParams.has(key);
+        var token = fromLink ? fragment.get(key) || url.searchParams.get(key) : history.state?.[stateKey];
+
+        if (fragment.has(key)) {
+          fragment.delete(key);
+          url.hash = fragment.toString();
+        }
+        if (url.searchParams.has(key)) url.searchParams.delete(key);
+
+        // Only the server validates the token. Its expiry limits browser retention.
+        var expiresIn = 0;
+        if (token) {
+          try {
+            var payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+            if (Number.isFinite(payload.exp)) expiresIn = payload.exp * 1000 - Date.now();
+          } catch {}
+        }
+
+        if (fromLink) {
+          var state = { ...history.state };
+          delete state[stateKey];
+          // History state survives a reload of this entry without changing its URL.
+          if (expiresIn > 0) state[stateKey] = token;
+          history.replaceState(state, "", url.href);
+        }
+        if (!token) return;
+
+        function clear() {
+          clearTimeout(expiryTimer);
+          if (history.state?.[stateKey] !== token) return;
+          var state = { ...history.state };
+          delete state[stateKey];
+          history.replaceState(state, "");
+        }
+
+        var expiryTimer;
+        if (expiresIn > 0) {
+          expiryTimer = setTimeout(clear, Math.min(expiresIn, 10 * 60 * 1000));
+        } else {
+          clear();
+          if (!fromLink) return;
+        }
+        window.superplaneMagicLinkHandoff = { token: token, clear: clear };
+      })();
+    </script>
     <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
