@@ -257,6 +257,24 @@ func TestRecordRunnerLLMUsageFromCustomProvider(t *testing.T) {
 	assert.Equal(t, "byok", recorder.records[0].FundingSource)
 }
 
+func TestBedrockUsageRecordsExactTargetAsBYOK(t *testing.T) {
+	t.Parallel()
+	recorder := &recordingUsage{}
+	target := "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-lite-v1:0"
+	RecordRunnerLLMUsage(recorder, nil, "runnerOpenRouter.finished", map[string]any{
+		"llmProvider": models.UsageProviderBedrock,
+		"model":       target,
+		"credentials": map[string]any{"source": "integration"},
+	}, json.RawMessage(`{"usage":{"input_tokens":5,"output_tokens":2},"model":"different-reported-id","total_cost_usd":1}`))
+	require.Len(t, recorder.records, 1)
+	record := recorder.records[0]
+	assert.Equal(t, models.UsageProviderBedrock, record.Provider)
+	assert.Equal(t, target, record.Model)
+	assert.Equal(t, models.UsageFundingSourceBYOK, record.FundingSource)
+	assert.EqualValues(t, 7, record.TotalTokens)
+	assert.Nil(t, record.CostMicros)
+}
+
 func TestRecordRunnerLLMUsageFromSuperPlaneFinishedEvent(t *testing.T) {
 	t.Parallel()
 

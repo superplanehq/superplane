@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -50,6 +51,20 @@ func UpdateIntegration(
 
 	if !instance.IsLegacy() {
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+	}
+	if instance.AppName == models.UsageProviderBedrock {
+		if err := ensureBYOKAccess(database.DB(ctx), org, models.UsageProviderBedrock, "failed to read model access"); err != nil {
+			return nil, err
+		}
+		if name != "" && name != instance.InstallationName {
+			return nil, grpcerrors.InvalidArgument(nil, "the Amazon Bedrock connection cannot be renamed")
+		}
+		if region, changed := configuration["region"]; changed && region != instance.Configuration.Data()["region"] {
+			key, _ := configuration["apiKey"].(string)
+			if strings.TrimSpace(key) == "" || key == "<redacted>" {
+				return nil, grpcerrors.InvalidArgument(nil, "enter an API key when you change the AWS Region")
+			}
+		}
 	}
 
 	if name != "" && name != instance.InstallationName {
@@ -110,6 +125,9 @@ func UpdateIntegration(
 		OIDC:            oidcProvider,
 	})
 
+	if syncErr != nil && instance.AppName == models.UsageProviderBedrock {
+		return nil, grpcerrors.InvalidArgument(syncErr, syncErr.Error())
+	}
 	if syncErr != nil {
 		instance.State = models.IntegrationStateError
 		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)

@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/bedrock"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/runners/models"
 )
@@ -40,6 +42,7 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	variables := task.Environment
 	commands := task.Commands
 	buildEnvironment := processEnvironment
+	bedrockAgent := slices.ContainsFunc(variables, func(v api.EnvironmentVariable) bool { return v.Name == bedrock.RegionEnv })
 	if task.IsolateRefinementEnv {
 		buildEnvironment = refinementEnvironment
 		var err error
@@ -47,6 +50,10 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 		if err != nil {
 			return 1, "", err
 		}
+	} else if bedrockAgent {
+		checkoutVariables = slices.DeleteFunc(slices.Clone(variables), func(v api.EnvironmentVariable) bool {
+			return v.Name == bedrock.KeyEnv || v.Name == bedrock.RegionEnv
+		})
 	}
 	env, err := buildEnvironment(variables)
 	if err != nil {
@@ -99,7 +106,7 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 			return 1, "", err
 		}
 	}
-	if task.IsolateRefinementEnv {
+	if task.IsolateRefinementEnv || bedrockAgent {
 		checkout := make(models.CommandList, 0, len(commands))
 		commands = make(models.CommandList, 0, len(task.Commands))
 		for _, command := range task.Commands {
@@ -110,7 +117,7 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 			commands = append(commands, command)
 		}
 		if len(checkout) > 0 {
-			checkoutEnv, err := refinementEnvironment(checkoutVariables)
+			checkoutEnv, err := buildEnvironment(checkoutVariables)
 			if err != nil {
 				return 1, "", err
 			}

@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/bedrock"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 const opencodeMissingMessage = "opencode CLI not found on PATH; install OpenCode on the runner"
 
 type RunOpenRouterSpec struct {
+	LLMProvider             string                        `mapstructure:"llmProvider"`
+	EnableReviewer          bool                          `mapstructure:"enableReviewer"`
 	MachineType             string                        `mapstructure:"machineType"`
 	Steps                   []runner.AgentStep            `mapstructure:"steps"`
 	Credentials             runner.AgentCredentials       `mapstructure:"credentials"`
@@ -44,6 +48,14 @@ func decodeRunOpenRouterSpec(raw any) (RunOpenRouterSpec, error) {
 }
 
 func validateRunOpenRouterSpec(spec RunOpenRouterSpec) error {
+	if spec.LLMProvider == models.UsageProviderBedrock {
+		if spec.EnableReviewer {
+			return fmt.Errorf("the optional reviewer is unavailable with Amazon Bedrock")
+		}
+		if spec.Credentials.Source != runner.CredentialsSourceIntegration {
+			return fmt.Errorf("Amazon Bedrock requires a workspace connection")
+		}
+	}
 	if strings.TrimSpace(spec.MachineType) == "" {
 		return fmt.Errorf("machine type is required")
 	}
@@ -62,8 +74,10 @@ func validateRunOpenRouterSpec(spec RunOpenRouterSpec) error {
 	if err := runner.ValidateEnvironment(spec.Environment); err != nil {
 		return err
 	}
-	if err := runner.ValidateReservedEnvironmentName(spec.Environment, envOpenRouterAPIKey); err != nil {
-		return err
+	for _, name := range []string{envOpenRouterAPIKey, bedrock.KeyEnv, bedrock.RegionEnv} {
+		if err := runner.ValidateReservedEnvironmentName(spec.Environment, name); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(spec.Model) == "" {
 		return fmt.Errorf("model is required")
@@ -94,6 +108,7 @@ func buildOpenRouterTask(spec RunOpenRouterSpec, usage string, setups []runner.I
 		DispatchedSteps:  dispatched,
 		Attachments:      attachments,
 		InspectImages:    inspectImages,
+		SeparateCheckout: spec.LLMProvider == models.UsageProviderBedrock,
 		Usage:            usage,
 		Setups:           setups,
 		Model:            strings.TrimSpace(spec.Model),

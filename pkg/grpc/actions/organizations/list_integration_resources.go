@@ -41,6 +41,11 @@ func ListIntegrationResources(ctx context.Context, registry *registry.Registry, 
 		return nil, grpcerrors.Internal(err, "failed to load integration")
 	}
 
+	if instance.AppName == models.UsageProviderBedrock {
+		if err := ensureBYOKAccess(database.DB(ctx), org, models.UsageProviderBedrock, "failed to read model access"); err != nil {
+			return nil, err
+		}
+	}
 	if instance.State == models.IntegrationStateError {
 		log.WithFields(log.Fields{
 			"integration_id":   instance.ID,

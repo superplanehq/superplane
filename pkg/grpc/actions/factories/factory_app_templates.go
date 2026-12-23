@@ -549,8 +549,8 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		model = agent.planningModel
 	}
 	node.Configuration["model"] = models.ConcreteClaudeModelID(model, nil)
-	if agent.llmProvider == models.UsageProviderCustom {
-		node.Configuration["llmProvider"] = models.UsageProviderCustom
+	if agent.llmProvider == models.UsageProviderCustom || agent.llmProvider == models.UsageProviderBedrock {
+		node.Configuration["llmProvider"] = agent.llmProvider
 	} else {
 		delete(node.Configuration, "llmProvider")
 	}
@@ -610,6 +610,10 @@ func factoryTemplateInputFromRequest(req *pb.MaterializeFactoryAppTemplateReques
 		custom := integrations[models.CustomLLMAppName]
 		if agent.component == "runnerOpenRouter" && custom.name != "" && custom.name == agent.credentialIntegrationName {
 			agent.llmProvider = models.UsageProviderCustom
+		}
+		bedrock := integrations[models.UsageProviderBedrock]
+		if agent.component == "runnerOpenRouter" && bedrock.name != "" && bedrock.name == agent.credentialIntegrationName {
+			agent.llmProvider = models.UsageProviderBedrock
 		}
 	}
 	return factoryTemplateInput{
@@ -880,7 +884,7 @@ func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 			return nil
 		}
 		agent := &factoryTemplateAgent{component: name, model: model}
-		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom {
+		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom || provider == models.UsageProviderBedrock {
 			agent.llmProvider = provider
 		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
@@ -1112,7 +1116,7 @@ func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
 		if requested, ok := node.Configuration[models.AutomationRequestedModelKey].(string); ok {
 			agent.RequestedModel = &requested
 		}
-		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom {
+		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom || provider == models.UsageProviderBedrock {
 			agent.LLMProvider = provider
 		}
 		return agent

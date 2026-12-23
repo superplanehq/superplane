@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/gorm"
 )
@@ -16,6 +17,17 @@ var ErrBYOKAccessDenied = errors.New("your organization does not have access to 
 // Otherwise, rollout and product permissions apply. Custom providers need both rollouts.
 func OrganizationBYOKAccess(tx *gorm.DB, orgID uuid.UUID, provider string) (bool, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == UsageProviderBedrock {
+		enabled, err := OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureOrganizationBedrock)
+		if err != nil || !enabled || config.IsSelfHosted() {
+			return enabled, err
+		}
+		if !billing.Enabled() {
+			return false, nil
+		}
+		productFeatures, err := billing.ResolveProductFeatures(tx, orgID)
+		return productFeatures[UsageProviderBedrock], err
+	}
 	if provider != UsageProviderCustom {
 		defaultModel, err := GetInstallationDefaultHostedLLMModel(tx)
 		if err != nil {

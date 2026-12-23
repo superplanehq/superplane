@@ -3,11 +3,14 @@ package openrouter
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
+	"github.com/superplanehq/superplane/pkg/bedrock"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
 
@@ -140,7 +143,7 @@ func (c *RunOpenRouter) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
-	environment, err := injectOpenRouterCredentials(ctx, resolved.Variables, spec.Credentials)
+	environment, err := injectAgentCredentials(ctx, resolved.Variables, spec)
 	if err != nil {
 		return err
 	}
@@ -181,6 +184,42 @@ func (c *RunOpenRouter) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("create task: %w", err)
 	}
 	return runner.AfterRunnerTaskCreated(ctx, taskID)
+}
+
+func injectAgentCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, spec RunOpenRouterSpec) ([]runner.TaskEnvironmentVariable, error) {
+	for _, variable := range environment {
+		if variable.Name == bedrock.KeyEnv || variable.Name == bedrock.RegionEnv {
+			return nil, fmt.Errorf("Amazon Bedrock credentials must come from the workspace connection")
+		}
+	}
+	if spec.LLMProvider != models.UsageProviderBedrock {
+		return injectOpenRouterCredentials(ctx, environment, spec.Credentials)
+	}
+	if spec.Credentials.Integration.Name != models.UsageProviderBedrock {
+		return nil, fmt.Errorf("select the organization's Amazon Bedrock connection")
+	}
+	secrets, ok := ctx.Secrets.(interface {
+		GetBedrockAgentSecrets(string) (core.IntegrationSecrets, error)
+	})
+	if !ok || ctx.Factory == nil || ctx.HostedLLM == nil {
+		return nil, fmt.Errorf("Amazon Bedrock requires a workspace connection")
+	}
+	if err := ctx.HostedLLM.AssertModelSelectable(models.UsageProviderBedrock, models.UsageFundingSourceBYOK, strings.TrimSpace(spec.Model)); err != nil {
+		return nil, err
+	}
+	connection, err := secrets.GetBedrockAgentSecrets(spec.Credentials.Integration.Name)
+	if err != nil {
+		return nil, err
+	}
+	region := string(connection.Values[bedrock.RegionEnv])
+	if _, err := bedrock.Endpoint(region); err != nil {
+		return nil, err
+	}
+	if !bedrock.ValidTarget(region, strings.TrimSpace(spec.Model)) {
+		return nil, fmt.Errorf("select an Amazon Bedrock model or inference profile for the connected Region")
+	}
+	return runner.InjectHostedAPIKey(environment, bedrock.KeyEnv, string(connection.Values[bedrock.KeyEnv]),
+		runner.TaskEnvironmentVariable{Name: bedrock.RegionEnv, Value: region}), nil
 }
 
 func injectOpenRouterCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials) ([]runner.TaskEnvironmentVariable, error) {

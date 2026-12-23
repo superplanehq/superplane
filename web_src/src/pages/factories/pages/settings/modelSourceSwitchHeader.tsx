@@ -6,6 +6,14 @@ export function renderModelSourceSwitchHeader(source: LLMModelsSwitchSource, dia
   if (!dialog) return null;
   const next = modelSourceSwitchLabel(dialog.target);
   const current = source === "unavailable" ? "current" : modelSourceSwitchLabel(source);
+  if (dialog.target === "bedrock" && dialog.step === "key") {
+    return (
+      <DialogHeader>
+        <DialogTitle>Connect Amazon Bedrock</DialogTitle>
+        <DialogDescription>AWS bills your organization for model use.</DialogDescription>
+      </DialogHeader>
+    );
+  }
   if (dialog.step === "key") {
     return (
       <DialogHeader>
@@ -23,7 +31,11 @@ export function renderModelSourceSwitchHeader(source: LLMModelsSwitchSource, dia
       <DialogTitle>Switch automations to {next}?</DialogTitle>
       <DialogDescription>
         This replaces the {current} agent in every automation in this workspace with the {next} agent.{" "}
-        {dialog.target === "hosted" ? "SuperPlane bills these runs." : `${next} bills these runs.`}
+        {dialog.target === "hosted"
+          ? "SuperPlane bills these runs."
+          : dialog.target === "bedrock"
+            ? "AWS bills your organization for model use. The optional reviewer is unavailable."
+            : `${next} bills these runs.`}
       </DialogDescription>
     </DialogHeader>
   );

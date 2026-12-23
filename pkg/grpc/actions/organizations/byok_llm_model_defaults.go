@@ -21,7 +21,7 @@ func enableAllBYOKModelsByDefault(
 	provider string,
 	candidates []*pb.HostedLLMModel,
 ) error {
-	if len(candidates) == 0 {
+	if len(candidates) == 0 || provider == models.UsageProviderBedrock {
 		return nil
 	}
 

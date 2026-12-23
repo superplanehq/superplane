@@ -100,9 +100,13 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 			Harness:         models.FactoryOnboardingAgentHarnessClaudeCode,
 			Provider:        models.UsageProviderOpenRouter,
 		}, nil
-	case modelSourceCustom:
-		model, planning := agentModelsForSource(modelSourceCustom, modelIDs)
+	case modelSourceCustom, models.UsageProviderBedrock:
+		provider := strings.TrimSpace(source)
+		model, planning := agentModelsForSource(provider, modelIDs)
 		if model == "" {
+			if provider == models.UsageProviderBedrock {
+				return workspaceAgentRewrite{}, grpcerrors.FailedPrecondition(nil, "No Amazon Bedrock targets are available. Check the connection and model policy.")
+			}
 			return workspaceAgentRewrite{}, grpcerrors.FailedPrecondition(nil, "The provider did not return any models. Check the URL, token, and API type.")
 		}
 		// runnerOpenRouter starts the OpenCode CLI. The custom provider block
@@ -113,7 +117,7 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 			PlanningModel:   planning,
 			IntegrationName: integrationName,
 			Harness:         models.FactoryOnboardingAgentHarnessClaudeCode,
-			Provider:        models.UsageProviderCustom,
+			Provider:        provider,
 		}, nil
 	default:
 		return workspaceAgentRewrite{}, grpcerrors.InvalidArgument(nil, "unsupported model source")
@@ -199,8 +203,8 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		return true
 	}
 
-	if rewrite.Provider == models.UsageProviderCustom {
-		node.Configuration["llmProvider"] = models.UsageProviderCustom
+	if rewrite.Provider == models.UsageProviderCustom || rewrite.Provider == models.UsageProviderBedrock {
+		node.Configuration["llmProvider"] = rewrite.Provider
 	} else {
 		delete(node.Configuration, "llmProvider")
 	}
@@ -480,6 +484,12 @@ func ensureWorkspaceProviderIntegration(
 	if provider == modelSourceCustom {
 		return ensureCustomProviderIntegration(ctx, tx, encryptor, orgID, existing, apiKey, baseURL, apiType)
 	}
+	if provider == models.UsageProviderBedrock {
+		if existing == nil || apiKey != "" || baseURL != "" || apiType != "" {
+			return nil, grpcerrors.FailedPrecondition(nil, "Connect Amazon Bedrock before you select it as a model source.")
+		}
+		return existing, nil
+	}
 	if existing != nil {
 		return existing, nil
 	}
@@ -732,12 +742,12 @@ func switchFactoryModelSource(
 		integrationName = integration.InstallationName
 		integrationID = integration.ID.String()
 		ids, err := organizations.ListConnectedBYOKModelIDs(ctx, tx, reg, integration)
-		if err == nil {
+		if err == nil && source != models.UsageProviderBedrock {
 			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, factory.OrganizationID, source, datatypes.JSONSlice[string](ids)); err != nil {
 				return nil, "", err
 			}
 		}
-		if strings.TrimSpace(source) == modelSourceCustom {
+		if source == modelSourceCustom || source == models.UsageProviderBedrock {
 			if err != nil {
 				return nil, "", err
 			}
@@ -758,6 +768,9 @@ func switchFactoryModelSource(
 		rewrite, err = applyWorkspaceModelPolicyToRewrite(tx, factory, rewrite, modelIDs)
 		if err != nil {
 			return nil, "", err
+		}
+		if rewrite.Provider == models.UsageProviderBedrock && rewrite.Model == "" {
+			return nil, "", grpcerrors.FailedPrecondition(nil, "Allow an Amazon Bedrock model for this workspace before switching.")
 		}
 	}
 
@@ -786,6 +799,9 @@ func switchFactoryModelSource(
 	if integration != nil {
 		id := integration.ID.String()
 		patch.AgentIntegrationID = &id
+	}
+	if rewrite.Provider == models.UsageProviderBedrock {
+		patch.InitialAgentModel = &rewrite.Model
 	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent || subscription {
 		cleared := ""
@@ -849,6 +865,9 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 		for _, node := range version.Nodes {
 			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 				continue
+			}
+			if rewrite.Provider == models.UsageProviderBedrock && runner.ReviewerEnabled(node.Configuration) {
+				return invalidArgument("The optional reviewer is unavailable with Amazon Bedrock. Disable it in " + canvas.Name + " before switching.")
 			}
 			if !preserveWorkspaceModel(node, version.Nodes, rewrite) {
 				continue

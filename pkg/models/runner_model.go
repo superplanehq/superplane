@@ -161,8 +161,8 @@ func runnerLLMProvider(component string, configuration map[string]any) (string, 
 	case "runnerCodex":
 		return UsageProviderOpenAI, true
 	case "runnerOpenRouter":
-		if configuration["llmProvider"] == UsageProviderCustom {
-			return UsageProviderCustom, true
+		if provider, _ := configuration["llmProvider"].(string); provider == UsageProviderCustom || provider == UsageProviderBedrock {
+			return provider, true
 		}
 		return UsageProviderOpenRouter, true
 	default:

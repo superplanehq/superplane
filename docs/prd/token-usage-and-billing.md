@@ -17,8 +17,8 @@ for model usage. Runner-fleet compute is recorded on the same ledger.
 2. **Charge hosted spend only.** Welcome credit and Polar prepaid packs pay
    for SuperPlane-held provider keys. BYOK is tracked (tokens and estimated
    dollars) and is not billed.
-3. **Providers: Anthropic, OpenAI, OpenRouter.** Cursor and Bedrock are out of
-   this program. Existing Cursor components stay as they are.
+3. **Hosted providers: Anthropic, OpenAI, OpenRouter.** Amazon Bedrock is a
+   BYOK model source only. AWS bills the organization directly for inference.
 
 ## Goal
 
@@ -114,8 +114,8 @@ Factory and organization settings **Spending**
 
 ### Phase 2 — Provider clients (shipped)
 
-Shared client surface for Anthropic, OpenAI, and OpenRouter. Out of scope:
-Cursor, Bedrock.
+Shared client surface for Anthropic, OpenAI, and OpenRouter. Workspace agents
+use the native OpenCode provider for Amazon Bedrock.
 
 ### Phase 3 — Hosted catalog and welcome credit (shipped)
 
@@ -236,7 +236,9 @@ These are treated as true unless product changes them:
   Polar checkout.
 - Polar v1 is prepaid top-up, not metered invoices. Polar usage meters and
   PAYG invoices stay out of this program until prepaid checkout is proven.
-- Cursor and Bedrock stay out of the price book, catalog, and picker.
+- Amazon Bedrock stays out of the hosted price book and catalog. The ledger
+  records the selected model or inference profile ID and measured tokens as
+  BYOK. These events do not debit hosted credit or change machine charges.
 
 ## Open questions
 
@@ -263,7 +265,7 @@ Decide these while Phase 1 is in progress or before Phase 3:
 
 ## Non-goals (this program)
 
-- Cursor and Bedrock as hosted or BYOK providers
+- Cursor and Amazon Bedrock as hosted providers
 - Billing BYOK spend
 - A Polar customer per workspace
 - Polar usage meters, Credits benefits, or PAYG invoices in v1

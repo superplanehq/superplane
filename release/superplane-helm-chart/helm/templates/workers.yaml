@@ -78,6 +78,10 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            - name: SUPERPLANE_INSTALLATION_TYPE
+              value: {{ .Values.installation.type | quote }}
+            - name: SUPERPLANE_SELF_HOSTED
+              value: "yes"
             - name: SUPERPLANE_MCP_REGISTRATION_RETENTION
               value: {{ ternary "yes" "no" .Values.mcpRegistrationRetention | quote }}
             - name: START_CONSUMERS

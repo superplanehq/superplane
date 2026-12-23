@@ -37,6 +37,9 @@ func DeleteIntegration(ctx context.Context, orgID string, ID string) (*pb.Delete
 	//
 	err = database.Conn().Transaction(func(tx *gorm.DB) error {
 		used, err := models.CountFactoriesUsingVCSIntegration(tx, org, integration.ID)
+		if integration.AppName == models.UsageProviderBedrock && err == nil && used == 0 {
+			used, err = models.CountFactoriesUsingAgentIntegration(tx, org, integration.ID)
+		}
 		if err != nil {
 			return grpcerrors.Internal(err, "failed to check integration references")
 		}

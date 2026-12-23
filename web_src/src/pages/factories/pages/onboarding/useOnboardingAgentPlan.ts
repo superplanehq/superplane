@@ -32,6 +32,7 @@ export function useOnboardingAgentPlan(
     openai: useProviderKeyModels(organizationId, "openai", connected.has("openai")),
     openrouter: useProviderKeyModels(organizationId, "openrouter", connected.has("openrouter")),
     customLlm: useProviderKeyModels(organizationId, "custom", connected.has("customLlm")),
+    bedrock: useProviderKeyModels(organizationId, "bedrock", connected.has("bedrock")),
   };
   const plan = resolveOnboardingAgent({
     connected,
@@ -41,6 +42,7 @@ export function useOnboardingAgentPlan(
       openrouter: byokModelIds(queries.openrouter.data),
     },
     customModels: byokModelIds(queries.customLlm.data),
+    bedrockModels: byokModelIds(queries.bedrock.data),
     hostedAvailable: choices.hostedAvailable,
     preferOwnKey: choices.preferOwnKey,
     subscription: choices.subscription,

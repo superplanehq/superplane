@@ -52,7 +52,7 @@ export function useOnboardingConnectionDialogs(args: {
   const { options, cursorReady, onConnected, connect, integrations, connectedIntegrations, existingIntegrationNames } =
     args;
   const [subscriptionDialog, setSubscriptionDialog] = useState<SubscriptionProvider | null>(null);
-  const [customProviderDialogOpen, setCustomProviderDialogOpen] = useState(false);
+  const [keyDialog, setKeyDialog] = useState<"customLlm" | "bedrock" | null>(null);
   const newConnection = options.providers.find(
     (id) => integrations.connected.has(id) && !options.readyProviders.includes(id),
   );
@@ -65,14 +65,14 @@ export function useOnboardingConnectionDialogs(args: {
       showErrorToast("Your organization does not have access to provider credentials. Contact your administrator.");
       return false;
     }
-    if (id !== "customLlm") return connect.requestConnect(id);
-    const existing = selectReadyIntegrationInstance(connectedIntegrations, integrations.selections, "customLlm");
+    if (id !== "customLlm" && id !== "bedrock") return connect.requestConnect(id);
+    const existing = selectReadyIntegrationInstance(connectedIntegrations, integrations.selections, id);
     if (existing) {
       integrations.setSelections(existing);
       // True means the browser left this page. A saved connection stays here.
       return false;
     }
-    setCustomProviderDialogOpen(true);
+    setKeyDialog(id);
     return false;
   };
 
@@ -91,12 +91,14 @@ export function useOnboardingConnectionDialogs(args: {
       null,
       createElement(OnboardingConnectDialogs, {
         connectDialogs: connect.dialogs,
-        customProviderOpen: customProviderDialogOpen,
+        customProviderOpen: keyDialog === "customLlm",
+        bedrockOpen: keyDialog === "bedrock",
         organizationId: args.organizationId,
         existingNames: existingIntegrationNames,
         selections: integrations.selections,
         onSelectionsChange: integrations.setSelections,
-        onCloseCustomProvider: () => setCustomProviderDialogOpen(false),
+        onCloseCustomProvider: () => setKeyDialog(null),
+        onCloseBedrock: () => setKeyDialog(null),
       }),
       subscriptionDialog && options[subscriptionDialog]
         ? createElement(SubscriptionConnectionSetupDialog, {

@@ -55,6 +55,14 @@ func CreateIntegration(
 			return nil, err
 		}
 	}
+	if integrationName == models.UsageProviderBedrock {
+		if err := ensureBYOKAccess(database.DB(ctx), org, models.UsageProviderBedrock, "failed to read model access"); err != nil {
+			return nil, err
+		}
+		if name != models.UsageProviderBedrock {
+			return nil, grpcerrors.InvalidArgument(nil, "use the name bedrock for the Amazon Bedrock connection")
+		}
+	}
 
 	//
 	// Check if an integration with this name already exists in the organization
@@ -134,7 +142,7 @@ func CreateIntegration(
 
 // These providers verify credentials without writing setup state or secrets.
 func requiresVerifiedAPIKey(integrationName string) bool {
-	return integrationName == "claude" || integrationName == "openai"
+	return integrationName == "claude" || integrationName == "openai" || integrationName == models.UsageProviderBedrock
 }
 
 func usesSetupWizard(reg *registry.Registry, orgID uuid.UUID, integrationName string, config map[string]any) bool {
@@ -235,6 +243,9 @@ func syncIntegration(
 		OIDC:            oidcProvider,
 	})
 	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
+		if newIntegration.AppName == models.UsageProviderBedrock {
+			return nil, grpcerrors.InvalidArgument(syncErr, syncErr.Error())
+		}
 		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
 	}
 

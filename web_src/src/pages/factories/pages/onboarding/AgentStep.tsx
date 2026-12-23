@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import { hostedCreditGrantCopy, shouldShowHostedCreditGrant, type AgentProviderId } from "./onboardingAgentReadiness";
-import { AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION, type IntegrationId } from "./onboardingFixtures";
+import { AGENT_OPTIONS, BEDROCK_OPTION, CUSTOM_PROVIDER_OPTION, type IntegrationId } from "./onboardingFixtures";
 import { ConnectOptionRow, IntegrationChoiceIcon } from "./onboardingSteps";
 import type { OnboardingSetupApi } from "./useOnboardingSetupState";
 
@@ -40,7 +40,7 @@ export function AgentStep({
   modelPicker?: OnboardingAgentModelPicker;
 }) {
   const options = providers
-    ? [...AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION].filter((option) => providers.includes(option.id))
+    ? [...AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION, BEDROCK_OPTION].filter((option) => providers.includes(option.id))
     : AGENT_OPTIONS;
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const grantTotalCents = parseWorkOrderMetric(spend.data?.grantTotalCents);
@@ -68,7 +68,7 @@ export function AgentStep({
           <ConnectOptionRow
             key={option.id}
             icon={
-              option.id === "customLlm" ? (
+              option.id === "customLlm" || option.id === "bedrock" ? (
                 <KeyRound className="size-5" aria-hidden />
               ) : (
                 <IntegrationChoiceIcon name={option.id} />

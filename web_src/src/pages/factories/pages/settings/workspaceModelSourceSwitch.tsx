@@ -23,6 +23,7 @@ import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
 import { IntakeDefaultOwnerField } from "../IntakeDefaultOwnerField";
+import { BedrockConnectForm } from "../onboarding/BedrockConnectForm";
 import {
   type LLMModelsSwitchDialog,
   type LLMModelsSwitchProvider,
@@ -165,6 +166,15 @@ function renderSourceDialogBody(settings: Settings, setup: ConnectionSetup) {
 
 function ProviderSwitchStep({ settings, dialog }: { settings: Settings; dialog: NonNullable<LLMModelsSwitchDialog> }) {
   const { switcher } = settings;
+  if (dialog.target === "bedrock" && dialog.step === "key") {
+    return (
+      <BedrockConnectForm
+        organizationId={settings.organizationId}
+        onCancel={() => switcher.setDialog({ target: "bedrock", step: "warn" })}
+        onConnected={() => switcher.saveSwitch("bedrock")}
+      />
+    );
+  }
   return (
     <SwitchDialogContent
       source={settings.switchFrom}

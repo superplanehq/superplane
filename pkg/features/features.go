@@ -50,6 +50,8 @@ const FeatureModelStatus = "model_status"
 // organization Models page. It requires FeatureOrganizationBYOK as well.
 const FeatureOrganizationBYOKCustomProvider = "organization_byok_custom_provider"
 
+const FeatureOrganizationBedrock = "organization_bedrock"
+
 // FeatureFactoryAsCode is released. YAML automations and workspace configuration
 // are available to every organization with Factories enabled.
 const FeatureFactoryAsCode = "factory-as-code"
@@ -97,6 +99,7 @@ var registry = []Feature{
 	{ID: FeatureOrganizationBYOK, Label: "Organization BYOK", Description: "Show the organization Models settings page"},
 	{ID: FeatureModelStatus, Label: "Model status", Description: "Show the hosted Model status page in organization settings"},
 	{ID: FeatureOrganizationBYOKCustomProvider, Label: "Organization BYOK Custom Provider", Description: "Add a custom model provider with a URL, token, and API type"},
+	{ID: FeatureOrganizationBedrock, Label: "Amazon Bedrock", Description: "Allow this organization to use its own Amazon Bedrock API key"},
 	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML", Released: released()},
 	{ID: FeatureWorkspaceSkills, Label: "Workspace Skills", Description: "Add skills for workspace agents"},
 	{ID: FeatureFactoryEditor, Label: "Factory Editor", Description: "Edit factory stages and automation placement in a visual editor"},

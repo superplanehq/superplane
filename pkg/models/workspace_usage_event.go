@@ -26,6 +26,7 @@ const (
 	UsageProviderCursor     = "cursor"
 	UsageProviderOpenRouter = "openrouter"
 	UsageProviderCustom     = "custom"
+	UsageProviderBedrock    = "bedrock"
 	UsageProviderPerplexity = "perplexity"
 	UsageProviderRunner     = "runner"
 
@@ -110,7 +111,7 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	if in.Provider != UsageProviderCursor {
+	if in.Provider != UsageProviderCursor && in.Provider != UsageProviderBedrock {
 		in.Model = modelid.CatalogModelID(in.Model)
 	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
