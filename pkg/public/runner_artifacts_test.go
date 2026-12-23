@@ -32,7 +32,8 @@ import (
 func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
-	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
 	db := database.DB(t.Context())
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
 	run, err := models.FindUnscopedCanvasRun(db, ctx.RunID)
@@ -40,18 +41,19 @@ func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 	execution, err := models.FindNodeExecutionInTransaction(db, run.WorkflowID, ctx.ID)
 	require.NoError(t, err)
 
-	artifactToken := func(ctx core.ExecutionContext) string {
-		for _, variable := range runneraction.AttachArtifactUploadEnv(ctx, nil, 60, true) {
-			if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-				return variable.Value
-			}
-		}
-		return ""
+	legacyToken := func(t *testing.T, ctx core.ExecutionContext, order *models.FactoryWorkOrder) string {
+		t.Helper()
+		token, err := runneraction.MintArtifactUploadToken(signer, runneraction.ArtifactUploadScope{
+			OrganizationID: order.OrganizationID, FactoryID: order.FactoryID, WorkOrderID: order.ID,
+			CanvasID: uuid.MustParse(ctx.WorkflowID), CanvasRunID: ctx.RunID, NodeExecutionID: ctx.ID, NodeID: ctx.NodeID,
+		}, time.Minute)
+		require.NoError(t, err)
+		return token
 	}
-	token := artifactToken(ctx)
-	require.NotEmpty(t, token, "issuance must allow a pending execution")
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStatePending).Error)
+	token := legacyToken(t, ctx, order)
 	globalToken := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
-	require.NotEmpty(t, globalToken)
+	require.NotEmpty(t, globalToken, "runner token issuance must allow a pending execution")
 	global := runnerRequest(t, server, http.MethodPost, globalToken, "/api/v1/runner/task/markdown", `{"body":"Note"}`)
 	assert.Equal(t, http.StatusForbidden, global.Code, global.Body.String())
 
@@ -105,9 +107,7 @@ func TestRunnerArtifactUploadsRequireActiveRun(t *testing.T) {
 	})
 	t.Run("completion requested", func(t *testing.T) {
 		ctx, _, order := mustTaskLinkedAgentRun(t, r)
-		startArtifactTestExecution(t, ctx)
-		token := artifactToken(ctx)
-		require.NotEmpty(t, token)
+		token := legacyToken(t, ctx, order)
 		run, err := models.FindUnscopedCanvasRun(db, ctx.RunID)
 		require.NoError(t, err)
 		require.Equal(t, models.CanvasRunStateStarted, run.State)
@@ -128,7 +128,6 @@ func TestRunnerArtifactMutationSerializesWithRunCancellation(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	executionCtx, _, order := mustTaskLinkedAgentRun(t, r)
-	startArtifactTestExecution(t, executionCtx)
 	token := runnerTokenFrom(runneraction.AttachRunnerEnv(executionCtx, nil, 60))
 	require.NotEmpty(t, token)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -193,14 +192,6 @@ func TestRunnerArtifactMutationSerializesWithRunCancellation(t *testing.T) {
 	assert.JSONEq(t, `{"body":"Note"}`, string(artifacts[0].Data))
 }
 
-func startArtifactTestExecution(t *testing.T, ctx core.ExecutionContext) {
-	t.Helper()
-	db := database.DB(t.Context())
-	execution, err := models.FindNodeExecutionInTransaction(db, uuid.MustParse(ctx.WorkflowID), ctx.ID)
-	require.NoError(t, err)
-	require.NoError(t, execution.StartInTransaction(db))
-}
-
 type artifactUploadFixtureStore struct {
 	blob.Provider
 	afterPut func(string) error
@@ -246,7 +237,6 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(database.Conn(), rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
-	require.NoError(t, nodeExecution.Start())
 
 	now := time.Now()
 	require.NoError(t, database.Conn().Create(&models.FactoryWorkOrderExecution{
@@ -411,8 +401,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 		assert.Equal(t, second.FileID, artifactStoredFileID(artifact).String())
 		publicURL, err := url.Parse(second.PublicURL)
 		require.NoError(t, err)
-		download := httptest.NewRecorder()
-		server.Router.ServeHTTP(download, httptest.NewRequest(http.MethodGet, publicURL.RequestURI(), nil))
+		download := execRequest(server, requestParams{method: http.MethodGet, path: publicURL.RequestURI(), authCookie: cookie})
 		assert.Equal(t, http.StatusOK, download.Code)
 		assert.Equal(t, replacedBody, download.Body.Bytes())
 	})
@@ -451,7 +440,6 @@ func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(database.Conn(), rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
-	require.NoError(t, nodeExecution.Start())
 
 	now := time.Now()
 	require.NoError(t, database.Conn().Create(&models.FactoryWorkOrderExecution{
@@ -589,7 +577,6 @@ func TestRunnerArtifactUploadFromPRDiscussion(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
-	require.NoError(t, nodeExecution.Start())
 	_, err = runneraction.ResolveArtifactRunContext(db, run.ID)
 	assert.ErrorIs(t, err, runneraction.ErrArtifactRunScopeNotFound)
 
@@ -700,7 +687,6 @@ func TestRunnerArtifactUploadFromVisualEvidence(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
-	require.NoError(t, nodeExecution.Start())
 
 	runContext, err := runneraction.ResolveArtifactRunContext(db, run.ID)
 	require.NoError(t, err)
@@ -782,7 +768,6 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
-	require.NoError(t, nodeExecution.Start())
 
 	runContext, err := runneraction.ResolveArtifactRunContext(db, run.ID)
 	require.NoError(t, err)

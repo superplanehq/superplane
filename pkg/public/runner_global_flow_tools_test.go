@@ -280,7 +280,6 @@ func TestRunnerGlobalArtifactUpload(t *testing.T) {
 	t.Cleanup(func() { blob.SetCurrent(nil) })
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
-	startArtifactTestExecution(t, ctx)
 
 	env := runner.AttachArtifactUploadEnv(ctx, nil, 60, true)
 	require.True(t, runner.HasVisualEvidence(env))
@@ -321,7 +320,6 @@ func TestRunnerGlobalArtifactLink(t *testing.T) {
 	signer := jwt.NewSigner("test")
 	server := newRunnerArtifactTestServer(t, r, signer)
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
-	startArtifactTestExecution(t, ctx)
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, []runner.TaskEnvironmentVariable{
 		{Name: runner.EnvSuperplaneArtifactToken, Value: "artifact-token"},
 		{Name: runner.EnvSuperplanePublishLinks, Value: "yes"},
