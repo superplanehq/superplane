@@ -15,6 +15,116 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPostFinalChatReplyPostsWhenTheTurnDidNot(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { chatReplyFromClaudeLines } = require(process.argv[1]);
+const { codexReplyFromLines } = require(process.argv[2]);
+const { postFinalChatReply } = require(process.argv[3]);
+(async () => {
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = () => true;
+  const calls = [];
+  const request = async (method, path, body) => { calls.push({ method, path, body }); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const tool = (text) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: "call-1", name: "mcp__superplane_global__post_message", input: { text } }] } });
+  const toolResult = (is_error) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", is_error }] } });
+  const result = (text) => ({ type: "result", result: text });
+  const same = chatReplyFromClaudeLines([tool("Done."), toolResult(false), result("Done.")]);
+  const different = chatReplyFromClaudeLines([tool("Working on it."), toolResult(false), result("The build passed.")]);
+  const failed = chatReplyFromClaudeLines([tool("Done."), toolResult(true), result("Done.")]);
+  const none = chatReplyFromClaudeLines([result("The build passed.")]);
+  const posted = await postFinalChatReply({ env, text: none.finalText, lastPostedText: none.lastPostedText, request });
+  const skipped = await postFinalChatReply({ env, text: same.finalText, lastPostedText: same.lastPostedText, request });
+  const both = await postFinalChatReply({ env, text: different.finalText, lastPostedText: different.lastPostedText, request });
+  const item = { id: "call-1", type: "mcp_tool_call", server: "superplane_global", tool: "post_message" };
+  const codex = (status) => codexReplyFromLines([
+    { type: "item.started", item: { ...item, arguments: { text: "Done." } } },
+    { type: "item.completed", item: { ...item, status } },
+  ], "Done.");
+  originalWrite(JSON.stringify({ same, different, failed, none, posted, skipped, both, codex: codex("completed"), codexFailed: codex("failed"), calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script, filepath.Join(filepath.Dir(script), "..", "codex", "run.js"), filepath.Join(filepath.Dir(script), "..", "task_chat_final_reply.js"))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Same struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"same"`
+		Different struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"different"`
+		Failed struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"failed"`
+		None struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"none"`
+		Posted  bool `json:"posted"`
+		Skipped bool `json:"skipped"`
+		Both    bool `json:"both"`
+		Codex   struct {
+			ShouldPost     bool   `json:"shouldPost"`
+			LastPostedText string `json:"lastPostedText"`
+		} `json:"codex"`
+		CodexFailed struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"codexFailed"`
+		Calls []struct {
+			Body struct {
+				Text string `json:"text"`
+			} `json:"body"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.False(t, got.Same.ShouldPost)
+	assert.True(t, got.Different.ShouldPost)
+	assert.True(t, got.Failed.ShouldPost)
+	assert.True(t, got.None.ShouldPost)
+	assert.True(t, got.Posted)
+	assert.False(t, got.Skipped)
+	assert.True(t, got.Both)
+	assert.False(t, got.Codex.ShouldPost)
+	assert.Equal(t, "Done.", got.Codex.LastPostedText)
+	assert.True(t, got.CodexFailed.ShouldPost)
+	require.Len(t, got.Calls, 2)
+	assert.Equal(t, "The build passed.", got.Calls[0].Body.Text)
+	assert.Equal(t, "The build passed.", got.Calls[1].Body.Text)
+}
+
+func TestPostClaudeFinalReplyRedactsSecrets(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { postClaudeFinalReply } = require(process.argv[1]);
+(async () => {
+  const calls = [];
+  const request = async (method, path, body) => { calls.push(body); };
+  const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
+  const posted = await postClaudeFinalReply({
+    env,
+    text: "the key is sk-abcdefghijklmnop",
+    request,
+  });
+  process.stdout.write(JSON.stringify({ posted, calls }));
+})().catch((err) => { console.error(err); process.exit(1); });
+`, script)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Posted bool `json:"posted"`
+		Calls  []struct {
+			Text string `json:"text"`
+		} `json:"calls"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.True(t, got.Posted)
+	require.Len(t, got.Calls, 1)
+	assert.NotContains(t, got.Calls[0].Text, "sk-abcdefghijklmnop")
+	assert.Contains(t, got.Calls[0].Text, "[REDACTED]")
+}
+
 func TestClaudePassesExplicitEffortToTheCLI(t *testing.T) {
 	for _, level := range []string{"low", "MEDIUM", "high", "xhigh", "max"} {
 		t.Run(level, func(t *testing.T) {
@@ -247,13 +357,14 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	assert.Contains(t, analysis, "propose_plan")
+	assert.Contains(t, analysis, "add_artifact")
+	assert.NotContains(t, analysis, "Call propose_plan")
 	assert.NotContains(t, analysis, "Call propose_clarity")
 	assert.NotContains(t, analysis, "Call propose_confidence")
 	assert.NotContains(t, analysis, "propose_update")
 	assert.Contains(t, analysis, "Use the managed refinement guidance")
 	assert.Contains(t, analysis, "Use only the analysis tools")
-	assert.Contains(t, analysis, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
+	assert.Contains(t, analysis, "Do not call propose_plan, propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.Contains(t, analysis, "Do not paste the specification")
 	assert.Contains(t, analysis, "does not publish the specification or the scores")
 	assert.NotContains(t, analysis, "Do not leave a written plan unpublished")
@@ -446,9 +557,8 @@ func TestClaudeAnalysisRunRecordsTheAgentMessage(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "The plan is ready.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }
@@ -486,9 +596,8 @@ func TestClaudeAnalysisRunRecordsAgentMessageFromFailedTurn(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, string(output))
 
-	message, err := os.ReadFile(recorded)
-	require.NoError(t, err)
-	assert.Equal(t, "I found useful context before the tool failed.", string(message))
+	_, err = os.Stat(recorded)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(result)
 	require.NoError(t, err)
 }

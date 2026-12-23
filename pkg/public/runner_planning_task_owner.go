@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
-	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/factories/taskowner"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -40,24 +39,7 @@ type taskOwnerTarget struct {
 	canvasRunID uuid.UUID
 }
 
-func (s *Server) handleRunnerPlanningSuggestOwners(w http.ResponseWriter, r *http.Request) {
-	s.handleRunnerSuggestOwners(w, r, s.planningOwnerTarget)
-}
-
 type ownerTargetLoader func(http.ResponseWriter, *http.Request) (*taskOwnerTarget, bool)
-
-func (s *Server) planningOwnerTarget(w http.ResponseWriter, r *http.Request) (*taskOwnerTarget, bool) {
-	scope, ok := s.authenticatePlanningSessionRunner(w, r)
-	if !ok {
-		return nil, false
-	}
-	target, err := s.loadPlanningTaskOwnerTarget(r, scope)
-	if err != nil {
-		writeRunnerPlanningError(w, r, sessionOf(target), err)
-		return nil, false
-	}
-	return target, true
-}
 
 func (s *Server) handleRunnerSuggestOwners(w http.ResponseWriter, r *http.Request, load ownerTargetLoader) {
 	target, ok := load(w, r)
@@ -110,10 +92,6 @@ func currentTaskOwners(target *taskOwnerTarget) []taskowner.Member {
 	return owners
 }
 
-func (s *Server) handleRunnerPlanningAssignOwner(w http.ResponseWriter, r *http.Request) {
-	s.handleRunnerAssignOwner(w, r, s.planningOwnerTarget)
-}
-
 func (s *Server) handleRunnerAssignOwner(w http.ResponseWriter, r *http.Request, load ownerTargetLoader) {
 	target, ok := load(w, r)
 	if !ok {
@@ -158,10 +136,6 @@ func (s *Server) handleRunnerAssignOwner(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		if target.session != nil {
-			writeRunnerPlanningError(w, r, target.session, err)
-			return
-		}
 		log.WithError(err).Error("task owner assignment failed")
 		http.Error(w, "Task owner assignment failed", http.StatusInternalServerError)
 		return
@@ -185,39 +159,6 @@ func assignTaskOwner(db *gorm.DB, order *models.FactoryWorkOrder, assignment mod
 		log.WithError(err).Warnf("Failed to publish factory work order updated for order %s", order.ID)
 	}
 	return nil
-}
-
-// loadPlanningTaskOwnerTarget loads the task of a runner session. The runner
-// token outlives the session, so an ended session or a closed task cannot
-// change owners.
-func (s *Server) loadPlanningTaskOwnerTarget(r *http.Request, scope *runneraction.PlanningSessionScope) (*taskOwnerTarget, error) {
-	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
-	if err != nil {
-		return &taskOwnerTarget{session: session}, err
-	}
-	if session.State == models.PlanningSessionStateEnded {
-		return &taskOwnerTarget{session: session}, models.ErrFactoryPlanningSessionEnded
-	}
-	target, err := s.loadPlanningTaskOwnerTargetForSession(r.Context(), session)
-	if err != nil {
-		return target, err
-	}
-	if target.order.State == models.FactoryWorkOrderStateClosed || target.order.IsArchived() {
-		return target, models.ErrFactoryPlanningSessionEnded
-	}
-	return target, nil
-}
-
-func (s *Server) loadPlanningTaskOwnerTargetForSession(ctx context.Context, session *models.FactoryPlanningSession) (*taskOwnerTarget, error) {
-	target := &taskOwnerTarget{session: session, repository: session.Repository}
-	if session.DraftWorkOrderID == nil {
-		return target, models.ErrFactoryWorkOrderNotFound
-	}
-	loaded, err := s.loadTaskOwnerTarget(ctx, session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID, session.Repository)
-	if loaded != nil {
-		loaded.session = session
-	}
-	return loaded, err
 }
 
 func (s *Server) loadTaskOwnerTarget(ctx context.Context, orgID, factoryID, orderID uuid.UUID, repository string) (*taskOwnerTarget, error) {
@@ -251,11 +192,4 @@ func (s *Server) addTaskOwnerRoles(ctx context.Context, orgID uuid.UUID, candida
 
 func (s *Server) taskOwnerHistory(ctx context.Context, factoryModel *models.Factory, repository string) (taskowner.History, error) {
 	return factoryactions.TaskOwnerHistory(ctx, s.ownerDeps(), factoryModel, repository)
-}
-
-func sessionOf(target *taskOwnerTarget) *models.FactoryPlanningSession {
-	if target == nil {
-		return nil
-	}
-	return target.session
 }

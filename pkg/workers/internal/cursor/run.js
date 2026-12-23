@@ -403,11 +403,6 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
       failureReason = "cursor_model";
       throw new Error();
     }
-    if (planning && process.env.SUPERPLANE_PLANNING_SESSION_ID) {
-      failureReason = "cursor_retry";
-      await require("./agent_message").recordAgentMessage(sanitizeLogText(result.result ?? "", redactionEnv));
-      abort.signal.throwIfAborted();
-    }
     fs.writeFileSync(sessionFile, agent.agentId, { mode: 0o600 });
     fs.writeFileSync(countFile, String(turn));
     succeeded = true;

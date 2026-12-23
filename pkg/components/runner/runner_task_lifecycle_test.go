@@ -268,7 +268,7 @@ func TestPollTaskFinishesLostTask(t *testing.T) {
 	payload := state.Payloads[0].(map[string]any)
 	result := payload["data"].(map[string]any)
 	assert.Equal(t, "failed", result["status"])
-	assert.Equal(t, "runner task was lost", result["error"])
+	assert.Equal(t, "The runner disconnected before the task finished. Run it again.", result["error"])
 }
 
 func TestPollTaskPreservesGrokPlanningFailureThroughTimeout(t *testing.T) {

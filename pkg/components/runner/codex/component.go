@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
 
@@ -146,8 +149,22 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
 	// Enable after the API and runner fleet can protect subscription planning output.
-	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") != "yes" {
-		return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
+	if spec.Credentials.Source == runner.CredentialsSourceSubscription && ctx.RunID != uuid.Nil {
+		orgID, err := uuid.Parse(ctx.OrganizationID)
+		if err != nil {
+			return err
+		}
+		planning, err := models.IsAnalysisSessionRun(database.DB(context.Background()), orgID, ctx.RunID)
+		if err != nil {
+			return err
+		}
+		if planning && !(runner.HasPlanningSessionToken(environment) && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") == "yes") {
+			return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
+		}
+	}
+	environment, err = runner.AttachTaskChatEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
+	if err != nil {
+		return err
 	}
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
 	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model)
@@ -163,7 +180,7 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
 	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
+	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasConversationWait(environment))
 	task = applyPlanningFollowUp(task, environment, spec)
 	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)

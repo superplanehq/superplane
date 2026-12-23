@@ -21,12 +21,21 @@ func WithFactoryRunInitiator(ctx context.Context, user User) context.Context {
 	return context.WithValue(ctx, factoryRunInitiatorKey{}, user)
 }
 
+// applyFactoryRunInitiator names the user who started the run, when the
+// request recorded one with WithFactoryRunInitiator.
+func applyFactoryRunInitiator(tx *gorm.DB, context *FactoryRunContext) {
+	if user, ok := tx.Statement.Context.Value(factoryRunInitiatorKey{}).(User); ok {
+		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
+	}
+}
+
 var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 
 // FactoryRunContext records the displayed placement at admission, not today's canvas placement.
 type FactoryRunContext struct {
 	CursorChoices   map[string]CursorChoice `json:"cursorChoices,omitempty"`
 	PlanningSession bool                    `json:"planningSession,omitempty"`
+	TaskChatInput   *TaskChatRunInput       `json:"taskChatInput,omitempty"`
 	FactoryID       string                  `json:"factoryId"`
 	LineID          string                  `json:"lineId,omitempty"`
 	StageKey        string                  `json:"stageKey"`
@@ -141,9 +150,7 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 			}
 		}
 	}
-	if user, ok := tx.Statement.Context.Value(factoryRunInitiatorKey{}).(User); ok {
-		context.Trigger, context.InitiatorID, context.InitiatorName = "Manual", user.ID.String(), user.Name
-	}
+	applyFactoryRunInitiator(tx, &context)
 	var lines []FactoryLine
 	if err := tx.Where("factory_id = ?", *canvas.FactoryID).Find(&lines).Error; err != nil {
 		return err
@@ -215,7 +222,21 @@ func (r *CanvasRun) CaptureFactoryEventContext(tx *gorm.DB, data JSONValue) erro
 		}
 	}
 	r.FactoryContext = factoryRunContext(context)
-	return tx.Model(r).Update("factory_context", r.FactoryContext).Error
+	if err := tx.Model(r).Update("factory_context", r.FactoryContext).Error; err != nil {
+		return err
+	}
+	if context.WorkOrderID == "" {
+		return nil
+	}
+	orderID, err := uuid.Parse(context.WorkOrderID)
+	if err != nil {
+		return nil
+	}
+	order := &FactoryWorkOrder{}
+	if err := tx.First(order, "id = ?", orderID).Error; err != nil {
+		return err
+	}
+	return RecordTaskChatRunEvent(tx, order, r, "started", context.AutomationName, context.StageName)
 }
 
 // SetFactoryStage captures the dispatch snapshot before the run has an event or execution.
@@ -229,6 +250,9 @@ func (r *CanvasRun) SetFactoryStage(tx *gorm.DB, factoryID, lineID, workOrderID 
 	}
 	context.LineID, context.StageKey, context.StageName = lineID.String(), stageKey, stageName
 	context.WorkOrderID = workOrderID.String()
+	if context.InitiatorID == "" {
+		applyFactoryRunInitiator(tx, &context)
+	}
 	var canvas Canvas
 	if err := tx.Select("display_column_key", "name").Where("id = ?", r.WorkflowID).First(&canvas).Error; err != nil {
 		return err
