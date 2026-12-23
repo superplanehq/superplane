@@ -219,7 +219,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(sanitizeSentryRequest(requestForSentry(r)))
+		setHTTPReportRequest(scope, r, false)
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -243,24 +243,34 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := requestForSentry(r)
-		if noted.OmitRequestBody {
-			request = requestWithoutBody(request)
-			scope.SetRequestBody(nil)
-		}
-		scope.SetRequest(sanitizeSentryRequest(request))
+		path := setHTTPReportRequest(scope, r, noted.OmitRequestBody)
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, path))
 			return
 		}
 
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func setHTTPReportRequest(scope *sentry.Scope, r *http.Request, omitBody bool) string {
+	if route := webhookSentryRoute(r); route != "" {
+		SetWebhookSentryRequest(scope, r, route)
+		return route
+	}
+
+	request := requestForSentry(r)
+	if omitBody {
+		request = requestWithoutBody(request)
+		scope.SetRequestBody(nil)
+	}
+	scope.SetRequest(sanitizeSentryRequest(request))
+	return request.URL.Path
 }
 
 func sanitizeSentryRequest(r *http.Request) *http.Request {
@@ -287,9 +297,7 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
 	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
-	isIntegrationCallback := isIntegrationEventCallback(path)
-	isForge := isForgeCallback(path)
-	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+	if !redactPath && !redactQuery && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
@@ -309,15 +317,7 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
 	}
-	if isIntegrationCallback {
-		query := clone.URL.Query()
-		query.Del("token")
-		clone.URL.RawQuery = query.Encode()
-	}
-	if isForge {
-		clone.Header.Del("X-Forge-OAuth-System")
-	}
-	if redactPath || redactQuery || isIntegrationCallback {
+	if redactPath || redactQuery {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone
@@ -336,30 +336,6 @@ func hasIntegrationOAuthQuery(r *http.Request) bool {
 		return strings.HasSuffix(r.URL.Path, "/setup") ||
 			strings.HasSuffix(r.URL.Path, "/redirect") ||
 			strings.HasSuffix(r.URL.Path, "/callback")
-	default:
-		return false
-	}
-}
-
-func isIntegrationEventCallback(path string) bool {
-	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
-	if !ok {
-		return false
-	}
-	// GCP dispatches these callbacks by path suffix under the integration route.
-	id, _, _ := strings.Cut(rest, "/")
-	return id != "" && (strings.HasSuffix(rest, "/events") ||
-		strings.HasSuffix(rest, "/cloud-build-events") ||
-		strings.HasSuffix(rest, "/artifact-push-events") ||
-		strings.HasSuffix(rest, "/artifact-analysis-events") ||
-		strings.HasSuffix(rest, "/pubsub-events"))
-}
-
-func isForgeCallback(path string) bool {
-	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
-	switch action {
-	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
-		return true
 	default:
 		return false
 	}

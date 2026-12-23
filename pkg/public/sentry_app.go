@@ -274,6 +274,7 @@ func captureSentryWebhookErrorToSentry(r *http.Request, err error, tags ...strin
 		return
 	}
 	hub.WithScope(func(scope *sentry.Scope) {
+		middleware.SetWebhookSentryRequest(scope, r, "/sentry/app/webhook")
 		applySentryWebhookErrorTags(scope, r, tags)
 		hub.CaptureException(err)
 	})
@@ -291,10 +292,12 @@ func applySentryWebhookErrorTags(scope *sentry.Scope, r *http.Request, tags []st
 		}
 		scope.SetTag(key, value)
 	}
-	if r != nil {
-		if resource := r.Header.Get("Sentry-Hook-Resource"); resource != "" {
-			scope.SetTag("hook_resource", resource)
-		}
-		scope.SetRequest(r)
+	if r == nil {
+		return
+	}
+	resource := strings.TrimSpace(r.Header.Get("Sentry-Hook-Resource"))
+	switch resource {
+	case sentryintegration.ResourceTypeIssue, "installation", "event_alert", "metric_alert", "error", "comment":
+		scope.SetTag("hook_resource", resource)
 	}
 }
