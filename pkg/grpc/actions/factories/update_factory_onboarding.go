@@ -166,10 +166,15 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 	current := factory.OnboardingConfigValue()
 	unset := ""
 	patch.MemberSubscriptionProvider = &unset
-	cursorChoice := onboardingSubscriptionHarness(factory, *patch) == models.FactoryOnboardingAgentHarnessCursor &&
-		((patch.CodexSubscription != nil && *patch.CodexSubscription) || (patch.CodexSubscription == nil && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
-	if defaultModel.IsSet() && !cursorChoice {
-		if patch.CodexSubscription != nil && *patch.CodexSubscription {
+	harness := onboardingSubscriptionHarness(factory, *patch)
+	subscriptionRequested := patch.CodexSubscription != nil && *patch.CodexSubscription
+	keepSubscription := patch.CodexSubscription == nil
+	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
+		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
+	claudeChoice := harness == models.FactoryOnboardingAgentHarnessClaudeCode &&
+		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderClaude))
+	if defaultModel.IsSet() && !cursorChoice && !claudeChoice {
+		if subscriptionRequested {
 			return invalidArgument("Choose hosted models or an API key during workspace setup")
 		}
 		subscription := false
@@ -185,7 +190,6 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 		subscription = *patch.CodexSubscription
 	}
 	if subscription {
-		harness := onboardingSubscriptionHarness(factory, *patch)
 		patch.AgentHarness = &harness
 		patch.AgentIntegrationID = &unset
 		if harness == models.FactoryOnboardingAgentHarnessCursor {

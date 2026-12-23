@@ -3701,6 +3701,7 @@ message PlanningSessionActivityItem {
   optional int32 exit_code = 13;
   string signal = 14;
   bool truncated = 15;
+  string provider_status = 16;
 }
 
 message PlanningSessionActivity {

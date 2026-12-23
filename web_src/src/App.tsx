@@ -463,7 +463,7 @@ export function OrganizationScope() {
     <PermissionsProvider>
       <TeamUpgradeReturn organizationId={resolvedId} />
       <UserNotificationsListener organizationId={resolvedId} />
-      <WebhookSetupListener organizationId={resolvedId} />
+      <WebhookSetupListener organizationId={resolvedId} organizationSlug={resolvedSlug} />
       <Outlet />
     </PermissionsProvider>
   );

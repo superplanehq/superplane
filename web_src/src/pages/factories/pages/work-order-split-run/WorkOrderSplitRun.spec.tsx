@@ -9,6 +9,7 @@ import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as FactoryData from "@/hooks/useFactoryData";
 import { factoryQueryKeys, useDispatchWorkOrder } from "@/hooks/useFactoryData";
 import { factoryStageRunsKey } from "@/hooks/useFactoryStageRuns";
+import { canvasKeys } from "@/hooks/useCanvasData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
@@ -744,6 +745,45 @@ describe("WorkOrderSplitRunPopup", () => {
     });
 
     expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Grok Build error from the latest failed run", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(canvasKeys.eventExecution("planning-canvas", "root-event"), {
+      executions: [
+        {
+          id: "planning-execution",
+          outputs: { failed: [{ type: "runnerCursor.finished", data: { error: "Provider lost the stream." } }] },
+        },
+      ],
+    });
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+        analysisRuns: [
+          {
+            canvasId: "planning-canvas",
+            workOrderId: DRAFT_WORK_ORDER.id!,
+            run: {
+              id: "planning-run",
+              createdAt: "2026-11-02T10:00:00Z",
+              state: "STATE_FINISHED",
+              result: "RESULT_FAILED",
+              errors: ["The planning run failed."],
+              rootEvent: { id: "root-event" },
+              executions: [{ id: "planning-execution", state: "STATE_FINISHED" }],
+            },
+          },
+        ],
+      },
+      client,
+    );
+
+    const alert = await screen.findByRole("alert", { name: "Planning failed" });
+    expect(alert).toHaveTextContent("Provider lost the stream.");
   });
 
   it("shows a newer failed Backlog run when an older run has no failure", async () => {

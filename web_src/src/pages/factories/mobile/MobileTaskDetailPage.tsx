@@ -17,7 +17,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { firstFactoryLineId, workOrderBoardLineIdFromSearch } from "../lib/factoryPagePaths";
 import { factoryHomeColumnPath } from "../lib/boardColumnSearch";
-import { latestBacklogAnalysisRun, planningRunFailure, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
+import type { BacklogAnalysisRun } from "../lib/backlogAnalysis";
 import {
   boardColumnKeyFromNavigationState,
   boardLineIdFromNavigationState,
@@ -36,6 +36,7 @@ import {
   type SplitRunFixture,
 } from "../pages/work-order-split-run/splitRunMocks";
 import { useSplitRunFooterActions } from "../pages/work-order-split-run/useSplitRunFooterActions";
+import { useCurrentPlanningRunFailure } from "../pages/work-order-split-run/useSplitRunLiveCanvas";
 import { useSplitRunFooterCloser } from "../pages/work-order-split-run/useSplitRunFooterCloser";
 import { useSplitRunWorkOrderEdits } from "../pages/work-order-split-run/useSplitRunWorkOrderEdits";
 import { useWorkOrderStartFooter } from "../pages/work-order-split-run/useWorkOrderStartFooter";
@@ -259,7 +260,7 @@ function LoadedMobileTask({
     fixture,
     analysisRuns: model.analysisRuns,
   });
-  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
+  const planningFailure = useCurrentPlanningRunFailure(undefined, model.analysisRuns);
   const review = (withModelSelect: boolean) => (
     <PhoneTaskReview
       model={model}

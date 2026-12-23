@@ -7,7 +7,6 @@ export const FEATURE_FACTORIES = "factories";
 /** Organization-owned fleets and directly managed runners. */
 
 /** Personal Claude subscriptions for workspace tasks. */
-export const FEATURE_CLAUDE_CODE_BYOS = "claude_code_byos";
 
 /** Organization experimental feature: SetupProvider wizard for GitHub and similar integrations. */
 export const FEATURE_NEW_INTEGRATION_SETUP_FLOW = "new_integration_setup_flow";

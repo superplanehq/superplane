@@ -233,6 +233,15 @@ func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 	return tx.Model(&CursorConnection{}).Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID).Updates(cursorDisconnectUpdates(now)).Error
 }
 
+func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
+	if err != nil || enabled {
+		return enabled, err
+	}
+	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
+	return err == nil && !defaultModel.IsSet(), err
+}
+
 func cursorAttemptIDExpiry(tx *gorm.DB, attemptID uuid.UUID) (time.Time, time.Time, error) {
 	if attemptID.Version() != 7 || attemptID.Variant() != uuid.RFC4122 {
 		return time.Time{}, time.Time{}, ErrCursorAttemptStale
@@ -290,7 +299,7 @@ func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, lock bool
 		return nil, ErrCursorMemberIneligible
 	}
 	var account Account
-	accountQuery := tx.Where("id = ? AND blocked_at IS NULL", snapshot.AccountID)
+	accountQuery := tx.Where("id = ? AND blocked_at IS NULL AND (suspended_until IS NULL OR suspended_until <= NOW())", snapshot.AccountID)
 	if lock {
 		accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
 	}

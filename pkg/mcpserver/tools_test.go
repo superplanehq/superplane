@@ -365,6 +365,30 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	assert.Equal(t, "idle", payload["state"])
 }
 
+func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	session := openAnalysisSessionForMCP(t, r, db)
+	// Use persisted values to avoid differences in database timestamp precision.
+	before, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, models.PlanningSessionStateEnded, before.State)
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "get_task_agent", map[string]any{
+		"task": session.DraftWorkOrderID.String(),
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, decodeToolJSON(t, result)["chat_id"])
+
+	after, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.HeartbeatAt, after.HeartbeatAt)
+	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
+}
+
 func TestSendTaskMessageStoresMessage(t *testing.T) {
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)

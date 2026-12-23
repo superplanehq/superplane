@@ -734,6 +734,9 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
 	}
+	if templateID == reviewRequestTemplateID && installed != nil {
+		preserveReviewRequestCheckGeneration(&input, installed)
+	}
 	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]
 		if err := validateConfigurationIntakeOwner(tx, factory, models.FactoryIntakeSourceGitHubIssues, owner); err != nil {

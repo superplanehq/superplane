@@ -1305,7 +1305,6 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 		t.Run(tc.saved, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 			planner := support.CreateFactoryCanvas(t, r, factory.ID, "Planner")
 			doc := buildBacklogCanvas(backlogCanvasRequest{Agent: &intakeAgent{Component: "runnerCodex"}})
 			findYAMLNode(t, doc, backlogRefinementNodeID).Configuration["thinkingLevel"] = tc.saved
@@ -1386,7 +1385,7 @@ func TestCursorResetKeepsSavedModelInstructionsAndOwner(t *testing.T) {
 
 func TestResetPreservesClaudeSubscriptionModelAndEffort(t *testing.T) {
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	enabled, provider := true, string(models.SubscriptionProviderClaude)
 	owner, repository := r.User.String(), "acme/app"

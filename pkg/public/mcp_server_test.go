@@ -2,10 +2,12 @@ package public
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +27,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const mcpTestPKCEVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+const mcpTestAppOrigin = "http://localhost:8000"
 
 func mcpEnabledServer(t *testing.T) (*support.ResourceRegistry, *Server, *jwt.Signer) {
 	t.Helper()
@@ -78,6 +82,242 @@ func TestMCPUnauthenticatedReturns401AndMetadataURL(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
+}
+
+func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
+	const allowedOrigin = "https://mcp-client.example"
+	const untrustedOrigin = "https://untrusted.example"
+	const publicOrigin = "https://public-mcp.example"
+	const challengeURL = "http://localhost:8000/.well-known/oauth-protected-resource/mcp"
+	t.Setenv("ALLOWED_WS_ORIGINS", allowedOrigin+":443")
+	r, server, signer := mcpEnabledServer(t)
+	server.BaseURL = mcpTestAppOrigin
+	server.WebhooksBaseURL = publicOrigin
+	server.InitRouter()
+	server.RegisterWebRoutes("")
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	claims := mcpAccessClaims(r, uuid.New())
+	insertMCPAccessGrant(t, claims)
+	token, err := mcpserver.MintAccessToken(signer, claims, time.Hour)
+	require.NoError(t, err)
+
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		rec.Header().Add("Vary", "Accept-Encoding")
+		server.Router.ServeHTTP(rec, req)
+		return rec
+	}
+	headerTokens := func(header http.Header, name string) []string {
+		var tokens []string
+		for token := range strings.SplitSeq(strings.Join(header.Values(name), ","), ",") {
+			tokens = append(tokens, strings.ToLower(strings.TrimSpace(token)))
+		}
+		return tokens
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		t.Run("allowed "+method, func(t *testing.T) {
+			req := mcpRequest(method, "/mcp", "")
+			req.Header.Set("Origin", allowedOrigin)
+			rec := serve(req)
+			header := rec.Result().Header
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+			assert.Contains(t, header.Get("WWW-Authenticate"), challengeURL)
+			assert.Equal(t, allowedOrigin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "www-authenticate")
+
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec = serve(req)
+			header = rec.Result().Header
+			assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+			assert.Equal(t, http.MethodPost, header.Get("Allow"))
+			assert.NotContains(t, header.Get("Content-Type"), "text/html")
+			assert.Equal(t, allowedOrigin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "allow")
+		})
+	}
+
+	for _, tc := range []struct {
+		name, origin, method, headers string
+		status                        int
+	}{
+		{"allowed preflight", allowedOrigin, http.MethodPost, "authorization, content-type", http.StatusNoContent},
+		{"GET preflight", allowedOrigin, http.MethodGet, "authorization", http.StatusNoContent},
+		{"DELETE preflight", allowedOrigin, http.MethodDelete, "authorization", http.StatusNoContent},
+		{"preflight with protocol version", allowedOrigin, http.MethodPost, "Mcp-Protocol-Version", http.StatusNoContent},
+		{"untrusted preflight", untrustedOrigin, http.MethodPost, "authorization, content-type", http.StatusForbidden},
+		{"preflight without origin", "", http.MethodPost, "authorization, content-type", http.StatusBadRequest},
+		{"unsupported method", allowedOrigin, http.MethodPut, "authorization, content-type", http.StatusBadRequest},
+		{"unsupported header", allowedOrigin, http.MethodPost, "authorization, mcp-session-id", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := mcpRequest(http.MethodOptions, "/mcp", "")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			req.Header.Set("Access-Control-Request-Method", tc.method)
+			req.Header.Set("Access-Control-Request-Headers", tc.headers)
+			rec := serve(req)
+			header := rec.Result().Header
+			assert.Equal(t, tc.status, rec.Code)
+			assert.ElementsMatch(t, []string{"accept-encoding", "origin", "access-control-request-method", "access-control-request-headers"}, headerTokens(header, "Vary"))
+			assert.Empty(t, header.Get("Access-Control-Allow-Credentials"))
+			if tc.status != http.StatusNoContent {
+				assert.Empty(t, header.Get("Access-Control-Allow-Origin"))
+				return
+			}
+			assert.Empty(t, rec.Body.String())
+			assert.Equal(t, tc.origin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Allow-Methods"), strings.ToLower(tc.method))
+			assert.ElementsMatch(t, []string{"authorization", "content-type", "mcp-protocol-version"}, headerTokens(header, "Access-Control-Allow-Headers"))
+		})
+	}
+
+	for _, tc := range []struct {
+		name, origin, token string
+		status              int
+	}{
+		{"allowed POST", allowedOrigin, token, http.StatusOK},
+		{"allowed unauthenticated POST", allowedOrigin, "", http.StatusUnauthorized},
+		{"untrusted POST", untrustedOrigin, token, http.StatusForbidden},
+		{"different scheme", "http://mcp-client.example", token, http.StatusForbidden},
+		{"non-default port", allowedOrigin + ":8443", token, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := mcpRequest(http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			rec := serve(req)
+			header := rec.Result().Header
+			assert.Equal(t, tc.status, rec.Code)
+			assert.ElementsMatch(t, []string{"accept-encoding", "origin"}, headerTokens(header, "Vary"))
+			assert.Empty(t, header.Get("Access-Control-Allow-Credentials"))
+			if tc.status == http.StatusForbidden {
+				assert.Empty(t, header.Get("Access-Control-Allow-Origin"))
+				return
+			}
+			assert.Equal(t, tc.origin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "www-authenticate")
+			if tc.status == http.StatusUnauthorized {
+				assert.Contains(t, header.Get("WWW-Authenticate"), challengeURL)
+				return
+			}
+			assert.Equal(t, "application/json", header.Get("Content-Type"))
+			assert.True(t, json.Valid(rec.Body.Bytes()))
+		})
+	}
+
+	t.Run("configured public origin reaches bearer authentication", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, publicOrigin+"/mcp", nil)
+		req.Header.Set("Origin", publicOrigin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := serve(req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Contains(t, rec.Header().Get("WWW-Authenticate"), publicOrigin+"/.well-known/oauth-protected-resource/mcp")
+	})
+
+	t.Run("configured app origin reaches bearer authentication", func(t *testing.T) {
+		req := mcpRequest(http.MethodPost, "/mcp", "")
+		req.Header.Set("Origin", mcpTestAppOrigin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := serve(req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Contains(t, rec.Header().Get("WWW-Authenticate"), challengeURL)
+	})
+}
+
+func TestMCPOAuthBrowserRoutes(t *testing.T) {
+	const allowedOrigin = "https://mcp-client.example"
+	const appBrowserOrigin = "https://xn--bcher-kva.example"
+	t.Setenv("ALLOWED_WS_ORIGINS", allowedOrigin)
+	_, server, _ := mcpEnabledServer(t)
+	server.BaseURL = "https://bücher.example:443"
+	server.WebhooksBaseURL = "https://public-mcp.example"
+	server.InitRouter()
+
+	t.Run("internationalized app origin reaches token exchange", func(t *testing.T) {
+		req := mcpRequest(http.MethodPost, "/oauth/token", "grant_type=unsupported")
+		req.Header.Set("Origin", appBrowserOrigin)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Equal(t, appBrowserOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
+		assert.Contains(t, rec.Body.String(), "unsupported_grant_type")
+	})
+
+	for _, tc := range []struct {
+		path, contentType, body string
+	}{
+		{"/oauth/token", "application/x-www-form-urlencoded", "grant_type=unsupported"},
+		{"/oauth/register", "application/json", "{}"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			preflight := mcpRequest(http.MethodOptions, tc.path, "")
+			preflight.Header.Set("Origin", allowedOrigin)
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			preflight.Header.Set("Access-Control-Request-Headers", "content-type")
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, preflight)
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			assert.Equal(t, allowedOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
+			assert.Equal(t, http.MethodPost, rec.Header().Get("Access-Control-Allow-Methods"))
+			assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Content-Type")
+
+			req := mcpRequest(http.MethodPost, tc.path, tc.body)
+			req.Header.Set("Content-Type", tc.contentType)
+			req.Header.Set("Origin", allowedOrigin)
+			rec = httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Equal(t, allowedOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, rec.Header().Values("Vary"), "Origin")
+			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"))
+
+			req = mcpRequest(http.MethodPost, tc.path, tc.body)
+			req.Host = "untrusted.example"
+			req.Header.Set("Origin", "http://untrusted.example")
+			rec = httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
+		})
+	}
+
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/mcp",
+	} {
+		t.Run(path, func(t *testing.T) {
+			for _, origin := range []string{"null", "vscode-file://vscode-app", "http://localhost:6274"} {
+				req := mcpRequest(http.MethodGet, path, "")
+				req.Header.Set("Origin", origin)
+				rec := httptest.NewRecorder()
+				server.Router.ServeHTTP(rec, req)
+				assert.Equal(t, http.StatusOK, rec.Code, origin)
+				assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"), origin)
+				assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"), origin)
+				assert.Equal(t, "application/json", rec.Header().Get("Content-Type"), origin)
+			}
+
+			preflight := mcpRequest(http.MethodOptions, path, "")
+			preflight.Header.Set("Origin", "http://localhost:6274")
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			preflight.Header.Set("Access-Control-Request-Headers", "mcp-protocol-version")
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, preflight)
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+			assert.Equal(t, http.MethodGet, rec.Header().Get("Access-Control-Allow-Methods"))
+			assert.Equal(t, "mcp-protocol-version", strings.ToLower(rec.Header().Get("Access-Control-Allow-Headers")))
+		})
+	}
 }
 
 func TestMCPTokenExchangeFailureCases(t *testing.T) {
@@ -405,7 +645,116 @@ func TestMCPUnauthenticatedGETReturns401(t *testing.T) {
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
 }
 
+func TestMCPRegisterRejectsOversizedMetadata(t *testing.T) {
+	_, server, _ := mcpEnabledServer(t)
+	const valid = `{"redirect_uris":["http://127.0.0.1/callback"]}`
+	for name, body := range map[string]string{
+		"body":       valid + strings.Repeat(" ", (1<<20)-len(valid)) + "x",
+		"name":       `{"client_name":"` + strings.Repeat("é", 129) + `","redirect_uris":["http://127.0.0.1/callback"]}`,
+		"URI count":  `{"redirect_uris":[` + strings.Repeat(`"http://127.0.0.1/callback",`, 10) + `"http://127.0.0.1/callback"]}`,
+		"URI length": `{"redirect_uris":["http://127.0.0.1/` + strings.Repeat("x", 2048) + `"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, mcpRequest(http.MethodPost, mcpserver.PathRegister, body))
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Body.String(), `"error":"invalid_client_metadata"`)
+		})
+	}
+	var count int64
+	require.NoError(t, database.DB(t.Context()).Model(&models.MCPOAuthClient{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestMCPRegisterSharesQuotaAcrossServers(t *testing.T) {
+	r, first, _ := mcpEnabledServer(t)
+	second, _, _ := setupTestServer(r, t)
+	first.mcpRegistrationLimit = 2
+	second.mcpRegistrationLimit = 2
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
+	register := func(server *Server, peer string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		server.Router.ServeHTTP(rec, req)
+		return rec
+	}
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 8)
+	for i := range cap(results) {
+		server := []*Server{first, second}[i%2]
+		go func() {
+			<-start
+			results <- register(server, "192.0.2."+strconv.Itoa(i+1)+":1234")
+		}()
+	}
+	close(start)
+	created := 0
+	for range cap(results) {
+		rec := <-results
+		if rec.Code == http.StatusCreated {
+			created++
+			continue
+		}
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"error":"rate_limit_exceeded"`)
+		seconds, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+		require.NoError(t, err)
+		require.Positive(t, seconds)
+	}
+	require.Equal(t, 2, created)
+	db := database.DB(t.Context())
+	var clients []models.MCPOAuthClient
+	require.NoError(t, db.Find(&clients).Error)
+	require.Len(t, clients, 2)
+	for _, client := range clients {
+		require.Nil(t, client.ProvisionalExpiresAt)
+	}
+	require.NoError(t, db.Model(&clients[0]).Update("created_at", time.Now().Add(-2*time.Hour)).Error)
+	require.Equal(t, http.StatusCreated, register(second, "192.0.2.9:1234").Code)
+	require.Equal(t, http.StatusTooManyRequests, register(first, "192.0.2.10:1234").Code)
+}
+
+func TestMCPRegisterLimitsSourceAcrossServers(t *testing.T) {
+	r, first, _ := mcpEnabledServer(t)
+	second, _, _ := setupTestServer(r, t)
+	first.mcpRegistrationLimit = 4
+	second.mcpRegistrationLimit = 4
+	t.Setenv(TrustedProxiesEnv, "192.0.2.10")
+	register := func(server *Server, peer, forwarded string, want int) {
+		t.Helper()
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Forwarded-For", forwarded)
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+	}
+	register(first, "192.0.2.1:1234", "198.51.100.1", http.StatusCreated)
+	register(second, "192.0.2.10:1234", "192.0.2.1", http.StatusCreated)
+	register(second, "192.0.2.1:5678", "198.51.100.2", http.StatusTooManyRequests)
+	register(first, "192.0.2.10:5678", "192.0.2.2", http.StatusCreated)
+}
+
+func TestMCPRegisterReturnsRetryableResponseWhenLockIsBusy(t *testing.T) {
+	_, server, _ := mcpEnabledServer(t)
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").Error)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
+}
+
 func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "yes")
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 	handler := server.httpHandler()
@@ -429,6 +778,11 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(regRec.Body.Bytes(), &registeredClient))
 	require.NotEmpty(t, registeredClient.ClientID)
+	db := database.DB(t.Context())
+	client, err := models.FindMCPOAuthClient(db, registeredClient.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, client.ProvisionalExpiresAt)
+	provisionalExpiry := *client.ProvisionalExpiresAt
 
 	query := url.Values{}
 	query.Set("client_id", registeredClient.ClientID)
@@ -470,10 +824,44 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 		assert.Contains(t, rec.Result().Header.Get("Content-Type"), "text/html")
 		assertFramingDenied(t, rec.Result().Header)
 	})
+	stillProvisional, err := models.FindMCPOAuthClient(db, client.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, stillProvisional.ProvisionalExpiresAt)
 
 	form.Set("factory_id", factory.ID.String())
 	form.Set("scope", "work_orders:create work_orders:update")
-	postRec := submitConsent()
+	require.NoError(t, db.Model(client).Update("provisional_expires_at", time.Now().Add(-time.Minute)).Error)
+	expired := submitConsent()
+	require.Equal(t, http.StatusBadRequest, expired.Code)
+	require.Contains(t, expired.Body.String(), `"error":"invalid_client"`)
+	var codes int64
+	require.NoError(t, db.Model(&models.MCPOAuthCode{}).Where("client_id = ?", client.ClientID).Count(&codes).Error)
+	require.Zero(t, codes)
+	require.NoError(t, db.Model(client).Update("provisional_expires_at", provisionalExpiry).Error)
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
+	var postRec *httptest.ResponseRecorder
+	t.Run("cleanup overlaps approval", func(t *testing.T) {
+		var deleted int64
+		var cleanupErr error
+		cleanupRan := false
+		creates := db.Callback().Create()
+		const callback = "test_mcp_cleanup_during_approval"
+		require.NoError(t, creates.Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table != "mcp_oauth_codes" {
+				return
+			}
+			cleanupRan = true
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			deleted, cleanupErr = models.DeleteExpiredMCPOAuthClients(database.DB(ctx), provisionalExpiry.Add(time.Second), 500)
+		}))
+		t.Cleanup(func() { require.NoError(t, creates.Remove(callback)) })
+		postRec = submitConsent()
+		require.Equal(t, http.StatusFound, postRec.Code, postRec.Body.String())
+		require.True(t, cleanupRan)
+		require.NoError(t, cleanupErr)
+		require.Zero(t, deleted)
+	})
 	require.Equal(t, http.StatusFound, postRec.Code)
 	location, err := url.Parse(postRec.Header().Get("Location"))
 	require.NoError(t, err)
@@ -497,6 +885,21 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	claims, err := mcpserver.ParseAccessToken(server.jwt, tokenBody["access_token"].(string), "http://localhost:8000/mcp")
 	require.NoError(t, err)
 	require.Equal(t, []string{"work_orders:read"}, claims.Scopes)
+
+	_, err = models.DeleteExpiredMCPOAuthClients(db, provisionalExpiry.Add(time.Second), 500)
+	require.NoError(t, err)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {client.ClientID}, "refresh_token": {tokenBody["refresh_token"].(string)}}
+	refreshReq := mcpRequest(http.MethodPost, mcpserver.PathToken, refresh.Encode())
+	refreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refreshRec := httptest.NewRecorder()
+	server.Router.ServeHTTP(refreshRec, refreshReq)
+	require.Equal(t, http.StatusOK, refreshRec.Code, refreshRec.Body.String())
+	require.NoError(t, models.DeleteMCPOAuthRefreshTokensForClient(db, r.Organization.ID, factory.ID, r.User, client.ClientID))
+	_, err = models.DeleteExpiredMCPOAuthClients(db, provisionalExpiry.Add(time.Second), 500)
+	require.NoError(t, err)
+	approved, err := models.FindMCPOAuthClient(db, client.ClientID)
+	require.NoError(t, err)
+	require.Nil(t, approved.ProvisionalExpiresAt)
 }
 
 func TestMCPAuthorizeWithoutMatchingWorkspacesForDoesNotCreateCode(t *testing.T) {
@@ -569,9 +972,13 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	query.Set("scope", read+" "+all)
 	initial := submitMCPAuthorization(server, token, http.MethodGet, query)
 	require.Equal(t, http.StatusOK, initial.Code)
+	assert.Contains(t, initial.Body.String(), "Review access</button>")
+	assert.Contains(t, initial.Body.String(), "Deny access</button>")
 	form := url.Values{"consent": {mcpConsentToken(t, initial.Body.String())}, "organization_id": {first.OrganizationID.String()}}
 	review := submitMCPAuthorization(server, token, http.MethodPost, form)
 	require.Equal(t, http.StatusOK, review.Code)
+	assert.Contains(t, review.Body.String(), "Allow access</button>")
+	assert.Contains(t, review.Body.String(), "Deny access</button>")
 	assert.Contains(t, review.Body.String(), "Create tasks")
 	assert.Contains(t, review.Body.String(), "Update task assignments")
 	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
@@ -622,6 +1029,84 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.NotContains(t, review.Body.String(), "Create tasks")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+}
+
+func TestMCPAuthorizeDeniesAccessWithoutWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	server, _, token := setupTestServer(r, t)
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	db := database.DB(t.Context())
+	const callback = "https://client.example/callback?keep=1&code=stale&state=stale"
+	client, err := models.CreateMCPOAuthClient(db, uuid.NewString(), "Denial fixture", []string{callback})
+	require.NoError(t, err)
+
+	for _, state := range []string{" original+state&? ", ""} {
+		name := "with state"
+		if state == "" {
+			name = "without state"
+		}
+		t.Run(name, func(t *testing.T) {
+			query := mcpAuthorizationQuery()
+			query.Set("client_id", client.ClientID)
+			query.Set("redirect_uri", callback)
+			wantQuery := url.Values{"keep": {"1"}, "error": {"access_denied"}}
+			if state != "" {
+				query.Set("state", state)
+				wantQuery.Set("state", state)
+			}
+			page := submitMCPAuthorization(server, token, http.MethodGet, query)
+			require.Equal(t, http.StatusOK, page.Code)
+			assert.Contains(t, page.Body.String(), "This account has no organization")
+			assert.Contains(t, page.Body.String(), "Deny access</button>")
+			denied := submitMCPAuthorization(server, token, http.MethodPost, url.Values{
+				"consent": {mcpConsentToken(t, page.Body.String())}, "decision": {"deny"},
+			})
+			require.Equal(t, http.StatusFound, denied.Code)
+			location, err := url.Parse(denied.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, wantQuery, location.Query())
+			location.RawQuery = ""
+			assert.Equal(t, "https://client.example/callback", location.String())
+		})
+	}
+
+	var count int64
+	require.NoError(t, db.Model(&models.MCPOAuthCode{}).Where("client_id = ?", client.ClientID).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, db.Model(&models.MCPOAuthRefreshToken{}).Where("client_id = ?", client.ClientID).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestMCPAuthorizeDenialValidatesConsentAndCallback(t *testing.T) {
+	server, _, token := setupTestServer(support.Setup(t), t)
+	claims := map[string]string{
+		"purpose": mcpserver.ConsentPurpose, "client_id": mcpserver.LocalClientID,
+		"redirect_uri": mcpserver.CursorRedirectURIs[0], "resource": "http://localhost:8000/mcp",
+		"code_challenge": mcp.S256Challenge(mcpTestPKCEVerifier), "code_challenge_method": "S256",
+		"response_type": "code", "requested_scope": "work_orders:read",
+	}
+	expired, err := server.jwt.GenerateWithClaims(-time.Minute, claims)
+	require.NoError(t, err)
+	claims["redirect_uri"] = "https://unregistered.example/callback"
+	disallowed, err := server.jwt.GenerateWithClaims(time.Minute, claims)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, consent, message string
+	}{
+		{"invalid consent", "invalid", "authorization request expired"},
+		{"expired consent", expired, "authorization request expired"},
+		{"disallowed callback", disallowed, "redirect_uri is not allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := submitMCPAuthorization(server, token, http.MethodPost, url.Values{
+				"consent": {tc.consent}, "decision": {"deny"},
+			})
+			assert.Equal(t, http.StatusBadRequest, res.Code)
+			assert.Contains(t, res.Body.String(), tc.message)
+			assert.Empty(t, res.Header().Get("Location"))
+		})
+	}
 }
 
 func TestMCPAuthorizeRejectsInvalidScopes(t *testing.T) {

@@ -351,6 +351,54 @@ func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	require.Contains(t, plan.Diagnostics[0].Field, ".binding")
 }
 
+func TestFactoryConfigurationReenablesReviewRequestCheck(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, reviewRequestTemplateID)
+	bundle := configurationCatalogBundle(t, f, automation, reviewRequestTemplateID)
+	sync := func(template map[string]any) {
+		t.Helper()
+		configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+			a.With = map[string]any{"template": template}
+		})
+		plan := f.plan(t, bundle)
+		require.Empty(t, plan.Diagnostics)
+		require.NotEmpty(t, plan.Changes)
+		_, err := f.apply(bundle, plan.BaseStateToken)
+		require.NoError(t, err)
+	}
+	assertCheck := func(enabled bool, generation int) {
+		t.Helper()
+		canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
+		require.NoError(t, err)
+		live := resetTestLiveVersion(t, canvas)
+		agent := findIntakeNode(live.Nodes, reviewRequestAgentNodeID)
+		check := findIntakeNode(live.Nodes, "pr-check-pending")
+		require.NotNil(t, agent)
+		require.NotNil(t, check)
+		require.EqualValues(t, generation, agent.Configuration["prCheckActivationGeneration"])
+		require.Equal(t, enabled, check.Configuration["enabled"])
+		require.EqualValues(t, generation, check.Configuration["activationGeneration"])
+	}
+
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 1)
+	sync(map[string]any{"publish_pr_check": false})
+	assertCheck(false, 1)
+	// A disabled check rejects its old generation, so re-enabling needs a new one.
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 2)
+
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+	result, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.False(t, result.Changed)
+
+	sync(map[string]any{"publish_pr_check": true, "review_threshold": "critical"})
+	assertCheck(true, 2)
+}
+
 func configurationAssertCatalogBindingChange(t *testing.T, f configurationFixture, canvas *models.Canvas, automation factoryConfigurationAutomation, bundle *pb.FactoryConfigurationBundle, templateID string) {
 	t.Helper()
 	db := database.DB(t.Context())

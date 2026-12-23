@@ -828,6 +828,20 @@ test("runLoop marks a failed follow-up cmd_end and keeps waiting", async () => {
   assert.match(logs[0], /follow-up prompt failed with exit 2/);
 });
 
+test("runLoop can exit with the failed follow-up status without waiting again", async () => {
+  const records = [];
+  let waits = 0;
+  const code = await runLoop({
+    stopOnPromptFailure: true,
+    waitOnce: async () => ++waits === 1 ? {status: "message", text: "Try again"} : {status: "ended"},
+    runPrompt: async () => 7,
+    writeLiveLogRecord: (record) => records.push(record),
+  });
+  assert.equal(code, 7);
+  assert.equal(waits, 1);
+  assert.equal(records.at(-1).status, "failed");
+});
+
 test("runPromptFile forwards extra argv to run.js", async () => {
   const taskDir = fs.mkdtempSync(path.join(os.tmpdir(), "follow-up-loop-"));
   const argvFile = path.join(taskDir, "argv.json");

@@ -855,6 +855,7 @@ async function runLoop(helpers) {
     followUpIndex += 1;
     idleSince = now();
     if (code !== 0) {
+      if (helpers.stopOnPromptFailure) return code;
       await postFollowUpFailureNotice(helpers, log);
       log(`follow-up prompt failed with exit ${code}; waiting for the next message\n`);
     }
@@ -866,11 +867,18 @@ async function main() {
   const model = String(process.argv[2] || "").trim();
   // Forward extra argv so follow-up prompts match the original prompt step.
   const extraArgs = process.argv.slice(3);
+  const stopOnPromptFailure = process.env.SUPERPLANE_STOP_ON_FOLLOW_UP_FAILURE === "yes";
   const code = await runLoop({
     waitOnce,
     taskDir,
+    stopOnPromptFailure,
     runPrompt: (text) => runPromptFile(taskDir, writePrompt(taskDir, text), model, extraArgs),
   });
+  if (stopOnPromptFailure && code !== 0) {
+    // Let the failed command record drain before the runner closes the log.
+    process.exitCode = code;
+    return;
+  }
   process.exit(code);
 }
 

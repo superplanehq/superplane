@@ -84,12 +84,22 @@ func (a *Agent) issueInitialTaskAccessToken(ctx context.Context, taskID string) 
 	}
 }
 
-func writeAccessToken(directory, token string) error {
+func writeAccessToken(directory, token string, isolation *TaskIsolation) error {
 	file, err := os.CreateTemp(directory, ".token-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
+	if isolation != nil {
+		if err := file.Chown(-1, taskUID); err != nil {
+			_ = file.Close()
+			return err
+		}
+		if err := file.Chmod(0o640); err != nil { // #nosec G302 -- the sandbox group reads the token through a read-only mount.
+			_ = file.Close()
+			return err
+		}
+	}
 	if _, err = file.WriteString(token); err != nil {
 		_ = file.Close()
 		return err
@@ -133,13 +143,25 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	}
 	var directory string
 	if len(task.Authorization) > 0 {
-		directory, err = prepareToolCredentials(task, credential.Token)
+		directory, err = prepareToolCredentials(task, credential.Token, a.Config.TaskIsolation)
 		if err != nil {
 			proxy.close()
 			return ctx, func() {}, failures, err
 		}
 	}
 	accessContext, cancel := context.WithCancel(ctx)
+	networkCleanup := func() {}
+	if a.Config.TaskIsolation != nil && proxy != nil {
+		accessContext, networkCleanup, err = a.Config.TaskIsolation.network(accessContext, proxy.server.Handler)
+		if err != nil {
+			cancel()
+			proxy.close()
+			if directory != "" {
+				_ = os.RemoveAll(directory)
+			}
+			return ctx, func() {}, failures, err
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -150,6 +172,7 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	}()
 	cleanup := func() {
 		cancel()
+		networkCleanup()
 		proxy.close()
 		<-done
 		if directory != "" {
@@ -159,13 +182,23 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	return accessContext, cleanup, failures, nil
 }
 
-func prepareToolCredentials(task *api.TaskPayload, token string) (string, error) {
+func prepareToolCredentials(task *api.TaskPayload, token string, isolation *TaskIsolation) (string, error) {
 	if token == "" {
 		return "", errCredentialRenewal
 	}
-	directory, err := os.MkdirTemp("", "superplane-credentials-"+task.ID+"-*")
+	parent := ""
+	if isolation != nil {
+		parent = "/run/superplane-runner"
+		if _, err := os.Stat(parent); err != nil {
+			return "", errors.New("EC2 runner credential directory is unavailable")
+		}
+	}
+	directory, err := os.MkdirTemp(parent, "superplane-credentials-*")
+	if err == nil && isolation != nil {
+		err = configureTaskCredentials(directory)
+	}
 	if err == nil {
-		err = writeAccessToken(directory, token)
+		err = writeAccessToken(directory, token, isolation)
 	}
 	if err != nil {
 		if directory != "" {
@@ -208,7 +241,7 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 			if renewed.Token == "" {
 				return errCredentialRenewal
 			}
-			if err := writeAccessToken(directory, renewed.Token); err != nil {
+			if err := writeAccessToken(directory, renewed.Token, a.Config.TaskIsolation); err != nil {
 				return errors.New("SuperPlane runner credentials could not be stored")
 			}
 		}
@@ -235,6 +268,13 @@ func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, t
 		return 1, err
 	}
 	defer cleanup()
+	if a.Config.TaskIsolation != nil && taskNetworkFrom(accessContext).sockets == "" {
+		accessContext, cleanup, err = a.Config.TaskIsolation.network(accessContext, nil)
+		if err != nil {
+			return 1, err
+		}
+		defer cleanup()
+	}
 	exit, _, runErr := executor.Execute(accessContext, task, live, resultPath)
 	select {
 	case err := <-failures:

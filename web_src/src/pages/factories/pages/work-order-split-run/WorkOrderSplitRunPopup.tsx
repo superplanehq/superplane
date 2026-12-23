@@ -5,7 +5,7 @@ import type { FactoriesFactory, FactoriesFactoryPullRequest } from "@/api-client
 import { useFactory } from "@/hooks/useFactoryData";
 
 import { hasAnalysisPlan, hasAnalysisScore } from "../../lib/analysisOutcome";
-import { latestBacklogAnalysisRun, planningRunFailure } from "../../lib/backlogAnalysis";
+import { latestBacklogAnalysisRun } from "../../lib/backlogAnalysis";
 import { formatWorkOrderIdentifier } from "../../lib/workspaceKey";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { planningHeaderSpendActive } from "./planningHeaderSpend";
@@ -40,6 +40,7 @@ import { workOrderPopupMode } from "./workOrderPopupMode";
 import { factoryPlanningEnabled } from "../planningSettingsModel";
 import { PopupShell } from "../work-order-popup-redesign/popupShared";
 import { useWorkOrderStartFooter } from "./useWorkOrderStartFooter";
+import { useCurrentPlanningRunFailure } from "./useSplitRunLiveCanvas";
 
 export type { WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunBody";
 
@@ -67,7 +68,7 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
   const isAnalyzing = fixture.footer.note?.headline === SPLIT_RUN_ANALYZING_NOTE.headline;
   const hasLookupIdentity = Boolean(factoryId && orderId);
   const popupData = useSplitRunPopupData({ organizationId, factoryId, orderId, fixture });
-  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(analysisRuns ?? [])?.run);
+  const planningFailure = useCurrentPlanningRunFailure(undefined, analysisRuns);
   useBacklogPlanningRunRefresh({
     organizationId,
     factoryId,

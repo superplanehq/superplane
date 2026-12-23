@@ -1,13 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
-import { normalizeApiRouteTemplate, normalizeSentryFingerprint } from "./sentry";
-import type { Sentry } from "./sentry";
+import { normalizeApiRouteTemplate, normalizeSentryFingerprint, type Sentry } from "./sentry";
 
 function buildMessageEvent(message: string, requestUrl?: string): Sentry.Event {
   return {
     message,
     request: requestUrl ? { url: requestUrl } : undefined,
-  };
+  } as Sentry.Event;
 }
 
 describe("normalizeApiRouteTemplate", () => {
@@ -76,7 +75,7 @@ describe("normalizeSentryFingerprint", () => {
         "/api/v1/organizations/superplane/byok-models",
       ),
       fingerprint: ["custom"],
-    };
+    } as Sentry.Event;
 
     const normalized = normalizeSentryFingerprint(event);
 

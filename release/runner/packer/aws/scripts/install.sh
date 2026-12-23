@@ -20,6 +20,7 @@ esac
 apt-get update -qy
 apt-get install -qy --no-install-recommends \
   bash \
+  bubblewrap \
   build-essential \
   ca-certificates \
   cmake \

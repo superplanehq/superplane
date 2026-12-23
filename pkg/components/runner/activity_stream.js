@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 "use strict";
 
+const { readRunnerToken } = require("./runner_credentials");
+
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -41,12 +43,15 @@ function secretValues(env) {
     // Keep credential-pattern masking when registration metadata is malformed.
   }
   const selected = new Set(Array.isArray(selectedNames) ? selectedNames : []);
-  return Object.entries(env || {})
+  const secrets = Object.entries(env || {})
     .filter(([name, value]) =>
       String(value || "").length > 0 &&
-      (selected.has(name) || (SECRET_NAME_PATTERN.test(name) && String(value).length >= 8)))
-    .map(([, value]) => String(value))
-    .sort((left, right) => right.length - left.length);
+      (selected.has(name) || name === "SUPERPLANE_CURSOR_PROXY_TOKEN" || (SECRET_NAME_PATTERN.test(name) && String(value).length >= 8)))
+    .map(([, value]) => String(value));
+  if (env?.SUPERPLANE_RUNNER_TOKEN_FILE) {
+    try { secrets.push(readRunnerToken(env)); } catch { /* The token is unavailable. */ }
+  }
+  return secrets.sort((left, right) => right.length - left.length);
 }
 
 function escapeRegExp(value) {
@@ -102,6 +107,31 @@ function sanitizeLogValue(value, env = process.env) {
   return sanitizeValue(value, createTextRedactor(env));
 }
 
+function sanitizeDiagnostic(value, env) {
+  const redact = createTextRedactor(env);
+  const omitField = /authorization|headers?|cookies?|stack|^image$|image[_-]?data|base64|binary|private[_-]?key/i;
+  function clean(item) {
+    if (typeof item === "string") {
+      try {
+        if (/^\s*[\[{]/.test(item)) return JSON.stringify(clean(JSON.parse(item)));
+      } catch { /* The diagnostic contains plain text. */ }
+      return redact(item)
+        .replace(/^\s*at\s+.*$/gm, "")
+        .replace(/\b(?:[\w-]*headers?|[\w-]*authorization|[\w-]*cookie|[\w-]*(?:api[_-]?key|token|secret|password|credential))["']?\s*[:=][^\r\n]*/gi, "[REDACTED]")
+        .replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[binary content omitted]");
+    }
+    if (Buffer.isBuffer(item) || ArrayBuffer.isView(item) || item instanceof ArrayBuffer ||
+        ["image", "audio", "resource", "Buffer"].includes(item?.type)) return "[binary content omitted]";
+    if (Array.isArray(item)) return item.map(clean);
+    if (!item || typeof item !== "object") return item;
+    return Object.fromEntries(Object.entries(item)
+      .filter(([key]) => !SECRET_NAME_PATTERN.test(key) && !omitField.test(key))
+      .map(([key, field]) => [redact(key), clean(field)]));
+  }
+  const safe = clean(value);
+  return typeof safe === "string" ? safe : JSON.stringify(safe);
+}
+
 function sanitizeValue(value, redact) {
   if (typeof value === "string") return sanitizeText(value, redact);
   if (Array.isArray(value)) return value.map((item) => sanitizeValue(item, redact));
@@ -144,7 +174,14 @@ function sliceBytes(value, maxBytes, fromEnd = false) {
     return text;
   }
   const buffer = Buffer.from(text, "utf8");
-  return (fromEnd ? buffer.subarray(buffer.length - maxBytes) : buffer.subarray(0, maxBytes)).toString("utf8");
+  if (fromEnd) {
+    let start = buffer.length - maxBytes;
+    while ((buffer[start] & 0xc0) === 0x80) start++;
+    return buffer.subarray(start).toString("utf8");
+  }
+  let end = maxBytes;
+  while ((buffer[end] & 0xc0) === 0x80) end--;
+  return buffer.subarray(0, end).toString("utf8");
 }
 
 function boundedText(value, maxBytes) {
@@ -375,15 +412,21 @@ function createActivityStream(options = {}) {
     return id;
   }
 
-  function updateToolInput(id, rawInput, complete = false) {
+  function updateToolInput(id, rawInput, complete = false, details = {}) {
     const item = tools.get(id);
     if (!item || item.status !== "running") {
       return;
     }
-    const input = boundedText(redactSensitiveText(rawInput, env), limits.commandBytes);
-    item.input = input.text;
-    item.truncated ||= input.truncated;
-    emit({ type: "tool_input_delta", id, input: input.text, complete, truncated: item.truncated });
+    if (rawInput !== undefined) {
+      const input = boundedText(redactSensitiveText(rawInput, env), limits.commandBytes);
+      item.input = input.text;
+      item.truncated ||= input.truncated;
+    }
+    if (details.providerStatus) {
+      item.provider_status = boundedText(redactSensitiveText(details.providerStatus, env), 256).text;
+    }
+    item.truncated ||= details.truncated === true;
+    emit({ type: "tool_input_delta", id, input: item.input, complete, truncated: item.truncated, provider_status: item.provider_status });
   }
 
   function appendToolOutput(id, rawText, outputStream = "stdout") {
@@ -402,7 +445,7 @@ function createActivityStream(options = {}) {
     );
     queueLine(`tool:${id}:${outputStream}`, {
       type: "line",
-      text,
+      text: boundedOutput(text, limits.toolOutputBytes, limits.toolOutputHeadBytes).text,
       channel: "tool_output",
       tool_id: id,
       output_stream: outputStream,
@@ -434,6 +477,7 @@ function createActivityStream(options = {}) {
         duration_ms: item.duration_ms,
         exit_code: item.exit_code,
         signal: item.signal,
+        provider_status: item.provider_status,
         truncated: item.truncated,
       },
     );
@@ -461,7 +505,7 @@ function createActivityStream(options = {}) {
     }
     for (const item of tools.values()) {
       if (item.status === "running") {
-        endTool(item.id, { status: nextStatus === "passed" ? "passed" : nextStatus });
+        endTool(item.id, { status: details.pendingToolStatus ?? nextStatus });
       }
     }
     status = terminalStatus(nextStatus);
@@ -578,9 +622,11 @@ function fitSnapshotToLimit(snapshot, maxBytes) {
 module.exports = {
   ACTIVITY_SCHEMA_VERSION,
   analysisActivityEnabled,
+  boundedText,
   createActivityStream,
   normalizeTerminalText,
   redactSensitiveText,
+  sanitizeDiagnostic,
   sanitizeLogText,
   sanitizeLogValue,
 };
