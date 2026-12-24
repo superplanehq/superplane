@@ -5,7 +5,7 @@ BEGIN
         WHERE indexrelid = to_regclass('public.idx_task_chat_messages_action_run_v3') AND indisvalid
     ) THEN
         RAISE EXCEPTION 'The guarded task chat action run index is missing or invalid.'
-            USING HINT = 'Drop any invalid replacement with DROP INDEX CONCURRENTLY. Run migrate force 20261223005928, then migrate up.';
+            USING HINT = 'Drop any invalid replacement with DROP INDEX CONCURRENTLY. Run migrate force 20261224023344, then migrate up.';
     END IF;
 END;
 $$;

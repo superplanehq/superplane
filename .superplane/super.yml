@@ -98,6 +98,7 @@ stages:
             model: gpt-6.2-sol
           pr_feedback:
             fix_superplane_reviews: true
+            publish_check: true
             allowed_bots:
               - greptile-apps
       - id: deploy-to-preview

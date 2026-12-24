@@ -55,7 +55,7 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "20m" : "10m"]);
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "40m" : "10m"]);
     const flag = name => args[args.indexOf(name) + 1];
     assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
@@ -246,7 +246,7 @@ assert.equal(deniedStatuses, 0, "review completion does not need to update GitHu
 pr.head.sha = "5".repeat(40);
 mode = "timeout";
 const beforeTimeout = reviews.length;
-await assert.rejects(review(), /RoboRev timed out after 20 minutes using opencode/);
+await assert.rejects(review(), { message: "RoboRev timed out after 40 minutes using opencode." });
 assert.equal(reviews.length, beforeTimeout, "an incomplete review does not publish a GitHub review");
 mode = undefined;
 await review();
