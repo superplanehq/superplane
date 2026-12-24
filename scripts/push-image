@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image="$1"
+push_log=$(mktemp)
+trap 'rm -f "$push_log"' EXIT
+
+for attempt in 1 2 3; do
+  if docker push "$image" 2>&1 | tee "$push_log"; then
+    exit 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+
+  # Do not classify partial output if tee could not capture the attempt.
+  if (( statuses[1] != 0 )); then
+    exit "${statuses[1]}"
+  fi
+
+  if (( attempt == 3 )) || ! grep -Fq 'unknown blob' "$push_log"; then
+    printf 'Push failed for %s (attempt %d/3). See Docker output above.\n' "$image" "$attempt" >&2
+    exit "${statuses[0]}"
+  fi
+
+  delay=$((attempt * 2))
+  printf 'Retry push for %s (attempt %d/3) in %d seconds.\n' "$image" "$((attempt + 1))" "$delay" >&2
+  sleep "$delay"
+done
