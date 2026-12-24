@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/zalando/go-keyring"
 )
@@ -222,4 +223,36 @@ func TestDeviceClientRenewsOnLaterRequestWithKeychain(t *testing.T) {
 	_, _, err = client.MeAPI.MeMe(t.Context()).Execute()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, refreshes.Load())
+}
+
+func TestDeviceClientKeepsRejectionStatusAndExplainsSignIn(t *testing.T) {
+	for name, test := range map[string]struct{ ssoStart, guidance string }{
+		"signed out":   {"", "The CLI session is no longer valid. Run superplane auth login again"},
+		"SSO required": {"/auth/sso/example/start", "this organization requires SSO"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupViper(t)
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if test.ssoStart != "" {
+					w.Header().Set("X-SuperPlane-SSO-Start", test.ssoStart)
+				}
+				http.Error(w, "server detail", http.StatusUnauthorized)
+			}))
+			t.Cleanup(server.Close)
+			selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialInFile: true, CredentialKind: deviceCredential}
+			require.NoError(t, selected.saveCredentialRecord(deviceCredentialRecord{
+				Installation: server.URL, AccessToken: cliauth.NewSecret(cliauth.CredentialPrefix), RefreshToken: cliauth.NewSecret(cliauth.RefreshPrefix),
+				AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour),
+			}))
+			client := NewAPIClient(&ClientConfig{BaseURL: server.URL, credential: &selected})
+			_, response, err := client.MeAPI.MeMe(t.Context()).Execute()
+			require.NotNil(t, response, "callers need the status to tell a rejection from a network failure")
+			require.Equal(t, http.StatusUnauthorized, response.StatusCode)
+			require.ErrorContains(t, core.FormatCommandError(err), test.guidance)
+			require.NotContains(t, core.FormatCommandError(err).Error(), "server detail")
+			require.EqualValues(t, 1, requests.Load())
+		})
+	}
 }

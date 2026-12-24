@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -118,12 +121,27 @@ func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, er
 	if err != nil || response.StatusCode != http.StatusUnauthorized {
 		return response, err
 	}
+	return explainDeviceRejection(response)
+}
+
+// explainDeviceRejection keeps the HTTP 401, so callers can tell a rejected
+// sign-in from a network failure. It replaces the body with sign-in guidance.
+func explainDeviceRejection(response *http.Response) (*http.Response, error) {
 	response.Body.Close()
-	code := "sign_in_required"
+	rejection := &cliAuthError{status: response.StatusCode, code: "sign_in_required"}
 	if response.Header.Get("X-SuperPlane-SSO-Start") != "" {
-		code = "sso_required"
+		rejection.code = "sso_required"
 	}
-	return nil, &cliAuthError{status: response.StatusCode, code: code}
+	body, err := json.Marshal(map[string]string{"message": rejection.Error()})
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.Header.Set("Content-Type", "application/json")
+	response.Header.Del("Content-Length")
+	response.Header.Del("Content-Encoding")
+	return response, nil
 }
 
 func rejectDeviceAPIRequest(request *http.Request, err error) (*http.Response, error) {

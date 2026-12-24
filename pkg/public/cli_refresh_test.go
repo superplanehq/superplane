@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -75,6 +76,42 @@ func TestCLIRenewalSurvivesExpiredAccessAndDetectsReuse(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.FindCLIDeviceSession(db, id)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestCLIRenewalKeepsOriginalSSOProof(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, _ := setupTestServer(resources, t)
+	now := time.Now()
+	connectionID := uuid.New()
+	claim := func(at time.Time) string {
+		return authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: connectionID, AuthUnix: at.Unix()})
+	}
+	original := claim(now.Add(-time.Minute))
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), now, time.Hour, map[string]string{authentication.SSOSessionClaim: original})
+	require.NoError(t, err)
+	policy := &cliApprovalSSO{requiredClaim: original}
+	server.sso = policy
+	id, initial := renewableCLISignIn(t, server, account.ID, cookie)
+	db := database.DB(t.Context())
+	before, err := models.FindCLIDeviceSession(db, id)
+	require.NoError(t, err)
+	require.Equal(t, original, before.SSO)
+	require.NoError(t, db.Model(before).Update("session_expires_at", now.Add(-time.Minute)).Error)
+
+	rotated := cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, cliExchange(initial.RefreshToken)))
+	after, err := models.FindCLIDeviceSession(db, id)
+	require.NoError(t, err)
+	require.Equal(t, original, after.SSO)
+	require.Equal(t, before.SessionStartedAt, after.SessionStartedAt)
+	organization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
+	session := func() *httptest.ResponseRecorder {
+		return cliOrganizationRequest(server, cliauth.SessionPath, rotated.AccessToken, organization)
+	}
+	require.Equal(t, http.StatusOK, session().Code)
+
+	// Renewal must not count as a newer SSO sign-in.
+	policy.requiredClaim = claim(now)
+	requireCLICode(t, session(), http.StatusUnauthorized, "sso_required")
 }
 
 func TestCLIRenewalLimitsNewRotations(t *testing.T) {

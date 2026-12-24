@@ -91,6 +91,9 @@ func (s *cliSetupSteps) proxyCLIRenewal() *cliRenewalBarrier {
 			case <-barrier.release:
 			case <-r.Context().Done():
 				return
+			case <-s.t.Context().Done():
+				// The test failed before release. Return so that server.Close can finish.
+				return
 			}
 		}
 		proxy.ServeHTTP(w, r)
