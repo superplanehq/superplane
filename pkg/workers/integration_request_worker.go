@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -159,6 +160,7 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// go through a non-transactional context (database.Conn()).
 	//
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
+	previousState, previousDescription, previousAction := instance.State, instance.StateDescription, instance.BrowserAction
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
 	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
@@ -177,7 +179,7 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	if syncErr != nil {
 		instance.State = models.IntegrationStateError
 		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else {
+	} else if instance.AppName != openrouter.Name {
 		instance.StateDescription = ""
 	}
 
@@ -185,7 +187,13 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// Phase 3: persist instance state and complete the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(instance).Error; err != nil {
+		if instance.AppName == openrouter.Name {
+			if instance.State != previousState || instance.StateDescription != previousDescription || instance.BrowserAction != previousAction {
+				if _, err := instance.SaveSyncIfCurrent(tx); err != nil {
+					return fmt.Errorf("failed to save OpenRouter integration after sync: %w", err)
+				}
+			}
+		} else if err := tx.Save(instance).Error; err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}
 
