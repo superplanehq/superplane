@@ -37,6 +37,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -699,7 +700,16 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 			r2.Header.Add("x-Token-Scopes", string(scopes))
 		}
 
-		middleware.TraceGatewayServe(r.Context(), w, gateway, r2.WithContext(r.Context()))
+		ctx := r.Context()
+		if strings.Contains(r.URL.Path, "/integrations") {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Header.Get("Authorization") == "" {
+				if session, valid := middleware.RealAccountSessionFromRequest(r, s.jwt); valid {
+					ctx = organizations.WithLinearOAuthSession(ctx, session, user, s.authService)
+				}
+			}
+		}
+		middleware.TraceGatewayServe(ctx, w, gateway, r2.WithContext(ctx))
 	})
 }
 
@@ -1093,6 +1103,14 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 	integrationInstance, err := models.FindUnscopedIntegration(integrationID)
 	if err != nil {
 		http.Error(w, "integration not found", http.StatusNotFound)
+		return
+	}
+	if integrationInstance.AppName == "linear" {
+		if r.Method != http.MethodGet || r.URL.Path != s.BasePath+"/integrations/"+integrationID.String()+"/callback" {
+			http.NotFound(w, r)
+			return
+		}
+		s.completeLinearOAuth(w, r, integrationInstance, false)
 		return
 	}
 

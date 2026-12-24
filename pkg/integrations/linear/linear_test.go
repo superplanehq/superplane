@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -76,10 +77,11 @@ func Test__Linear__Sync(t *testing.T) {
 		}
 
 		err := integration.Sync(core.SyncContext{
-			BaseURL:       "https://sp.example.com",
-			Configuration: integrationContext.Configuration,
-			Integration:   integrationContext,
-			Logger:        logrus.NewEntry(logrus.New()),
+			BaseURL:            "https://sp.example.com",
+			Configuration:      integrationContext.Configuration,
+			Integration:        integrationContext,
+			Logger:             logrus.NewEntry(logrus.New()),
+			LinearOAuthSession: &core.BrowserSessionBinding{AccountID: "account", SessionID: "browser"},
 		})
 
 		require.NoError(t, err)
@@ -116,10 +118,11 @@ func Test__Linear__Sync(t *testing.T) {
 		}
 
 		err := integration.Sync(core.SyncContext{
-			BaseURL:       "https://sp.example.com",
-			Configuration: integrationContext.Configuration,
-			Integration:   integrationContext,
-			Logger:        logrus.NewEntry(logrus.New()),
+			BaseURL:            "https://sp.example.com",
+			Configuration:      integrationContext.Configuration,
+			Integration:        integrationContext,
+			Logger:             logrus.NewEntry(logrus.New()),
+			LinearOAuthSession: &core.BrowserSessionBinding{AccountID: "account", SessionID: "browser"},
 		})
 
 		require.NoError(t, err)
@@ -132,7 +135,7 @@ func Test__Linear__Sync(t *testing.T) {
 		assert.Equal(t, "read,write", metadata.OAuthScopes)
 	})
 
-	t.Run("state is not regenerated on subsequent syncs", func(t *testing.T) {
+	t.Run("background sync does not start a new authorization", func(t *testing.T) {
 		state := "existing-state"
 		integrationContext := &contexts.IntegrationContext{
 			Configuration: map[string]any{
@@ -150,8 +153,8 @@ func Test__Linear__Sync(t *testing.T) {
 		})
 
 		require.NoError(t, err)
-		require.NotNil(t, integrationContext.BrowserAction)
-		assert.Contains(t, integrationContext.BrowserAction.URL, "state=existing-state")
+		assert.Nil(t, integrationContext.BrowserAction)
+		assert.Equal(t, &state, integrationContext.Metadata.(Metadata).State)
 	})
 
 	t.Run("access token present - refreshes and becomes ready", func(t *testing.T) {
@@ -171,6 +174,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -227,6 +231,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -266,6 +271,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -375,7 +381,7 @@ func Test__Linear__HandleRequest(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 
-	t.Run("valid callback exchanges code, stores tokens and becomes ready", func(t *testing.T) {
+	t.Run("valid callback exchanges code and stores tokens", func(t *testing.T) {
 		state := "expected-state"
 		integrationContext := &contexts.IntegrationContext{
 			Configuration: map[string]any{
@@ -388,8 +394,6 @@ func Test__Linear__HandleRequest(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
 				jsonResponse(`{"access_token":"cb-access","refresh_token":"cb-refresh","token_type":"Bearer","expires_in":86399}`),
-				jsonResponse(`{"data":{"viewer":{"id":"u1","name":"Jane Doe"},"organization":{"id":"o1","name":"Acme","urlKey":"acme"}}}`),
-				jsonResponse(`{"data":{"teams":{"nodes":[{"id":"t1","key":"ENG","name":"Engineering"}],"pageInfo":{"hasNextPage":false}}}}`),
 			},
 		}
 
@@ -407,7 +411,6 @@ func Test__Linear__HandleRequest(t *testing.T) {
 		})
 
 		assert.Equal(t, http.StatusSeeOther, recorder.Code)
-		assert.Equal(t, "ready", integrationContext.State)
 
 		accessToken, _ := findSecret(integrationContext, OAuthAccessToken)
 		refreshToken, _ := findSecret(integrationContext, OAuthRefreshToken)
@@ -424,50 +427,6 @@ func Test__Linear__HandleRequest(t *testing.T) {
 		assert.Equal(t, "authorization_code", form.Get("grant_type"))
 		assert.Equal(t, "auth-code", form.Get("code"))
 		assert.True(t, strings.HasSuffix(form.Get("redirect_uri"), "/callback"))
-	})
-
-	t.Run("metadata failure after token storage redirects with an error state", func(t *testing.T) {
-		state := "expected-state"
-		integrationContext := &contexts.IntegrationContext{
-			Configuration: map[string]any{
-				"clientId":     testClientID,
-				"clientSecret": testClientSecret,
-			},
-			Metadata: Metadata{State: &state},
-		}
-
-		httpContext := &contexts.HTTPContext{
-			Responses: []*http.Response{
-				jsonResponse(`{"access_token":"cb-access","refresh_token":"cb-refresh","token_type":"Bearer","expires_in":86399}`),
-				jsonResponse(`{"errors":[{"message":"workspace temporarily unavailable"}]}`),
-			},
-		}
-
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/integrations/id/callback?code=auth-code&state=expected-state", nil)
-
-		integration.HandleRequest(core.HTTPRequestContext{
-			Request:        request,
-			Response:       recorder,
-			BaseURL:        "https://sp.example.com",
-			OrganizationID: "org-1",
-			HTTP:           httpContext,
-			Integration:    integrationContext,
-			Logger:         logrus.NewEntry(logrus.New()),
-		})
-
-		// The user lands back on the settings page instead of a bare 500,
-		// with the failure surfaced through the integration state.
-		assert.Equal(t, http.StatusSeeOther, recorder.Code)
-		assert.Equal(t, "error", integrationContext.State)
-		assert.Contains(t, integrationContext.StateDescription, "failed to load workspace data")
-
-		// The token pair survives, so the scheduled resync can recover alone.
-		accessToken, _ := findSecret(integrationContext, OAuthAccessToken)
-		refreshToken, _ := findSecret(integrationContext, OAuthRefreshToken)
-		assert.Equal(t, "cb-access", accessToken)
-		assert.Equal(t, "cb-refresh", refreshToken)
-		require.Len(t, integrationContext.ResyncRequests, 1)
 	})
 
 	t.Run("state mismatch does not store tokens", func(t *testing.T) {

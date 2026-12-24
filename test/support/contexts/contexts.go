@@ -179,6 +179,11 @@ func (c *IntegrationContext) Ready() {
 	c.StateDescription = ""
 }
 
+func (c *IntegrationContext) Pending() {
+	c.State = "pending"
+	c.StateDescription = ""
+}
+
 func (c *IntegrationContext) Error(message string) {
 	c.State = "error"
 	c.StateDescription = message
