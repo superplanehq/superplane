@@ -32,12 +32,13 @@ ip link set lo up
 ip addr add 169.254.169.254/32 dev lo
 ip addr add fd00:ec2::254/128 dev lo nodad
 ip addr add 10.19.0.1/32 dev lo
+ip addr add 1.1.1.1/32 dev lo
 ip link add sp-fixture type veth peer name sp-peer
 # Use routable-looking stand-ins because the proxy blocks documentation ranges.
 ip addr add 93.184.216.1/24 dev sp-fixture
 ip link set sp-fixture up
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=allowed.example \
-  -addext "subjectAltName=DNS:allowed.example,DNS:unapproved.example" \
+  -addext "subjectAltName=DNS:allowed.example,DNS:unapproved.example,IP:1.1.1.1" \
   -keyout "$work/key.pem" -out "$work/ca.pem" 2>/dev/null
 unshare --net bash -c 'while [ ! -f "$1" ]; do sleep .02; done
 ip addr add 93.184.216.2/24 dev sp-peer
@@ -82,9 +83,11 @@ cat > "$work/hosts" <<'HOSTS'
 169.254.169.254 metadata-fixture.example
 fd00:ec2::254 metadata-v6.example
 10.19.0.1 private.example
+10.19.0.1 host-only.example
 HOSTS
 mount --bind "$work/hosts" /etc/hosts
 env -i PATH="$4" HOME=/root \
-  SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$1" SUPERPLANE_TEST_IMAGE="$3" SUPERPLANE_FIXTURE_CA="$work/ca.pem" \
+  SSL_CERT_FILE="$work/ca.pem" SUPERPLANE_FIXTURE_KEY="$work/key.pem" SUPERPLANE_EC2_ISOLATION_FIXTURE=1 \
+  SUPERPLANE_TEST_RUNNER="$1" SUPERPLANE_TEST_IMAGE="$3" SUPERPLANE_FIXTURE_CA="$work/ca.pem" \
   "$2" -test.run '^TestEC2TaskIsolationRuntime$' -test.v -test.timeout=180s
 FIXTURE

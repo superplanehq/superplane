@@ -21,11 +21,21 @@ Omit `mode` to retain the previous behavior. A nonempty list selects
 a nonempty list. An empty policy also disables Docker images.
 
 For public access, use a runner with an EC2 public IPv4 address and no inbound
-security group rules. Keep private services off public routes. The trusted
-runner must read its public address through IMDSv2 before registration. The
-proxy rejects the entire DNS answer if any address is private, special-purpose,
-or belongs to the runner. It dials only the addresses it checked. Tasks have
-no direct route or general DNS access. Clients must support the proxy.
+security group rules. Use a dedicated VPC with only VPC-local and internet
+routes. Do not enable public mode on fleets with private routes outside the VPC,
+such as peering, transit gateways, or VPN routes. The runner does not discover
+those routes. Replace the runners after changes to VPC address ranges.
+
+The runner reads its public address and VPC address ranges through IMDSv2 before
+registration. The proxy rejects the entire DNS result if any address is in a VPC
+range, is private or special-purpose, or belongs to the runner. It dials only
+the addresses it checked. Tasks have no direct route or general DNS access.
+Clients must support the proxy.
+
+Public mode uses Cloudflare DNS over HTTPS at `https://1.1.1.1/dns-query`. Permit
+outbound TCP port 443 to `1.1.1.1` from the runner. Keep the system CA trust store
+available. The proxy does not fall back to the host resolver. Allowlist mode
+continues to use the host resolver.
 
 CONNECT permits opaque TCP tunnels on both ports. The proxy does not inspect TLS. A task can send any credential
 it can read to a public service. Limit the secrets and permissions available
@@ -45,7 +55,7 @@ authentication, redirect, and storage access for the daemon separately.
 ## Enable public access on existing isolated fleets
 
 1. Publish runner and Fleet Manager releases with mode support. Keep the existing policy while upgrading both components.
-2. Verify the runner version, EC2 public address, IMDSv2 access, and all attached security groups.
+2. Verify the runner version, EC2 public address, IMDSv2 access, and all attached security groups. Confirm the subnet route tables and access to the public DNS endpoint.
 3. Set `taskEgress: {mode: public, images: []}` in staging. Drain and replace workers because policy changes apply at bootstrap.
 4. Verify an unlisted public API and a PR repair. Use the disposable fixture below for protected destinations.
 5. Replace one production fleet. Check proxy errors, connection limits, and task completion before replacing the other fleets.

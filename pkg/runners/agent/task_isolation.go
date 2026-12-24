@@ -45,7 +45,11 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 		if err != nil {
 			return nil, err
 		}
-		if err := policy.SetRunnerPublicIP(address); err != nil {
+		vpcNetworks, err := hosttags.EC2VPCNetworks(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if err := policy.SetPublicNetwork(address, vpcNetworks); err != nil {
 			return nil, err
 		}
 	}

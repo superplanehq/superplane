@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -33,6 +34,7 @@ type Config struct {
 type Policy struct {
 	mode         string
 	runnerIP     netip.Addr
+	vpcNetworks  []netip.Prefix
 	destinations map[string]struct{}
 	images       map[string]struct{}
 }
@@ -131,7 +133,7 @@ func (p *Policy) checkAnswers(addresses []netip.Addr) error {
 	if len(addresses) == 0 {
 		return errDNS
 	}
-	if p.mode == ModePublic && !p.runnerIP.IsValid() {
+	if p.mode == ModePublic && (!p.runnerIP.IsValid() || len(p.vpcNetworks) == 0) {
 		return errDenied
 	}
 	local, err := net.InterfaceAddrs()
@@ -139,7 +141,11 @@ func (p *Policy) checkAnswers(addresses []netip.Addr) error {
 		return errDenied
 	}
 	for _, ip := range addresses {
-		if !publicAddress(ip) || ip.Unmap() == p.runnerIP {
+		if !publicAddress(ip) {
+			return errDenied
+		}
+		ip = ip.Unmap()
+		if ip == p.runnerIP || slices.ContainsFunc(p.vpcNetworks, func(prefix netip.Prefix) bool { return prefix.Contains(ip) }) {
 			return errDenied
 		}
 		for _, addr := range local {
@@ -162,7 +168,12 @@ func (p *taskProxy) dial(ctx context.Context, network, requested string, publicP
 	if !listed && (p.mode != ModePublic || !slices.Contains(publicPorts, port)) {
 		return nil, errDenied
 	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host+".")
+	var addresses []netip.Addr
+	if p.mode == ModePublic {
+		addresses, err = internetDNS.lookupNetIP(ctx, host+".")
+	} else {
+		addresses, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host+".")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errDNS, err)
 	}
@@ -170,25 +181,46 @@ func (p *taskProxy) dial(ctx context.Context, network, requested string, publicP
 		return nil, err
 	}
 	var dialer net.Dialer
+	return p.dialAnswers(ctx, network, port, addresses, dialer.DialContext)
+}
+
+func (p *taskProxy) dialAnswers(ctx context.Context, network, port string, addresses []netip.Addr, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	deadline, hasDeadline := ctx.Deadline()
+	var lastErr error
 	for i, ip := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Count retries as well as the initial request against the task budget.
 		if i > 0 && p.mode == ModePublic && !p.attempts.Allow() {
 			return nil, errLimited
 		}
-		var conn net.Conn
-		conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		attempt, cancel := ctx, func() {}
+		if remaining := len(addresses) - i; hasDeadline && remaining > 1 {
+			// Reserve part of the remaining deadline for each alternate address.
+			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
+		conn, err := dial(attempt, network, net.JoinHostPort(ip.Unmap().String(), port))
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
+		lastErr = err
 	}
-	return nil, err
+	return nil, lastErr
 }
 
-// SetRunnerPublicIP must run before a public policy serves any tasks.
-func (p *Policy) SetRunnerPublicIP(ip netip.Addr) error {
+// SetPublicNetwork must run before a public policy serves any tasks.
+func (p *Policy) SetPublicNetwork(ip netip.Addr, vpcNetworks []netip.Prefix) error {
 	if !ip.Is4() || !publicAddress(ip) {
 		return errors.New("EC2 task egress requires a public IPv4 address")
 	}
+	if len(vpcNetworks) == 0 || slices.ContainsFunc(vpcNetworks, func(prefix netip.Prefix) bool {
+		return !prefix.IsValid() || prefix.Bits() == 0 || prefix.Addr().Is4In6()
+	}) {
+		return errors.New("EC2 task egress requires valid VPC address ranges")
+	}
 	p.runnerIP = ip
+	p.vpcNetworks = slices.Clone(vpcNetworks)
 	return nil
 }

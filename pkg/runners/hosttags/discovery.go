@@ -2,8 +2,11 @@ package hosttags
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"cloud.google.com/go/compute/metadata"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 const discoveryTimeout = time.Second
@@ -34,6 +38,62 @@ func EC2PublicIPv4(ctx context.Context) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("invalid EC2 public IPv4 address")
 	}
 	return address, nil
+}
+
+// EC2VPCNetworks reads the VPC ranges of each EC2 network interface via IMDSv2.
+func EC2VPCNetworks(ctx context.Context) ([]netip.Prefix, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	client := imds.New(imds.Options{EnableFallback: aws.FalseTernary})
+	macs, err := ec2MetadataFields(ctx, client, "network/interfaces/macs/")
+	if err != nil {
+		return nil, err
+	}
+	if len(macs) == 0 {
+		return nil, errors.New("EC2 metadata has no network interfaces")
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range macs {
+		mac, err := net.ParseMAC(strings.TrimSuffix(entry, "/"))
+		if err != nil || len(mac) != 6 {
+			return nil, errors.New("EC2 metadata has an invalid interface MAC address")
+		}
+		base := "network/interfaces/macs/" + mac.String() + "/"
+		for _, family := range []string{"ipv4", "ipv6"} {
+			ranges, err := ec2MetadataFields(ctx, client, base+"vpc-"+family+"-cidr-blocks")
+			var response *smithyhttp.ResponseError
+			if family == "ipv6" && errors.As(err, &response) && response.HTTPStatusCode() == http.StatusNotFound {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if family == "ipv4" && len(ranges) == 0 {
+				return nil, errors.New("EC2 metadata has no IPv4 VPC ranges")
+			}
+			for _, cidr := range ranges {
+				prefix, err := netip.ParsePrefix(cidr)
+				if err != nil || prefix.Addr().Is4In6() || prefix.Addr().Is4() != (family == "ipv4") {
+					return nil, fmt.Errorf("EC2 metadata has an invalid VPC range: %q", cidr)
+				}
+				prefixes = append(prefixes, prefix.Masked())
+			}
+		}
+	}
+	return prefixes, nil
+}
+
+func ec2MetadataFields(ctx context.Context, client *imds.Client, path string) ([]string, error) {
+	response, err := client.GetMetadata(ctx, &imds.GetMetadataInput{Path: path})
+	if err != nil {
+		return nil, fmt.Errorf("read EC2 metadata %s: %w", path, err)
+	}
+	defer response.Content.Close()
+	body, err := io.ReadAll(response.Content)
+	if err != nil {
+		return nil, fmt.Errorf("read EC2 metadata %s: %w", path, err)
+	}
+	return strings.Fields(string(body)), nil
 }
 
 func FromEC2(ctx context.Context) (map[string]string, error) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 func TestFleetPolicyModes(t *testing.T) {
@@ -49,8 +51,10 @@ func TestPublicAnswers(t *testing.T) {
 	require.NoError(t, err)
 	web := netip.MustParseAddr("93.184.216.2")
 	require.ErrorIs(t, p.checkAnswers([]netip.Addr{web}), errDenied)
-	require.Error(t, p.SetRunnerPublicIP(netip.MustParseAddr("10.1.2.3")))
-	require.NoError(t, p.SetRunnerPublicIP(netip.MustParseAddr("93.184.216.4")))
+	vpc := []netip.Prefix{netip.MustParsePrefix("93.184.217.0/24"), netip.MustParsePrefix("2606:4700:1000::/56")}
+	require.Error(t, p.SetPublicNetwork(netip.MustParseAddr("10.1.2.3"), vpc))
+	require.Error(t, p.SetPublicNetwork(netip.MustParseAddr("93.184.216.4"), nil))
+	require.NoError(t, p.SetPublicNetwork(netip.MustParseAddr("93.184.216.4"), vpc))
 	require.NoError(t, p.checkAnswers([]netip.Addr{web, netip.MustParseAddr("2606:4700:4700::1111")}))
 	require.ErrorIs(t, p.checkAnswers(nil), errDNS)
 	for _, ip := range []string{
@@ -58,6 +62,7 @@ func TestPublicAnswers(t *testing.T) {
 		"10.1.2.3", "172.16.1.2", "192.168.2.1", "100.100.100.200", "169.254.169.254", "127.0.0.1",
 		"0.0.0.0", "192.0.2.1", "198.51.100.1", "203.0.113.1", "198.18.0.1", "224.0.0.1", "240.0.0.1",
 		"::1", "fd00:ec2::254", "fe80::1", "64:ff9b::a9fe:a9fe", "2002::1", "2001:db8::1", "3fff::1",
+		"93.184.217.22", "::ffff:93.184.217.22", "2606:4700:1000:1::5",
 	} {
 		// One unsafe answer must invalidate the complete result, even after a public answer.
 		require.ErrorIs(t, p.checkAnswers([]netip.Addr{web, netip.MustParseAddr(ip)}), errDenied, ip)
@@ -67,7 +72,7 @@ func TestPublicAnswers(t *testing.T) {
 func TestPublicProxyDeniesUnexpectedPorts(t *testing.T) {
 	p, err := Compile(Config{Mode: ModePublic})
 	require.NoError(t, err)
-	require.NoError(t, p.SetRunnerPublicIP(netip.MustParseAddr("93.184.216.4")))
+	require.NoError(t, p.SetPublicNetwork(netip.MustParseAddr("93.184.216.4"), []netip.Prefix{netip.MustParsePrefix("10.0.0.0/16")}))
 	handler := p.Handler(t.Context(), "task")
 	for _, tc := range []struct{ method, target string }{
 		{"GET", "http://example.org:443/path"},
@@ -98,7 +103,7 @@ func TestPublicConnectionBudgetIsPerTask(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		policy, err := Compile(Config{Mode: ModePublic})
 		require.NoError(t, err)
-		require.NoError(t, policy.SetRunnerPublicIP(netip.MustParseAddr("93.184.216.4")))
+		require.NoError(t, policy.SetPublicNetwork(netip.MustParseAddr("93.184.216.4"), []netip.Prefix{netip.MustParsePrefix("10.0.0.0/16")}))
 		first := policy.Handler(t.Context(), "one")
 		second := policy.Handler(t.Context(), "two")
 		// Use denied attempts so this test never needs a DNS lookup or live connection.
@@ -116,4 +121,39 @@ func TestPublicConnectionBudgetIsPerTask(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, attempt(first))
 		require.Equal(t, http.StatusTooManyRequests, attempt(first))
 	})
+}
+
+func TestPublicDialRetriesWithinDeadlineAndBudget(t *testing.T) {
+	for _, burst := range []int{1, 2} {
+		synctest.Test(t, func(t *testing.T) {
+			policy, err := Compile(Config{Mode: ModePublic})
+			require.NoError(t, err)
+			p := &taskProxy{Policy: policy, attempts: rate.NewLimiter(0, burst)}
+			require.True(t, p.attempts.Allow()) // Admission pays for the first dial.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			addresses := []netip.Addr{netip.MustParseAddr("93.184.216.2"), netip.MustParseAddr("93.184.216.3")}
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			conn, err := p.dialAnswers(ctx, "tcp", "443", addresses, func(attempt context.Context, _, address string) (net.Conn, error) {
+				if address == "93.184.216.2:443" {
+					<-attempt.Done()
+					return nil, attempt.Err()
+				}
+				if err := attempt.Err(); err != nil {
+					return nil, err
+				}
+				return client, nil
+			})
+			if burst == 1 {
+				require.ErrorIs(t, err, errLimited)
+				require.Nil(t, conn)
+				return
+			}
+			require.NoError(t, err)
+			require.Same(t, client, conn)
+			require.False(t, p.attempts.Allow())
+		})
+	}
 }
