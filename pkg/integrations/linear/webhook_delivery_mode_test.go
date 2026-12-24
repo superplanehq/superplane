@@ -27,14 +27,20 @@ func TestReconcileWebhookDelivery__AsksForAdminWhenTheSecretIsRemoved(t *testing
 
 	integrationContext := newAuthorizedIntegrationWithMetadata(Metadata{OAuthScopes: "read,write"})
 	integrationContext.IntegrationID = integration.ID.String()
+	integrationContext.State = models.IntegrationStateReady
 
-	err := (&Linear{}).reconcileWebhookDelivery(linearSyncContext(integrationContext, &contexts.HTTPContext{}))
+	ctx := linearSyncContext(integrationContext, &contexts.HTTPContext{})
+	ctx.LinearOAuthSession = &core.BrowserSessionBinding{AccountID: "account", SessionID: "browser"}
+	err := (&Linear{}).reconcileWebhookDelivery(ctx)
 	require.ErrorIs(t, err, errNeedsAdminAuthorization)
+	assert.Equal(t, models.IntegrationStatePending, integrationContext.State)
 	require.NotNil(t, integrationContext.BrowserAction)
 	assert.Contains(t, integrationContext.BrowserAction.URL, "admin")
 
 	accessToken, _ := findSecret(integrationContext, OAuthAccessToken)
 	assert.Empty(t, accessToken)
+	refreshToken, _ := findSecret(integrationContext, OAuthRefreshToken)
+	assert.Empty(t, refreshToken)
 
 	saved := reloadLinearWebhook(t, webhookID)
 	assert.Equal(t, models.WebhookStateReady, saved.State)
@@ -49,8 +55,8 @@ func TestReconcileWebhookDelivery__AsksForAdminBeforeAnyTriggerExists(t *testing
 
 	err := (&Linear{}).reconcileWebhookDelivery(linearSyncContext(integrationContext, &contexts.HTTPContext{}))
 	require.ErrorIs(t, err, errNeedsAdminAuthorization)
-	require.NotNil(t, integrationContext.BrowserAction)
-	assert.Contains(t, integrationContext.BrowserAction.URL, "admin")
+	assert.Nil(t, integrationContext.BrowserAction)
+	assert.Equal(t, models.IntegrationStateError, integrationContext.State)
 
 	accessToken, _ := findSecret(integrationContext, OAuthAccessToken)
 	assert.Empty(t, accessToken)
@@ -163,6 +169,7 @@ func TestReconcileWebhookDelivery__RecordsTheDeliveryModeWithoutRebuilding(t *te
 
 func linearSyncContext(integration *contexts.IntegrationContext, httpContext core.HTTPContext) core.SyncContext {
 	return core.SyncContext{
+		DB:          database.Conn(),
 		BaseURL:     "https://sp.example.com",
 		Integration: integration,
 		HTTP:        httpContext,

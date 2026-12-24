@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -47,19 +48,56 @@ func UpdateIntegration(
 	if err != nil {
 		return nil, grpcerrors.NotFound(err, "integration not found")
 	}
+	db := database.DB(ctx)
+	if instance.AppName == "linear" {
+		writer := linearOAuthWriter(ctx, instance)
+		err = db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			instance, err = models.LockActiveIntegration(tx, org, ID)
+			if err != nil {
+				return grpcerrors.NotFound(err, "integration not found")
+			}
+			return updateIntegration(ctx, tx, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, writer)
+		})
+	} else {
+		err = updateIntegration(ctx, db, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
 
+	proto, err := serializeIntegration(ctx, registry, instance, nil)
+	if err != nil {
+		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
+		return nil, grpcerrors.Internal(err, "failed to serialize integration")
+	}
+	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
+}
+
+func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, oidcProvider oidc.Provider, baseURL, webhooksBaseURL string, instance *models.Integration, configuration map[string]any, name string, writer *core.BrowserSessionBinding) error {
 	if !instance.IsLegacy() {
-		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+		return grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+	}
+	httpContext := registry.HTTPContext().ForRequest(ctx)
+	if instance.AppName == "linear" {
+		httpContext = registry.HTTPContextInTransaction(db)
+		state, _, binding := instance.LinearOAuthAttempt()
+		if writer == nil && (binding.SessionID != "" || instance.LinearOAuthClaim() != "") {
+			return grpcerrors.PermissionDenied(nil, "Open integration settings in a browser to update this Linear connection.")
+		}
+		if writer != nil && (state != "" || instance.LinearOAuthClaim() != "") {
+			instance.ClearLinearOAuthAttempt()
+		}
 	}
 
 	if name != "" && name != instance.InstallationName {
-		existing, err := models.FindIntegrationByName(database.Conn(), org, name)
+		existing, err := models.FindIntegrationByName(db, instance.OrganizationID, name)
 		if err == nil && existing.ID != instance.ID {
-			return nil, grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
+			return grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
 		}
 
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, grpcerrors.Internal(err, "failed to verify integration name uniqueness")
+			return grpcerrors.Internal(err, "failed to verify integration name uniqueness")
 		}
 
 		instance.InstallationName = name
@@ -67,7 +105,7 @@ func UpdateIntegration(
 
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
-		return nil, grpcerrors.Internal(err, "integration not found")
+		return grpcerrors.Internal(err, "integration not found")
 	}
 
 	if configuration == nil {
@@ -75,17 +113,17 @@ func UpdateIntegration(
 	}
 
 	existingConfig := instance.Configuration.Data()
-	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
+	configuration, err = encryptConfigurationIfNeeded(ctx, encryption.ForDB(db, registry.Encryptor), integration, configuration, instance.ID, existingConfig)
 	if err != nil {
 		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
+		return grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
 	}
 
 	maps.Copy(existingConfig, configuration)
 	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
 	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
+		db,
 		nil,
 		instance,
 		registry.Encryptor,
@@ -100,17 +138,19 @@ func UpdateIntegration(
 	instance.StateDescription = ""
 	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
-		Context:         ctx,
-		Logger:          logging.ForIntegration(*instance),
-		HTTP:            network.ForRequest(ctx),
-		DialTCP:         network.DialTCP,
-		Configuration:   instance.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     userID,
-		Integration:     integrationCtx,
-		OIDC:            oidcProvider,
+		Context:            ctx,
+		DB:                 db,
+		Logger:             logging.ForIntegration(*instance),
+		HTTP:               httpContext,
+		DialTCP:            network.DialTCP,
+		Configuration:      instance.Configuration.Data(),
+		BaseURL:            baseURL,
+		WebhooksBaseURL:    webhooksBaseURL,
+		OrganizationID:     instance.OrganizationID.String(),
+		ActorUserID:        userID,
+		LinearOAuthSession: writer,
+		Integration:        integrationCtx,
+		OIDC:               oidcProvider,
 	})
 
 	if syncErr != nil {
@@ -124,19 +164,10 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	err = db.Save(instance).Error
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to save integration")
+		return grpcerrors.Internal(err, "failed to save integration")
 	}
-
-	proto, err := serializeIntegration(registry, instance, []models.CanvasNodeReference{})
-	if err != nil {
-		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to serialize integration")
-	}
-
-	return &pb.UpdateIntegrationResponse{
-		Integration: proto,
-	}, nil
+	return nil
 }

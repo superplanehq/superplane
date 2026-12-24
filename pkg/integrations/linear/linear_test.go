@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -76,10 +77,11 @@ func Test__Linear__Sync(t *testing.T) {
 		}
 
 		err := integration.Sync(core.SyncContext{
-			BaseURL:       "https://sp.example.com",
-			Configuration: integrationContext.Configuration,
-			Integration:   integrationContext,
-			Logger:        logrus.NewEntry(logrus.New()),
+			BaseURL:            "https://sp.example.com",
+			Configuration:      integrationContext.Configuration,
+			Integration:        integrationContext,
+			Logger:             logrus.NewEntry(logrus.New()),
+			LinearOAuthSession: &core.BrowserSessionBinding{AccountID: "account", SessionID: "browser"},
 		})
 
 		require.NoError(t, err)
@@ -116,10 +118,11 @@ func Test__Linear__Sync(t *testing.T) {
 		}
 
 		err := integration.Sync(core.SyncContext{
-			BaseURL:       "https://sp.example.com",
-			Configuration: integrationContext.Configuration,
-			Integration:   integrationContext,
-			Logger:        logrus.NewEntry(logrus.New()),
+			BaseURL:            "https://sp.example.com",
+			Configuration:      integrationContext.Configuration,
+			Integration:        integrationContext,
+			Logger:             logrus.NewEntry(logrus.New()),
+			LinearOAuthSession: &core.BrowserSessionBinding{AccountID: "account", SessionID: "browser"},
 		})
 
 		require.NoError(t, err)
@@ -132,7 +135,7 @@ func Test__Linear__Sync(t *testing.T) {
 		assert.Equal(t, "read,write", metadata.OAuthScopes)
 	})
 
-	t.Run("state is not regenerated on subsequent syncs", func(t *testing.T) {
+	t.Run("background sync does not start a new authorization", func(t *testing.T) {
 		state := "existing-state"
 		integrationContext := &contexts.IntegrationContext{
 			Configuration: map[string]any{
@@ -150,8 +153,8 @@ func Test__Linear__Sync(t *testing.T) {
 		})
 
 		require.NoError(t, err)
-		require.NotNil(t, integrationContext.BrowserAction)
-		assert.Contains(t, integrationContext.BrowserAction.URL, "state=existing-state")
+		assert.Nil(t, integrationContext.BrowserAction)
+		assert.Equal(t, &state, integrationContext.Metadata.(Metadata).State)
 	})
 
 	t.Run("access token present - refreshes and becomes ready", func(t *testing.T) {
@@ -171,6 +174,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -227,6 +231,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -266,6 +271,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 

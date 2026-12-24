@@ -107,6 +107,11 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     [integration.status?.usedIn],
   );
   const browserAction = integration.status?.browserAction;
+  const canRestartLinear =
+    providerName === "linear" &&
+    canUpdateIntegrations &&
+    !browserAction &&
+    (integration.status?.state === "pending" || integration.status?.state === "error");
   const instructions = integrationDef?.instructions?.trim();
   const hasChanges =
     integrationName.trim() !== savedIntegrationName ||
@@ -144,6 +149,14 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     }
   };
 
+  const restartLinear = async () => {
+    try {
+      await updateMutation.mutateAsync({});
+    } catch (error) {
+      showErrorToast(`SuperPlane could not restart Linear authorization: ${getApiErrorMessage(error)}`);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-3xl px-3 pt-14 pb-10">
       <Header
@@ -167,6 +180,11 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
 
         {browserAction ? (
           <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
+        ) : null}
+        {canRestartLinear ? (
+          <LoadingButton type="button" variant="outline" loading={updateMutation.isPending} onClick={restartLinear}>
+            Restart Linear authorization
+          </LoadingButton>
         ) : null}
 
         {instructions && instructions !== browserAction?.description?.trim() ? (

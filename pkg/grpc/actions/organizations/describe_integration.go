@@ -33,7 +33,7 @@ func DescribeIntegration(ctx context.Context, registry *registry.Registry, orgID
 		return nil, err
 	}
 
-	proto, err := serializeIntegration(registry, instance, nodeRefs)
+	proto, err := serializeIntegration(ctx, registry, instance, nodeRefs)
 	if err != nil {
 		//
 		// A serialization failure (e.g. the integration's app is no longer

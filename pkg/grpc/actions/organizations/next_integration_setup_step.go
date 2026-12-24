@@ -65,7 +65,7 @@ func NextIntegrationSetupStep(
 	// If we submitting a "done" step, we just clear the setup state and return.
 	//
 	if setupState.CurrentStep.Type == core.SetupStepTypeDone {
-		return clearIntegrationSetupState(registry, integration)
+		return clearIntegrationSetupState(ctx, registry, integration)
 	}
 
 	return submitStep(ctx, registry, integration, baseURL, webhooksBaseURL, &setupState, inputs, capabilities)
@@ -79,7 +79,7 @@ func getStepInputs(inputs *structpb.Struct) map[string]any {
 	return inputs.AsMap()
 }
 
-func clearIntegrationSetupState(registry *registry.Registry, integration *models.Integration) (*pb.NextIntegrationSetupStepResponse, error) {
+func clearIntegrationSetupState(ctx context.Context, registry *registry.Registry, integration *models.Integration) (*pb.NextIntegrationSetupStepResponse, error) {
 	integration.SetupState = nil
 	integration.State = models.IntegrationStateReady
 	err := database.Conn().Save(integration).Error
@@ -87,7 +87,7 @@ func clearIntegrationSetupState(registry *registry.Registry, integration *models
 		return nil, grpcerrors.Internal(err, "failed to clear integration setup state")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, integration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -184,7 +184,7 @@ func submitStep(
 		return nil, grpcerrors.Internal(err, "failed to submit integration setup step")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, integration, []models.CanvasNodeReference{})
 	if err != nil {
 		logrus.WithError(err).Error("failed to serialize integration")
 		return nil, err

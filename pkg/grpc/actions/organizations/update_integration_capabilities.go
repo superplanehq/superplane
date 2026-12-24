@@ -47,6 +47,15 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 	}
 
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if integration.AppName == "linear" {
+			// A full save from before an OAuth claim could restore the consumed attempt.
+			var err error
+			integration, err = models.LockActiveIntegration(tx, org, id)
+			if err != nil {
+				return err
+			}
+			changes = findChanges(integration.Capabilities, capabilities)
+		}
 
 		//
 		// Handle the capability updates being requested.
@@ -71,7 +80,7 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 		return nil, grpcerrors.Internal(err, "failed to update integration capabilities")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, integration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, err
 	}
