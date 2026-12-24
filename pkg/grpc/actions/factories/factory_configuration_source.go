@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/encryption"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -125,6 +126,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
 	}
+	messages.PublishFactoryConfigurationSourceUpdated(factory.ID)
 	return &pb.ConfigureFactoryConfigurationSourceResponse{Source: result}, nil
 }
 
@@ -173,6 +175,7 @@ func SyncFactoryConfigurationNow(ctx context.Context, deps IntakeDependencies, o
 
 func changeFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID, factoryRef string, change func(*gorm.DB, *models.FactoryConfigurationSource, uuid.UUID) error) (*pb.FactoryConfigurationSource, error) {
 	var result *pb.FactoryConfigurationSource
+	var factoryID uuid.UUID
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		factory, err := configurationSourceFactory(tx, organizationID, factoryRef)
 		if err != nil {
@@ -195,10 +198,15 @@ func changeFactoryConfigurationSource(ctx context.Context, deps IntakeDependenci
 		if err := change(tx, source, actor); err != nil {
 			return err
 		}
+		factoryID = source.FactoryID
 		result, err = serializeFactoryConfigurationSource(tx, source, true)
 		return err
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	messages.PublishFactoryConfigurationSourceUpdated(factoryID)
+	return result, nil
 }
 
 func configurationSourceFactory(tx *gorm.DB, organizationID, factoryRef string) (*models.Factory, error) {

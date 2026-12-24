@@ -31,9 +31,10 @@ func TestConfigurationPushWaitsForWorkspaceWithoutBlockingHookRetirement(t *test
 	require.NoError(t, delivery.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
 	done := make(chan struct{})
 	var deliveryErr error
+	var updated []uuid.UUID
 	go func() {
 		defer close(done)
-		deliveryErr = EnqueueFactoryConfigurationWebhookDelivery(delivery, hook, source.Branch, "delivery-1", time.Now())
+		updated, deliveryErr = EnqueueFactoryConfigurationWebhookDelivery(delivery, hook, source.Branch, "delivery-1", time.Now())
 		if deliveryErr != nil {
 			return
 		}
@@ -57,6 +58,7 @@ func TestConfigurationPushWaitsForWorkspaceWithoutBlockingHookRetirement(t *test
 		t.Fatal("delivery did not finish after the edit committed")
 	}
 	require.NoError(t, deliveryErr)
+	require.Empty(t, updated, "the push must not report a source disabled while it waited for the workspace lock")
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
 	require.False(t, stored.Enabled)
@@ -77,7 +79,8 @@ func TestConfigurationWebhookDeliveryCleanupKeepsRecentReceiptsAndLimitsBatch(t 
 		{WebhookID: hook.ID, Delivery: "expired", CreatedAt: cutoff.Add(-time.Hour)},
 		{WebhookID: hook.ID, Delivery: "boundary", CreatedAt: cutoff},
 	} {
-		require.NoError(t, EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, receipt.Delivery, receipt.CreatedAt))
+		_, err := EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, receipt.Delivery, receipt.CreatedAt)
+		require.NoError(t, err)
 	}
 	require.NoError(t, DeleteExpiredFactoryConfigurationWebhookDeliveries(db, cutoff, 1))
 	var receipts []FactoryConfigurationWebhookDelivery
@@ -92,7 +95,8 @@ func TestConfigurationWebhookDeliveryCleanupKeepsRecentReceiptsAndLimitsBatch(t 
 	// A retained receipt still prevents a duplicate push from changing the queue.
 	require.NoError(t, source.Disable(db, now))
 	require.NoError(t, source.SaveConfiguration(db, now))
-	require.NoError(t, EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, "boundary", now))
+	_, err := EnqueueFactoryConfigurationWebhookDelivery(db, hook, source.Branch, "boundary", now)
+	require.NoError(t, err)
 	stored, err := FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 	require.NoError(t, err)
 	require.Equal(t, FactoryConfigurationSyncTriggerConfigure, stored.Trigger)

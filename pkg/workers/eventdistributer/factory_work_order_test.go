@@ -68,30 +68,44 @@ func TestHandleFactoryWorkOrderUpdated_BroadcastsToTopicSubscribers(t *testing.T
 		return hub.WorkflowSubscriberCount(topic) == 1
 	}, 2*time.Second, 5*time.Millisecond, "subscriber never registered on hub")
 
-	payload, err := proto.Marshal(&pb.FactoryWorkOrderUpdatedMessage{
-		FactoryId: factoryID,
-		OrderId:   orderID,
-		Reason:    "order.opened",
+	var publicUpdates []string
+	eventdistributer.SetPublicBoardBroadcaster(hub, func(_ *ws.Hub, factoryID string) {
+		publicUpdates = append(publicUpdates, factoryID)
 	})
-	require.NoError(t, err)
-	require.NoError(t, eventdistributer.HandleFactoryWorkOrderUpdated(payload, hub))
+	t.Cleanup(func() { eventdistributer.SetPublicBoardBroadcaster(nil, nil) })
 
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, data, err := conn.ReadMessage()
-	require.NoError(t, err)
+	for _, update := range []struct {
+		reason  string
+		orderID string
+	}{
+		{reason: "order.opened", orderID: orderID},
+		{reason: "configuration_source"},
+	} {
+		payload, err := proto.Marshal(&pb.FactoryWorkOrderUpdatedMessage{
+			FactoryId: factoryID,
+			OrderId:   update.orderID,
+			Reason:    update.reason,
+		})
+		require.NoError(t, err)
+		require.NoError(t, eventdistributer.HandleFactoryWorkOrderUpdated(payload, hub))
 
-	var got struct {
-		Event   string `json:"event"`
-		Payload struct {
-			FactoryID string `json:"factoryId"`
-			OrderID   string `json:"orderId"`
-			Reason    string `json:"reason"`
-		} `json:"payload"`
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+		_, data, err := conn.ReadMessage()
+		require.NoError(t, err)
+
+		var got struct {
+			Event   string `json:"event"`
+			Payload struct {
+				FactoryID string `json:"factoryId"`
+				OrderID   string `json:"orderId"`
+				Reason    string `json:"reason"`
+			} `json:"payload"`
+		}
+		require.NoError(t, json.Unmarshal(data, &got))
+		assert.Equal(t, eventdistributer.WorkOrderUpdatedEvent, got.Event)
+		assert.Equal(t, factoryID, got.Payload.FactoryID)
+		assert.Equal(t, update.orderID, got.Payload.OrderID)
+		assert.Equal(t, update.reason, got.Payload.Reason)
 	}
-	require.NoError(t, json.Unmarshal(data, &got))
-
-	assert.Equal(t, eventdistributer.WorkOrderUpdatedEvent, got.Event)
-	assert.Equal(t, factoryID, got.Payload.FactoryID)
-	assert.Equal(t, orderID, got.Payload.OrderID)
-	assert.Equal(t, "order.opened", got.Payload.Reason)
+	assert.Equal(t, []string{factoryID}, publicUpdates)
 }

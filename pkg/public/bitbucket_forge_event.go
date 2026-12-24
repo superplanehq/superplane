@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/mitchellh/mapstructure"
@@ -44,7 +43,7 @@ func (s *Server) deliverBitbucketForgeEvent(r *http.Request, installationID stri
 				return err
 			}
 			delivery := fmt.Sprintf("%x", sha256.Sum256(payload))
-			if err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(r.Context()), &webhook, event.Push.Ref, delivery, time.Now()); err != nil {
+			if err := enqueueConfigurationWebhookPush(r.Context(), &webhook, event.Push.Ref, delivery); err != nil {
 				return err
 			}
 			continue

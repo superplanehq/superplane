@@ -15,8 +15,11 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -40,7 +43,7 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		require.NoError(t, err)
 		source := &models.FactoryConfigurationSource{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, IntegrationID: integration.ID, InstallationID: 101, RepositoryID: 201, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
 		require.NoError(t, source.SaveConfiguration(db, time.Now()))
-		require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": "successful"}).Error)
+		require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": models.FactoryConfigurationSyncStatusFailed}).Error)
 		sources = append(sources, source)
 	}
 	var unrelated []*models.FactoryConfigurationSource
@@ -63,10 +66,18 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		unrelated = append(unrelated, source)
 	}
 
-	deliver := func(payload, signature string) int {
+	channel, queue := taskOwnerUpdateQueue(t)
+	requireNoUpdate := func() {
+		t.Helper()
+		_, ok, err := channel.Get(queue, true)
+		require.NoError(t, err)
+		require.False(t, ok, "no configuration update published")
+	}
+	deliver := func(payload, signature, deliveryID string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/"+hookID.String(), strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-GitHub-Delivery", deliveryID)
 		if signature == "valid" {
 			mac := hmac.New(sha256.New, secret)
 			_, _ = mac.Write([]byte(payload))
@@ -86,9 +97,9 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		strings.Replace(matching, `"id":201`, `"id":202`, 1),
 		strings.Replace(matching, `"id":101`, `"id":102`, 1),
 	} {
-		require.Equal(t, http.StatusOK, deliver(payload, "valid"))
+		require.Equal(t, http.StatusOK, deliver(payload, "valid", uuid.NewString()))
 	}
-	require.Equal(t, http.StatusForbidden, deliver(matching, "sha256=invalid"))
+	require.Equal(t, http.StatusForbidden, deliver(matching, "sha256=invalid", ""))
 	ping := httptest.NewRequest(http.MethodPost, "/webhooks/"+hookID.String(), strings.NewReader(`{}`))
 	ping = mux.SetURLVars(ping, map[string]string{"webhookID": hookID.String()})
 	ping.Header.Set("X-GitHub-Event", "ping")
@@ -112,15 +123,30 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 		require.NoError(t, cleanup.Exec(`DROP TRIGGER IF EXISTS reject_configuration_enqueue ON factory_configuration_sources`).Error)
 		require.NoError(t, cleanup.Exec(`DROP FUNCTION IF EXISTS reject_configuration_enqueue()`).Error)
 	})
-	require.Equal(t, http.StatusInternalServerError, deliver(matching, "valid"))
+	require.Equal(t, http.StatusInternalServerError, deliver(matching, "valid", "delivery-1"))
+	requireNoUpdate()
 	require.NoError(t, db.Exec(`DROP TRIGGER reject_configuration_enqueue ON factory_configuration_sources`).Error)
-	require.Equal(t, http.StatusOK, deliver(strings.Replace(matching, `"installation":{"id":101},`, "", 1), "valid"))
+	require.Equal(t, http.StatusOK, deliver(strings.Replace(matching, `"installation":{"id":101},`, "", 1), "valid", "delivery-1"))
+	var updated []string
+	for range sources {
+		delivery, ok, err := channel.Get(queue, true)
+		require.NoError(t, err)
+		require.True(t, ok, "enqueue publishes a configuration update before any worker claims the job")
+		var update pb.FactoryWorkOrderUpdatedMessage
+		require.NoError(t, proto.Unmarshal(delivery.Body, &update))
+		require.Equal(t, messages.FactoryConfigurationSourceReason, update.Reason)
+		require.Empty(t, update.OrderId)
+		updated = append(updated, update.FactoryId)
+	}
+	require.ElementsMatch(t, []string{sources[0].FactoryID.String(), sources[1].FactoryID.String()}, updated)
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
 		require.NoError(t, err)
 		require.NotNil(t, current.RunAt, "a repository Push can omit installation data")
+		require.Equal(t, models.FactoryConfigurationSyncStatusPending, current.Status)
 	}
-	require.Equal(t, http.StatusOK, deliver(matching, "valid"))
+	require.Equal(t, http.StatusOK, deliver(matching, "valid", "delivery-1"))
+	requireNoUpdate()
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, source.FactoryID)
 		require.NoError(t, err)
@@ -160,7 +186,8 @@ func TestGitHubPushQueuesMatchingWorkspacesBeforeAcknowledgement(t *testing.T) {
 	}
 	// A removed connection cannot receive work through a retained hook.
 	require.NoError(t, db.Model(integration).Update("deleted_at", time.Now()).Error)
-	require.Equal(t, http.StatusOK, deliver(matching, "valid"))
+	require.Equal(t, http.StatusOK, deliver(matching, "valid", "delivery-2"))
+	requireNoUpdate()
 	for _, source := range sources {
 		current, err := models.FindFactoryConfigurationSource(db, source.OrganizationID, source.FactoryID)
 		require.NoError(t, err)

@@ -1,6 +1,5 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderSummary } from "@/api-client";
 import { factoriesDescribeWorkOrder } from "@/api-client";
-import { useWebSocket } from "@/lib/reactUseWebsocket";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { isNotFoundError } from "@/pages/app/workflowPageHelpers";
 import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
@@ -9,6 +8,7 @@ import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys } from "./useFactoryData";
 import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
+import { useWorkspaceWebsocket, type FactoryWebsocketMessage } from "./useWorkspaceWebsocket";
 import {
   invalidateSubscriptionState,
   invalidateWorkspaceModelQueries,
@@ -21,28 +21,6 @@ import {
   patchCachedWorkOrderList,
   removeWorkOrderFromListCaches,
 } from "./workOrderListCache";
-
-const SOCKET_SERVER_URL = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/factories/`;
-
-type FactoryWorkOrderUpdatedPayload = {
-  factoryId?: string;
-  orderId?: string;
-  reason?: string;
-};
-
-type FactoryWebsocketMessage = {
-  event?: string;
-  payload?: FactoryWorkOrderUpdatedPayload;
-};
-
-function parseFactoryEvent(event: MessageEvent<unknown>): FactoryWebsocketMessage | null {
-  try {
-    return JSON.parse(event.data as string) as FactoryWebsocketMessage;
-  } catch (error) {
-    console.warn("factory ws: failed to parse message", error);
-    return null;
-  }
-}
 
 export function canvasRunsForWorkOrders(orders: FactoriesWorkOrder[]): Array<{ appId: string; runId: string }> {
   const seen = new Set<string>();
@@ -443,25 +421,16 @@ export function invalidateFactoryWorkOrderQueries(
 
 export function useFactoryWebsocket(organizationId: string, factoryId: string, enabled = true): void {
   const queryClient = useQueryClient();
-  const hasConnectedOnce = useRef(false);
   const refreshVersion = useRef(new Map<string, number>());
 
-  const onMessage = useCallback(
-    (event: MessageEvent<unknown>) => {
-      const data = parseFactoryEvent(event);
-      if (!data || !["work_order_updated", "factory_stage_run_updated"].includes(data.event ?? "")) {
-        return;
-      }
-      if (!organizationId || !factoryId) {
-        return;
-      }
-      const orderId = data.payload?.orderId;
-      if (data.payload?.factoryId && data.payload.factoryId !== factoryId) {
-        return;
-      }
+  const onEvent = useCallback(
+    (data: FactoryWebsocketMessage) => {
+      if (data.event !== "work_order_updated" && data.event !== "factory_stage_run_updated") return;
+
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
+      const orderId = data.payload?.orderId;
       if (!orderId) return;
       const detailKey = factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId);
       const archivedLocally = () => queryClient.getQueryData(detailKey) === null;
@@ -485,35 +454,12 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
     [queryClient, organizationId, factoryId],
   );
 
-  const onOpen = useCallback(() => {
-    if (!hasConnectedOnce.current) {
-      hasConnectedOnce.current = true;
-      return;
-    }
-    if (!organizationId || !factoryId) {
-      return;
-    }
-
-    // Catch updates missed while disconnected; WS is the only push channel.
+  const onReconnect = useCallback(() => {
     invalidateFactoryWorkOrdersOnReconnect(queryClient, organizationId, factoryId);
     void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
   }, [queryClient, organizationId, factoryId]);
 
-  const url = organizationId && factoryId ? `${SOCKET_SERVER_URL}${factoryId}?organization_id=${organizationId}` : null;
-
-  useWebSocket(
-    url,
-    {
-      shouldReconnect: () => true,
-      reconnectAttempts: Number.POSITIVE_INFINITY,
-      reconnectInterval: 3000,
-      heartbeat: false,
-      share: false,
-      onMessage,
-      onOpen,
-    },
-    enabled && url !== null,
-  );
+  useWorkspaceWebsocket(organizationId, factoryId, { enabled, stream: "all", onEvent, onReconnect });
 }
 
 function refreshWorkspaceEvent(

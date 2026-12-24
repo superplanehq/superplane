@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
@@ -51,10 +53,21 @@ func (s *Server) handleConfigurationSyncWebhook(w http.ResponseWriter, r *http.R
 		return
 	}
 	branch := strings.TrimPrefix(push.Ref, "refs/heads/")
-	if err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(r.Context()), webhook, branch, r.Header.Get("X-GitHub-Delivery"), time.Now()); err != nil {
+	if err := enqueueConfigurationWebhookPush(r.Context(), webhook, branch, r.Header.Get("X-GitHub-Delivery")); err != nil {
 		log.WithError(err).Error("failed to queue GitHub configuration sync")
 		http.Error(w, "failed to queue configuration sync", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func enqueueConfigurationWebhookPush(ctx context.Context, webhook *models.Webhook, branch, delivery string) error {
+	factoryIDs, err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(ctx), webhook, branch, delivery, time.Now())
+	if err != nil {
+		return err
+	}
+	for _, factoryID := range factoryIDs {
+		messages.PublishFactoryConfigurationSourceUpdated(factoryID)
+	}
+	return nil
 }
