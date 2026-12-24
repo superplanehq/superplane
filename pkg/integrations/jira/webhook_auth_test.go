@@ -56,11 +56,18 @@ func (c unreadableJiraCredentials) GetConfig(name string) ([]byte, error) {
 func checkIssueWebhookAuthentication(t *testing.T, trigger *OnIssue, body []byte, metadata *contexts.MetadataContext) {
 	t.Helper()
 	const hostedSecret = "synthetic-hosted-webhook-secret"
+	const rotatedSecret = "synthetic-rotated-webhook-secret"
 	const readError = "synthetic-credential-read-error"
 	t.Setenv(config.EnvJiraOAuthClientID, "synthetic-hosted-client-id")
 	t.Setenv(config.EnvJiraOAuthClientSecret, hostedSecret)
 
-	customer := customerWebhookIntegration(Metadata{})
+	appBinding := Metadata{OAuthClientID: "synthetic-customer-client-id"}
+	customer := customerWebhookIntegration(appBinding)
+	rotated := customerWebhookIntegration(appBinding)
+	rotated.Configuration["clientSecret"] = rotatedSecret
+	differentApp := customerWebhookIntegration(appBinding)
+	differentApp.Configuration["clientId"] = "synthetic-other-client-id"
+	differentApp.Configuration["clientSecret"] = rotatedSecret
 	// Distinct stored credentials must not take precedence for a hosted connection.
 	hosted := customerWebhookIntegration(Metadata{HostedOAuth: true})
 	invalidMetadata := customerWebhookIntegration(Metadata{})
@@ -68,6 +75,7 @@ func checkIssueWebhookAuthentication(t *testing.T, trigger *OnIssue, body []byte
 	partial := customerWebhookIntegration(Metadata{})
 	delete(partial.Configuration, "clientId")
 	valid := jiraWebhookHeaders(t, testCustomerWebhookSecret).Get("Authorization")
+	rotatedBearer := jiraWebhookHeaders(t, rotatedSecret).Get("Authorization")
 	hostedBearer := jiraWebhookHeaders(t, hostedSecret).Get("Authorization")
 	unsupported := jiraWebhookBearer(t, jwt.SigningMethodHS384, testCustomerWebhookSecret, jwt.MapClaims{})
 	expired := jiraWebhookBearer(t, jwt.SigningMethodHS256, testCustomerWebhookSecret, jwt.MapClaims{"exp": time.Now().Add(-time.Hour).Unix()})
@@ -85,6 +93,8 @@ func checkIssueWebhookAuthentication(t *testing.T, trigger *OnIssue, body []byte
 		mode          string
 	}{
 		{"hosted token", []string{hostedBearer}, hosted, http.StatusOK, "", ""},
+		{"rotated secret for the same app", []string{rotatedBearer}, rotated, http.StatusOK, "", ""},
+		{"secret for a different configured app", []string{rotatedBearer}, differentApp, http.StatusServiceUnavailable, "unavailable_credentials", "customer"},
 		{"missing authorization", nil, customer, http.StatusForbidden, "missing_authorization", "customer"},
 		{"duplicate authorization", []string{valid, valid}, customer, http.StatusForbidden, "malformed_authorization", "customer"},
 		{"unsupported signing method", []string{unsupported}, customer, http.StatusForbidden, "unsupported_signing_method", "customer"},

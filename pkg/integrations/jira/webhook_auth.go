@@ -1,14 +1,12 @@
 package jira
 
 import (
-	"bytes"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/mitchellh/mapstructure"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -54,34 +52,17 @@ func checkWebhookAuthentication(ctx core.WebhookRequestContext) (mode, reason st
 		return mode, "malformed_authorization", http.StatusForbidden
 	}
 
-	secret := webhookSigningSecret(ctx.Integration, mode)
-	if len(secret) == 0 {
+	if mode == "" {
 		return mode, "unavailable_credentials", http.StatusServiceUnavailable
 	}
-	if reason := webhookTokenFailure(token, secret); reason != "" {
+	app := connectedOAuthApp(ctx.Integration, *metadata)
+	if app.ClientSecret == "" {
+		return mode, "unavailable_credentials", http.StatusServiceUnavailable
+	}
+	if reason := webhookTokenFailure(token, []byte(app.ClientSecret)); reason != "" {
 		return mode, reason, http.StatusForbidden
 	}
 	return mode, "", http.StatusOK
-}
-
-func webhookSigningSecret(integration core.IntegrationContext, mode string) []byte {
-	switch mode {
-	case "hosted":
-		return []byte(config.LoadJiraHostedOAuthConfig().ClientSecret)
-	case "customer":
-		// A failed read must never fall back to the hosted app secret.
-		clientID, err := integration.GetConfig("clientId")
-		if err != nil || len(bytes.TrimSpace(clientID)) == 0 {
-			return nil
-		}
-		secret, err := integration.GetConfig("clientSecret")
-		if err != nil || len(bytes.TrimSpace(secret)) == 0 {
-			return nil
-		}
-		return secret
-	default:
-		return nil
-	}
 }
 
 // Atlassian documents a bearer token signed with the OAuth app client secret.
