@@ -15,14 +15,21 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+func TestIncompleteCustomAutomationRequiresCanvasRepair(t *testing.T) {
+	_, err := readCustomAutomationVersion(&models.Factory{}, &models.Canvas{}, &models.CanvasVersion{})
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
 
 func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
 	r := support.Setup(t)
@@ -812,6 +819,14 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				require.Len(t, version.Edges, 1)
 				require.Equal(t, opened.ID, version.Edges[0].SourceID)
 				require.Equal(t, customAutomationPROpenedRunnerID, version.Edges[0].TargetID)
+				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+				require.NoError(t, err)
+				saved := described.GetCustomAutomation().GetSettings()
+				require.Equal(t, pb.FactoryCustomAutomation_START_MODE_PR_OPENED, saved.GetStartMode())
+				require.Equal(t, strings.TrimSpace(newPrompt), saved.Steps[0].Prompt)
+				require.Len(t, saved.Triggers, 1)
+				require.Equal(t, doc.Triggers[0].Config.IncludeDrafts, saved.Triggers[0].IncludeDrafts)
+				require.Equal(t, doc.Triggers[0].Config.OnlyOrgMembers, saved.Triggers[0].OnlyOrgMembers)
 			}
 			if tc.name == "leave" {
 				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())

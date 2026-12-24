@@ -36,7 +36,7 @@ func Test__IntegrationSecretStorage(t *testing.T) {
 		assert.Equal(t, "initial-token", value)
 
 		value, err = storage.Get("missing")
-		require.Error(t, err)
+		require.ErrorIs(t, err, core.ErrSecretKeyNotFound)
 		assert.Empty(t, value)
 		assert.Contains(t, err.Error(), "secret missing not found")
 	})
