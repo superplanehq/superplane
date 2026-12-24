@@ -172,7 +172,15 @@
         "volumeIops": {"type": "integer", "minimum": 0},
         "volumeThroughputMbps": {"type": "integer", "minimum": 0},
         "resourceTags": {"type": "object", "additionalProperties": {"type": "string"}},
-        "cloudWatch": {"type": "object"}
+        "cloudWatch": {"type": "object"},
+        "taskEgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "destinations": {"type": "array", "items": {"type": "string"}},
+            "images": {"type": "array", "items": {"type": "string"}}
+          }
+        }
       }
     },
     "gcp": {

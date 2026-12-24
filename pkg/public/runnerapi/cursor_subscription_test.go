@@ -358,6 +358,17 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	response = request(finished.ID, registrationResponse.AccessToken)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), firstKey)
+	credential := readCursorGrant(t, response)
+	assertUploadStatus(t, httpServer.URL+"/runner/v1/tasks/"+finished.ID.String()+"/logs/chunks/0", registrationResponse.AccessToken,
+		`{"type":"line","text":"Cursor grant `+credential.CursorSubscriptionToken+`"}`+"\n", http.StatusNoContent)
+	logged, err := store.ReadAfter(t.Context(), finished.ID, "")
+	require.NoError(t, err)
+	defer logged.Content.Close()
+	var entry struct{ Text string }
+	require.NoError(t, json.NewDecoder(logged.Content).Decode(&entry))
+	if entry.Text != "Cursor grant [REDACTED]" {
+		t.Fatal("stored log did not mask the Cursor proxy grant")
+	}
 	toolRequest := httptest.NewRequest(http.MethodPost, "/runner/v1/tasks/"+finished.ID.String()+"/access-token", nil)
 	toolRequest.Header.Set("Authorization", "Bearer "+registrationResponse.AccessToken)
 	toolResponse := httptest.NewRecorder()

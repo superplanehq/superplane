@@ -46,7 +46,7 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 		return nil, grpcerrors.InvalidArgument(nil, "no changes")
 	}
 
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 
 		//
 		// Handle the capability updates being requested.

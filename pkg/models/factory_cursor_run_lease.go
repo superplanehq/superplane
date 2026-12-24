@@ -226,7 +226,7 @@ func cursorRunOwner(tx *gorm.DB, orgID, factoryID, runID uuid.UUID, expected *Fa
 		lease.OwnerUserID, lease.AssignedAt, err = cursorAutomationOwner(tx, orgID, factoryID, rootID, admission)
 	case 1:
 		lease.WorkOrderID = linked[0].ID
-		lease.OwnerUserID, lease.AssignedAt, err = cursorTaskOwner(tx, &linked[0], rootID)
+		lease.OwnerUserID, lease.AssignedAt, err = cursorTaskOwner(tx, &linked[0], rootID, admission)
 	default:
 		return nil, ErrSubscriptionTaskAssociation
 	}
@@ -253,9 +253,16 @@ func cursorRunOwner(tx *gorm.DB, orgID, factoryID, runID uuid.UUID, expected *Fa
 	return lease, nil
 }
 
-func cursorTaskOwner(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUID) (uuid.UUID, time.Time, error) {
+func cursorOwnerLock(admission bool) string {
+	if admission {
+		return "UPDATE"
+	}
+	return "SHARE"
+}
+
+func cursorTaskOwner(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUID, admission bool) (uuid.UUID, time.Time, error) {
 	// Do not wait on work-order updates that may request runner cancellation.
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(order, "id = ?", order.ID).Error
+	err := tx.Clauses(clause.Locking{Strength: cursorOwnerLock(admission), Options: "SKIP LOCKED"}).Take(order, "id = ?", order.ID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return uuid.Nil, time.Time{}, &CodexConnectionBusyError{Provider: SubscriptionProviderCursor}
 	}
@@ -315,7 +322,7 @@ func validateCursorTaskRun(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUI
 }
 
 func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID, admission bool) (*CursorConnection, error) {
-	if _, err := ActiveCursorMember(tx, orgID, owner); err != nil {
+	if _, err := activeCursorMember(tx, orgID, owner, cursorOwnerLock(admission)); err != nil {
 		if errors.Is(err, ErrCursorMemberIneligible) {
 			return nil, ErrCursorRunConnection
 		}
@@ -336,10 +343,18 @@ func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID, admission bool) (*
 	return connection, nil
 }
 
-// LockCursorRun serializes grant issuance and stream updates on all API
-// replicas. The caller must commit before any network request.
+// LockCursorRun serializes grant issuance with other grants and proxy requests.
 func LockCursorRun(tx *gorm.DB, taskID, runnerID uuid.UUID) (*FactoryCursorRunLease, *CursorConnection, error) {
-	lock := clause.Locking{Strength: "UPDATE"}
+	return lockCursorRun(tx, taskID, runnerID, clause.Locking{Strength: "UPDATE"})
+}
+
+// AuthorizeCursorRun shares the assignment locks with other requests.
+// Stream writes check the lease atomically before the transaction commits.
+func AuthorizeCursorRun(tx *gorm.DB, taskID, runnerID uuid.UUID) (*FactoryCursorRunLease, *CursorConnection, error) {
+	return lockCursorRun(tx, taskID, runnerID, clause.Locking{Strength: "SHARE"})
+}
+
+func lockCursorRun(tx *gorm.DB, taskID, runnerID uuid.UUID, lock clause.Locking) (*FactoryCursorRunLease, *CursorConnection, error) {
 	runner, err := FindRunner(tx.Clauses(lock), runnerID)
 	if err != nil {
 		return nil, nil, err
@@ -358,7 +373,11 @@ func LockCursorRun(tx *gorm.DB, taskID, runnerID uuid.UUID) (*FactoryCursorRunLe
 	if err := tx.Where("runner_id = ? AND revoked_at IS NULL", runnerID).Take(&credential).Error; err != nil {
 		return nil, nil, err
 	}
-	lease, err := FindCursorRunLease(tx.Clauses(lock), taskID)
+	leaseQuery := tx
+	if lock.Strength == "UPDATE" {
+		leaseQuery = tx.Clauses(lock)
+	}
+	lease, err := FindCursorRunLease(leaseQuery, taskID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -388,14 +407,27 @@ func (a *FactoryCursorRunLease) OpenStream(tx *gorm.DB, id uuid.UUID) error {
 	}
 	upstream := uuid.New()
 	a.UpstreamID = &upstream
-	return tx.Model(a).Updates(map[string]any{"stream_id": id, "upstream_id": upstream, "next_sequence": 0}).Error
+	return cursorStreamWrite(tx.Model(a).Where("stream_id IS NULL").
+		Updates(map[string]any{"stream_id": id, "upstream_id": upstream, "next_sequence": 0}))
 }
 
 func (a *FactoryCursorRunLease) AppendStream(tx *gorm.DB, id uuid.UUID, seq int64) error {
 	if a.StreamID == nil || *a.StreamID != id || a.UpstreamID == nil || a.NextSequence != seq {
 		return ErrCursorRunIneligible
 	}
-	return tx.Model(a).Update("next_sequence", seq+1).Error
+	return cursorStreamWrite(tx.Model(a).
+		Where("stream_id = ? AND upstream_id = ? AND next_sequence = ?", id, *a.UpstreamID, seq).
+		Update("next_sequence", seq+1))
+}
+
+func cursorStreamWrite(result *gorm.DB) error {
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrCursorRunIneligible
+	}
+	return nil
 }
 
 func CloseCursorStream(tx *gorm.DB, taskID, upstreamID uuid.UUID) error {

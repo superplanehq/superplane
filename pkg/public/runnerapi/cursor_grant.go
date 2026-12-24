@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -73,7 +74,7 @@ func (s *Server) cursorGrant(token string) (*cursorGrant, error) {
 
 func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.FactoryCursorRunLease, *models.CursorConnection) error) error {
 	return cursorTransaction(db, func(tx *gorm.DB) error {
-		a, c, err := models.LockCursorRun(tx, g.task, g.runner)
+		a, c, err := models.AuthorizeCursorRun(tx, g.task, g.runner)
 		if err != nil {
 			return err
 		}
@@ -113,6 +114,9 @@ func cursorTransaction(db *gorm.DB, check func(*gorm.DB) error) error {
 
 func cursorGrantStatus(err error) int {
 	var busy *models.CodexConnectionBusyError
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
 	if errors.As(err, &busy) {
 		return http.StatusServiceUnavailable
 	}

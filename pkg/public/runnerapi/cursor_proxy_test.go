@@ -20,8 +20,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cursor"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"google.golang.org/protobuf/encoding/protowire"
+	"gorm.io/gorm/clause"
 )
 
 type cursorTransport func(*http.Request) (*http.Response, error)
@@ -295,7 +298,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, http.StatusUnprocessableEntity, appendMessage(grant, msg(id, "other", 0)))
 	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	require.Equal(t, 403, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
+	require.Equal(t, http.StatusGatewayTimeout, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
 	require.Zero(t, forwarded.Load())
 
 	pauseCatalog.Store(true)
@@ -342,7 +345,32 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	}
 	stream.readChunk(t, renewedChunk)
 	require.Equal(t, 401, appendMessage(grant, msg(id, "", 4)), "the original JWT must still expire for new requests")
-	require.Equal(t, 200, appendMessage(renewed.CursorSubscriptionToken, msg(id, "", 4)))
+	t.Run("concurrent readers allow exactly one copy of the next append", func(t *testing.T) {
+		token := renewed.CursorSubscriptionToken
+		scope, err := server.cursorGrant(token)
+		require.NoError(t, err)
+		tx := database.DB(t.Context()).Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		lease, err := models.FindCursorRunLease(tx, scope.task)
+		require.NoError(t, err)
+		require.NotNil(t, lease)
+		for _, row := range []any{
+			&models.Runner{ID: scope.runner}, &models.RunnerTask{ID: scope.task},
+			&models.FactoryWorkOrder{ID: lease.WorkOrderID}, &models.User{ID: lease.OwnerUserID},
+		} {
+			require.NoError(t, tx.Clauses(clause.Locking{Strength: "SHARE"}).Take(row).Error)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		status := make(chan int, 2)
+		for _, apiServer := range []*Server{server, replica} {
+			go func() { status <- sendWithContext(ctx, apiServer, cursor.Bidi, token, msg(id, "", 4)).Code }()
+		}
+		require.ElementsMatch(t, []int{200, 403}, []int{<-status, <-status})
+		require.EqualValues(t, 5, forwarded.Load())
+		require.ErrorIs(t, lease.AppendStream(tx, id, 4), models.ErrCursorRunIneligible, "a stale lease cannot claim the same sequence again")
+	})
 	revoking := time.Now()
 	revoke()
 	revoked := time.Now()
