@@ -179,6 +179,52 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
 }
 
+func TestWorkOrderStageUsesLegacyDispatchStep(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Legacy stages", "", "LS")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	build, start := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Build", "start")
+	qa, qaStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Quality assurance", "start")
+	steps := []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: build.ID, Entrypoint: start},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: qa.ID, Entrypoint: qaStart},
+	}
+	line, err := workspace.CreateLine(db, "ship", steps)
+	require.NoError(t, err)
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, order.ID, line.ID, line.Name, steps)
+	request := &pb.DescribeWorkOrderRequest{FactoryId: workspace.ID.String(), OrderId: order.ID.String()}
+	queue := &models.FactoryWorkOrderQueueItem{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, AppID: qa.ID, StepIndex: 1, StepName: "QA",
+	}
+	require.NoError(t, db.Create(queue).Error)
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, qa.Name, detail.Order.GetCurrentStage())
+
+	require.NoError(t, queue.Delete(db))
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 1, StepName: "QA",
+		Status: models.FactoryWorkOrderExecutionStatusFinished, Result: models.CanvasRunResultFailed,
+	}).Error)
+	require.NoError(t, dispatch.Finish(db, models.CanvasRunResultFailed))
+	page, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: workspace.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, page.Orders, 1)
+	assert.Equal(t, qa.Name, page.Orders[0].GetCurrentStage())
+
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, []models.FactoryLineStage{}))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, "QA", detail.Order.GetCurrentStage())
+}
+
 func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {
 	r := support.Setup(t)
 	ctx := t.Context()

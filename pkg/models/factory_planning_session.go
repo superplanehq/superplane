@@ -381,13 +381,28 @@ func (s *FactoryPlanningSession) DetachAgentRun(tx *gorm.DB) error {
 			return err
 		}
 	}
+	// A resolved wait reserves a message, but the turn starts only when consumed.
+	if s.WaitKind == PlanningWaitKindMessage && s.WaitMessageID != nil {
+		if err := tx.Model(&PlanningSessionMessage{}).
+			Where("session_id = ? AND id = ?", s.ID, *s.WaitMessageID).
+			Update("delivered", false).Error; err != nil {
+			return err
+		}
+	}
 	s.CanvasRunID = nil
 	s.TurnMessageID = nil
+	s.clearWait()
 	s.UpdatedAt = time.Now()
 	return tx.Model(s).Updates(map[string]any{
-		"canvas_run_id":   nil,
-		"turn_message_id": nil,
-		"updated_at":      s.UpdatedAt,
+		"canvas_run_id":       nil,
+		"turn_message_id":     nil,
+		"wait_state":          s.WaitState,
+		"wait_kind":           s.WaitKind,
+		"wait_text":           s.WaitText,
+		"wait_message_id":     s.WaitMessageID,
+		"wait_work_order_id":  s.WaitWorkOrderID,
+		"wait_work_order_key": s.WaitWorkOrderKey,
+		"updated_at":          s.UpdatedAt,
 	}).Error
 }
 

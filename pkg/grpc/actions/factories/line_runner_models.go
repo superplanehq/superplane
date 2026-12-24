@@ -72,15 +72,10 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
 		return response, nil
 	}
-	steps, err := catalog.line.ExecutionPlan(db)
-	var stageErr *models.FactoryLineStageAutomationError
-	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+	if len(catalog.steps) == 0 {
 		return response, nil
 	}
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
-	}
-	runners, err := loadLineThinkingRunners(db, steps)
+	runners, err := loadLineThinkingRunners(db, catalog.steps)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
 	}
@@ -121,7 +116,7 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 }
 
 type lineRunnerModelCatalog struct {
-	line              *models.FactoryLine
+	steps             []models.FactoryLineStep
 	names             map[string]string
 	usesHostedFunding bool
 	cursorDefault     string
@@ -149,19 +144,16 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		return lineRunnerModelCatalog{}, err
 	}
 
-	catalog := lineRunnerModelCatalog{line: line, names: map[string]string{}}
-	steps := []models.FactoryLineStep(line.Steps)
-	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
-		// Custom stages add agents to the plan even when the line has no saved steps.
-		steps, err = line.ExecutionPlan(tx)
-		var stageErr *models.FactoryLineStageAutomationError
-		if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
-			return catalog, nil
-		}
-		if err != nil {
-			return lineRunnerModelCatalog{}, err
-		}
+	catalog := lineRunnerModelCatalog{names: map[string]string{}}
+	steps, err := line.ExecutionPlan(tx)
+	var stageErr *models.FactoryLineStageAutomationError
+	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+		return catalog, nil
 	}
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	catalog.steps = steps
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		if step.AppID != uuid.Nil {

@@ -166,16 +166,21 @@ func (s *FactoryPlanningSession) reloadMessages(tx *gorm.DB) error {
 	return nil
 }
 
-// StartAnalysisRewind links the queued run before routing so its finalizer can
-// close the session even if the router rejects admission.
-func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID, messageID uuid.UUID) error {
-	if err := tx.Model(&PlanningSessionMessage{}).
-		Where("session_id = ? AND role = ? AND delivered = ?", s.ID, PlanningSessionMessageRoleUser, false).
-		Update("delivered", true).Error; err != nil {
+// StartAnalysisRewind gives the oldest queued message the first turn and links
+// the run before routing so its finalizer can close the session on rejection.
+func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUID) error {
+	message, found, err := s.nextUndeliveredUserMessage(tx)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no queued message to restart analysis", ErrFactoryPlanningSessionInvalid)
+	}
+	if err := tx.Model(&message).Update("delivered", true).Error; err != nil {
 		return err
 	}
 	s.CanvasRunID = &runID
-	s.TurnMessageID = &messageID
+	s.TurnMessageID = &message.ID
 	if err := tx.Model(s).Updates(map[string]any{
 		"canvas_run_id":   s.CanvasRunID,
 		"turn_message_id": s.TurnMessageID,

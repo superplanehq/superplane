@@ -161,6 +161,9 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", func(body string) string { return body }))
 	require.NoError(t, session.SendUserMessage(db, "Use the current retry form.", uuid.Nil))
+	require.NoError(t, session.BeginWait(db))
+	_, err = session.ConsumeWait(db)
+	require.NoError(t, err)
 	require.NoError(t, session.RecordAgentMessage(db, "I updated the plan with the current form."))
 	require.NoError(t, session.End(db))
 
@@ -237,6 +240,15 @@ func Test__SendPlanningSessionMessage__RestartsCancelledAnalysisRun(t *testing.T
 		WorkOrderID: order.ID,
 	})
 	require.NoError(t, err)
+	require.NoError(t, session.BeginWait(db))
+	reserved, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(), Text: "Keep the refund flow.",
+	})
+	require.NoError(t, err)
+	queued, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(), Text: "Keep the current retry form.",
+	})
+	require.NoError(t, err)
 	require.NoError(t, finishCanvasRun(db, run, models.CanvasRunResultCancelled))
 	require.Equal(t, models.PlanningSessionStateRunning, session.State)
 
@@ -261,6 +273,28 @@ func Test__SendPlanningSessionMessage__RestartsCancelledAnalysisRun(t *testing.T
 	payload, ok := after[0].Data.Data().(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, factory.OnWorkOrderPayloadType, payload["type"])
+	restarted, err := factoryModel.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+		CanvasID: canvas.ID, CanvasRunID: after[0].RunID, WorkOrderID: order.ID,
+	})
+	require.NoError(t, err)
+	continuation, err := models.AnalysisContinuationText(db, restarted)
+	require.NoError(t, err)
+	assert.Contains(t, continuation, "Keep the refund flow.")
+	assert.NotContains(t, continuation, "Keep the current retry form.")
+	assert.NotContains(t, continuation, "Keep the existing retry helper.")
+	require.NoError(t, restarted.RecordAgentMessage(db, "I kept the refund flow."))
+	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, reserved.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
+	for _, messageID := range []string{queued.MessageId, sent.MessageId} {
+		require.NoError(t, restarted.BeginWait(db))
+		turn, err := restarted.ConsumeWait(db)
+		require.NoError(t, err)
+		require.NotNil(t, turn.MessageID)
+		assert.Equal(t, messageID, turn.MessageID.String())
+	}
 }
 
 func Test__SendPlanningSessionMessage__KeepsLiveAnalysisOnTheCurrentRun(t *testing.T) {
@@ -601,6 +635,54 @@ func Test__AnswerPlanningSessionSurvey__RejectsReplacedSurvey(t *testing.T) {
 	require.Len(t, answered.Session.GetMessages(), 1)
 	_, err = AnswerPlanningSessionSurvey(ctx, r.Organization.ID.String(), req)
 	require.ErrorContains(t, err, "survey is no longer open")
+}
+
+func TestAnswerPlanningSessionSurveyKeepsSurveyWhenRestartCreatesNoRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	session := openAnalysisSession(t, r, db)
+	workspace, err := models.FindFactory(db, session.OrganizationID, session.FactoryID)
+	require.NoError(t, err)
+	subscription := true
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{Questions: []models.PlanningSessionSurveyQuestion{{
+		Prompt: "What is the priority?", Options: []string{"High", "Low"},
+	}}}))
+	run, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, *session.CanvasRunID)
+	require.NoError(t, err)
+	require.NoError(t, finishCanvasRun(db, run, models.CanvasRunResultPassed))
+	require.NoError(t, models.EndPlanningSessionForFinishedRun(db, run.ID, models.CanvasRunResultPassed))
+	surveyID := session.SurveyID.String()
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	orgID := r.Organization.ID.String()
+	request := &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "High", SurveyId: &surveyID,
+	}
+	_, err = AnswerPlanningSessionSurvey(ctx, orgID, request)
+	code, _, ok := grpcerrors.HandlerStatus(err)
+	require.True(t, ok, "expected a failed precondition, got %v", err)
+	assert.Equal(t, codes.FailedPrecondition, code)
+	view, err := DescribePlanningSession(ctx, orgID, &pb.DescribePlanningSessionRequest{
+		FactoryId: request.FactoryId, SessionId: request.SessionId,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, surveyID, view.Session.GetSurvey().GetId())
+	assert.Equal(t, session.CanvasRunID.String(), view.Session.CanvasRunId)
+	assert.Equal(t, models.PlanningSessionStateEnded, view.Session.State)
+	assert.Empty(t, view.Session.Messages)
+
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("owner-bundle"),
+	}).Error)
+	require.NoError(t, planningSessionDraft(t, db, session).ReplaceAssignees(db, []uuid.UUID{r.User}))
+	answered, err := AnswerPlanningSessionSurvey(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.NotEqual(t, session.CanvasRunID.String(), answered.Session.CanvasRunId)
+	assert.Nil(t, answered.Session.GetSurvey())
+	require.Len(t, answered.Session.GetMessages(), 1)
+	assert.Equal(t, request.Text, answered.Session.Messages[0].Text)
 }
 
 type planningSurveyGateway struct {

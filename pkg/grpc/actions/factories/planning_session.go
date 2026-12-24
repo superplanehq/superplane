@@ -153,10 +153,10 @@ func sendPlanningSessionMessage(
 		}
 		restartAnalysis := session.NeedsAnalysisRestart(tx)
 		if restartAnalysis {
-			if err := session.Reopen(tx); err != nil {
+			if err := session.DetachAgentRun(tx); err != nil {
 				return err
 			}
-			if err := session.DetachAgentRun(tx); err != nil {
+			if err := session.Reopen(tx); err != nil {
 				return err
 			}
 		}
@@ -172,10 +172,13 @@ func sendPlanningSessionMessage(
 			return nil
 		}
 		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
-		if err != nil || len(newEvents) == 0 {
+		if err != nil {
 			return err
 		}
-		return session.StartAnalysisRewind(tx, newEvents[0].RunID, messageID)
+		if len(newEvents) == 0 {
+			return grpcerrors.FailedPrecondition(nil, "SuperPlane could not restart planning. Check the task owner and Backlog automation, then try again.")
+		}
+		return session.StartAnalysisRewind(tx, newEvents[0].RunID)
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}
