@@ -80,6 +80,8 @@ func Tools() []Tool {
 					"limit": map[string]any{
 						"type":        "integer",
 						"description": "Run page size. The default is 50. The maximum is 200.",
+						"minimum":     1,
+						"maximum":     models.MaxTaskRunHistoryLimit,
 					},
 					"before": map[string]any{
 						"type":        "string",
