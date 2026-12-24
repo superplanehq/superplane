@@ -68,15 +68,21 @@ type taskRemotePullRequest struct {
 	Draft      bool
 }
 
-type taskPullRequestGitHubAPI interface {
+type TaskPullRequestGitHubAPI interface {
 	GetRepository(ctx context.Context, repository string) (*github.Repository, *github.Response, error)
 	ListPullRequests(ctx context.Context, repository string, opts *github.PullRequestListOptions) ([]*github.PullRequest, *github.Response, error)
 	CreatePullRequest(ctx context.Context, repository string, pullRequest *github.NewPullRequest) (*github.PullRequest, *github.Response, error)
 	EditPullRequest(ctx context.Context, repository string, pullNumber int, pullRequest *github.PullRequest) (*github.PullRequest, *github.Response, error)
 }
 
-var newTaskPullRequestGitHubAPI = func(db *gorm.DB, deps IntakeDependencies, factory *models.Factory) (taskPullRequestGitHubAPI, error) {
-	return githubIntegrationClient(db, deps, factory)
+type TaskPullRequestPublisher struct {
+	GitHub func(*gorm.DB, IntakeDependencies, *models.Factory) (TaskPullRequestGitHubAPI, error)
+}
+
+func NewTaskPullRequestPublisher() TaskPullRequestPublisher {
+	return TaskPullRequestPublisher{GitHub: func(db *gorm.DB, deps IntakeDependencies, factory *models.Factory) (TaskPullRequestGitHubAPI, error) {
+		return githubIntegrationClient(db, deps, factory)
+	}}
 }
 
 type taskPullRequestBitbucketAPI interface {
@@ -98,7 +104,7 @@ var newTaskPullRequestBitbucketAPI = func(db *gorm.DB, deps IntakeDependencies, 
 // workspace repository, or updates the open one, and attaches it to the task.
 // A second call for the same repository and branch updates the same pull
 // request.
-func OpenTaskPullRequest(
+func (p TaskPullRequestPublisher) OpenTaskPullRequest(
 	ctx context.Context,
 	deps IntakeDependencies,
 	baseURL string,
@@ -118,7 +124,7 @@ func OpenTaskPullRequest(
 	if factory.OnboardingConfigValue().EffectiveVCSProvider() == models.ProviderBitbucket {
 		input, remote, err = openBitbucketTaskPullRequest(hostCtx, db, deps, baseURL, factory, order, input)
 	} else {
-		input, remote, err = openGitHubTaskPullRequest(hostCtx, db, deps, baseURL, factory, order, input)
+		input, remote, err = p.openGitHubTaskPullRequest(hostCtx, db, deps, baseURL, factory, order, input)
 	}
 	if err != nil {
 		return nil, err
@@ -147,7 +153,7 @@ func OpenTaskPullRequest(
 	return pullRequest, nil
 }
 
-func openGitHubTaskPullRequest(
+func (p TaskPullRequestPublisher) openGitHubTaskPullRequest(
 	ctx context.Context,
 	db *gorm.DB,
 	deps IntakeDependencies,
@@ -156,7 +162,7 @@ func openGitHubTaskPullRequest(
 	order *models.FactoryWorkOrder,
 	input TaskPullRequestInput,
 ) (TaskPullRequestInput, *taskRemotePullRequest, error) {
-	client, err := newTaskPullRequestGitHubAPI(db, deps, factory)
+	client, err := p.GitHub(db, deps, factory)
 	if err != nil {
 		return input, nil, ErrTaskPullRequestGitHubNotConnected
 	}
@@ -175,7 +181,7 @@ func openGitHubTaskPullRequest(
 func openRemoteTaskPullRequest(
 	ctx context.Context,
 	db *gorm.DB,
-	client taskPullRequestGitHubAPI,
+	client TaskPullRequestGitHubAPI,
 	baseURL string,
 	factory *models.Factory,
 	order *models.FactoryWorkOrder,
@@ -344,7 +350,7 @@ func normalizeTaskPullRequestInput(
 	return input, nil
 }
 
-func findOpenTaskPullRequest(ctx context.Context, client taskPullRequestGitHubAPI, input TaskPullRequestInput) (*github.PullRequest, error) {
+func findOpenTaskPullRequest(ctx context.Context, client TaskPullRequestGitHubAPI, input TaskPullRequestInput) (*github.PullRequest, error) {
 	owner, _, _ := strings.Cut(input.Repository, "/")
 	open, _, err := client.ListPullRequests(ctx, input.Repository, &github.PullRequestListOptions{
 		State: "open",
@@ -445,7 +451,7 @@ func bitbucketTaskRemotePullRequest(repository string, raw map[string]any) (*tas
 
 func createOrUpdateTaskPullRequest(
 	ctx context.Context,
-	client taskPullRequestGitHubAPI,
+	client TaskPullRequestGitHubAPI,
 	input TaskPullRequestInput,
 	open *github.PullRequest,
 	body string,

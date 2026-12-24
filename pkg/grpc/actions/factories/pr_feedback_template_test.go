@@ -7,6 +7,7 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/yaml"
 )
 
 func TestPrFeedbackCommentActivityDescriptionExpression(t *testing.T) {
@@ -211,4 +212,20 @@ func TestReviewFixPromptIsIsolatedFromOtherBots(t *testing.T) {
 	other := evalRootDataExpression(t, source, map[string]any{})
 	require.NotContains(t, other, "review-findings")
 	require.Contains(t, other, "Read unresolved review threads.")
+}
+
+func TestFeedbackCheckStartsAfterExclusiveAdmission(t *testing.T) {
+	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{PublishCheck: true, FixSuperPlaneReviews: true})
+	for _, flow := range []struct{ activity, runner string }{
+		{prFeedbackActivityNodeID, prFeedbackRunnerNodeID},
+		{prFeedbackReviewActivityNodeID, prFeedbackReviewRunnerNodeID},
+		{prFeedbackReplyActivityNodeID, prFeedbackReplyRunnerNodeID},
+	} {
+		check := findSpecNode(t, canvas, flow.runner+"-check")
+		require.Equal(t, "github.setPullRequestCheckRun", check.Component)
+		require.Equal(t, "SuperPlane / Addressing comments", check.Configuration["context"])
+		require.Equal(t, flow.runner, check.Configuration["followStep"])
+		require.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: flow.activity, TargetID: check.ID, Channel: "default"})
+		require.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: check.ID, TargetID: flow.runner, Channel: "default"})
+	}
 }

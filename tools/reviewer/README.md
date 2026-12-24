@@ -46,8 +46,10 @@ uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
 hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
 report a configuration error. A direct Codex run requires a Linux runner
 that supports the Codex sandbox. All agent routes request high reasoning.
-OpenCode has a 20-minute review limit. Codex and Claude Code each have a
-10-minute limit. Set provider spending limits to control API charges.
+OpenCode has a 40-minute review limit. Codex and Claude Code each have a
+10-minute limit. The automation has a 50-minute limit to allow time for
+checkout, setup, and publication. Set provider spending limits to control
+API charges.
 
 The automation reviews the current head against its merge base. The GitHub
 App submits a review for each pull request, head, and base. The review records
@@ -62,8 +64,8 @@ The automation does not use GitHub commit statuses. The feedback trigger
 authenticates the review author and binds the batch to its head. The fixer
 checks the findings and pushes at most one signed-off fix commit per batch.
 Forks and review fix commits receive review feedback without starting
-another fix. The automation leaves earlier review threads available for
-the maintainers.
+another fix. The fix summary links to open inline findings. Maintainers
+verify the fixes and resolve the threads.
 
 Run a manual review in a test factory before syncing production
 configuration. Confirm the configured agent can use its selected

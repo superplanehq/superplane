@@ -1735,7 +1735,8 @@ CREATE TABLE public.mcp_oauth_refresh_tokens (
     scopes jsonb DEFAULT '[]'::jsonb NOT NULL,
     expires_at timestamp without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    factory_ids jsonb
+    factory_ids jsonb,
+    mcp_credentials_version bigint DEFAULT 0 NOT NULL
 );
 
 
@@ -2506,6 +2507,7 @@ CREATE TABLE public.users (
     api_key_canvas_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     is_owner boolean DEFAULT false NOT NULL,
     provisioned_by text,
+    mcp_credentials_version bigint DEFAULT 0 NOT NULL,
     CONSTRAINT users_provisioned_by_check CHECK ((provisioned_by = ANY (ARRAY['jit'::text, 'scim'::text])))
 );
 
@@ -8351,7 +8353,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261223082242	f
+20261224075304	f
 \.
 
 

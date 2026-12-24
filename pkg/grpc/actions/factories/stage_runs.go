@@ -107,6 +107,16 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 	if err != nil {
 		return nil, factoryErrorToStatus(invalidArgument("invalid run id"), "failed to load stage run")
 	}
+	if req.IncludeQueued {
+		// Read the queue first: admission deletes the item and creates the run in one transaction.
+		item, err := models.FindFactoryWorkOrderQueueItem(db, factory.ID, id)
+		if err == nil {
+			return &pb.DescribeFactoryStageRunResponse{QueuedAutomationId: item.AppID.String()}, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, factoryErrorToStatus(err, "failed to load queued automation")
+		}
+	}
 	run, err := models.FindFactoryStageRun(db, factory.ID, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		run, err = models.FactoryRunForNotification(db, id)

@@ -1146,6 +1146,7 @@ func materializePRFeedbackDefaults(
 		IgnoreBots:             settings.IgnoreBots,
 		AddressAllBots:         settings.AddressAllBots,
 		FixSuperPlaneReviews:   settings.FixSuperPlaneReviews,
+		PublishCheck:           settings.PublishCheck,
 		IncludeVisualEvidence:  prFeedbackVisualEvidenceEnabled(graph, spec),
 		AllowedBots:            settings.AllowedBots,
 		CheckNames:             settings.CheckNames,
