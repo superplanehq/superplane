@@ -189,7 +189,7 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
 		managed := models.FactoryAppTemplateID(spec.Nodes) != ""
-		for _, node := range spec.Nodes {
+		for _, node := range spec.NodesFromEntrypoint(step.Entrypoint) {
 			component := node.ComponentName()
 			if !models.IsAgentRunnerComponent(component) || models.IsScriptOnlyRunner(component, node.Configuration) {
 				continue

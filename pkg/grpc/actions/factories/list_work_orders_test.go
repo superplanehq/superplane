@@ -228,6 +228,36 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
 }
 
+func TestWorkOrderStageKeepsSavedNameWhenPhaseKeyIsReused(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Reused stage keys", "", "RS")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	qa, qaStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Quality assurance", "start")
+	steps := []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: qa.ID, Entrypoint: qaStart}}
+	line, err := workspace.CreateLine(db, "ship", steps)
+	require.NoError(t, err)
+	stage := line.Stages[1]
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, order.ID, line.ID, line.Name, steps)
+	require.NoError(t, db.Model(dispatch).Updates(map[string]any{"stages": line.Stages, "current_stage_key": stage.Key}).Error)
+
+	require.NoError(t, line.Update(db, nil, []models.FactoryLineStep{}, nil))
+	deploy, deployStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Deploy", "start")
+	require.NoError(t, line.Update(db, nil, []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: deploy.ID, Entrypoint: deployStart}}, nil))
+	require.Equal(t, stage.Key, line.Stages[1].Key)
+	require.NotEqual(t, stage.ID, line.Stages[1].ID)
+
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, stage.Name, detail.Order.GetCurrentStage())
+}
+
 func TestWorkOrderStageUsesLegacyDispatchStep(t *testing.T) {
 	r := support.Setup(t)
 	ctx := t.Context()

@@ -253,7 +253,7 @@ func (l *FactoryLine) dispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 		if len(step.CursorChoices) > 0 {
 			continue
 		}
-		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, dispatch.subscriptionModelOverride); err != nil {
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, step.Entrypoint, dispatch.subscriptionModelOverride); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -472,7 +472,7 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 	if len(step.CursorChoices) == 0 {
-		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, l.subscriptionModelOverride); err != nil {
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, step.Entrypoint, l.subscriptionModelOverride); err != nil {
 			return l.rejectStepAdmission(tx, order, stepIndex, err)
 		}
 	}
@@ -494,7 +494,8 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	resolvedChoices, err := subscriptions.cursorChoices(tx, order, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
+	spec := LiveCanvasSpec{Nodes: liveVersion.Nodes, Edges: liveVersion.Edges}
+	resolvedChoices, err := subscriptions.cursorChoices(tx, order, spec.NodesFromEntrypoint(step.Entrypoint), FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	if err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
@@ -1448,11 +1449,17 @@ func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) string {
-	if label := liveLineStageLabel(current.liveLine, key); label != "" {
-		return label
+	saved, hasSaved := current.StageByKey(key)
+	if current.liveLine != nil {
+		for _, live := range current.liveLine.Stages {
+			// A replacement phase can reuse the key, but gets a new ID.
+			if live.Key == key && live.Name != "" && (!hasSaved || live.ID == saved.ID) {
+				return live.Name
+			}
+		}
 	}
-	if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
-		return stage.Name
+	if saved.Name != "" {
+		return saved.Name
 	}
 	switch key {
 	case CanvasColumnKeyImplement:

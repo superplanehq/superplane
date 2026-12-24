@@ -325,7 +325,8 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	added := *findIntakeNode(live.Nodes, "agent")
 	added.ID = "second-agent"
 	live.Nodes = append(live.Nodes, added)
-	require.NoError(t, db.Model(live).UpdateColumn("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	live.Edges = append(live.Edges, models.Edge{SourceID: "start", TargetID: added.ID, Channel: "default"})
+	require.NoError(t, db.Save(live).Error)
 
 	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 	require.NoError(t, err)
@@ -413,7 +414,8 @@ func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
 		t.Helper()
 		node.ID = id
 		live.Nodes[1] = node
-		require.NoError(t, db.Model(live).UpdateColumn("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+		live.Edges[0].TargetID = id
+		require.NoError(t, db.Save(live).Error)
 	}
 	publishNode("late-agent")
 	var original *models.FactoryLineStepResult

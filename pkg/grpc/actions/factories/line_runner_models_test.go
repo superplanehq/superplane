@@ -138,6 +138,48 @@ func Test__ListLineRunnerModels__MixedLineOmitsOverridesWithoutACommonModel(t *t
 	assert.False(t, usesHostedFunding)
 }
 
+func TestLineRunnerModelsFollowSelectedEntrypoint(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	const model = "openai/gpt-5"
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenRouter, model)
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+	app := createLineAppWithRunner(t, r, workspace.ID, runnerOpenRouter, "integration", model)
+	version := resetTestLiveVersion(t, app)
+	version.Nodes = append(version.Nodes,
+		models.Node{ID: "other-start", Type: models.NodeTypeTrigger, Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "onRun"}}},
+		models.Node{ID: "claude", Type: models.NodeTypeComponent, Ref: models.NodeRef{Component: &models.ComponentRef{Name: runnerClaudeCode}},
+			Configuration: map[string]any{"credentials": map[string]any{"source": "integration"}}},
+	)
+	version.Edges = append(version.Edges, models.Edge{SourceID: "other-start", TargetID: "claude", Channel: "default"})
+	require.NoError(t, db.Save(version).Error)
+	line, err := workspace.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Ship changes", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	orgID, factoryID, orderID := r.Organization.ID.String(), workspace.ID.String(), order.ID.String()
+	request := &pb.ListFactoryLineRunnerModelsRequest{FactoryId: factoryID, OrderId: orderID, LineName: line.Name}
+
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, request)
+	require.NoError(t, err)
+	require.Equal(t, []string{model}, codexLineModelIDs(catalog.Models))
+	_, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: model,
+	})
+	require.NoError(t, err)
+
+	version.Edges = append(version.Edges, models.Edge{SourceID: "start", TargetID: "claude", Channel: "default"})
+	require.NoError(t, db.Save(version).Error)
+	catalog, err = ListFactoryLineRunnerModels(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Empty(t, catalog.Models, "every reachable branch must accept the override")
+}
+
 func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -501,6 +543,22 @@ func TestDispatchWorkOrderAcceptsAdvertisedHostedKeyOnClaudeSubscriptionLine(t *
 	require.NoError(t, err)
 	require.Len(t, result.Order.LineDispatches, 1)
 	assert.Equal(t, hostedKey, result.Order.LineDispatches[0].Model)
+
+	script := createLineAppWithRunner(t, r, workspace.ID, runnerClaudeCode, "subscription", "")
+	version := resetTestLiveVersion(t, script)
+	version.Nodes[1].Configuration["steps"] = []any{map[string]any{"type": "bash", "script": "true"}}
+	require.NoError(t, db.Save(version).Error)
+	steps := append([]models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: script.ID, Entrypoint: "start"}}, line.Steps...)
+	scriptLine, err := workspace.CreateLine(db, "scripts-and-prompts", steps)
+	require.NoError(t, err)
+	draft, err = workspace.CreateWorkOrder(db, "Start with a script", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	result, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: draft.ID.String(), LineName: scriptLine.Name, Model: hostedKey,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, hostedKey, result.Order.LineDispatches[0].Model)
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
@@ -673,7 +731,7 @@ func createLineAppWithRunner(
 					},
 				},
 			}),
-			Edges:     datatypes.NewJSONSlice([]models.Edge{}),
+			Edges:     datatypes.NewJSONSlice([]models.Edge{{SourceID: "start", TargetID: "agent", Channel: "default"}}),
 			CreatedAt: &now,
 			UpdatedAt: &now,
 		}).Error
