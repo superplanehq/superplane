@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -164,6 +165,7 @@ func applySubscription(ctx context.Context, db *gorm.DB, data SubscriptionData, 
 					return needsSnapshot
 				}
 				stored := subscriptionSnapshot(*refreshedStored)
+				stored.Verified = true
 				result, err = billingmodels.ApplyPolarSubscription(inner, orgID, attemptIncoming, &stored)
 				if err != nil {
 					return err
@@ -255,7 +257,7 @@ func readOrganizationSubscription(ctx context.Context, orgID uuid.UUID, subscrip
 }
 
 func subscriptionSnapshot(data SubscriptionData) billingmodels.PolarSubscriptionApply {
-	return billingmodels.PolarSubscriptionApply{
+	snapshot := billingmodels.PolarSubscriptionApply{
 		ID:                data.ID,
 		ProductID:         data.ProductID,
 		Status:            strings.ToLower(strings.TrimSpace(data.Status)),
@@ -266,6 +268,63 @@ func subscriptionSnapshot(data SubscriptionData) billingmodels.PolarSubscription
 		PurchasedSeats:    data.Seats,
 		PastDueAt:         data.PastDueAt.TimePtr(),
 	}
+	if data.Prices != nil && data.RecurringInterval != "" && data.RecurringIntervalCount != nil {
+		snapshot.SeatPriceObserved = true
+		if price, err := data.SeatPrice(); err == nil {
+			snapshot.PriceID, snapshot.SeatPriceCents = &price.ID, &price.Cents
+		}
+	}
+	return snapshot
+}
+
+func (data SubscriptionData) SeatPrice() (SeatPrice, error) {
+	if data.RecurringInterval != "month" || data.RecurringIntervalCount == nil || *data.RecurringIntervalCount != 1 {
+		return SeatPrice{}, errors.New("Polar subscription does not have monthly seat pricing")
+	}
+	price, err := fixedSeatPrice(data.Prices)
+	if err != nil {
+		return SeatPrice{}, err
+	}
+	if data.Seats != nil && price.MaxSeats != nil && *data.Seats > *price.MaxSeats {
+		return SeatPrice{}, errors.New("Polar seat price does not cover the subscription seats")
+	}
+	return price, nil
+}
+
+// BackfillSubscriptionSeatPrice refreshes a historical rate only if the same
+// subscription still needs it after the Polar read.
+func BackfillSubscriptionSeatPrice(ctx context.Context, db *gorm.DB, plan *billingmodels.OrganizationBillingPlan) error {
+	id := polarSubscriptionID(plan)
+	if id == "" || plan.PolarSeatPriceCents != nil || !Configured() {
+		return nil
+	}
+	snapshot, err := readOrganizationSubscription(ctx, plan.OrganizationID, id, "read seat price for")
+	if err != nil {
+		return err
+	}
+	if _, err := snapshot.SeatPrice(); err != nil {
+		return err
+	}
+	var alerts SeatCapacityAlerts
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if _, err := models.LockOrganization(tx, plan.OrganizationID); err != nil {
+			return err
+		}
+		current, err := billingmodels.FindOrganizationBillingPlan(tx, plan.OrganizationID)
+		if err != nil || polarSubscriptionID(current) != id {
+			return err
+		}
+		if current.PolarSeatPriceCents != nil || !reflect.DeepEqual(current.PolarModifiedAt, plan.PolarModifiedAt) ||
+			(current.PolarModifiedAt != nil && !snapshot.ModifiedAt.Time.IsZero() && snapshot.ModifiedAt.Time.Before(*current.PolarModifiedAt)) {
+			return nil
+		}
+		alerts, err = StageOrganizationSubscription(ctx, tx, plan.OrganizationID, *snapshot)
+		return err
+	})
+	if err == nil {
+		alerts.Emit()
+	}
+	return err
 }
 
 func syncSubscriptionSideEffects(tx *gorm.DB, orgID uuid.UUID, data SubscriptionData, result *billingmodels.PolarSubscriptionApplyResult) error {

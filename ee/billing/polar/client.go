@@ -106,6 +106,7 @@ type CreateCustomerInput struct {
 }
 
 type CheckoutSession struct {
+	SeatPrice  *SeatPrice
 	ID         string
 	URL        string
 	CustomerID string
@@ -974,14 +975,17 @@ func (c customerJSON) toCustomer() *Customer {
 }
 
 type checkoutJSON struct {
-	ID         string         `json:"id"`
-	URL        string         `json:"url"`
-	CustomerID string         `json:"customer_id"`
-	ProductID  string         `json:"product_id"`
-	Status     string         `json:"status"`
-	ExpiresAt  polarTime      `json:"expires_at"`
-	Seats      *int           `json:"seats"`
-	Metadata   map[string]any `json:"metadata"`
+	Prices     map[string][]ProductPrice `json:"prices"`
+	Currency   string                    `json:"currency"`
+	Amount     *int64                    `json:"amount"`
+	ID         string                    `json:"id"`
+	URL        string                    `json:"url"`
+	CustomerID string                    `json:"customer_id"`
+	ProductID  string                    `json:"product_id"`
+	Status     string                    `json:"status"`
+	ExpiresAt  polarTime                 `json:"expires_at"`
+	Seats      *int                      `json:"seats"`
+	Metadata   map[string]any            `json:"metadata"`
 }
 
 type customerSessionJSON struct {

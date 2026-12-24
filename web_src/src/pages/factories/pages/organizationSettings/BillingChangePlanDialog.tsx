@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { SUPERPLANE_PRICING_URL } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { formatUsdCents } from "../../lib/workOrderUsage";
-import { billingPlanParallelism } from "../../lib/billingPlans";
+import { billingPlanParallelism, BILLING_CHECKOUT_PENDING_COPY } from "../../lib/billingPlans";
 import { BillingSeatCheckout } from "./BillingSeatCheckout";
 
 export function BillingChangePlanDialog({
@@ -19,6 +19,7 @@ export function BillingChangePlanDialog({
   subscriptionActive,
   onSelect,
   onSubscribeWithSeats,
+  onCheckPrice,
   onManageSubscription,
   feedback,
 }: {
@@ -29,7 +30,8 @@ export function BillingChangePlanDialog({
   busy: boolean;
   subscriptionActive: boolean;
   onSelect: (plan: OrganizationsBillingPlanOption) => void;
-  onSubscribeWithSeats: (planKey?: string, seats?: number) => void;
+  onSubscribeWithSeats: (plan: OrganizationsBillingPlanOption, seats: number) => void;
+  onCheckPrice: (planKey: string) => void;
   onManageSubscription: () => void;
   feedback: ReactNode;
 }) {
@@ -63,7 +65,9 @@ export function BillingChangePlanDialog({
               : "Choose the capacity your organization needs. Hosted usage is billed separately."}
           </DialogDescription>
         </DialogHeader>
-        {seatPlan ? (
+        {billing.subscriptionCheckoutPending ? (
+          <p role="status">{BILLING_CHECKOUT_PENDING_COPY}</p>
+        ) : seatPlan ? (
           <>
             <Button
               variant="ghost"
@@ -76,15 +80,21 @@ export function BillingChangePlanDialog({
               Back to plans
             </Button>
             <p className="text-sm text-muted-foreground">
-              {formatUsdCents(Number(seatPlan.priceCents ?? 0))} per seat per month
+              {seatPlan.checkoutUnavailable
+                ? "Price unavailable"
+                : `${formatUsdCents(Number(seatPlan.priceCents ?? 0))} per seat per month`}
             </p>
-            <BillingSeatCheckout
-              plan={seatPlan}
-              occupied={billing.occupiedSeats}
-              pending={billing.pendingInvitationSeats}
-              disabled={busy}
-              onSubscribe={(seats) => onSubscribeWithSeats(seatPlan.key, seats)}
-            />
+            {seatPlan.checkoutUnavailable ? (
+              <CheckPriceButton plan={seatPlan} busy={busy} onCheckPrice={onCheckPrice} />
+            ) : (
+              <BillingSeatCheckout
+                plan={seatPlan}
+                occupied={billing.occupiedSeats}
+                pending={billing.pendingInvitationSeats}
+                disabled={busy}
+                onSubscribe={(seats) => onSubscribeWithSeats(seatPlan, seats)}
+              />
+            )}
           </>
         ) : (
           <>
@@ -100,6 +110,7 @@ export function BillingChangePlanDialog({
                   busy={busy}
                   subscriptionActive={subscriptionActive}
                   onSelect={() => (plan.perSeat ? setSeatPlanKey(plan.key) : onSelect(plan))}
+                  onCheckPrice={onCheckPrice}
                 />
               ))}
             </div>
@@ -112,22 +123,23 @@ export function BillingChangePlanDialog({
                 </Button>
               </div>
             )}
-            <p className="text-xs text-muted-foreground">
-              Need audit logs, invoice billing, or a private installation?{" "}
-              <a
-                className="underline underline-offset-4"
-                href={SUPERPLANE_PRICING_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Talk to us
-              </a>
-            </p>
+            <EnterprisePlanLink />
           </>
         )}
         {feedback}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function EnterprisePlanLink() {
+  return (
+    <p className="text-xs text-muted-foreground">
+      Need audit logs, invoice billing, or a private installation?{" "}
+      <a className="underline underline-offset-4" href={SUPERPLANE_PRICING_URL} target="_blank" rel="noreferrer">
+        Talk to us
+      </a>
+    </p>
   );
 }
 
@@ -138,6 +150,7 @@ function PlanOption({
   busy,
   subscriptionActive,
   onSelect,
+  onCheckPrice,
 }: {
   plan: OrganizationsBillingPlanOption;
   current: boolean;
@@ -145,6 +158,7 @@ function PlanOption({
   busy: boolean;
   subscriptionActive: boolean;
   onSelect: () => void;
+  onCheckPrice: (planKey: string) => void;
 }) {
   return (
     <div
@@ -161,8 +175,12 @@ function PlanOption({
           </Badge>
         )}
       </div>
-      <p className="mt-4 text-2xl font-semibold tracking-tight">{formatUsdCents(Number(plan.priceCents ?? 0))}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{plan.perSeat ? "per seat per month" : "per month"}</p>
+      <p className="mt-4 text-2xl font-semibold tracking-tight">
+        {plan.checkoutUnavailable ? "Price unavailable" : formatUsdCents(Number(plan.priceCents ?? 0))}
+      </p>
+      {!plan.checkoutUnavailable && (
+        <p className="mt-1 text-xs text-muted-foreground">{plan.perSeat ? "per seat per month" : "per month"}</p>
+      )}
       <ul className="my-5 flex-1 space-y-2 text-xs text-muted-foreground">
         <li className="flex items-start gap-2">
           <Check className="size-3.5 shrink-0" aria-hidden />
@@ -185,14 +203,35 @@ function PlanOption({
         <Button
           size="sm"
           variant={current ? "outline" : "default"}
-          disabled={busy || (current && !needsCard)}
+          disabled={busy || plan.checkoutUnavailable || (current && !needsCard)}
           onClick={onSelect}
         >
-          {planActionLabel(plan, current && !needsCard)}
+          {plan.checkoutUnavailable ? "Checkout unavailable" : planActionLabel(plan, current && !needsCard)}
         </Button>
+      )}
+      {!subscriptionActive && plan.checkoutUnavailable && (
+        <CheckPriceButton plan={plan} busy={busy} onCheckPrice={onCheckPrice} />
       )}
       {needsCard && <p className="mt-2 text-xs text-muted-foreground">Add a card to activate this plan.</p>}
     </div>
+  );
+}
+
+function CheckPriceButton({
+  plan,
+  busy,
+  onCheckPrice,
+}: {
+  plan: OrganizationsBillingPlanOption;
+  busy: boolean;
+  onCheckPrice: (planKey: string) => void;
+}) {
+  const key = plan.key;
+  if (!key) return null;
+  return (
+    <Button size="sm" variant="outline" className="mt-2" disabled={busy} onClick={() => onCheckPrice(key)}>
+      Check {plan.name} price
+    </Button>
   );
 }
 

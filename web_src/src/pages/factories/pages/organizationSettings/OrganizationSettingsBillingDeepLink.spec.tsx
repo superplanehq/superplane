@@ -103,9 +103,10 @@ beforeEach(() => {
     data: {
       purchasedSeats: 10,
       targetSeats: 11,
+      seatPriceCents: TEAM_ORGANIZATION_BILLING.planPriceCents,
       subscriptionId: "sub_team",
       billingPeriodStart: "2026-10-01T00:00:00Z",
-      periodEnd: "2026-11-01T00:00:00Z",
+      periodEnd: TEAM_ORGANIZATION_BILLING.currentPeriodEnd,
     },
   });
   purchaseSeats.mockReset();

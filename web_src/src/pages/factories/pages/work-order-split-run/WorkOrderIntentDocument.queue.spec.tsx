@@ -1,16 +1,12 @@
 import { MemoryRouter } from "react-router";
-import { screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/ui/tooltip";
 import { createWithAgentViewFromSession } from "../planningSessionView";
 import { WorkOrderIntentDocument } from "./WorkOrderIntentDocument";
-import {
-  analysisChat,
-  INTENT_DOC,
-  IntentDocumentResizeObserver,
-  renderIntentDocument,
-} from "./WorkOrderIntentDocument.testHelpers";
+import { analysisChat, INTENT_DOC, IntentDocumentResizeObserver } from "./WorkOrderIntentDocument.testHelpers";
 
 vi.mock("@/hooks/useOrgUserLookup", () => ({
   useOrgUserLookup: () => ({ resolveUser: () => null, isLoading: false }),
@@ -63,7 +59,16 @@ describe("queued task planning", () => {
           })}
         />
       );
-      const rendered = renderIntentDocument(<MemoryRouter>{document(runnerState)}</MemoryRouter>);
+      const queryClient = new QueryClient();
+      const rendered = render(document(runnerState), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            <TooltipProvider>
+              <MemoryRouter>{children}</MemoryRouter>
+            </TooltipProvider>
+          </QueryClientProvider>
+        ),
+      });
 
       const queue = screen.getByRole("status", { name: "Queued for planning" });
       expect(queue).toHaveTextContent(message);
@@ -71,11 +76,7 @@ describe("queued task planning", () => {
       expect(queue).toHaveTextContent("Planning starts automatically when a slot is free.");
       expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
 
-      rendered.rerender(
-        <TooltipProvider>
-          <MemoryRouter>{document("running")}</MemoryRouter>
-        </TooltipProvider>,
-      );
+      rendered.rerender(document("running"));
 
       expect(screen.queryByRole("status", { name: "Queued for planning" })).not.toBeInTheDocument();
       expect(screen.getByRole("status")).toBeVisible();

@@ -1,4 +1,34 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { vi } from "bun:test";
+import { createElement, type ReactNode } from "react";
+
 import type { OrganizationsSeatPurchase } from "@/api-client";
+import { useOrganizationBilling } from "./useOrganizationBilling";
+import { useSeatPurchase } from "./useSeatPurchase";
+
+export async function advance(milliseconds: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
+}
+
+export async function loadPage(organizationId = "org-1") {
+  // Each page has its own query cache.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  function Wrapper({ children }: { children: ReactNode }) {
+    return createElement(QueryClientProvider, { client: queryClient }, children);
+  }
+  const page = renderHook(
+    () => {
+      const billing = useOrganizationBilling(organizationId);
+      return useSeatPurchase({ organizationId, billing: billing.data, enabled: true });
+    },
+    { wrapper: Wrapper },
+  );
+  await advance(0);
+  return page;
+}
 
 type PurchaseBody = {
   additionalSeats?: number;
@@ -7,6 +37,7 @@ type PurchaseBody = {
   confirmedSubscriptionId?: string;
   confirmedPeriodStart?: string;
   confirmedPeriodEnd?: string;
+  confirmedSeatPriceCents?: string;
 };
 type StoredOperation = { counts: string; binding: string | undefined; purchase: OrganizationsSeatPurchase };
 // A number is an HTTP status that the server returns before it processes the request.
@@ -14,9 +45,14 @@ type Fault = "lost request" | "lost response" | number;
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
-function bindingOf({ confirmedSubscriptionId, confirmedPeriodStart, confirmedPeriodEnd }: PurchaseBody) {
+function bindingOf({
+  confirmedSubscriptionId,
+  confirmedPeriodStart,
+  confirmedPeriodEnd,
+  confirmedSeatPriceCents,
+}: PurchaseBody) {
   if (!confirmedSubscriptionId || !confirmedPeriodStart || !confirmedPeriodEnd) return undefined;
-  return `${confirmedSubscriptionId}|${confirmedPeriodStart}|${confirmedPeriodEnd}`;
+  return `${confirmedSubscriptionId}|${confirmedPeriodStart}|${confirmedPeriodEnd}|${confirmedSeatPriceCents}`;
 }
 
 // FakeBillingServer follows the purchase contract of the server: the
@@ -27,6 +63,7 @@ function bindingOf({ confirmedSubscriptionId, confirmedPeriodStart, confirmedPer
 // period, gets HTTP 400. A stale binding or baseline gets HTTP 409.
 export class FakeBillingServer {
   purchasedSeats = 4;
+  seatPriceCents = "2900";
   subscriptionId = "sub_team";
   periodStart = new Date(Date.now() - 10 * DAY_MS).toISOString();
   periodEnd = new Date(Date.now() + 20 * DAY_MS).toISOString();
@@ -54,6 +91,7 @@ export class FakeBillingServer {
       confirmedSubscriptionId: this.subscriptionId,
       confirmedPeriodStart: this.periodStart,
       confirmedPeriodEnd: this.periodEnd,
+      confirmedSeatPriceCents: this.seatPriceCents,
     };
   }
 
@@ -69,6 +107,7 @@ export class FakeBillingServer {
   billing() {
     return {
       purchasedSeats: this.purchasedSeats,
+      planPriceCents: this.seatPriceCents,
       purchasableSeats: 10,
       currentPeriodStart: this.periodStart,
       currentPeriodEnd: this.periodEnd,
@@ -85,6 +124,7 @@ export class FakeBillingServer {
         purchasedSeats: this.purchasedSeats,
         targetSeats: this.purchasedSeats + additionalSeats,
         proratedChargeCents: "500",
+        seatPriceCents: this.seatPriceCents,
         // The coverage start. It is not the billing-period start.
         periodStart: new Date().toISOString(),
         periodEnd: this.periodEnd,

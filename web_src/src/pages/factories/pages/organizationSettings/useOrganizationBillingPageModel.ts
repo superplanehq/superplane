@@ -48,6 +48,7 @@ export type BillingSeatSummary = {
   expectedRenewalSeats?: number;
   currentMonthlyTotalCents?: string;
   expectedRenewalCents?: string;
+  priceUnavailable?: boolean;
   /** Set while a failed or paused payment stops new members. */
   paymentBlock?: BillingPaymentBlock;
 };
@@ -128,6 +129,7 @@ function billingSeats(billing: OrganizationsDescribeOrganizationBillingResponse)
     expectedRenewalSeats: billing.expectedRenewalSeats,
     currentMonthlyTotalCents: billing.currentMonthlyTotalCents,
     expectedRenewalCents: billing.expectedRenewalCents,
+    priceUnavailable: billing.subscriptionPriceUnavailable,
     paymentBlock,
   };
 }

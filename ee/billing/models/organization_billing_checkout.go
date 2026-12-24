@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -66,12 +67,14 @@ var resolvedBillingCheckoutStates = []string{
 // that belongs to them. A row never grants capacity. Capacity changes only from
 // a Polar subscription snapshot.
 type OrganizationBillingCheckout struct {
-	ID             uuid.UUID `gorm:"type:uuid;primaryKey;default:uuid_generate_v4()"`
-	OrganizationID uuid.UUID
-	PlanKey        string
-	PolarProductID string
-	Seats          *int
-	State          string
+	ID                  uuid.UUID `gorm:"type:uuid;primaryKey;default:uuid_generate_v4()"`
+	OrganizationID      uuid.UUID
+	PlanKey             string
+	PolarProductID      string
+	Seats               *int
+	ConfirmedPriceID    *string
+	ConfirmedPriceCents *int64
+	State               string
 	// Polar fields stay empty until Polar returns a checkout. They are never
 	// invented locally.
 	PolarCheckoutID *string
@@ -182,7 +185,15 @@ func (c *OrganizationBillingCheckout) Release(tx *gorm.DB, reason string) error 
 // within them while the checkout can activate. It returns the intent and
 // whether this call created it. The caller makes the Polar call after this
 // function returns.
-func ClaimOrganizationBillingCheckout(tx *gorm.DB, orgID uuid.UUID, planKey, productID string, seats *int) (*OrganizationBillingCheckout, bool, error) {
+type CheckoutPriceConfirmation struct {
+	ID        string
+	Cents     int64
+	SeatLimit *int
+}
+
+var ErrBillingCheckoutPriceChanged = errors.New("billing checkout price changed")
+
+func ClaimOrganizationBillingCheckout(tx *gorm.DB, orgID uuid.UUID, planKey, productID string, seats *int, confirmations ...CheckoutPriceConfirmation) (*OrganizationBillingCheckout, bool, error) {
 	var checkout *OrganizationBillingCheckout
 	claimed := false
 	err := tx.Transaction(func(inner *gorm.DB) error {
@@ -210,6 +221,19 @@ func ClaimOrganizationBillingCheckout(tx *gorm.DB, orgID uuid.UUID, planKey, pro
 			PolarProductID: productID,
 			Seats:          seats,
 			State:          BillingCheckoutStateCreating,
+		}
+		if len(confirmations) > 0 {
+			price := confirmations[0]
+			plan, err := LockBillingPlanByProduct(inner, productID)
+			if err != nil {
+				return err
+			}
+			if plan.Key != planKey || plan.Visibility != "public" || !plan.UsesPolarSeatPrice() || plan.PolarCheckoutUnavailable ||
+				plan.PolarPriceID == nil || *plan.PolarPriceID != price.ID || plan.PriceCents != price.Cents ||
+				!reflect.DeepEqual(plan.SeatLimit, price.SeatLimit) {
+				return ErrBillingCheckoutPriceChanged
+			}
+			candidate.ConfirmedPriceID, candidate.ConfirmedPriceCents = &price.ID, &price.Cents
 		}
 		members, err := coremodels.CountActiveHumanUsersByOrganization(inner, orgID.String())
 		if err != nil {

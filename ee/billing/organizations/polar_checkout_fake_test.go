@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	polartest "github.com/superplanehq/superplane/ee/billing/testsupport/polar"
+	"github.com/superplanehq/superplane/ee/billing/testsupport/polarfake"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -26,9 +28,13 @@ type fakePolarCheckouts struct {
 	t     *testing.T
 	orgID uuid.UUID
 
-	mu    sync.Mutex
-	items []*fakePolarCheckout
-	posts int
+	mu              sync.Mutex
+	items           []*fakePolarCheckout
+	posts           int
+	catalogCents    int64
+	catalogRevision time.Time
+	catalogArchived bool
+	checkoutCents   int64
 
 	// createDelay keeps a create call open, so concurrent requests overlap.
 	createDelay time.Duration
@@ -46,17 +52,18 @@ type fakePolarCheckouts struct {
 }
 
 type fakePolarCheckout struct {
-	ID        string
-	Status    string
-	ProductID string
-	Seats     *int
-	Metadata  map[string]any
-	ExpiresAt time.Time
+	ID         string
+	Status     string
+	ProductID  string
+	Seats      *int
+	Metadata   map[string]any
+	ExpiresAt  time.Time
+	PriceCents int64
 }
 
 func newFakePolarCheckouts(t *testing.T, orgID uuid.UUID) *fakePolarCheckouts {
 	t.Helper()
-	return &fakePolarCheckouts{t: t, orgID: orgID, recordLost: true}
+	return &fakePolarCheckouts{t: t, orgID: orgID, recordLost: true, catalogCents: 2000, catalogRevision: time.Now().UTC().Truncate(time.Second), checkoutCents: 2000}
 }
 
 // serve starts a Polar server. Requests that are not about checkouts or the
@@ -81,6 +88,13 @@ func (f *fakePolarCheckouts) handle(w http.ResponseWriter, r *http.Request) bool
 	switch {
 	case r.URL.Path == "/customers/external/"+f.orgID.String():
 		writeFakeJSON(f.t, w, map[string]any{"id": "cust_fake", "external_id": f.orgID.String()})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/products/"):
+		f.assertOrganizationUnlocked()
+		id := strings.TrimPrefix(r.URL.Path, "/products/")
+		writeFakeJSON(f.t, w, map[string]any{"id": id, "created_at": f.catalogRevision, "is_recurring": true,
+			"is_archived":        f.catalogArchived,
+			"recurring_interval": "month", "recurring_interval_count": 1,
+			"prices": []any{polarfake.SeatPrice(fakeCheckoutPriceID(id, f.catalogCents), f.catalogCents, false)}})
 	case r.URL.Path == "/checkouts/" && r.Method == http.MethodPost:
 		f.assertOrganizationUnlocked()
 		f.create(w, r)
@@ -114,9 +128,10 @@ func (f *fakePolarCheckouts) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	checkout := &fakePolarCheckout{
-		ID:        "chk_" + uuid.NewString(),
-		Status:    "open",
-		ExpiresAt: time.Now().Add(time.Hour),
+		ID:         "chk_" + uuid.NewString(),
+		Status:     "open",
+		ExpiresAt:  time.Now().Add(time.Hour),
+		PriceCents: f.checkoutCents,
 	}
 	if products, ok := body["products"].([]any); ok && len(products) == 1 {
 		checkout.ProductID, _ = products[0].(string)
@@ -181,7 +196,7 @@ func (f *fakePolarCheckouts) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakePolarCheckouts) payload(checkout *fakePolarCheckout) map[string]any {
-	return map[string]any{
+	payload := map[string]any{
 		"id":                   checkout.ID,
 		"url":                  "https://polar.sh/checkout/" + checkout.ID,
 		"status":               checkout.Status,
@@ -192,6 +207,15 @@ func (f *fakePolarCheckouts) payload(checkout *fakePolarCheckout) map[string]any
 		"customer_id":          "cust_fake",
 		"external_customer_id": f.orgID.String(),
 	}
+	if checkout.Seats != nil && checkout.PriceCents > 0 {
+		payload["currency"], payload["amount"] = "usd", checkout.PriceCents*int64(*checkout.Seats)
+		payload["prices"] = map[string][]any{checkout.ProductID: {polarfake.SeatPrice(fakeCheckoutPriceID(checkout.ProductID, checkout.PriceCents), checkout.PriceCents, false)}}
+	}
+	return payload
+}
+
+func fakeCheckoutPriceID(productID string, cents int64) string {
+	return productID + "_price_" + strconv.FormatInt(cents, 10)
 }
 
 // assertOrganizationUnlocked proves that no transaction holds the organization

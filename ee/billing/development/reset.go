@@ -68,6 +68,8 @@ func ResetOrganizationBillingTrial(tx *gorm.DB, orgID uuid.UUID) error {
  plan_id = ?,
 			plan_source = ?,
 			polar_subscription_id = NULL,
+			polar_price_id = NULL,
+			polar_seat_price_cents = NULL,
 			polar_subscription_status = '',
 			cancel_at_period_end = FALSE,
 			past_due_since = NULL,

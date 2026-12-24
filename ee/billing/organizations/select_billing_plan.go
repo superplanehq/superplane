@@ -127,7 +127,12 @@ func SelectBillingPlan(ctx context.Context, orgID string, req *pb.SelectBillingP
 			Seats:          seats,
 			SuccessURL:     successURL,
 			CustomerIP:     clientIPFromContext(ctx),
+			Catalog:        catalog,
+			ExpectedPrice:  req.ExpectedPriceCents,
 		})
+		if errors.Is(err, errUnconfirmedCheckoutPrice) {
+			return &pb.CreateBusinessCheckoutResponse{CheckoutPending: true}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
