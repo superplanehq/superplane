@@ -433,6 +433,18 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
       resolve: (match) => ({ json: fixture.usageByFactoryId?.[match[1]] ?? EMPTY_USAGE_REPORT }),
     },
     {
+      pattern: re("/api/v1/factories/([^/]+)/metrics/velocity"),
+      resolve: (match) => ({ json: fixture.metricVelocityByFactoryId?.[match[1]] ?? { current: {} } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/metrics/health"),
+      resolve: (match) => ({ json: fixture.healthByFactoryId?.[match[1]] ?? { current: {} } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/metrics/spend"),
+      resolve: (match) => ({ json: fixture.spendByFactoryId?.[match[1]] ?? { current: {} } }),
+    },
+    {
       pattern: re("/api/v1/factories/([^/]+)/velocity"),
       resolve: (match, _method, _body, url) => {
         const byPeriod = fixture.velocityByFactoryId?.[match[1]];

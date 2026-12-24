@@ -1,10 +1,16 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { ChartLine, Cpu, Home } from "lucide-react";
+import { ChartColumn, ChartLine, Cpu, Home } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Link, useLocation } from "react-router";
-import { factoryAgentPath, factoryHomePath, factoryVelocityPath } from "../lib/factoryPagePaths";
-import { factoriesRailControlClassName, isAgentPath, isBoardPath, isVelocityPath } from "./factoriesRail";
+import { factoryAgentPath, factoryHomePath, factoryMetricsPath, factoryVelocityPath } from "../lib/factoryPagePaths";
+import {
+  factoriesRailControlClassName,
+  isAgentPath,
+  isBoardPath,
+  isMetricsPath,
+  isVelocityPath,
+} from "./factoriesRail";
 
 interface FactoriesSidebarNavProps {
   organizationId: string;
@@ -13,6 +19,7 @@ interface FactoriesSidebarNavProps {
   showAgent?: boolean;
   /** Public board keeps the home icon and hides Velocity. */
   showVelocity?: boolean;
+  showMetrics?: boolean;
 }
 
 function railLinkClassName(isCurrent: boolean) {
@@ -53,7 +60,7 @@ function RailNavLink({
 }
 
 /**
- * Icon rail under the workspace switcher: the line board, Agent, and Velocity.
+ * Workspace navigation below the workspace switcher.
  * Workspace settings open from the workspace switcher.
  */
 export function FactoriesSidebarNav({
@@ -61,6 +68,7 @@ export function FactoriesSidebarNav({
   factoryKey,
   showAgent = false,
   showVelocity = true,
+  showMetrics = false,
 }: FactoriesSidebarNavProps) {
   const { pathname } = useLocation();
   const boardHref = factoryHomePath(organizationId, factoryKey);
@@ -92,6 +100,15 @@ export function FactoriesSidebarNav({
           Icon={ChartLine}
           testId="factories-nav-velocity"
           isCurrent={isVelocityPath(pathname)}
+        />
+      ) : null}
+      {showMetrics ? (
+        <RailNavLink
+          to={factoryMetricsPath(organizationId, factoryKey)}
+          label="Metrics"
+          Icon={ChartColumn}
+          testId="factories-nav-metrics"
+          isCurrent={isMetricsPath(pathname)}
         />
       ) : null}
     </nav>
