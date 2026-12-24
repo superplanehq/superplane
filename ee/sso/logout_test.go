@@ -51,7 +51,18 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 		}}),
 	}
 	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
+	// Require SSO without a bypass, so each later rejection proves that access changed.
+	conn.Enforcement, conn.AllowOwnerBypass = models.SSOEnforcementRequired, false
+	require.NoError(t, conn.Save(database.DB(t.Context())))
 	requireCLIMembership(t, f, cliRequest)
+	current := f.service.Now
+	adapterClock := f.service.adapter.Now
+	f.service.Now = func() time.Time { return time.Now().Add(time.Duration(conn.MaxSessionAgeSeconds+1) * time.Second) }
+	f.service.adapter.Now = f.service.Now
+	_, expired := middleware.IsCLISSORequired(resolveCLIMembership(f, cliRequest))
+	require.True(t, expired, "CLI access must not outlive the original SSO proof")
+	f.service.Now = current
+	f.service.adapter.Now = adapterClock
 
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
 	require.True(t, ok)
@@ -66,6 +77,7 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 
 	conn.IDPLogoutEnabled = true
 	require.NoError(t, conn.Save(database.Conn()))
+	requireCLIMembership(t, f, cliRequest)
 	logoutToken := signLogoutToken(t, fake, jwtLib.MapClaims{
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	})
