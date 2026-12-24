@@ -651,8 +651,34 @@ func (s *FactoryService) ListFactoryStageRunSummaries(ctx context.Context, req *
 	return actions.ListFactoryStageRunSummaries(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
 }
 func (s *FactoryService) ListFactoryStageRuns(ctx context.Context, req *pb.ListFactoryStageRunsRequest) (*pb.ListFactoryStageRunsResponse, error) {
-	return actions.ListFactoryStageRuns(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	canReadTasks, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_orders")
+	if err != nil {
+		return nil, err
+	}
+	if !canReadTasks && req.GetWorkOrderId() != "" {
+		return nil, grpcerrors.PermissionDenied(nil, "task read permission is required to filter runs by task")
+	}
+	response, err := actions.ListFactoryStageRuns(ctx, organizationID, req)
+	if err == nil && !canReadTasks {
+		for _, run := range response.Runs {
+			actions.HideStageRunTasks(run)
+		}
+	}
+	return response, err
 }
 func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.DescribeFactoryStageRunRequest) (*pb.DescribeFactoryStageRunResponse, error) {
-	return actions.DescribeFactoryStageRun(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	canReadTasks, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_orders")
+	if err != nil {
+		return nil, err
+	}
+	access := actions.StageRunReadAccess{Tasks: canReadTasks}
+	if req.GetIncludeTrace() {
+		access.Fleets, err = canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "org")
+		if err != nil {
+			return nil, err
+		}
+	}
+	return actions.DescribeFactoryStageRun(ctx, organizationID, req, access)
 }
