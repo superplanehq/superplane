@@ -302,6 +302,15 @@ func validateCursorTaskRun(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUI
 	if order.State != FactoryWorkOrderStateDraft {
 		return ErrSubscriptionTaskAssociation
 	}
+	// A Planning run is a Backlog run linked to its draft task. It does not
+	// open a planning session.
+	planned, err := FindRefinementWorkOrder(tx, rootID)
+	if err != nil && !errors.Is(err, ErrFactoryWorkOrderNotFound) {
+		return err
+	}
+	if planned != nil && planned.ID == order.ID && planned.OrganizationID == order.OrganizationID && planned.FactoryID == order.FactoryID {
+		return nil
+	}
 	session, err := FindPlanningSessionByRun(tx, rootID)
 	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
 		return err

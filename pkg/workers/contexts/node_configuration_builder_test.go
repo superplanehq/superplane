@@ -820,6 +820,29 @@ func Test_NodeConfigurationBuilder_OrderSpecReadsStoredArtifact(t *testing.T) {
 	aliased, err := builder.ResolveExpression(`let taskData = task(); taskData.spec`)
 	require.NoError(t, err)
 	assert.Equal(t, "# Retry refunds\n\n## Executive summary\n\nStop double charges.", aliased)
+
+	require.NoError(t, database.Conn().Where("work_order_id = ?", order.ID).Delete(&models.FactoryWorkOrderArtifact{}).Error)
+	legacy, err := order.CreateArtifact(database.Conn(), models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown,
+		Key:  order.ID.String() + ":" + models.PlanningSpecArtifactKey + ":" + order.ID.String(),
+		Data: map[string]any{
+			"name":  models.PlanningSpecArtifactTitle,
+			"title": models.PlanningSpecArtifactTitle,
+			"body":  "# Older scoped plan",
+		},
+	})
+	require.NoError(t, err)
+	scoped, err := builder.ResolveExpression(`task().spec`)
+	require.NoError(t, err)
+	assert.Empty(t, scoped)
+
+	require.NoError(t, order.StorePlanningSpec(database.Conn(), "# Saved scoped plan", r.User))
+	plan, err := order.FindPlanningSpecArtifact(database.Conn())
+	require.NoError(t, err)
+	require.Equal(t, legacy.ID, plan.ID)
+	scoped, err = builder.ResolveExpression(`task().spec`)
+	require.NoError(t, err)
+	assert.Equal(t, "# Saved scoped plan", scoped)
 }
 
 func Test_NodeConfigurationBuilder_PRClosureSourceIssueOrigin(t *testing.T) {

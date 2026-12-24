@@ -173,7 +173,8 @@ func asciiJSONText(escaped string) string {
 	return ascii.String()
 }
 
-func (r *Redactor) redactText(text string) string {
+// RedactText masks the values recorded for this runner task.
+func (r *Redactor) RedactText(text string) string {
 	var masked strings.Builder
 	coveredEnd := 0
 	// A match can start inside the current span and extend beyond it.
@@ -229,7 +230,7 @@ func (r *Redactor) redactLine(line []byte) []byte {
 	decoder.UseNumber()
 	var value any
 	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
-		return []byte(r.redactText(string(line)))
+		return []byte(r.RedactText(string(line)))
 	}
 	encoded, _ := json.Marshal(r.redactValue(value, true))
 	return append(encoded, '\n')
@@ -238,9 +239,9 @@ func (r *Redactor) redactLine(line []byte) []byte {
 func (r *Redactor) redactValue(value any, topLevel bool) any {
 	switch value := value.(type) {
 	case string:
-		return r.redactText(value)
+		return r.RedactText(value)
 	case json.Number:
-		if text := value.String(); r.redactText(text) != text {
+		if text := value.String(); r.RedactText(text) != text {
 			return redactionMarker
 		}
 	case []any:
@@ -257,7 +258,7 @@ func (r *Redactor) redactValue(value any, topLevel bool) any {
 				maskedObject[name] = r.redactRecordField(name, entry)
 				continue
 			}
-			base := r.redactText(name)
+			base := r.RedactText(name)
 			maskedName := base
 			if base != name {
 				for suffix := 2; logFieldExists(value, maskedName) || logFieldExists(maskedObject, maskedName); suffix++ {
@@ -280,7 +281,7 @@ func (r *Redactor) redactRecordField(name string, value any) any {
 	if name == "type" || (name == "status" && (value == "passed" || value == "failed")) {
 		return value
 	}
-	if number, ok := value.(json.Number); ok && r.redactText(number.String()) != number.String() {
+	if number, ok := value.(json.Number); ok && r.RedactText(number.String()) != number.String() {
 		// The runner uses nonnegative integer indexes to link command records.
 		if index, err := number.Int64(); name == "index" && err == nil && index >= 0 {
 			return number

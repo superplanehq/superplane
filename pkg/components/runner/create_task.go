@@ -81,7 +81,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 			case RunnerFlowMergeConfidence:
 				scope.Scopes = []RunnerToolScope{ScopeMergeChecksWrite}
 			case RunnerFlowPlanning:
-				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
+				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
 			}
 		}
 		scope.RunnerTaskID = id

@@ -1,6 +1,7 @@
 package public
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -27,6 +28,7 @@ type runnerArtifactView struct {
 	PublicURL   string `json:"public_url,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	Version     *int64 `json:"version,omitempty"`
 }
 
 var runnerArtifactListTypes = []string{
@@ -75,23 +77,42 @@ func (s *Server) handleRunnerGetArtifact(w http.ResponseWriter, r *http.Request)
 	}
 
 	db := database.DB(r.Context())
-	var artifact *models.FactoryWorkOrderArtifact
-	var err error
+	var id uuid.UUID
 	if rawID != "" {
-		id, parseErr := uuid.Parse(rawID)
+		var parseErr error
+		id, parseErr = uuid.Parse(rawID)
 		if parseErr != nil {
 			http.Error(w, "Artifact not found", http.StatusNotFound)
 			return
 		}
-		artifact, err = target.order.FindArtifactByID(db, id)
-	} else {
-		artifact, err = findRunnerArtifactByKey(db, target.order, key)
 	}
+	var view runnerArtifactView
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var artifact *models.FactoryWorkOrderArtifact
+		var err error
+		if rawID != "" {
+			artifact, err = target.order.FindArtifactByID(tx, id)
+		} else {
+			artifact, err = findRunnerArtifactByKey(tx, target.order, key)
+		}
+		if err != nil {
+			return err
+		}
+		view = runnerArtifactViewFrom(target.order.ID, artifact, true)
+		if artifact.Key != nil && *artifact.Key != "" {
+			version, err := artifact.LatestVersion(tx)
+			if err != nil {
+				return err
+			}
+			view.Version = &version
+		}
+		return nil
+	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		writeRunnerTaskError(w, err)
 		return
 	}
-	_ = writeJSON(w, http.StatusOK, runnerArtifactViewFrom(target.order.ID, artifact, true))
+	_ = writeJSON(w, http.StatusOK, view)
 }
 
 // findRunnerArtifactByKey finds an artifact by the key that a run gave it,

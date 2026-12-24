@@ -17,6 +17,7 @@ import (
 	factorycomp "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -357,16 +358,11 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	require.NoError(t, err)
 
 	runtime := &Runtime{Auth: r.AuthService}
-	_, err = runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
-	require.Error(t, err)
-	assert.Equal(t, "This task has no agent session.", err.Error())
-
-	_, err = runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "send_task_message", map[string]any{
-		"task":    order.ID.String(),
-		"message": "Hello",
-	})
-	require.Error(t, err)
-	assert.Equal(t, "This task has no agent session.", err.Error())
+	result, err := runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
+	require.NoError(t, err)
+	payload := decodeToolJSON(t, result)
+	assert.NotEmpty(t, payload["chat_id"])
+	assert.Equal(t, "idle", payload["state"])
 }
 
 func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
@@ -385,12 +381,43 @@ func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
 		"task": session.DraftWorkOrderID.String(),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, session.ID.String(), decodeToolJSON(t, result)["session_id"])
+	assert.NotEmpty(t, decodeToolJSON(t, result)["chat_id"])
 
 	after, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
 	require.NoError(t, err)
 	assert.Equal(t, before.HeartbeatAt, after.HeartbeatAt)
 	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
+}
+
+func TestGetTaskAgentReturnsAllQuestionsAndPartialAnswers(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	session := openAnalysisSessionForMCP(t, r, db)
+	workspace, err := models.FindFactory(db, r.Organization.ID, session.FactoryID)
+	require.NoError(t, err)
+	order, err := workspace.FindWorkOrder(db, *session.DraftWorkOrderID)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	card, err := chat.AskQuestions(db, *session.CanvasRunID, "planning", "Planning", []models.TaskChatQuestionInput{
+		{Prompt: "Which scope?", Options: []models.TaskChatQuestionOption{{Label: "Narrow"}, {Label: "Broad"}}},
+		{Prompt: "Include tests?", Options: []models.TaskChatQuestionOption{{Label: "Yes"}, {Label: "No"}}},
+	})
+	require.NoError(t, err)
+	_, err = models.AnswerTaskChatQuestion(db, card, 0, "Narrow", r.User)
+	require.NoError(t, err)
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(t.Context(), toolClaims(r, workspace.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
+	require.NoError(t, err)
+	open := decodeToolJSON(t, result)["open_questions"].([]any)
+	require.Len(t, open, 1)
+	questions := open[0].(map[string]any)["questions"]
+	assert.Equal(t, []any{
+		map[string]any{"prompt": "Which scope?", "options": []any{"Narrow", "Broad"}, "answer": "Narrow", "recommended_option": ""},
+		map[string]any{"prompt": "Include tests?", "options": []any{"Yes", "No"}, "answer": "", "recommended_option": ""},
+	}, questions)
 }
 
 func TestSendTaskMessageStoresMessage(t *testing.T) {
@@ -401,7 +428,15 @@ func TestSendTaskMessageStoresMessage(t *testing.T) {
 	db := database.DB(ctx)
 	session := openAnalysisSessionForMCP(t, r, db)
 
-	runtime := &Runtime{Auth: r.AuthService}
+	runtime := &Runtime{
+		Auth: r.AuthService,
+		Intake: factories.IntakeDependencies{
+			Registry:       r.Registry,
+			Encryptor:      r.Encryptor,
+			AuthService:    r.AuthService,
+			WebhookBaseURL: "http://localhost:8000",
+		},
+	}
 	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "send_task_message", map[string]any{
 		"task":    session.DraftWorkOrderID.String(),
 		"message": "Use the current retry form.",
@@ -409,7 +444,7 @@ func TestSendTaskMessageStoresMessage(t *testing.T) {
 	require.NoError(t, err)
 	payload := decodeToolJSON(t, result)
 	assert.Equal(t, "stored", payload["status"])
-	assert.Equal(t, session.ID.String(), payload["session_id"])
+	assert.NotEmpty(t, payload["chat_id"])
 }
 
 func openAnalysisSessionForMCP(t *testing.T, r *support.ResourceRegistry, db *gorm.DB) *models.FactoryPlanningSession {

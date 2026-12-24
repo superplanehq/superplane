@@ -8,7 +8,7 @@ import { liveDraftReadiness, startEmphasisForTone, type StartEmphasis } from "..
 import { ConfidenceMeter } from "../../workOrders/ConfidenceMeter";
 import { CREATE_WITH_AGENT_COPY } from "../createWithAgentCopy";
 import { ComposerPlanStack } from "./ComposerPlanControls";
-import { ANALYSIS_PLANNING_COPY } from "./useAnalysisPlanningSession";
+import { ANALYSIS_PLANNING_COPY } from "./analysisPlanningCopy";
 
 /**
  * Isolated strip playground. Compare the old one-bar Alert with the decision
