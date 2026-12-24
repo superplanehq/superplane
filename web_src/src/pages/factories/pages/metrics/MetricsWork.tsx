@@ -20,9 +20,8 @@ import {
 
 import type { MetricView } from "./useMetricsNavigation";
 import { ActivityChart, SpendChart } from "./MetricsCharts";
-import { AutomationReliability } from "./AutomationReliability";
-import { OpenTaskAge } from "./OpenTaskAge";
-import { TaskTimeChart } from "./TaskTimeChart";
+import { HealthBody } from "./HealthPanels";
+import { previewHealth } from "./healthReport";
 import { VelocityBreakdown } from "./VelocityBreakdown";
 import { VelocityDelivery } from "./VelocityDelivery";
 import { VelocityCharts } from "./VelocityCharts";
@@ -199,35 +198,24 @@ export function MetricsWork({
   const [group, setGroup] = useState<SpendGroup>("Automation");
   if (view === "health") {
     return (
-      <>
-        {report.runs.length > 0 && (
-          <AutomationReliability
-            report={report}
-            onViewAll={() =>
-              inspect({
-                title: "Failed runs",
-                description: "Runs that failed in this period, most recent first.",
-                runs: report.failed,
-              })
-            }
-          />
-        )}
-        {!report.runsOnly && (
-          <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-            <TaskTimeChart report={report} />
-            <OpenTaskAge
-              report={report}
-              onViewAll={() =>
-                inspect({
-                  title: "Open tasks",
-                  description: "Tasks still open at the end of the period, sorted by first start.",
-                  tasks: report.open,
-                })
-              }
-            />
-          </div>
-        )}
-      </>
+      <HealthBody
+        report={previewHealth(report)}
+        previous={previous && { ...previous, runs: previous.runs.length, failed: previous.failed.length }}
+        showFailures={() =>
+          inspect({
+            title: "Failed runs",
+            description: "Runs that failed in this period, most recent first.",
+            runs: report.failed,
+          })
+        }
+        showTasks={() =>
+          inspect({
+            title: "Open tasks",
+            description: "Tasks still open at the end of the period, sorted by first start.",
+            tasks: report.open,
+          })
+        }
+      />
     );
   }
   if (view === "velocity") {

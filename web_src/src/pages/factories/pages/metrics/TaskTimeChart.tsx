@@ -5,7 +5,9 @@ import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import { dateLabel, formatCount, type MetricsReport } from "./metricsReport";
+import { dateLabel, formatCount } from "./metricsReport";
+
+import type { HealthReport } from "./healthReport";
 
 const options = [
   { id: "waiting", label: "Waiting", tooltip: "Daily median wait time" },
@@ -21,7 +23,7 @@ function duration(minutes: number) {
   return formatCompactDuration(minutes * 60_000) || "0m";
 }
 
-export function TaskTimeChart({ report }: { report: MetricsReport }) {
+export function TaskTimeChart({ report }: { report: HealthReport }) {
   const [metric, setMetric] = useState<keyof typeof series>("waiting");
   const median = report[metric];
   const { label, color } = series[metric];

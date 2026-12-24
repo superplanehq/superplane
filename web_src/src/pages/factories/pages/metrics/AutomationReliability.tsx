@@ -4,15 +4,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import {
-  dateLabel,
-  formatCount,
-  formatRate,
-  formatSpend,
-  spendOf,
-  type MetricsReport,
-  type MetricsRun,
-} from "./metricsReport";
+import { dateLabel, formatCount, formatRate, formatSpend } from "./metricsReport";
+import type { HealthReport } from "./healthReport";
 
 const scopes = [
   { id: "failed", label: "With failures", tooltip: "Show automations with at least one failed run" },
@@ -25,19 +18,10 @@ const status = {
   none: { label: "No runs", color: "bg-muted-foreground/15" },
 };
 
-function DailyResults({ runs, days }: { runs: MetricsRun[]; days: MetricsReport["days"] }) {
-  const totals = new Map<string, { count: number; failed: number }>();
-  for (const run of runs) {
-    const date = run.finishedAt.slice(0, 10);
-    const day = totals.get(date) ?? { count: 0, failed: 0 };
-    day.count++;
-    if (run.failure) day.failed++;
-    totals.set(date, day);
-  }
+function DailyResults({ days }: { days: HealthReport["automations"][number]["daily"] }) {
   return (
     <div className="flex h-8 items-stretch gap-0.5">
-      {days.map(({ date }) => {
-        const { count, failed } = totals.get(date) ?? { count: 0, failed: 0 };
+      {days.map(({ date, count, failed }) => {
         const label =
           dateLabel(date) + " · " + (count ? `${formatCount(failed)} of ${formatCount(count)} failed` : "No runs");
         return (
@@ -59,23 +43,23 @@ function DailyResults({ runs, days }: { runs: MetricsRun[]; days: MetricsReport[
   );
 }
 
-export function AutomationReliability({ report, onViewAll }: { report: MetricsReport; onViewAll: () => void }) {
+export function AutomationReliability({ report, onViewAll }: { report: HealthReport; onViewAll: () => void }) {
   const [scope, setScope] = useState<(typeof scopes)[number]["id"]>("failed");
   const { automations, failed, days } = report;
-  const filtered = failed.length > 0 && scope === "failed";
+  const filtered = failed > 0 && scope === "failed";
   const rows = automations
-    .filter((row) => !filtered || row.failed.length)
-    .sort((a, b) => b.failed.length - a.failed.length || b.runs.length - a.runs.length);
+    .filter((row) => !filtered || row.failed)
+    .sort((a, b) => b.failed - a.failed || b.runs - a.runs);
   return (
     <section className={cn(factoryCardClassName, "min-w-0")}>
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-3">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="text-sm font-semibold">Automation reliability</h2>
           <span className="text-xs text-muted-foreground">
-            {formatCount(failed.length)} of {formatCount(report.runs.length)} runs failed
+            {formatCount(failed)} of {formatCount(report.runs)} runs failed
           </span>
         </div>
-        {failed.length > 0 && (
+        {failed > 0 && (
           <ScopePills value={scope} onChange={setScope} options={scopes} testIdPrefix="metrics-reliability" />
         )}
       </div>
@@ -104,31 +88,29 @@ export function AutomationReliability({ report, onViewAll }: { report: MetricsRe
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
-            {rows.map(({ name, runs, failed }) => (
-              <tr key={name} className="[&>td]:px-3 [&>td]:py-3">
+            {rows.map(({ id, name, runs, failed, latestFailure, spend, daily }) => (
+              <tr key={id} className="[&>td]:px-3 [&>td]:py-3">
                 <th scope="row" className="sticky left-0 w-1/4 bg-card py-2.5 pr-2 pl-5 text-left font-medium">
                   <span className="block w-36 wrap-anywhere sm:w-60">{name}</span>
-                  {failed.length > 0 && (
+                  {latestFailure && (
                     <span
                       className="mt-0.5 block w-36 truncate text-xs font-normal text-muted-foreground sm:w-60"
-                      title={failed[0].failure}
+                      title={latestFailure}
                     >
                       <span className="sr-only">Latest error · </span>
-                      {failed[0].failure}
+                      {latestFailure}
                     </span>
                   )}
                 </th>
                 <td style={{ minWidth: Math.max(128, days.length * 8 + 24) }}>
-                  <DailyResults runs={runs} days={days} />
+                  <DailyResults days={daily} />
                 </td>
-                <td>{formatCount(runs.length)}</td>
-                <td
-                  className={failed.length ? "font-medium text-rose-600 dark:text-rose-400" : "text-muted-foreground"}
-                >
-                  {formatCount(failed.length)}
+                <td>{formatCount(runs)}</td>
+                <td className={failed ? "font-medium text-rose-600 dark:text-rose-400" : "text-muted-foreground"}>
+                  {formatCount(failed)}
                 </td>
-                <td>{formatRate((runs.length - failed.length) / runs.length)}</td>
-                <td className="whitespace-nowrap last:pr-5">{formatSpend(spendOf(failed))}</td>
+                <td>{runs ? formatRate((runs - failed) / runs) : "—"}</td>
+                <td className="whitespace-nowrap last:pr-5">{formatSpend(spend)}</td>
               </tr>
             ))}
           </tbody>
@@ -143,7 +125,7 @@ export function AutomationReliability({ report, onViewAll }: { report: MetricsRe
             </span>
           ))}
         </div>
-        {failed.length > 0 && (
+        {failed > 0 && (
           <Button variant="link" size="xs" className="h-5 px-0 text-muted-foreground" onClick={onViewAll}>
             View all failed runs <ChevronRight className="size-3" />
           </Button>

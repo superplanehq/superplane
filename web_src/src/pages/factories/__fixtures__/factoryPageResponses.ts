@@ -3,6 +3,7 @@ import type {
   SuperplaneOrganizationsRunner,
   FactoriesDescribeFactoryVelocityResponse,
   FactoriesDescribeFactorySpendResponse,
+  FactoriesDescribeFactoryHealthResponse,
   OrganizationsDescribeOrganizationBillingResponse,
   OrganizationsPreviewSeatPurchaseResponse,
   OrganizationsPurchaseSeatsResponse,
@@ -348,6 +349,7 @@ export interface FactoriesFixture {
   intakeRunsByIntakeId?: Record<string, FactoriesFactoryIntakeRun[]>;
   usageByFactoryId?: Record<string, StorybookUsageReport>;
   spendByFactoryId?: Record<string, FactoriesDescribeFactorySpendResponse>;
+  healthByFactoryId?: Record<string, FactoriesDescribeFactoryHealthResponse>;
   /** Paginated task-run spend for Organization Usage. */
   usageHistoryByFactoryId?: Record<string, FactoriesWorkOrderRunUsageRow[]>;
   /**

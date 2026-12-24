@@ -13,44 +13,64 @@ import (
 )
 
 func buildFactorySpendReport(data *models.FactorySpendData, from, until time.Time, req *pb.DescribeFactorySpendRequest) *pb.DescribeFactorySpendResponse {
-	owners := spendOptions{"unassigned": "No Owner"}
-	labels := make(spendOptions)
-	automations := make(spendOptions)
-	for id, name := range data.Automations {
-		automations[id.String()] = cmp.Or(name, "Unknown automation")
-	}
+	options := newMetricChoices(data.Automations)
 	for _, item := range data.Usage {
-		if _, known := data.Automations[item.AutomationID]; !known {
-			automations[item.AutomationID.String()] = "Unknown automation"
-		}
+		options.addAutomation(item.AutomationID)
 	}
 	for _, run := range data.Runs {
-		if _, known := data.Automations[run.AutomationID]; !known {
-			automations[run.AutomationID.String()] = "Unknown automation"
-		}
+		options.addAutomation(run.AutomationID)
 	}
 	for i := range data.Tasks {
 		task := &data.Tasks[i]
-		id, name := spendOwner(task)
-		owners[id] = name
-		for _, label := range task.Labels {
-			labels[label] = label
-		}
+		options.addTask(task.OwnerID, task.OwnerName, task.Labels)
 	}
 
 	previous := from.Add(-until.Sub(from))
 	return &pb.DescribeFactorySpendResponse{
-		Current:     buildSpendPeriod(data, from, until, req, automations),
-		Previous:    buildSpendPeriod(data, previous, from, req, automations),
-		Owners:      owners.sorted(),
-		Labels:      labels.sorted(),
-		Automations: automations.sorted(),
+		Current:     buildSpendPeriod(data, from, until, req, options.automations),
+		Previous:    buildSpendPeriod(data, previous, from, req, options.automations),
+		Owners:      options.owners.sorted(),
+		Labels:      options.labels.sorted(),
+		Automations: options.automations.sorted(),
 	}
 }
 
-type spendOptions map[string]string
+type metricOptions map[string]string
 
-func (options spendOptions) sorted() []*pb.FactorySpendOption {
+type metricChoices struct {
+	owners      metricOptions
+	labels      metricOptions
+	automations metricOptions
+}
+
+func newMetricChoices(names map[uuid.UUID]string) metricChoices {
+	choices := metricChoices{
+		owners:      metricOptions{"unassigned": "No Owner"},
+		labels:      make(metricOptions),
+		automations: make(metricOptions),
+	}
+	for id, name := range names {
+		choices.automations[id.String()] = cmp.Or(name, "Unknown automation")
+	}
+	return choices
+}
+
+func (choices metricChoices) addAutomation(id uuid.UUID) {
+	key := id.String()
+	if _, known := choices.automations[key]; !known {
+		choices.automations[key] = "Unknown automation"
+	}
+}
+
+func (choices metricChoices) addTask(owner *uuid.UUID, ownerName string, labels []string) {
+	id, name := metricOwner(owner, ownerName)
+	choices.owners[id] = name
+	for _, label := range labels {
+		choices.labels[label] = label
+	}
+}
+
+func (options metricOptions) sorted() []*pb.FactorySpendOption {
 	rows := make([]*pb.FactorySpendOption, 0, len(options))
 	for id, name := range options {
 		rows = append(rows, &pb.FactorySpendOption{Id: id, Name: name})
@@ -61,11 +81,25 @@ func (options spendOptions) sorted() []*pb.FactorySpendOption {
 	return rows
 }
 
-func spendOwner(task *models.FactorySpendTask) (string, string) {
-	if task.OwnerID == nil {
+func metricOwner(id *uuid.UUID, name string) (string, string) {
+	if id == nil {
 		return "unassigned", "No Owner"
 	}
-	return task.OwnerID.String(), task.OwnerName
+	return id.String(), name
+}
+
+func metricAutomationMatches(req factoryMetricsRequest, id uuid.UUID) bool {
+	ids := req.GetAutomationIds()
+	return len(ids) == 0 || slices.Contains(ids, id.String())
+}
+
+func metricTaskMatches(req factoryMetricsRequest, ownerID *uuid.UUID, labels []string) bool {
+	owner, _ := metricOwner(ownerID, "")
+	if ids := req.GetOwnerIds(); len(ids) > 0 && !slices.Contains(ids, owner) {
+		return false
+	}
+	selected := req.GetLabels()
+	return len(selected) == 0 || slices.ContainsFunc(labels, func(label string) bool { return slices.Contains(selected, label) })
 }
 
 type spendRows map[string]*pb.FactorySpendRow
@@ -88,7 +122,7 @@ func (rows spendRows) sorted() []*pb.FactorySpendRow {
 
 type spendPeriod struct {
 	*pb.FactorySpendPeriod
-	names       spendOptions
+	names       metricOptions
 	dayIndex    map[string]int
 	models      spendRows
 	people      spendRows
@@ -97,7 +131,7 @@ type spendPeriod struct {
 	automations spendRows
 }
 
-func buildSpendPeriod(data *models.FactorySpendData, from, until time.Time, req *pb.DescribeFactorySpendRequest, names spendOptions) *pb.FactorySpendPeriod {
+func buildSpendPeriod(data *models.FactorySpendData, from, until time.Time, req *pb.DescribeFactorySpendRequest, names metricOptions) *pb.FactorySpendPeriod {
 	p := &spendPeriod{
 		FactorySpendPeriod: &pb.FactorySpendPeriod{},
 		names:              names,
@@ -117,7 +151,7 @@ func buildSpendPeriod(data *models.FactorySpendData, from, until time.Time, req 
 	tasks := p.selectTasks(data, from, until, req)
 	requiresTask := len(req.Labels) > 0 || len(req.OwnerIds) > 0
 	for _, run := range data.Runs {
-		if run.FinishedAt.Before(from) || !run.FinishedAt.Before(until) || !spendAutomationMatches(req, run.AutomationID) {
+		if run.FinishedAt.Before(from) || !run.FinishedAt.Before(until) || !metricAutomationMatches(req, run.AutomationID) {
 			continue
 		}
 		if requiresTask && (run.TaskID == nil || tasks[*run.TaskID] == nil) {
@@ -139,7 +173,7 @@ func buildSpendPeriod(data *models.FactorySpendData, from, until time.Time, req 
 		if task != nil && (inPeriod || usage.Date < p.Days[0].Date) {
 			p.addTaskCost(task, day, usage.ModelMicros+usage.ComputeMicros)
 		}
-		if inPeriod && spendAutomationMatches(req, usage.AutomationID) {
+		if inPeriod && metricAutomationMatches(req, usage.AutomationID) {
 			p.addUsage(usage, task, day)
 		}
 	}
@@ -157,10 +191,6 @@ func buildSpendPeriod(data *models.FactorySpendData, from, until time.Time, req 
 	return p.FactorySpendPeriod
 }
 
-func spendAutomationMatches(req *pb.DescribeFactorySpendRequest, id uuid.UUID) bool {
-	return len(req.AutomationIds) == 0 || slices.Contains(req.AutomationIds, id.String())
-}
-
 // A finished run can have no cost. A charge can arrive before a run finishes.
 func (p *spendPeriod) linkedTasks(data *models.FactorySpendData, req *pb.DescribeFactorySpendRequest) map[uuid.UUID]bool {
 	if len(req.AutomationIds) == 0 {
@@ -169,13 +199,13 @@ func (p *spendPeriod) linkedTasks(data *models.FactorySpendData, req *pb.Describ
 	linked := make(map[uuid.UUID]bool)
 	for _, run := range data.Runs {
 		_, inPeriod := p.dayIndex[run.FinishedAt.UTC().Format(time.DateOnly)]
-		if inPeriod && run.TaskID != nil && spendAutomationMatches(req, run.AutomationID) {
+		if inPeriod && run.TaskID != nil && metricAutomationMatches(req, run.AutomationID) {
 			linked[*run.TaskID] = true
 		}
 	}
 	for _, usage := range data.Usage {
 		_, inPeriod := p.dayIndex[usage.Date]
-		if inPeriod && usage.TaskID != nil && spendAutomationMatches(req, usage.AutomationID) {
+		if inPeriod && usage.TaskID != nil && metricAutomationMatches(req, usage.AutomationID) {
 			linked[*usage.TaskID] = true
 		}
 	}
@@ -228,11 +258,7 @@ func (p *spendPeriod) selectTasks(data *models.FactorySpendData, from, until tim
 		if linked != nil && !linked[task.ID] {
 			continue
 		}
-		owner, _ := spendOwner(task)
-		if len(req.OwnerIds) > 0 && !slices.Contains(req.OwnerIds, owner) {
-			continue
-		}
-		if len(req.Labels) > 0 && !slices.ContainsFunc(task.Labels, func(label string) bool { return slices.Contains(req.Labels, label) }) {
+		if !metricTaskMatches(req, task.OwnerID, task.Labels) {
 			continue
 		}
 
@@ -278,7 +304,7 @@ func (p *spendPeriod) addTaskCost(task *spendTask, day int, amount int64) {
 }
 
 func (p *spendPeriod) taskRows(task *models.FactorySpendTask) []*pb.FactorySpendRow {
-	id, name := spendOwner(task)
+	id, name := metricOwner(task.OwnerID, task.OwnerName)
 	owner := p.people.get(id, name, len(p.Days))
 	owner.AvatarUrl = task.OwnerAvatarURL
 	source := cmp.Or(task.Source, "Unknown source")

@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  factoriesDescribeFactoryHealth,
   factoriesDescribeFactorySpend,
+  type FactoriesFactoryHealthPeriod,
   type FactoriesFactorySpendOption,
   type FactoriesFactorySpendPeriod,
 } from "@/api-client";
@@ -12,8 +14,9 @@ import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { EmptyMetrics, MetricsComparison, MetricsLayout } from "./MetricsLayout";
 import { offsetDay } from "./metricsReport";
+import { HealthPanels } from "./HealthPanels";
 import { SpendPanels } from "./SpendPanels";
-import { useMetricsParams, type Filter } from "./useMetricsNavigation";
+import { liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
 
@@ -21,7 +24,7 @@ function validDay(day: string | null): day is string {
   return !!day && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) && offsetDay(day, 0) === day;
 }
 
-function spendRange(params: URLSearchParams, today: string) {
+function metricsRange(params: URLSearchParams, today: string) {
   const from = params.get("from");
   const to = params.get("to");
   if (validDay(from) && validDay(to) && from <= to && to <= today && from >= offsetDay(to, 1 - maxDays)) {
@@ -30,7 +33,7 @@ function spendRange(params: URLSearchParams, today: string) {
   return { from: offsetDay(today, -29), to: today };
 }
 
-function spendFilter(
+function metricsFilter(
   key: Filter["key"],
   title: string,
   selected: string[],
@@ -44,85 +47,108 @@ function spendFilter(
   return { key, title, options, selected };
 }
 
-function useWorkspaceSpend() {
+function useWorkspaceMetrics() {
   const { organizationId, factoryId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
   const { params, update } = useMetricsParams();
+  const [health, spend] = liveViews;
+  const view = params.get("view") === health.id ? health : spend;
   const asOf = new Date().toISOString().slice(0, 10);
-  const { from, to } = spendRange(params, asOf);
+  const { from, to } = metricsRange(params, asOf);
   const selected = (key: Filter["key"]) => [...new Set(params.getAll(key).filter(Boolean))];
   const labels = labelsEnabled ? selected("label") : [];
   const automationIds = selected("automation");
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
   const result = useQuery({
-    queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), "spend", labelsEnabled, query],
+    queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), view.id, labelsEnabled, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
-      const response = await factoriesDescribeFactorySpend(
-        withOrganizationHeader({ organizationId, path: { factoryId }, query, signal }),
-      );
-      return response.data;
+      const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });
+      if (view.id === "health") {
+        const response = await factoriesDescribeFactoryHealth(options);
+        return { view: view.id, ...response.data } as const;
+      }
+      const response = await factoriesDescribeFactorySpend(options);
+      return { view: view.id, ...response.data } as const;
     },
     // Keep the filter menu open across selections within the same workspace.
     placeholderData: (previous, previousQuery) => {
       const key = previousQuery?.queryKey;
-      if (key?.[1] === organizationId && key[2] === factoryId && key[4] === labelsEnabled) return previous;
+      if (key?.[1] === organizationId && key[2] === factoryId && key[3] === view.id && key[4] === labelsEnabled)
+        return previous;
     },
   });
 
   const filters = [
-    ...(labelsEnabled ? [spendFilter("label", "Labels", labels, result.data?.labels)] : []),
-    spendFilter("automation", "Automations", automationIds, result.data?.automations),
-    spendFilter("owner", "People", ownerIds, result.data?.owners),
+    ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, result.data?.labels)] : []),
+    metricsFilter("automation", "Automations", automationIds, result.data?.automations),
+    metricsFilter("owner", "People", ownerIds, result.data?.owners),
   ];
-  const navigation = { asOf, maxDays, filters, update, report: { start: from, end: to } };
-  return { navigation, labelsEnabled, result };
+  const navigation = { view, views: liveViews, asOf, maxDays, filters, update, report: { start: from, end: to } };
+  return { navigation, labelsEnabled, result, query };
 }
 
-function hasActivity(period: FactoriesFactorySpendPeriod) {
+function hasHealthActivity(period: FactoriesFactoryHealthPeriod) {
+  return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
+}
+
+function hasSpendActivity(period: FactoriesFactorySpendPeriod) {
   return Boolean(
     period.taskCount || period.automations?.length || Number(period.modelMicros) || Number(period.computeMicros),
   );
 }
 
-function SpendResult({ result, labelsEnabled }: ReturnType<typeof useWorkspaceSpend>) {
-  const { current, previous } = result.data ?? {};
-  if (!current || result.isError) {
+function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
+  const report = result.data;
+  if (!report?.current || result.isError) {
     return (
       <section role="alert" className={`${factoryCardClassName} space-y-3 py-16 text-center`}>
-        <p className="text-sm">SuperPlane could not load workspace spend.</p>
+        <p className="text-sm">SuperPlane could not load workspace metrics.</p>
         <Button size="sm" variant="outline" onClick={() => void result.refetch()}>
           Try again
         </Button>
       </section>
     );
   }
-  if (!hasActivity(current)) return <EmptyMetrics />;
-  const start = previous?.days?.[0]?.date;
-  const end = previous?.days?.at(-1)?.date;
+
+  const active = report.view === "health" ? hasHealthActivity(report.current) : hasSpendActivity(report.current);
+  if (!active) return <EmptyMetrics />;
+
+  const days = report.previous?.days ?? [];
+  const start = days[0]?.date;
+  const end = days.at(-1)?.date;
   return (
     <>
-      <SpendPanels current={current} previous={previous} labelsEnabled={labelsEnabled} />
+      {report.view === "health" ? (
+        <HealthPanels
+          key={JSON.stringify(query)}
+          current={report.current}
+          previous={report.previous}
+          labelsEnabled={labelsEnabled}
+        />
+      ) : (
+        <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />
+      )}
       {start && end && <MetricsComparison start={start} end={end} />}
     </>
   );
 }
 
-export function LiveSpend() {
-  const spend = useWorkspaceSpend();
-  const loading = spend.result.isPending || spend.result.isPlaceholderData;
+export function LiveMetrics() {
+  const metrics = useWorkspaceMetrics();
+  const loading = metrics.result.isPending || metrics.result.isPlaceholderData;
   return (
-    <MetricsLayout navigation={spend.navigation}>
+    <MetricsLayout navigation={metrics.navigation}>
       {loading && (
         <div role="status" className="py-24 text-center text-sm text-muted-foreground">
-          Loading spend…
+          Loading metrics…
         </div>
       )}
-      {/* Keep the grouping and ranking selection, but hide stale totals while filters change. */}
+      {/* Keep Spend selections but hide stale totals while filters change. */}
       <div className="space-y-4" hidden={loading}>
-        {!spend.result.isPending && <SpendResult {...spend} />}
+        {!metrics.result.isPending && <MetricsResult {...metrics} />}
       </div>
     </MetricsLayout>
   );

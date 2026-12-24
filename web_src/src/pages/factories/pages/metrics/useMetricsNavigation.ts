@@ -3,11 +3,15 @@ import { useSearchParams } from "react-router";
 import { buildAssigneeFilterOptions, type WorkOrderFilterOption } from "../../lib/workOrderFilterOptions";
 import { offsetDay, reportForPeriod, sampleDays, type MetricsSnapshot } from "./metricsReport";
 
-export const views = [
-  { id: "overview", label: "Overview", tooltip: "See results, costs, and issues together" },
-  { id: "velocity", label: "Velocity", tooltip: "See what the workspace produced" },
+export const liveViews = [
   { id: "health", label: "Health", tooltip: "Find delays and failed runs" },
   { id: "spend", label: "Spend", tooltip: "See where the workspace spent money" },
+] as const;
+
+const views = [
+  { id: "overview", label: "Overview", tooltip: "See results, costs, and issues together" },
+  { id: "velocity", label: "Velocity", tooltip: "See what the workspace produced" },
+  ...liveViews,
 ] as const;
 
 export type MetricView = (typeof views)[number]["id"];
@@ -75,13 +79,14 @@ export function useMetricsNavigation(snapshot: MetricsSnapshot, labelsEnabled: b
       ? reportForPeriod(snapshot, days, scope, previousEnd)
       : undefined;
 
-  return { view, report, previous, asOf: snapshot.asOf, filters, update };
+  return { view, views, report, previous, asOf: snapshot.asOf, filters, update };
 }
 
 export type Navigation = {
   asOf: string;
   report: { start: string; end: string };
-  view?: (typeof views)[number];
+  view: (typeof views)[number];
+  views: readonly (typeof views)[number][];
   filters: Filter[];
   update: ReturnType<typeof useMetricsParams>["update"];
   maxDays?: number;

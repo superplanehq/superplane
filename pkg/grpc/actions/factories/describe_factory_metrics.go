@@ -13,13 +13,57 @@ import (
 	"gorm.io/gorm"
 )
 
+func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
+	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadHealth)
+	if err != nil {
+		return nil, err
+	}
+	return buildFactoryHealthReport(window.data, window.from, window.until, window.now, req), nil
+}
+
 func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
-	const message = "failed to describe workspace spend"
+	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadSpend)
+	if err != nil {
+		return nil, err
+	}
+	report := buildFactorySpendReport(window.data, window.from, window.until, req)
+	if !window.labelsEnabled {
+		report.Labels = nil
+		report.Current.Labels = nil
+		report.Previous.Labels = nil
+	}
+	return report, nil
+}
+
+type factoryMetricsRequest interface {
+	GetFactoryId() string
+	GetFrom() string
+	GetTo() string
+	GetLabels() []string
+	GetOwnerIds() []string
+	GetAutomationIds() []string
+}
+
+type factoryMetricsWindow[T any] struct {
+	data          *T
+	from, until   time.Time
+	now           time.Time
+	labelsEnabled bool
+}
+
+func loadFactoryMetrics[T any](
+	ctx context.Context,
+	organizationID string,
+	req factoryMetricsRequest,
+	load func(*models.Factory, *gorm.DB, time.Time, time.Time, bool) (*T, error),
+) (*factoryMetricsWindow[T], error) {
+	const message = "failed to describe workspace metrics"
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	from, until, err := factorySpendDates(req.GetFrom(), req.GetTo(), time.Now())
+	now := time.Now().UTC()
+	from, until, err := factoryMetricsDates(req.GetFrom(), req.GetTo(), now)
 	if err != nil {
 		return nil, err
 	}
@@ -44,26 +88,20 @@ func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.De
 	// Read both periods from one snapshot so a run that finishes during
 	// the request cannot change the totals between queries.
 	previousFrom := from.Add(-until.Sub(from))
-	var data *models.FactorySpendData
+	var data *T
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var loadErr error
-		data, loadErr = factory.LoadSpend(tx, previousFrom, until, labelsEnabled)
+		data, loadErr = load(factory, tx, previousFrom, until, labelsEnabled)
 		return loadErr
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	report := buildFactorySpendReport(data, from, until, req)
-	if !labelsEnabled {
-		report.Labels = nil
-		report.Current.Labels = nil
-		report.Previous.Labels = nil
-	}
-	return report, nil
+	return &factoryMetricsWindow[T]{data: data, from: from, until: until, now: now, labelsEnabled: labelsEnabled}, nil
 }
 
 // Convert inclusive UTC dates to a half-open time window for ledger queries.
-func factorySpendDates(start, end string, now time.Time) (time.Time, time.Time, error) {
+func factoryMetricsDates(start, end string, now time.Time) (time.Time, time.Time, error) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	if start == "" && end == "" {
 		return today.AddDate(0, 0, 1-usagePeriodDaysDefault), today.AddDate(0, 0, 1), nil

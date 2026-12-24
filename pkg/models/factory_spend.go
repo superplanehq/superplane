@@ -58,20 +58,13 @@ type FactorySpendRun struct {
 // LoadSpend reads [from, until) in UTC. Task balances before from let the
 // report calculate lifetime cost without reading every historical charge.
 func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactorySpendData, error) {
-	args := map[string]any{
-		"organization": f.OrganizationID, "workspace": f.ID,
-		"start": from.UTC(), "end": until.UTC(), "labels": includeLabels,
-		"status": factory.EventTypeOrderStatusUpdated, "closed": FactoryWorkOrderStateClosed,
-		"model": UsageKindModel, "compute": UsageKindCompute,
-		"finished": CanvasRunStateFinished, "failed": CanvasRunResultFailed,
-		"maxDepth": maxFactoryExecutionRunAncestors - 1,
-	}
+	args := f.metricArgs(from, until, includeLabels)
 
 	data := &FactorySpendData{}
 	if err := tx.Raw(factorySpendUsageSQL, args).Scan(&data.Usage).Error; err != nil {
 		return nil, fmt.Errorf("read workspace charges: %w", err)
 	}
-	if err := tx.Raw(factorySpendRunsSQL, args).Scan(&data.Runs).Error; err != nil {
+	if err := tx.Raw(factoryMetricRunsSQL+" ORDER BY r.finished_at DESC, r.id DESC", args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace runs: %w", err)
 	}
 	tasks, err := f.spendTasks(tx, args)
@@ -79,23 +72,42 @@ func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bo
 		return nil, fmt.Errorf("read workspace spend tasks: %w", err)
 	}
 	data.Tasks = tasks
+	data.Automations, err = f.metricAutomations(tx, from)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[string]any {
+	return map[string]any{
+		"organization": f.OrganizationID, "workspace": f.ID,
+		"start": from.UTC(), "end": until.UTC(), "labels": includeLabels,
+		"status": factory.EventTypeOrderStatusUpdated, "closed": FactoryWorkOrderStateClosed,
+		"model": UsageKindModel, "compute": UsageKindCompute,
+		"finished": CanvasRunStateFinished, "failed": CanvasRunResultFailed,
+		"maxDepth": maxFactoryExecutionRunAncestors - 1,
+	}
+}
+
+func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time) (map[uuid.UUID]string, error) {
 	var automations []struct {
 		ID   uuid.UUID
 		Name string
 	}
 	// Keep historical names when an automation was deleted during the period.
-	err = tx.Table("workflows").Select(`id, CASE WHEN deleted_at IS NULL THEN name
+	err := tx.Table("workflows").Select(`id, CASE WHEN deleted_at IS NULL THEN name
 		ELSE regexp_replace(name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS name`).
 		Where("organization_id = ? AND factory_id = ?", f.OrganizationID, f.ID).
 		Where("deleted_at IS NULL OR deleted_at >= ?", from.UTC()).Scan(&automations).Error
 	if err != nil {
 		return nil, fmt.Errorf("read workspace automations: %w", err)
 	}
-	data.Automations = make(map[uuid.UUID]string, len(automations))
+	names := make(map[uuid.UUID]string, len(automations))
 	for _, automation := range automations {
-		data.Automations[automation.ID] = automation.Name
+		names[automation.ID] = automation.Name
 	}
-	return data, nil
+	return names, nil
 }
 
 // Aggregate before joining task metadata. Tasks can have multiple labels
@@ -130,15 +142,15 @@ GROUP BY 1, 2, 3, 4
 
 // Runs can complete without a charge. Attribute each run once to its
 // initiating task, or the first task it created or attached to.
-const factorySpendRunsSQL = `
+const factoryMetricRunsSQL = `
 WITH finished AS (
-	SELECT r.id, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
+	SELECT r.id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
 	FROM workflows w
 	JOIN workflow_runs r ON r.workflow_id = w.id
 	WHERE w.organization_id = @organization AND w.factory_id = @workspace
 		AND r.state = @finished AND r.finished_at >= @start AND r.finished_at < @end
 ), executions AS (
-	SELECT DISTINCT ON (x.run_id) x.run_id, x.work_order_id
+	SELECT DISTINCT ON (x.run_id) x.run_id, x.work_order_id, x.failure_reason
 	FROM factory_work_order_executions x
 	JOIN finished r ON r.id = x.run_id
 	WHERE x.organization_id = @organization AND x.factory_id = @workspace
@@ -152,6 +164,7 @@ WITH finished AS (
 	ORDER BY e.canvas_run_id, e.occurred_at, e.id
 )
 SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed AS failed,
+	r.created_at AS started_at, r.result, x.failure_reason,
 	COALESCE(
 		x.work_order_id, c.work_order_id, NULLIF(r.task, '')::uuid, pr.work_order_id, ref.work_order_id,
 		(SELECT o.id FROM factory_work_orders o
@@ -167,7 +180,6 @@ LEFT JOIN factory_pull_request_runs p ON p.run_id = r.id
 LEFT JOIN factory_pull_requests pr ON pr.id = p.pull_request_id
 	AND pr.organization_id = @organization AND pr.factory_id = @workspace
 LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
-ORDER BY r.finished_at DESC, r.id DESC
 `
 
 type factorySpendTaskRow struct {
@@ -204,6 +216,22 @@ func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTa
 	return tasks, nil
 }
 
+const metricTaskLabelsSQL = `
+	CASE WHEN @labels AND t.labels_revision > 0 THEN (
+		SELECT json_agg(l.name ORDER BY l.normalized_name)
+		FROM factory_work_order_labels m
+		JOIN factory_task_labels l ON l.id = m.label_id AND l.factory_id = m.factory_id
+		WHERE m.work_order_id = t.id AND m.factory_id = @workspace
+	) END AS labels`
+
+const metricTaskOwnerSQL = `
+LEFT JOIN LATERAL (
+	SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name
+	FROM factory_work_order_assignees a
+	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization AND u.deleted_at IS NULL
+	WHERE a.work_order_id = t.id ORDER BY a.created_at, a.user_id LIMIT 1
+) owner ON TRUE`
+
 // Read the last transition as of the cutoff. A later edit of a closed
 // task must not extend its lifetime. Late charges still need task metadata.
 const factorySpendTasksSQL = `
@@ -231,12 +259,7 @@ SELECT t.id, t.created_at, t.closed_at, t.closed_gaps, t.origin_url, t.mcp_clien
 	CASE WHEN w.deleted_at IS NULL THEN w.name
 		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS automation,
 	i.source AS intake, owner.id AS owner_id, owner.name AS owner_name,
-	CASE WHEN @labels AND t.labels_revision > 0 THEN (
-		SELECT json_agg(l.name ORDER BY l.normalized_name)
-		FROM factory_work_order_labels m
-		JOIN factory_task_labels l ON l.id = m.label_id AND l.factory_id = m.factory_id
-		WHERE m.work_order_id = t.id AND m.factory_id = @workspace
-	) END AS labels,
+	` + metricTaskLabelsSQL + `,
 	COALESCE((
 		SELECT SUM(e.cost_micros) FROM workspace_usage_events e
 		WHERE e.work_order_id = t.id AND e.organization_id = @organization
@@ -246,12 +269,7 @@ FROM tasks t
 LEFT JOIN workflow_runs r ON r.id = t.source_run_id
 LEFT JOIN workflows w ON w.id = r.workflow_id AND w.factory_id = @workspace AND w.organization_id = @organization
 LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace AND i.organization_id = @organization
-LEFT JOIN LATERAL (
-	SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name
-	FROM factory_work_order_assignees a
-	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization AND u.deleted_at IS NULL
-	WHERE a.work_order_id = t.id ORDER BY a.created_at, a.user_id LIMIT 1
-) owner ON TRUE
+` + metricTaskOwnerSQL + `
 WHERE (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
 	OR EXISTS (
 		SELECT 1 FROM workspace_usage_events e

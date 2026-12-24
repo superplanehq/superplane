@@ -8,7 +8,7 @@ import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { MetricCards } from "./MetricCards";
 import { MetricsOverview } from "./MetricsOverview";
 import { MetricsDetails, MetricsWork, type Inspection } from "./MetricsWork";
-import { formatRate, formatSpend, type MetricsReport, type MetricsSnapshot } from "./metricsReport";
+import { type MetricsReport, type MetricsSnapshot } from "./metricsReport";
 
 const columns = "grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[1.42fr_1fr]";
 
@@ -72,46 +72,6 @@ function velocityCards(report: MetricsReport, previous?: MetricsReport) {
   ] as const;
 }
 
-function healthCards(report: MetricsReport, previous?: MetricsReport) {
-  const success = {
-    name: "Run success rate",
-    metric: "successRate",
-    value: report.successRate,
-    display: report.successRate === null ? "—" : formatRate(report.successRate),
-    previous: previous?.successRate ?? null,
-    better: "up",
-    color: "var(--color-emerald-500)",
-  } as const;
-  const failedCost = {
-    name: "Spend on failed runs",
-    metric: "failedSpend",
-    value: report.failedSpend,
-    display: formatSpend(report.failedSpend),
-    previous: previous?.failedSpend ?? null,
-    better: "down",
-    color: "var(--color-indigo-400)",
-  } as const;
-  if (report.runsOnly) return [success, failedRunsCard(report, previous), failedCost];
-  const affected = {
-    name: "Tasks with failed runs",
-    metric: "affectedTasks",
-    value: report.affectedTasks,
-    previous: previous?.affectedTasks ?? null,
-    better: "down",
-    color: "var(--color-rose-400)",
-  } as const;
-  const waiting = {
-    name: "Median wait time",
-    metric: "waiting",
-    value: report.waiting,
-    display: report.waiting === null ? "—" : formatCompactDuration(report.waiting * 60_000) || "0m",
-    previous: previous?.waiting ?? null,
-    better: "down",
-    color: "var(--color-amber-500)",
-  } as const;
-  return [success, affected, failedCost, waiting];
-}
-
 export function MetricsDashboard({ snapshot, sample = false }: { snapshot: MetricsSnapshot; sample?: boolean }) {
   const { organizationId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
@@ -127,9 +87,6 @@ export function MetricsDashboard({ snapshot, sample = false }: { snapshot: Metri
           {view.id === "overview" && <MetricsOverview report={report} previous={previous} />}
           {view.id === "velocity" && (
             <MetricCards metrics={velocityCards(report, previous)} days={report.days} runCount={report.runs.length} />
-          )}
-          {view.id === "health" && (
-            <MetricCards metrics={healthCards(report, previous)} days={report.days} runCount={report.runs.length} />
           )}
           <MetricsWork
             previous={previous}

@@ -19,9 +19,9 @@ import { UNASSIGNED_FILTER_VALUE } from "../../lib/workOrderListModel";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { MENU_ITEM_CLASSNAME, MENU_LABEL_CLASSNAME } from "../../workOrders/header/menuStyles";
 import { MetricsDateRange } from "./MetricsDateRange";
-import { views, type Filter, type Navigation } from "./useMetricsNavigation";
+import type { Filter, Navigation } from "./useMetricsNavigation";
 
-function ViewControl({ view, update }: Required<Pick<Navigation, "view" | "update">>) {
+function ViewControl({ view, views, update }: Pick<Navigation, "view" | "views" | "update">) {
   const changeView = (id: string) => update({ view: [id] });
   if (!useIsMobile()) {
     return <ScopePills value={view.id} onChange={changeView} options={views} testIdPrefix="metrics-view" />;
@@ -100,7 +100,7 @@ export function MetricsNavigation({ navigation }: { navigation: Navigation }) {
   const count = filters.reduce((sum, filter) => sum + filter.selected.length, 0);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {navigation.view && <ViewControl view={navigation.view} update={update} />}
+      <ViewControl view={navigation.view} views={navigation.views} update={update} />
       {available.length > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

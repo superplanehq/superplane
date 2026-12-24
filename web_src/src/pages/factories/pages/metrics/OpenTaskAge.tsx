@@ -3,10 +3,10 @@ import { Button } from "@/components/ui/button";
 import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import { dateLabel, elapsedMinutes, formatCount, offsetDay, type MetricsReport } from "./metricsReport";
+import { dateLabel, formatCount } from "./metricsReport";
+import type { HealthReport } from "./healthReport";
 
-function openWork(report: MetricsReport) {
-  const cutoff = offsetDay(report.end, 1);
+function openWork(report: HealthReport) {
   const ages = [
     { label: "Under 1 day", color: "bg-sky-400", count: 0 },
     { label: "1–3 days", color: "bg-indigo-400", count: 0 },
@@ -14,11 +14,11 @@ function openWork(report: MetricsReport) {
   ];
   const groups = new Map<string, { reason: string; count: number; oldest: number }>();
   for (const task of report.open) {
-    const minutes = elapsedMinutes(task, cutoff) ?? 0;
+    const minutes = task.ageMinutes ?? 0;
     const days = minutes / 1440;
     const bucket = days < 1 ? 0 : days < 3 ? 1 : 2;
     ages[bucket].count++;
-    const reason = task.waitingFor ?? "No recorded reason";
+    const reason = task.waitingFor || "No recorded reason";
     const row = groups.get(reason) ?? { reason, count: 0, oldest: 0 };
     row.count++;
     row.oldest = Math.max(row.oldest, minutes);
@@ -27,7 +27,7 @@ function openWork(report: MetricsReport) {
   return { ages, rows: [...groups.values()].sort((a, b) => b.oldest - a.oldest) };
 }
 
-export function OpenTaskAge({ report, onViewAll }: { report: MetricsReport; onViewAll: () => void }) {
+export function OpenTaskAge({ report, onViewAll }: { report: HealthReport; onViewAll: () => void }) {
   const { ages, rows } = openWork(report);
   return (
     <section className={cn(factoryCardClassName, "flex min-w-0 flex-col px-5 py-4")}>

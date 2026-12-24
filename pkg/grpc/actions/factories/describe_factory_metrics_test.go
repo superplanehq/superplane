@@ -59,16 +59,59 @@ func TestDescribeFactorySpend(t *testing.T) {
 	require.Empty(t, report.Previous.Labels)
 }
 
-func TestFactorySpendDates(t *testing.T) {
+func TestDescribeFactoryHealth(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	req := &pb.DescribeFactoryHealthRequest{FactoryId: factory.ID.String()}
+	_, err = DescribeFactoryHealth(t.Context(), org.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	for _, label := range []string{"Security", "Tests"} {
+		task, err := factory.CreateWorkOrder(db, label+" issue", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		_, err = task.UpdateLabels(db, []string{label}, nil, models.TaskLabelActor{UserID: r.User})
+		require.NoError(t, err)
+		_, err = task.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen, Actor: &r.User})
+		require.NoError(t, err)
+	}
+
+	req.Labels = []string{"Security"}
+	report, err := DescribeFactoryHealth(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Labels, 2)
+	require.Len(t, report.Current.OpenTasks, 1)
+	require.Equal(t, "Security issue", report.Current.OpenTasks[0].Title)
+	require.Equal(t, req.Labels, report.Current.OpenTasks[0].Labels)
+	require.False(t, report.Previous.HasTaskActivity)
+
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	_, err = DescribeFactoryHealth(t.Context(), org.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	req.Labels = nil
+	report, err = DescribeFactoryHealth(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Empty(t, report.Labels)
+	require.Len(t, report.Current.OpenTasks, 2)
+	for _, task := range report.Current.OpenTasks {
+		require.Empty(t, task.Labels)
+	}
+}
+
+func TestFactoryMetricsDates(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }
 	for _, dates := range [][2]string{
 		{"", day(0)}, {day(-1), ""}, {"invalid", day(0)}, {day(0), day(-1)}, {day(-90), day(0)}, {day(0), day(1)},
 	} {
-		_, _, err := factorySpendDates(dates[0], dates[1], today)
+		_, _, err := factoryMetricsDates(dates[0], dates[1], today)
 		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err), dates)
 	}
-	from, until, err := factorySpendDates(day(-100), day(-11), today)
+	from, until, err := factoryMetricsDates(day(-100), day(-11), today)
 	require.NoError(t, err)
 	require.Equal(t, day(-100), from.Format(time.DateOnly))
 	require.Equal(t, day(-10), until.Format(time.DateOnly))

@@ -34,7 +34,6 @@ export function MetricsLayout({
         className="mx-0 max-w-none px-0 pt-0 pb-5 [&_.workspace-page-title]:font-semibold max-lg:[&>div:first-child]:flex-col max-lg:[&>div:first-child>div]:max-w-full"
         subtitle={
           <span className="text-[13px]">
-            {!navigation.view && "Spend · "}
             {factory?.name} · {dateLabel(start)} – {dateLabel(end, true)} UTC
           </span>
         }

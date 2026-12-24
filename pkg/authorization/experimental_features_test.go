@@ -313,13 +313,22 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	}
 }
 
-func TestFactorySpendRequiresMetricsAndTaskRead(t *testing.T) {
+func TestFactoryMetricsRequireFeatureAndTaskRead(t *testing.T) {
+	for _, report := range []string{"spend", "health"} {
+		t.Run(report, func(t *testing.T) {
+			checkFactoryMetricsAccess(t, report)
+		})
+	}
+}
+
+func checkFactoryMetricsAccess(t *testing.T, report string) {
+	t.Helper()
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	t.Cleanup(clearOrganizationPermissionCacheForTest)
-	org, err := models.CreateOrganization("spend-auth-"+uuid.NewString()[:8], "")
+	org, err := models.CreateOrganization("metrics-auth-"+uuid.NewString()[:8], "")
 	require.NoError(t, err)
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/spend"}
+	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/" + report}
 	authorize := func(permission string) codes.Code {
 		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
 		_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request, route, nil)
