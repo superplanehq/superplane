@@ -1,24 +1,35 @@
+//go:build linux
+
 package e2e
 
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	"golang.org/x/sys/unix"
 	"gorm.io/gorm"
 )
 
 func TestCLISignInRenewalLifecycle(t *testing.T) {
 	steps := &cliSetupSteps{t: t, session: ctx.NewSession(t), dir: t.TempDir()}
-	steps.signInWithoutMemberships()
+	renewal := steps.proxyCLIRenewal()
+	steps.signInWithoutMemberships(renewal.url)
 	steps.ageCLICredentials(30)
-	steps.runConcurrentRenewalCommands()
+	steps.runConcurrentRenewalCommands(renewal)
 	for range 6 {
 		steps.ageCLICredentials(30)
 		steps.requireCLIIdentity()
@@ -60,24 +71,80 @@ func (s *cliSetupSteps) ageCLICredentials(days int) {
 	require.NoError(s.t, os.WriteFile(files[0], raw, 0o600))
 }
 
-func (s *cliSetupSteps) runConcurrentRenewalCommands() {
+type cliRenewalBarrier struct {
+	url       string
+	arrived   chan struct{}
+	release   chan struct{}
+	refreshes atomic.Int32
+}
+
+func (s *cliSetupSteps) proxyCLIRenewal() *cliRenewalBarrier {
 	s.t.Helper()
-	first, second := s.cli("whoami"), s.cli("whoami")
-	var firstOutput, secondOutput bytes.Buffer
-	first.Stdout, first.Stderr = &firstOutput, &firstOutput
-	second.Stdout, second.Stderr = &secondOutput, &secondOutput
-	require.NoError(s.t, first.Start())
-	require.NoError(s.t, second.Start())
-	firstErr, secondErr := first.Wait(), second.Wait()
-	require.NoError(s.t, firstErr, firstOutput.String())
-	require.NoError(s.t, secondErr, secondOutput.String())
+	target, err := url.Parse(s.session.BaseURL)
+	require.NoError(s.t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	barrier := &cliRenewalBarrier{arrived: make(chan struct{}), release: make(chan struct{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cliauth.RefreshPath && barrier.refreshes.Add(1) == 1 {
+			close(barrier.arrived)
+			select {
+			case <-barrier.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	s.t.Cleanup(server.Close)
+	barrier.url = server.URL
+	return barrier
+}
+
+func (s *cliSetupSteps) runConcurrentRenewalCommands(barrier *cliRenewalBarrier) {
+	s.t.Helper()
+	start := func() (*exec.Cmd, *bytes.Buffer) {
+		command := s.cli("whoami")
+		output := new(bytes.Buffer)
+		command.Stdout, command.Stderr = output, output
+		require.NoError(s.t, command.Start())
+		s.t.Cleanup(func() {
+			if command.ProcessState == nil {
+				_ = command.Process.Kill()
+				_ = command.Wait()
+			}
+		})
+		return command, output
+	}
+	first, firstOutput := start()
+	select {
+	case <-barrier.arrived:
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("the first CLI process did not send a refresh request")
+	}
+
+	// Watch after the first process has entered refresh. The next open shows
+	// that the second process reached renewal before the first saved its result.
+	locks, err := filepath.Glob(filepath.Join(s.dir, ".credential-*.lock"))
+	require.NoError(s.t, err)
+	require.Len(s.t, locks, 1)
+	watch, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	require.NoError(s.t, err)
+	defer unix.Close(watch)
+	_, err = unix.InotifyAddWatch(watch, locks[0], unix.IN_OPEN)
+	require.NoError(s.t, err)
+	second, secondOutput := start()
+	require.Eventually(s.t, func() bool {
+		var event [unix.SizeofInotifyEvent]byte
+		n, _ := unix.Read(watch, event[:])
+		return n > 0 || barrier.refreshes.Load() > 1
+	}, 5*time.Second, 10*time.Millisecond, "the second CLI process did not reach renewal")
+	close(barrier.release)
+
+	require.NoError(s.t, first.Wait(), firstOutput.String())
+	require.NoError(s.t, second.Wait(), secondOutput.String())
 	require.Contains(s.t, firstOutput.String(), s.session.Account.Email)
 	require.Contains(s.t, secondOutput.String(), s.session.Account.Email)
-	var pairs int64
-	db := database.DB(s.t.Context())
-	sessions := db.Model(&models.CLIDeviceSession{}).Select("id").Where("account_id = ?", s.session.Account.ID)
-	require.NoError(s.t, db.Model(&models.CLIRefreshToken{}).Where("session_id IN (?)", sessions).Count(&pairs).Error)
-	require.EqualValues(s.t, 2, pairs, "the two processes must share a single renewal")
+	require.EqualValues(s.t, 1, barrier.refreshes.Load(), "the two processes must share a single refresh request")
 }
 
 func (s *cliSetupSteps) requireCLIIdentity() {

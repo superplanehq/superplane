@@ -61,9 +61,9 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	require.NoError(t, db.Model(device).Updates(map[string]any{
 		"renewable": true, "session_started_at": time.Now().Add(-authentication.AccountSessionMaxAge() - time.Hour),
 	}).Error)
-	requireCLIMembership(t, f, cliRequest)
 	conn.Enforcement, conn.AllowOwnerBypass = models.SSOEnforcementRequired, false
 	require.NoError(t, conn.Save(db))
+	requireCLIMembership(t, f, cliRequest)
 	current := f.service.Now
 	adapterClock := f.service.adapter.Now
 	f.service.Now = func() time.Time { return time.Now().Add(time.Duration(conn.MaxSessionAgeSeconds+1) * time.Second) }
@@ -86,6 +86,7 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 
 	conn.IDPLogoutEnabled = true
 	require.NoError(t, conn.Save(database.Conn()))
+	requireCLIMembership(t, f, cliRequest)
 	logoutToken := signLogoutToken(t, fake, jwtLib.MapClaims{
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	})

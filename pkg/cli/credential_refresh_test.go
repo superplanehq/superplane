@@ -126,6 +126,7 @@ func TestDeviceClientRenewsOnLaterRequestWithKeychain(t *testing.T) {
 	keyring.MockInit()
 	t.Cleanup(keyring.MockRestore)
 	initial := cliauth.NewSecret(cliauth.CredentialPrefix)
+	var replacement atomic.Pointer[string]
 	var refreshes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -136,10 +137,15 @@ func TestDeviceClientRenewsOnLaterRequestWithKeychain(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			replacement.Store(&exchange.NextAccessToken)
 			_ = json.NewEncoder(w).Encode(cliauth.TokenGrant{AccessToken: exchange.NextAccessToken, RefreshToken: exchange.NextRefreshToken, ExpiresIn: 28800, RefreshExpiresIn: 15552000})
 			return
 		}
-		if usedInitial := r.Header.Get("Authorization") == "Bearer "+initial; usedInitial != (refreshes.Load() == 0) {
+		expected := initial
+		if issued := replacement.Load(); issued != nil {
+			expected = *issued
+		}
+		if r.Header.Get("Authorization") != "Bearer "+expected {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
