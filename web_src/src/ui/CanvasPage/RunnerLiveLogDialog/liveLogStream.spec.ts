@@ -317,6 +317,107 @@ describe("LiveLogStream polling", () => {
   });
 });
 
+describe("LiveLogStream cancellation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["session request", "log request", "log body", "signed log request"])(
+    "stops quietly during a %s",
+    async (phase) => {
+      let markPending!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        markPending = resolve;
+      });
+      const abortableRequest = (_url: string, { signal }: { signal: AbortSignal }) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          markPending();
+        });
+      const fetchMock = vi.fn();
+      if (phase !== "session request") {
+        fetchMock.mockResolvedValueOnce(Response.json({ stream_url: "/runner-logs" }));
+      }
+      if (phase === "signed log request") {
+        fetchMock.mockResolvedValueOnce(
+          new Response(null, {
+            headers: {
+              "X-SuperPlane-Log-State": "archived",
+              "X-SuperPlane-Log-URL": "https://storage.example/logs",
+            },
+          }),
+        );
+      }
+      if (phase === "log body") {
+        fetchMock.mockImplementationOnce((_url: string, { signal }: { signal: AbortSignal }) => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull: (controller) => {
+                signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+                markPending();
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return Promise.resolve(new Response(body));
+        });
+      } else {
+        fetchMock.mockImplementationOnce(abortableRequest);
+      }
+      vi.stubGlobal("fetch", fetchMock);
+
+      const next = handlers();
+      const stream = new LiveLogStream("organization-1", "canvas-1", "execution-1");
+      const result = stream.pump(next);
+      await pending;
+      const requestCount = fetchMock.mock.calls.length;
+      stream.stop();
+      stream.stop();
+
+      expect(await result).toBe(false);
+      expect(next.onStreamError).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(requestCount);
+    },
+  );
+
+  it("cancels the poll delay without another request", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ stream_url: "/runner-logs" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    let markOpen!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      markOpen = resolve;
+    });
+    const next = handlers({ onOpen: markOpen });
+    const stream = new LiveLogStream("organization-1", "canvas-1", "execution-1");
+    const result = stream.pump(next);
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+
+    stream.stop();
+
+    expect(await result).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(next.onStreamError).not.toHaveBeenCalled();
+  });
+
+  it("preserves a request failure that races with stop", async () => {
+    const failure = new TypeError("network error");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(failure));
+    const stream = new LiveLogStream("organization-1", "canvas-1", "execution-1");
+    const result = stream.pump(handlers());
+    stream.stop();
+
+    await expect(result).rejects.toBe(failure);
+  });
+});
+
 describe("LiveLogStream session errors", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

@@ -352,9 +352,6 @@ async function pumpLiveLogConnection(
     }
   } catch (error) {
     const streamError = errorFromUnknown(error);
-    if (streamError.name === "AbortError") {
-      return "aborted";
-    }
     if (!sessionAbort.signal.aborted && shouldReportLiveLogRequestFailure(streamError, params.executionInFlight)) {
       reportFailure("request", streamError);
       setState((prev) => applyStreamFailure(prev, streamError.message));
