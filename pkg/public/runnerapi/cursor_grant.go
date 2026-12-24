@@ -73,7 +73,7 @@ func (s *Server) cursorGrant(token string) (*cursorGrant, error) {
 
 func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.FactoryCursorRunLease, *models.CursorConnection) error) error {
 	return cursorTransaction(db, func(tx *gorm.DB) error {
-		a, c, err := models.LockCursorRun(tx, g.task, g.runner)
+		a, c, err := models.AuthorizeCursorRun(tx, g.task, g.runner)
 		if err != nil {
 			return err
 		}
