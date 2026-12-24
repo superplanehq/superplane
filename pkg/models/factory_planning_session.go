@@ -361,9 +361,6 @@ func (s *FactoryPlanningSession) NeedsAnalysisRestart(tx *gorm.DB) bool {
 	if s.State == PlanningSessionStateEnded {
 		return true
 	}
-	if s.CanvasRunID == nil && s.TurnMessageID != nil {
-		return false // The restart is queued. Leave later messages for its follow-up loop.
-	}
 	return !s.hasActiveAnalysisRun(tx)
 }
 
@@ -546,6 +543,8 @@ func (s *FactoryPlanningSession) saveWait(tx *gorm.DB) error {
 		"wait_text":           s.WaitText,
 		"wait_work_order_id":  s.WaitWorkOrderID,
 		"wait_work_order_key": s.WaitWorkOrderKey,
+		"survey_id":           s.SurveyID,
+		"survey":              s.Survey,
 		"updated_at":          s.UpdatedAt,
 	}).Error
 }

@@ -166,6 +166,32 @@ func TestTaskPlanningReportsAcceptedMessageWhenWaitFails(t *testing.T) {
 	assert.Empty(t, output)
 }
 
+func TestTaskPlanningWaitAcceptsPlanPublicationFromItsTurn(t *testing.T) {
+	const earlierPlan = `{"id":"earlier-plan","role":"plan","inReplyToMessageId":"earlier"}`
+	const postedPlan = `{"id":"posted-plan","role":"plan","inReplyToMessageId":"posted"}`
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + taskTestLookup:
+			_, _ = fmt.Fprint(w, `{"session":{"id":"session-1"}}`)
+		case "POST " + taskTestSession + "/messages":
+			_, _ = fmt.Fprintf(w, `{"messageId":"posted","session":{"id":"session-1","messages":[%s,%s]}}`, acceptedUser, earlierPlan)
+		case "GET " + taskTestSession:
+			polls.Add(1)
+			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","state":"ended","messages":[%s,%s,%s]}}`, acceptedUser, earlierPlan, postedPlan)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	output, err := runTaskJSON(t, server.URL, "message", "--task", taskTestUUID, "--message", "Write the plan", "--wait")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, polls.Load())
+	assert.Contains(t, string(output), "posted-plan")
+}
+
 func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

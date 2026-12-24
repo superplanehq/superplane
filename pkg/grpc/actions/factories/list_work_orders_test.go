@@ -138,7 +138,7 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
 
 	// A retry can reactivate an older traversal whose stage comes from its step.
-	require.NoError(t, db.Model(newer).Update("state", models.FactoryWorkOrderLineDispatchStateFinished).Error)
+	require.NoError(t, newer.Finish(db, models.CanvasRunResultCancelled))
 	steps := datatypes.NewJSONSlice([]models.FactoryLineStep{{StageKey: "implement"}, {StageKey: "test"}})
 	require.NoError(t, db.Model(older).Updates(map[string]any{
 		"state": models.FactoryWorkOrderLineDispatchStateActive, "current_stage_key": "", "steps": steps,
@@ -155,10 +155,11 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
 
 	app := createOnWorkOrderCanvas(t, r, workspace.ID)
-	require.NoError(t, db.Create(&models.FactoryWorkOrderQueueItem{
+	queued := &models.FactoryWorkOrderQueueItem{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: open.ID,
 		LineID: line.ID, LineDispatchID: older.ID, StepIndex: 2, StepName: "Review", AppID: app.ID, StageKey: "review",
-	}).Error)
+	}
+	require.NoError(t, db.Create(queued).Error)
 	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", older.ID).
 		Update("status", models.FactoryWorkOrderExecutionStatusFinished).Error)
 	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
@@ -166,6 +167,16 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "review", detail.Order.GetCurrentStage())
+
+	// The older traversal reached a manual gate after the newer one stopped.
+	require.NoError(t, db.Delete(queued).Error)
+	require.NoError(t, older.EnterStage(db, "test"))
+	require.NoError(t, older.Finish(db, models.CanvasRunResultPassed))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
 }
 
 func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {

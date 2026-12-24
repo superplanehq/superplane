@@ -1342,7 +1342,7 @@ func (current FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bo
 		furthest.Result == CanvasRunResultPassed
 }
 
-// CurrentStageLabel prefers the active traversal from the oldest-first list.
+// CurrentStageLabel prefers the active traversal, then the most recently updated one.
 func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord) string {
 	switch o.State {
 	case FactoryWorkOrderStateDraft:
@@ -1352,13 +1352,18 @@ func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDi
 			return "Done"
 		}
 	case FactoryWorkOrderStateOpen:
+		var latest *FactoryWorkOrderLineDispatchRecord
 		for i := len(dispatches) - 1; i >= 0; i-- {
-			if dispatches[i].IsActive() {
-				return dispatches[i].stageLabel()
+			dispatch := &dispatches[i]
+			if dispatch.IsActive() {
+				return dispatch.stageLabel()
+			}
+			if latest == nil || dispatch.UpdatedAt.After(latest.UpdatedAt) {
+				latest = dispatch
 			}
 		}
-		if len(dispatches) > 0 {
-			return dispatches[len(dispatches)-1].stageLabel()
+		if latest != nil {
+			return latest.stageLabel()
 		}
 		return "Implement"
 	}

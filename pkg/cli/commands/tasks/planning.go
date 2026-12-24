@@ -47,7 +47,8 @@ func newPlanningCommands(options core.BindOptions) []*cobra.Command {
 		Long: `Send one message to the task's planning agent.
 
 Use --wait to wait up to 30 seconds for a session to attach, then up to five
-minutes for a new agent reply or survey. Read the plan artifact before dispatch.
+minutes for an agent reply, survey, or plan publication for that message.
+Read the plan artifact before dispatch.
 If the message was accepted but the wait failed, use tasks session to inspect it.`,
 		Args: cobra.NoArgs,
 	}
@@ -60,7 +61,7 @@ Pass --answer '' to skip a question. A replaced or closed survey is rejected.`,
 		Args: cobra.NoArgs,
 	}
 	messageCmd.Flags().StringVar(&message.text, "message", "", "message to the planning agent (required)")
-	messageCmd.Flags().BoolVar(&message.wait, "wait", false, "wait for a new agent reply or survey")
+	messageCmd.Flags().BoolVar(&message.wait, "wait", false, "wait for a reply, survey, or plan publication")
 	answerCmd.Flags().StringVar(&answer.surveyID, "survey", "", "current survey ID from tasks session (required)")
 	answerCmd.Flags().StringArrayVar(&answer.answers, "answer", nil, "answer in question order (repeatable); use an empty value to skip")
 	session.flags.bind(sessionCmd)
@@ -171,7 +172,7 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 	}
 	session, err := requirePlanningSession(response.GetSession())
 	if err == nil && c.wait {
-		session, err = task.waitForReply(ctx, session, response.GetMessageId())
+		session, err = task.waitForResult(ctx, session, response.GetMessageId())
 	}
 	if err != nil {
 		return fmt.Errorf("message accepted; inspect it with superplane tasks session --workspace %q --task %q: %w",
@@ -195,7 +196,7 @@ func (t planningTask) waitForSession(ctx core.CommandContext) (openapi_client.Fa
 	}
 }
 
-func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_client.FactoriesPlanningSession, messageID string) (openapi_client.FactoriesPlanningSession, error) {
+func (t planningTask) waitForResult(ctx core.CommandContext, session openapi_client.FactoriesPlanningSession, messageID string) (openapi_client.FactoriesPlanningSession, error) {
 	if messageID == "" {
 		return session, fmt.Errorf("the server did not return the accepted message ID")
 	}
@@ -204,14 +205,14 @@ func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_clie
 	defer cancel()
 	ctx.Context = replyCtx
 	for {
-		if hasPlanningReply(session, messageID) {
+		if hasPlanningResult(session, messageID) {
 			return session, nil
 		}
 		if err := t.checkPlanningRun(ctx, session); err != nil {
 			return session, err
 		}
 		if err := waitForPlanningPoll(replyCtx); err != nil {
-			return session, fmt.Errorf("waiting for a new planning reply or survey: %w", err)
+			return session, fmt.Errorf("waiting for a planning result: %w", err)
 		}
 		response, _, err := ctx.API.FactoryAPI.FactoriesDescribePlanningSession(replyCtx, t.workspaceID, sessionID).Execute()
 		if err != nil {
@@ -224,9 +225,9 @@ func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_clie
 	}
 }
 
-func hasPlanningReply(session openapi_client.FactoriesPlanningSession, messageID string) bool {
+func hasPlanningResult(session openapi_client.FactoriesPlanningSession, messageID string) bool {
 	for _, message := range session.GetMessages() {
-		if message.GetRole() == "agent" && message.GetInReplyToMessageId() == messageID {
+		if message.GetInReplyToMessageId() == messageID && (message.GetRole() == "agent" || message.GetRole() == "plan") {
 			return true
 		}
 	}
@@ -249,7 +250,7 @@ func (t planningTask) checkPlanningRun(ctx core.CommandContext, session openapi_
 		return fmt.Errorf("planning runner: %s", state)
 	}
 	if session.GetState() == "ended" {
-		return fmt.Errorf("the planning session ended without a new reply or survey")
+		return fmt.Errorf("the planning session ended without a result for this message")
 	}
 	return nil
 }

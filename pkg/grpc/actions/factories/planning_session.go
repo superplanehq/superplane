@@ -175,7 +175,7 @@ func sendPlanningSessionMessage(
 		if err != nil || len(newEvents) == 0 {
 			return err
 		}
-		return session.StartAnalysisRewind(tx, messageID)
+		return session.StartAnalysisRewind(tx, newEvents[0].RunID, messageID)
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}

@@ -253,7 +253,7 @@ func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact fu
 	if markdown == "" {
 		return fmt.Errorf("%w: spec body is required", ErrFactoryPlanningSessionInvalid)
 	}
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -265,7 +265,21 @@ func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact fu
 		if err != nil {
 			return err
 		}
-		return upsertPlanningSpecArtifact(inner, order, redact(stored), s.CanvasRunID, nil)
+		if err := upsertPlanningSpecArtifact(inner, order, redact(stored), s.CanvasRunID, nil); err != nil {
+			return err
+		}
+		if s.TurnMessageID == nil {
+			return nil
+		}
+		return inner.Create(&PlanningSessionMessage{
+			ID:                 uuid.New(),
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRolePlan,
+			Text:               "Published the plan.",
+			Delivered:          true,
+			InReplyToMessageID: s.TurnMessageID,
+			CreatedAt:          time.Now(),
+		}).Error
 	})
 }
 

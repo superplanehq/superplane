@@ -329,10 +329,10 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, false)
 }
 
-// ResolveLineSubscriptionCatalogOwner also previews the caller's Codex models
+// ResolveLineSubscriptionCatalogOwner also previews the caller's subscription models
 // for an unassigned draft that the caller could start.
 func (f *Factory) ResolveLineSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
-	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, f.SubscriptionProvider() == SubscriptionProviderCodex)
+	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, f.SubscriptionProvider() != "")
 }
 
 func (f *Factory) resolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string, previewStarter bool) (uuid.UUID, error) {

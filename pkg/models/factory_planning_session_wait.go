@@ -41,7 +41,10 @@ func (s *FactoryPlanningSession) ConsumeWait(tx *gorm.DB) (PlanningWaitResult, e
 			return ErrFactoryPlanningWaitIdle
 		}
 		result = s.Wait()
-		s.TurnMessageID = result.MessageID
+		if result.Kind == PlanningWaitKindMessage {
+			s.TurnMessageID = result.MessageID
+			s.clearSurvey()
+		}
 		s.clearWait()
 		return s.saveWait(inner)
 	})

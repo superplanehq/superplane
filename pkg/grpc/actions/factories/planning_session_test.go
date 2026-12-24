@@ -22,6 +22,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	testconsumer "github.com/superplanehq/superplane/test/consumer"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
@@ -178,7 +179,6 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 	assert.True(t, consumer.HasReceivedMessage(), "the restarted analysis must notify the event router")
 	require.NotNil(t, sent.Session)
 	assert.Equal(t, models.PlanningSessionStateRunning, sent.Session.State)
-	assert.Empty(t, sent.Session.CanvasRunId)
 	require.Len(t, sent.Session.Messages, 3)
 	assert.Equal(t, "Use the current retry form.", sent.Session.Messages[0].Text)
 	assert.Equal(t, models.PlanningSessionMessageRoleUser, sent.Session.Messages[0].Role)
@@ -190,6 +190,7 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 	events, err := models.ListCanvasEvents(db, canvas.ID, "start", 10, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, events)
+	assert.Equal(t, events[0].RunID.String(), sent.Session.CanvasRunId)
 	payload, ok := events[0].Data.Data().(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, factory.OnWorkOrderPayloadType, payload["type"])
@@ -200,10 +201,8 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 	after, err := models.ListCanvasEvents(db, canvas.ID, "start", 10, nil)
 	require.NoError(t, err)
 	assert.Len(t, after, len(events), "a queued restart must not schedule another run")
-	nextRun, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
-	require.NoError(t, err)
 	restarted, err := factoryModel.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
-		CanvasID: canvas.ID, CanvasRunID: nextRun.ID, WorkOrderID: order.ID,
+		CanvasID: canvas.ID, CanvasRunID: events[0].RunID, WorkOrderID: order.ID,
 	})
 	require.NoError(t, err)
 	require.NoError(t, restarted.RecordAgentMessage(db, "I kept the retry helper."))
@@ -252,13 +251,13 @@ func Test__SendPlanningSessionMessage__RestartsCancelledAnalysisRun(t *testing.T
 	require.NoError(t, err)
 	require.NotNil(t, sent.Session)
 	assert.Equal(t, models.PlanningSessionStateRunning, sent.Session.State)
-	assert.Empty(t, sent.Session.CanvasRunId)
 	require.GreaterOrEqual(t, len(sent.Session.Messages), 1)
 	assert.Equal(t, "Keep the existing retry helper.", sent.Session.Messages[len(sent.Session.Messages)-1].Text)
 
 	after, err := models.ListCanvasEvents(db, canvas.ID, "start", 10, nil)
 	require.NoError(t, err)
 	require.Greater(t, len(after), len(before))
+	assert.Equal(t, after[0].RunID.String(), sent.Session.CanvasRunId)
 	payload, ok := after[0].Data.Data().(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, factory.OnWorkOrderPayloadType, payload["type"])
@@ -338,6 +337,7 @@ func Test__SendPlanningSessionMessage__DeliversMessageDuringIdleWaitOnTheCurrent
 	assert.Equal(t, queued.MessageId, view.Session.Messages[1].Id)
 	assert.Equal(t, sent.MessageId, view.Session.Messages[2].GetInReplyToMessageId())
 	assert.Equal(t, sent.MessageId, view.Session.GetSurvey().GetInReplyToMessageId())
+	oldSurveyID := view.Session.GetSurvey().GetId()
 	require.NoError(t, session.BeginWait(db))
 	_, err = session.ConsumeWait(db)
 	require.NoError(t, err)
@@ -346,6 +346,13 @@ func Test__SendPlanningSessionMessage__DeliversMessageDuringIdleWaitOnTheCurrent
 	require.NoError(t, err)
 	require.Len(t, view.Session.Messages, 4)
 	assert.Equal(t, queued.MessageId, view.Session.Messages[3].GetInReplyToMessageId())
+	assert.Nil(t, view.Session.Survey)
+	_, err = AnswerPlanningSessionSurvey(ctx, r.Organization.ID.String(), &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Current", SurveyId: &oldSurveyID,
+	})
+	code, _, ok := grpcerrors.HandlerStatus(err)
+	require.True(t, ok)
+	assert.Equal(t, codes.FailedPrecondition, code)
 
 	after, err := models.ListCanvasEvents(db, *session.CanvasID, "start", 10, nil)
 	require.NoError(t, err)
@@ -388,7 +395,6 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	require.NoError(t, err)
 	assert.Equal(t, session.ID.String(), sent.Session.Id)
 	assert.Equal(t, models.PlanningSessionStateRunning, sent.Session.State)
-	assert.Empty(t, sent.Session.CanvasRunId)
 	assert.Empty(t, sent.Session.WaitState)
 	assert.Nil(t, sent.Session.Survey)
 	require.Len(t, sent.Session.Messages, 2)
@@ -396,7 +402,54 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 
 	after, err := models.ListCanvasEvents(db, *session.CanvasID, "start", 10, nil)
 	require.NoError(t, err)
-	assert.Len(t, after, len(before)+1)
+	require.Len(t, after, len(before)+1)
+	assert.Equal(t, after[0].RunID.String(), sent.Session.CanvasRunId)
+
+	// A rejected root event can finish before the router attaches the run.
+	restart, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, after[0].RunID)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := finishCanvasRun(tx, restart, models.CanvasRunResultFailed); err != nil {
+			return err
+		}
+		return models.EndPlanningSessionForFinishedRun(tx, restart.ID, models.CanvasRunResultFailed)
+	}))
+	retried, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Try again with the corrected model.",
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, retried.Session.CanvasRunId)
+	assert.NotEqual(t, restart.ID.String(), retried.Session.CanvasRunId)
+	events, err := models.ListCanvasEvents(db, *session.CanvasID, "start", 10, nil)
+	require.NoError(t, err)
+	require.Len(t, events, len(after)+1)
+	assert.Equal(t, events[0].RunID.String(), retried.Session.CanvasRunId)
+}
+
+func TestPlanningSessionReportsPlanPublicationForThePublishingTurn(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	session := openAnalysisSession(t, r, db)
+	request := &pb.SendPlanningSessionMessageRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Write and publish the plan.",
+	}
+	sent, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	require.NoError(t, session.BeginWait(db))
+	_, err = session.ConsumeWait(db)
+	require.NoError(t, err)
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\nStop double charges.", func(body string) string { return body }))
+	require.NoError(t, session.End(db))
+
+	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: request.FactoryId, SessionId: request.SessionId,
+	})
+	require.NoError(t, err)
+	require.Len(t, view.Session.Messages, 2)
+	publication := view.Session.Messages[1]
+	assert.Equal(t, models.PlanningSessionMessageRolePlan, publication.GetRole())
+	assert.Equal(t, sent.MessageId, publication.GetInReplyToMessageId())
 }
 
 func Test__SendPlanningSessionMessage__DoesNotRestartAfterTaskStarts(t *testing.T) {

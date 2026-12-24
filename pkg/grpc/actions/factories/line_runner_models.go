@@ -45,7 +45,9 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
 		owners.cursor = ownerID
 	}
-	if req.GetOrderId() != "" {
+	// When no eligible owner was resolved, a saved Grok Build owner may
+	// still have a catalog refresh status to show.
+	if req.GetOrderId() != "" && owners.cursor == uuid.Nil {
 		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
 			owners.cursor = subscriptionOrderOwnerID(db, order)
 		}
