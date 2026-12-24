@@ -38,6 +38,20 @@ func TestFactory_ListWorkOrders_UserID(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []uuid.UUID{assigneeOnly.ID, creatorOnly.ID, both.ID}, workOrderIDs(orders))
 
+	t.Run("assignee only before pagination", func(t *testing.T) {
+		filters := ListFactoryWorkOrdersFilters{AssigneeID: &callerID, Limit: 1}
+		page, err := factoryModel.ListWorkOrders(db, filters)
+		require.NoError(t, err)
+		assert.Equal(t, []uuid.UUID{both.ID}, workOrderIDs(page))
+		filters.BeforeID = &both.ID
+		page, err = factoryModel.ListWorkOrders(db, filters)
+		require.NoError(t, err)
+		assert.Equal(t, []uuid.UUID{assigneeOnly.ID}, workOrderIDs(page))
+		count, err := factoryModel.CountWorkOrders(db, filters)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, count)
+	})
+
 	nobody, err := factoryModel.ListWorkOrders(db, ListFactoryWorkOrdersFilters{
 		Unassigned: &unassignedTrue,
 		Limit:      10,
