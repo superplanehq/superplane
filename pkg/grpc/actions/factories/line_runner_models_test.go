@@ -203,6 +203,44 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	assert.True(t, usesHostedFunding)
 }
 
+func TestLineRunnerModelsDispatchSharedNativeOpenRouterID(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Ship changes", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	const shared = "anthropic/claude-sonnet-4-6"
+	const byokOnly = "anthropic/claude-opus-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, shared, "openai/gpt-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenRouter, shared, byokOnly)
+	hosted := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", shared)
+	version := resetTestLiveVersion(t, hosted)
+	version.Nodes[1].Configuration["hostedProvider"] = models.UsageProviderOpenRouter
+	require.NoError(t, db.Save(version).Error)
+	byok := createLineAppWithRunner(t, r, factory.ID, runnerOpenRouter, "integration", byokOnly)
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: byok.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	orgID, factoryID, orderID := r.Organization.ID.String(), factory.ID.String(), order.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{shared}, codexLineModelIDs(catalog.Models))
+	result, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: shared,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, shared, result.Order.LineDispatches[0].Model)
+}
+
 func TestLineRunnerModelsDispatchAcrossPortableRoutes(t *testing.T) {
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)

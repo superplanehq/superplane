@@ -278,10 +278,16 @@ func (c *lineRunnerModelCatalog) keepDispatchableModels(tx *gorm.DB, factory *mo
 }
 
 func (r lineModelRunner) acceptsModel(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, model string) (bool, error) {
+	component := r.node.ComponentName()
 	if !r.portable {
-		return slices.Contains(r.ids, model), nil
+		listed := slices.Contains(r.ids, model)
+		if listed || component != models.SuperPlaneRunnerComponent {
+			return listed, nil
+		}
+		// The hosted catalog lists qualified keys, but a configured provider can also accept native IDs.
+		return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, component, r.node.Configuration, model)
 	}
-	_, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, r.node.ComponentName(), r.node.Configuration, model)
+	_, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, component, r.node.Configuration, model)
 	if errors.Is(err, models.ErrAutomationModelUnavailable) || errors.Is(err, models.ErrAutomationModelAmbiguous) || errors.Is(err, models.ErrSelectableLLMModelIncomplete) {
 		return false, nil
 	}
