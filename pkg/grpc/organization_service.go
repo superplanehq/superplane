@@ -4,9 +4,11 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/oidc"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
@@ -371,6 +373,27 @@ func (s *OrganizationService) RetryIntegrationWebhook(ctx context.Context, req *
 
 func (s *OrganizationService) CreateIntegration(ctx context.Context, req *pb.CreateIntegrationRequest) (*pb.CreateIntegrationResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
+	if req.IntegrationName == openrouter.Name {
+		if authentication.IsSupportSessionFromMetadata(ctx) {
+			return nil, status.Error(codes.PermissionDenied, "Support sessions cannot connect OpenRouter")
+		}
+		userID, err := userIDFromContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		allowed, err := s.authorizationService.CheckOrganizationPermission(ctx, userID, orgID, "integrations", "update")
+		if err != nil {
+			return nil, status.Error(codes.Internal, "Could not verify integration permissions")
+		}
+		if !allowed {
+			return nil, status.Error(codes.PermissionDenied, "Integration update permission is required to connect OpenRouter")
+		}
+		for _, scopes := range metadata.ValueFromIncomingContext(ctx, authentication.TokenScopesMetadataKey) {
+			if !authorization.HasRequiredScopedTokenPermissionForScopes(scopes, nil, authorization.AuthorizationRule{Resource: "integrations", Action: "update"}) {
+				return nil, status.Error(codes.PermissionDenied, "Integration update permission is required to connect OpenRouter")
+			}
+		}
+	}
 	return organizations.CreateIntegration(
 		ctx,
 		s.registry,
