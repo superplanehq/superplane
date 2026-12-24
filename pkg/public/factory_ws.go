@@ -57,7 +57,13 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	allowed, err := s.canSubscribeToFactory(r.Context(), user)
+	topic := eventdistributer.FactoryWebsocketTopic(factoryID.String())
+	resources := []string{"factories", "work_orders"}
+	if r.URL.Query().Get("stream") == "configuration" {
+		topic = eventdistributer.FactoryConfigurationWebsocketTopic(factoryID.String())
+		resources = []string{"factories"}
+	}
+	allowed, err := s.canSubscribeToFactory(r.Context(), user, resources)
 	if err != nil || !allowed {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -96,11 +102,11 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
+	client := s.wsHub.NewClient(conn, topic)
 	s.waitForSession(r, conn, client)
 }
 
-func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
+func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User, resources []string) (bool, error) {
 	if user.HasAPIKeyCanvasScope() {
 		return false, nil
 	}
@@ -114,7 +120,7 @@ func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (
 		scopesJSON = string(encoded)
 	}
 
-	for _, resource := range []string{"factories", "work_orders"} {
+	for _, resource := range resources {
 		rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
 		if !authorization.HasRequiredScopedTokenPermissionForScopes(scopesJSON, nil, rule) {
 			return false, nil

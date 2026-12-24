@@ -459,7 +459,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
     void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
   }, [queryClient, organizationId, factoryId]);
 
-  useWorkspaceWebsocket(organizationId, factoryId, { enabled, onEvent, onReconnect });
+  useWorkspaceWebsocket(organizationId, factoryId, { enabled, stream: "all", onEvent, onReconnect });
 }
 
 function refreshWorkspaceEvent(

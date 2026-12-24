@@ -33,26 +33,20 @@ func EnqueueFactoryConfigurationSyncForWebhook(tx *gorm.DB, webhook *Webhook) er
 	if err != nil {
 		return err
 	}
-	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerWebhookReady, time.Now(), nil)
+	_, err = enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerWebhookReady, time.Now(), nil)
+	return err
 }
 
-func EnqueueFactoryConfigurationWebhookPush(tx *gorm.DB, webhook *Webhook, branch string, now time.Time) error {
+// EnqueueFactoryConfigurationWebhookDelivery returns the workspaces updated by the push.
+func EnqueueFactoryConfigurationWebhookDelivery(tx *gorm.DB, webhook *Webhook, branch, delivery string, now time.Time) ([]uuid.UUID, error) {
 	selection, err := configurationWebhookSources(tx, webhook)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return enqueueFactoryConfigurationSources(tx, selection.Where("branch = ?", branch), FactoryConfigurationSyncTriggerPush, now, nil)
-}
-
-func EnqueueFactoryConfigurationWebhookDelivery(tx *gorm.DB, webhook *Webhook, branch, delivery string, now time.Time) error {
-	if delivery == "" {
-		return EnqueueFactoryConfigurationWebhookPush(tx, webhook, branch, now)
+	var receipt *FactoryConfigurationWebhookDelivery
+	if delivery != "" {
+		receipt = &FactoryConfigurationWebhookDelivery{WebhookID: webhook.ID, Delivery: delivery, CreatedAt: now}
 	}
-	selection, err := configurationWebhookSources(tx, webhook)
-	if err != nil {
-		return err
-	}
-	receipt := &FactoryConfigurationWebhookDelivery{WebhookID: webhook.ID, Delivery: delivery, CreatedAt: now}
 	return enqueueFactoryConfigurationSources(tx, selection.Where("branch = ?", branch), FactoryConfigurationSyncTriggerPush, now, receipt)
 }
 
@@ -88,8 +82,9 @@ func configurationWebhookSources(tx *gorm.DB, webhook *Webhook) (*gorm.DB, error
 		Where("EXISTS (SELECT 1 FROM organizations WHERE id = ? AND deleted_at IS NULL)", *webhook.OrganizationID), nil
 }
 
-func enqueueFactoryConfigurationSources(tx, selection *gorm.DB, trigger string, now time.Time, receipt *FactoryConfigurationWebhookDelivery) error {
-	return tx.Transaction(func(tx *gorm.DB) error {
+func enqueueFactoryConfigurationSources(tx, selection *gorm.DB, trigger string, now time.Time, receipt *FactoryConfigurationWebhookDelivery) ([]uuid.UUID, error) {
+	var updated []FactoryConfigurationSource
+	err := tx.Transaction(func(tx *gorm.DB) error {
 		// Match source edits and worker claims: lock workspaces before sources.
 		var factoryIDs []string
 		err := tx.Model(&Factory{}).
@@ -108,7 +103,8 @@ func enqueueFactoryConfigurationSources(tx, selection *gorm.DB, trigger string, 
 			}
 		}
 		// Recheck selection after waiting for workspace locks.
-		return tx.Model(&FactoryConfigurationSource{}).
+		return tx.Model(&updated).
+			Clauses(clause.Returning{Columns: []clause.Column{{Name: "factory_id"}}}).
 			Where("factory_id IN (?)", selection.Select("factory_id")).
 			Where("factory_id = ANY(?::uuid[])", pq.Array(factoryIDs)).
 			Updates(map[string]any{
@@ -118,4 +114,12 @@ func enqueueFactoryConfigurationSources(tx, selection *gorm.DB, trigger string, 
 				"updated_at": now,
 			}).Error
 	})
+	if err != nil {
+		return nil, err
+	}
+	factoryIDs := make([]uuid.UUID, 0, len(updated))
+	for _, source := range updated {
+		factoryIDs = append(factoryIDs, source.FactoryID)
+	}
+	return factoryIDs, nil
 }

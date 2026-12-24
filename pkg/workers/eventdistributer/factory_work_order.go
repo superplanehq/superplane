@@ -21,6 +21,10 @@ func FactoryWebsocketTopic(factoryID string) string {
 	return FactoryTopicPrefix + factoryID
 }
 
+func FactoryConfigurationWebsocketTopic(factoryID string) string {
+	return FactoryTopicPrefix + "configuration:" + factoryID
+}
+
 type factoryWorkOrderUpdatedPayload struct {
 	FactoryID string `json:"factoryId"`
 	OrderID   string `json:"orderId,omitempty"`
@@ -61,9 +65,14 @@ func BroadcastFactoryWorkOrderUpdated(wsHub *ws.Hub, msg *pb.FactoryWorkOrderUpd
 	topic := FactoryWebsocketTopic(msg.FactoryId)
 	wsHub.BroadcastToWorkflow(topic, payload)
 	log.Debugf("Broadcasted work_order_updated to factory %s (order %s, reason %s)", msg.FactoryId, msg.OrderId, msg.Reason)
-	if msg.Reason != messages.FactoryConfigurationSourceReason {
-		NotifyPublicBoard(msg.FactoryId)
+	if msg.Reason == messages.FactoryConfigurationSourceReason {
+		// Only workspace-level status updates can reach configuration subscribers.
+		if msg.OrderId == "" {
+			wsHub.BroadcastToWorkflow(FactoryConfigurationWebsocketTopic(msg.FactoryId), payload)
+		}
+		return nil
 	}
+	NotifyPublicBoard(msg.FactoryId)
 	return nil
 }
 

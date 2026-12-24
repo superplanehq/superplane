@@ -27,6 +27,7 @@ function parseFactoryEvent(event: MessageEvent<unknown>): FactoryWebsocketMessag
 
 type WorkspaceWebsocketOptions = {
   enabled?: boolean;
+  stream?: "all" | "configuration";
   onEvent?: (message: FactoryWebsocketMessage) => void;
   onReconnect?: () => void;
 };
@@ -34,11 +35,14 @@ type WorkspaceWebsocketOptions = {
 export function useWorkspaceWebsocket(
   organizationId: string,
   factoryId: string,
-  { enabled = true, onEvent, onReconnect }: WorkspaceWebsocketOptions = {},
+  { enabled = true, stream = "configuration", onEvent, onReconnect }: WorkspaceWebsocketOptions = {},
 ): void {
   const queryClient = useQueryClient();
   const connectedUrl = useRef<string | null>(null);
-  const url = organizationId && factoryId ? `${SOCKET_SERVER_URL}${factoryId}?organization_id=${organizationId}` : null;
+  const url =
+    organizationId && factoryId
+      ? `${SOCKET_SERVER_URL}${factoryId}?organization_id=${organizationId}${stream === "configuration" ? "&stream=configuration" : ""}`
+      : null;
 
   const refreshConfigurationSource = useCallback(async () => {
     const query = { queryKey: factoryQueryKeys.configurationSource(organizationId, factoryId), exact: true };

@@ -304,7 +304,8 @@ describe("workspace configuration source", () => {
       );
       await act(async () => {});
       expect(client.getQueryData(sourceKey())).toMatchObject(success);
-      const options = useWebSocketMock.mock.calls.at(-1)?.[1];
+      const [socketUrl, options] = useWebSocketMock.mock.calls.at(-1)!;
+      expect(new URL(socketUrl).searchParams.get("stream")).toBe(layout === "settings" ? "configuration" : null);
       await act(async () => options.onOpen(new Event("open")));
       expect(client.isFetching({ queryKey: sourceKey() })).toBe(0);
 

@@ -14,8 +14,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -56,19 +59,24 @@ func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 		return token
 	}
 
+	factoryReadKey := apiKeyToken("factories-only", nil)
 	for _, test := range []struct {
-		name    string
-		token   string
-		allowed bool
+		name              string
+		token             string
+		allowed           bool
+		configurationOnly bool
 	}{
 		{name: "authorized browser session", allowed: true},
 		{name: "authorized API key", token: apiKeyToken(models.RoleOrgOperator, nil), allowed: true},
-		{name: "API key without work order read", token: apiKeyToken("factories-only", nil)},
+		{name: "API key without work order read", token: factoryReadKey},
 		{name: "API key without factory read", token: apiKeyToken("work_orders-only", nil)},
 		{name: "canvas-restricted API key", token: apiKeyToken(models.RoleOrgAdmin, []string{canvas.ID.String()})},
 		{name: "scoped token with both read permissions", token: scopedToken("factories:read", "work_orders:read"), allowed: true},
 		{name: "scoped token without work order read", token: scopedToken("factories:read")},
 		{name: "scoped token without factory read", token: scopedToken("work_orders:read")},
+		{name: "configuration stream with factory read role", token: factoryReadKey, allowed: true, configurationOnly: true},
+		{name: "configuration stream with factory read scope", token: scopedToken("factories:read"), allowed: true, configurationOnly: true},
+		{name: "configuration stream without factory read", token: scopedToken("work_orders:read"), configurationOnly: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			headers := http.Header{}
@@ -78,6 +86,9 @@ func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 				headers.Set("Authorization", "Bearer "+test.token)
 			}
 			url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/factories/" + factory.ID.String() + "?organization_id=" + orgID
+			if test.configurationOnly {
+				url += "&stream=configuration"
+			}
 			conn, response, err := websocket.DefaultDialer.Dial(url, headers)
 			if conn != nil {
 				defer conn.Close()
@@ -87,6 +98,22 @@ func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 			if test.allowed {
 				require.NoError(t, err)
 				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+				if test.configurationOnly && test.token == factoryReadKey {
+					hub := server.WebsocketHub()
+					require.Eventually(t, func() bool {
+						return hub.WorkflowSubscriberCount(eventdistributer.FactoryConfigurationWebsocketTopic(factory.ID.String())) > 0
+					}, 2*time.Second, 5*time.Millisecond)
+					require.NoError(t, eventdistributer.BroadcastFactoryWorkOrderUpdated(hub, &pb.FactoryWorkOrderUpdatedMessage{
+						FactoryId: factory.ID.String(), OrderId: "order-1", Reason: "order.opened",
+					}))
+					require.NoError(t, eventdistributer.BroadcastFactoryWorkOrderUpdated(hub, &pb.FactoryWorkOrderUpdatedMessage{
+						FactoryId: factory.ID.String(), Reason: messages.FactoryConfigurationSourceReason,
+					}))
+					require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+					_, payload, err := conn.ReadMessage()
+					require.NoError(t, err)
+					require.JSONEq(t, `{"event":"work_order_updated","payload":{"factoryId":"`+factory.ID.String()+`","reason":"configuration_source"}}`, string(payload))
+				}
 				return
 			}
 			require.ErrorIs(t, err, websocket.ErrBadHandshake)
