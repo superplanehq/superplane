@@ -335,6 +335,10 @@ func (e *NodeRequestExecutor) invokeTriggerHook(logger *log.Entry, tx *gorm.DB, 
 
 	logger.Infof("Invoking trigger hook")
 	_, err = hookProvider.HandleHook(hookCtx)
+	var retry *core.RetryTriggerHook
+	if errors.As(err, &retry) {
+		return request.Reschedule(tx, retry.RunAt)
+	}
 	if err != nil {
 		return fmt.Errorf("action execution failed: %w", err)
 	}

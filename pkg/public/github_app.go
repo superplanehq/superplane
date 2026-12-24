@@ -13,6 +13,7 @@ import (
 
 	gh "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -319,9 +320,16 @@ func applyGitHubCatalogWebhook(tx *gorm.DB, event any, installationID int64) err
 	if !githubCatalogWebhookWrites(event) {
 		return nil
 	}
-	return tx.Transaction(func(tx *gorm.DB) error {
+	err := tx.Transaction(func(tx *gorm.DB) error {
 		return applyGitHubCatalogWebhookInTransaction(tx, event, installationID)
 	})
+	// A rename or deletion can arrive after a new repository claims the name.
+	// Reconcile by GitHub ID after rollback. Never move access by name.
+	var conflict *pgconn.PgError
+	if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "vcs_provider_repositories_full_name_idx" {
+		return models.EnqueueVCSProviderReconciliation(tx, models.ProviderGitHub, time.Now())
+	}
+	return err
 }
 
 // githubCatalogWebhookWrites reports whether this event can change the catalog.
