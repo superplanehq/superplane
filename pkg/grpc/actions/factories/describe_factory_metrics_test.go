@@ -71,6 +71,7 @@ func TestDescribeFactoryHealth(t *testing.T) {
 
 	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
 	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	canvas, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Check", "start")
 	for _, label := range []string{"Security", "Tests"} {
 		task, err := factory.CreateWorkOrder(db, label+" issue", "", &r.User, nil, nil)
 		require.NoError(t, err)
@@ -78,15 +79,17 @@ func TestDescribeFactoryHealth(t *testing.T) {
 		require.NoError(t, err)
 		_, err = task.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen, Actor: &r.User})
 		require.NoError(t, err)
+		run := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultPassed, time.Now().UTC().Add(-time.Minute), time.Minute)
+		require.NoError(t, task.RecordRefinementRun(db, run.ID))
 	}
 
 	req.Labels = []string{"Security"}
 	report, err := DescribeFactoryHealth(t.Context(), org.String(), req)
 	require.NoError(t, err)
 	require.Len(t, report.Labels, 2)
-	require.Len(t, report.Current.OpenTasks, 1)
-	require.Equal(t, "Security issue", report.Current.OpenTasks[0].Title)
-	require.Equal(t, req.Labels, report.Current.OpenTasks[0].Labels)
+	require.Len(t, report.Current.Tasks, 1)
+	require.Equal(t, "Security issue", report.Current.Tasks[0].Title)
+	require.Equal(t, pb.WorkOrder_STATE_OPEN, report.Current.Tasks[0].State)
 	require.False(t, report.Previous.HasTaskActivity)
 
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
@@ -96,10 +99,7 @@ func TestDescribeFactoryHealth(t *testing.T) {
 	report, err = DescribeFactoryHealth(t.Context(), org.String(), req)
 	require.NoError(t, err)
 	require.Empty(t, report.Labels)
-	require.Len(t, report.Current.OpenTasks, 2)
-	for _, task := range report.Current.OpenTasks {
-		require.Empty(t, task.Labels)
-	}
+	require.Len(t, report.Current.Tasks, 2)
 }
 
 func TestDescribeFactoryMetricVelocity(t *testing.T) {

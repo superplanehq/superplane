@@ -3253,23 +3253,18 @@ message FactoryHealthPeriod {
   // Only the current period includes individual automations, failures and tasks.
   repeated FactoryHealthAutomation automations = 4;
   repeated FactoryHealthFailure failures = 5;
-  repeated FactoryHealthOpenTask open_tasks = 6;
   // One row per task with a passed or failed run in the selected period.
-  repeated FactoryHealthTaskActivity tasks = 7;
+  repeated FactoryHealthTaskActivity tasks = 6;
 }
 
-// Runs count only passed and failed results. A zero sample size means the
-// report has no timing data, which differs from a wait time of zero.
+// Runs count only passed and failed results.
 message FactoryHealthTotals {
   int32 finished_runs = 1;
   int32 failed_runs = 2;
   int64 failed_cost_micros = 3;
   int32 affected_tasks = 4;
-  int32 timed_tasks = 5;
-  double median_wait_minutes = 6;
-  double median_run_minutes = 7;
   // A task counts once, on the day an automation first fails twice on it.
-  int32 repeated_failure_tasks = 8;
+  int32 repeated_failure_tasks = 5;
 }
 
 message FactoryHealthDay {
@@ -3318,16 +3313,6 @@ message FactoryHealthFailure {
   int64 cost_micros = 5;
   string reason = 6;
   string task_key = 7;
-}
-
-message FactoryHealthOpenTask {
-  string id = 1;
-  string key = 2;
-  string title = 3;
-  string owner_name = 4;
-  repeated string labels = 5;
-  string waiting_for = 6;
-  double age_minutes = 7;
 }
 
 // Both dates are inclusive UTC calendar dates in YYYY-MM-DD format.

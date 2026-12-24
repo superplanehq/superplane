@@ -2,6 +2,8 @@ package models
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,28 +18,21 @@ type FactoryHealthData struct {
 }
 
 type FactoryHealthTask struct {
-	ID         uuid.UUID
-	Number     int64
-	Key        string
-	Title      string
-	OwnerID    *uuid.UUID
-	OwnerName  string
-	Labels     []string `gorm:"serializer:json"`
-	WaitingFor string
-	CreatedAt  time.Time
-	Events     []FactoryHealthEvent    `gorm:"serializer:json"`
-	Executions []FactoryHealthInterval `gorm:"serializer:json"`
+	ID        uuid.UUID
+	Number    int64
+	Key       string
+	Title     string
+	OwnerID   *uuid.UUID
+	OwnerName string
+	Labels    []string `gorm:"serializer:json"`
+	CreatedAt time.Time
+	Events    []FactoryHealthEvent `gorm:"serializer:json"`
 }
 
 type FactoryHealthEvent struct {
 	At     time.Time
 	State  string
 	Result string
-}
-
-type FactoryHealthInterval struct {
-	StartedAt  time.Time
-	FinishedAt time.Time
 }
 
 type FactoryHealthRun struct {
@@ -50,25 +45,23 @@ type FactoryHealthRun struct {
 	CostMicros   int64
 }
 
-// LoadHealth reads runs finished in [from, until) and task histories through
-// the cutoff. A task can have started before either comparison period.
+// LoadHealth reads runs finished in [from, until) and task states for both periods.
 func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryHealthData, error) {
 	args := f.metricArgs(from, until, includeLabels)
 	args["nodeFailed"] = CanvasNodeExecutionResultFailed
-	args["running"] = FactoryWorkOrderExecutionStatusRunning
 
 	data := &FactoryHealthData{}
 	if err := tx.Raw(factoryHealthRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace health runs: %w", err)
 	}
 	// Runs can finish after their task closed. Keep its filter metadata.
-	linked := make([]uuid.UUID, 0)
+	linked := make(map[uuid.UUID]struct{})
 	for _, run := range data.Runs {
 		if run.TaskID != nil {
-			linked = append(linked, *run.TaskID)
+			linked[*run.TaskID] = struct{}{}
 		}
 	}
-	args["linked"] = pq.Array(linked)
+	args["linked"] = pq.Array(slices.Collect(maps.Keys(linked)))
 	if err := tx.Raw(factoryHealthTasksSQL, args).Scan(&data.Tasks).Error; err != nil {
 		return nil, fmt.Errorf("read workspace health tasks: %w", err)
 	}
@@ -148,58 +141,23 @@ FROM runs r LEFT JOIN costs c ON c.root_id = r.id
 ORDER BY r.finished_at DESC, r.id DESC
 `
 
-// Status notes are current only. Reconstruct historical states from events.
-// Keep all linked intervals, including work before the start of the report.
+// The last status before the comparison period gives the initial state.
+// Keep later transitions so each cutoff can resolve its own state and result.
 const factoryHealthTasksSQL = `
-WITH tasks AS (
-	SELECT id, title, number, created_at, labels_revision, status_note, source_run_id
-	FROM factory_work_orders
-	WHERE organization_id = @organization AND factory_id = @workspace
-		AND ((created_at < @end AND (state <> @closed OR updated_at >= @start))
-			 OR id = ANY(CAST(@linked AS uuid[])))
-), links AS (
-	SELECT t.id AS task_id, t.source_run_id AS run_id FROM tasks t WHERE t.source_run_id IS NOT NULL
-	UNION ALL
-	SELECT t.id, a.run_id FROM tasks t JOIN factory_work_order_attached_runs a ON a.work_order_id = t.id
-	UNION ALL
-	SELECT t.id, a.run_id FROM tasks t JOIN factory_work_order_refinement_runs a ON a.work_order_id = t.id
-	UNION ALL
-	SELECT t.id, p.run_id FROM tasks t JOIN factory_pull_requests pr ON pr.work_order_id = t.id
-	JOIN factory_pull_request_runs p ON p.pull_request_id = pr.id
-), intervals AS (
-	SELECT t.id AS task_id, COALESCE(r.created_at AT TIME ZONE 'UTC', x.created_at) AS started_at,
-		COALESCE(r.finished_at AT TIME ZONE 'UTC', x.finished_at) AS finished_at
-	FROM tasks t JOIN factory_work_order_executions x ON x.work_order_id = t.id
-	LEFT JOIN workflow_runs r ON r.id = x.run_id
-	WHERE x.organization_id = @organization AND x.factory_id = @workspace
-	UNION
-	SELECT l.task_id, r.created_at AT TIME ZONE 'UTC', r.finished_at AT TIME ZONE 'UTC'
-	FROM links l JOIN workflow_runs r ON r.id = l.run_id
-	UNION
-	SELECT t.id, r.created_at AT TIME ZONE 'UTC', r.finished_at AT TIME ZONE 'UTC'
-	FROM workflows w JOIN workflow_runs r ON r.workflow_id = w.id
-	JOIN tasks t ON t.id::text = r.factory_context->>'workOrderId'
-	WHERE w.organization_id = @organization AND w.factory_id = @workspace
-		AND r.created_at < @end AND r.created_at >= (SELECT MIN(created_at) AT TIME ZONE 'UTC' FROM tasks)
-), work AS (
-	SELECT task_id, json_agg(json_build_object('StartedAt', started_at, 'FinishedAt', finished_at)
-		ORDER BY started_at) AS executions
-	FROM intervals WHERE finished_at IS NOT NULL AND started_at < @end
-	GROUP BY task_id
-)
 SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
 	` + metricTaskLabelsSQL + `,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
-	 FROM factory_work_order_events e
-	 WHERE e.work_order_id = t.id AND e.type = @status AND e.created_at < @end) AS events,
-	(SELECT note->>'headline'
-	 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.status_note) = 'array' THEN t.status_note ELSE '[]'::jsonb END) note
-	 WHERE @end >= NOW() AND (note->>'showOnlyWhenWaiting' IS DISTINCT FROM 'true' OR NOT EXISTS (
-		SELECT 1 FROM factory_work_order_executions x WHERE x.work_order_id = t.id AND x.status = @running
-	 ))
-	 ORDER BY note->>'updatedAt' DESC LIMIT 1) AS waiting_for,
-	work.executions
-FROM tasks t LEFT JOIN work ON work.task_id = t.id
+	 FROM (
+		(SELECT id, created_at, data FROM factory_work_order_events
+		 WHERE work_order_id = t.id AND type = @status AND created_at < @start
+		 ORDER BY created_at DESC, id DESC LIMIT 1)
+		UNION ALL
+		SELECT id, created_at, data FROM factory_work_order_events
+		WHERE work_order_id = t.id AND type = @status AND created_at >= @start AND created_at < @end
+	 ) e) AS events
+FROM factory_work_orders t
 ` + metricTaskOwnerSQL + `
+WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.created_at < @end
+	AND (t.state <> @closed OR t.updated_at >= @start OR t.id = ANY(CAST(@linked AS uuid[])))
 `

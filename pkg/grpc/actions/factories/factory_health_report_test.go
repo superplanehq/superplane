@@ -158,74 +158,53 @@ func TestFactoryHealthReportFilteredRunHistory(t *testing.T) {
 	assert.EqualValues(t, 1, report.Current.Days[1].Totals.RepeatedFailureTasks)
 }
 
-func TestFactoryHealthReportTiming(t *testing.T) {
-	until := time.Now().UTC().Truncate(24 * time.Hour)
-	from := until.AddDate(0, 0, -2)
-	closed := func(at time.Time, intervals ...models.FactoryHealthInterval) models.FactoryHealthTask {
-		return models.FactoryHealthTask{
-			ID: uuid.New(), CreatedAt: at.Add(-3 * time.Hour),
-			Events: []models.FactoryHealthEvent{
-				{At: at.Add(-2 * time.Hour), State: models.FactoryWorkOrderStateOpen},
-				{At: at, State: models.FactoryWorkOrderStateClosed},
-			},
-			Executions: intervals,
-		}
-	}
-	data := &models.FactoryHealthData{Tasks: []models.FactoryHealthTask{
-		closed(from,
-			models.FactoryHealthInterval{StartedAt: from.Add(-4 * time.Hour), FinishedAt: from.Add(-110 * time.Minute)},
-			models.FactoryHealthInterval{StartedAt: from.Add(-115 * time.Minute), FinishedAt: from.Add(-90 * time.Minute)},
-			models.FactoryHealthInterval{StartedAt: from.Add(-15 * time.Minute), FinishedAt: from.Add(5 * time.Minute)},
-		),
-		closed(from.Add(time.Hour)),
-		closed(until.Add(-time.Hour), models.FactoryHealthInterval{StartedAt: until.Add(-3 * time.Hour), FinishedAt: until.Add(-time.Hour)}),
-		// Work in Draft counts even when the task never entered Open.
-		{
-			ID: uuid.New(), CreatedAt: from.Add(-2 * time.Hour),
-			Events: []models.FactoryHealthEvent{
-				{At: from.Add(-2 * time.Hour), State: models.FactoryWorkOrderStateDraft},
-				{At: from.Add(-time.Hour), State: models.FactoryWorkOrderStateClosed},
-			},
-			Executions: []models.FactoryHealthInterval{
-				{StartedAt: from.Add(-90 * time.Minute), FinishedAt: from.Add(-70 * time.Minute)},
-			},
+func TestFactoryHealthReportTaskActivity(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	until := from.AddDate(0, 0, 1)
+	created := from.AddDate(0, 0, -3)
+	task := models.FactoryHealthTask{
+		ID: uuid.New(), CreatedAt: created,
+		Events: []models.FactoryHealthEvent{
+			{At: created, State: models.FactoryWorkOrderStateOpen},
+			{At: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived},
 		},
-	}}
-	report := buildFactoryHealthReport(data, from, until, until, &pb.DescribeFactoryHealthRequest{})
-	require.Len(t, report.Current.Days, 2)
+	}
+	data := &models.FactoryHealthData{Tasks: []models.FactoryHealthTask{task}}
+	req := &pb.DescribeFactoryHealthRequest{}
+	report := buildFactoryHealthReport(data, from, until, until, req)
+	// The task was already open before either period. Its closure is in the current one.
+	assert.True(t, report.Previous.HasTaskActivity)
 	assert.True(t, report.Current.HasTaskActivity)
-	assert.EqualValues(t, 2, report.Current.Totals.TimedTasks)
-	assert.Equal(t, 112.5, report.Current.Totals.MedianRunMinutes)
-	assert.Equal(t, 67.5, report.Current.Totals.MedianWaitMinutes)
-	assert.Equal(t, 75.0, report.Current.Days[0].Totals.MedianWaitMinutes)
-	assert.EqualValues(t, 1, report.Current.Days[1].Totals.TimedTasks)
-	assert.Equal(t, 60.0, report.Current.Days[1].Totals.MedianWaitMinutes)
-	assert.EqualValues(t, 1, report.Previous.Totals.TimedTasks)
-	assert.Equal(t, 20.0, report.Previous.Totals.MedianRunMinutes)
-	assert.Equal(t, 40.0, report.Previous.Days[1].Totals.MedianWaitMinutes)
+	assert.Empty(t, report.Current.Tasks)
+	next := until.AddDate(0, 0, 1)
+	report = buildFactoryHealthReport(data, until, next, next, req)
+	assert.False(t, report.Current.HasTaskActivity)
 }
 
 func TestFactoryHealthReportAtCutoff(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	start := from.Add(-time.Hour)
-	now := from.Add(2 * time.Hour)
+	now := from.Add(26 * time.Hour)
 	task := models.FactoryHealthTask{
-		ID: uuid.New(), CreatedAt: start, WaitingFor: "Waiting for review",
-		Executions: []models.FactoryHealthInterval{{StartedAt: start, FinishedAt: from}},
+		ID: uuid.New(), Key: "SP-1", CreatedAt: start,
 		Events: []models.FactoryHealthEvent{
 			{At: start, State: models.FactoryWorkOrderStateOpen},
-			{At: from, State: models.FactoryWorkOrderStateClosed},
-			{At: from.Add(time.Hour), State: models.FactoryWorkOrderStateOpen},
+			{At: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived},
+			{At: from.AddDate(0, 0, 1), State: models.FactoryWorkOrderStateOpen},
+			{At: now, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected},
 		},
 	}
-	data := &models.FactoryHealthData{Tasks: []models.FactoryHealthTask{task, {ID: uuid.New(), CreatedAt: from}}}
-	historical := buildFactoryHealthReport(data, from.AddDate(0, 0, -1), from, now, &pb.DescribeFactoryHealthRequest{})
-	require.Len(t, historical.Current.OpenTasks, 1)
-	assert.Empty(t, historical.Current.OpenTasks[0].WaitingFor)
-	assert.Equal(t, 60.0, historical.Current.OpenTasks[0].AgeMinutes)
-	live := buildFactoryHealthReport(data, from, from.AddDate(0, 0, 1), now, &pb.DescribeFactoryHealthRequest{})
-	require.Len(t, live.Current.OpenTasks, 1)
-	assert.Equal(t, task.WaitingFor, live.Current.OpenTasks[0].WaitingFor)
-	assert.Equal(t, 180.0, live.Current.OpenTasks[0].AgeMinutes)
-	assert.Zero(t, live.Current.Totals.TimedTasks)
+	data := &models.FactoryHealthData{
+		Tasks: []models.FactoryHealthTask{task},
+		Runs:  []models.FactoryHealthRun{{ID: uuid.New(), AutomationID: uuid.New(), TaskID: &task.ID, FinishedAt: from}},
+	}
+	req := &pb.DescribeFactoryHealthRequest{}
+	historical := buildFactoryHealthReport(data, from, from.AddDate(0, 0, 1), now, req)
+	require.Len(t, historical.Current.Tasks, 1)
+	assert.Equal(t, pb.WorkOrder_STATE_CLOSED, historical.Current.Tasks[0].State)
+	assert.Equal(t, pb.WorkOrder_RESULT_ARCHIVED, historical.Current.Tasks[0].Result)
+	live := buildFactoryHealthReport(data, from, from.AddDate(0, 0, 2), now, req)
+	require.Len(t, live.Current.Tasks, 1)
+	assert.Equal(t, pb.WorkOrder_STATE_OPEN, live.Current.Tasks[0].State)
+	assert.Equal(t, pb.WorkOrder_RESULT_UNSPECIFIED, live.Current.Tasks[0].Result)
 }

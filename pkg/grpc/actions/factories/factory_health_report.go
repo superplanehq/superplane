@@ -47,13 +47,10 @@ type healthScope struct {
 	now     time.Time
 }
 
-// Each day and the entire period need independent distinct counts and medians.
 // A task can fail on several days but counts only once in the headline.
 type healthBucket struct {
 	totals   pb.FactoryHealthTotals
 	affected map[uuid.UUID]bool
-	running  []float64
-	waiting  []float64
 }
 
 func (b *healthBucket) addRun(run *models.FactoryHealthRun) {
@@ -71,27 +68,19 @@ func (b *healthBucket) addRun(run *models.FactoryHealthRun) {
 	}
 }
 
-func (b *healthBucket) addTiming(running, waiting time.Duration) {
-	b.running = append(b.running, running.Minutes())
-	b.waiting = append(b.waiting, waiting.Minutes())
-}
-
 func (b *healthBucket) finish() *pb.FactoryHealthTotals {
 	b.totals.AffectedTasks = int32(len(b.affected))
-	b.totals.TimedTasks = int32(len(b.running))
-	b.totals.MedianRunMinutes = medianFloats(b.running)
-	b.totals.MedianWaitMinutes = medianFloats(b.waiting)
 	return &b.totals
 }
 
 type healthPeriod struct {
-	from, until, cutoff time.Time
-	details             bool
-	daily               []healthBucket
-	total               healthBucket
-	rows                map[uuid.UUID]*pb.FactoryHealthAutomation
-	taskRuns            map[uuid.UUID]*healthTaskRuns
-	report              *pb.FactoryHealthPeriod
+	from, cutoff time.Time
+	details      bool
+	daily        []healthBucket
+	total        healthBucket
+	rows         map[uuid.UUID]*pb.FactoryHealthAutomation
+	taskRuns     map[uuid.UUID]*healthTaskRuns
+	report       *pb.FactoryHealthPeriod
 }
 
 type healthTaskRuns struct {
@@ -102,7 +91,7 @@ type healthTaskRuns struct {
 
 func (scope healthScope) period(from, until time.Time, details bool) *pb.FactoryHealthPeriod {
 	p := healthPeriod{
-		from: from, until: until, cutoff: until, details: details,
+		from: from, cutoff: until, details: details,
 		daily:    make([]healthBucket, int(until.Sub(from)/(24*time.Hour))),
 		taskRuns: make(map[uuid.UUID]*healthTaskRuns),
 		report:   &pb.FactoryHealthPeriod{},
@@ -122,9 +111,6 @@ func (scope healthScope) period(from, until time.Time, details bool) *pb.Factory
 	}
 	p.report.Automations = slices.SortedFunc(maps.Values(p.rows), func(a, b *pb.FactoryHealthAutomation) int {
 		return cmp.Or(cmp.Compare(b.FailedRuns, a.FailedRuns), cmp.Compare(b.FinishedRuns, a.FinishedRuns), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Id, b.Id))
-	})
-	slices.SortFunc(p.report.OpenTasks, func(a, b *pb.FactoryHealthOpenTask) int {
-		return cmp.Or(cmp.Compare(b.AgeMinutes, a.AgeMinutes), cmp.Compare(a.Key, b.Key))
 	})
 	slices.SortFunc(p.report.Tasks, func(a, b *pb.FactoryHealthTaskActivity) int {
 		return cmp.Compare(a.Key, b.Key)
@@ -206,7 +192,7 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 		if !task.CreatedAt.Before(p.cutoff) || (len(scope.request.AutomationIds) > 0 && runs == nil) {
 			continue
 		}
-		started, latest := healthTaskAt(task, p.cutoff)
+		latest := healthTaskAt(task, p.cutoff)
 		if p.details && runs != nil {
 			activity := &runs.activity
 			activity.Key, activity.Title = task.Key, task.Title
@@ -217,28 +203,6 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 		if !task.CreatedAt.Before(p.from) || !latest.At.Before(p.from) || latest.State == models.FactoryWorkOrderStateOpen {
 			p.report.HasTaskActivity = true
 		}
-		if latest.State == models.FactoryWorkOrderStateOpen && p.details {
-			open := &pb.FactoryHealthOpenTask{
-				Id: id.String(), Key: task.Key, Title: task.Title, OwnerName: task.OwnerName,
-				Labels: task.Labels, AgeMinutes: p.cutoff.Sub(started).Minutes(),
-			}
-			// Status notes describe the present and have no historical timestamp.
-			if scope.now.Before(p.until) {
-				open.WaitingFor = task.WaitingFor
-			}
-			p.report.OpenTasks = append(p.report.OpenTasks, open)
-		}
-		// Automations can run in Draft, even on tasks that close without opening.
-		if latest.State != models.FactoryWorkOrderStateClosed || latest.At.Before(p.from) {
-			continue
-		}
-		running, ok := healthRunTime(task.Executions, task.CreatedAt, latest.At)
-		if !ok {
-			continue
-		}
-		waiting := latest.At.Sub(task.CreatedAt) - running
-		p.total.addTiming(running, waiting)
-		p.daily[int(latest.At.Sub(p.from)/(24*time.Hour))].addTiming(running, waiting)
 	}
 }
 
@@ -276,47 +240,11 @@ func addHealthRunDetail(report *pb.FactoryHealthPeriod, row *pb.FactoryHealthAut
 	report.Failures = append(report.Failures, failure)
 }
 
-// A reopened task is open again at the new cutoff, but keeps its first start.
-func healthTaskAt(task *models.FactoryHealthTask, cutoff time.Time) (time.Time, models.FactoryHealthEvent) {
-	var started time.Time
-	var latest models.FactoryHealthEvent
-	for _, event := range task.Events {
-		if !event.At.Before(cutoff) {
-			break
-		}
-		if started.IsZero() && event.State == models.FactoryWorkOrderStateOpen {
-			started = event.At
-		}
-		latest = event
-	}
-	return started, latest
-}
-
-// Intersect ordered execution intervals with the task lifetime and count
-// parallel time once. A missing interval does not imply zero run time.
-func healthRunTime(intervals []models.FactoryHealthInterval, start, end time.Time) (time.Duration, bool) {
-	var running time.Duration
-	var measured bool
-	cursor := start
-	for _, interval := range intervals {
-		if interval.StartedAt.After(end) {
-			break
-		}
-		if interval.StartedAt.IsZero() || interval.FinishedAt.Before(start) || interval.FinishedAt.Before(interval.StartedAt) {
-			continue
-		}
-		measured = true
-		if interval.StartedAt.After(cursor) {
-			cursor = interval.StartedAt
-		}
-		stop := interval.FinishedAt
-		if stop.After(end) {
-			stop = end
-		}
-		if stop.After(cursor) {
-			running += stop.Sub(cursor)
-			cursor = stop
+func healthTaskAt(task *models.FactoryHealthTask, cutoff time.Time) models.FactoryHealthEvent {
+	for _, event := range slices.Backward(task.Events) {
+		if event.At.Before(cutoff) {
+			return event
 		}
 	}
-	return running, measured
+	return models.FactoryHealthEvent{}
 }
