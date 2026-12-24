@@ -1046,7 +1046,7 @@ func TestResumeVerifyHandOffRecordsModelAndEffortWithoutRunnableLine(t *testing.
 	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
 	require.Len(t, resumed.GetOrder().GetLineDispatches(), 1)
 	dispatch := resumed.GetOrder().GetLineDispatches()[0]
-	assert.Equal(t, "opus", dispatch.GetModel())
+	assert.Equal(t, models.ConcreteClaudeModelID("opus", nil), dispatch.GetModel())
 	assert.Equal(t, "high", dispatch.GetThinkingLevel())
 	require.Len(t, dispatch.GetStepExecutions(), 1)
 	execution := dispatch.GetStepExecutions()[0]
