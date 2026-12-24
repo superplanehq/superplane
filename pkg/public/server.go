@@ -117,6 +117,7 @@ type Server struct {
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
+	pullRequestPublisher  factoryactions.TaskPullRequestPublisher
 	mcpRegistrationLimit  int
 }
 
@@ -246,6 +247,7 @@ func NewServer(
 		jwt:                   jwtSigner,
 		oidcProvider:          oidcProvider,
 		registry:              registry,
+		pullRequestPublisher:  factoryactions.NewTaskPullRequestPublisher(),
 		authService:           authorizationService,
 		upgrader: &websocket.Upgrader{
 			CheckOrigin:     makeOriginChecker(getAllowedOrigins()),
@@ -360,11 +362,13 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithForwardResponseOption(grpc.AuditGatewayResponse),
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(
+			middleware.GatewayRouteProbe,
 			grpc.GatewayRecoveryMiddleware(),
 			restrictCLICredentialIssuance,
 			grpc.GatewayAuthorizationMiddleware(authorizer),
 		),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
+		runtime.WithRoutingErrorHandler(middleware.GatewayRoutingError),
 		runtime.WithMetadata(func(ctx context.Context, _ *http.Request) metadata.MD {
 			/*
 			 * grpc-gateway annotates the matched HTTP path template in the request context.
@@ -464,6 +468,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(grpc.GatewayRecoveryMiddleware()),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
+		runtime.WithRoutingErrorHandler(middleware.GatewayRoutingError),
 		runtime.WithMetadata(func(ctx context.Context, _ *http.Request) metadata.MD {
 			grpc.RecordGatewayRequest(ctx)
 			pattern, ok := runtime.HTTPPathPattern(ctx)
@@ -606,7 +611,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		orgAuthMiddleware(http.HandlerFunc(s.handleSubmitFeedback)),
 	).Methods(http.MethodPost)
 
-	protectedGRPCHandler := orgAuthMiddleware(s.organizationGatewayHandler(grpcGatewayMux))
+	protectedGRPCHandler := middleware.TrackGatewayRoutes(grpcGatewayMux, orgAuthMiddleware(s.organizationGatewayHandler(grpcGatewayMux)))
 	s.registerAutomationRoutes(orgAuthMiddleware, authorizer)
 
 	accountAuthMiddleware := middleware.AccountAuthMiddleware(s.jwt)
@@ -916,13 +921,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	publicRoute.HandleFunc("/.well-known/openid-configuration", s.handleOIDCConfiguration).Methods("GET")
 	publicRoute.HandleFunc("/.well-known/jwks.json", s.handleOIDCJWKS).Methods("GET")
 	publicRoute.HandleFunc("/.well-known/oauth-client", s.HandleMCPOAuthClientMetadata).Methods("GET")
-	publicRoute.HandleFunc(mcpserver.PathProtectedResource, s.handleMCPProtectedResource).Methods("GET")
-	publicRoute.HandleFunc(mcpserver.PathProtectedResourceMCP, s.handleMCPProtectedResource).Methods("GET")
-	publicRoute.HandleFunc(mcpserver.PathAuthorizationServer, s.handleMCPAuthorizationServer).Methods("GET")
-	publicRoute.HandleFunc(mcpserver.PathAuthorizationServerMCP, s.handleMCPAuthorizationServer).Methods("GET")
-	publicRoute.HandleFunc(mcpserver.PathToken, s.handleMCPToken).Methods("POST")
-	publicRoute.HandleFunc(mcpserver.PathRegister, s.handleMCPRegister).Methods("POST")
-	publicRoute.HandleFunc(mcpserver.PathMCP, s.handleMCP).Methods("GET", "POST")
+	s.registerMCPBrowserRoutes(r)
 
 	//
 	// Webhook endpoints for triggers
@@ -2049,7 +2048,7 @@ func (s *Server) Serve(host string, port int) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"))
+	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"), s.BaseURL, s.abuseRules)
 	return s.httpServer.ListenAndServe()
 }
 
@@ -2172,10 +2171,6 @@ func organizationIDForWebhookNode(tx *gorm.DB, node models.CanvasNode) string {
 }
 
 func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
-	s.handleWebhook(w, r, false)
-}
-
-func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedLinearAppDelivery bool) {
 	vars := mux.Vars(r)
 	webhookIDFromRequest := vars["webhookID"]
 	webhookID, err := uuid.Parse(webhookIDFromRequest)
@@ -2185,7 +2180,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 	}
 
 	webhook, err := models.FindWebhook(webhookID)
-	if err != nil {
+	if err != nil || linear.IsAppLevelWebhook(webhook.Metadata.Data()) {
 		http.Error(w, "webhook not found", http.StatusNotFound)
 		return
 	}
@@ -2221,21 +2216,23 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 		}
 	}
 
-	integration := linearReceiptIntegration(r.Context(), webhook)
-	var track *linearWebhookTrack
-	verifiedLinearDelivery := integration != nil && (verifiedLinearAppDelivery || s.linearReceiptSignatureMatches(r.Context(), webhook, r.Header.Get(linear.SignatureHeader), body))
-	if verifiedLinearDelivery {
-		track = openLinearWebhookReceipt(r.Context(), integration, webhook.ID, r.Header, body)
+	integration, err := linearReceiptIntegration(r.Context(), webhook)
+	if err != nil {
+		log.WithError(err).WithField("webhook_id", webhook.ID.String()).Error("failed to find webhook integration")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if integration != nil {
+		s.handleDirectLinearWebhook(w, r, integration, webhook, body)
+		return
 	}
 
 	nodes, err := models.FindActiveWebhookNodes(webhookID)
 	if err != nil {
-		track.complete(r.Context(), http.StatusNotFound, 0)
 		http.Error(w, "webhook not found", http.StatusNotFound)
 		return
 	}
 	if webhook.IsManaged() && len(nodes) == 0 {
-		track.complete(r.Context(), http.StatusAccepted, 0)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -2244,7 +2241,6 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 	mergeabilityWebhook := factoryactions.IsFactoryMergeabilityWebhook(webhook)
 	if len(nodes) == 0 {
 		if !mergeabilityWebhook || !factoryactions.IsGitHubFactoryMergeabilityEvent(eventType) {
-			track.complete(r.Context(), http.StatusNotFound, 0)
 			http.Error(w, "webhook not found", http.StatusNotFound)
 			return
 		}
@@ -2255,13 +2251,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 			r.Header,
 			body,
 		); err != nil {
-			track.complete(r.Context(), code, 0)
 			http.Error(w, "invalid signature", code)
 			return
 		}
 	}
-
-	requestCtx := withLinearWebhookTrack(r.Context(), track)
 
 	newEvents := []models.CanvasEvent{}
 	onNewEvents := func(events []models.CanvasEvent) {
@@ -2276,12 +2269,8 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 	var firstResponse *core.WebhookResponseBody
 
 	for _, node := range nodes {
-		code, response, organizationID, err := s.executeWebhookNode(requestCtx, body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
+		code, response, organizationID, err := s.executeWebhookNode(r, body, node, onNewEvents, recordExecution)
 		if err != nil {
-			track.complete(requestCtx, code, len(nodes))
-			if integration != nil && !verifiedLinearDelivery && code == http.StatusForbidden {
-				storeRejectedLinearWebhookReceipt(requestCtx, integration, webhook.ID)
-			}
 			s.replyWebhookError(w, r, webhook, node, code, err, organizationID)
 			return
 		}
@@ -2312,7 +2301,6 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 		)
 	}
 
-	track.complete(requestCtx, http.StatusOK, len(nodes))
 	if firstResponse != nil {
 		if firstResponse.ContentType != "" {
 			w.Header().Set("Content-Type", firstResponse.ContentType)
@@ -2324,12 +2312,12 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedL
 	}
 }
 
-func (s *Server) executeWebhookNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
+func (s *Server) executeWebhookNode(r *http.Request, body []byte, node models.CanvasNode, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
 	if node.Type == models.NodeTypeTrigger {
-		return s.executeTriggerNode(ctx, body, headers, query, node, onNewEvents)
+		return s.executeTriggerNode(database.DB(r.Context()), r, body, node, uuid.Nil, onNewEvents)
 	}
 
-	return s.executeActionNode(ctx, body, headers, query, node, onNewEvents, recordExecution)
+	return s.executeActionNode(r.Context(), body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
 }
 
 // lazyWebhookFactory reads the canvas only when a trigger calls it.
@@ -2480,9 +2468,9 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 	return inner.ListRepositories()
 }
 
-func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
-	tx := database.DB(ctx)
-	if delivery := headers.Get("X-GitHub-Delivery"); delivery != "" {
+func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, node models.CanvasNode, receiptID uuid.UUID, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
+	ctx := r.Context()
+	if delivery := r.Header.Get("X-GitHub-Delivery"); delivery != "" {
 		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
 	}
 	skip, err := contexts.SkipPausedIntakeFeed(tx, node.WorkflowID)
@@ -2522,14 +2510,15 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 	factory := newLazyWebhookFactory(tx, &node, onNewEvents)
 	factory.accessCheck = accessCheck
 	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestAccessCheck(accessCheck))
-	if track := linearWebhookTrackFrom(ctx); track != nil {
-		events = &linearReceiptEvents{inner: events, track: track}
+	if receiptID != uuid.Nil {
+		events = &linearReceiptEvents{inner: events, receiptID: receiptID}
 	}
 
 	code, response, err := trigger.HandleWebhook(core.WebhookRequestContext{
+		Context:       ctx,
 		Body:          body,
-		Headers:       headers,
-		Query:         query,
+		Headers:       r.Header,
+		Query:         r.URL.Query(),
 		WorkflowID:    node.WorkflowID.String(),
 		NodeID:        node.NodeID,
 		Configuration: node.Configuration.Data(),

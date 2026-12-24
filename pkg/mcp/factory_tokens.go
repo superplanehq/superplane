@@ -124,7 +124,8 @@ func mintFactoryAgentResourceAccessToken(
 	resource *models.FactoryAgentResource,
 	minRemaining time.Duration,
 ) (string, error) {
-	if resource.Config.Data().MCPAuth() != models.FactoryAgentResourceAuthOAuth {
+	config := resource.Config.Data()
+	if config.MCPAuth() != models.FactoryAgentResourceAuthOAuth {
 		return "", nil
 	}
 	unlock := lockFactoryAgentResourceRefresh(resource.ID)
@@ -139,9 +140,20 @@ func mintFactoryAgentResourceAccessToken(
 		if err := reloadFactoryAgentResource(tx, resource); err != nil {
 			return err
 		}
+		expiresAt := resource.VerifiedOAuthGrantExpiry()
+		if expiresAt.IsZero() {
+			const message = "SuperPlane cannot verify the stored OAuth grant. Sign in again."
+			refreshFailure = errors.New(message)
+			return resource.SetOAuthStatus(tx, models.FactoryAgentResourceOAuthNeedsReconnect, message, nil)
+		}
+		metadata := resource.OAuthMetadata.Data()
+		if !ResourceMatchesEndpoint(metadata.Resource, config.URL) {
+			const message = "The OAuth resource does not match this MCP URL. Sign in again."
+			refreshFailure = errors.New(message)
+			return resource.SetOAuthStatus(tx, models.FactoryAgentResourceOAuthNeedsReconnect, message, nil)
+		}
 
 		now := time.Now()
-		expiresAt := accessTokenExpiresAt(resource)
 		currentAccess, err := DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretAccessToken)
 		if err != nil {
 			return err
@@ -163,7 +175,6 @@ func mintFactoryAgentResourceAccessToken(
 			return nil
 		}
 
-		metadata := resource.OAuthMetadata.Data()
 		clientSecret, _ := DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretClientSecret)
 		oauthCtx, cancel := TimeoutContext(ctx)
 		defer cancel()
@@ -265,24 +276,17 @@ func reloadFactoryAgentResource(tx *gorm.DB, resource *models.FactoryAgentResour
 	if err != nil {
 		return err
 	}
+	// The caller will use the token with its original endpoint.
+	if resource.Config.Data().InvalidatesOAuth(fresh.Config.Data()) {
+		return errors.New("the MCP connection changed; reload it before requesting a token")
+	}
 	resource.OAuthStatus = fresh.OAuthStatus
 	resource.OAuthError = fresh.OAuthError
 	resource.OAuthMetadata = fresh.OAuthMetadata
+	resource.OAuthPendingState = fresh.OAuthPendingState
 	resource.OAuthConnectedBy = fresh.OAuthConnectedBy
 	resource.OAuthConnectedAt = fresh.OAuthConnectedAt
 	return nil
-}
-
-func accessTokenExpiresAt(resource *models.FactoryAgentResource) time.Time {
-	raw := strings.TrimSpace(resource.OAuthMetadata.Data().AccessTokenExpiresAt)
-	if raw == "" {
-		return time.Time{}
-	}
-	expiresAt, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}
-	}
-	return expiresAt
 }
 
 func accessTokenCurrent(expiresAt, now time.Time, minRemaining time.Duration) bool {

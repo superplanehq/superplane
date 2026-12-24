@@ -298,7 +298,7 @@ function AppRouter() {
               <Route path="welcome" element={withAuthOnly(WelcomeRedirect)} />
               <Route path="onboarding" element={withAuthOnly(OrganizationOnboardingRoute)} />
               <Route path="setup" element={<OwnerSetup />} />
-              <Route path="admin" element={<AdminLayout />}>
+              <Route path="admin" element={withAuthOnly(AdminLayout)}>
                 <Route index element={<OrganizationsListAdmin />} />
                 <Route path="stats" element={<RegistrationStats />} />
                 <Route path="accounts" element={<AccountsListAdmin />} />

@@ -1463,6 +1463,21 @@ CREATE TABLE public.hosted_model_call_outcomes (
 
 
 --
+-- Name: hosted_usage_alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.hosted_usage_alerts (
+    organization_id uuid NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    model_cost_micros bigint NOT NULL,
+    model_tokens bigint NOT NULL,
+    runner_seconds bigint NOT NULL,
+    running_tasks bigint NOT NULL,
+    notify_after timestamp with time zone
+);
+
+
+--
 -- Name: installation_admin_organization_pins; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1695,7 +1710,8 @@ CREATE TABLE public.mcp_oauth_refresh_tokens (
     scopes jsonb DEFAULT '[]'::jsonb NOT NULL,
     expires_at timestamp without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    factory_ids jsonb
+    factory_ids jsonb,
+    mcp_credentials_version bigint DEFAULT 0 NOT NULL
 );
 
 
@@ -2466,6 +2482,7 @@ CREATE TABLE public.users (
     api_key_canvas_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     is_owner boolean DEFAULT false NOT NULL,
     provisioned_by text,
+    mcp_credentials_version bigint DEFAULT 0 NOT NULL,
     CONSTRAINT users_provisioned_by_check CHECK ((provisioned_by = ANY (ARRAY['jit'::text, 'scim'::text])))
 );
 
@@ -3718,6 +3735,14 @@ ALTER TABLE ONLY public.hosted_model_call_outcomes
 
 
 --
+-- Name: hosted_usage_alerts hosted_usage_alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hosted_usage_alerts
+    ADD CONSTRAINT hosted_usage_alerts_pkey PRIMARY KEY (organization_id);
+
+
+--
 -- Name: factory_pull_request_runs idx_factory_pull_request_runs_run_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4686,6 +4711,13 @@ CREATE UNIQUE INDEX files_public_id_unique ON public.files USING btree (public_i
 
 
 --
+-- Name: hosted_usage_alerts_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX hosted_usage_alerts_pending ON public.hosted_usage_alerts USING btree (notify_after) WHERE (notify_after IS NOT NULL);
+
+
+--
 -- Name: idx_account_linked_accounts_account_provider_identity; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5400,10 +5432,10 @@ CREATE INDEX idx_hosted_model_call_outcomes_occurred_at ON public.hosted_model_c
 
 
 --
--- Name: idx_linear_webhook_receipts_delivery; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_linear_webhook_receipts_processed_delivery; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_linear_webhook_receipts_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = 'accepted'::text));
+CREATE INDEX idx_linear_webhook_receipts_processed_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = ANY (ARRAY['accepted'::text, 'ignored'::text])));
 
 
 --
@@ -6072,6 +6104,13 @@ CREATE INDEX runner_tasks_fleet_state_idx ON public.runner_tasks USING btree (fl
 
 
 --
+-- Name: runner_tasks_integrated_finish_time; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX runner_tasks_integrated_finish_time ON public.runner_tasks USING btree (finished_at) WHERE (((backend)::text = 'integrated'::text) AND (started_at IS NOT NULL));
+
+
+--
 -- Name: runner_tasks_organization_active_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6384,6 +6423,13 @@ CREATE UNIQUE INDEX workflows_organization_id_name_active_key ON public.workflow
 --
 
 CREATE INDEX workspace_templates_repository_index ON public.workspace_templates USING btree (repository);
+
+
+--
+-- Name: workspace_usage_events_hosted_model_time; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_usage_events_hosted_model_time ON public.workspace_usage_events USING btree (occurred_at) WHERE ((usage_kind = 'model'::text) AND (funding_source = 'hosted'::text));
 
 
 --
@@ -7403,6 +7449,14 @@ ALTER TABLE ONLY public.workflow_runs
 
 
 --
+-- Name: hosted_usage_alerts hosted_usage_alerts_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hosted_usage_alerts
+    ADD CONSTRAINT hosted_usage_alerts_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
 -- Name: installation_admin_organization_pins installation_admin_organization_pins_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8210,7 +8264,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222184947	f
+20261224091859	f
 \.
 
 

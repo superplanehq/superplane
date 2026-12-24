@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -21,7 +23,13 @@ const testWebhookSecret = "webhook-secret"
 // signedRequest builds a webhook request signed the way Linear signs one.
 func signedRequest(t *testing.T, body map[string]any, config map[string]any, events *contexts.EventContext) core.WebhookRequestContext {
 	t.Helper()
+	body = maps.Clone(body)
+	body["webhookTimestamp"] = time.Now().UnixMilli()
+	return signRequest(t, body, config, events)
+}
 
+func signRequest(t *testing.T, body map[string]any, config map[string]any, events *contexts.EventContext) core.WebhookRequestContext {
+	t.Helper()
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 
@@ -189,6 +197,41 @@ func Test__OnIssue__HandleWebhook__InvalidSignature(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, code)
 	require.ErrorContains(t, err, "invalid webhook signature")
 	assert.Zero(t, events.Count())
+}
+
+func Test__OnIssue__HandleWebhook__SignedTimestamp(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name      string
+		timestamp any
+		wantEvent bool
+	}{
+		{name: "last retry", timestamp: now.Add(-7*time.Hour - time.Minute).UnixMilli(), wantEvent: true},
+		{name: "stale", timestamp: now.Add(-9 * time.Hour).UnixMilli()},
+		{name: "missing"},
+		{name: "malformed", timestamp: "not a timestamp"},
+		{name: "fractional", timestamp: float64(now.UnixMilli()) + 0.5},
+		{name: "future", timestamp: now.Add(2 * time.Minute).UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := issueEvent("create", nil)
+			if tc.timestamp != nil {
+				body["webhookTimestamp"] = tc.timestamp
+			}
+			events := &contexts.EventContext{}
+			ctx := signRequest(t, body, map[string]any{"team": "t1", "actions": []string{"create"}}, events)
+			code, _, err := (&OnIssue{}).HandleWebhook(ctx)
+			if tc.wantEvent {
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, code)
+				assert.Equal(t, 1, events.Count())
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, http.StatusForbidden, code)
+			assert.Zero(t, events.Count())
+		})
+	}
 }
 
 func Test__OnIssue__HandleWebhook__MissingSignature(t *testing.T) {

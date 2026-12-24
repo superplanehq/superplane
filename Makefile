@@ -807,6 +807,7 @@ image.scan.archive:
 
 test.image:
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
+	$(COMPOSE) exec -T app bash /app/scripts/image_push_test.sh
 
 image.auth:
 	@test -n "$$GHCR_PUSH_TOKEN" || (echo "GHCR_PUSH_TOKEN is empty" >&2; exit 1)
@@ -814,7 +815,7 @@ image.auth:
 
 image.push:
 	docker tag $(IMAGE):$(IMAGE_TAG) $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
-	docker push $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+	bash scripts/docker-push-retry $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
 
 .PHONY: runner.integrations.gen
 runner.integrations.gen:

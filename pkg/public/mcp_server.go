@@ -1,6 +1,7 @@
 package public
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -22,8 +24,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"golang.org/x/net/idna"
 	"gorm.io/gorm"
 )
+
+const mcpProtocolVersionHeader = "MCP-Protocol-Version"
 
 func (s *Server) mcpOrigin(r *http.Request) string {
 	return mcpserver.PublicOrigin(r, s.mcpOAuthBaseURL())
@@ -97,6 +102,10 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, oauthErr)
 		return
 	}
+	if r.PostForm.Get("decision") == "deny" {
+		redirectMCPAuthorization(w, r, consent.RedirectURI, consent.State, url.Values{"error": {"access_denied"}})
+		return
+	}
 	organizationID := strings.TrimSpace(r.FormValue("organization_id"))
 	workspacesFor := strings.TrimSpace(r.FormValue("workspaces_for"))
 	writeSelectionPage := func(message string, status int) {
@@ -134,12 +143,24 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if locked.IsBlocked() || locked.PasswordVersion() != account.PasswordVersion() {
 			return staleAccount
 		}
+		orgID, err := uuid.Parse(organizationID)
+		if err != nil {
+			return staleMembership
+		}
+		if err := models.LockMCPOAuthOrganization(tx, orgID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staleMembership
+			}
+			return err
+		}
 		member, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(tx, locked, organizationID, r.PostForm["factory_id"])
 		if err != nil {
 			consentErr = err
 			return err
 		}
-		if checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner) {
+		if member.ID.String() != consent.ReviewedMembershipID ||
+			member.MCPCredentialsVersion != consent.ReviewedMCPCredentialsVersion ||
+			(checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner)) {
 			return staleMembership
 		}
 		scopes, err := mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
@@ -248,13 +269,17 @@ func (s *Server) writeConsentPage(
 	}
 	view.RedirectURI = consent.RedirectURI
 	consent.ReviewedOrgID = view.OrganizationID
+	consent.ReviewedMembershipID = ""
 	consent.ReviewedScopes = nil
+	consent.ReviewedMCPCredentialsVersion = 0
 	if len(view.Workspaces) > 0 {
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(r.Context()), uuid.MustParse(view.OrganizationID), account.ID)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
+		consent.ReviewedMembershipID = member.ID.String()
+		consent.ReviewedMCPCredentialsVersion = member.MCPCredentialsVersion
 		consent.ReviewedScopes, err = mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
@@ -328,14 +353,15 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	access, err := mcpserver.MintAccessToken(s.jwt, mcpserver.AccessClaims{
-		PasswordVersion: issue.PasswordVersion,
-		UserID:          issue.UserID,
-		OrgID:           issue.OrgID,
-		FactoryID:       issue.FactoryID,
-		FactoryIDs:      issue.FactoryIDs,
-		ClientID:        issue.ClientID,
-		Resource:        issue.Resource,
-		Scopes:          issue.Scopes,
+		MCPCredentialsVersion: issue.MCPCredentialsVersion,
+		PasswordVersion:       issue.PasswordVersion,
+		UserID:                issue.UserID,
+		OrgID:                 issue.OrgID,
+		FactoryID:             issue.FactoryID,
+		FactoryIDs:            issue.FactoryIDs,
+		ClientID:              issue.ClientID,
+		Resource:              issue.Resource,
+		Scopes:                issue.Scopes,
 	}, mcpserver.AccessTokenTTL)
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to mint access token", Status: http.StatusInternalServerError})
@@ -379,7 +405,128 @@ func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) registerMCPBrowserRoutes(router *mux.Router) {
+	allowedOrigins := make(map[string]struct{})
+	// Trust configured URLs only. The request host is not an allowlist entry.
+	for _, raw := range append(getAllowedOrigins(), s.BaseURL, s.mcpOAuthBaseURL()) {
+		if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+			if origin := canonicalMCPOrigin(parsed); origin != "" {
+				allowedOrigins[origin] = struct{}{}
+			}
+		}
+	}
+
+	router.HandleFunc(mcpserver.PathProtectedResource, mcpDiscoveryHandler(s.handleMCPProtectedResource)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathProtectedResourceMCP, mcpDiscoveryHandler(s.handleMCPProtectedResource)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathAuthorizationServer, mcpDiscoveryHandler(s.handleMCPAuthorizationServer)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathAuthorizationServerMCP, mcpDiscoveryHandler(s.handleMCPAuthorizationServer)).Methods(http.MethodGet, http.MethodOptions)
+
+	registerOAuthPost := func(path string, next http.HandlerFunc) {
+		router.HandleFunc(path, mcpBrowserHandler(allowedOrigins, next, []string{http.MethodPost}, "Content-Type")).Methods(http.MethodPost, http.MethodOptions)
+	}
+	registerOAuthPost(mcpserver.PathToken, s.handleMCPToken)
+	registerOAuthPost(mcpserver.PathRegister, s.handleMCPRegister)
+	router.HandleFunc(mcpserver.PathMCP, mcpBrowserHandler(allowedOrigins, s.handleMCP,
+		[]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "Authorization", "Content-Type", mcpProtocolVersionHeader))
+}
+
+func mcpDiscoveryHandler(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.Header().Add("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+			handleMCPPreflight(w, r, "*", []string{http.MethodGet}, []string{mcpProtocolVersionHeader})
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		next(w, r)
+	}
+}
+
+func canonicalMCPOrigin(u *url.URL) string {
+	host := u.Hostname()
+	if (u.Scheme != "https" && u.Scheme != "http") || host == "" || u.User != nil {
+		return ""
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		host = "[" + strings.ToLower(host) + "]"
+	} else {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil || ascii == "" {
+			return ""
+		}
+		host = ascii
+	}
+	if port := u.Port(); port != "" && !(u.Scheme == "https" && port == "443") && !(u.Scheme == "http" && port == "80") {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host
+}
+
+func mcpBrowserOriginAllowed(origin string, allowedOrigins map[string]struct{}) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Path != "" || strings.ContainsAny(origin, ",?#") {
+		return false
+	}
+	_, allowed := allowedOrigins[canonicalMCPOrigin(parsed)]
+	return allowed
+}
+
+func mcpBrowserHandler(allowedOrigins map[string]struct{}, next http.HandlerFunc, allowedMethods []string, allowedHeaders ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		headers := w.Header()
+		headers.Add("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			headers.Add("Vary", "Access-Control-Request-Method")
+			headers.Add("Vary", "Access-Control-Request-Headers")
+		}
+
+		origin := r.Header.Get("Origin")
+		if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || !mcpBrowserOriginAllowed(origin, allowedOrigins)) {
+			http.Error(w, "Forbidden origin", http.StatusForbidden)
+			return
+		}
+
+		// Browsers send preflight requests without the bearer token.
+		if r.Method == http.MethodOptions {
+			handleMCPPreflight(w, r, origin, allowedMethods, allowedHeaders)
+			return
+		}
+		if origin != "" && slices.Contains(allowedMethods, r.Method) {
+			headers.Set("Access-Control-Allow-Origin", origin)
+		}
+		next(w, r)
+	}
+}
+
+func handleMCPPreflight(w http.ResponseWriter, r *http.Request, allowOrigin string, allowedMethods, allowedHeaders []string) {
+	methods := r.Header.Values("Access-Control-Request-Method")
+	if r.Header.Get("Origin") == "" || len(methods) != 1 || !slices.Contains(allowedMethods, methods[0]) {
+		http.Error(w, "Invalid MCP preflight", http.StatusBadRequest)
+		return
+	}
+
+	for _, value := range r.Header.Values("Access-Control-Request-Headers") {
+		for name := range strings.SplitSeq(value, ",") {
+			name = strings.TrimSpace(name)
+			if !slices.ContainsFunc(allowedHeaders, func(allowed string) bool { return strings.EqualFold(name, allowed) }) {
+				http.Error(w, "Unsupported MCP request header", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+
+	w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+	w.Header().Set("Access-Control-Allow-Methods", methods[0])
+	if len(allowedHeaders) > 0 {
+		w.Header().Set("Access-Control-Allow-Headers", strings.Join(allowedHeaders, ", "))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	if w.Header().Get("Access-Control-Allow-Origin") != "" {
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate, Allow")
+	}
 	origin := s.mcpOrigin(r)
 	resource := mcpserver.ResourceURL(origin)
 	token := bearerToken(r.Header.Get("Authorization"))
@@ -394,7 +541,17 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		"organization_id": claims.OrgID.String(),
 		"object":          "mcp",
 	})
-	if mcpserver.UserAccountBlocked(database.DB(r.Context()), claims.UserID) || !mcpserver.AccessPasswordIsFresh(database.DB(r.Context()), claims) {
+	// Read the membership version and live grant in one snapshot. A restore
+	// followed by fresh consent must not satisfy a check for an old token.
+	var currentCredentials, activeGrant bool
+	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		currentCredentials = mcpserver.AccessCredentialsAreCurrent(tx, claims)
+		if currentCredentials {
+			activeGrant = mcpserver.AccessGrantIsActive(tx, claims, time.Now())
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil || !currentCredentials {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -403,7 +560,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !mcpserver.AccessGrantIsActive(database.DB(r.Context()), claims, time.Now()) {
+	if !activeGrant {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
