@@ -109,7 +109,7 @@ func EndPlanningSession(ctx context.Context, organizationID string, req *pb.EndP
 }
 
 func SendPlanningSessionMessage(ctx context.Context, organizationID string, req *pb.SendPlanningSessionMessageRequest) (*pb.SendPlanningSessionMessageResponse, error) {
-	return sendPlanningSessionMessage(ctx, organizationID, req, "message")
+	return sendPlanningSessionMessage(ctx, organizationID, req, "message", nil)
 }
 
 func sendPlanningSessionMessage(
@@ -117,6 +117,7 @@ func sendPlanningSessionMessage(
 	organizationID string,
 	req *pb.SendPlanningSessionMessageRequest,
 	interaction string,
+	surveyID *string,
 ) (*pb.SendPlanningSessionMessageResponse, error) {
 	session, factoryModel, userID, err := loadPlanningSession(ctx, organizationID, req.GetFactoryId(), req.GetSessionId())
 	if err != nil {
@@ -141,10 +142,14 @@ func sendPlanningSessionMessage(
 	assigned := false
 	firstRefinement := false
 	var newEvents []models.CanvasEvent
+	var messageID uuid.UUID
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		draft, err := lockAnalysisSessionAndDraft(tx, session)
 		if err != nil {
 			return err
+		}
+		if surveyID != nil && (session.SurveyID == nil || session.SurveyID.String() != *surveyID) {
+			return grpcerrors.FailedPrecondition(nil, "The survey is no longer open. Read the planning session for current questions.")
 		}
 		restartAnalysis := session.NeedsAnalysisRestart(tx)
 		if restartAnalysis {
@@ -155,7 +160,7 @@ func sendPlanningSessionMessage(
 				return err
 			}
 		}
-		if err := session.SendUserMessage(tx, req.GetText(), userID); err != nil {
+		if messageID, err = session.StoreUserMessage(tx, req.GetText(), userID); err != nil {
 			return err
 		}
 		firstRefinement = isFirstPlanningUserMessage(tx, session.ID)
@@ -191,7 +196,7 @@ func sendPlanningSessionMessage(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}
-	return &pb.SendPlanningSessionMessageResponse{Session: serialized}, nil
+	return &pb.SendPlanningSessionMessageResponse{Session: serialized, MessageId: messageID.String()}, nil
 }
 
 func isFirstPlanningUserMessage(tx *gorm.DB, sessionID uuid.UUID) bool {
@@ -234,7 +239,7 @@ func AnswerPlanningSessionSurvey(ctx context.Context, organizationID string, req
 		FactoryId: req.GetFactoryId(),
 		SessionId: req.GetSessionId(),
 		Text:      req.GetText(),
-	}, "survey_answer")
+	}, "survey_answer", req.SurveyId)
 	if err != nil {
 		return nil, err
 	}
@@ -258,9 +263,11 @@ func publishDraftAssigneesUpdated(session *models.FactoryPlanningSession) {
 // lockAnalysisSessionAndDraft locks the session and its draft for update and
 // returns the draft, so the caller can change it in the same transaction.
 func lockAnalysisSessionAndDraft(tx *gorm.DB, session *models.FactoryPlanningSession) (*models.FactoryWorkOrder, error) {
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(session).Error; err != nil {
+	var locked models.FactoryPlanningSession
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(&locked).Error; err != nil {
 		return nil, err
 	}
+	*session = locked
 	if err := requireAnalysisPlanningSession(session); err != nil {
 		return nil, err
 	}

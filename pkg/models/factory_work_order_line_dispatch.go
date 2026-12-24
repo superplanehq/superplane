@@ -1310,25 +1310,28 @@ func (o *FactoryWorkOrder) IsWaitingAfterPassedStage(tx *gorm.DB) (bool, error) 
 	if len(dispatches) == 0 {
 		return false, nil
 	}
-	current := dispatches[len(dispatches)-1]
+	return dispatches[len(dispatches)-1].isWaitingAfterPassedStage(), nil
+}
+
+func (current FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bool {
 	if current.CurrentStageKey != "" && current.CurrentStageKey != CanvasColumnKeyVerify {
-		return false, nil
+		return false
 	}
 	if current.QueueItem != nil {
-		return false, nil
+		return false
 	}
 	executions := current.Executions
 	if len(executions) == 0 {
 		return current.CurrentStageKey == CanvasColumnKeyVerify &&
 			current.State == FactoryWorkOrderLineDispatchStateFinished &&
-			current.Result == CanvasRunResultPassed, nil
+			current.Result == CanvasRunResultPassed
 	}
 	furthest := executions[0].FactoryWorkOrderExecution
 	for i := range executions {
 		execution := executions[i].FactoryWorkOrderExecution
 		if execution.Status == FactoryWorkOrderExecutionStatusPending ||
 			execution.Status == FactoryWorkOrderExecutionStatusRunning {
-			return false, nil
+			return false
 		}
 		if execution.StepIndex > furthest.StepIndex ||
 			(execution.StepIndex == furthest.StepIndex && execution.UpdatedAt.After(furthest.UpdatedAt)) {
@@ -1336,7 +1339,41 @@ func (o *FactoryWorkOrder) IsWaitingAfterPassedStage(tx *gorm.DB) (bool, error) 
 		}
 	}
 	return furthest.Status == FactoryWorkOrderExecutionStatusFinished &&
-		furthest.Result == CanvasRunResultPassed, nil
+		furthest.Result == CanvasRunResultPassed
+}
+
+// CurrentStageLabel uses the latest dispatch snapshot from the oldest-first list.
+func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord) string {
+	switch o.State {
+	case FactoryWorkOrderStateDraft:
+		return "Backlog"
+	case FactoryWorkOrderStateClosed:
+		if o.Result != FactoryWorkOrderResultArchived {
+			return "Done"
+		}
+	case FactoryWorkOrderStateOpen:
+		if len(dispatches) > 0 {
+			current := dispatches[len(dispatches)-1]
+			if key := current.CurrentStageKey; key != "" {
+				if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
+					return stage.Name
+				}
+				switch key {
+				case CanvasColumnKeyImplement:
+					return "Implement"
+				case CanvasColumnKeyVerify:
+					return "Verify"
+				default:
+					return key
+				}
+			}
+			if current.isWaitingAfterPassedStage() {
+				return "Verify"
+			}
+		}
+		return "Implement"
+	}
+	return ""
 }
 
 // WorkOrderBoardColumn is the board column that currently shows this task.

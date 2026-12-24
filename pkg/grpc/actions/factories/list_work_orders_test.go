@@ -14,6 +14,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -86,6 +87,49 @@ func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *tes
 		assert.NotEmpty(t, order.Key)
 		assert.NotEmpty(t, order.Title)
 	}
+}
+
+func TestWorkOrderAPIsReportTheLatestDispatchStage(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Stage labels", "", "SL")
+	require.NoError(t, err)
+	draft, err := workspace.CreateWorkOrder(db, "Draft", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	open, err := workspace.CreateWorkOrder(db, "Open", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = open.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	closed, err := workspace.CreateWorkOrder(db, "Closed", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = closed.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	_, err = closed.Close(db, models.FactoryWorkOrderResultCompleted, &r.User)
+	require.NoError(t, err)
+	line, err := workspace.CreateLine(db, "ship", nil)
+	require.NoError(t, err)
+	older := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, open.ID, line.ID, line.Name, nil)
+	require.NoError(t, db.Model(older).Updates(map[string]any{
+		"state": models.FactoryWorkOrderLineDispatchStateFinished, "current_stage_key": models.CanvasColumnKeyImplement,
+	}).Error)
+	newer := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, open.ID, line.ID, line.Name, nil)
+	require.NoError(t, db.Model(newer).Updates(map[string]any{
+		"current_stage_key": "review", "stages": datatypes.NewJSONSlice([]models.FactoryLineStage{{Key: "review", Name: "Final review"}}),
+	}).Error)
+
+	page, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: workspace.ID.String()})
+	require.NoError(t, err)
+	stages := make(map[string]string, len(page.Orders))
+	for _, row := range page.Orders {
+		stages[row.Id] = row.GetCurrentStage()
+	}
+	assert.Equal(t, map[string]string{draft.ID.String(): "Backlog", open.ID.String(): "Final review", closed.ID.String(): "Done"}, stages)
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
 }
 
 func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {
