@@ -152,7 +152,7 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	accessContext, cancel := context.WithCancel(ctx)
 	networkCleanup := func() {}
 	if a.Config.TaskIsolation != nil && proxy != nil {
-		accessContext, networkCleanup, err = a.Config.TaskIsolation.network(accessContext, proxy.server.Handler)
+		accessContext, networkCleanup, err = a.Config.TaskIsolation.network(accessContext, task.ID, proxy.server.Handler)
 		if err != nil {
 			cancel()
 			proxy.close()
@@ -269,7 +269,7 @@ func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, t
 	}
 	defer cleanup()
 	if a.Config.TaskIsolation != nil && taskNetworkFrom(accessContext).sockets == "" {
-		accessContext, cleanup, err = a.Config.TaskIsolation.network(accessContext, nil)
+		accessContext, cleanup, err = a.Config.TaskIsolation.network(accessContext, task.ID, nil)
 		if err != nil {
 			return 1, err
 		}

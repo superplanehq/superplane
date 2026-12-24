@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const ProxyAddress = "127.0.0.1:3128"
@@ -33,25 +36,57 @@ func ServeSocket(ctx context.Context, dir, name string, handler http.Handler) (f
 	return func() { _ = server.Close() }, nil
 }
 
-func (p *Policy) Handler() http.Handler {
-	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		return p.dial(ctx, network, address)
-	}, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
+// Each task owns one proxy, shared by all of its commands and tunnels.
+type taskProxy struct {
+	*Policy
+	taskID      string
+	attempts    *rate.Limiter
+	slots       chan struct{}
+	logFailures *rate.Limiter
+}
+
+func (policy *Policy) Handler(taskCtx context.Context, taskID string) http.Handler {
+	p := &taskProxy{Policy: policy, taskID: taskID, attempts: rate.NewLimiter(50, 100), slots: make(chan struct{}, 128), logFailures: rate.NewLimiter(2, 10)}
+	return p.handler(taskCtx)
+}
+
+func (p *taskProxy) handler(taskCtx context.Context) http.Handler {
 	forward := &httputil.ReverseProxy{
-		Transport: transport,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "Destination unavailable", http.StatusBadGateway)
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				// net/http can detach pending dials from a canceled request.
+				stop := context.AfterFunc(taskCtx, cancel)
+				defer stop()
+				return p.dial(ctx, network, address, "80")
+			},
+			DisableKeepAlives:     true,
+			ResponseHeaderTimeout: 30 * time.Second,
 		},
+		ErrorHandler: p.fail,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.Out.Host = req.In.URL.Host
 			req.Out.Header.Del("Proxy-Authorization")
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.mode == ModePublic {
+			if !p.admit() {
+				p.fail(w, r, errLimited)
+				return
+			}
+			defer func() { <-p.slots }()
+		}
 		if r.Method == http.MethodConnect {
-			p.connect(w, r)
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			upstream, err := p.dial(ctx, "tcp", r.Host, "80", "443")
+			cancel()
+			if err != nil {
+				p.fail(w, r, err)
+				return
+			}
+			connect(w, r, upstream)
 			return
 		}
 		if r.URL.Scheme != "http" || r.URL.Host == "" || r.URL.User != nil {
@@ -65,14 +100,52 @@ func (p *Policy) Handler() http.Handler {
 	})
 }
 
-func (p *Policy) connect(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	upstream, err := p.dial(ctx, "tcp", r.Host)
-	if err != nil {
-		http.Error(w, "Destination unavailable", http.StatusForbidden)
-		return
+func (p *taskProxy) admit() bool {
+	if !p.attempts.Allow() {
+		return false
 	}
+	select {
+	case p.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *taskProxy) fail(w http.ResponseWriter, r *http.Request, err error) {
+	status, reason := failure(err)
+	if p.logFailures.Allow() {
+		address := r.URL.Host
+		if r.Method == http.MethodConnect {
+			address = r.Host
+		}
+		// Never log a malformed authority, raw transport error or request URL.
+		normalized, _ := destination(address)
+		host, port, _ := net.SplitHostPort(normalized)
+		slog.Warn("Task egress request failed", "task_id", p.taskID, "host", host, "port", port, "mode", p.mode, "reason", reason, "status", status)
+	}
+	http.Error(w, reason, status)
+}
+
+var errLimited = errors.New("task connection limit exceeded")
+
+func failure(err error) (int, string) {
+	var networkError net.Error
+	switch {
+	case errors.Is(err, errDenied):
+		return http.StatusForbidden, "Destination denied by task policy"
+	case errors.Is(err, errLimited):
+		return http.StatusTooManyRequests, "Task connection limit exceeded"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkError) && networkError.Timeout()):
+		return http.StatusGatewayTimeout, "Destination timed out"
+	case errors.Is(err, errDNS):
+		return http.StatusBadGateway, "DNS lookup failed"
+	default:
+		return http.StatusBadGateway, "Destination unavailable"
+	}
+}
+
+func connect(w http.ResponseWriter, r *http.Request, upstream net.Conn) {
 	defer upstream.Close()
 	client, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {

@@ -3,6 +3,9 @@ package hosttags
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/netip"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
@@ -11,6 +14,27 @@ import (
 )
 
 const discoveryTimeout = time.Second
+
+// EC2PublicIPv4 reads the address mapped by EC2 outside the guest network.
+func EC2PublicIPv4(ctx context.Context) (netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	client := imds.New(imds.Options{EnableFallback: aws.FalseTernary})
+	response, err := client.GetMetadata(ctx, &imds.GetMetadataInput{Path: "public-ipv4"})
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("read EC2 public IPv4 address: %w", err)
+	}
+	defer response.Content.Close()
+	body, err := io.ReadAll(response.Content)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(string(body)))
+	if err != nil || !address.Is4() {
+		return netip.Addr{}, fmt.Errorf("invalid EC2 public IPv4 address")
+	}
+	return address, nil
+}
 
 func FromEC2(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
