@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
+	"github.com/superplanehq/superplane/ee/billing/testsupport/polarfake"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -404,6 +405,8 @@ func (f *seatPurchasePolar) snapshot() map[string]any {
 		"cancel_at_period_end": false, "modified_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"current_period_start": f.current.start.Format(time.RFC3339), "current_period_end": f.current.end.Format(time.RFC3339),
 		"customer_id": "cust_seat_tabs", "external_customer_id": f.organizationID, "pending_update": nil,
+		"recurring_interval": "month", "recurring_interval_count": 1,
+		"prices": []any{polarfake.SeatPrice("price_"+f.product, 2000, false)},
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -615,6 +616,47 @@ func (f *teamCheckoutFixture) selectSeats(seats int) (*pb.CreateBusinessCheckout
 func (f *teamCheckoutFixture) selectSeatsAtPrice(seats int, cents *int64) (*pb.CreateBusinessCheckoutResponse, error) {
 	f.t.Helper()
 	return SelectBillingPlan(f.t.Context(), f.r.Organization.ID.String(), &pb.SelectBillingPlanRequest{PlanKey: f.team.Key, Seats: new(int32(seats)), ExpectedPriceCents: cents}, f.r.Account.ID.String(), "http://localhost")
+}
+
+func TestBillingPriceRefreshRecoversWithoutAProductWebhook(t *testing.T) {
+	f := newTeamCheckoutFixture(t)
+	f.provider.serve(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/payment-methods") {
+			t.Errorf("unexpected Polar request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeFakeJSON(t, w, map[string]any{"items": []any{}, "pagination": map[string]int{"max_page": 1}})
+	})
+	f.provider.catalogArchived = true
+	_, err := f.selectSeats(3)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+
+	refresh := func() *pb.BillingPlanOption {
+		billing, err := SyncOrganizationBilling(t.Context(), f.r.Organization.ID.String(), &pb.SyncOrganizationBillingRequest{
+			RefreshPlanPriceKey: f.team.Key,
+		})
+		require.NoError(t, err)
+		for _, option := range billing.AvailablePlans {
+			if option.Key == f.team.Key {
+				return option
+			}
+		}
+		t.Fatal("Team offer missing from Billing")
+		return nil
+	}
+	unavailable := refresh()
+	require.True(t, unavailable.CheckoutUnavailable)
+	require.False(t, unavailable.CheckoutAvailable)
+
+	f.provider.catalogArchived = false
+	f.provider.catalogRevision = f.provider.catalogRevision.Add(time.Second)
+	f.provider.catalogCents = 5000
+	available := refresh()
+	require.False(t, available.CheckoutUnavailable)
+	require.True(t, available.CheckoutAvailable)
+	require.EqualValues(t, 5000, available.PriceCents)
+	require.Zero(t, f.provider.createCalls())
 }
 
 func TestTeamCheckoutRequiresConfirmedPriceAndKeepsMismatchedSessionPending(t *testing.T) {

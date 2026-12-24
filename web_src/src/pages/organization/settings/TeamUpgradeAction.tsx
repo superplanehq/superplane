@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { TeamUpgradeDialog } from "./TeamUpgradeDialog";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useTeamUpgradePlan, type TeamUpgradeFeature } from "@/hooks/useTeamUpgradePlan";
+import { useRefreshBillingPlanPrice } from "@/hooks/useRefreshBillingPlanPrice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { BILLING_CHECKOUT_PENDING_COPY } from "@/pages/factories/lib/billingPlans";
@@ -64,6 +65,7 @@ function TeamCheckoutOffer({
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const priceCheck = useRefreshBillingPlanPrice(organizationId);
   const submitting = useRef(false);
   const checkoutPending = billing.subscriptionCheckoutPending === true;
   if (isLoading) return null;
@@ -72,7 +74,7 @@ function TeamCheckoutOffer({
   const [title, description] = offers[feature];
   const destination = teamUpgradeReturnPath(location.pathname + location.search, resumeAction);
   const checkout = async (seats: number) => {
-    if (submitting.current || checkoutPending) return;
+    if (submitting.current || checkoutPending || plan.checkoutUnavailable) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -105,6 +107,7 @@ function TeamCheckoutOffer({
         className="pointer-events-auto h-auto p-0"
         onClick={() => {
           setError("");
+          priceCheck.reset();
           setOpen(true);
         }}
       >
@@ -124,9 +127,20 @@ function TeamCheckoutOffer({
           occupied={billing.occupiedSeats}
           pending={billing.pendingInvitationSeats ?? 0}
           minimumSeats={minimumSeats}
-          busy={busy}
+          busy={busy || priceCheck.isPending}
           checkoutPending={checkoutPending}
-          error={checkoutPending ? BILLING_CHECKOUT_PENDING_COPY : error}
+          error={
+            checkoutPending
+              ? BILLING_CHECKOUT_PENDING_COPY
+              : priceCheck.error
+                ? getApiErrorMessage(priceCheck.error, "Could not check the plan price.")
+                : error
+          }
+          onCheckPrice={() => {
+            if (!plan.key) return;
+            setError("");
+            priceCheck.mutate(plan.key);
+          }}
           onClose={() => setOpen(false)}
           onCheckout={checkout}
         />

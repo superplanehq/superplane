@@ -254,12 +254,44 @@ func SyncOrganizationBilling(
 		return nil, grpcerrors.FailedPrecondition(nil, "hosted billing is not configured")
 	}
 
+	if key := strings.TrimSpace(req.GetRefreshPlanPriceKey()); key != "" {
+		if err := refreshUnavailablePlanPrice(ctx, key); err != nil {
+			return nil, err
+		}
+		return DescribeOrganizationBilling(ctx, orgID, &pb.DescribeOrganizationBillingRequest{Id: req.GetId()})
+	}
+
 	if err := polar.SyncOrganizationSubscription(ctx, database.DB(ctx), organizationID); err != nil {
 		log.WithError(err).WithField("organization_id", organizationID.String()).Warn("failed to sync Polar subscription")
 	}
 	reconcileSeatPurchase(ctx, database.DB(ctx), organizationID)
 
 	return DescribeOrganizationBilling(ctx, orgID, &pb.DescribeOrganizationBillingRequest{Id: req.GetId()})
+}
+
+func refreshUnavailablePlanPrice(ctx context.Context, key string) error {
+	if !polar.Configured() {
+		return grpcerrors.FailedPrecondition(nil, "Billing is not configured.")
+	}
+	db := database.DB(ctx)
+	plan, err := billingmodels.FindBillingPlan(db, key)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.InvalidArgument(err, "Select an available paid plan.")
+	}
+	if err != nil {
+		return grpcerrors.Internal(err, "Could not load the plan.")
+	}
+	if plan.Visibility != "public" || !plan.UsesPolarSeatPrice() {
+		return grpcerrors.InvalidArgument(nil, "Select an available paid plan.")
+	}
+	if !plan.PolarCheckoutUnavailable {
+		return nil
+	}
+	_, err = polar.ReconcileCatalogSeatPrice(ctx, db, plan, nil)
+	if err != nil && !errors.Is(err, polar.ErrCatalogPriceUnavailable) {
+		return polarBillingError(err, "Could not check the plan price. Try again.")
+	}
+	return nil
 }
 
 func CreateBusinessCheckout(

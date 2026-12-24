@@ -9,6 +9,7 @@ const selectPlan = vi.fn();
 const createSession = vi.fn();
 const createPortalSession = vi.fn();
 const refetch = vi.fn();
+const syncBilling = vi.fn();
 const billing: OrganizationsDescribeOrganizationBillingResponse = {
   billingEnabled: true,
   occupiedSeats: 2,
@@ -24,6 +25,7 @@ vi.mock("@/api-client", () => ({
   organizationsSelectBillingPlan: selectPlan,
   organizationsCreatePaymentMethodSession: createSession,
   organizationsCreateBillingPortalSession: createPortalSession,
+  organizationsSyncOrganizationBilling: syncBilling,
 }));
 vi.mock("@/hooks/useOrganizationBilling", () => ({
   organizationBillingQueryKey: (id: string) => ["organizations", id, "billing"],
@@ -42,11 +44,13 @@ beforeEach(() => {
   billing.pendingInvitationSeats = 0;
   billing.availablePlans![1].seatMaximum = 5;
   billing.availablePlans![1].priceCents = "2000";
+  delete billing.availablePlans![1].checkoutUnavailable;
   delete billing.subscriptionCheckoutPending;
   selectPlan.mockReset().mockResolvedValue({ data: {} });
   createSession.mockReset().mockResolvedValue({ data: { portalUrl: "https://polar.example/portal?token=test" } });
   createPortalSession.mockReset().mockResolvedValue({ data: { portalUrl: "https://polar.example/portal" } });
   refetch.mockReset().mockResolvedValue({ data: billing });
+  syncBilling.mockReset();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -212,6 +216,30 @@ it("refreshes the price and requires a new confirmation before checkout", async 
   await waitFor(() =>
     expect(selectPlan).toHaveBeenLastCalledWith(
       expect.objectContaining({ body: { planKey: "team", seats: 2, expectedPriceCents: "6000" } }),
+    ),
+  );
+});
+
+it("checks an unavailable plan and requires confirmation of the new price", async () => {
+  billing.availablePlans![1].checkoutUnavailable = true;
+  syncBilling.mockImplementationOnce(async () => {
+    billing.availablePlans![1].checkoutUnavailable = false;
+    billing.availablePlans![1].priceCents = "5000";
+    return { data: billing };
+  });
+  const user = await renderPlanChoices();
+  expect(screen.getByRole("button", { name: "Checkout unavailable" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Check Team price" }));
+  const review = await screen.findByRole("button", { name: "Review Team seats" });
+  expect(syncBilling).toHaveBeenCalledWith(expect.objectContaining({ body: { refreshPlanPriceKey: "team" } }));
+  expect(selectPlan).not.toHaveBeenCalled();
+  await waitFor(() => expect(review).toBeEnabled());
+  await user.click(review);
+  expect(screen.getByText("$50.00 per seat per month")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Subscribe to Team" }));
+  await waitFor(() =>
+    expect(selectPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ body: { planKey: "team", seats: 2, expectedPriceCents: "5000" } }),
     ),
   );
 });

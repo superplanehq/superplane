@@ -412,7 +412,7 @@ service Organizations {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Sync organization billing";
-      description: "Reads the Polar Business subscription for the organization and updates the local plan";
+      description: "Synchronizes the organization's Polar subscription or verifies the price of a public plan";
       tags: "Organization";
     };
   }
@@ -1310,6 +1310,7 @@ message CreateBusinessCheckoutResponse {
 
 message SyncOrganizationBillingRequest {
   string id = 1;
+  string refresh_plan_price_key = 2;
 }
 
 message CancelOrganizationSubscriptionRequest {

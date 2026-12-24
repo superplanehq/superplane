@@ -26,6 +26,7 @@ interface TeamUpgradeDialogProps {
   error?: string;
   onClose: () => void;
   onCheckout: (seats: number) => void;
+  onCheckPrice?: () => void;
 }
 
 export function TeamUpgradeDialog({
@@ -40,6 +41,7 @@ export function TeamUpgradeDialog({
   error,
   onClose,
   onCheckout,
+  onCheckPrice,
 }: TeamUpgradeDialogProps) {
   const id = useId();
   const bounds = checkoutSeatBounds(occupied, pending, plan.seatMaximum);
@@ -63,7 +65,9 @@ export function TeamUpgradeDialog({
         <div className="space-y-4">
           <div className="flex justify-between text-sm">
             <span>{plan.name}</span>
-            <span className="font-medium">{formatUsdCents(price).replace(/\.00$/, "")}/seat</span>
+            <span className="font-medium">
+              {plan.checkoutUnavailable ? "Price unavailable" : `${formatUsdCents(price).replace(/\.00$/, "")}/seat`}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <Label htmlFor={id}>Seats</Label>
@@ -89,7 +93,9 @@ export function TeamUpgradeDialog({
           )}
           <div className="flex items-center justify-between border-t pt-4">
             <span className="text-sm font-medium">Monthly subtotal</span>
-            <strong className="text-xl tabular-nums">{valid ? formatUsdCents(seats * price) : "—"}</strong>
+            <strong className="text-xl tabular-nums">
+              {valid && !plan.checkoutUnavailable ? formatUsdCents(seats * price) : "—"}
+            </strong>
           </div>
           <p className="text-xs text-muted-foreground">Usage and taxes are additional.</p>
           {error && (
@@ -102,9 +108,15 @@ export function TeamUpgradeDialog({
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="button" disabled={!valid || busy || checkoutPending} onClick={() => onCheckout(seats)}>
-            {busy ? "Opening checkout…" : "Continue to checkout"}
-          </Button>
+          {plan.checkoutUnavailable ? (
+            <Button type="button" disabled={busy || checkoutPending || !onCheckPrice} onClick={onCheckPrice}>
+              {busy ? "Checking price…" : `Check ${plan.name} price`}
+            </Button>
+          ) : (
+            <Button type="button" disabled={!valid || busy || checkoutPending} onClick={() => onCheckout(seats)}>
+              {busy ? "Opening checkout…" : "Continue to checkout"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

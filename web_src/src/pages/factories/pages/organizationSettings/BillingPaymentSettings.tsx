@@ -7,6 +7,7 @@ import {
 } from "@/api-client";
 import { polarPortalSettingsUrl, useBillingCardSetup } from "@/hooks/useBillingCardSetup";
 import { organizationBillingQueryKey, useOrganizationBilling } from "@/hooks/useOrganizationBilling";
+import { useRefreshBillingPlanPrice } from "@/hooks/useRefreshBillingPlanPrice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { BillingPaymentFailedBanner } from "./BillingPaymentFailedBanner";
@@ -36,13 +37,15 @@ export function BillingPaymentSettings({
   const [plansOpen, setPlansOpen] = useState(false);
   const cardSetup = useBillingCardSetup(organizationId);
   const payment = useBillingPaymentAction(organizationId, () => setPlansOpen(false));
+  const priceCheck = useRefreshBillingPlanPrice(organizationId);
 
   if (!billing?.billingEnabled) return null;
-  const busy = payment.pending || cardSetup.isPending || subscriptionPending;
+  const busy = payment.pending || cardSetup.isPending || subscriptionPending || priceCheck.isPending;
   const paymentBlocked = billingPaymentBlocked(billing.polarSubscriptionStatus);
   const subscriptionActive = billing.planSource === "polar" && billing.creditPurchaseAllowed;
   const manageInPortal = subscriptionActive || billing.hasPaymentMethod || paymentBlocked;
-  const feedback = <BillingPaymentFeedback setup={cardSetup} error={payment.error} />;
+  const priceError = priceCheck.error ? getApiErrorMessage(priceCheck.error, "Could not check the plan price.") : "";
+  const feedback = <BillingPaymentFeedback setup={cardSetup} error={priceError || payment.error} />;
   return (
     <>
       {billingIsPastDue(billing.polarSubscriptionStatus) && (
@@ -83,6 +86,7 @@ export function BillingPaymentSettings({
             payment.submit(plan.key);
           }}
           onSubscribeWithSeats={(plan, seats) => payment.submit(plan.key, seats, plan.priceCents)}
+          onCheckPrice={priceCheck.mutate}
           onManageSubscription={() => payment.submit()}
           feedback={feedback}
         />
