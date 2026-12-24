@@ -45,7 +45,9 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
 		owners.cursor = ownerID
 	}
-	if req.GetOrderId() != "" {
+	// When no eligible owner was resolved, a saved Grok Build owner may
+	// still have a catalog refresh status to show.
+	if req.GetOrderId() != "" && owners.cursor == uuid.Nil {
 		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
 			owners.cursor = subscriptionOrderOwnerID(db, order)
 		}
@@ -70,15 +72,10 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
 		return response, nil
 	}
-	steps, err := catalog.line.ExecutionPlan(db)
-	var stageErr *models.FactoryLineStageAutomationError
-	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+	if len(catalog.steps) == 0 {
 		return response, nil
 	}
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
-	}
-	runners, err := loadLineThinkingRunners(db, steps)
+	runners, err := loadLineThinkingRunners(db, catalog.steps)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
 	}
@@ -119,7 +116,7 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 }
 
 type lineRunnerModelCatalog struct {
-	line              *models.FactoryLine
+	steps             []models.FactoryLineStep
 	names             map[string]string
 	usesHostedFunding bool
 	cursorDefault     string
@@ -147,19 +144,19 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		return lineRunnerModelCatalog{}, err
 	}
 
-	catalog := lineRunnerModelCatalog{line: line, names: map[string]string{}}
-	steps := []models.FactoryLineStep(line.Steps)
-	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
-		// Custom stages add agents to the plan even when the line has no saved steps.
-		steps, err = line.ExecutionPlan(tx)
-		var stageErr *models.FactoryLineStageAutomationError
-		if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
-			return catalog, nil
-		}
-		if err != nil {
-			return lineRunnerModelCatalog{}, err
-		}
+	steps, err := line.ExecutionPlan(tx)
+	var stageErr *models.FactoryLineStageAutomationError
+	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+		return lineRunnerModelCatalog{}, nil
 	}
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	return loadRunnerModelCatalogForSteps(tx, factory, steps, owners)
+}
+
+func loadRunnerModelCatalogForSteps(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		if step.AppID != uuid.Nil {
@@ -178,6 +175,9 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
 		for _, node := range spec.Nodes {
+			if models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+				continue
+			}
 			if node.ComponentName() == models.CursorRunnerComponent {
 				if selection == nil {
 					// A Grok Build line offers models for its Grok Build runners.

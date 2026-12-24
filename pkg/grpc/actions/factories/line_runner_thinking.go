@@ -45,7 +45,7 @@ func loadLineThinkingRunners(tx *gorm.DB, steps []models.FactoryLineStep) (lineT
 		}
 		for _, node := range version.Nodes {
 			component := node.ComponentName()
-			if !models.IsAgentRunnerComponent(component) {
+			if !models.IsAgentRunnerComponent(component) || models.IsScriptOnlyRunner(component, node.Configuration) {
 				continue
 			}
 			credentials, _ := node.Configuration["credentials"].(map[string]any)
