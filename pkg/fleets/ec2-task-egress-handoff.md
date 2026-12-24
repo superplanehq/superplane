@@ -76,7 +76,13 @@ Coordinate revocation with the incident owner. Revoke any still-valid role sessi
 
 ## Verify on disposable Linux
 
-Build the static runner and the Linux agent test binary, then run the fixture on a disposable host with Bubblewrap, Docker, `iproute2`, and Python 3:
+Use a disposable Linux host with Bubblewrap, Docker, `iproute2`, and Python 3.
+Install Git and Node.js where the host task sandbox can run them with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`.
+Use Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.
+The online check needs `fetch` support for `NODE_USE_ENV_PROXY`.
+The fixture checks both tools in the sandbox before it pulls the Docker image.
+
+Build the static runner and the Linux agent test binary. Then run the fixture.
 
 ```bash
 CGO_ENABLED=0 go build -o tmp/ec2-fixture-runner ./cmd/runner

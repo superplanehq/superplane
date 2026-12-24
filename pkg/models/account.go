@@ -226,21 +226,22 @@ func FindActiveAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
 
 // LockAccount reloads an account that is not deleted and locks its row until
 // the transaction ends. Flows that change memberships of an account take this
-// lock before any organization lock.
+// lock before any organization lock. NO KEY UPDATE lets a member removal
+// holding the organization lock complete its foreign key checks on the account.
 func LockAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
 	var account Account
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&account).Error
+	err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("id = ?", id).First(&account).Error
 	if err != nil {
 		return nil, err
 	}
 	return &account, nil
 }
 
-// LockAccountByEmail locks the account row for a normalized email.
+// LockAccountByEmail uses the same lock as LockAccount for a normalized email.
 // A missing account returns gorm.ErrRecordNotFound.
 func LockAccountByEmail(tx *gorm.DB, email string) (*Account, error) {
 	var account Account
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
 		Where("email = ?", utils.NormalizeEmail(email)).
 		First(&account).Error
 	if err != nil {
