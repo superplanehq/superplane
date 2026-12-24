@@ -83,7 +83,7 @@ func (s *Server) redirectToOpenRouterConsent(w http.ResponseWriter, r *http.Requ
 		writeOpenRouterConsentError(w, err)
 		return
 	}
-	http.Redirect(w, r, openrouter.ConsentURL(callbackURL, verifier), http.StatusSeeOther)
+	http.Redirect(w, r, openrouter.ConsentURL(callbackURL, verifier), http.StatusSeeOther) // #nosec G710 -- ConsentURL uses the fixed OpenRouter endpoint and encodes the callback URL as a query parameter.
 }
 
 func (s *Server) completeOpenRouterCallback(w http.ResponseWriter, r *http.Request, integration *models.Integration, actor string) {
@@ -118,7 +118,7 @@ func (s *Server) completeOpenRouterCallback(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	settingsURL := fmt.Sprintf("%s/%s/settings/integrations/%s", s.BaseURL, integration.OrganizationID, integration.ID)
-	http.Redirect(w, r, settingsURL, http.StatusSeeOther)
+	http.Redirect(w, r, settingsURL, http.StatusSeeOther) // #nosec G710 -- the destination uses the configured SuperPlane base URL and stored UUIDs.
 }
 
 func (s *Server) claimOpenRouterConsent(db *gorm.DB, integration *models.Integration, actor, state string) (openrouter.Consent, string, error) {
