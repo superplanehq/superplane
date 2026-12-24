@@ -43,6 +43,7 @@ export function useIntegrationSetupController(organizationId: string) {
   useSyncSelectedCapabilitiesForStep(progress.currentStep, state.setSelectedCapabilities);
   const mutations = useIntegrationSetupMutations(organizationId, state.createdIntegration);
   const actions = useIntegrationSetupActions({
+    organizationId,
     route,
     state,
     progress,

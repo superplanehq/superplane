@@ -3,7 +3,6 @@ import type {
   IntegrationsCapabilityDefinition,
   IntegrationsIntegrationDefinition,
 } from "@/api-client";
-import { openRedirectPrompt } from "@/lib/integrations";
 import { CapabilitySelectionStep } from "./CapabilitySelectionStep";
 import { DoneStep } from "./DoneStep";
 import { InputsStep } from "./InputsStep";
@@ -15,6 +14,7 @@ interface CurrentStepProps {
   values: Record<string, unknown>;
   onChange: (fieldName: string, value: unknown) => void;
   onSubmit: () => void;
+  onOpenRedirect: () => void;
   onBack?: () => void;
   isSubmitting: boolean;
   isReverting: boolean;
@@ -31,6 +31,7 @@ export function CurrentStep({
   values,
   onChange,
   onSubmit,
+  onOpenRedirect,
   onBack,
   isSubmitting,
   isReverting,
@@ -81,7 +82,7 @@ export function CurrentStep({
       <RedirectPromptStep
         step={currentStep}
         onBack={onBack}
-        onOpenRedirect={() => openRedirectPrompt(currentStep)}
+        onOpenRedirect={onOpenRedirect}
         isSubmitting={isSubmitting}
         isReverting={isReverting}
       />

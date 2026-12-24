@@ -134,6 +134,7 @@ func TestAfterAppInstallationHonorsSetupReturnPath(t *testing.T) {
 			NewSetupFlow:  true,
 			IntegrationID: integrationID,
 			CurrentProperties: map[string]any{
+				common.PropertyAppID:             "99",
 				common.PropertyAppInstallationID: "139366",
 			},
 		},
