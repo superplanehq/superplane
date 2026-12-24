@@ -1,7 +1,6 @@
 package linear
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
@@ -304,6 +302,7 @@ func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callba
 		URL:         authorizeURL,
 		Method:      "GET",
 	})
+	ctx.Integration.Pending()
 
 	return nil
 }
@@ -463,7 +462,7 @@ func (l *Linear) updateMetadata(ctx core.SyncContext) error {
 // can be created.
 func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 	wantAppLevel := AppWebhookSigningSecret(ctx.Integration) != ""
-	webhooks, err := models.ListIntegrationWebhooks(database.DB(context.Background()), ctx.Integration.ID())
+	webhooks, err := models.ListIntegrationWebhooks(ctx.DB, ctx.Integration.ID())
 	if err != nil {
 		return fmt.Errorf("failed to list webhooks: %v", err)
 	}
@@ -482,7 +481,7 @@ func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 				continue
 			}
 			config.AppLevel = wantAppLevel
-			if err := webhook.UpdateConfiguration(database.DB(context.Background()), config); err != nil {
+			if err := webhook.UpdateConfiguration(ctx.DB, config); err != nil {
 				return fmt.Errorf("failed to update webhook configuration: %v", err)
 			}
 			continue
@@ -526,7 +525,7 @@ func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 			return fmt.Errorf("failed to decode webhook config: %v", err)
 		}
 		config.AppLevel = wantAppLevel
-		updated, err := webhook.Reprovision(database.DB(context.Background()), config)
+		updated, err := webhook.Reprovision(ctx.DB, config)
 		if err != nil {
 			return fmt.Errorf("failed to reprovision webhook: %v", err)
 		}

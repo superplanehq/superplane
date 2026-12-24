@@ -58,3 +58,15 @@ func canShareBrowserAction(ctx context.Context, instance *models.Integration) bo
 	writer := linearOAuthWriter(ctx, instance)
 	return writer != nil && *writer == binding
 }
+
+func integrationStatusState(instance *models.Integration) string {
+	if instance.AppName == "linear" && instance.State == models.IntegrationStateReady {
+		// Older Linear connections could stay ready while waiting for consent.
+		state, _, _ := instance.LinearOAuthAttempt()
+		legacyState, _ := instance.Metadata.Data()["state"].(string)
+		if state != "" || legacyState != "" || instance.LinearOAuthClaim() != "" {
+			return models.IntegrationStatePending
+		}
+	}
+	return instance.State
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -49,16 +50,17 @@ func UpdateIntegration(
 	}
 	db := database.DB(ctx)
 	if instance.AppName == "linear" {
+		writer := linearOAuthWriter(ctx, instance)
 		err = db.Transaction(func(tx *gorm.DB) error {
 			var err error
 			instance, err = models.LockActiveIntegration(tx, org, ID)
 			if err != nil {
 				return grpcerrors.NotFound(err, "integration not found")
 			}
-			return updateIntegration(ctx, tx, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name)
+			return updateIntegration(ctx, tx, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, writer)
 		})
 	} else {
-		err = updateIntegration(ctx, db, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name)
+		err = updateIntegration(ctx, db, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -72,12 +74,13 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
 }
 
-func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, oidcProvider oidc.Provider, baseURL, webhooksBaseURL string, instance *models.Integration, configuration map[string]any, name string) error {
+func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, oidcProvider oidc.Provider, baseURL, webhooksBaseURL string, instance *models.Integration, configuration map[string]any, name string, writer *core.BrowserSessionBinding) error {
 	if !instance.IsLegacy() {
 		return grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
-	writer := linearOAuthWriter(ctx, instance)
+	httpContext := registry.HTTPContext().ForRequest(ctx)
 	if instance.AppName == "linear" {
+		httpContext = registry.HTTPContextInTransaction(db)
 		state, _, binding := instance.LinearOAuthAttempt()
 		if writer == nil && (binding.SessionID != "" || instance.LinearOAuthClaim() != "") {
 			return grpcerrors.PermissionDenied(nil, "Open integration settings in a browser to update this Linear connection.")
@@ -110,7 +113,7 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	}
 
 	existingConfig := instance.Configuration.Data()
-	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
+	configuration, err = encryptConfigurationIfNeeded(ctx, encryption.ForDB(db, registry.Encryptor), integration, configuration, instance.ID, existingConfig)
 	if err != nil {
 		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
 		return grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
@@ -134,8 +137,9 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
 	syncErr := integration.Sync(core.SyncContext{
+		DB:                 db,
 		Logger:             logging.ForIntegration(*instance),
-		HTTP:               registry.HTTPContext().ForRequest(ctx),
+		HTTP:               httpContext,
 		Configuration:      instance.Configuration.Data(),
 		BaseURL:            baseURL,
 		WebhooksBaseURL:    webhooksBaseURL,

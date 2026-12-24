@@ -11,6 +11,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -113,7 +114,7 @@ func CreateIntegration(
 	//
 	// Otherwise, use the old flow.
 	//
-	configuration, err := encryptConfigurationIfNeeded(ctx, registry, integration, configMap, integrationID, nil)
+	configuration, err := encryptConfigurationIfNeeded(ctx, registry.Encryptor, integration, configMap, integrationID, nil)
 	if err != nil {
 		integrationLogger.WithError(err).Error("failed to encrypt sensitive configuration")
 		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
@@ -214,8 +215,9 @@ func syncIntegration(
 
 	sentry.EnableHostedInstallBind(registry.Encryptor)
 
+	db := database.DB(ctx)
 	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
+		db,
 		nil,
 		newIntegration,
 		registry.Encryptor,
@@ -225,6 +227,7 @@ func syncIntegration(
 
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
 	syncErr := integrationImpl.Sync(core.SyncContext{
+		DB:                 db,
 		Logger:             logging.ForIntegration(*newIntegration),
 		HTTP:               registry.HTTPContext().ForRequest(ctx),
 		Integration:        integrationCtx,
@@ -307,7 +310,7 @@ func serializeIntegration(ctx context.Context, registry *registry.Registry, inst
 			Configuration: config,
 		},
 		Status: &pb.Integration_Status{
-			State:            instance.State,
+			State:            integrationStatusState(instance),
 			StateDescription: instance.StateDescription,
 			Metadata:         metadata,
 			UsedIn:           []*pb.Integration_NodeRef{},
@@ -528,7 +531,7 @@ func isClearedSensitiveValue(value any) bool {
 	return ok && s == ""
 }
 
-func encryptConfigurationIfNeeded(ctx context.Context, registry *registry.Registry, integration core.Integration, config map[string]any, installationID uuid.UUID, existingConfig map[string]any) (map[string]any, error) {
+func encryptConfigurationIfNeeded(ctx context.Context, encryptor crypto.Encryptor, integration core.Integration, config map[string]any, installationID uuid.UUID, existingConfig map[string]any) (map[string]any, error) {
 	result := maps.Clone(config)
 
 	for _, field := range integration.Configuration() {
@@ -556,7 +559,7 @@ func encryptConfigurationIfNeeded(ctx context.Context, registry *registry.Regist
 		// If the value is not <redacted>, encrypt it, since it's new.
 		//
 		if s != "<redacted>" {
-			encrypted, err := registry.Encryptor.Encrypt(ctx, []byte(s), []byte(installationID.String()))
+			encrypted, err := encryptor.Encrypt(ctx, []byte(s), []byte(installationID.String()))
 			if err != nil {
 				return nil, fmt.Errorf("failed to encrypt field %s: %v", field.Name, err)
 			}

@@ -420,6 +420,11 @@ func (c *IntegrationContext) Ready() {
 	c.integration.StateDescription = ""
 }
 
+func (c *IntegrationContext) Pending() {
+	c.integration.State = models.IntegrationStatePending
+	c.integration.StateDescription = ""
+}
+
 func (c *IntegrationContext) Error(message string) {
 	c.integration.State = models.IntegrationStateError
 	c.integration.StateDescription = message

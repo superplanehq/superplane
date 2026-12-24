@@ -82,11 +82,10 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 	}
 }
 
-// LockAndProcessRequest processes a request in 3 phases so the external
-// HTTP call (Sync/HandleHook) never holds a DB transaction open:
+// LockAndProcessRequest leases a request before calling the provider.
 //
 //   - Phase 1 (short tx): Lease the request by pushing run_at past the work window
-//   - Phase 2 (no tx): Run integration.Sync / HandleHook with a non-transactional context
+//   - Phase 2: Run integration.Sync / HandleHook. Linear sync holds a row lock to serialize credential changes.
 //   - Phase 3 (short tx): Persist instance state and mark the request completed
 func (w *IntegrationRequestWorker) LockAndProcessRequest(request models.IntegrationRequest) error {
 	claimed, err := w.claimRequest(request)
@@ -180,10 +179,15 @@ func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *mod
 	}
 
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
+	var httpContext core.HTTPContext = w.registry.HTTPContext()
+	if instance.AppName == "linear" {
+		httpContext = w.registry.HTTPContextInTransaction(db)
+	}
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
 	syncErr := integration.Sync(core.SyncContext{
+		DB:              db,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            w.registry.HTTPContext(),
+		HTTP:            httpContext,
 		Integration:     integrationCtx,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         w.baseURL,

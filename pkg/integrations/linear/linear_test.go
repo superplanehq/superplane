@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -173,6 +174,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -229,6 +231,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 
@@ -268,6 +271,7 @@ func Test__Linear__Sync(t *testing.T) {
 			Configuration: integrationContext.Configuration,
 			Integration:   integrationContext,
 			HTTP:          httpContext,
+			DB:            database.Conn(),
 			Logger:        logrus.NewEntry(logrus.New()),
 		})
 

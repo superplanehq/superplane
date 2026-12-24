@@ -98,7 +98,7 @@ func (s *Server) finishClaimedLinearOAuth(w http.ResponseWriter, r *http.Request
 		provider.HandleRequest(core.HTTPRequestContext{
 			Logger: logging.ForIntegration(*current), Request: r, Response: response,
 			BaseURL: s.BaseURL, OrganizationID: current.OrganizationID.String(),
-			HTTP:        integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContext()},
+			HTTP:        integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContextInTransaction(tx)},
 			Integration: contexts.NewIntegrationContext(tx, nil, current, s.encryptor, s.registry, nil),
 		})
 		if response.Code >= http.StatusInternalServerError {

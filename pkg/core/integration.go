@@ -8,6 +8,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/oidc"
+	"gorm.io/gorm"
 )
 
 type Integration interface {
@@ -167,6 +168,7 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
+	DB                 *gorm.DB
 	Logger             *logrus.Entry
 	Configuration      any
 	BaseURL            string
@@ -217,6 +219,7 @@ type IntegrationContext interface {
 	// Control the state of the integration
 	//
 	Ready()
+	Pending()
 	Error(message string)
 
 	//

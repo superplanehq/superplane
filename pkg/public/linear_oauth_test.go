@@ -68,6 +68,13 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			reader, _ := member("linear-reader", "read")
 			creator, _ := member("linear-creator", "create", "read")
 			writer, writerUser := member("linear-writer", "read", "update", "create")
+			// Limit the pool after fixture setup, which uses multiple connections.
+			pool, err := database.Conn().DB()
+			require.NoError(t, err)
+			maxConnections := pool.Stats().MaxOpenConnections
+			pool.SetMaxOpenConns(1)
+			defer pool.SetMaxOpenConns(maxConnections)
+
 			readerCookie, writerCookie, otherSession := newCookie(reader), newCookie(writer), newCookie(writer)
 			request := func(method, path, cookie, body string) *httptest.ResponseRecorder {
 				return execRequest(server, requestParams{
@@ -85,6 +92,7 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 				Integration struct {
 					Metadata struct{ ID string }
 					Status   struct {
+						State         string
 						BrowserAction struct{ URL string }
 					}
 				}
@@ -158,8 +166,17 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			require.NoError(t, r.AuthService.AssignRole(writerUser.ID.String(), "linear-writer", org, models.DomainTypeOrganization))
 			require.Equal(t, state, getState(request(http.MethodGet, detail, writerCookie, "")))
 
-			// Older attempts lack a session binding. The settings update replaces them.
 			legacy := load()
+			// A previous version left connections ready while they waited for consent.
+			require.NoError(t, db.Model(legacy).Update("state", models.IntegrationStateReady).Error)
+			waiting := request(http.MethodGet, detail, otherSession, "")
+			require.Equal(t, http.StatusOK, waiting.Code, waiting.Body.String())
+			require.NoError(t, json.Unmarshal(waiting.Body.Bytes(), &connection))
+			require.Equal(t, models.IntegrationStatePending, connection.Integration.Status.State)
+			require.NotContains(t, waiting.Body.String(), state)
+			require.NotContains(t, waiting.Body.String(), linear.AuthorizeURL)
+
+			// Older attempts lack a session binding. The settings update replaces them.
 			delete(legacy.Metadata.Data(), "linearOAuthState")
 			delete(legacy.Metadata.Data(), "oauthAccountId")
 			delete(legacy.Metadata.Data(), "oauthSessionId")
@@ -179,6 +196,8 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			require.Equal(t, restarted, getState(request(http.MethodGet, detail, writerCookie, "")))
 			require.Zero(t, provider.calls.Load())
 
+			// The replay check runs while the first callback holds the row lock.
+			pool.SetMaxOpenConns(maxConnections)
 			result := make(chan *httptest.ResponseRecorder, 1)
 			go func() { result <- finish(callback, restarted, writerCookie) }()
 			t.Cleanup(func() { close(provider.release) })
@@ -212,6 +231,27 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 				values[secret.Name] = string(value)
 			}
 			require.Equal(t, map[string]string{"accessToken": "dummy-access", "refreshToken": "dummy-refresh"}, values)
+
+			pool.SetMaxOpenConns(1)
+			webhook := models.Webhook{
+				ID:                uuid.New(),
+				State:             models.WebhookStateReady,
+				Secret:            []byte("dummy-webhook-secret"),
+				AppInstallationID: &id,
+				Configuration:     datatypes.NewJSONType[any](map[string]any{"appLevel": true}),
+				Metadata:          datatypes.NewJSONType[any](map[string]any{"appLevel": true}),
+			}
+			require.NoError(t, db.Create(&webhook).Error)
+			resync, err = models.FindPendingRequestForIntegration(db, id)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(resync).Update("run_at", due).Error)
+			require.NoError(t, worker.LockAndProcessRequest(*resync))
+			require.Equal(t, int32(5), provider.calls.Load())
+			require.Equal(t, models.IntegrationStateReady, load().State)
+			updatedWebhook, err := models.FindWebhookInTransaction(db, webhook.ID)
+			require.NoError(t, err)
+			require.Equal(t, models.WebhookStatePending, updatedWebhook.State)
+
 			ready := request(http.MethodPatch, detail, writerCookie, `{}`)
 			require.Equal(t, http.StatusOK, ready.Code, ready.Body.String())
 			require.NotContains(t, ready.Body.String(), linear.AuthorizeURL)
