@@ -7,6 +7,7 @@ import type { SplitRunPhase } from "../splitRunMocks";
 import { useStepActions } from "./useStepActions";
 
 const { fetchNextPage } = vi.hoisted(() => ({ fetchNextPage: vi.fn() }));
+const labels = { enabled: false };
 const gate: { on: boolean; events: FactoriesWorkOrderEvent[]; hasNextPage: boolean; isError: boolean } = {
   on: false,
   events: [],
@@ -16,7 +17,7 @@ const gate: { on: boolean; events: FactoriesWorkOrderEvent[]; hasNextPage: boole
 
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: (id: string) => gate.on && id === "factory_step_actions",
+    has: (id: string) => (id === "factory_task_labels" ? labels.enabled : gate.on && id === "factory_step_actions"),
     enabledExperimentalFeatures: [],
     isLoading: false,
     organizationReady: true,
@@ -60,6 +61,14 @@ function Probe({ phases }: { phases: SplitRunPhase[] }) {
 const phase = { id: "implement", runId: "run-1" } as SplitRunPhase;
 
 describe("useStepActions", () => {
+  it.each([true, false])("shows label changes on a run only with labels enabled=%s", (enabled) => {
+    gate.on = true;
+    labels.enabled = enabled;
+    gate.events = [{ type: "order.labels.updated", event: { run: { id: "run-1" }, added: [{ name: "Security" }] } }];
+    render(<Probe phases={[phase]} />);
+    expect(Boolean(screen.queryByText(/Security/))).toBe(enabled);
+  });
+
   it("returns nothing while the flag is off and hides another run when the flag is on", () => {
     gate.on = false;
     gate.hasNextPage = false;

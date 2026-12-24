@@ -45,6 +45,14 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 		}
 		filters.AssigneeID = &assigneeID
 	}
+	filters.LabelNames = req.GetLabelNames()
+	for _, raw := range req.GetLabelIds() {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "invalid label id")
+		}
+		filters.LabelIDs = append(filters.LabelIDs, id)
+	}
 	if sourceURL := strings.TrimSpace(req.GetSourceUrl()); sourceURL != "" {
 		match, err := workOrderOriginMatch(sourceURL)
 		if err != nil {

@@ -1,4 +1,4 @@
-import type { FactoriesFactoryIntake, FactoriesFactoryLine } from "@/api-client";
+import type { FactoriesFactoryIntake, FactoriesFactoryLine, FactoriesTaskLabel } from "@/api-client";
 import { workspaceMCPClientDisplayName } from "@/lib/workspaceMCPClientConfig";
 import type { WorkOrderFilterDimension } from "./useWorkOrderListState";
 import { lineIntakeSourceForApiSource } from "../pages/lineIntakeModel";
@@ -134,6 +134,7 @@ export function buildWorkOrderFilterChips(
   filters: WorkOrderFilters,
   options: {
     lines: WorkOrderFilterOption[];
+    taskLabels?: FactoriesTaskLabel[];
     sources: WorkOrderFilterOption[];
     assignees: WorkOrderFilterOption[];
     showPullRequestMerge?: boolean;
@@ -141,6 +142,7 @@ export function buildWorkOrderFilterChips(
 ): WorkOrderFilterChip[] {
   const visibleFilters = visibleWorkOrderFilters(filters, options.showPullRequestMerge ?? false);
   const lineLabels = toLabelMap(options.lines);
+  const taskLabels = new Map(options.taskLabels?.map(({ id, name }) => [id, name]));
   const sourceLabels = toLabelMap(options.sources);
   const assigneeLabels = toLabelMap(options.assignees);
 
@@ -153,7 +155,12 @@ export function buildWorkOrderFilterChips(
     ...visibleFilters.labels.map((label) => ({
       dimension: "labels" as const,
       value: label,
-      label: `Label is ${WORK_ORDER_FILTER_LABEL_META[label].label}`,
+      label: `${options.taskLabels ? "Pull request ·" : "Label is"} ${WORK_ORDER_FILTER_LABEL_META[label].label}`,
+    })),
+    ...visibleFilters.taskLabelIds.map((id) => ({
+      dimension: "taskLabelIds" as const,
+      value: id,
+      label: `Label · ${taskLabels.get(id) ?? "Unknown label"}`,
     })),
     ...visibleFilters.lineIds.map((lineId) => ({
       dimension: "lineIds" as const,

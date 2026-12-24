@@ -1120,6 +1120,19 @@ CREATE TABLE public.factory_run_assignments (
 
 
 --
+-- Name: factory_task_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_task_labels (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    factory_id uuid NOT NULL,
+    name text NOT NULL,
+    normalized_name text NOT NULL,
+    CONSTRAINT factory_task_labels_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 64)))
+);
+
+
+--
 -- Name: factory_velocity_repository_merges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1300,6 +1313,17 @@ CREATE TABLE public.factory_work_order_executions (
 
 
 --
+-- Name: factory_work_order_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_work_order_labels (
+    factory_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    label_id uuid NOT NULL
+);
+
+
+--
 -- Name: factory_work_order_line_dispatches; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1381,6 +1405,7 @@ CREATE TABLE public.factory_work_orders (
     vcs_provider text,
     refinement_model text,
     pending_handoff jsonb,
+    labels_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT factory_work_orders_number_positive_check CHECK ((number > 0))
 );
 
@@ -3554,6 +3579,30 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_task_labels factory_task_labels_factory_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_id_key UNIQUE (factory_id, id);
+
+
+--
+-- Name: factory_task_labels factory_task_labels_factory_id_normalized_name_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_normalized_name_key UNIQUE (factory_id, normalized_name);
+
+
+--
+-- Name: factory_task_labels factory_task_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: factory_velocity_repository_merges factory_velocity_repository_merges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3642,6 +3691,14 @@ ALTER TABLE ONLY public.factory_work_order_executions
 
 
 --
+-- Name: factory_work_order_labels factory_work_order_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_pkey PRIMARY KEY (work_order_id, label_id);
+
+
+--
 -- Name: factory_work_order_line_dispatches factory_work_order_line_dispatches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3671,6 +3728,14 @@ ALTER TABLE ONLY public.factory_work_order_queue_items
 
 ALTER TABLE ONLY public.factory_work_order_refinement_runs
     ADD CONSTRAINT factory_work_order_refinement_runs_pkey PRIMARY KEY (run_id);
+
+
+--
+-- Name: factory_work_orders factory_work_orders_factory_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_orders
+    ADD CONSTRAINT factory_work_orders_factory_id_id_key UNIQUE (factory_id, id);
 
 
 --
@@ -4697,6 +4762,13 @@ CREATE INDEX factory_cursor_run_leases_connection_idx ON public.factory_cursor_r
 --
 
 CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
+
+
+--
+-- Name: factory_work_order_labels_label_id_work_order_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_work_order_labels_label_id_work_order_id_idx ON public.factory_work_order_labels USING btree (label_id, work_order_id);
 
 
 --
@@ -7069,6 +7141,14 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_task_labels factory_task_labels_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_velocity_repository_merges factory_velocity_repository_merges_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7250,6 +7330,22 @@ ALTER TABLE ONLY public.factory_work_order_executions
 
 ALTER TABLE ONLY public.factory_work_order_executions
     ADD CONSTRAINT factory_work_order_executions_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_work_order_labels factory_work_order_labels_factory_id_label_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_factory_id_label_id_fkey FOREIGN KEY (factory_id, label_id) REFERENCES public.factory_task_labels(factory_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_labels factory_work_order_labels_factory_id_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_factory_id_work_order_id_fkey FOREIGN KEY (factory_id, work_order_id) REFERENCES public.factory_work_orders(factory_id, id) ON DELETE CASCADE;
 
 
 --
@@ -8260,7 +8356,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224120342	f
+20261224134343	f
 \.
 
 
@@ -8305,4 +8401,3 @@ COPY public.data_migrations (version, dirty) FROM stdin;
 --
 
 \unrestrict abcdef123
-

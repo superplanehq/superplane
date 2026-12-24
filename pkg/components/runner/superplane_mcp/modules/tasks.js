@@ -7,6 +7,8 @@ const MAX_STATE_VALUES = 3;
 const MAX_TITLE_LENGTH = 256;
 const MAX_DESCRIPTION_LENGTH = 20000;
 const MAX_OWNER_PATHS = 10;
+const LABEL_NAMES = { type: "array", items: { type: "string", minLength: 1 } };
+const LABELS_PATH = "/api/v1/runner/task/labels";
 
 function exceedsCodePoints(value, max) {
   let count = 0;
@@ -25,6 +27,23 @@ function stateValues(raw) {
   return values.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
 }
 
+function labelNames(values, field) {
+  if (values === undefined) return [];
+  if (!Array.isArray(values) || values.some((name) => typeof name !== "string" || !name.trim())) {
+    throw new Error(`${field} must be a list of label names`);
+  }
+  return values;
+}
+
+function setLimit(params, raw) {
+  if (raw == null || raw === "") return;
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
+    throw new Error("limit must be an integer from 1 to 100");
+  }
+  params.set("limit", String(limit));
+}
+
 async function listTasks(input, client) {
   const states = stateValues(input && input.state);
   if (states.length > MAX_STATE_VALUES) throw new Error("state must be draft, open, or closed");
@@ -33,16 +52,33 @@ async function listTasks(input, client) {
     if (!TASK_STATES.has(state)) throw new Error("state must be draft, open, or closed");
     params.append("state", state);
   }
-  if (input && input.limit != null && input.limit !== "") {
-    const limit = Number(input.limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
-      throw new Error("limit must be an integer from 1 to 100");
-    }
-    params.set("limit", String(limit));
-  }
+  for (const label of labelNames(input?.labels, "labels")) params.append("label", label);
+  setLimit(params, input?.limit);
   const query = params.toString();
   const path = query ? `/api/v1/runner/tasks?${query}` : "/api/v1/runner/tasks";
   return client.request("GET", path);
+}
+
+async function listTaskLabels(input, client) {
+  const params = new URLSearchParams();
+  if (input?.search) params.set("search", input.search);
+  setLimit(params, input?.limit);
+  if (input?.offset != null) {
+    const offset = Number(input.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("offset must be a nonnegative integer");
+    params.set("offset", String(offset));
+  }
+  const query = params.toString();
+  return client.request("GET", query ? `${LABELS_PATH}?${query}` : LABELS_PATH);
+}
+
+async function updateTaskLabels(input, client) {
+  const add = labelNames(input?.add, "add");
+  const remove = labelNames(input?.remove, "remove");
+  if (!add.length && !remove.length) throw new Error("Pass at least one label name in add or remove");
+  const task = input?.task;
+  if (task !== undefined && (typeof task !== "string" || !task.trim())) throw new Error("task must be a task id or key");
+  return client.request("PATCH", LABELS_PATH, { task: task?.trim(), add, remove });
 }
 
 async function createTask(input, client) {
@@ -54,7 +90,11 @@ async function createTask(input, client) {
     throw new Error("description must be at most 20000 characters");
   }
   const origin = String((input && input.origin) || "").trim();
-  return client.request("POST", "/api/v1/runner/tasks", origin ? { title, description, origin } : { title, description });
+  const labels = labelNames(input?.labels, "labels");
+  const body = { title, description };
+  if (origin) body.origin = origin;
+  if (labels.length) body.labels = labels;
+  return client.request("POST", "/api/v1/runner/tasks", body);
 }
 
 async function closeTask(input, client) {
@@ -215,6 +255,7 @@ const SUGGEST_TASK_OWNER = {
 };
 
 const LIST_TASKS = {
+  inputGrants: { labels: "list_task_labels" },
   definition: {
     name: "list_tasks",
     description:
@@ -229,6 +270,7 @@ const LIST_TASKS = {
             { type: "array", items: { type: "string", enum: ["draft", "open", "closed"] } },
           ],
         },
+        labels: { ...LABEL_NAMES, description: "Return tasks with any of these workspace label names." },
         limit: {
           type: "integer",
           minimum: 1,
@@ -239,6 +281,43 @@ const LIST_TASKS = {
     },
   },
   handler: listTasks,
+};
+
+const LIST_TASK_LABELS = {
+  definition: {
+    name: "list_task_labels",
+    description:
+      "Find reusable labels in this workspace. Returns labels with id and name, and the total number of matches. Reuse matching names when instructed to classify a task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        search: { type: "string", description: "Search by part of a label name." },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIST_LIMIT, description: "Return up to 100 labels." },
+        offset: { type: "integer", minimum: 0, description: "Skip this many matches." },
+      },
+      additionalProperties: false,
+    },
+  },
+  handler: listTaskLabels,
+};
+
+const UPDATE_TASK_LABELS = {
+  definition: {
+    name: "update_task_labels",
+    description:
+      "Change labels only when instructed. Reuse matching names from list_task_labels. Pass at least one name in add or remove. New names in add create workspace labels. Omit task for a task run or planning draft. A run without a task must specify a task that this automation created. The runner cannot edit closed tasks. Returns id, key, labels, added, and removed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", minLength: 1, description: "Task id, number, or key. Only for a run with no task." },
+        add: { ...LABEL_NAMES, description: "Label names to add. Each task can have up to 20 labels." },
+        remove: { ...LABEL_NAMES, description: "Label names to remove from this task only." },
+      },
+      anyOf: [{ required: ["add"] }, { required: ["remove"] }],
+      additionalProperties: false,
+    },
+  },
+  handler: updateTaskLabels,
 };
 
 function selectorText(value) {
@@ -291,10 +370,11 @@ const GET_TASK = {
 };
 
 const CREATE_TASK = {
+  inputGrants: { labels: "update_task_labels" },
   definition: {
     name: "create_task",
     description:
-      "Create a draft task in this workspace. The task has no owner. Pass origin, the link of the source item such as an alert or issue, to find the task later with get_task. If a task that is not closed already has that origin, it is returned and no task is created. Returns id, key, title, state, url, origin, and created (false when the task already existed).",
+      "Create a draft task in this workspace. Pass origin, the link of the source item such as an alert or issue, to find the task later with get_task. An existing draft or open task with the same origin stays unchanged and returns created: false. Returns id, key, title, state, url, origin, and created.",
     inputSchema: {
       type: "object",
       properties: {
@@ -305,6 +385,7 @@ const CREATE_TASK = {
           description: "Task description. Optional. At most 20000 characters.",
         },
         origin: { type: "string", minLength: 1, description: "Optional http or https link of the source item." },
+        labels: { ...LABEL_NAMES, description: "Only when instructed, apply up to 20 label names. Reuse matching workspace labels." },
       },
       required: ["title"],
     },
@@ -356,5 +437,8 @@ const IMPORT_PULL_REQUEST = {
 };
 
 module.exports = {
-  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, IMPORT_PULL_REQUEST, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
+  tools: [
+    ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, LIST_TASK_LABELS, UPDATE_TASK_LABELS,
+    CREATE_TASK, IMPORT_PULL_REQUEST, CLOSE_TASK, MOVE_TASK, ATTACH_TASK,
+  ],
 };

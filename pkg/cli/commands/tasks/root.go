@@ -87,6 +87,7 @@ Examples:
 		unassigned: &taskListUnassigned,
 		all:        &taskListAll,
 	}
+	taskListCmd.Flags().StringArrayVar(&list.labels, "label", nil, "match any of these task label names (repeatable)")
 	taskListCmd.Flags().BoolVar(&list.full, "full", false, "show state, result, and other details in text output")
 	core.Bind(taskListCmd, list, options)
 
@@ -153,13 +154,15 @@ Examples:
 	taskCreateCmd.Flags().StringVar(&taskCreateDescription, "description", "", "task description (inline)")
 	taskCreateCmd.Flags().StringVarP(&taskCreateFile, "file", "f", "", "read description from file (or - for stdin)")
 	taskCreateCmd.Flags().StringArrayVar(&taskCreateAssignees, "assignee", nil, "assignee user UUID or email (repeatable); defaults to the current user when omitted")
-	core.Bind(taskCreateCmd, &taskCreateCommand{
+	create := &taskCreateCommand{
 		workspace:   &taskCreateWorkspace,
 		title:       &taskCreateTitle,
 		description: &taskCreateDescription,
 		file:        &taskCreateFile,
 		assignees:   &taskCreateAssignees,
-	}, options)
+	}
+	taskCreateCmd.Flags().StringArrayVar(&create.labels, "label", nil, "apply a task label by name (repeatable)")
+	core.Bind(taskCreateCmd, create, options)
 
 	var (
 		taskDispatchWorkspace string
@@ -479,6 +482,7 @@ Example:
 	root.AddCommand(newTaskModelsCommand(options))
 	root.AddCommand(newPlanningCommands(options)...)
 	root.AddCommand(taskAssignCmd)
+	root.AddCommand(newTaskLabelsCommand(options))
 	root.AddCommand(taskSuggestCmd)
 	root.AddCommand(taskCloseCmd)
 	root.AddCommand(artifactCmd)

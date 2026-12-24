@@ -11,6 +11,7 @@ import (
 )
 
 type taskCreateCommand struct {
+	labels      []string
 	workspace   *string
 	title       *string
 	description *string
@@ -40,6 +41,9 @@ func (c *taskCreateCommand) Execute(ctx core.CommandContext) error {
 	}
 
 	body := openapi_client.NewFactoriesCreateWorkOrderBody()
+	if len(c.labels) > 0 {
+		body.SetLabels(c.labels)
+	}
 	body.SetTitle(title)
 	if description != "" {
 		body.SetDescription(description)
