@@ -1003,6 +1003,10 @@ func (s *Server) adminDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	actorID := admin.ID
 
 	deletedOrganizations, err := s.softDeleteAccount(r.Context(), target)
+	if errors.Is(err, billing.ErrOrganizationCheckoutPending) {
+		http.Error(w, billing.ErrOrganizationCheckoutPending.Error(), http.StatusConflict)
+		return
+	}
 	if errors.Is(err, models.ErrAccountDeleteLastInstallationAdmin) {
 		http.Error(w, "Promote another installation admin before you delete this account.", http.StatusConflict)
 		return
