@@ -866,6 +866,17 @@ service Factories {
     };
   }
 
+  rpc DescribeFactorySpend(DescribeFactorySpendRequest) returns (DescribeFactorySpendResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/metrics/spend"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe workspace spend";
+      description: "Returns daily model and sandbox costs, task costs and breakdowns for two consecutive periods.";
+      tags: "Factory";
+    };
+  }
+
   rpc DescribeFactoryVelocity(DescribeFactoryVelocityRequest) returns (DescribeFactoryVelocityResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/velocity"
@@ -3129,6 +3140,69 @@ message FactoryWorkOrderUpdatedMessage {
 message FactoryVelocitySyncRequestedMessage {
   string factory_id = 1;
   google.protobuf.Timestamp timestamp = 2;
+}
+
+// Both dates are inclusive UTC calendar dates in YYYY-MM-DD format.
+// Multiple values in a filter match any value. Different filters apply together.
+message DescribeFactorySpendRequest {
+  string factory_id = 1;
+  string from = 2;
+  string to = 3;
+  repeated string labels = 4;
+  repeated string automation_ids = 5;
+  // Use "unassigned" to include tasks without an owner.
+  repeated string owner_ids = 6;
+}
+
+message DescribeFactorySpendResponse {
+  FactorySpendPeriod current = 1;
+  FactorySpendPeriod previous = 2;
+  repeated FactorySpendOption owners = 3;
+  repeated FactorySpendOption labels = 4;
+  repeated FactorySpendOption automations = 5;
+}
+
+message FactorySpendOption {
+  string id = 1;
+  string name = 2;
+}
+
+// Amounts use millionths of a US dollar. Model and compute amounts count usage
+// recorded in the period. Task costs include earlier usage through the cutoff.
+message FactorySpendPeriod {
+  int64 model_micros = 1;
+  int64 compute_micros = 2;
+  int64 task_cost_micros = 3;
+  int32 task_count = 4;
+  repeated FactorySpendDay days = 5;
+  repeated FactorySpendRow models = 6;
+  repeated FactorySpendRow people = 7;
+  repeated FactorySpendRow sources = 8;
+  repeated FactorySpendRow labels = 9;
+  repeated FactorySpendRow automations = 10;
+}
+
+message FactorySpendDay {
+  string date = 1;
+  int64 model_micros = 2;
+  int64 compute_micros = 3;
+  int64 task_cost_micros = 4;
+  int32 task_count = 5;
+}
+
+message FactorySpendRow {
+  string id = 1;
+  string name = 2;
+  string avatar_url = 3;
+  int64 spend_micros = 4;
+  int64 task_cost_micros = 5;
+  int32 task_count = 6;
+  int32 finished_runs = 7;
+  int32 failed_runs = 8;
+  // Daily spend for automations, people and sources in the same order as days.
+  repeated int64 daily_micros = 9;
+  // The last 24 finished runs of an automation, oldest first.
+  repeated bool recent_failures = 10;
 }
 
 // Velocity

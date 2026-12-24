@@ -1,0 +1,21 @@
+import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
+import type { ReactNode } from "react";
+import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { LiveSpend } from "./metrics/LiveSpend";
+
+export function MetricsPage({ children }: { children?: ReactNode }) {
+  return (
+    <RequireExperimentalFeature featureId={FEATURE_FACTORY_METRICS}>
+      <WorkspaceMetrics>{children}</WorkspaceMetrics>
+    </RequireExperimentalFeature>
+  );
+}
+
+function WorkspaceMetrics({ children }: { children?: ReactNode }) {
+  const { factory } = useFactoriesLayout();
+  usePageTitle(["Metrics", factory?.name ?? "Workspace"]);
+
+  return children ?? <LiveSpend />;
+}

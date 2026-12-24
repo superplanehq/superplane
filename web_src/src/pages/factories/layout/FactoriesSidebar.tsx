@@ -1,6 +1,8 @@
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
@@ -26,13 +28,14 @@ interface FactoriesSidebarProps {
 
 /**
  * Icon rail shared by the workspace shell and workspace settings.
- * Board, Agent, and Velocity stay on the rail. Workspace settings open from the switcher.
+ * Workspace settings open from the switcher.
  */
 export function FactoriesSidebar({ organizationId, factoryKey, factory, factories }: FactoriesSidebarProps) {
   const navigate = useNavigate();
   const { account } = useAccount();
   const { canAct, hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { data: organization } = useOrganization(organizationId);
+  const { has } = useExperimentalFeature(organizationId);
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const billing = useOrganizationBilling(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
@@ -61,6 +64,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
       <FactoriesSidebarNav
         organizationId={organizationId}
         factoryKey={factoryKey}
+        showMetrics={has(FEATURE_FACTORY_METRICS)}
         showAgent={isWorkspaceAgentNavVisible({
           permissionsLoading,
           canReadFactories: hasPermission("factories", "read"),
@@ -82,7 +86,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
 
 /**
  * Same rail as the member workspace. The initials open workspace info only.
- * Agent and Velocity stay hidden. A signed-in visitor still gets the user menu.
+ * Only the board link is visible. A signed-in visitor still gets the user menu.
  */
 export function PublicFactoriesSidebar({
   organizationId,

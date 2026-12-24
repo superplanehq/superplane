@@ -32,6 +32,84 @@ describe("FactoriesHarness tasks", () => {
     client.setConfig({ baseUrl: "http://localhost" });
   });
 
+  it("opens Metrics from the link after Velocity when the organization enables it", async () => {
+    const user = userEvent.setup();
+    render(
+      <FactoriesHarness
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/overview`}
+        experimentalFeatures={["factory_metrics"]}
+      />,
+    );
+
+    const metrics = await screen.findByRole("link", { name: "Metrics" });
+    const links = within(screen.getByTestId("factories-sidebar-nav")).getAllByRole("link");
+    expect(links[links.indexOf(screen.getByRole("link", { name: "Velocity" })) + 1]).toBe(metrics);
+    await user.click(metrics);
+    expect(await screen.findByRole("heading", { name: "Metrics" })).toBeVisible();
+    expect(metrics).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("heading", { name: "No activity in this period" })).toBeVisible();
+  });
+
+  it("loads workspace spend for the selected dates and filters and refetches when a filter is removed", async () => {
+    const user = userEvent.setup();
+    const requests: URL[] = [];
+    const captureSpend = (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/metrics/spend")) requests.push(url);
+      return request;
+    };
+    const today = new Date().toISOString().slice(0, 10);
+    const day = {
+      date: today,
+      modelMicros: "1250000",
+      computeMicros: "750000",
+      taskCount: 1,
+      taskCostMicros: "5200000",
+    };
+    const report = {
+      current: { ...day, days: [day] },
+      owners: [{ id: "alex", name: "Alex" }],
+      automations: [{ id: "scan", name: "Scan" }],
+      labels: [
+        { id: "Security", name: "Security" },
+        { id: "Tests", name: "Tests" },
+      ],
+    };
+    client.interceptors.request.use(captureSpend);
+    try {
+      render(
+        <FactoriesHarness
+          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?from=${today}&to=${today}&owner=alex&automation=scan&label=Security&label=Tests`}
+          experimentalFeatures={["factory_metrics", "factory_task_labels"]}
+          factoriesFixture={{ ...defaultFactoriesFixture, spendByFactoryId: { [PRIMARY_FACTORY_ID]: report } }}
+        />,
+      );
+      expect(await screen.findByRole("article", { name: "Total spend" })).toHaveTextContent("$2.00");
+      expect(screen.getByRole("article", { name: "Average per task" })).toHaveTextContent("$5.20");
+      const params = requests.at(-1)?.searchParams;
+      expect(params?.get("from")).toBe(today);
+      expect(params?.get("to")).toBe(today);
+      expect(params?.get("ownerIds")).toBe("alex");
+      expect(params?.get("automationIds")).toBe("scan");
+      expect(params?.getAll("labels")).toEqual(["Security", "Tests"]);
+      await user.click(screen.getByRole("button", { name: "Group spend by automation" }));
+      await user.click(await screen.findByRole("menuitemradio", { name: "People" }));
+      await user.click(screen.getByRole("button", { name: "Remove filter Label · Tests" }));
+      await waitFor(() => expect(requests.at(-1)?.searchParams.getAll("labels")).toEqual(["Security"]));
+      expect(await screen.findByRole("button", { name: "Group spend by people" })).toBeVisible();
+    } finally {
+      client.interceptors.request.eject(captureSpend);
+    }
+  });
+
+  it("keeps the board accessible and hides Metrics on a direct visit when disabled", async () => {
+    render(<FactoriesHarness pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`} />);
+
+    expect(await screen.findByRole("link", { name: "Board", current: "page" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+  });
+
   it("shows the Tasks board when Tasks opens from the factory sidebar", async () => {
     render(
       <FactoriesHarness
