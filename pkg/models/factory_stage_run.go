@@ -304,14 +304,22 @@ func FindFactoryStageRunForTrace(tx *gorm.DB, factory *Factory, runID uuid.UUID)
 	return &run, err
 }
 
-func ListFactoryStageRunTaskIDs(tx *gorm.DB, factoryID, runID uuid.UUID) ([]uuid.UUID, error) {
+func ListFactoryStageRunTaskIDs(tx *gorm.DB, factory *Factory, runID uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
-	links := factoryStageRunTaskLinks(tx, factoryID, uuid.Nil, runID)
-	// Join in the workspace before returning a recorded task ID.
-	err := tx.Model(&FactoryWorkOrder{}).Where("factory_id = ?", factoryID).
-		Where(`id IN (SELECT work_order_id FROM (?) links) OR id::text = (
-			SELECT factory_context->>'workOrderId' FROM workflow_runs WHERE id = ?
-		)`, links, runID).Order("id").Pluck("id", &ids).Error
+	scope := factoryRunScope(tx, factory.ID, true).Select("id, parent_run_id, factory_context").
+		Where("workflow_id IN (SELECT id FROM workflows WHERE organization_id = ?)", factory.OrganizationID)
+	links := factoryStageRunTaskLinks(tx, factory.ID, uuid.Nil)
+	err := tx.Raw(`
+		WITH RECURSIVE scoped_runs AS NOT MATERIALIZED (?), linked_runs AS (
+			SELECT * FROM scoped_runs WHERE id = ?
+			UNION
+			SELECT parent.* FROM scoped_runs parent
+			JOIN linked_runs child ON parent.id = child.parent_run_id
+		)
+		SELECT id FROM factory_work_orders WHERE factory_id = ? AND (
+			id IN (SELECT work_order_id FROM (?) links) OR
+			id::text IN (SELECT factory_context->>'workOrderId' FROM linked_runs)
+		) ORDER BY id`, scope, runID, factory.ID, links).Scan(&ids).Error
 	return ids, err
 }
 
@@ -437,15 +445,15 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 
 func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
 	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context")
-	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID, uuid.Nil)
+	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID)
 	// Traverse before applying display filters. UNION deduplicates both direct
 	// links and descendants, including rows that qualify in both ways.
 	return tx.Raw(`
-		WITH RECURSIVE scoped_runs AS NOT MATERIALIZED (?), task_runs AS (
-			SELECT id FROM scoped_runs
+		WITH RECURSIVE linked_runs AS NOT MATERIALIZED (?), task_runs AS (
+			SELECT id FROM linked_runs
 			WHERE factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links)
 			UNION
-			SELECT child.id FROM scoped_runs child
+			SELECT child.id FROM linked_runs child
 			JOIN task_runs parent ON child.parent_run_id = parent.id
 		)
 		SELECT id FROM task_runs`, scope, workOrderID.String(), links)
@@ -463,31 +471,61 @@ func factoryRunScope(tx *gorm.DB, factoryID uuid.UUID, includeHistorical bool) *
 	)`, factoryID.String(), factoryID)
 }
 
-// Look up the same persisted links in either direction. IN keeps duplicates out
-// of the run count and cursor even if several links refer to the same run.
-func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID, runID uuid.UUID) *gorm.DB {
+// Look up persisted task links in the caller's linked_runs CTE. The callers
+// use IN to deduplicate links when selecting run or task IDs.
+func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB {
 	return tx.Raw(`
 		SELECT source_run_id AS run_id, id AS work_order_id FROM factory_work_orders
-		WHERE factory_id = @factory AND (@task = @nil OR id = @task) AND (@run = @nil OR source_run_id = @run)
+		WHERE factory_id = @factory AND (@task = @nil OR id = @task) AND source_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT run_id, work_order_id FROM factory_work_order_executions
-		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT run_id, work_order_id FROM factory_work_order_attached_runs
-		WHERE (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		WHERE (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT r.run_id, p.work_order_id FROM factory_pull_request_runs r
 		JOIN factory_pull_requests p ON p.id = r.pull_request_id
-		WHERE p.factory_id = @factory AND (@task = @nil OR p.work_order_id = @task) AND (@run = @nil OR r.run_id = @run)
+		WHERE p.factory_id = @factory AND (@task = @nil OR p.work_order_id = @task) AND r.run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT run_id, work_order_id FROM factory_work_order_refinement_runs
-		WHERE (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		WHERE (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT s.canvas_run_id, link.work_order_id FROM factory_planning_sessions s
 		JOIN factory_planning_session_work_orders link ON link.session_id = s.id
-		WHERE s.factory_id = @factory AND (@task = @nil OR link.work_order_id = @task) AND (@run = @nil OR s.canvas_run_id = @run)
+		WHERE s.factory_id = @factory AND (@task = @nil OR link.work_order_id = @task) AND s.canvas_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
 		SELECT canvas_run_id, draft_work_order_id FROM factory_planning_sessions
-		WHERE factory_id = @factory AND (@task = @nil OR draft_work_order_id = @task) AND (@run = @nil OR canvas_run_id = @run)
-	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("run", runID), sql.Named("nil", uuid.Nil))
+		WHERE factory_id = @factory AND (@task = @nil OR draft_work_order_id = @task) AND canvas_run_id IN (SELECT id FROM linked_runs)
+		UNION ALL
+		SELECT source_run_id, work_order_id FROM factory_work_order_comments
+		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND source_run_id IN (SELECT id FROM linked_runs)
+		UNION ALL
+		SELECT decisions.run_id, o.id FROM (@decisions) decisions
+		JOIN factory_work_orders o ON o.id = decisions.work_order_id
+		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
+	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
+}
+
+func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
+	// Match the canvas run task lookup: only the last attempt per node counts.
+	// When multiple nodes record a decision, use the latest valid decision.
+	return tx.Raw(`
+		SELECT DISTINCT ON (e.run_id) e.run_id, (e.metadata->>?)::uuid AS work_order_id
+		FROM workflow_node_executions e
+		JOIN workflow_runs r ON r.id = e.run_id AND r.workflow_id = e.workflow_id
+		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
+		WHERE e.run_id IN (SELECT id FROM linked_runs) AND e.node_id <> '' AND e.result = ?
+		AND CASE WHEN pg_input_is_valid(e.metadata->>?, 'uuid') THEN (e.metadata->>?)::uuid <> ? ELSE false END
+		AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(v.nodes) node
+			WHERE node->>'id' = e.node_id AND node#>>'{ref,component,name}' = 'createWorkOrder'
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM workflow_node_executions later
+			WHERE later.run_id = e.run_id AND later.workflow_id = e.workflow_id AND later.node_id = e.node_id
+			AND (later.created_at, later.id) > (e.created_at, e.id)
+		)
+		ORDER BY e.run_id, e.created_at DESC, e.id DESC`, CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionResultPassed,
+		CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionExistingTaskIDKey, uuid.Nil)
 }

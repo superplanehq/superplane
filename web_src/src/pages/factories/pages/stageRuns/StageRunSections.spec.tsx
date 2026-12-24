@@ -113,18 +113,17 @@ describe("stage execution navigation", () => {
   it("retains every created task when the execution subsequently fails", () => {
     const board = context();
     render(
-      <StageRunsContext.Provider value={board}>
-        <StageRunResults
-          run={{
-            status: "failed",
-            run: { state: "STATE_FINISHED", errors: ["Checkout timed out"] },
-            createdTasks: [
-              { id: "one", title: "First task" },
-              { id: "two", title: "Second task" },
-            ],
-          }}
-        />
-      </StageRunsContext.Provider>,
+      <StageRunResults
+        context={board}
+        run={{
+          status: "failed",
+          run: { state: "STATE_FINISHED", errors: ["Checkout timed out"] },
+          createdTasks: [
+            { id: "one", title: "First task" },
+            { id: "two", title: "Second task" },
+          ],
+        }}
+      />,
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Checkout timed out");
     const links = screen.getAllByRole("button", { name: "Open task →" });
@@ -134,11 +133,11 @@ describe("stage execution navigation", () => {
   });
 
   it("does not present an unknown terminal outcome as no task created", () => {
-    const board = context();
     render(
-      <StageRunsContext.Provider value={board}>
-        <StageRunResults run={{ status: "completed", taskOutcome: "unknown", run: { state: "STATE_FINISHED" } }} />
-      </StageRunsContext.Provider>,
+      <StageRunResults
+        context={context()}
+        run={{ status: "completed", taskOutcome: "unknown", run: { state: "STATE_FINISHED" } }}
+      />,
     );
     expect(screen.queryByText("No task created")).not.toBeInTheDocument();
     expect(screen.getByText("Task outcome unavailable")).toBeVisible();

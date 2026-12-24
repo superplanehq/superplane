@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	factorymodel "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -55,6 +56,59 @@ func TestStageRuns_PreservesOriginAndAllCreatedTasks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = DescribeFactoryStageRun(context.Background(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: otherFactory.ID.String(), RunId: event.RunID.String(), IncludeTrace: true}, StageRunReadAccess{Tasks: true})
 	require.Error(t, err)
+}
+
+func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndComments(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "LINK")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
+		{NodeID: "trigger", Type: models.NodeTypeTrigger},
+		{NodeID: "create", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
+	}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+	order, err := workspace.CreateWorkOrder(db, "Existing task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	emit := func() *models.CanvasEvent {
+		return support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
+	}
+	duplicate, retried, commented := emit(), emit(), emit()
+	for _, event := range []*models.CanvasEvent{duplicate, retried} {
+		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "create", event.ID, event.ID)
+		require.NoError(t, db.Model(execution).Updates(map[string]any{
+			"state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
+			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: order.ID.String()}),
+		}).Error)
+	}
+	later := support.CreateCanvasNodeExecution(t, canvas.ID, "create", retried.ID, retried.ID)
+	require.NoError(t, db.Model(later).Update("created_at", time.Now().Add(time.Minute)).Error)
+	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
+		Body: "Automation comment", Author: factorymodel.WorkOrderCommentAuthor{Kind: factorymodel.CommentAuthorKindAutomation},
+		Run: &factorymodel.RunRef{ID: commented.RunID},
+	})
+	require.NoError(t, err)
+	parent, err := models.FindCanvasRunInTransaction(db, canvas.ID, duplicate.RunID)
+	require.NoError(t, err)
+	child := models.CanvasRun{WorkflowID: canvas.ID, NodeID: "trigger", VersionID: parent.VersionID, ParentRunID: &parent.ID, State: models.CanvasRunStateStarted}
+	require.NoError(t, db.Create(&child).Error)
+
+	page, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{
+		FactoryId: workspace.ID.String(), WorkOrderId: order.ID.String(), TaskHistory: true,
+	})
+	require.NoError(t, err)
+	var ids []string
+	for _, run := range page.GetRuns() {
+		ids = append(ids, run.GetRun().GetId())
+	}
+	require.ElementsMatch(t, []string{duplicate.RunID.String(), commented.RunID.String(), child.ID.String()}, ids)
+	for _, id := range []uuid.UUID{child.ID, commented.RunID} {
+		response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+			FactoryId: workspace.ID.String(), RunId: id.String(), IncludeTrace: true,
+		}, StageRunReadAccess{Tasks: true})
+		require.NoError(t, err)
+		require.Equal(t, []string{order.ID.String()}, response.GetTrace().GetTaskIds())
+	}
 }
 
 func TestStageRuns_PaginatesEqualTimestampsAndCountsActiveRuns(t *testing.T) {
@@ -297,20 +351,21 @@ func TestStageRuns_TaskFilterListsAutomationRunsForOneTask(t *testing.T) {
 	require.EqualValues(t, 1, descendants.TotalCount)
 	require.Len(t, descendants.Runs, 1)
 	require.Equal(t, grandchild.ID.String(), descendants.Runs[0].Run.Id)
-	// Restore the first page fixture for the stage-filtered cursor assertions.
+	// Give the two matching runs fixed relative times, independent of list order.
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", commented.RunID).Update("created_at", now).Error)
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", attached.RunID).Update("created_at", now.Add(time.Second)).Error)
 	request := &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), WorkOrderId: factory.WorkOrderKey(task.Number), TaskHistory: true, StageKey: "backlog", Status: "failed", Since: timestamppb.New(now), Before: timestamppb.New(now.Add(2 * time.Second)), Limit: 1}
 	page, err = ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), request)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, page.TotalCount)
 	require.Len(t, page.Runs, 1)
-	require.Equal(t, ids[1], page.Runs[0].Run.Id)
+	require.Equal(t, attached.RunID.String(), page.Runs[0].Run.Id)
 	require.NotEmpty(t, page.NextCursor)
 	request.Cursor = page.NextCursor
 	page, err = ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), request)
 	require.NoError(t, err)
 	require.Len(t, page.Runs, 1)
-	require.Equal(t, ids[0], page.Runs[0].Run.Id)
+	require.Equal(t, commented.RunID.String(), page.Runs[0].Run.Id)
 	require.Empty(t, page.NextCursor)
 
 	board, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), StageKey: "backlog"})

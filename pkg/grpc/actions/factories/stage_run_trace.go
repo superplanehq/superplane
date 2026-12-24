@@ -55,7 +55,7 @@ func describeQueuedStageRun(db *gorm.DB, factory *models.Factory, item *models.F
 func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, refs []*canvaspb.CanvasNodeExecutionRef, access StageRunReadAccess) (*pb.FactoryStageRunTrace, error) {
 	trace := stageRunTraceScope(factory)
 	if access.Tasks {
-		ids, err := models.ListFactoryStageRunTaskIDs(db, factory.ID, run.ID)
+		ids, err := models.ListFactoryStageRunTaskIDs(db, factory, run.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +133,7 @@ func attachAttemptRunnerIDs(db *gorm.DB, organizationID uuid.UUID, execution mod
 		return nil
 	}
 	attempt.RunnerTaskId = task.ID.String()
-	fleet, err := models.FindRunnerFleet(db.Unscoped(), task.FleetID)
+	fleet, err := models.FindRunnerFleet(db, task.FleetID)
 	if errors.Is(err, models.ErrRunnerFleetNotFound) {
 		return nil
 	}

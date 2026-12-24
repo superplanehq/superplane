@@ -1,12 +1,13 @@
 import { AlertTriangle, Code, History, Square } from "lucide-react";
 import { Link } from "react-router";
+import { useEffect, useState } from "react";
 import type { RunActivity } from "@/ui/AutomationRunHistory/types";
 import { Button } from "@/components/ui/button";
 import { useFactoryStageRun } from "@/hooks/useFactoryStageRuns";
 import { useCanvasVersion } from "@/hooks/useCanvasData";
 import { factoryAutomationRunHistoryPath } from "../../lib/factoryAutomationRunHistoryPath";
 import { toRunActivities, taskPageNumber } from "../automationRunHistory/runHistoryData";
-import { useStageRuns } from "./stageRunsContext";
+import type { StageRunsContextValue } from "./stageRunsContext";
 import { StageRunIcon, StageRunStatus } from "./StageRunPresentation";
 import { AutomationSparkle } from "./StageRunSymbols";
 import {
@@ -19,11 +20,24 @@ import {
 } from "../../lib/stageRunPresentation";
 import type { FactoriesFactoryStageRun, SuperplaneComponentsNode } from "@/api-client";
 
-export function StageRunSummary({ runId, exactRun }: { runId: string; exactRun: boolean }) {
-  const board = useStageRuns()!;
-  const query = useFactoryStageRun(board.organizationId, board.factoryId, runId, exactRun);
+export type StageRunSummaryContext = Pick<
+  StageRunsContextValue,
+  "organizationId" | "factoryId" | "factoryKey" | "lineId" | "stages" | "userId" | "openTask"
+> &
+  Partial<Pick<StageRunsContextValue, "now" | "openHistory">>;
+
+export function StageRunSummary({
+  runId,
+  exactRun,
+  context,
+}: {
+  runId: string;
+  exactRun: boolean;
+  context: StageRunSummaryContext;
+}) {
+  const query = useFactoryStageRun(context.organizationId, context.factoryId, runId, exactRun);
   const run = query.data;
-  const version = useCanvasVersion(board.organizationId, run?.run?.canvasId ?? "", run?.run?.versionId ?? "");
+  const version = useCanvasVersion(context.organizationId, run?.run?.canvasId ?? "", run?.run?.versionId ?? "");
   if (query.isPending)
     return (
       <p role="status" className="py-12 text-sm text-muted-foreground">
@@ -39,22 +53,38 @@ export function StageRunSummary({ runId, exactRun }: { runId: string; exactRun: 
         </Button>
       </div>
     );
-  return <LoadedStageRunSummary run={run} nodes={version.data?.spec?.nodes ?? []} versionFailed={version.isError} />;
+  return (
+    <LoadedStageRunSummary
+      run={run}
+      nodes={version.data?.spec?.nodes ?? []}
+      versionFailed={version.isError}
+      context={context}
+    />
+  );
 }
 
 function LoadedStageRunSummary({
   run,
   nodes,
   versionFailed,
+  context,
 }: {
   run: FactoriesFactoryStageRun;
   nodes: SuperplaneComponentsNode[];
   versionFailed: boolean;
+  context: StageRunSummaryContext;
 }) {
-  const board = useStageRuns()!;
-  const stageName = stageRunStageName(board.stages, run.stageKey, run.stageName);
+  const stageName = stageRunStageName(context.stages, run.stageKey, run.stageName);
   const activities = run.run ? toRunActivities(run.run, [], nodes) : [];
   const finished = run.run?.state === "STATE_FINISHED";
+  const [now, setNow] = useState(Date.now);
+  const needsClock = context.now === undefined && !finished;
+  useEffect(() => {
+    if (!needsClock) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [needsClock]);
+  const duration = stageRunDuration(run, context.now ?? now);
 
   return (
     <>
@@ -67,25 +97,29 @@ function LoadedStageRunSummary({
         <StageRunStatus status={run.status} badge />
       </div>
       <p className="text-sm leading-[19px] text-muted-foreground">
-        {stageRunStartLine(run, board.userId)} ·{" "}
-        {finished ? `Finished in ${stageRunDuration(run, board.now)}` : `${stageRunDuration(run, board.now)} elapsed`}
+        {stageRunStartLine(run, context.userId)} · {finished ? `Finished in ${duration}` : `${duration} elapsed`}
       </p>
-      <StageRunResults run={run} />
+      <StageRunResults run={run} context={context} />
       <StageRunActivity run={run} activities={activities} versionFailed={versionFailed} />
-      <StageRunSummaryFooter run={run} stageName={stageName} />
+      <StageRunSummaryFooter run={run} stageName={stageName} context={context} />
     </>
   );
 }
 
-export function StageRunResults({ run }: { run: FactoriesFactoryStageRun }) {
-  const board = useStageRuns()!;
+export function StageRunResults({
+  run,
+  context: { stages, openTask },
+}: {
+  run: FactoriesFactoryStageRun;
+  context: Pick<StageRunSummaryContext, "stages" | "openTask">;
+}) {
   const tasks = run.createdTasks ?? [];
   const error = run.run?.errors?.filter(Boolean).join("\n");
   const active = run.run?.state !== "STATE_FINISHED";
   const message = stageRunSummaryText(run);
   return (
     <div className="stage-run-results mt-[17px] space-y-4">
-      <RelatedStageRunTask run={run} />
+      <RelatedStageRunTask run={run} openTask={openTask} />
       {run.status === "failed" && (
         <div role="alert" className="rounded-md border border-red-500/25 bg-red-500/10 p-4 text-sm">
           <p className="mb-2 flex items-center gap-2 text-base font-semibold">
@@ -111,11 +145,10 @@ export function StageRunResults({ run }: { run: FactoriesFactoryStageRun }) {
               <div className="min-w-0">
                 <p className="text-sm font-medium">{task.title}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  {stageRunStageName(board.stages, task.stageKey, "Task")} · Created at{" "}
-                  {stageRunTime(task.createdAt, true)}
+                  {stageRunStageName(stages, task.stageKey, "Task")} · Created at {stageRunTime(task.createdAt, true)}
                 </p>
               </div>
-              <Button variant="outline" size="sm" className="shrink-0 rounded-md" onClick={() => board.openTask(task)}>
+              <Button variant="outline" size="sm" className="shrink-0 rounded-md" onClick={() => openTask(task)}>
                 Open task →
               </Button>
             </div>
@@ -199,23 +232,30 @@ function StageRunActivity({
   );
 }
 
-function StageRunSummaryFooter({ run, stageName }: { run: FactoriesFactoryStageRun; stageName?: string }) {
-  const board = useStageRuns()!;
+function StageRunSummaryFooter({
+  run,
+  stageName,
+  context,
+}: {
+  run: FactoriesFactoryStageRun;
+  stageName?: string;
+  context: StageRunSummaryContext;
+}) {
   const logsHref =
     run.run?.canvasId && run.run.id
-      ? factoryAutomationRunHistoryPath(board.organizationId, board.factoryKey, run.run.canvasId, run.run.id, {
+      ? factoryAutomationRunHistoryPath(context.organizationId, context.factoryKey, run.run.canvasId, run.run.id, {
           from: "lines",
-          lineId: board.lineId,
+          lineId: context.lineId,
         })
       : undefined;
   return (
     <footer className="stage-run-footer mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-      {run.stageKey && (
+      {run.stageKey && context.openHistory && (
         <Button
           variant="ghost"
           size="sm"
           className="gap-2 px-0 text-muted-foreground"
-          onClick={() => board.openHistory(run.stageKey!)}
+          onClick={() => context.openHistory?.(run.stageKey!)}
         >
           <History className="size-3.5" aria-hidden />
           {stageName} run history
@@ -233,8 +273,13 @@ function StageRunSummaryFooter({ run, stageName }: { run: FactoriesFactoryStageR
   );
 }
 
-function RelatedStageRunTask({ run }: { run: FactoriesFactoryStageRun }) {
-  const board = useStageRuns()!;
+function RelatedStageRunTask({
+  run,
+  openTask,
+}: {
+  run: FactoriesFactoryStageRun;
+  openTask: StageRunSummaryContext["openTask"];
+}) {
   const relatedTask = run.run?.task;
   if (!relatedTask || run.createdTasks?.some((task) => task.id === relatedTask.id)) return null;
   return (
@@ -243,7 +288,7 @@ function RelatedStageRunTask({ run }: { run: FactoriesFactoryStageRun }) {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => board.openTask({ ...relatedTask, number: taskPageNumber(relatedTask.key) })}
+        onClick={() => openTask({ ...relatedTask, number: taskPageNumber(relatedTask.key) })}
       >
         Open task →
       </Button>

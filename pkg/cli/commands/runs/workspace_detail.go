@@ -27,6 +27,7 @@ type workspaceRunDetail struct {
 	FinishedAt     string                                       `json:"finishedAt,omitempty"`
 	ParentRunID    string                                       `json:"parentRunId,omitempty"`
 	Link           string                                       `json:"link,omitempty"`
+	Errors         []string                                     `json:"errors,omitempty"`
 	Attempts       []workspaceRunAttempt                        `json:"attempts"`
 	Context        *workspaceRunContext                         `json:"context,omitempty"`
 	RootEvent      *openapi_client.CanvasesCanvasEvent          `json:"rootEvent,omitempty"`
@@ -91,7 +92,7 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 		detail.Context = &workspaceRunContext{
 			AutomationName: stage.GetAutomationName(), StageKey: stage.GetStageKey(), StageName: stage.GetStageName(),
 			Trigger: stage.GetTrigger(), InitiatorID: stage.GetInitiatorId(), InitiatorName: stage.GetInitiatorName(),
-			TemplateID: stage.GetTemplateId(), VersionID: run.GetVersionId(), Errors: run.GetErrors(),
+			TemplateID: stage.GetTemplateId(), VersionID: run.GetVersionId(), Errors: detail.Errors,
 		}
 		detail.RootEvent, _ = run.GetRootEventOk()
 		detail.QueueItems = run.GetQueueItems()
@@ -113,7 +114,7 @@ func projectWorkspaceRun(workspaceID string, response *openapi_client.FactoriesD
 		ID: run.GetId(), AutomationID: run.GetCanvasId(), OrganizationID: trace.GetOrganizationId(), WorkspaceID: workspaceID,
 		TaskIDs: trace.GetTaskIds(), Status: stage.GetStatus(), QueueItemID: trace.GetQueueItemId(),
 		CreatedAt: formatTimestamp(run.GetCreatedAt()), UpdatedAt: formatTimestamp(run.GetUpdatedAt()), FinishedAt: formatTimestamp(run.GetFinishedAt()),
-		Attempts: projectRunAttempts(run.GetExecutions(), trace.GetAttempts()),
+		Attempts: projectRunAttempts(run.GetExecutions(), trace.GetAttempts()), Errors: run.GetErrors(),
 	}
 	parent := run.GetParent()
 	detail.ParentRunID = parent.GetId()
@@ -180,12 +181,12 @@ func (d workspaceRunDetail) writeText(stdout io.Writer) error {
 	}
 	writeFields("Run ID", d.ID, "Queue item ID", d.QueueItemID, "Status", d.Status, "Organization ID", d.OrganizationID,
 		"Workspace ID", d.WorkspaceID, "Automation ID", d.AutomationID, "Task IDs", strings.Join(d.TaskIDs, ", "),
-		"Created", d.CreatedAt, "Updated", d.UpdatedAt, "Finished", d.FinishedAt, "Parent run ID", d.ParentRunID, "Run link", d.Link)
+		"Created", d.CreatedAt, "Updated", d.UpdatedAt, "Finished", d.FinishedAt, "Parent run ID", d.ParentRunID, "Run link", d.Link,
+		"Errors", strings.Join(d.Errors, "; "))
 	if d.Context != nil {
 		c := d.Context
 		writeFields("Automation", c.AutomationName, "Stage", c.StageKey, "Stage name", c.StageName, "Trigger", c.Trigger,
-			"Initiator", c.InitiatorName, "Initiator ID", c.InitiatorID, "Template ID", c.TemplateID, "Version ID", c.VersionID,
-			"Errors", strings.Join(c.Errors, "; "))
+			"Initiator", c.InitiatorName, "Initiator ID", c.InitiatorID, "Template ID", c.TemplateID, "Version ID", c.VersionID)
 	}
 	for _, attempt := range d.Attempts {
 		_, _ = fmt.Fprintf(w, "\n%s (attempt %d)\n", attempt.Step, attempt.Attempt)

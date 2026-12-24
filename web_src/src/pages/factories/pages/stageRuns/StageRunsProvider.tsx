@@ -6,7 +6,6 @@ import { useFactoryStageRunSummaries } from "@/hooks/useFactoryStageRuns";
 import { useStageRunNotifications } from "@/hooks/useStageRunNotifications";
 import { StageRunsContext } from "./stageRunsContext";
 import { StageRunDialogs } from "./StageRunDialogs";
-import "./stageRuns.css";
 
 type StageRunsProviderProps = {
   children: ReactNode;

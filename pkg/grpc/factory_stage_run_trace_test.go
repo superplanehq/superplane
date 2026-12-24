@@ -89,6 +89,15 @@ func TestFactoryStageRunTraceScopesOptionalIDs(t *testing.T) {
 	_, err = service.ListFactoryStageRuns(restricted, &pb.ListFactoryStageRunsRequest{FactoryId: workspace.ID.String(), WorkOrderId: order.ID.String(), TaskHistory: true})
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 
+	require.NoError(t, runner.Terminate(db, "Test fleet deletion"))
+	require.NoError(t, fleet.DeleteOrganizationFleet(db))
+	replacement := models.RunnerFleet{ID: uuid.New(), ScopeType: fleet.ScopeType, ScopeID: &orgID, Slug: fleet.Slug, RunnerVersion: fleet.RunnerVersion}
+	require.NoError(t, db.Create(&replacement).Error)
+	trace, err = service.DescribeFactoryStageRun(admin, req)
+	require.NoError(t, err)
+	require.Equal(t, runnerTask.ID.String(), trace.GetTrace().GetAttempts()[0].GetRunnerTaskId())
+	require.Empty(t, trace.GetTrace().GetAttempts()[0].GetFleetId())
+
 	other := support.CreateOrganization(t, r, r.User)
 	otherCtx := context.WithValue(admin, authorization.OrganizationContextKey, other.ID.String())
 	_, err = service.DescribeFactoryStageRun(otherCtx, req)

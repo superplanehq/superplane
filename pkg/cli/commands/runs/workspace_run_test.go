@@ -120,7 +120,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
 			"run":{"status":"failed","stageKey":"verify","run":{"id":%q,"canvasId":"automation-1",
-			"createdAt":"2026-01-15T10:00:00Z","rootEvent":{"id":"root-event","data":{"input":"payload"}},"queueItems":[{"id":"waiting-step"}],
+			"createdAt":"2026-01-15T10:00:00Z","errors":["No model is available"],"rootEvent":{"id":"root-event","data":{"input":"payload"}},"queueItems":[{"id":"waiting-step"}],
 			"executions":[{"id":"e2","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_PASSED","outputChannels":["failed"]},
 			{"id":"early","nodeId":"setup","createdAt":"2026-01-15T10:00:01Z"},
 			{"id":"e1","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_FAILED","resultMessage":"Native error"}]}},
@@ -141,6 +141,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 		t.Run(command.name, func(t *testing.T) {
 			stdout, err := executeRuns(t, server, target, command.args...)
 			require.NoError(t, err)
+			require.Contains(t, stdout, "No model is available")
 			require.Contains(t, stdout, "Tests failed")
 			require.Contains(t, stdout, "runner-task-1")
 			require.Contains(t, stdout, "check (attempt 2)")
@@ -148,6 +149,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			require.NoError(t, err)
 			var result workspaceRunDetail
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			require.Contains(t, stdout, "No model is available")
 			require.Len(t, result.Attempts, 3)
 			require.Equal(t, fixtureWorkspace, result.WorkspaceID)
 			require.Equal(t, "early", result.Attempts[0].ExecutionID)
@@ -166,6 +168,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 				require.Contains(t, stdout, "waiting-step")
 			} else {
 				require.NotContains(t, stdout, "payload")
+				require.NotContains(t, stdout, "waiting-step")
 			}
 			if command.name == "trace" {
 				require.Contains(t, result.Link, "/workspaces/"+fixtureWorkspace+"?stageRunExact="+fixtureRun)
