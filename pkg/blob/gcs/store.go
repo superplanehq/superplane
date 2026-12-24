@@ -63,7 +63,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, opts blob.PutO
 }
 
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	reader, err := s.client.Bucket(s.bucket).Object(key).NewReader(ctx)
+	reader, err := s.client.Bucket(s.bucket).Object(key).ReadCompressed(true).NewReader(ctx)
 	if err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, blob.ErrNotFound
