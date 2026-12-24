@@ -47,6 +47,9 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 		if state.State == "success" {
 			conclusion = github.Ptr("success")
 		}
+		if state.Configuration.followsFeedbackStep() && state.State != "success" {
+			conclusion = github.Ptr("neutral")
+		}
 	}
 	resultURL := state.resultURL()
 	summary := state.Description

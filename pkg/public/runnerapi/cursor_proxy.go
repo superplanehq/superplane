@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -47,7 +48,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			ctx, cancel = context.WithTimeout(r.Context(), 30*time.Second)
 		}
 		defer cancel()
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cursor.MaxRequestBytes))
 		if !grant.expires.After(time.Now()) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -168,7 +169,13 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		}
 		resp, err := provider.RPC(ctx, path, version, token, body, r.Header)
 		if err != nil {
-			w.WriteHeader(cursorProviderStatus(err))
+			status := cursorProviderStatus(err)
+			if msg != nil {
+				log.WithFields(log.Fields{
+					"task_id": grant.task, "sequence": msg.Sequence, "status": status,
+				}).Warn("Grok Build upstream append failed")
+			}
+			w.WriteHeader(status)
 			return
 		}
 		defer resp.Body.Close()
@@ -281,7 +288,10 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 	db := database.DB(ctx)
 	var connection *models.CursorConnection
 	var upstream, waitingOn uuid.UUID
+	var expectedSequence int64
+	var sequenceKnown bool
 	advance := func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
+		expectedSequence, sequenceKnown = a.NextSequence, true
 		if waitingOn != uuid.Nil && (a.UpstreamID == nil || *a.UpstreamID != waitingOn) {
 			return models.ErrCursorRunIneligible
 		}
@@ -309,13 +319,28 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 		if err == nil {
 			return msg.Forward(upstream), connection, nil
 		}
-		if !errors.Is(err, errCursorAwaitingInitialAppend) {
-			return nil, nil, err
+		if errors.Is(err, errCursorAwaitingInitialAppend) {
+			select {
+			case <-time.After(100 * time.Millisecond):
+				continue
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
 		}
-		select {
-		case <-time.After(100 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if !g.expires.After(time.Now()) {
+				return nil, nil, models.ErrCursorRunIneligible
+			}
+			fields := log.Fields{
+				"task_id": g.task, "sequence": msg.Sequence,
+				"waited_for_initial_append": waitingOn != uuid.Nil,
+			}
+			if sequenceKnown {
+				fields["expected_sequence"] = expectedSequence
+			}
+			log.WithFields(fields).Warn("Grok Build append timed out before forwarding")
+			return nil, nil, context.DeadlineExceeded
 		}
+		return nil, nil, err
 	}
 }

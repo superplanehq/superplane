@@ -6,11 +6,52 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOAuthToolListingKeepsRedirectsWithinResource(t *testing.T) {
+	const origin = "https://service.example"
+	const query = "?tenant=a"
+	for _, test := range []struct {
+		name, destination string
+		status            int
+		allowed           bool
+	}{
+		{"canonical path", "/mcp/" + query, http.StatusTemporaryRedirect, true},
+		{"descendant path", "/mcp/tools" + query, http.StatusPermanentRedirect, true},
+		{"sibling path", "/other" + query, http.StatusTemporaryRedirect, false},
+		{"different query", "/mcp/?tenant=b", http.StatusPermanentRedirect, false},
+		{"different port", "https://service.example:8443/mcp/" + query, http.StatusTemporaryRedirect, false},
+		{"downgrade", "http://service.example/mcp/" + query, http.StatusTemporaryRedirect, false},
+		{"changes method", "/mcp/" + query, http.StatusFound, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			endpoint := origin + "/mcp" + query
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				assert.Equal(t, http.MethodPost, req.Method)
+				assert.Equal(t, "Bearer dummy-token", req.Header.Get("Authorization"))
+				if req.URL.String() == endpoint {
+					return &http.Response{StatusCode: test.status, Body: http.NoBody, Header: http.Header{"Location": {test.destination}}}, nil
+				}
+				require.True(t, test.allowed, "unexpected request to %s", req.URL)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","result":{"tools":[{"name":"search"}]}}`))}, nil
+			})}
+			tools, err := ListOAuthTools(t.Context(), client, endpoint, endpoint, map[string]string{"Authorization": "Bearer dummy-token"})
+			if !test.allowed {
+				require.ErrorContains(t, err, "HTTP "+strconv.Itoa(test.status))
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, tools, 1)
+			assert.Equal(t, "search", tools[0].Name)
+		})
+	}
+}
 
 func TestListToolsReturnsJSONTools(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

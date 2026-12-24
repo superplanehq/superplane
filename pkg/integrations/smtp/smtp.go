@@ -136,12 +136,12 @@ func (s *SMTP) Sync(ctx core.SyncContext) error {
 		return fmt.Errorf("fromEmail is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.Integration, ctx.DialTCP)
 	if err != nil {
 		return fmt.Errorf("failed to create SMTP client: %w", err)
 	}
 
-	if err := client.Verify(); err != nil {
+	if err := client.Verify(ctx.Context); err != nil {
 		return fmt.Errorf("SMTP connection test failed: %w", err)
 	}
 

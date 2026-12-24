@@ -66,7 +66,7 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceHash:  crypto.HashToken(proof),
 		UserCode:    cliUserCode(),
 		State:       models.CLIDevicePending,
-		StartedFrom: cliClientIP(r),
+		StartedFrom: trustedClientIP(r),
 	}
 	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {
@@ -384,6 +384,9 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accountSession, err := middleware.AuthenticateCLISession(r)
+	if err == nil && !middleware.AdmitAccount(w, r, accountSession.Account.ID) {
+		return
+	}
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return

@@ -296,12 +296,13 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   }
 
   async function execute() {
-    if (planning && resultFile) fs.rmSync(resultFile, { force: true });
     state = readMeasurements();
     const cwd = checkoutDirectory();
     const countFile = path.join(taskDir, "prompt_count");
     const sessionFile = path.join(taskDir, "cursor_session");
     const turn = Number(fs.readFileSync(countFile, "utf8")) + 1;
+    // Clear the previous turn's output without removing the EC2 bind mount.
+    if (planning && turn > 1 && resultFile) fs.writeFileSync(resultFile, "{}");
     redactionEnv = { ...process.env, SUPERPLANE_CURSOR_PROXY_TOKEN: proxy?.credential };
     activity = createActivityStream({ provider: "cursor", turn, env: redactionEnv });
     activity.start();

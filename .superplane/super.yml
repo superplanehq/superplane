@@ -98,6 +98,7 @@ stages:
             model: gpt-6.2-sol
           pr_feedback:
             fix_superplane_reviews: true
+            publish_check: true
             allowed_bots:
               - greptile-apps
       - id: deploy-to-preview
@@ -126,7 +127,9 @@ stages:
               - correctness
               - reversibility
             publish_pr_check: false
-            publish_results: false
+            publish_results: true
+            results_body: false
+            results_comment: true
       - id: review-pull-request
         name: Review pull request
         uses: automations/review-pull-request.yaml
@@ -147,7 +150,9 @@ stages:
               automation: merge-confidence
               stage: verify
             publish_pr_check: true
-            publish_review_findings: false
+            publish_review_findings: true
+            review_findings_body: false
+            review_findings_comment: true
             review_threshold: critical
       - id: resolve-pr-conflicts
         name: Resolve PR conflicts

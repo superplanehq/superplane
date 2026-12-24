@@ -1,7 +1,9 @@
 package public
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/gorm"
 )
+
+const maxSetupOwnerBodyBytes = 16 * 1024
 
 const (
 	setupOwnerStatusDisabled   = "disabled"
@@ -47,9 +51,18 @@ func (s *Server) setupOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req SetupOwnerRequest
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSetupOwnerBodyBytes))
+	if isMaxBytesError(err) {
+		http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req SetupOwnerRequest
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -65,7 +78,7 @@ func (s *Server) setupOwner(w http.ResponseWriter, r *http.Request) {
 	var account *models.Account
 	var user *models.User
 
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
+	err = database.Conn().Transaction(func(tx *gorm.DB) error {
 		var err error
 
 		account, err = models.CreateAccountInTransaction(tx, fullName, req.Email)
