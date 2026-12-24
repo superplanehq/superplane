@@ -1,9 +1,18 @@
+import { usePermissions } from "@/contexts/usePermissions";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { cn } from "@/lib/utils";
-import { Gauge, LayoutGrid, MoreHorizontal } from "lucide-react";
+import { ChartColumn, Gauge, LayoutGrid, MoreHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 
-import { factoryHomePath, factorySettingsPath, factoryMorePath, factoryVelocityPath } from "../lib/factoryPagePaths";
+import {
+  factoryHomePath,
+  factoryMetricsPath,
+  factorySettingsPath,
+  factoryMorePath,
+  factoryVelocityPath,
+} from "../lib/factoryPagePaths";
 import { isBoardPath } from "../layout/factoriesRail";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { MOBILE_BOTTOM_BAR_COPY } from "./mobileCopy";
@@ -18,10 +27,14 @@ function isActivePath(pathname: string, target: string): boolean {
 /** Phone navigation keeps account and workspace controls in More. */
 export function MobileBottomBar() {
   const { organizationId, routeSegment } = useFactoriesLayout();
+  const { has } = useExperimentalFeature(organizationId);
+  const { hasPermission, isLoading: permissionsLoading } = usePermissions();
+  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
   const { pathname } = useLocation();
 
   const boardHref = factoryHomePath(organizationId, routeSegment);
   const velocityHref = factoryVelocityPath(organizationId, routeSegment);
+  const metricsHref = factoryMetricsPath(organizationId, routeSegment);
   const settingsHref = factorySettingsPath(organizationId, routeSegment);
   const moreHref = factoryMorePath(organizationId, routeSegment);
   const boardActive = isBoardPath(pathname) || pathname.includes("/task/");
@@ -43,6 +56,16 @@ export function MobileBottomBar() {
       >
         <Gauge className="size-5" aria-hidden />
       </BottomTab>
+      {showMetrics ? (
+        <BottomTab
+          href={metricsHref}
+          label={MOBILE_BOTTOM_BAR_COPY.metrics}
+          active={isActivePath(pathname, metricsHref)}
+          testId="mobile-tab-metrics"
+        >
+          <ChartColumn className="size-5" aria-hidden />
+        </BottomTab>
+      ) : null}
       <BottomTab
         href={moreHref}
         label={MOBILE_BOTTOM_BAR_COPY.more}
