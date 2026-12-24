@@ -57,12 +57,13 @@ describe("useFactoryBoardWorkOrders", () => {
     factoriesListWorkOrders.mockReset().mockResolvedValue({ data: { orders: [], hasNextPage: false } });
   });
 
-  it("scopes only the Done page to the line and the selected close result", async () => {
+  it("requests the selected labels on every page and limits the line and close result to Done", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderHook(
       () =>
         useFactoryBoardWorkOrders("org-1", "factory-1", {
           userId: "user-1",
+          labelIds: ["security", "dependency"],
           done: { lineId: "line-1", results: ["RESULT_FAILED"] },
         }),
       { wrapper: createWrapper(queryClient) },
@@ -70,8 +71,9 @@ describe("useFactoryBoardWorkOrders", () => {
 
     await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
     const queries = factoriesListWorkOrders.mock.calls.map(
-      (call) => call[0].query as { states?: string[]; lineId?: string; results?: string[] },
+      (call) => call[0].query as { states?: string[]; lineId?: string; results?: string[]; labelIds?: string[] },
     );
+    for (const query of queries) expect(query.labelIds).toEqual(["dependency", "security"]);
     const closed = queries.find((query) => query.states?.[0] === "STATE_CLOSED");
     const draft = queries.find((query) => query.states?.[0] === "STATE_DRAFT");
     const open = queries.find((query) => query.states?.[0] === "STATE_OPEN");

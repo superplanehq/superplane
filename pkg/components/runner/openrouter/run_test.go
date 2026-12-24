@@ -237,11 +237,18 @@ func TestBuildOpenCodeConfigRejectsInvalidWorkspaceRepositoryReferences(t *testi
 func TestBuildOpenCodeConfigKeepsProtocolAtInstructionPriority(t *testing.T) {
 	protocol, err := os.ReadFile(filepath.Join("..", "analysis_protocol_review.md"))
 	require.NoError(t, err)
-	config := jsBuildConfigWithPrompt(t, "/task", map[string]string{
+	taskDir := t.TempDir()
+	config := jsBuildConfigWithPrompt(t, taskDir, map[string]string{
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	}, string(protocol)+"\n\nTask:\nFix retries.")
-	require.Equal(t, []any{"/task/analysis_protocol.md"}, config["instructions"])
+	protocolPath := filepath.Join(taskDir, "analysis_protocol.md")
+	require.Equal(t, []any{protocolPath}, config["instructions"])
+	instructions, err := os.ReadFile(protocolPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(instructions), "Call superplane_global_list_members.")
+	assert.Contains(t, string(instructions), "call superplane_global_propose_plan")
+	assert.NotContains(t, string(instructions), "Call list_members.")
 }
 
 func TestRunPromptRecordsPlanningAgentReply(t *testing.T) {

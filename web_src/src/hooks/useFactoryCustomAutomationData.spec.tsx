@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import { type ReactNode } from "react";
 import { describe, expect, it, vi } from "bun:test";
 
+const describeAutomation = vi.fn();
 const runAutomation = vi.fn();
 const createAutomation = vi.fn();
 const updateAutomation = vi.fn();
 
 vi.mock("@/api-client", () => ({
+  factoriesDescribeFactoryCustomAutomation: describeAutomation,
   factoriesRunFactoryCustomAutomation: runAutomation,
   factoriesCreateFactoryCustomAutomation: createAutomation,
   factoriesUpdateFactoryCustomAutomation: updateAutomation,
@@ -15,10 +17,25 @@ vi.mock("@/api-client", () => ({
 
 import { factoryQueryKeys } from "./useFactoryData";
 import {
+  useFactoryCustomAutomation,
   useCreateFactoryCustomAutomation,
   useUpdateFactoryCustomAutomation,
   useRunFactoryCustomAutomation,
 } from "./useFactoryCustomAutomationData";
+
+it("does not retry an unsupported automation graph", async () => {
+  describeAutomation.mockRejectedValue({
+    details: [{ domain: "superplane.com", reason: "UNSUPPORTED_AUTOMATION_GRAPH" }],
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } });
+  const { result } = renderHook(() => useFactoryCustomAutomation("org-1", "factory-1", "app-1"), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(describeAutomation).toHaveBeenCalledTimes(1);
+});
 
 describe("useRunFactoryCustomAutomation", () => {
   it.each([

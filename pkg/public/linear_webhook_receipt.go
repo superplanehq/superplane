@@ -2,6 +2,7 @@ package public
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -12,42 +13,85 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/gorm"
 )
 
-type linearWebhookTrackKey struct{}
-
-type linearWebhookTrack struct {
-	id          uuid.UUID
-	emitted     int
-	integration *models.Integration
-}
-
-func linearReceiptIntegration(ctx context.Context, webhook *models.Webhook) *models.Integration {
+func linearReceiptIntegration(ctx context.Context, webhook *models.Webhook) (*models.Integration, error) {
 	if webhook.AppInstallationID == nil {
-		return nil
+		return nil, nil
 	}
 
 	integration, err := models.FindUnscopedIntegrationInTransaction(database.DB(ctx), *webhook.AppInstallationID)
-	if err != nil || integration.AppName != "linear" {
-		return nil
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
 	}
-	return integration
+	if err != nil {
+		return nil, err
+	}
+	if integration.AppName != "linear" {
+		return nil, nil
+	}
+	return integration, nil
 }
 
-func (s *Server) linearReceiptSignatureMatches(ctx context.Context, webhook *models.Webhook, signature string, body []byte) bool {
+func (s *Server) handleDirectLinearWebhook(w http.ResponseWriter, r *http.Request, integration *models.Integration, webhook *models.Webhook, body []byte) {
+	code, err := s.admitDirectLinearWebhook(r, integration, webhook, body)
+	if err != nil {
+		logging.ForIntegration(*integration).WithError(err).WithField("webhook_id", webhook.ID.String()).Error("failed to admit direct Linear webhook delivery")
+		message := http.StatusText(code)
+		if code == http.StatusForbidden {
+			message = err.Error()
+		}
+		http.Error(w, message, code)
+		return
+	}
+	w.WriteHeader(code)
+}
+
+func (s *Server) admitDirectLinearWebhook(r *http.Request, integration *models.Integration, webhook *models.Webhook, body []byte) (int, error) {
+	code, err := s.verifyDirectLinearWebhook(r, webhook, body)
+	if err != nil {
+		if code == http.StatusForbidden {
+			storeRejectedLinearWebhookReceipt(r.Context(), integration, webhook.ID)
+		}
+		return code, err
+	}
+
+	deliveryKey := linear.DeliveryKey(body)
+	if r.Header.Get(linear.EventHeader) == linear.AttachmentResourceType {
+		event, err := linear.ParseAppEvent(r.Header, body)
+		if err != nil {
+			return http.StatusBadRequest, err
+		}
+		r = s.prepareLinearAttachment(r, integration, event, []uuid.UUID{webhook.ID}, deliveryKey)
+	}
+	return s.admitLinearDelivery(r, integration, webhook, body, deliveryKey)
+}
+
+func (s *Server) verifyDirectLinearWebhook(r *http.Request, webhook *models.Webhook, body []byte) (int, error) {
+	signature := r.Header.Get(linear.SignatureHeader)
 	if strings.TrimSpace(signature) == "" {
-		return false
+		return http.StatusForbidden, errors.New("missing Linear-Signature header")
 	}
-	secret, err := contexts.NewWebhookContext(database.DB(ctx), webhook, s.encryptor, "").GetSecret()
-	return err == nil && linear.SignatureMatches(signature, body, secret)
+	secret, err := contexts.NewWebhookContext(database.DB(r.Context()), webhook, s.encryptor, "").GetSecret()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if !linear.SignatureMatches(signature, body, secret) {
+		return http.StatusForbidden, errors.New("invalid webhook signature")
+	}
+	if err := linear.ValidateWebhookTimestamp(body); err != nil {
+		return http.StatusForbidden, err
+	}
+	return http.StatusOK, nil
 }
 
-func openLinearWebhookReceipt(ctx context.Context, integration *models.Integration, webhookID uuid.UUID, headers http.Header, body []byte) *linearWebhookTrack {
+func newLinearWebhookReceipt(integration *models.Integration, webhook *models.Webhook, headers http.Header, body []byte, deliveryKey string) models.LinearWebhookReceipt {
 	summary := linear.SummarizeWebhook(headers, body)
-	receiptID, err := models.CreateLinearWebhookReceipt(database.DB(ctx), models.LinearWebhookReceipt{
+	return models.LinearWebhookReceipt{
 		IntegrationID:   integration.ID,
 		OrganizationID:  integration.OrganizationID,
-		WebhookID:       webhookID,
+		WebhookID:       webhook.ID,
 		EventType:       summary.EventType,
 		Action:          summary.Action,
 		IssueIdentifier: summary.IssueIdentifier,
@@ -55,50 +99,13 @@ func openLinearWebhookReceipt(ctx context.Context, integration *models.Integrati
 		TeamKey:         summary.TeamKey,
 		WorkspaceKey:    summary.WorkspaceKey,
 		Outcome:         models.LinearWebhookOutcomePending,
-		DeliveryKey:     linear.DeliveryKey(body),
-	})
-	if err != nil {
-		logging.ForIntegration(*integration).WithError(err).Error("failed to store Linear webhook receipt")
-		return nil
+		DeliveryKey:     deliveryKey,
 	}
-
-	return &linearWebhookTrack{id: receiptID, integration: integration}
 }
 
 func storeRejectedLinearWebhookReceipt(ctx context.Context, integration *models.Integration, webhookID uuid.UUID) {
 	if err := integration.StoreRejectedLinearWebhookReceipt(database.DB(ctx), webhookID); err != nil {
 		logging.ForIntegration(*integration).WithError(err).Error("failed to store rejected Linear webhook receipt")
-	}
-}
-
-func withLinearWebhookTrack(ctx context.Context, track *linearWebhookTrack) context.Context {
-	if track == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, linearWebhookTrackKey{}, track)
-}
-
-func linearWebhookTrackFrom(ctx context.Context) *linearWebhookTrack {
-	if ctx == nil {
-		return nil
-	}
-	track, _ := ctx.Value(linearWebhookTrackKey{}).(*linearWebhookTrack)
-	return track
-}
-
-func (track *linearWebhookTrack) complete(ctx context.Context, status, subscriptions int) {
-	if track == nil || track.id == uuid.Nil {
-		return
-	}
-	err := models.UpdateLinearWebhookReceiptResult(
-		database.DB(ctx),
-		track.id,
-		status,
-		linearWebhookOutcome(status, track.emitted),
-		subscriptions,
-	)
-	if err != nil && track.integration != nil {
-		logging.ForIntegration(*track.integration).WithError(err).Error("failed to update Linear webhook receipt")
 	}
 }
 
@@ -119,20 +126,13 @@ func linearWebhookOutcome(status, emitted int) string {
 }
 
 type linearReceiptEvents struct {
-	inner core.EventContext
-	track *linearWebhookTrack
+	inner     core.EventContext
+	receiptID uuid.UUID
 }
 
 func (e *linearReceiptEvents) Emit(payloadType string, payload any) error {
-	if payloadMap, ok := payload.(map[string]any); ok && e.track != nil && e.track.id != uuid.Nil {
-		payloadMap[linear.ReceiptField] = e.track.id.String()
+	if payloadMap, ok := payload.(map[string]any); ok {
+		payloadMap[linear.ReceiptField] = e.receiptID.String()
 	}
-	err := e.inner.Emit(payloadType, payload)
-	if err != nil {
-		return err
-	}
-	if e.track != nil {
-		e.track.emitted++
-	}
-	return nil
+	return e.inner.Emit(payloadType, payload)
 }

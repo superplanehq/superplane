@@ -455,11 +455,12 @@ function readUsage(env) {
 
 function parseDeviceAuth(text) {
   const source = stripVTControlCharacters(String(text || ""));
-  const urlMatch = source.match(/https:\/\/[^\s)]+/);
-  const codeMatch = source.match(/\b([A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8})+)\b/);
+  const prompt = source.match(
+    /^[ \t]*(https:\/\/\S+\/codex\/device)\s+2\. Enter this one-time code[^\n]*\n[ \t]*([A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8})+)[ \t]*\r?\n/m,
+  );
   return {
-    verificationUrl: urlMatch ? urlMatch[0] : "",
-    verificationCode: codeMatch ? codeMatch[1] : "",
+    verificationUrl: prompt?.[1] ?? "",
+    verificationCode: prompt?.[2] ?? "",
   };
 }
 
@@ -485,7 +486,7 @@ async function login(env = process.env) {
   const childEnv = subscriptionChildEnv(env);
   const child = spawn("codex", ["login", "--device-auth"], {
     env: childEnv,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "ignore"],
   });
   let output = "";
   let progressPost = Promise.resolve();
@@ -506,7 +507,6 @@ async function login(env = process.env) {
     }
   };
   child.stdout.on("data", capture);
-  child.stderr.on("data", capture);
   const exitCode = await new Promise((resolve, reject) => {
     child.on("error", reject);
     child.on("close", (code) => resolve(code == null ? 1 : code));
