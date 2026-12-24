@@ -1,12 +1,14 @@
 package smtp
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
-	"io"
+	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ type Client struct {
 	FromName  string
 	FromEmail string
 	UseTLS    bool
+	dialTCP   core.TCPDialer
 }
 
 type Email struct {
@@ -45,76 +48,17 @@ type SendResult struct {
 	FromEmail string    `json:"fromEmail"`
 }
 
-// smtpClient interface for testing
-type smtpClient interface {
-	Hello(localName string) error
-	Extension(ext string) (bool, string)
-	StartTLS(config *tls.Config) error
-	Auth(auth smtp.Auth) error
-	Mail(from string) error
-	Rcpt(to string) error
-	Data() (io.WriteCloser, error)
-	Quit() error
-	Close() error
-}
-
-type smtpClientAdapter struct {
-	client *smtp.Client
-}
-
-func (c *smtpClientAdapter) Hello(localName string) error {
-	return c.client.Hello(localName)
-}
-
-func (c *smtpClientAdapter) Extension(ext string) (bool, string) {
-	return c.client.Extension(ext)
-}
-
-func (c *smtpClientAdapter) StartTLS(config *tls.Config) error {
-	return c.client.StartTLS(config)
-}
-
-func (c *smtpClientAdapter) Auth(auth smtp.Auth) error {
-	return c.client.Auth(auth)
-}
-
-func (c *smtpClientAdapter) Mail(from string) error {
-	return c.client.Mail(from)
-}
-
-func (c *smtpClientAdapter) Rcpt(to string) error {
-	return c.client.Rcpt(to)
-}
-
-func (c *smtpClientAdapter) Data() (io.WriteCloser, error) {
-	return c.client.Data()
-}
-
-func (c *smtpClientAdapter) Quit() error {
-	return c.client.Quit()
-}
-
-func (c *smtpClientAdapter) Close() error {
-	return c.client.Close()
-}
-
-type smtpDialer func(addr string) (smtpClient, error)
-
-var smtpDial smtpDialer = func(addr string) (smtpClient, error) {
-	client, err := smtp.Dial(addr)
-	if err != nil {
-		return nil, err
-	}
-	return &smtpClientAdapter{client: client}, nil
-}
-
-func NewClient(ctx core.IntegrationContext) (*Client, error) {
+func NewClient(ctx core.IntegrationContext, dialTCP core.TCPDialer) (*Client, error) {
 	host, err := ctx.GetConfig("host")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get host: %w", err)
 	}
 	if len(host) == 0 {
 		return nil, fmt.Errorf("host is required")
+	}
+	hostname := string(host)
+	if strings.HasPrefix(hostname, "[") && strings.HasSuffix(hostname, "]") {
+		hostname = hostname[1 : len(hostname)-1]
 	}
 
 	portBytes, err := ctx.GetConfig("port")
@@ -151,19 +95,20 @@ func NewClient(ctx core.IntegrationContext) (*Client, error) {
 	}
 
 	return &Client{
-		Host:      string(host),
+		Host:      hostname,
 		Port:      port,
 		Username:  string(username),
 		Password:  string(password),
 		FromName:  string(fromName),
 		FromEmail: string(fromEmail),
 		UseTLS:    useTLS,
+		dialTCP:   dialTCP,
 	}, nil
 }
 
 // Verify tests the SMTP connection and authentication
-func (c *Client) Verify() error {
-	conn, err := c.connect()
+func (c *Client) Verify(ctx context.Context) error {
+	conn, err := c.connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -202,7 +147,7 @@ func (c *Client) SendEmail(email Email) (*SendResult, error) {
 	}
 
 	// Connect and send
-	conn, err := c.connect()
+	conn, err := c.connect(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -246,11 +191,26 @@ func (c *Client) SendEmail(email Email) (*SendResult, error) {
 	}, nil
 }
 
-func (c *Client) connect() (smtpClient, error) {
-	addr := fmt.Sprintf("%s:%d", c.Host, c.Port)
-	conn, err := smtpDial(addr)
+func (c *Client) connect(ctx context.Context) (*smtp.Client, error) {
+	if c.dialTCP == nil {
+		return nil, fmt.Errorf("%w: installation network policy is unavailable", core.ErrDestinationPolicy)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	address := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	tcpConn, err := c.dialTCP(dialCtx, address)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to SMTP server: %w", err)
+	}
+
+	conn, err := smtp.NewClient(tcpConn, c.Host)
+	if err != nil {
+		tcpConn.Close()
+		return nil, fmt.Errorf("failed to initialize SMTP connection: %w", err)
 	}
 
 	if err := conn.Hello(c.Host); err != nil {

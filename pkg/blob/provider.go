@@ -35,6 +35,7 @@ type ObjectInfo struct {
 type Provider interface {
 	Name() string
 	Put(ctx context.Context, key string, r io.Reader, opts PutOptions) error
+	// Get returns the stored bytes. It does not decode the content encoding.
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error)
 	Head(ctx context.Context, key string) (*ObjectInfo, error)

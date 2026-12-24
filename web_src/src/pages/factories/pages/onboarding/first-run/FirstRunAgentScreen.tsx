@@ -89,9 +89,10 @@ function AgentConnectionChoices({
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
+  const busy = saving || loading;
   const hostedChoice = modelSource.offered ? (
     <FirstRunModelSourceChoice
-      disabled={saving || loading}
+      disabled={busy}
       modelSource={modelSource.choice}
       providerKeysOffered={providers.length > 0}
       onSelectModelSource={modelSource.onSelect}
@@ -100,7 +101,7 @@ function AgentConnectionChoices({
   if (subscription.codex || subscription.claude || subscription.cursor) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
-      <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
+      <fieldset disabled={busy} className="mx-0 min-w-0 border-0 p-0">
         <FirstRunPanel>
           <div className="grid gap-2">
             {hostedChoice}
@@ -161,7 +162,7 @@ function AgentConnectionChoices({
     <>
       {hostedChoice && <FirstRunPanel>{hostedChoice}</FirstRunPanel>}
       {showProviders ? (
-        <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
+        <fieldset disabled={busy} className="mx-0 min-w-0 border-0 p-0">
           <FirstRunPanel>
             <AgentStep
               organizationId={organizationId}
