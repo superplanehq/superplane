@@ -54,7 +54,6 @@ type FactoryHealthRun struct {
 // the cutoff. A task can have started before either comparison period.
 func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryHealthData, error) {
 	args := f.metricArgs(from, until, includeLabels)
-	args["passed"] = CanvasRunResultPassed
 	args["nodeFailed"] = CanvasNodeExecutionResultFailed
 	args["running"] = FactoryWorkOrderExecutionStatusRunning
 
@@ -114,7 +113,7 @@ ORDER BY e.created_at DESC, e.id DESC LIMIT 1
 // A shared child canvas bills its nearest workspace run. Stop at another
 // workspace automation because it has its own result and charges.
 const factoryHealthRunsSQL = `
-WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + ` WHERE r.result IN (@passed, @failed)),
+WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),
 charged_runs AS (
 	SELECT id, id AS root_id, 0 AS depth FROM runs
 	UNION ALL

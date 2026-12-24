@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/gorm"
 )
@@ -64,9 +65,11 @@ func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bo
 	if err := tx.Raw(factorySpendUsageSQL, args).Scan(&data.Usage).Error; err != nil {
 		return nil, fmt.Errorf("read workspace charges: %w", err)
 	}
-	if err := tx.Raw(factoryMetricRunsSQL+" ORDER BY r.finished_at DESC, r.id DESC", args).Scan(&data.Runs).Error; err != nil {
+	const runs = factoryMetricRunsSQL + " ORDER BY r.finished_at DESC, r.id DESC"
+	if err := tx.Raw(runs, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace runs: %w", err)
 	}
+	args["linked"] = pq.Array(data.linkedTaskIDs())
 	tasks, err := f.spendTasks(tx, args)
 	if err != nil {
 		return nil, fmt.Errorf("read workspace spend tasks: %w", err)
@@ -79,13 +82,29 @@ func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bo
 	return data, nil
 }
 
+// Runs and charges can arrive after a task closes. Filters still need its metadata.
+func (data *FactorySpendData) linkedTaskIDs() []uuid.UUID {
+	linked := make(map[uuid.UUID]struct{})
+	for _, run := range data.Runs {
+		if run.TaskID != nil {
+			linked[*run.TaskID] = struct{}{}
+		}
+	}
+	for _, usage := range data.Usage {
+		if usage.TaskID != nil {
+			linked[*usage.TaskID] = struct{}{}
+		}
+	}
+	return slices.Collect(maps.Keys(linked))
+}
+
 func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[string]any {
 	return map[string]any{
 		"organization": f.OrganizationID, "workspace": f.ID,
 		"start": from.UTC(), "end": until.UTC(), "labels": includeLabels,
 		"status": factory.EventTypeOrderStatusUpdated, "closed": FactoryWorkOrderStateClosed,
 		"model": UsageKindModel, "compute": UsageKindCompute,
-		"finished": CanvasRunStateFinished, "failed": CanvasRunResultFailed,
+		"finished": CanvasRunStateFinished, "passed": CanvasRunResultPassed, "failed": CanvasRunResultFailed,
 		"maxDepth": maxFactoryExecutionRunAncestors - 1,
 	}
 }
@@ -140,15 +159,17 @@ WHERE e.organization_id = @organization AND e.factory_id = @workspace
 GROUP BY 1, 2, 3, 4
 `
 
-// Runs can complete without a charge. Attribute each run once to its
-// initiating task, or the first task it created or attached to.
+// All three reports count only passed and failed runs. Spend reads charges
+// separately because cancelled runs can also incur costs. Attribute each run
+// once to its initiating task, or the first task it created or attached to.
 const factoryMetricRunsSQL = `
 WITH finished AS (
 	SELECT r.id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
 	FROM workflows w
 	JOIN workflow_runs r ON r.workflow_id = w.id
 	WHERE w.organization_id = @organization AND w.factory_id = @workspace
-		AND r.state = @finished AND r.finished_at >= @start AND r.finished_at < @end
+		AND r.state = @finished AND r.result IN (@passed, @failed)
+		AND r.finished_at >= @start AND r.finished_at < @end
 ), executions AS (
 	SELECT DISTINCT ON (x.run_id) x.run_id, x.work_order_id, x.failure_reason
 	FROM factory_work_order_executions x
@@ -248,14 +269,16 @@ LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace 
 ` + metricTaskOwnerSQL
 
 // Read the last transition as of the cutoff. A later edit of a closed
-// task must not extend its lifetime. Late charges still need task metadata.
+// task must not extend its lifetime.
 const factorySpendTasksSQL = `
 WITH tasks AS (
 	SELECT o.id, o.created_at, o.source_run_id, o.origin_url, o.mcp_client_name, o.labels_revision,
+		linked.id IS NOT NULL AS linked,
 		CASE WHEN status.events = 0 AND o.state = @closed AND o.updated_at < @end THEN o.updated_at
 			ELSE status.closed_at
 		END AS closed_at, status.closed_gaps
 	FROM factory_work_orders o
+	LEFT JOIN unnest(CAST(@linked AS uuid[])) AS linked(id) ON linked.id = o.id
 	LEFT JOIN LATERAL (
 		SELECT COUNT(*) AS events,
 			MAX(created_at) FILTER (WHERE state = @closed AND next_at IS NULL) AS closed_at,
@@ -269,6 +292,7 @@ WITH tasks AS (
 		) transitions
 	) status ON TRUE
 	WHERE o.organization_id = @organization AND o.factory_id = @workspace
+		AND (linked.id IS NOT NULL OR (o.created_at < @end AND (o.state <> @closed OR o.updated_at >= @start)))
 )
 SELECT ` + metricTaskFieldsSQL + `, t.closed_at, t.closed_gaps,
 	COALESCE((
@@ -278,12 +302,7 @@ SELECT ` + metricTaskFieldsSQL + `, t.closed_at, t.closed_gaps,
 	), 0) AS opening_micros
 FROM tasks t
 ` + metricTaskJoinsSQL + `
-WHERE (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
-	OR EXISTS (
-		SELECT 1 FROM workspace_usage_events e
-		WHERE e.work_order_id = t.id AND e.organization_id = @organization AND e.factory_id = @workspace
-			AND e.occurred_at >= @start AND e.occurred_at < @end
-	)
+WHERE t.linked OR (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
 `
 
 var spendIntakeNames = map[string]string{

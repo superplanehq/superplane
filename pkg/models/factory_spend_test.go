@@ -34,6 +34,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	}
 	paid := finishRun(from, CanvasRunResultPassed)
 	ledgerOnly := finishRun(from.Add(time.Hour), CanvasRunResultPassed)
+	cancelled := finishRun(from.Add(2*time.Hour), CanvasRunResultCancelled)
 	free := finishRun(until.Add(-time.Second), CanvasRunResultFailed)
 	finishRun(until, CanvasRunResultFailed)
 	// The child runs on a shared canvas. Its charge belongs to the parent.
@@ -79,6 +80,8 @@ func TestFactoryLoadSpend(t *testing.T) {
 	charge(f.ID, ledgerOnly, &task.ID, from.Add(time.Hour), UsageKindModel, 1)
 	charge(f.ID, paid, &task.ID, from, UsageKindCompute, 13)
 	charge(f.ID, child.ID, &task.ID, from, UsageKindCompute, 4)
+	// A cancelled run can incur charges without a pass or fail result.
+	charge(f.ID, cancelled, &task.ID, from.Add(time.Hour), UsageKindCompute, 8)
 	charge(f.ID, uuid.New(), nil, until.Add(-time.Second), UsageKindCompute, 5)
 	charge(f.ID, paid, &task.ID, until, UsageKindModel, 99)
 	charge(other.ID, uuid.New(), nil, from, UsageKindModel, 100)
@@ -97,7 +100,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	day := from.Format(time.DateOnly)
 	require.ElementsMatch(t, []FactorySpendUsage{
 		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 121},
-		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 17},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
 		{Date: day, ComputeMicros: 5},
 	}, report.Usage)
 	require.Len(t, report.Tasks, 2)
@@ -125,8 +128,11 @@ func TestFactoryLoadSpend(t *testing.T) {
 func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
-	_, user, f := setupFactoryWithUser(t, "spend-window")
-	task, err := f.CreateWorkOrder(db, "Archived", "", &user, nil, nil)
+	org, user, f := setupFactoryWithUser(t, "spend-window")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
+	task, err := f.CreateWorkOrder(db, "Archived", "", &user, []uuid.UUID{user}, nil)
+	require.NoError(t, err)
+	_, err = task.UpdateLabels(db, []string{"Security"}, nil, TaskLabelActor{UserID: user})
 	require.NoError(t, err)
 	_, err = task.Close(db, FactoryWorkOrderResultArchived, &user)
 	require.NoError(t, err)
@@ -144,6 +150,23 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, during.Tasks, 1)
 	require.Equal(t, &closed.CreatedAt, during.Tasks[0].ClosedAt)
+
+	// A free run can finish after closure. Filters still need its owner and labels.
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	run := CanvasRun{
+		ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+		State: CanvasRunStateFinished, Result: CanvasRunResultPassed, FinishedAt: &from,
+	}
+	require.NoError(t, db.Create(&run).Error)
+	require.NoError(t, task.RecordRefinementRun(db, run.ID))
+	late, err := f.LoadSpend(db, from, until, true)
+	require.NoError(t, err)
+	require.Len(t, late.Runs, 1)
+	require.Equal(t, &task.ID, late.Runs[0].TaskID)
+	require.Len(t, late.Tasks, 1)
+	require.Equal(t, &user, late.Tasks[0].OwnerID)
+	require.Equal(t, []string{"Security"}, late.Tasks[0].Labels)
+	require.Equal(t, &closed.CreatedAt, late.Tasks[0].ClosedAt)
 
 	_, err = task.UpdateStatus(db, FactoryWorkOrderStatusUpdate{ToState: FactoryWorkOrderStateOpen, Actor: &user})
 	require.NoError(t, err)

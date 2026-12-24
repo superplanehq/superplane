@@ -48,9 +48,8 @@ type FactoryMetricVelocityPR struct {
 // history needed to measure cycle times and identify reopened tasks.
 func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
 	args := f.metricArgs(from, until, includeLabels)
-	args["passed"] = CanvasRunResultPassed
 	data := &FactoryMetricVelocityData{}
-	if err := tx.Raw(factoryMetricRunsSQL+" WHERE r.result IN (@passed, @failed)", args).Scan(&data.Runs).Error; err != nil {
+	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
 	}
 	if err := tx.Raw(metricVelocityPullRequestsSQL, args).Scan(&data.PullRequests).Error; err != nil {
