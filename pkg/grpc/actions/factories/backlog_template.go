@@ -63,7 +63,7 @@ func factoryHasOnWorkOrderCanvas(tx *gorm.DB, factoryModel *models.Factory) (boo
 
 	ids := make([]uuid.UUID, 0, len(canvases))
 	for i := range canvases {
-		if canvases[i].LiveVersionID == nil {
+		if canvases[i].LiveVersionID == nil || (factoryModel.AssistantCanvasID != nil && canvases[i].ID == *factoryModel.AssistantCanvasID) {
 			continue
 		}
 		ids = append(ids, canvases[i].ID)

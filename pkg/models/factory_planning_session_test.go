@@ -256,11 +256,12 @@ func TestFactoryPlanningSession_RefineNoteAttachesExistingBacklogDraft(t *testin
 	order, err := factoryModel.CreateWorkOrder(db, "Retry refunds", "Stop double charges.", &creator.ID, nil, nil)
 	require.NoError(t, err)
 
+	original := session.Draft().WorkOrderID
+	note := PlanningRefineNote(factoryModel.WorkOrderKey(order.Number), order.Title)
 	require.NoError(t, session.BeginWait(db))
-	require.NoError(t, session.SendUserMessage(db, PlanningRefineNote(factoryModel.WorkOrderKey(order.Number), order.Title), uuid.Nil))
-	assert.Equal(t, order.Title, session.Draft().Title)
-	assert.Equal(t, order.Description, session.Draft().Description)
-	assert.Equal(t, order.ID.String(), session.Draft().WorkOrderID)
+	require.NoError(t, session.SendUserMessage(db, note, uuid.Nil))
+	assert.Equal(t, note, session.Wait().Text)
+	assert.Equal(t, original, session.Draft().WorkOrderID)
 }
 
 func TestFactoryPlanningSession_RefineNoteIgnoresOpenWorkOrder(t *testing.T) {

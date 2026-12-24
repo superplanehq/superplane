@@ -404,6 +404,25 @@ existing assignees with exactly the ones given, rather than adding to them
 superplane factory orders assign --order "$OID" --assignee alice@example.com --assignee bob@example.com
 ```
 
+## Task assistant
+
+A workspace manifest can set the task assistant. The block is optional.
+Export writes it only when it is set. The full chat model is in
+[task-chat.md](task-chat.md).
+
+```yaml
+assistant:
+  agent: claude
+  model: claude-sonnet-4-6
+  instructions: |
+    Prefer short answers.
+  confirm: inferred
+```
+
+`agent` uses the automation agent vocabulary. `claude` means
+`claude-code`. `confirm` is `inferred`, `always`, or `explicit_only`.
+The default is `inferred`.
+
 ## Not implemented yet
 
 - `superplane factory orders close`/`comment` and other work order status
