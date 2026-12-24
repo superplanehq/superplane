@@ -963,7 +963,8 @@ CREATE TABLE public.factory_planning_session_messages (
     delivered boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     user_id uuid,
-    activity_id uuid
+    activity_id uuid,
+    in_reply_to_message_id uuid
 );
 
 
@@ -1007,6 +1008,8 @@ CREATE TABLE public.factory_planning_sessions (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     selectable_model_key text DEFAULT ''::text NOT NULL,
     kind text NOT NULL,
+    wait_message_id uuid,
+    turn_message_id uuid,
     CONSTRAINT factory_planning_sessions_kind_check CHECK ((kind = ANY (ARRAY['task_creation'::text, 'work_order_analysis'::text]))),
     CONSTRAINT factory_planning_sessions_task_creation_creator_check CHECK (((kind <> 'task_creation'::text) OR (created_by_user_id IS NOT NULL)))
 );
@@ -8353,7 +8356,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224134343	f
+20261224153056	f
 \.
 
 
@@ -8398,4 +8401,3 @@ COPY public.data_migrations (version, dirty) FROM stdin;
 --
 
 \unrestrict abcdef123
-

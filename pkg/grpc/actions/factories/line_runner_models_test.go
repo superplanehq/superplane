@@ -331,8 +331,10 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	})
 	require.NoError(t, err)
 
+	draft, err := factory.CreateWorkOrder(db, "Unassigned Claude draft", "", &r.User, []uuid.UUID{}, nil)
+	require.NoError(t, err)
 	response, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
-		FactoryId: factory.ID.String(), LineName: "ship",
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
 	})
 	require.NoError(t, err)
 	names := make(map[string]string, len(response.Models))
@@ -345,6 +347,9 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
 	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
 	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
+	assignees, err := draft.ListAssignees(db)
+	require.NoError(t, err)
+	assert.Empty(t, assignees)
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
