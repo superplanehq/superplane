@@ -136,10 +136,13 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	previousAction := instance.BrowserAction
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
+	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:            ctx,
 		DB:                 db,
 		Logger:             logging.ForIntegration(*instance),
 		HTTP:               httpContext,
+		DialTCP:            network.DialTCP,
 		Configuration:      instance.Configuration.Data(),
 		BaseURL:            baseURL,
 		WebhooksBaseURL:    webhooksBaseURL,

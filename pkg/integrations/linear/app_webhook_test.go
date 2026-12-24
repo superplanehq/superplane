@@ -31,6 +31,7 @@ func TestParseAppEvent(t *testing.T) {
 		OrganizationID: "org-1",
 		WorkspaceKey:   "acme",
 		ResourceType:   IssueResourceType,
+		Action:         "create",
 		TeamID:         "team-1",
 		TeamKey:        "ENG",
 		IssueID:        "issue-1",

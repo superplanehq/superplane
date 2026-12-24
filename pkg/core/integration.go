@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -168,6 +169,7 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
+	Context            context.Context
 	DB                 *gorm.DB
 	Logger             *logrus.Entry
 	Configuration      any
@@ -177,6 +179,7 @@ type SyncContext struct {
 	ActorUserID        string
 	LinearOAuthSession *BrowserSessionBinding
 	HTTP               HTTPContext
+	DialTCP            TCPDialer
 	Integration        IntegrationContext
 	OIDC               oidc.Provider
 }

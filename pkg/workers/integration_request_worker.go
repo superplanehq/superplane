@@ -184,10 +184,13 @@ func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *mod
 		httpContext = w.registry.HTTPContextInTransaction(db)
 	}
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
+	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:         context.Background(),
 		DB:              db,
 		Logger:          logging.ForIntegration(*instance),
 		HTTP:            httpContext,
+		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         w.baseURL,

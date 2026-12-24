@@ -5432,10 +5432,10 @@ CREATE INDEX idx_hosted_model_call_outcomes_occurred_at ON public.hosted_model_c
 
 
 --
--- Name: idx_linear_webhook_receipts_delivery; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_linear_webhook_receipts_processed_delivery; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_linear_webhook_receipts_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = 'accepted'::text));
+CREATE INDEX idx_linear_webhook_receipts_processed_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = ANY (ARRAY['accepted'::text, 'ignored'::text])));
 
 
 --
@@ -8257,7 +8257,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261223202109	f
+20261224091859	f
 \.
 
 
