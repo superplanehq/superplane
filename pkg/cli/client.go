@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/openapi_client"
@@ -19,6 +21,7 @@ type ClientConfig struct {
 	OrganizationID string
 
 	HTTPClient *http.Client
+	credential *ConfigContext
 }
 
 // methodSafeRedirectPolicy returns a CheckRedirect function that rejects
@@ -40,15 +43,22 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 }
 
 func NewClientConfig() *ClientConfig {
-	return &ClientConfig{
+	config := &ClientConfig{
 		BaseURL:        GetAPIURL(),
-		APIToken:       GetAPIToken(),
 		OrganizationID: deviceOrganizationID(),
 		HTTPClient: &http.Client{
 			Timeout:       time.Second * 30,
 			CheckRedirect: methodSafeRedirectPolicy(),
 		},
 	}
+	if _, environment := GetEnvironmentContext(); !environment {
+		if selected, ok := GetCurrentContext(); ok && selected.credentialType() == deviceCredential {
+			config.credential = &selected
+			return config
+		}
+	}
+	config.APIToken = GetAPIToken()
+	return config
 }
 
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
@@ -71,8 +81,56 @@ func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 	if config.HTTPClient != nil {
 		apiConfig.HTTPClient = config.HTTPClient
 	}
+	if config.credential != nil {
+		original := apiConfig.HTTPClient
+		if original == nil {
+			original = http.DefaultClient
+		}
+		httpClient := *original
+		transport := httpClient.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		httpClient.Transport = deviceAPITransport{credential: *config.credential, next: transport}
+		apiConfig.HTTPClient = &httpClient
+	}
 
 	return openapi_client.NewAPIClient(apiConfig)
+}
+
+type deviceAPITransport struct {
+	credential ConfigContext
+	next       http.RoundTripper
+}
+
+func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	installation, err := url.Parse(t.credential.URL)
+	if err != nil || installation.Scheme != request.URL.Scheme || !strings.EqualFold(installation.Host, request.URL.Host) {
+		return rejectDeviceAPIRequest(request, fmt.Errorf("the request does not target the signed-in SuperPlane installation"))
+	}
+	token, err := t.credential.resolveCredential(request.Context())
+	if err != nil {
+		return rejectDeviceAPIRequest(request, err)
+	}
+	authorized := request.Clone(request.Context())
+	authorized.Header.Set("Authorization", "Bearer "+token)
+	response, err := t.next.RoundTrip(authorized)
+	if err != nil || response.StatusCode != http.StatusUnauthorized {
+		return response, err
+	}
+	response.Body.Close()
+	code := "sign_in_required"
+	if response.Header.Get("X-SuperPlane-SSO-Start") != "" {
+		code = "sso_required"
+	}
+	return nil, &cliAuthError{status: response.StatusCode, code: code}
+}
+
+func rejectDeviceAPIRequest(request *http.Request, err error) (*http.Response, error) {
+	if request.Body != nil {
+		request.Body.Close()
+	}
+	return nil, err
 }
 
 func DefaultClient() *openapi_client.APIClient {

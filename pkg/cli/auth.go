@@ -31,8 +31,9 @@ const hostedAuthURL = "https://app.superplane.com"
 var loginCodePattern = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
 
 type cliAuthClient struct {
-	baseURL string
-	http    *http.Client
+	baseURL    string
+	http       *http.Client
+	credential *ConfigContext
 }
 
 type cliAuthError struct {
@@ -50,7 +51,7 @@ func (e *cliAuthError) Error() string {
 		return "Too many CLI sign-in requests. Wait a minute and try again"
 	case "owner_setup_required":
 		return "Complete the SuperPlane owner setup in the browser, then try again"
-	case "sign_in_required":
+	case "sign_in_required", cliauth.InvalidGrant:
 		return "The CLI session is no longer valid. Run superplane auth login again"
 	case "request_unavailable":
 		return "Workspace setup is no longer available. Run superplane workspace init again"
@@ -61,6 +62,15 @@ func (e *cliAuthError) Error() string {
 	default:
 		return fmt.Sprintf("SuperPlane could not complete the CLI authentication request (HTTP %d)", e.status)
 	}
+}
+
+func newDeviceAuthClient(selected ConfigContext) (*cliAuthClient, error) {
+	client, err := newCLIAuthClient(selected.URL)
+	if err != nil {
+		return nil, err
+	}
+	client.credential = &selected
+	return client, nil
 }
 
 func init() {
@@ -244,7 +254,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	defer stop()
 
 	var device cliauth.DeviceGrant
-	if err := client.request(ctx, http.MethodPost, cliauth.DevicePath, "", nil, &device); err != nil {
+	if err := client.request(ctx, http.MethodPost, cliauth.DevicePath, "", cliauth.DeviceStart{Refresh: true}, &device); err != nil {
 		return err
 	}
 	if device.RequestID == uuid.Nil || len(device.DeviceCode) != 43 || !loginCodePattern.MatchString(device.UserCode) ||
@@ -283,7 +293,19 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 		Email:          grant.Email,
 		CredentialKind: deviceCredential,
 	}
-	if err := saveCredentialContext(ctx, selected, grant.AccessToken, cmd.ErrOrStderr()); err != nil {
+	stored := grant.AccessToken
+	if grant.RefreshToken != "" {
+		record, err := credentialRecord(client.baseURL, grant, time.Now())
+		if err != nil {
+			return err
+		}
+		serialized, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		stored = string(serialized)
+	}
+	if err := saveCredentialContext(ctx, selected, stored, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	saved = true
@@ -347,7 +369,7 @@ func importAPIToken(cmd *cobra.Command, client *cliAuthClient) error {
 	}
 	token := strings.TrimSpace(string(input))
 	if token == "" || len(input) > 4096 || strings.ContainsAny(token, " \t\r\n") ||
-		cliauth.IsCredential(token) {
+		cliauth.IsCredential(token) || strings.HasPrefix(token, cliauth.RefreshPrefix) {
 		return fmt.Errorf("provide one existing API token on standard input")
 	}
 
@@ -389,6 +411,13 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	deviceSession := selected.credentialType() == deviceCredential
+	if deviceSession && selected.CredentialID != "" {
+		lock, err := selected.lockCredential(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
 	if deviceSession && !localOnly {
 		if err := revokeCLISession(cmd.Context(), selected); err != nil {
 			return fmt.Errorf("%w. Use superplane auth logout --local to remove only the local credential", err)
@@ -411,11 +440,25 @@ func revokeCLISession(ctx context.Context, selected ConfigContext) error {
 	if err != nil {
 		return err
 	}
-	token, err := selected.loadCredential()
+	record, err := selected.loadCredentialRecord()
 	if err != nil {
-		return fmt.Errorf("could not read the local CLI credential: %w", err)
+		return err
 	}
-	return client.request(ctx, http.MethodDelete, cliauth.SessionPath, token, nil, nil)
+	if record.Pending != nil {
+		err := client.request(ctx, http.MethodPost, cliauth.RevokePath, "", record.Pending, nil)
+		var rejection *cliAuthError
+		if !errors.As(err, &rejection) || rejection.code != cliauth.InvalidGrant {
+			return err
+		}
+		// The predecessor could have expired after the server committed the pair.
+		successor := cliauth.RefreshExchange{RefreshToken: record.Pending.NextRefreshToken}
+		err = client.request(ctx, http.MethodPost, cliauth.RevokePath, "", successor, nil)
+		if errors.As(err, &rejection) && rejection.code == cliauth.InvalidGrant {
+			return nil
+		}
+		return err
+	}
+	return client.request(ctx, http.MethodDelete, cliauth.SessionPath, record.AccessToken, nil, nil)
 }
 
 func printSignedIn(out io.Writer, email, organization string) {
@@ -430,6 +473,13 @@ func (client *cliAuthClient) request(ctx context.Context, method, path, token st
 }
 
 func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, path, token string, headers map[string]string, payload, result any) error {
+	if client.credential != nil {
+		var err error
+		token, err = client.credential.resolveCredential(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	var body io.Reader
 	if payload != nil {
 		request, err := json.Marshal(payload)
