@@ -37,6 +37,17 @@ const EVENTS = [
 ];
 
 describe("stepActionRows", () => {
+  it("shows label changes on the run that made them", () => {
+    const actions = [
+      event("order.labels.updated", "2026-01-01T00:00:00Z", {
+        run: { id: "run-1" },
+        removed: [{ name: "Needs triage" }],
+      }),
+    ];
+    const rows = stepActionRows(actions, new Set(["run-1"]), () => undefined);
+    expect(rows[0]).toMatchObject({ runId: "run-1", title: "Removed label “Needs triage”" });
+  });
+
   it("keeps this run, oldest first, and drops an empty reason", () => {
     const rows = stepActionRows(EVENTS, new Set(["run-1"]), (userId) =>
       userId === "user-ada" ? "Ada" : userId === "user-bea" ? "Bea" : undefined,

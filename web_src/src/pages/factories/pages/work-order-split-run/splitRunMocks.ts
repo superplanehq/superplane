@@ -238,6 +238,7 @@ export interface SplitRunFixture {
   descriptionText?: string;
   owner: OrgUserDisplay;
   assigneeIds?: string[];
+  labels?: FactoriesWorkOrder["labels"];
   elapsed: string;
   startedLabel: string;
   startedBy?: OrgUserDisplay;
@@ -546,6 +547,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
     descriptionText: order.description ?? "",
     owner: splitRunOwnerDisplay(order, options?.resolveUser),
     assigneeIds: (order.assignees ?? []).map((assignee) => assignee.id).filter((id): id is string => Boolean(id)),
+    labels: order.labels,
     elapsed: elapsedForDisplay(displayStatus, order),
     startedLabel: startedLabelForOrder(order),
     startedBy: splitRunStarterDisplay(order, options?.resolveUser),

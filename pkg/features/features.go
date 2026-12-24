@@ -35,6 +35,8 @@ const FeatureFactoryDatadogIntake = "factory_datadog_intake"
 
 const FeatureFactoryScheduledIntake = "factory_scheduled_intake"
 
+const FeatureFactoryTaskLabels = "factory_task_labels"
+
 // FeatureFactoryReviewRequest gates new reviewer-request automations. Existing
 // automations continue to run when the organization disables discovery.
 const FeatureFactoryReviewRequest = "factory_review_request"
@@ -91,6 +93,7 @@ var registry = []Feature{
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
 	{ID: FeatureNewIntegrationSetupFlow, Label: "New Integration Setup Flow", Description: "Use the multi-step SetupProvider wizard when connecting integrations such as GitHub"},
+	{ID: FeatureFactoryTaskLabels, Label: "Task labels", Description: "Let people and agents label workspace tasks and filter the board by label"},
 	{ID: FeatureFactoryScheduledIntake, Label: "Scheduled Intake", Description: "Propose backlog tasks on a schedule"},
 	{ID: FeatureFactoryReviewRequest, Label: "Review request", Description: "Request human reviews after Merge confidence completes"},
 	{ID: FeatureFactoryDatadogIntake, Label: "Factory Datadog Intake", Description: "Add Datadog intake from the Backlog column menu"},
