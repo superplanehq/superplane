@@ -169,13 +169,14 @@ func loadRunnerModelCatalogForSteps(tx *gorm.DB, factory *models.Factory, steps 
 	}
 	var selection *models.CursorModelSelection
 	var cursorDefaults []string
+	foundModelRunner := false
 	for _, appID := range appIDs {
 		spec, ok := specs[appID]
 		if !ok {
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
 		for _, node := range spec.Nodes {
-			if models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+			if !models.IsAgentRunnerComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 				continue
 			}
 			if node.ComponentName() == models.CursorRunnerComponent {
@@ -222,8 +223,17 @@ func loadRunnerModelCatalogForSteps(tx *gorm.DB, factory *models.Factory, steps 
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}
-			for _, id := range ids {
-				if catalog.names[id] == "" {
+			// Dispatch applies the override to each non-Cursor model runner.
+			if !foundModelRunner {
+				for _, id := range ids {
+					catalog.names[id] = names[id]
+				}
+				foundModelRunner = true
+				continue
+			}
+			maps.DeleteFunc(catalog.names, func(id, _ string) bool { return !slices.Contains(ids, id) })
+			for id, name := range catalog.names {
+				if name == "" {
 					catalog.names[id] = names[id]
 				}
 			}

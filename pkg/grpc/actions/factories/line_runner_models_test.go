@@ -13,9 +13,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 )
 
 func Test__ListLineRunnerModels__ClaudeLineUsesAnthropicBYOKAllowlist(t *testing.T) {
@@ -114,7 +116,7 @@ func Test__ListLineRunnerModels__CustomProviderUsesItsAllowlistOnOpenCode(t *tes
 	assert.False(t, usesHostedFunding)
 }
 
-func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
+func Test__ListLineRunnerModels__MixedLineOmitsOverridesWithoutACommonModel(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -132,7 +134,7 @@ func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
 
 	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"claude-sonnet-4-6", "gpt-5"}, ids)
+	assert.Empty(t, ids)
 	assert.False(t, usesHostedFunding)
 }
 
@@ -141,8 +143,8 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-haiku-4-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
 
 	hostedApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
 	byokApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "integration", "claude-opus-4-6")
@@ -152,8 +154,9 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	_, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
+	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-sonnet-4-6"}, ids)
 	assert.True(t, usesHostedFunding)
 }
 
@@ -371,8 +374,14 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
 	})
 	require.NoError(t, err)
-	assert.Contains(t, codexLineModelIDs(response.Models), hostedModel)
+	assert.Empty(t, response.Models)
 	assert.True(t, response.GetUsesHostedFunding())
+
+	_, err = DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(), Model: hostedModel,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {

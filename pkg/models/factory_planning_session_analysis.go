@@ -517,13 +517,11 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 		}
 		messages = loaded
 	}
-	if session.TurnMessageID != nil {
-		// A queued follow-up belongs to a later turn, even if it is already
-		// visible in the transcript.
-		messages = slices.DeleteFunc(slices.Clone(messages), func(message PlanningSessionMessage) bool {
-			return message.Role == PlanningSessionMessageRoleUser && !message.Delivered
-		})
-	}
+	// A follow-up belongs to a later turn until the runner takes it from the queue.
+	messages = slices.DeleteFunc(slices.Clone(messages), func(message PlanningSessionMessage) bool {
+		return message.Role == PlanningSessionMessageRoleUser &&
+			(!message.Delivered || (session.WaitMessageID != nil && message.ID == *session.WaitMessageID))
+	})
 	artifacts, err := analysisContinuationArtifacts(tx, session)
 	if err != nil {
 		return "", err
