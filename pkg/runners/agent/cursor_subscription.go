@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,10 +77,15 @@ func (a *Agent) startCursorProxy(credential *api.RunnerAccessToken) (*subscripti
 	if a.HTTP != nil {
 		upstream.Transport = a.HTTP.Transport
 	}
+	queue := cursorAppendQueue{stream: newCursorStream()}
 	p.server = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.RawPath != "" || r.Method != cursor.Method(r.URL.Path) || !p.grant.Load().ExpiresAt.After(time.Now()) ||
 			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+session)) != 1 {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == cursor.Stream || r.URL.Path == cursor.Bidi {
+			queue.forward(w, r, upstream)
 			return
 		}
 		upstream.ServeHTTP(w, r)
@@ -86,4 +94,176 @@ func (a *Agent) startCursorProxy(credential *api.RunnerAccessToken) (*subscripti
 		go func() { _ = p.server.Serve(listener) }()
 	}
 	return p, nil
+}
+
+// One task grant permits one open stream. Wait for earlier SDK messages here
+// so concurrent tool results do not repeatedly run authorization on the API.
+type cursorAppendQueue struct {
+	mu     sync.Mutex
+	stream *cursorStream
+}
+
+type cursorStream struct {
+	id      uuid.UUID
+	next    int64
+	sending bool
+	failure int
+	changed chan struct{}
+}
+
+func newCursorStream() *cursorStream {
+	return &cursorStream{changed: make(chan struct{})}
+}
+
+func (s *cursorStream) notify() {
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upstream *httputil.ReverseProxy) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cursor.MaxRequestBytes))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if r.URL.Path == cursor.Stream {
+		id, err := cursor.ParseStream(body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !q.open(id) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		defer q.close()
+		upstream.ServeHTTP(w, r)
+		return
+	}
+	msg, err := cursor.ParseAppend(body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	stream, status := q.wait(r.Context(), msg)
+	if stream == nil {
+		w.WriteHeader(status)
+		return
+	}
+	// Match the runner API timeout without applying it to the open stream.
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	status = http.StatusBadGateway
+	defer func() {
+		// The deadline can also expire while the proxy copies the response body.
+		if ctx.Err() == context.DeadlineExceeded {
+			status = http.StatusGatewayTimeout
+		}
+		q.finish(stream, status)
+	}()
+	proxy := *upstream
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if ctx.Err() == context.DeadlineExceeded {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		upstream.ErrorHandler(w, r, err)
+	}
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if err := upstream.ModifyResponse(resp); err != nil {
+			return err
+		}
+		status = resp.StatusCode
+		return nil
+	}
+	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func (q *cursorAppendQueue) open(id uuid.UUID) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stream.id != uuid.Nil {
+		return false
+	}
+	q.stream.id = id
+	q.stream.notify()
+	return true
+}
+
+func (q *cursorAppendQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	close(q.stream.changed)
+	q.stream = newCursorStream()
+}
+
+func (q *cursorAppendQueue) finish(stream *cursorStream, status int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if stream != q.stream {
+		return
+	}
+	stream.sending = false
+	if status == http.StatusOK {
+		stream.next++
+	} else {
+		stream.failure = status
+	}
+	stream.notify()
+}
+
+func (q *cursorAppendQueue) wait(ctx context.Context, msg *cursor.Append) (*cursorStream, int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	stream := q.stream
+	for stream == q.stream {
+		if ctx.Err() != nil {
+			return nil, http.StatusGatewayTimeout
+		}
+		if stream.id != uuid.Nil {
+			if stream.id != msg.ID || msg.Sequence < stream.next {
+				return nil, http.StatusForbidden
+			}
+			if stream.failure != 0 {
+				return nil, stream.failure
+			}
+			if msg.Sequence == stream.next && !stream.sending {
+				stream.sending = true
+				stream.notify()
+				return stream, 0
+			}
+		}
+		if !q.waitForProgress(ctx, stream) {
+			return nil, http.StatusGatewayTimeout
+		}
+	}
+	return nil, http.StatusForbidden
+}
+
+func (q *cursorAppendQueue) waitForProgress(ctx context.Context, stream *cursorStream) bool {
+	changed := stream.changed
+	var gapTimeout <-chan time.Time
+	// An append already in flight follows its request deadline.
+	if !stream.sending {
+		timer := time.NewTimer(cursor.RequestTimeout + time.Second)
+		defer timer.Stop()
+		gapTimeout = timer.C
+	}
+	q.mu.Unlock()
+	defer q.mu.Lock()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-gapTimeout:
+		// Prefer progress if the next append started as the timer expired.
+		select {
+		case <-changed:
+			return true
+		default:
+			return false
+		}
+	case <-changed:
+		return true
+	}
 }
