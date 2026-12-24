@@ -410,3 +410,10 @@ func (stalledTaskPullRequestGitHub) ListPullRequests(ctx context.Context, _ stri
 	<-ctx.Done()
 	return nil, nil, ctx.Err()
 }
+
+func TestClosingReference(t *testing.T) {
+	linearURL := "https://linear.app/acme/issue/ENG-620/show-a-404-page"
+	assert.Equal(t, "acme/api#12", closingReference(&models.WorkOrderOrigin{URL: "https://github.com/acme/api/issues/12", Label: "acme/api#12"}))
+	assert.Equal(t, linearURL, closingReference(&models.WorkOrderOrigin{URL: linearURL, Label: "show-a-404-page"}))
+	assert.Equal(t, "https://acme.sentry.io/issues/7", closingReference(&models.WorkOrderOrigin{URL: "https://acme.sentry.io/issues/7", Label: "TypeError in checkout"}))
+}
