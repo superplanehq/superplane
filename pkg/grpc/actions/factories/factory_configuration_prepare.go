@@ -174,6 +174,9 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	}
 	configurationPreparedRecordSettings(prepared, generated)
 	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
+	if keepInstalled && templateID == prFeedbackDiscussionTemplateID {
+		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes)
+	}
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
 		if err != nil {
@@ -676,6 +679,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	if feedback.FixSuperPlaneReviews && factoryVCSProviderOrDefault(factory) == models.ProviderBitbucket {
 		return nil, configurationPreparationError("with.pr_feedback.fix_superplane_reviews", "SuperPlane review fixes require a GitHub repository.")
 	}
+	if feedback.PublishCheck && factoryVCSProviderOrDefault(factory) != models.ProviderGitHub {
+		return nil, configurationPreparationError("with.pr_feedback.publish_check", "Publishing PR feedback checks requires a GitHub repository.")
+	}
 	feedback.Repository = binding.ResourceID
 	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		if _, present := section["check_names"]; !present {
@@ -698,6 +704,7 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		Name: name, Repository: feedback.Repository, Mention: feedback.Mention,
 		IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots,
 		FixSuperPlaneReviews: feedback.FixSuperPlaneReviews,
+		PublishCheck:         feedback.PublishCheck,
 		CheckNames:           feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts,
 		RunnerIntegrationNames: feedback.RunnerIntegrationNames,
 		Binding:                configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues),
@@ -733,6 +740,9 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	}
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
+	}
+	if templateID == reviewRequestTemplateID && installed != nil {
+		preserveReviewRequestCheckGeneration(&input, installed)
 	}
 	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]

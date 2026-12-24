@@ -69,7 +69,6 @@ import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
 import { expectArchiveAfterBoardRefresh } from "./linesPageArchiveSpecScenario";
-import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
 import {
   canvasQuery,
@@ -580,17 +579,15 @@ describe("LinesPage board", () => {
   ])("opens workspace Models from the $name subscription card", async ({ provider, name }) => {
     const user = userEvent.setup();
     render(
-      <ClaudeSubscriptionAccessContext.Provider value={{ enabled: true }}>
-        <LinesBoardSpecHarness
-          path="/org-1/workspaces/team-k7m2xqab"
-          factory={{
-            ...REFUND_FACTORY,
-            key: "TEAM",
-            urlId: "k7m2xqab",
-            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
-          }}
-        />
-      </ClaudeSubscriptionAccessContext.Provider>,
+      <LinesBoardSpecHarness
+        path="/org-1/workspaces/team-k7m2xqab"
+        factory={{
+          ...REFUND_FACTORY,
+          key: "TEAM",
+          urlId: "k7m2xqab",
+          onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
+        }}
+      />,
     );
 
     const badge = screen.getByRole("button", { name: `${name} subscription` });

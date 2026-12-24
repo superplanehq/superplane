@@ -21,12 +21,25 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() {
 		return withheldTaskCompletion(complete)
 	}
-	// Only tasks that can act on a workspace need publication protection.
-	// Subscription sign-in tasks, for example, use their result for cleanup.
-	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription {
+	// A legacy Implement task has no history. Check the pinned run before
+	// preserving the existing completion behavior for other subscriptions.
+	if spec.CodexImplement == nil && !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+		execution, err := task.FindExecution(tx)
+		if err != nil {
+			return withheldTaskCompletion(complete)
+		}
+		implement, err := runner.IsImplementRun(tx, execution.RunID)
+		if err != nil || implement {
+			return withheldTaskCompletion(complete)
+		}
+	}
+	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
 		return complete.Result, complete.Error
 	}
 	redact := spec.OutputRedactor()
+	if spec.CodexImplement != nil {
+		redact = spec.ImplementCompletionRedactor(tx, task)
+	}
 	if redact == nil {
 		return withheldTaskCompletion(complete)
 	}

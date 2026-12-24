@@ -46,22 +46,8 @@ func (s *Server) HandleLinearAppWebhook(w http.ResponseWriter, r *http.Request) 
 
 	matched := s.linearIntegrationsForSignature(r, integrations, body)
 	if len(matched) == 0 {
-		if len(integrations) == 0 && linear.SignatureMatches(r.Header.Get(linear.SignatureHeader), body, []byte(linear.HostedWebhookSecret())) {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if len(integrations) == 0 {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		// A connection that still creates webhooks through the API has no
-		// signing secret. Accept the call so Linear does not disable the
-		// application webhook, and do not run any trigger.
-		if !s.linearIntegrationHasWebhookSecret(r, integrations) {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		http.Error(w, "invalid signature", http.StatusForbidden)
+		// Linear requires HTTP 200. Acknowledge without revealing connection status or running triggers.
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 
@@ -95,15 +81,6 @@ func (s *Server) linearIntegrationsForSignature(r *http.Request, integrations []
 		matched = append(matched, integrations[i])
 	}
 	return matched
-}
-
-func (s *Server) linearIntegrationHasWebhookSecret(r *http.Request, integrations []models.Integration) bool {
-	for i := range integrations {
-		if s.linearWebhookSecret(r, &integrations[i]) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) linearWebhookSecret(r *http.Request, integration *models.Integration) string {
@@ -188,6 +165,6 @@ func (s *Server) forwardLinearWebhook(r *http.Request, webhook models.Webhook, b
 	request = mux.SetURLVars(request, map[string]string{"webhookID": webhook.ID.String()})
 
 	recorder := httptest.NewRecorder()
-	s.HandleWebhook(recorder, request)
+	s.handleWebhook(recorder, request, true)
 	return recorder.Code
 }

@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -151,39 +154,9 @@ func Test__Teams__HandleRequest__RejectsMalformedAuthorizationWithoutReadingBody
 func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
 	const appID = "test-app-id"
 	const message = `{"type":"message","id":"test-message","text":"hello"}`
-	const keysURL = "https://bot-framework.test/keys"
-
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
-		Issuer:    "https://api.botframework.com",
-		Audience:  jwt.ClaimStrings{appID},
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-	})
-	token.Header["kid"] = "test-key"
-	signedToken, err := token.SignedString(key)
-	require.NoError(t, err)
-
-	keys, err := json.Marshal(JWKS{Keys: []JWK{{
-		KID: "test-key",
-		Kty: "RSA",
-		N:   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
-		E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
-	}}})
-	require.NoError(t, err)
-
-	lookups := 0
-	withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
-		lookups++
-		switch req.URL.String() {
-		case botFrameworkOpenIDURL:
-			return jsonResponse(http.StatusOK, `{"jwks_uri":"`+keysURL+`"}`), nil
-		case keysURL:
-			return jsonResponse(http.StatusOK, string(keys)), nil
-		default:
-			return nil, fmt.Errorf("unexpected HTTP request: %s", req.URL)
-		}
-	})
+	key := newTeamsSigningKey(t)
+	signedToken := signTeamsJWT(t, jwt.SigningMethodRS256, key, "https://api.botframework.com", appID, "test-key")
+	source := useTeamsKeySource(t, time.Now, teamsJWKS(t, "test-key", key))
 
 	deliver := func(req *http.Request) (int, []any) {
 		subscription := &recordingSubscription{}
@@ -211,7 +184,7 @@ func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
 		assert.Equal(t, http.StatusRequestEntityTooLarge, status)
 		assert.LessOrEqual(t, body.bytesRead, config.MaxWebhookPayloadSize+1)
 		assert.Empty(t, messages)
-		assert.Zero(t, lookups)
+		source.requireCalls(t, 0)
 	})
 
 	t.Run("small authenticated activity reaches the subscription", func(t *testing.T) {
@@ -225,6 +198,239 @@ func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
 		assert.Equal(t, "test-message", event["id"])
 		assert.Equal(t, "hello", event["text"])
 	})
+}
+
+func Test__Teams__HandleRequest__MalformedJWTDoesNotFetchKeys(t *testing.T) {
+	const appID = "test-app-id"
+	const issuer = "https://api.botframework.com"
+	key := newTeamsSigningKey(t)
+	signed := signTeamsJWT(t, jwt.SigningMethodRS256, key, issuer, appID, "test-key")
+	unsigned := signed[:strings.LastIndexByte(signed, '.')]
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "malformed token", token: "malformed"},
+		{name: "bad signature encoding", token: unsigned + ".!"},
+		{name: "empty signature", token: unsigned + "."},
+		{name: "unsupported algorithm", token: signTeamsJWT(t, jwt.SigningMethodHS256, []byte("test-key"), issuer, appID, "test-key")},
+		{name: "missing key ID", token: signTeamsJWT(t, jwt.SigningMethodRS256, key, issuer, appID, nil)},
+		{name: "empty key ID", token: signTeamsJWT(t, jwt.SigningMethodRS256, key, issuer, appID, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := useTeamsKeySource(t, time.Now, teamsJWKS(t, "test-key", key))
+			assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, tc.token))
+			source.requireCalls(t, 0)
+		})
+	}
+}
+
+func Test__Teams__HandleRequest__SharesKeysButChecksEachAudience(t *testing.T) {
+	const issuer = "https://api.botframework.com"
+	const kid = "test-key"
+	key := newTeamsSigningKey(t)
+	now := time.Now()
+	source := useTeamsKeySource(t, func() time.Time { return now }, teamsJWKS(t, kid, key))
+	first := signTeamsJWT(t, jwt.SigningMethodRS256, key, issuer, "first-app", kid)
+	second := signTeamsJWT(t, jwt.SigningMethodRS256, key, issuer, "second-app", kid)
+	badIssuer := signTeamsJWT(t, jwt.SigningMethodRS256, key, "https://wrong-issuer.test", "first-app", kid)
+	badSignature := signTeamsJWT(t, jwt.SigningMethodRS256, newTeamsSigningKey(t), issuer, "first-app", kid)
+
+	require.Equal(t, http.StatusOK, deliverTeamsJWT("first-app", first))
+	now = now.Add(time.Minute) // A cooldown must not hide a refresh on an invalid signature.
+	assert.Equal(t, http.StatusOK, deliverTeamsJWT("second-app", second))
+	assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT("second-app", first))
+	assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT("first-app", badIssuer))
+	assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT("first-app", badSignature))
+	source.requireCalls(t, 1)
+}
+
+func Test__Teams__HandleRequest__CoalescesRefreshForDistinctKeyIDs(t *testing.T) {
+	const appID = "test-app-id"
+	const issuer = "https://api.botframework.com"
+	oldKey := newTeamsSigningKey(t)
+	newKey := newTeamsSigningKey(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		source := useTeamsKeySource(t, func() time.Time { return now }, teamsJWKS(t, "old", oldKey))
+		oldToken := signTeamsJWT(t, jwt.SigningMethodRS256, oldKey, issuer, appID, "old")
+		rotated := signTeamsJWT(t, jwt.SigningMethodRS256, newKey, issuer, appID, "rotated")
+		missing := signTeamsJWT(t, jwt.SigningMethodRS256, newKey, issuer, appID, "missing")
+		require.Equal(t, http.StatusOK, deliverTeamsJWT(appID, oldToken))
+		assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, rotated))
+		source.requireCalls(t, 1)
+		now = now.Add(time.Minute)
+
+		release := make(chan struct{})
+		releaseKeys := sync.OnceFunc(func() { close(release) })
+		defer releaseKeys()
+		source.beforeKeys = func(req *http.Request) {
+			select {
+			case <-req.Context().Done():
+			case <-release:
+			}
+		}
+		source.keys = teamsJWKS(t, "rotated", newKey)
+
+		missingResult := make(chan int, 1)
+		go func() { missingResult <- deliverTeamsJWT(appID, missing) }()
+		synctest.Wait()
+		source.requireCalls(t, 2)
+		rotatedResult := make(chan int, 1)
+		go func() { rotatedResult <- deliverTeamsJWT(appID, rotated) }()
+		knownResult := make(chan int, 1)
+		go func() { knownResult <- deliverTeamsJWT(appID, oldToken) }()
+		synctest.Wait()
+		require.Len(t, knownResult, 1, "a known key must not wait for the refresh")
+		assert.Equal(t, http.StatusOK, <-knownResult)
+		assert.Empty(t, rotatedResult, "the rotated key must wait for the refresh")
+		source.requireCalls(t, 2)
+
+		// A long refresh must start the cooldown at completion, not at the first miss.
+		now = now.Add(time.Minute)
+		releaseKeys()
+		assert.Equal(t, http.StatusUnauthorized, <-missingResult)
+		assert.Equal(t, http.StatusOK, <-rotatedResult)
+		assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, missing))
+		assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, oldToken))
+		source.requireCalls(t, 2)
+	})
+}
+
+func Test__Teams__HandleRequest__FailedRefreshPreservesKeysUntilExpiry(t *testing.T) {
+	const appID = "test-app-id"
+	const issuer = "https://api.botframework.com"
+	oldKey := newTeamsSigningKey(t)
+	newKey := newTeamsSigningKey(t)
+	oldToken := signTeamsJWT(t, jwt.SigningMethodRS256, oldKey, issuer, appID, "old")
+	rotated := signTeamsJWT(t, jwt.SigningMethodRS256, newKey, issuer, appID, "rotated")
+	rotatedKeys := teamsJWKS(t, "rotated", newKey)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		keys   string
+	}{
+		{name: "HTTP error with a valid body", status: http.StatusServiceUnavailable, keys: rotatedKeys},
+		{name: "invalid JSON", status: http.StatusOK, keys: rotatedKeys + "!"},
+		{name: "no usable keys", status: http.StatusOK, keys: `{"keys":[{"kid":"rotated","kty":"RSA","n":"","e":"AQAB"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			now := start
+			source := useTeamsKeySource(t, func() time.Time { return now }, teamsJWKS(t, "old", oldKey))
+			require.Equal(t, http.StatusOK, deliverTeamsJWT(appID, oldToken))
+			now = start.Add(24*time.Hour - time.Second)
+			source.status, source.keys = tc.status, tc.keys
+			assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, rotated))
+			assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, rotated))
+			assert.Equal(t, http.StatusOK, deliverTeamsJWT(appID, oldToken))
+			source.requireCalls(t, 2)
+
+			now = start.Add(24 * time.Hour)
+			assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, oldToken))
+			source.requireCalls(t, 2)
+			now = now.Add(time.Minute)
+			assert.Equal(t, http.StatusUnauthorized, deliverTeamsJWT(appID, oldToken))
+			source.requireCalls(t, 3)
+
+			now = now.Add(time.Minute)
+			source.status, source.keys = http.StatusOK, rotatedKeys
+			assert.Equal(t, http.StatusOK, deliverTeamsJWT(appID, rotated))
+			source.requireCalls(t, 4)
+		})
+	}
+}
+
+func newTeamsSigningKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	return key
+}
+
+func signTeamsJWT(t *testing.T, method jwt.SigningMethod, key any, issuer, appID string, kid any) string {
+	t.Helper()
+	token := jwt.NewWithClaims(method, jwt.RegisteredClaims{
+		Issuer:    issuer,
+		Audience:  jwt.ClaimStrings{appID},
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	})
+	if kid != nil {
+		token.Header["kid"] = kid
+	}
+	signed, err := token.SignedString(key)
+	require.NoError(t, err)
+	return signed
+}
+
+func teamsJWKS(t *testing.T, kid string, key *rsa.PrivateKey) string {
+	t.Helper()
+	keys, err := json.Marshal(JWKS{Keys: []JWK{{
+		KID: kid,
+		Kty: "RSA",
+		N:   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}}})
+	require.NoError(t, err)
+	return string(keys)
+}
+
+type teamsKeySource struct {
+	keys           string
+	status         int
+	beforeKeys     func(*http.Request)
+	discoveryCalls atomic.Int32
+	keyCalls       atomic.Int32
+}
+
+func useTeamsKeySource(t *testing.T, now func() time.Time, keys string) *teamsKeySource {
+	t.Helper()
+	source := &teamsKeySource{keys: keys, status: http.StatusOK}
+	original := botFrameworkSigningKeys
+	botFrameworkSigningKeys = &signingKeyCache{
+		httpClient: &http.Client{Transport: roundTripFunc(source.roundTrip), Timeout: 10 * time.Second},
+		now:        now,
+	}
+	t.Cleanup(func() { botFrameworkSigningKeys = original })
+	return source
+}
+
+func (s *teamsKeySource) roundTrip(req *http.Request) (*http.Response, error) {
+	const keysURL = "https://bot-framework.test/keys"
+	switch req.URL.String() {
+	case botFrameworkOpenIDURL:
+		s.discoveryCalls.Add(1)
+		return jsonResponse(http.StatusOK, `{"jwks_uri":"`+keysURL+`"}`), nil
+	case keysURL:
+		s.keyCalls.Add(1)
+		if s.beforeKeys != nil {
+			s.beforeKeys(req)
+		}
+		return jsonResponse(s.status, s.keys), nil
+	default:
+		return nil, fmt.Errorf("unexpected HTTP request: %s", req.URL)
+	}
+}
+
+func (s *teamsKeySource) requireCalls(t *testing.T, want int) {
+	t.Helper()
+	require.EqualValues(t, want, s.discoveryCalls.Load(), "discovery requests")
+	require.EqualValues(t, want, s.keyCalls.Load(), "key-set requests")
+}
+
+func deliverTeamsJWT(appID, signedToken string) int {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/test/messages", strings.NewReader(`{"type":"conversationUpdate"}`))
+	req.Header.Set("Authorization", "Bearer "+signedToken)
+	resp := httptest.NewRecorder()
+	(&Teams{}).HandleRequest(core.HTTPRequestContext{
+		Logger:      logrus.NewEntry(logrus.New()),
+		Request:     req,
+		Response:    resp,
+		Integration: &contexts.IntegrationContext{Metadata: Metadata{AppID: appID}},
+	})
+	return resp.Code
 }
 
 type countingReader struct {

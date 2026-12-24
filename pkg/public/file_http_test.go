@@ -2,7 +2,9 @@ package public
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 )
 
 func TestFileContentUploadCredentialScopes(t *testing.T) {
@@ -290,6 +293,66 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	expiredRec := httptest.NewRecorder()
 	server.Router.ServeHTTP(expiredRec, expiredReq)
 	assert.Equal(t, http.StatusForbidden, expiredRec.Code)
+
+	for _, scenario := range []struct {
+		name   string
+		panics bool
+	}{
+		{name: "storage_error"},
+		{name: "storage_panic_without_marker", panics: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			transport := sentrytest.BindHub(t)
+			failure := errors.New("test storage failure")
+			var requestedKey string
+			blob.SetCurrent(fileDownloadProviderStub{get: func(key string) (io.ReadCloser, error) {
+				requestedKey = key
+				if scenario.panics {
+					panic(failure)
+				}
+				return nil, failure
+			}})
+			t.Cleanup(func() { blob.SetCurrent(store) })
+
+			requestURL := *parsed
+			query := requestURL.Query()
+			signature := query.Get("sig")
+			require.NotEmpty(t, signature)
+			if scenario.panics {
+				query.Del(blob.SignedURLMarkerParam)
+				requestURL.RawQuery = query.Encode()
+			}
+			req := httptest.NewRequest(http.MethodGet, requestURL.String(), nil)
+			rec := httptest.NewRecorder()
+			if scenario.panics {
+				require.PanicsWithValue(t, failure, func() { server.Router.ServeHTTP(rec, req) })
+			} else {
+				server.Router.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusInternalServerError, rec.Code)
+			}
+			require.Equal(t, ready.StorageKey, requestedKey, "the verified download must reach storage")
+			assert.True(t, req.URL.RawQuery == requestURL.RawQuery, "reporting must preserve the original query")
+
+			events := transport.Events()
+			require.Len(t, events, 1)
+			require.NotNil(t, events[0].Request)
+			assert.Equal(t, "http://files.test"+parsed.Path, events[0].Request.URL)
+			assert.Equal(t, "500", events[0].Tags["status"])
+			serialized, err := json.Marshal(events[0])
+			require.NoError(t, err)
+			assert.False(t, bytes.Contains(serialized, []byte(signature)), "the event must omit the download signature")
+			assert.False(t, bytes.Contains(serialized, []byte("sig=")), "the event must omit the signature parameter")
+		})
+	}
+}
+
+type fileDownloadProviderStub struct {
+	blob.Provider
+	get func(string) (io.ReadCloser, error)
+}
+
+func (p fileDownloadProviderStub) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	return p.get(key)
 }
 
 func TestWorkspaceFileContentUploadUsesWorkOrderCreatePermission(t *testing.T) {

@@ -10,6 +10,8 @@ global_job_config:
   env_vars:
     - name: DOCKER_BUILDKIT
       value: "1"
+    - name: RELEASE_PREPARE_CACHE
+      value: "1"
   prologue:
     commands:
       - checkout
@@ -24,6 +26,7 @@ blocks:
         - name: "Prepare immutable artifacts"
           commands:
             - bash release/verify-component-release-source.sh runner "$RELEASE_VERSION"
+            - bash scripts/ci_release_cache.sh restore runner-local
             - make dev.up
             - make dev.setup
             - make test PKG_TEST_PACKAGES='./cmd/runner ./pkg/runners/... ./pkg/reviewer'
@@ -54,6 +57,7 @@ blocks:
               (cd "$release_dir" && sha256sum release-manifest.json >release-manifest.sha256)
               bash release/component-release-artifact.sh \
                 push runner "$RELEASE_VERSION" "$release_dir"
+            - bash scripts/ci_release_cache.sh store all runner-local
 
 promotions:
   - name: Publish Runner Release

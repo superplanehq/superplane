@@ -121,7 +121,7 @@ export const AgentWithGrant: Story = {
       orgIntegrations={GITHUB_SETUP_INTEGRATIONS}
       organizationWorkspaceUsage={HOSTED_DEFAULT_USAGE_REPORT}
       billingEnabled={false}
-      experimentalFeatures={["organization_byok", "claude_code_byos"]}
+      experimentalFeatures={["organization_byok"]}
     />
   ),
 };

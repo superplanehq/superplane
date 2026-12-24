@@ -31,6 +31,7 @@ bash release/superplane-single-host-tarball/test.sh
 bash release/generate_sbom_test.sh
 bash release/superplane/verify_prepared_archive_test.sh
 bash release/superplane/verify_image_test.sh
+bash release/prepare_cache_test.sh
 
 bash -n \
   release/generate-sbom.sh \
@@ -45,6 +46,8 @@ bash -n \
   release/verify_component_release_source_test.sh \
   release/verify-public-assets.sh \
   release/runner/build.sh \
+  release/runner/install.sh \
+  release/runner/test-ec2-isolation.sh \
   release/runner/upload.sh \
   release/fleet-manager/build.sh \
   release/fleet-manager/build-release.sh \
