@@ -16,7 +16,6 @@ import (
 const (
 	cliAccessTTL        = 8 * time.Hour
 	cliRefreshTTL       = 180 * 24 * time.Hour
-	cliRetryTTL         = 10 * time.Minute
 	cliRotationInterval = time.Hour
 )
 
@@ -102,7 +101,8 @@ func rotateCLITokens(tx *gorm.DB, session *models.CLIDeviceSession, token *model
 	if err := issueCLITokens(tx, session, grant, now); err != nil {
 		return nil, err
 	}
-	if err := token.Consume(tx, *session.TokenHash, *session.RefreshTokenHash, now.Add(cliRetryTTL)); err != nil {
+	// A client that lost the reply can recover until it can rotate the successor.
+	if err := token.Consume(tx, *session.TokenHash, *session.RefreshTokenHash, now.Add(cliRotationInterval)); err != nil {
 		return nil, err
 	}
 	return grant, session.Save(tx)

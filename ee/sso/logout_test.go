@@ -12,6 +12,7 @@ import (
 	jwtLib "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/ee/sso/core"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -468,6 +469,71 @@ func TestSubjectLogoutRevokesRenewableCLIProofAfterBrowserExpiry(t *testing.T) {
 	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
 	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, request))
 	require.True(t, required, "subject logout must revoke access after the browser deadline")
+}
+
+func TestChangingOIDCClientRequiresFreshCLISignIn(t *testing.T) {
+	for _, subjectOnly := range []bool{false, true} {
+		name := "provider session"
+		if subjectOnly {
+			name = "provider subject"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, fake, conn := activeOIDCConnection(t)
+			db := database.DB(t.Context())
+			if subjectOnly {
+				fake.extraClaims = map[string]any{"sid": nil}
+			}
+			now := time.Now().Truncate(time.Second)
+			signInAt := now.Add(-time.Minute)
+			f.service.Now = func() time.Time { return signInAt }
+			signIn := func() authentication.AccountSession {
+				response := f.callback(t, conn, fake, callbackOptions{})
+				require.Equal(t, http.StatusFound, response.Code)
+				browser := httptest.NewRequest(http.MethodGet, "/", nil)
+				for _, cookie := range response.Result().Cookies() {
+					browser.AddCookie(cookie)
+				}
+				session, err := authentication.AccountSessionFromRequest(browser, f.service.Signer)
+				require.NoError(t, err)
+				return session
+			}
+			old := signIn()
+			request := redeemedCLISessionRequest(t, f.r.UserModel, old.SSO)
+			hash, err := middleware.BearerCLISessionHash(request)
+			require.NoError(t, err)
+			device, err := models.FindCLIDeviceSessionByToken(db, hash)
+			require.NoError(t, err)
+			deadline := old.SessionStart.Add(authentication.AccountSessionMaxAge())
+			require.NoError(t, db.Model(device).Updates(map[string]any{
+				"renewable": true, "session_started_at": old.SessionStart, "session_expires_at": deadline.Add(time.Hour),
+			}).Error)
+			signInAt = deadline
+			requireCLIMembership(t, f, request)
+
+			signInAt = now.Add(-30 * time.Second)
+			previous := conn
+			input := connectionInput(true)
+			input.Issuer, input.ClientID, input.IDPLogoutEnabled = fake.issuer, "client-2", true
+			conn = f.put(input)
+			f.markTested(conn)
+			_, err = f.service.ActivateConnection(f.ctx(), conn.OrganizationID)
+			require.NoError(t, err)
+
+			signInAt = deadline
+			_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, request))
+			require.True(t, required, "reactivation must not restore the old CLI proof")
+
+			signInAt = now
+			err = f.signIn(previous, fake.subject, fake.email)
+			require.Equal(t, core.CodeNotAvailable, core.CodeOf(err), "a callback verified before the edit must not issue a new proof")
+			fake.audience = input.ClientID
+			fresh := signIn()
+			require.Equal(t, old.AccountID, fresh.AccountID)
+			require.NoError(t, db.Model(device).Updates(map[string]any{"sso": fresh.SSO, "session_started_at": fresh.SessionStart}).Error)
+			signInAt = fresh.SessionStart.Add(authentication.AccountSessionMaxAge())
+			requireCLIMembership(t, f, request)
+		})
+	}
 }
 
 func TestBackchannelLogoutRevokesBeforeTheConnectionRulesChange(t *testing.T) {

@@ -125,9 +125,27 @@ func TestCLIRenewalLimitsNewRotations(t *testing.T) {
 	repeatedPair := cliauth.RefreshExchange{RefreshToken: initial.RefreshToken, NextAccessToken: initial.AccessToken, NextRefreshToken: initial.RefreshToken}
 	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, repeatedPair), http.StatusBadRequest, "invalid_successor")
 	rotated := cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange))
+	// Simulate a lost response followed by a retry late in the cooldown.
+	age := 55 * time.Minute
+	session, err := models.FindCLIDeviceSession(db, id)
+	require.NoError(t, err)
+	accessDeadline := session.SessionExpiresAt.Add(-age)
+	refreshDeadline := session.RefreshTokenExpiresAt.Add(-age)
+	require.NoError(t, db.Model(session).Updates(map[string]any{
+		"session_expires_at": accessDeadline, "refresh_token_expires_at": refreshDeadline,
+	}).Error)
+	reservation, err := models.FindCLIRefreshToken(db, crypto.HashToken(initial.RefreshToken))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(reservation).Update("retry_until", reservation.RetryUntil.Add(-age)).Error)
+
 	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, cliExchange(rotated.RefreshToken)), http.StatusTooManyRequests, "rate_limited")
 	retry := cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange))
+	require.Equal(t, rotated.AccessToken, retry.AccessToken)
 	require.Equal(t, rotated.RefreshToken, retry.RefreshToken)
+	session, err = models.FindCLIDeviceSession(db, id)
+	require.NoError(t, err)
+	require.True(t, session.SessionExpiresAt.Equal(accessDeadline))
+	require.True(t, session.RefreshTokenExpiresAt.Equal(refreshDeadline))
 	require.Equal(t, http.StatusNoContent, postCLIRefresh(t, server, cliauth.RevokePath, exchange).Code)
 }
 

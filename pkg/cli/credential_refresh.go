@@ -66,7 +66,7 @@ func (c ConfigContext) refreshCredential(ctx context.Context, record deviceCrede
 	exchange := record.Pending
 	if exchange == nil {
 		if !time.Now().Before(record.RefreshExpiresAt) {
-			return "", &cliAuthError{code: cliauth.Expired}
+			return "", &cliAuthError{status: http.StatusUnauthorized, code: cliauth.Expired}
 		}
 		exchange, err = c.savePendingRefresh(record, record.RefreshToken)
 		if err != nil {

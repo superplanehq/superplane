@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
@@ -109,11 +111,25 @@ type deviceAPITransport struct {
 func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	installation, err := url.Parse(t.credential.URL)
 	if err != nil || installation.Scheme != request.URL.Scheme || !strings.EqualFold(installation.Host, request.URL.Host) {
-		return rejectDeviceAPIRequest(request, fmt.Errorf("the request does not target the signed-in SuperPlane installation"))
+		closeDeviceRequestBody(request)
+		return nil, fmt.Errorf("the request does not target the signed-in SuperPlane installation")
 	}
 	token, err := t.credential.resolveCredential(request.Context())
 	if err != nil {
-		return rejectDeviceAPIRequest(request, err)
+		closeDeviceRequestBody(request)
+		var rejection *cliAuthError
+		if !errors.As(err, &rejection) || rejection.status != http.StatusUnauthorized {
+			return nil, err
+		}
+		if rejection.code != cliauth.Expired {
+			rejection = &cliAuthError{status: http.StatusUnauthorized, code: "sign_in_required"}
+		}
+		return deviceRejectionResponse(&http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Status:     "401 Unauthorized",
+			Header:     make(http.Header),
+			Request:    request,
+		}, rejection)
 	}
 	authorized := request.Clone(request.Context())
 	authorized.Header.Set("Authorization", "Bearer "+token)
@@ -121,17 +137,16 @@ func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, er
 	if err != nil || response.StatusCode != http.StatusUnauthorized {
 		return response, err
 	}
-	return explainDeviceRejection(response)
-}
-
-// explainDeviceRejection keeps the HTTP 401, so callers can tell a rejected
-// sign-in from a network failure. It replaces the body with sign-in guidance.
-func explainDeviceRejection(response *http.Response) (*http.Response, error) {
 	response.Body.Close()
 	rejection := &cliAuthError{status: response.StatusCode, code: "sign_in_required"}
 	if response.Header.Get("X-SuperPlane-SSO-Start") != "" {
 		rejection.code = "sso_required"
 	}
+	return deviceRejectionResponse(response, rejection)
+}
+
+// deviceRejectionResponse preserves HTTP 401 and supplies sign-in guidance.
+func deviceRejectionResponse(response *http.Response, rejection *cliAuthError) (*http.Response, error) {
 	body, err := json.Marshal(map[string]string{"message": rejection.Error()})
 	if err != nil {
 		return nil, err
@@ -144,11 +159,10 @@ func explainDeviceRejection(response *http.Response) (*http.Response, error) {
 	return response, nil
 }
 
-func rejectDeviceAPIRequest(request *http.Request, err error) (*http.Response, error) {
+func closeDeviceRequestBody(request *http.Request) {
 	if request.Body != nil {
 		request.Body.Close()
 	}
-	return nil, err
 }
 
 func DefaultClient() *openapi_client.APIClient {

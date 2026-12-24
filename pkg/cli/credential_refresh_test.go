@@ -226,15 +226,34 @@ func TestDeviceClientRenewsOnLaterRequestWithKeychain(t *testing.T) {
 }
 
 func TestDeviceClientKeepsRejectionStatusAndExplainsSignIn(t *testing.T) {
-	for name, test := range map[string]struct{ ssoStart, guidance string }{
-		"signed out":   {"", "The CLI session is no longer valid. Run superplane auth login again"},
-		"SSO required": {"/auth/sso/example/start", "this organization requires SSO"},
+	const signIn = "The CLI session is no longer valid. Run superplane auth login again"
+	for name, test := range map[string]struct {
+		ssoStart, guidance string
+		refresh, dropReply bool
+	}{
+		"signed out":          {guidance: signIn},
+		"SSO required":        {ssoStart: "/auth/sso/example/start", guidance: "this organization requires SSO"},
+		"refresh rejected":    {refresh: true, guidance: signIn},
+		"refresh interrupted": {refresh: true, dropReply: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			setupViper(t)
 			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
+				if test.refresh {
+					if r.URL.Path != cliauth.RefreshPath {
+						t.Error("the API request must not be sent when refresh fails")
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					if test.dropReply {
+						panic(http.ErrAbortHandler)
+					}
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.InvalidGrant})
+					return
+				}
 				if test.ssoStart != "" {
 					w.Header().Set("X-SuperPlane-SSO-Start", test.ssoStart)
 				}
@@ -242,17 +261,26 @@ func TestDeviceClientKeepsRejectionStatusAndExplainsSignIn(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialInFile: true, CredentialKind: deviceCredential}
+			accessDeadline := time.Now().Add(time.Hour)
+			if test.refresh {
+				accessDeadline = time.Now().Add(-time.Minute)
+			}
 			require.NoError(t, selected.saveCredentialRecord(deviceCredentialRecord{
 				Installation: server.URL, AccessToken: cliauth.NewSecret(cliauth.CredentialPrefix), RefreshToken: cliauth.NewSecret(cliauth.RefreshPrefix),
-				AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour),
+				AccessExpiresAt: accessDeadline, RefreshExpiresAt: time.Now().Add(24 * time.Hour),
 			}))
 			client := NewAPIClient(&ClientConfig{BaseURL: server.URL, credential: &selected})
 			_, response, err := client.MeAPI.MeMe(t.Context()).Execute()
+			require.EqualValues(t, 1, requests.Load())
+			if test.dropReply {
+				require.Nil(t, response)
+				require.ErrorContains(t, err, "could not reach the SuperPlane installation")
+				return
+			}
 			require.NotNil(t, response, "callers need the status to tell a rejection from a network failure")
 			require.Equal(t, http.StatusUnauthorized, response.StatusCode)
 			require.ErrorContains(t, core.FormatCommandError(err), test.guidance)
 			require.NotContains(t, core.FormatCommandError(err).Error(), "server detail")
-			require.EqualValues(t, 1, requests.Load())
 		})
 	}
 }
