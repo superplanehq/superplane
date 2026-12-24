@@ -64,11 +64,40 @@ func IsTaskPlanningRun(tx *gorm.DB, workOrderID, runID uuid.UUID) (bool, error) 
 		return false, err
 	}
 	run, err := FindUnscopedCanvasRun(tx, runID)
-	if err != nil || run.NodeID != FactoryAppBacklogTriggerID {
+	if err != nil {
 		return false, err
+	}
+	return isBacklogPlanningRun(tx, run)
+}
+
+func isBacklogPlanningRun(tx *gorm.DB, run *CanvasRun) (bool, error) {
+	if run.NodeID != FactoryAppBacklogTriggerID {
+		return false, nil
 	}
 	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
 	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges), err
+}
+
+func (o *FactoryWorkOrder) unfinishedPlanningRuns(tx *gorm.DB) ([]CanvasRun, error) {
+	var candidates []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.*").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id = workflow_runs.id").
+		Where("ref.work_order_id = ? AND workflow_runs.node_id = ? AND workflow_runs.state <> ?", o.ID, FactoryAppBacklogTriggerID, CanvasRunStateFinished).
+		Order("workflow_runs.id").Find(&candidates).Error
+	if err != nil {
+		return nil, err
+	}
+	var runs []CanvasRun
+	for _, run := range candidates {
+		planning, err := isBacklogPlanningRun(tx, &run)
+		if err != nil {
+			return nil, err
+		}
+		if planning {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
 }
 
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older

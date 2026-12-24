@@ -26,7 +26,7 @@ func refinementTaskEnvironment(variables []api.EnvironmentVariable) (checkout, a
 		switch variable.Name {
 		case "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SUPERPLANE_GITHUB_CONTEXT_TOKEN", "BITBUCKET_TOKEN", "BITBUCKET_GIT_USERNAME", "BITBUCKET_EMAIL":
 			checkout = append(checkout, variable)
-		case "OPENAI_API_KEY", "CODEX_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CUSTOM_LLM_API_KEY", tokenFileEnvironment, api.ClaudeSubscriptionProxyEnvironment, api.CursorSubscriptionProxyEnvironment, api.CodexSubscriptionTokenEnvironment, api.CodexRefreshTokenURLEnvironment:
+		case "OPENAI_API_KEY", "CODEX_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CUSTOM_LLM_API_KEY", "SUPERPLANE_CONVERSATION_TOKEN", tokenFileEnvironment, api.ClaudeSubscriptionProxyEnvironment, api.CursorSubscriptionProxyEnvironment, api.CodexSubscriptionTokenEnvironment, api.CodexRefreshTokenURLEnvironment:
 			agent = append(agent, variable)
 		case "GITHUB_SERVER_URL", "GITHUB_API_URL", "GITHUB_GRAPHQL_URL", "GH_HOST":
 			checkout = append(checkout, variable)

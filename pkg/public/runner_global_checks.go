@@ -100,7 +100,7 @@ func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if planning {
-		redact, ok := s.requireRunnerPublicationRedactor(w, r, scope)
+		redact, ok := s.requirePublicationRedactor(w, r, scope, runnerPublication)
 		if !ok {
 			return
 		}

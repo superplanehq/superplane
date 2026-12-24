@@ -28,7 +28,7 @@ type runnerArtifactView struct {
 	PublicURL   string `json:"public_url,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
-	Version     int64  `json:"version,omitempty"`
+	Version     *int64 `json:"version,omitempty"`
 }
 
 var runnerArtifactListTypes = []string{
@@ -100,9 +100,13 @@ func (s *Server) handleRunnerGetArtifact(w http.ResponseWriter, r *http.Request)
 		}
 		view = runnerArtifactViewFrom(target.order.ID, artifact, true)
 		if artifact.Key != nil && *artifact.Key != "" {
-			view.Version, err = artifact.LatestVersion(tx)
+			version, err := artifact.LatestVersion(tx)
+			if err != nil {
+				return err
+			}
+			view.Version = &version
 		}
-		return err
+		return nil
 	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		writeRunnerTaskError(w, err)

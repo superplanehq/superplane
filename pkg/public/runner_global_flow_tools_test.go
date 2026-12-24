@@ -344,6 +344,9 @@ func bindPublicationTask(t *testing.T, r *support.ResourceRegistry, token string
 		ID: id, OrganizationID: scope.OrganizationID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
 		State: models.RunnerTaskStateRunning, QueuedAt: now, StartedAt: &now, PayloadCiphertext: ciphertext,
 	}).Error)
+	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
+		TaskID: id, ActiveStore: "fs", State: models.RunnerTaskLogStateActive,
+	}).Error)
 	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, scope.CanvasID, scope.NodeID, scope.NodeExecutionID, "task_id", id.String()))
 	bound, err := runner.MintRunnerToken(signer, *scope, time.Minute)
 	require.NoError(t, err)

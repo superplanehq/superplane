@@ -286,6 +286,45 @@ func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
 	assert.Equal(t, "Narrow the refund helper.", messages[0].Text)
 }
 
+func TestPlanningSurveyCopyKeepsTheQuestionAnswerable(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Draft with a survey", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	session := &models.FactoryPlanningSession{
+		ID: uuid.New(), OrganizationID: factory.OrganizationID, FactoryID: factory.ID, DraftWorkOrderID: &order.ID,
+		Kind: models.PlanningSessionKindWorkOrderAnalysis, State: models.PlanningSessionStateRunning, HeartbeatAt: time.Now(),
+	}
+	require.NoError(t, db.Create(session).Error)
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{Questions: []models.PlanningSessionSurveyQuestion{
+		{Prompt: "Which scope?", Options: []string{"Narrow", "Broad"}, RecommendedOption: "Narrow"},
+		{Prompt: "Include tests?", Options: []string{"Yes", "No"}},
+	}}))
+	migration, err := os.ReadFile("../../db/migrations/20261224040502_copy-open-planning-surveys-to-task-chat.up.sql")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(string(migration)).Error }))
+	}
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	messages, err := chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	card := &messages[0]
+	assert.Equal(t, models.TaskChatMessageQuestion, card.Kind)
+	assert.Equal(t, session.SurveyID, card.SourceMessageID)
+	assert.Contains(t, string(card.Data), `"recommended_option": "Narrow"`)
+	assert.Equal(t, "Include tests?", models.QuestionPrompt(card, 1))
+	closed, err := models.AnswerTaskChatQuestion(db, card, 0, "Narrow", r.User)
+	require.NoError(t, err)
+	assert.False(t, closed)
+	closed, err = models.AnswerTaskChatQuestion(db, card, 1, "Yes", r.User)
+	require.NoError(t, err)
+	assert.True(t, closed)
+}
+
 func TestPlaceAutomationRefusesAnUnknownStage(t *testing.T) {
 	r := support.Setup(t)
 	support.EnableTaskChat(t, r)

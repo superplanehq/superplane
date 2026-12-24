@@ -493,6 +493,9 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			if err := order.LockTaskChatExecution(tx); err != nil {
 				return err
 			}
+			if err := order.LockForUpdate(tx); err != nil {
+				return err
+			}
 		}
 		var ensureErr error
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
@@ -576,7 +579,8 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 				if err := order.LockOpenTaskChatRuns(tx); err != nil {
 					return err
 				}
-				if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer && !slices.Contains(card.Choices, "queue") {
+				if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer &&
+					(!slices.Contains(card.Choices, "queue") || card.RunID != writerRun.String()) {
 					card.Choices = []string{"queue", "stop_and_start", "cancel"}
 					card.RunID = writerRun.String()
 					card.State = models.TaskChatActionProposed

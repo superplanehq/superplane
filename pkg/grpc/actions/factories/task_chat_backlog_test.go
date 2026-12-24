@@ -2,6 +2,7 @@ package factories
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -36,10 +37,37 @@ func TestPlanningOnADraftLeavesStartFree(t *testing.T) {
 	_, err = order.FindActiveLineDispatch(db)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
+	// The built-in Planning run is linked before the runner starts.
+	backlog, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: models.FactoryAppBacklogTriggerID, Type: models.NodeTypeTrigger,
+		Ref:      datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: factorycomp.OnWorkOrderTriggerName}}),
+		Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 4)),
+	}, {NodeID: "refine-task", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, backlog.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, factory.AttachPlanningRun(db, models.AttachAnalysisSessionParams{CanvasID: backlog.ID, CanvasRunID: run.ID, WorkOrderID: order.ID}))
+	event := support.EmitCanvasEventForNode(t, backlog.ID, "refine-task", "default", nil)
+	execution := support.CreateCanvasNodeExecution(t, backlog.ID, "refine-task", event.ID, event.ID)
+	require.NoError(t, db.Model(execution).Updates(map[string]any{"run_id": run.ID, "state": models.CanvasNodeExecutionStateStarted}).Error)
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("planning")
+	require.NoError(t, fleet.Create(db))
+	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateRunning,
+		QueuedAt: time.Now(), PayloadCiphertext: []byte("encrypted")}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, backlog.ID, "refine-task", execution.ID, "task_id", task.ID.String()))
+
 	_, started, err := DispatchWorkOrderOnLine(db, factory, order.ID, line, &r.User, 0, false, models.FactoryLineStartOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, started)
 	assert.Equal(t, models.FactoryWorkOrderStateOpen, started.State)
+	run, err = models.FindUnscopedCanvasRun(db, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasRunStateCancelling, run.State)
+	task, err = models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, task.CancelRequestedAt)
 }
 
 func TestChatStartsTheSelectedImplementColumnAutomation(t *testing.T) {
@@ -295,6 +323,24 @@ func TestConfirmSeesAWriterThatStartedAfterTheCard(t *testing.T) {
 	stored := reloadCard(t, db, message.ID)
 	assert.Equal(t, models.TaskChatActionProposed, stored.State)
 	assert.Equal(t, []string{"queue", "stop_and_start", "cancel"}, stored.Choices)
+	assert.Equal(t, writer.ID.String(), stored.RunID)
+	require.NoError(t, db.Model(writer).Update("state", models.CanvasRunStateFinished).Error)
+	activity, err := models.FindPullRequestActivityByRunID(db, writer.ID)
+	require.NoError(t, err)
+	require.NoError(t, activity.Finalize(db, writer))
+	replacement, err := models.CreateCanvasRunInTransaction(db, canvas.ID, entry, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = pullRequest.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID: replacement.ID, Access: models.FactoryPullRequestAccessExclusive,
+	})
+	require.NoError(t, err)
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Choice: "stop_and_start",
+	})
+	require.NoError(t, err)
+	stored = reloadCard(t, db, message.ID)
+	assert.Equal(t, models.TaskChatActionProposed, stored.State)
+	assert.Equal(t, replacement.ID.String(), stored.RunID)
 	var executions int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("work_order_id = ?", order.ID).Count(&executions).Error)
 	assert.Zero(t, executions)

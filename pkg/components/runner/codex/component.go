@@ -161,8 +161,11 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 			return err
 		}
 	}
+	// The assistant needs the same isolated, tracked credentials as Planning,
+	// but it keeps its chat tools and waits for the next turn.
+	isolated := refinement || (spec.Credentials.Source == runner.CredentialsSourceSubscription && runner.HasTaskChatToken(environment))
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence && !refinement)
-	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model, refinement)
+	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model, isolated)
 	if err != nil {
 		return err
 	}
@@ -208,7 +211,7 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 		Environment:          environment,
 		ExecutionMode:        runner.ExecutionModeHost,
 		TimeoutSeconds:       spec.ExecutionTimeoutSeconds,
-		IsolateRefinementEnv: refinement,
+		IsolateRefinementEnv: isolated,
 	})
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)

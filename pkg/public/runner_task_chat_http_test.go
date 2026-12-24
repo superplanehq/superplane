@@ -443,6 +443,17 @@ func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	token := verifiedTaskChatTestToken(t, r, ctx, nil, "")
 	require.NotEmpty(t, token)
+	scope, err := runneraction.ParseRunnerToken(jwt.NewSigner("test"), token)
+	require.NoError(t, err)
+	db := database.DB(t.Context())
+	lifecycle := models.RunnerTaskLogLifecycle{TaskID: scope.RunnerTaskID}
+	require.NoError(t, db.Delete(&lifecycle).Error)
+	denied := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/messages",
+		`{"text":"Do not store this progress note"}`)
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	lifecycle.State = models.RunnerTaskLogStateActive
+	lifecycle.ActiveStore = "fs"
+	require.NoError(t, db.Create(&lifecycle).Error)
 
 	posted := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/messages",
 		`{"text":"The token is `+token+`."}`)
@@ -451,7 +462,6 @@ func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
 		`{"questions":[{"prompt":"Use `+token+`?","options":[{"label":"Yes `+token+`"}],"recommended_option":"Yes `+token+`"}]}`)
 	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
 
-	db := database.DB(t.Context())
 	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
 	require.NoError(t, err)
 	stored, err := chat.ListMessages(db, 10)
@@ -462,6 +472,48 @@ func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
 		assert.NotContains(t, string(message.Data), token)
 	}
 	assert.Contains(t, stored[0].Text+stored[1].Text, "[REDACTED]")
+}
+
+func TestCodexAssistantCanPublishAfterCredentialCoverage(t *testing.T) {
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"canvas_id": ctx.WorkflowID, "canvas_run_id": ctx.RunID, "state": models.TaskChatStateRunning,
+	}).Error)
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
+	spec := api.TaskPayload{IsolateRefinementEnv: true, Environment: []api.EnvironmentVariable{
+		{Name: runneraction.EnvCodexSubscriptionToken, Value: "opaque-delivery-credential"},
+	}}
+	env := []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvSuperplaneTaskChatID, Value: chat.ID.String()}}
+	token := bindPublicationTask(t, r, runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, env, 60)), spec)
+	scope, err := runneraction.ParseRunnerToken(signer, token)
+	require.NoError(t, err)
+	const credential = "opaque-provider-credential"
+	post := func() *httptest.ResponseRecorder {
+		return runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/messages", `{"text":"Working `+credential+`"}`)
+	}
+	require.Equal(t, http.StatusForbidden, post().Code)
+	require.NoError(t, server.recordCodexIssuedCredentials(t.Context(), &runneraction.CodexSubscriptionScope{
+		TaskID: scope.RunnerTaskID, OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Refinement: true,
+	}, []string{credential}, ""))
+	response := post()
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
+		`{"questions":[{"prompt":"Use `+credential+`?","options":[{"label":"Yes"}]}]}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	stored, err := chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	for _, message := range stored {
+		assert.Contains(t, message.Text, "[REDACTED]")
+		assert.NotContains(t, message.Text, credential)
+	}
 }
 
 func verifiedTaskChatTestToken(t *testing.T, r *support.ResourceRegistry, ctx core.ExecutionContext, environment []runneraction.TaskEnvironmentVariable, credential string) string {

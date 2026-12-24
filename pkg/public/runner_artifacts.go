@@ -679,6 +679,15 @@ func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey
 			return err
 		}
 		if storedKey == models.PlanningSpecArtifactKey+":"+order.ID.String() {
+			// Start cancels Planning under this same task lock. Check again in
+			// case the runner authenticated before Start acquired the lock.
+			run, err := models.FindUnscopedCanvasRun(tx, runID)
+			if err != nil {
+				return err
+			}
+			if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+				return models.ErrFactoryWorkOrderInvalidState
+			}
 			existing, err := order.FindPlanningSpecArtifact(tx)
 			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 				return err
@@ -786,6 +795,10 @@ func removeReplacedArtifactFile(ctx context.Context, provider blob.Provider, fil
 }
 
 func writeArtifactMarkdownError(w http.ResponseWriter, err error) {
+	if errors.Is(err, models.ErrFactoryWorkOrderInvalidState) {
+		http.Error(w, "This run is no longer active", http.StatusConflict)
+		return
+	}
 	if errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid) {
 		if strings.Contains(err.Error(), "body") {
 			http.Error(w, "body is required", http.StatusBadRequest)
@@ -802,6 +815,10 @@ func writeArtifactMarkdownError(w http.ResponseWriter, err error) {
 }
 
 func writeArtifactLinkError(w http.ResponseWriter, err error) {
+	if errors.Is(err, models.ErrFactoryWorkOrderInvalidState) {
+		http.Error(w, "This run is no longer active", http.StatusConflict)
+		return
+	}
 	if errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid) {
 		if strings.Contains(err.Error(), "url") {
 			http.Error(w, "Link URL must be http or https", http.StatusBadRequest)

@@ -389,6 +389,37 @@ func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
 	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
 }
 
+func TestGetTaskAgentReturnsAllQuestionsAndPartialAnswers(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	session := openAnalysisSessionForMCP(t, r, db)
+	workspace, err := models.FindFactory(db, r.Organization.ID, session.FactoryID)
+	require.NoError(t, err)
+	order, err := workspace.FindWorkOrder(db, *session.DraftWorkOrderID)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	card, err := chat.AskQuestions(db, *session.CanvasRunID, "planning", "Planning", []models.TaskChatQuestionInput{
+		{Prompt: "Which scope?", Options: []models.TaskChatQuestionOption{{Label: "Narrow"}, {Label: "Broad"}}},
+		{Prompt: "Include tests?", Options: []models.TaskChatQuestionOption{{Label: "Yes"}, {Label: "No"}}},
+	})
+	require.NoError(t, err)
+	_, err = models.AnswerTaskChatQuestion(db, card, 0, "Narrow", r.User)
+	require.NoError(t, err)
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(t.Context(), toolClaims(r, workspace.ID), "get_task_agent", map[string]any{"task": order.ID.String()})
+	require.NoError(t, err)
+	open := decodeToolJSON(t, result)["open_questions"].([]any)
+	require.Len(t, open, 1)
+	questions := open[0].(map[string]any)["questions"]
+	assert.Equal(t, []any{
+		map[string]any{"prompt": "Which scope?", "options": []any{"Narrow", "Broad"}, "answer": "Narrow", "recommended_option": ""},
+		map[string]any{"prompt": "Include tests?", "options": []any{"Yes", "No"}, "answer": "", "recommended_option": ""},
+	}, questions)
+}
+
 func TestSendTaskMessageStoresMessage(t *testing.T) {
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)

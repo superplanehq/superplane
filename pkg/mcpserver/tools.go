@@ -931,11 +931,32 @@ func taskChatSummary(chat *pb.TaskChat) map[string]any {
 		})
 	}
 	questions := make([]map[string]any, 0, len(chat.GetOpenQuestions()))
-	for _, question := range chat.GetOpenQuestions() {
-		questions = append(questions, map[string]any{
-			"id":   question.GetId(),
-			"text": question.GetText(),
-		})
+	for _, card := range chat.GetOpenQuestions() {
+		view := map[string]any{"id": card.GetId(), "text": card.GetText()}
+		var payload struct {
+			Questions []struct {
+				Prompt            string `json:"prompt"`
+				RecommendedOption string `json:"recommended_option"`
+				Answer            string `json:"answer"`
+				Options           []struct {
+					Label string `json:"label"`
+				} `json:"options"`
+			} `json:"questions"`
+		}
+		if json.Unmarshal([]byte(card.GetDataJson()), &payload) == nil {
+			items := make([]map[string]any, 0, len(payload.Questions))
+			for _, question := range payload.Questions {
+				labels := make([]string, 0, len(question.Options))
+				for _, option := range question.Options {
+					labels = append(labels, option.Label)
+				}
+				items = append(items, map[string]any{
+					"prompt": question.Prompt, "options": labels, "recommended_option": question.RecommendedOption, "answer": question.Answer,
+				})
+			}
+			view["questions"] = items
+		}
+		questions = append(questions, view)
 	}
 	return map[string]any{
 		"chat_id":         chat.GetId(),

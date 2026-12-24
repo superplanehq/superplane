@@ -457,6 +457,11 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 			if err := o.endAnalysisSessionForTransition(tx, update.Actor, update.Run, toState); err != nil {
 				return err
 			}
+			if toState == FactoryWorkOrderStateOpen {
+				if err := o.cancelUnfinishedPlanningRuns(tx, update.Actor); err != nil {
+					return err
+				}
+			}
 		}
 
 		// A closing order abandons any traversal still waiting in a step's
@@ -511,6 +516,28 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 		return false, err
 	}
 	return true, nil
+}
+
+func (o *FactoryWorkOrder) cancelUnfinishedPlanningRuns(tx *gorm.DB, actor *uuid.UUID) error {
+	runs, err := o.unfinishedPlanningRuns(tx)
+	if err != nil {
+		return err
+	}
+	for i := range runs {
+		run := &runs[i]
+		if run.State != CanvasRunStateCancelling {
+			// Keep the result of a legacy session that requested completion.
+			if _, err := run.requestTermination(tx, actor, runTerminationOptions{lockOptions: "NOWAIT"}); err != nil {
+				return err
+			}
+		}
+		if run.State != CanvasRunStateFinished {
+			if err := cancelRunnerTasksForRun(tx, run.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (o *FactoryWorkOrder) endAnalysisSessionForTransition(tx *gorm.DB, actor *uuid.UUID, caller *factory.RunRef, toState string) error {

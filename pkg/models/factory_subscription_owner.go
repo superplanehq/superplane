@@ -256,22 +256,26 @@ func (o *FactoryWorkOrder) SubscriptionOwnershipBlockedForStart(tx *gorm.DB) (bo
 		return o.SubscriptionOwnershipBlocked(tx)
 	}
 	session, err := FindPlanningSessionByDraftWorkOrder(tx, o.OrganizationID, o.FactoryID, o.ID)
-	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
-		return o.SubscriptionOwnershipBlocked(tx)
+	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
+		return false, err
 	}
+	planning, err := o.unfinishedPlanningRuns(tx)
 	if err != nil {
 		return false, err
 	}
-	if session.CanvasRunID == nil {
-		return o.SubscriptionOwnershipBlocked(tx)
+	if session != nil && session.CanvasRunID != nil {
+		planning = append(planning, CanvasRun{ID: *session.CanvasRunID})
 	}
-	ignored := map[uuid.UUID]bool{*session.CanvasRunID: true}
-	descendants, err := listDescendantRuns(tx, *session.CanvasRunID)
-	if err != nil {
-		return false, err
-	}
-	for _, run := range descendants {
+	ignored := make(map[uuid.UUID]bool, len(planning))
+	for _, run := range planning {
 		ignored[run.ID] = true
+		descendants, err := listDescendantRuns(tx, run.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, descendant := range descendants {
+			ignored[descendant.ID] = true
+		}
 	}
 	return o.subscriptionOwnershipBlocked(tx, ignored)
 }

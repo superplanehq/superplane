@@ -34,6 +34,7 @@ const (
 	commentPublication
 	openPullRequestPublication
 	binaryArtifactPublication
+	taskChatPublication
 )
 
 func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope, kind publicationKind) (func(string) string, bool) {
@@ -45,8 +46,8 @@ func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, sco
 	return redact, true
 }
 
-func (s *Server) requireRunnerPublicationRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope) (func(string) string, bool) {
-	redact := s.loadRunnerRedactor(r, scope, runnerPublication)
+func (s *Server) requirePublicationRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope, kind publicationKind) (func(string) string, bool) {
+	redact := s.loadRunnerRedactor(r, scope, kind)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this publication", http.StatusForbidden)
 		return nil, false
@@ -73,7 +74,7 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, 
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	var redact func(string) string
-	if kind == openPullRequestPublication && spec.CodexImplement != nil {
+	if (kind == openPullRequestPublication || kind == taskChatPublication) && spec.CodexImplement != nil {
 		redact = spec.ImplementPublicationRedactor(db, task, scope, token)
 	} else if spec.IsolateRefinementEnv || !runner.UsesCodexSubscription(spec.Environment) {
 		redact = spec.OutputRedactor(token)
@@ -83,6 +84,10 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, 
 	}
 	// Proxy and renewed runner tokens are recorded when issued, outside the payload.
 	lifecycle, err := task.FindLifecycle(db)
+	if kind == taskChatPublication && (err != nil || lifecycle.State != models.RunnerTaskLogStateActive ||
+		(runner.UsesCodexSubscription(spec.Environment) && len(lifecycle.RedactionCiphertext) == 0)) {
+		return nil
+	}
 	if errors.Is(err, models.ErrTaskLogLifecycleNotFound) && !spec.ClaudeSubscription && !spec.CursorSubscription {
 		return redact
 	}

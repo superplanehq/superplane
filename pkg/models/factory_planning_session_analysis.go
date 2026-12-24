@@ -940,6 +940,12 @@ func (f *Factory) AttachPlanningRun(tx *gorm.DB, params AttachAnalysisSessionPar
 	if order == nil {
 		return ErrFactoryPlanningSessionInvalid
 	}
+	if err := order.LockForUpdate(tx); err != nil {
+		return err
+	}
+	if order.State != FactoryWorkOrderStateDraft {
+		return ErrFactoryWorkOrderInvalidState
+	}
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return err
 	}

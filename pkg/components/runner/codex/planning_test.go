@@ -80,6 +80,51 @@ func TestCodexFiniteSubscriptionPlanningRequiresOptIn(t *testing.T) {
 	require.Equal(t, task.ID, lease.TaskID.String())
 }
 
+func TestCodexSubscriptionAssistantUsesIsolatedCredentialsAndKeepsChat(t *testing.T) {
+	t.Setenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING", "no")
+	t.Setenv("JWT_SECRET", "test-secret")
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "assistant", Type: models.NodeTypeComponent}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	order, err := factory.CreateWorkOrder(db, "Discuss the task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "assistant", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"canvas_run_id": run.ID, "canvas_id": canvas.ID, "state": models.TaskChatStateRunning,
+	}).Error)
+	event := support.EmitCanvasEventForNode(t, canvas.ID, "assistant", "default", nil)
+	execution := support.CreateCanvasNodeExecution(t, canvas.ID, "assistant", event.ID, event.ID)
+	require.NoError(t, db.Model(execution).Update("run_id", run.ID).Error)
+	tasks := &contexts.RunnerTaskContext{}
+	require.NoError(t, (&codex.RunCodex{}).Execute(core.ExecutionContext{
+		ID: execution.ID, NodeID: "assistant", BaseURL: "https://superplane.example.com",
+		RunID: run.ID, OrganizationID: r.Organization.ID.String(), WorkflowID: canvas.ID.String(),
+		Configuration: map[string]any{
+			"machineType": "e1-large-amd64", "model": "gpt-5.4",
+			"credentials": map[string]any{"source": runner.CredentialsSourceSubscription},
+			"steps":       []any{map[string]any{"name": "Assist", "type": runner.AgentStepPrompt, "prompt": "Discuss the task"}},
+		},
+		RunnerTasks: tasks, ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
+		Requests: &contexts.RequestContext{}, CodexSubscription: planningSubscriptionLease{factoryID: factory.ID},
+	}))
+	var task api.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &task))
+	require.True(t, task.IsolateRefinementEnv)
+	require.True(t, runner.HasConversationWait(task.Environment))
+	var scope runner.RunnerScope
+	require.NoError(t, json.Unmarshal(task.Authorization, &scope))
+	require.Equal(t, runner.RunnerFlowAssistant, scope.Flow)
+	require.True(t, scope.HasScope(runner.ScopeChatAsk))
+	require.True(t, scope.HasScope(runner.ScopeChatAct))
+	require.True(t, scope.HasScope(runner.ScopeChatPost))
+}
+
 type planningSubscriptionLease struct{ factoryID uuid.UUID }
 
 func (lease planningSubscriptionLease) Reserve(uuid.UUID, string) (core.CodexSubscriptionLease, error) {

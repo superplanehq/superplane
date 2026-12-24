@@ -174,11 +174,12 @@ func TestRunnerRevisesTheSamePlanItRead(t *testing.T) {
 	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{})
 	db := database.DB(t.Context())
 	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
-	legacy, err := order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
-		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: order.ID.String() + ":" + key,
-		Data: map[string]any{"body": "# Legacy plan"}, CreatedBy: &r.User,
-	})
-	require.NoError(t, err)
+	legacyKey := order.ID.String() + ":" + key
+	legacy := models.FactoryWorkOrderArtifact{
+		ID: uuid.New(), OrganizationID: order.OrganizationID, FactoryID: order.FactoryID, WorkOrderID: order.ID,
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: &legacyKey, CreatedByID: &r.User, Data: []byte(`{"body":"# Legacy plan"}`),
+	}
+	require.NoError(t, db.Create(&legacy).Error)
 	read := func() runnerArtifactView {
 		t.Helper()
 		rec := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifact?key="+key, "")
@@ -190,15 +191,18 @@ func TestRunnerRevisesTheSamePlanItRead(t *testing.T) {
 	before := read()
 	require.Equal(t, legacy.ID.String(), before.ID)
 	require.Equal(t, "# Legacy plan", before.Body)
+	require.NotNil(t, before.Version)
+	require.Zero(t, *before.Version)
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown",
-		fmt.Sprintf(`{"key":%q,"body":"# Updated plan","base_version":%d}`, key, before.Version))
+		fmt.Sprintf(`{"key":%q,"body":"# Updated plan","base_version":%d}`, key, *before.Version))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	after := read()
 	assert.Equal(t, before.ID, after.ID)
-	assert.Equal(t, before.Version+1, after.Version)
+	require.NotNil(t, after.Version)
+	assert.Equal(t, *before.Version+1, *after.Version)
 	assert.Equal(t, "# Updated plan", after.Body)
 
-	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+	_, err := order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
 		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: key,
 		Data: map[string]any{"body": "# Canonical plan"}, CreatedBy: &r.User,
 	})
