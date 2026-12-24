@@ -1,3 +1,4 @@
+import * as apiClient from "@/api-client";
 import { QueryClient, QueryClientProvider, useQueries } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
@@ -41,6 +42,57 @@ async function emit(payload: unknown) {
 }
 
 describe("useFactoryWebsocket subscription recovery", () => {
+  it("refreshes task and catalog data only in the workspace where a label was deleted", async () => {
+    const client = new QueryClient();
+    const keys = (factoryId: string) => [
+      factoryQueryKeys.taskLabels("org", factoryId),
+      factoryQueryKeys.workOrdersPage("org", factoryId, ["STATE_DRAFT"]),
+      factoryQueryKeys.workOrders("org", factoryId),
+      factoryQueryKeys.historicalWorkOrders("org", factoryId),
+      factoryQueryKeys.workOrderDetail("org", factoryId, "task"),
+    ];
+    for (const key of [...keys("workspace"), ...keys("other")]) client.setQueryData(key, []);
+    renderHook(() => useFactoryWebsocket("org", "workspace"), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+    });
+    await emit({ event: "work_order_updated", payload: { factoryId: "workspace", reason: "task_label.deleted" } });
+    for (const key of keys("workspace")) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of keys("other")) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it("refreshes the workspace catalog and a numbered detail after an agent labels an unloaded task", async () => {
+    const queryClient = new QueryClient();
+    renderHook(() => useFactoryWebsocket("org-1", "factory-1"), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    });
+    const catalog = factoryQueryKeys.taskLabels("org-1", "factory-1");
+    const detail = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "42");
+    const page = factoryQueryKeys.workOrdersPage("org-1", "factory-1", ["STATE_DRAFT"], { labelIds: ["old"] });
+    const old = { id: "order-1", number: "42", labelsRevision: "1", labels: [{ id: "old" }] };
+    const changed: apiClient.FactoriesWorkOrder = {
+      ...old,
+      state: "STATE_DRAFT",
+      labelsRevision: "2",
+      labels: [{ id: "new" }],
+    };
+    queryClient.setQueryData(catalog, old.labels);
+    queryClient.setQueryData(detail, old);
+    queryClient.setQueryData(page, {
+      pageParams: [undefined],
+      pages: [{ orders: [{ id: "other" }], hasNextPage: true, totalCount: 20 }],
+    });
+    const response = { data: { order: changed } } as Awaited<ReturnType<typeof apiClient.factoriesDescribeWorkOrder>>;
+    vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockResolvedValue(response);
+    await emit({
+      event: "work_order_updated",
+      payload: { factoryId: "factory-1", orderId: old.id, reason: "order.labels.updated" },
+    });
+    expect(queryClient.getQueryState(catalog)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(page)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryData(detail)).toMatchObject(changed);
+  });
+
   it.each(["codex_connection", "claude_connection", "reconnect"])(
     "refreshes mounted subscription queries on %s",
     async (trigger) => {

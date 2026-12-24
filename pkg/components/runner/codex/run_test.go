@@ -429,7 +429,8 @@ func TestCodexExecArgsBypassesSandboxForAnalysis(t *testing.T) {
 			assert.Contains(t, joined, "developer_instructions")
 			assert.Contains(t, joined, "Do not edit or write repository files.")
 			assert.Contains(t, args, `mcp_servers.docs.url="https://mcp.example.com/mcp"`)
-			assert.NotContains(t, joined, "superplane_global")
+			assert.Contains(t, joined, "Use the `superplane_global` MCP server")
+			assert.NotContains(t, joined, "mcp_servers.superplane_global.")
 			assert.NotContains(t, joined, "run-token-secret")
 			assert.NotContains(t, joined, "approval_mode=")
 			assert.NotContains(t, joined, "default_tools_approval_mode")
@@ -1095,7 +1096,6 @@ func TestCodexExecArgsUsesDeveloperInstructionsForAnalysis(t *testing.T) {
 	assert.NotContains(t, joined, "Call propose_clarity")
 	assert.NotContains(t, joined, "Call propose_confidence")
 	assert.NotContains(t, joined, "propose_update")
-	assert.Contains(t, joined, "Use only the analysis tools")
 }
 
 func TestCodexExecArgsKeepsProtocolAtDeveloperPriority(t *testing.T) {

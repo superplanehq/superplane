@@ -2057,10 +2057,13 @@ func selectCustomAutomationAgent(nodes []models.Node) *models.Node {
 			return node
 		}
 	}
-	if agent := customAutomationAgentForRunner(nodes, customStageManualRunnerID); agent != nil {
-		return agent
+	// A workspace automation can consist entirely of pull request branches.
+	for _, id := range []string{customStageManualRunnerID, customStageWebhookRunnerID, customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID} {
+		if agent := customAutomationAgentForRunner(nodes, id); agent != nil {
+			return agent
+		}
 	}
-	return customAutomationAgentForRunner(nodes, customStageWebhookRunnerID)
+	return nil
 }
 
 func metadataStrings(template map[string]any, key string) []string {
@@ -2137,7 +2140,7 @@ func readCustomAutomationVersion(
 	}
 	agent := selectCustomAutomationAgent(version.Nodes)
 	if len(triggers) == 0 || agent == nil || (models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, version)) {
-		return nil, errors.New("custom automation graph is incomplete")
+		return nil, grpcerrors.FailedPreconditionWithReason("Open the developer canvas to check the automation triggers and runner.", "UNSUPPORTED_AUTOMATION_GRAPH")
 	}
 
 	steps, err := customAutomationProtoSteps(agent.Configuration["steps"])

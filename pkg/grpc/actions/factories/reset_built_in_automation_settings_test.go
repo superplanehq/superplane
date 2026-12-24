@@ -495,15 +495,19 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			prompt := "Find accessibility defects."
+			labels := []any{"maintenance", "scheduled"}
 			if provider == models.ProviderBitbucket {
 				prompt = ""
+				labels = []any{}
 			}
 			repository := "acme/app"
 			require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{AppRepository: &repository, VCSProvider: &provider}))
 			canvas := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, provider, func(doc *yaml.Canvas) {
 				schedule := findYAMLNode(t, doc, "schedule")
 				schedule.Configuration = map[string]any{"type": "cron", "cronExpression": "15 6 * * 1", "timezone": "5.5"}
-				findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = r.User.String()
+				create := findYAMLNode(t, doc, "create-task")
+				create.Configuration["defaultOwnerId"] = r.User.String()
+				create.Configuration["labels"] = labels
 				agent := findYAMLNode(t, doc, "scheduled-agent")
 				agent.Configuration["executionTimeoutSeconds"] = 600
 				agent.Configuration["machineType"] = "team-builds"
@@ -515,7 +519,10 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "done", reloaded.DisplayColumnKey)
 			version := resetTestLiveVersion(t, canvas)
-			assert.Equal(t, r.User.String(), findIntakeNode(version.Nodes, "create-task").Configuration["defaultOwnerId"])
+			create := findIntakeNode(version.Nodes, "create-task")
+			require.NotNil(t, create)
+			assert.Equal(t, r.User.String(), create.Configuration["defaultOwnerId"])
+			assert.Equal(t, labels, create.Configuration["labels"])
 			restored, err := materializeNonIntakeFactoryAppDefaults(database.DB(t.Context()), factory, canvas, version, nil)
 			require.NoError(t, err)
 			restoredDoc, err := yaml.CanvasFromYAML([]byte(restored.canvasYAML))
@@ -650,6 +657,13 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
+			labels := []any{"triage"}
+			if tc.paused {
+				labels = []any{}
+			}
+			if source == models.FactoryIntakeSourceGitHubIssues && !tc.paused {
+				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+			}
 			settings := intakeSettingsOrDefault(source, intakeSettings{})
 			settings.DefaultOwnerID = r.User.String()
 			switch source {
@@ -703,6 +717,9 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				Settings: settings, Binding: binding,
 			})
 			require.NoError(t, err)
+			if source != models.FactoryIntakeSourcePagerDutyIncidents {
+				findYAMLNode(t, doc, intakeCreateNodeID).Configuration["labels"] = labels
+			}
 			if source == models.FactoryIntakeSourceGitHubIssues {
 				// Older installations can use different generated node ids.
 				for i := range doc.Spec.Nodes {
@@ -770,8 +787,16 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 			assert.Equal(t, tc.paused, listed.Intakes[0].GetPaused())
 			version := resetTestLiveVersion(t, canvas)
 			spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
-			actual := intakeSettingsFromGraph(source, resolveIntakeGraph(source, spec), spec)
+			graph := resolveIntakeGraph(source, spec)
+			actual := intakeSettingsFromGraph(source, graph, spec)
 			assert.Equal(t, expected, serializeIntakeSettings(source, actual))
+			create := findIntakeNode(version.Nodes, graph.CreateNodeID)
+			require.NotNil(t, create)
+			if source == models.FactoryIntakeSourcePagerDutyIncidents {
+				assert.NotContains(t, create.Configuration, "labels")
+			} else {
+				assert.Equal(t, labels, create.Configuration["labels"])
+			}
 			if source == models.FactoryIntakeSourceGitHubIssues && !tc.paused {
 				payload, err := gitHubIssueEvent(&github.Issue{Number: github.Ptr(42), HTMLURL: github.Ptr("https://github.com/acme/app/issues/42"), Title: github.Ptr("Community issue"), State: github.Ptr("open"), User: &github.User{Login: github.Ptr("community")}}, "acme/app")
 				require.NoError(t, err)
@@ -795,6 +820,12 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				orders, err := models.ListWorkOrdersBySourceRunIDs(db, factory.ID, []uuid.UUID{events[0].RunID})
 				require.NoError(t, err)
 				require.Len(t, orders, 1)
+				filtered, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{
+					FactoryId: factory.ID.String(), LabelNames: []string{"triage"},
+				})
+				require.NoError(t, err)
+				require.Len(t, filtered.Orders, 1)
+				assert.Equal(t, orders[events[0].RunID].ID.String(), filtered.Orders[0].Id)
 			}
 			if source == models.FactoryIntakeSourceLinearIssues {
 				assertResetLinearIntakeScope(t, version)

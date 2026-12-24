@@ -244,6 +244,10 @@ func (t *OnIssue) HandleHook(ctx core.TriggerHookContext) (map[string]any, error
 }
 
 func (t *OnIssue) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+	if status, err := verifyWebhookAuthentication(ctx); err != nil {
+		return status, nil, err
+	}
+
 	config := OnIssueConfiguration{}
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to decode configuration: %w", err)

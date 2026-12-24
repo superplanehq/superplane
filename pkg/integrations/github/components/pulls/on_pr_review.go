@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -11,9 +12,11 @@ import (
 	"strings"
 
 	"github.com/google/go-github/v84/github"
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type OnPRReview struct{}
@@ -85,11 +88,7 @@ func (p *OnPRReview) Setup(ctx core.TriggerContext) error {
 }
 
 func (p *OnPRReview) Hooks() []core.Hook {
-	return []core.Hook{}
-}
-
-func (p *OnPRReview) HandleHook(ctx core.TriggerHookContext) (map[string]any, error) {
-	return nil, nil
+	return []core.Hook{{Name: retryReviewHook, Type: core.HookTypeInternal}}
 }
 
 func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -125,6 +124,34 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 		return http.StatusOK, nil, nil
 	}
 
+	retryID, err := reviewRetryID(ctx, data)
+	if err != nil {
+		return http.StatusInternalServerError, nil, err
+	}
+	if retryID != uuid.Nil {
+		queued, err := models.CanvasNodeRequestExists(common.SetupDB(ctx.HTTP), retryID)
+		if err != nil {
+			return http.StatusInternalServerError, nil, err
+		}
+		if queued {
+			return http.StatusOK, nil, nil
+		}
+	}
+
+	code, response, err := processSubmittedReview(ctx, config, data)
+	var delay *core.RetryTriggerHook
+	if retryID == uuid.Nil || !errors.As(err, &delay) {
+		return code, response, err
+	}
+
+	if err := queueReview(ctx, retryID, config.Repository, data, delay.RunAt); err != nil {
+		return http.StatusInternalServerError, nil, fmt.Errorf("queue GitHub review: %w", err)
+	}
+	return http.StatusOK, nil, nil
+}
+
+func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTriggerConfiguration, data map[string]any) (int, *core.WebhookResponseBody, error) {
+	const eventType = "pull_request_review"
 	delete(data, "superplane_review_batch")
 	body, _ := extractPRCommentBody(eventType, data)
 	batch := superPlaneReviewBatch(ctx, config, data, body)
@@ -139,6 +166,13 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 
 	comments, code, err := loadSubmittedReviewComments(ctx, config.Repository, data)
 	if err != nil {
+		if errors.Is(err, common.ErrHostedAppBindingNotFound) {
+			ctx.Logger.Warn("Skipping review for a disconnected GitHub App")
+			return http.StatusOK, nil, nil
+		}
+		if delay := reviewRateLimit(err); delay != nil {
+			return http.StatusServiceUnavailable, nil, delay
+		}
 		ctx.Logger.Errorf("Failed to load review comments: %v", err)
 		return code, nil, err
 	}

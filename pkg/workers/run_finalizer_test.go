@@ -171,6 +171,46 @@ func Test__RunFinalizer_EndsPlanningSessionWhenRunPasses(t *testing.T) {
 	require.NotNil(t, reloaded.EndedAt)
 }
 
+func TestRunFinalizerRequiresScoresForInitialAnalysis(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.DB(t.Context())
+	amqpURL, _ := config.RabbitMQURL()
+	finalizer := NewRunFinalizer(amqpURL, r.Registry)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Retry refunds", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "start", Type: models.NodeTypeTrigger}}, nil)
+	for _, turn := range []string{"missing scores", "clarification", "answer only"} {
+		run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		session, err := factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+			CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: order.ID, Repository: "acme/payments",
+		})
+		require.NoError(t, err)
+		if turn == "answer only" {
+			require.NoError(t, session.SendUserMessage(db, "What does the policy say?", r.User))
+		}
+		if turn == "clarification" {
+			value := models.PlanningScoreValue{Score: 1, Summary: "The refund policy is unclear."}
+			require.NoError(t, session.ProposeUpdate(db, models.PlanningSessionUpdate{
+				Scores: &models.PlanningReviewScores{Clarity: value, Complexity: value, Verifiability: value},
+			}))
+		}
+		require.NoError(t, session.RecordAgentMessage(db, "I checked the refund policy."))
+		require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+		finished, err := models.FindUnscopedCanvasRun(db, run.ID)
+		require.NoError(t, err)
+		if turn == "missing scores" {
+			assert.Equal(t, models.CanvasRunResultFailed, finished.Result)
+			assert.Contains(t, finished.ErrorMessages(), "The planning agent did not publish the required scores.")
+			continue
+		}
+		assert.Equal(t, models.CanvasRunResultPassed, finished.Result, turn)
+	}
+}
+
 func Test__RunFinalizer_LeavesEndedPlanningSessionEnded(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()

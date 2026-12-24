@@ -382,6 +382,9 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 	if request.Source == models.FactoryIntakeSourceSlackMentions {
 		createConfiguration["originUrl"] = "{{ previous().data.threadUrl }}"
 	}
+	if request.Settings.TaskLabels != nil {
+		createConfiguration["labels"] = request.Settings.TaskLabels
+	}
 	nodes = append(nodes, yaml.Node{
 		ID:            intakeCreateNodeID,
 		Name:          intakeCreateNodeName,

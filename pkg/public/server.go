@@ -546,6 +546,8 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/tasks", s.handleRunnerCreateTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/tasks/import-pull-request", s.handleRunnerImportPullRequest).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/get", s.handleRunnerGetTask).Methods(http.MethodGet)
+	s.Router.HandleFunc("/api/v1/runner/task/labels", s.handleRunnerListTaskLabels).Methods(http.MethodGet)
+	s.Router.HandleFunc("/api/v1/runner/task/labels", s.handleRunnerUpdateTaskLabels).Methods(http.MethodPatch)
 	s.Router.HandleFunc("/api/v1/runner/task/close", s.handleRunnerCloseTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/move", s.handleRunnerMoveTask).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/attach", s.handleRunnerAttachTask).Methods(http.MethodPost)
