@@ -22,6 +22,42 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/models"
 )
 
+func TestEC2HostToolPreflight(t *testing.T) {
+	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
+		t.Skip("requires the disposable EC2 isolation fixture")
+	}
+	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
+	require.NoError(t, err)
+	executor := &HostExecutor{Isolation: isolation}
+	const checkNodeFetchProxyVersion = `
+const [major, minor] = process.versions.node.split(".").map(Number)
+if (!(major >= 24 || (major === 22 && minor >= 21))) {
+  console.error("Node.js " + process.version + " does not support NODE_USE_ENV_PROXY for fetch.")
+  console.error("Install Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.")
+  process.exitCode = 1
+}
+`
+	for _, command := range [][]string{{"git", "--version"}, {"node", "-e", checkNodeFetchProxyVersion}} {
+		t.Run(command[0], func(t *testing.T) {
+			task := &api.TaskPayload{
+				ID:      "isolation-preflight",
+				Command: append([]string{"bash", "-c", `exec "$@"`, "_"}, command...),
+			}
+			_, output, err := executor.Execute(t.Context(), task, nil, "")
+			require.NoError(t, err, "%s preflight failed in the host task sandbox with PATH=%s: %s", command[0], os.Getenv("PATH"), output)
+		})
+	}
+	t.Run("awk", func(t *testing.T) {
+		task := &api.TaskPayload{
+			ID:      "isolation-preflight",
+			Command: []string{"bash", "-c", `awk 'BEGIN { print "ok" }'`},
+		}
+		_, output, err := executor.Execute(t.Context(), task, nil, "")
+		require.NoError(t, err, "Cannot run awk in the host task sandbox with PATH=%s: %s", os.Getenv("PATH"), output)
+		require.Contains(t, output, "ok")
+	})
+}
+
 // Run with release/runner/test-ec2-isolation.sh on disposable Linux.
 func TestEC2TaskIsolationRuntime(t *testing.T) {
 	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
@@ -130,10 +166,48 @@ test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 `
 				setup := directChecks
 				if mode == "host-pty" || mode == "host-pipe" {
-					setup += "test ! -e /tmp/setup-file\necho setup-content > /tmp/setup-file\n"
+					setup += `
+test "$(id -u)" = 65534 || exit
+git config --global credential.helper cache || exit
+node -e 'require("tls")' || exit
+awk 'BEGIN { }' || exit
+test -x /etc && test -x /etc/ssl && test -x /opt || exit
+"$SHELL" -c true || exit
+: > /dev/shm/probe || exit
+test ! -e /tmp/setup-file
+echo setup-content > /tmp/setup-file
+`
 					script += `test "$(cat /tmp/setup-file)" = setup-content` + "\n"
 				}
+				if mode != "docker" {
+					// localhost must resolve, and a local server must not use the egress proxy.
+					script += `
+node -e '
+const http = require("http")
+const reach = (host, origin) => new Promise((resolve, reject) => {
+  const server = http.createServer((_, response) => response.end("local"))
+  // A host without IPv6 has no ::1 address.
+  server.on("error", error => host === "::1" && error.code === "EADDRNOTAVAIL" ? resolve() : reject(error))
+  server.listen(0, host, () => fetch(origin + ":" + server.address().port).then(response => response.text()).then(text => {
+    server.close()
+    text === "local" ? resolve() : reject(new Error("Unexpected response from the local server on " + host))
+  }, reject))
+})
+reach("localhost", "http://localhost").then(() => reach("::1", "http://[::1]")).catch(error => { console.error(error); process.exit(1) })'
+`
+				}
 				if online {
+					if mode != "docker" {
+						// Run before proxyChecks, which unsets HTTP(S)_PROXY.
+						script += `
+node -e '
+fetch("http://allowed.example:8080").then(async response => {
+  if (!response.ok || !(await response.text()).includes("fixture-response")) {
+    throw new Error("Unexpected response from the egress proxy fixture: HTTP " + response.status)
+  }
+}).catch(error => { console.error(error); process.exitCode = 1 })'
+`
+					}
 					script += proxyChecks
 				} else {
 					script += `if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55; fi` + "\n"

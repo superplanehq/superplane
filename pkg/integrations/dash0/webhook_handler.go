@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
@@ -158,10 +159,61 @@ func (c *Client) ListNotificationChannels() ([]NotificationChannel, error) {
 	return channels, nil
 }
 
-// UpdateNotificationChannel updates an existing notification channel's webhook URL and routing.
-func (c *Client) UpdateNotificationChannel(originOrID, name, webhookURL, secret string) error {
+// UpdateNotificationChannel updates the webhook destination and credential while preserving routing.
+func (c *Client) UpdateNotificationChannel(originOrID, webhookURL, secret string) error {
 	apiURL := fmt.Sprintf("%s/api/notification-channels/%s", c.BaseURL, url.PathEscape(originOrID))
-	body, err := json.Marshal(buildNotificationChannelDefinition(name, webhookURL, secret))
+	current, err := c.execRequest(http.MethodGet, apiURL, nil, "")
+	if err != nil {
+		return err
+	}
+
+	// Keep fields outside the webhook settings intact, including filter values.
+	var definition map[string]json.RawMessage
+	if err := json.Unmarshal(current, &definition); err != nil {
+		return err
+	}
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(definition["spec"], &spec); err != nil {
+		return err
+	}
+	if string(spec["type"]) != `"webhook"` {
+		return errors.New("notification channel is not a webhook")
+	}
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(spec["config"], &config); err != nil {
+		return err
+	}
+	if config == nil {
+		return errors.New("notification channel has no webhook configuration")
+	}
+	var headers map[string]string
+	if raw, ok := config["headers"]; ok {
+		if err := json.Unmarshal(raw, &headers); err != nil {
+			return err
+		}
+	}
+	if headers == nil {
+		headers = make(map[string]string)
+	}
+	for name := range headers {
+		if strings.EqualFold(name, core.IntegrationWebhookSecretHeader) {
+			delete(headers, name)
+		}
+	}
+	headers[core.IntegrationWebhookSecretHeader] = secret
+
+	// Keep the credential bound to SuperPlane's callback destination.
+	config["url"], _ = json.Marshal(webhookURL)
+	config["headers"], _ = json.Marshal(headers)
+	spec["config"], err = json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	definition["spec"], err = json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(definition)
 	if err != nil {
 		return fmt.Errorf("error marshalling notification channel: %v", err)
 	}
@@ -210,7 +262,7 @@ func provisionNotificationChannel(client *Client, integration core.IntegrationCo
 	}
 
 	if existing.NotificationChannelID != "" {
-		if err := client.UpdateNotificationChannel(existing.NotificationChannelID, name, webhookURL, secret); err != nil {
+		if err := client.UpdateNotificationChannel(existing.NotificationChannelID, webhookURL, secret); err != nil {
 			return "", notificationChannelSyncError("error updating notification channel", err)
 		}
 		return existing.NotificationChannelID, nil
@@ -223,7 +275,7 @@ func provisionNotificationChannel(client *Client, integration core.IntegrationCo
 
 	for _, channel := range channels {
 		if channel.Name == name {
-			if err := client.UpdateNotificationChannel(channel.ID, name, webhookURL, secret); err != nil {
+			if err := client.UpdateNotificationChannel(channel.ID, webhookURL, secret); err != nil {
 				return "", notificationChannelSyncError("error updating notification channel", err)
 			}
 			return channel.ID, nil

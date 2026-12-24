@@ -51,7 +51,7 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	require.NoError(t, database.Conn().Delete(deleted).Error)
 	migrated.Metadata = datatypes.NewJSONType(map[string]any{"authenticatedWebhook": true})
 	require.NoError(t, database.Conn().Save(migrated).Error)
-	migration, err := os.ReadFile("../../db/migrations/20261223120352_authenticate-dash0-webhooks.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/20261224100640_authenticate-dash0-webhooks.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)
@@ -76,6 +76,7 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	for attempt, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {
 		httpCtx := &testcontexts.HTTPContext{Responses: []*http.Response{
 			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"result":[]}}`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"spec":{"type":"webhook","config":{}}}`))},
 			{StatusCode: status, Body: io.NopCloser(strings.NewReader(providerErrorBody))},
 		}}
 		r.Registry.Integrations["dash0"] = mockedDash0Sync{Integration: &dash0.Dash0{}, http: httpCtx}
@@ -99,11 +100,11 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 		if attempt == 0 {
 			require.Equal(t, models.IntegrationStateError, latest.State)
 		}
-		require.Len(t, httpCtx.Requests, 2)
-		require.Equal(t, http.MethodPut, httpCtx.Requests[1].Method)
-		require.Equal(t, "/api/notification-channels/existing-channel", httpCtx.Requests[1].URL.Path)
+		require.Len(t, httpCtx.Requests, 3)
+		require.Equal(t, http.MethodPut, httpCtx.Requests[2].Method)
+		require.Equal(t, "/api/notification-channels/existing-channel", httpCtx.Requests[2].URL.Path)
 		var sent map[string]any
-		require.NoError(t, json.NewDecoder(httpCtx.Requests[1].Body).Decode(&sent))
+		require.NoError(t, json.NewDecoder(httpCtx.Requests[2].Body).Decode(&sent))
 		spec := sent["spec"].(map[string]any)
 		config := spec["config"].(map[string]any)
 		require.Equal(t, secret, config["headers"].(map[string]any)["X-SuperPlane-Webhook-Secret"])

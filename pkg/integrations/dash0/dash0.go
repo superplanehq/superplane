@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -172,6 +173,10 @@ func isTransientDash0Error(err error) bool {
 	if errors.As(err, &response) {
 		return response.status == http.StatusRequestTimeout || response.status == http.StatusTooManyRequests ||
 			(response.status >= 500 && response.status < 600)
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
 	}
 	var networkErr net.Error
 	return errors.As(err, &networkErr) && networkErr.Timeout()

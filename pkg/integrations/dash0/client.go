@@ -84,6 +84,12 @@ func (c *Client) execRequest(method, url string, body io.Reader, contentType str
 	// Limit response size to prevent excessive memory usage
 	limitedReader := io.LimitReader(res.Body, MaxResponseSize)
 	responseBody, err := io.ReadAll(limitedReader)
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if err != nil || len(responseBody) >= MaxResponseSize {
+			responseBody = nil
+		}
+		return nil, &responseError{status: res.StatusCode, body: string(responseBody)}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error reading body: %w", err)
 	}
@@ -91,10 +97,6 @@ func (c *Client) execRequest(method, url string, body io.Reader, contentType str
 	// Check if we hit the limit (response was truncated)
 	if len(responseBody) >= MaxResponseSize {
 		return nil, fmt.Errorf("response too large: exceeds maximum size of %d bytes", MaxResponseSize)
-	}
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, &responseError{status: res.StatusCode, body: string(responseBody)}
 	}
 
 	return responseBody, nil
