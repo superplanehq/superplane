@@ -150,6 +150,16 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	require.Equal(t, []string{"chosen", "theirs"}, codexLineModelIDs(choices.Models))
 	require.True(t, choices.UsesHostedFunding)
 	require.Equal(t, "theirs", choices.EffectiveDefaultModelId)
+	unassigned, err := factory.CreateWorkOrder(db, "Unassigned Grok Build draft", "", &r.User, []uuid.UUID{}, nil)
+	require.NoError(t, err)
+	previewModels, err := ListFactoryLineRunnerModels(ctx, orgID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: line.Name, OrderId: unassigned.ID.String(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"mine"}, codexLineModelIDs(previewModels.Models))
+	assignees, err := unassigned.ListAssignees(db)
+	require.NoError(t, err)
+	require.Empty(t, assignees)
 	req := &pb.DispatchWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: line.Name, Model: "mine"}
 	_, err = DispatchWorkOrder(ctx, orgID.String(), req)
 	require.Error(t, err)

@@ -10,6 +10,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -331,8 +332,10 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	})
 	require.NoError(t, err)
 
+	draft, err := factory.CreateWorkOrder(db, "Unassigned Claude draft", "", &r.User, []uuid.UUID{}, nil)
+	require.NoError(t, err)
 	response, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
-		FactoryId: factory.ID.String(), LineName: "ship",
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
 	})
 	require.NoError(t, err)
 	names := make(map[string]string, len(response.Models))
@@ -345,6 +348,9 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
 	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
 	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
+	assignees, err := draft.ListAssignees(db)
+	require.NoError(t, err)
+	assert.Empty(t, assignees)
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
@@ -364,6 +370,39 @@ func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 	assert.False(t, usesHostedFunding)
+}
+
+func TestCustomStageRunnerModelCanBeListedAndDispatched(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	const model = "claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, model)
+	app := createLineAppWithRunner(t, r, workspace.ID, runnerOpenRouter, "hosted", model)
+	line, err := workspace.CreateLine(db, "QA", nil)
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	require.NoError(t, app.SetColumnKey(db, stage.Key))
+
+	orgID, factoryID, orderID := r.Organization.ID.String(), workspace.ID.String(), order.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{model}, codexLineModelIDs(catalog.Models))
+	result, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: model,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, model, result.Order.LineDispatches[0].Model)
 }
 
 func seedLineBYOKModels(t *testing.T, db *gorm.DB, orgID uuid.UUID, provider string, modelIDs ...string) {
