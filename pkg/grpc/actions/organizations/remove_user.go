@@ -93,6 +93,9 @@ func RemoveUserInTransaction(tx *gorm.DB, authService authorization.Authorizatio
 	if err := user.SoftDelete(tx, time.Now(), ""); err != nil {
 		return nil, err
 	}
+	if err := user.RevokeMCPCredentials(tx); err != nil {
+		return nil, err
+	}
 
 	return billing.RecheckSeatCapacity(tx, orgUUID, "removal")
 }
