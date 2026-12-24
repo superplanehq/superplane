@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -208,7 +211,7 @@ func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 }
 
 func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
-	for _, scenario := range []string{"task canceled", "lease removed", "brief contention", "persistent contention", "execution deadline"} {
+	for _, scenario := range []string{"task canceled", "lease removed", "brief contention", "persistent contention", "execution deadline", "slow payload load"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := setupClaudeRunProxy(t)
 			db := database.DB(t.Context())
@@ -220,8 +223,16 @@ func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
 				require.NoError(t, db.Model(f.task).Update("started_at", deadline.Add(-time.Minute)).Error)
 				stopBy = deadline.Add(500 * time.Millisecond)
 			}
+			if scenario == "slow payload load" {
+				f.server.encryptor = slowClaudePayloadDecryptor{Encryptor: f.server.encryptor, taskID: f.task.ID}
+			}
 			stream := openClaudeProxyTestStream(t, f)
 			switch scenario {
+			case "slow payload load":
+				// The stream must survive past the original authorization cutoff.
+				time.Sleep(time.Second)
+				stream.nextEvent(t)
+				return
 			case "task canceled":
 				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 					_, err := models.RequestCancelRunnerTasks(tx, []models.RunnerTask{*f.task}, time.Now())
@@ -260,6 +271,84 @@ func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
 			stream.requireStopped(t, stopBy)
 		})
 	}
+}
+
+type slowClaudePayloadDecryptor struct {
+	crypto.Encryptor
+	taskID uuid.UUID
+}
+
+func (e slowClaudePayloadDecryptor) Decrypt(ctx context.Context, value, associatedData []byte) ([]byte, error) {
+	if string(associatedData) == e.taskID.String() {
+		time.Sleep(2250 * time.Millisecond)
+	}
+	return e.Encryptor.Decrypt(ctx, value, associatedData)
+}
+
+func TestClaudeStreamUnblocksDownstreamOnLeaseLoss(t *testing.T) {
+	f := setupClaudeRunProxy(t)
+	db := database.DB(t.Context())
+	lease, err := models.ReserveClaudeRunLease(db, f.task.OrganizationID, f.factoryID, f.runID, f.task.ID, "sonnet", time.Now())
+	require.NoError(t, err)
+	f.server.registerClaudeSubscriptionRoutes(claudeProviderTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data: {}\n\n")), ContentLength: -1,
+			Header: http.Header{"Content-Type": {"text/event-stream"}}}, nil
+	}))
+
+	// A pipe has no socket buffer, so a client that never reads blocks the flush.
+	client, peer := net.Pipe()
+	conn := &claudeProxyPipeConn{Conn: peer, writing: make(chan struct{})}
+	done := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		f.server.Handler().ServeHTTP(w, r)
+	}))
+	server.Listener = &claudeProxyPipeListener{Listener: server.Listener, conn: conn}
+	server.Start()
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, client.SetWriteDeadline(time.Now().Add(time.Second)))
+	req := httptest.NewRequest(http.MethodPost, api.ClaudeSubscriptionPath+"/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6","stream":true}`))
+	req.Header.Set("Authorization", "Bearer "+f.mint(t, runneraction.ClaudeSubscriptionRunPurpose, f.task.ID, f.connection.CredentialVersion))
+	require.NoError(t, req.Write(client))
+	select {
+	case <-conn.writing:
+	case <-time.After(time.Second):
+		t.Fatal("the proxy did not start writing the response")
+	}
+	removed := db.Delete(lease)
+	require.NoError(t, removed.Error)
+	require.EqualValues(t, 1, removed.RowsAffected)
+	select {
+	case <-done:
+	case <-time.After(3500 * time.Millisecond):
+		t.Fatal("the downstream flush stayed blocked after lease loss")
+	}
+}
+
+type claudeProxyPipeListener struct {
+	net.Listener
+	conn net.Conn
+}
+
+func (l *claudeProxyPipeListener) Accept() (net.Conn, error) {
+	if l.conn != nil {
+		conn := l.conn
+		l.conn = nil
+		return conn, nil
+	}
+	return l.Listener.Accept()
+}
+
+type claudeProxyPipeConn struct {
+	net.Conn
+	firstWrite sync.Once
+	writing    chan struct{}
+}
+
+func (c *claudeProxyPipeConn) Write(data []byte) (int, error) {
+	c.firstWrite.Do(func() { close(c.writing) })
+	return c.Conn.Write(data)
 }
 
 func TestClaudeAuthorizedBodyDropsBufferedBytesOnCancellation(t *testing.T) {

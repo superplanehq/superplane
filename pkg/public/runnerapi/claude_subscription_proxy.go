@@ -91,6 +91,18 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 		}
 		ctx, cancel := claudeRunAuthorizationContext(execution, scope, checkedAt)
 		defer cancel()
+		controller := http.NewResponseController(w)
+		writeDeadlineApplied := make(chan struct{})
+		stopWriteDeadline := context.AfterFunc(ctx, func() {
+			_ = controller.SetWriteDeadline(time.Now())
+			close(writeDeadlineApplied)
+		})
+		defer func() {
+			// The callback must not touch the response after the handler returns.
+			if !stopWriteDeadline() {
+				<-writeDeadlineApplied
+			}
+		}()
 		r = r.WithContext(ctx)
 		proxy := httputil.ReverseProxy{
 			Transport: transport,
@@ -147,6 +159,8 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 			},
 		}
 		proxy.ServeHTTP(w, r)
+		// Flush buffered responses while cancellation can still interrupt the write.
+		_ = controller.Flush()
 	}
 }
 
@@ -162,7 +176,7 @@ func claudeRunAuthorizationContext(parent context.Context, scope *runneraction.C
 	go func() {
 		defer cancel()
 		defer cutoff.Stop()
-		checks := time.NewTicker(claudeRunRecheckInterval)
+		checks := time.NewTimer(time.Until(checkedAt.Add(claudeRunRecheckInterval)))
 		defer checks.Stop()
 		for {
 			select {
@@ -171,7 +185,8 @@ func claudeRunAuthorizationContext(parent context.Context, scope *runneraction.C
 			case <-checks.C:
 			}
 			// Measure freshness from before the reads so lookup latency cannot extend it.
-			checkedAt := time.Now()
+			recheckedAt := time.Now()
+			checks.Reset(time.Until(recheckedAt.Add(claudeRunRecheckInterval)))
 			err := recheckClaudeRunAuthorization(ctx, scope)
 			if !time.Now().Before(deadline) || models.IsPermanentSubscriptionAdmissionError(err) || errors.Is(err, gorm.ErrRecordNotFound) {
 				return
@@ -179,7 +194,7 @@ func claudeRunAuthorizationContext(parent context.Context, scope *runneraction.C
 			if err != nil {
 				continue
 			}
-			deadline = checkedAt.Add(claudeRunAuthorizationTTL)
+			deadline = recheckedAt.Add(claudeRunAuthorizationTTL)
 			if !cutoff.Reset(time.Until(deadline)) {
 				return
 			}
