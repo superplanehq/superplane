@@ -13,6 +13,7 @@ type taskDispatchCommand struct {
 	workspace *string
 	taskID    *string
 	line      *string
+	model     *string
 }
 
 func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
@@ -38,6 +39,9 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 
 	body := openapi_client.NewFactoriesDispatchWorkOrderBody()
 	body.SetLineName(lineName)
+	if model := strings.TrimSpace(stringValue(c.model)); model != "" {
+		body.SetModel(model)
+	}
 
 	response, _, err := ctx.API.FactoryAPI.
 		FactoriesDispatchWorkOrder(ctx.Context, workspaceID, taskID).

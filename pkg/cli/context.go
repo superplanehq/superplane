@@ -11,6 +11,21 @@ import (
 type ContextCommand struct{}
 
 func (c *ContextCommand) Execute(ctx core.CommandContext) error {
+	if ctx.Cmd.Flags().Changed("selector") {
+		if len(ctx.Args) != 0 || ctx.Cmd.Flags().Changed("url") {
+			return fmt.Errorf("--selector cannot be combined with an organization or --url")
+		}
+		selector, err := ctx.Cmd.Flags().GetString("selector")
+		if err != nil {
+			return err
+		}
+		selected, err := saveContextSelector(selector, true)
+		if err != nil {
+			return err
+		}
+		return renderContextOutput(ctx, *selected)
+	}
+
 	contexts := GetContexts()
 	if len(contexts) == 0 {
 		return fmt.Errorf("no contexts configured; run superplane connect [BASE_URL] [API_TOKEN]")
@@ -75,10 +90,11 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 
 var contextCmd = &cobra.Command{
 	Use:   "context [ORG_OR_ID]",
-	Short: "Switch CLI context by organization",
+	Short: "Switch CLI context",
 	Long: "With ORG_OR_ID, switches to the organization by ID or slug, or by name for a saved context. " +
 		core.OrganizationSelectionHint + " " +
 		"If the organization matches multiple installations, pass --url with the installation base URL. " +
+		"Pass --selector with a value from \"superplane contexts -o json\" to select an exact saved login. " +
 		"Without arguments, lists contexts and prompts for a selection (same as \"superplane contexts\"). " +
 		"To switch using an explicit base URL and organization, use \"superplane contexts BASE_URL ORGANIZATION\".",
 	Args: cobra.MaximumNArgs(1),
@@ -86,6 +102,7 @@ var contextCmd = &cobra.Command{
 
 func init() {
 	contextCmd.Flags().String("url", "", "installation base URL when multiple contexts match")
+	contextCmd.Flags().String("selector", "", "exact saved login selector from contexts -o json")
 	core.Bind(contextCmd, &ContextCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextCmd)
 }
