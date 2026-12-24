@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -134,6 +135,7 @@ type EventContext interface {
 }
 
 type WebhookRequestContext struct {
+	Context       context.Context
 	Body          []byte
 	Headers       http.Header
 	Query         url.Values
@@ -180,4 +182,11 @@ type NodeWebhookContext interface {
 	SetSecret(secret []byte) error
 	ResetSecret() ([]byte, []byte, error)
 	GetBaseURL() string
+}
+
+// WebhookBinder attaches a node to a webhook that a user manages in the
+// workspace settings, instead of creating a new webhook for the node.
+// It returns the webhook URL.
+type WebhookBinder interface {
+	Bind(webhookID string) (string, error)
 }

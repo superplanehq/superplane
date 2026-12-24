@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { LoginLayout } from "./LoginLayout";
+import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -8,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAccount } from "../../contexts/useAccount";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
+import { submitSignOut } from "@/lib/signOut";
 import { ACCOUNT_BLOCKED_MESSAGE } from "@/lib/account-blocked";
 import {
   readLastUsedLoginMethod,
@@ -29,6 +31,9 @@ import {
   getSignupUnavailableReason,
   isSignupDisabledErrorBody,
 } from "./signupUnavailableReason";
+import { resolveEmailFirstSso, ssoStartHref } from "./sso/discover";
+import { ssoAuthErrorMessage } from "./sso/messages";
+import { ContinueWithSso, SsoOrganizationPrompt } from "./sso/SsoLoginControls";
 
 type AuthConfig = {
   providers: string[];
@@ -36,6 +41,7 @@ type AuthConfig = {
   signupEnabled: boolean;
   signupsBlockedByEnvironment: boolean;
   magicCodeEnabled: boolean;
+  ssoEnabled: boolean;
 };
 
 const getProviderLabel = (provider: string) => {
@@ -67,11 +73,7 @@ interface LoginProps {
 }
 
 const getAuthErrorMessage = (authError: string | null) => {
-  if (authError === "account_blocked") {
-    return ACCOUNT_BLOCKED_MESSAGE;
-  }
-
-  return null;
+  return ssoAuthErrorMessage(authError) ?? (authError === "account_blocked" ? ACCOUNT_BLOCKED_MESSAGE : null);
 };
 
 const LastUsedHint: React.FC<{ label: string }> = ({ label }) => (
@@ -123,7 +125,7 @@ const SignUpTermsDisclosure: React.FC = () => (
     >
       Privacy Policy
     </a>
-    ."
+    .
   </p>
 );
 
@@ -190,7 +192,7 @@ type SignupFailure = { kind: "message"; message: string } | { kind: "email-proof
 
 const readSignupFailure = async (response: Response): Promise<SignupFailure> => {
   if (response.status === 409) {
-    return { kind: "message", message: "Account already exists. Please sign in." };
+    return { kind: "message", message: "An account already exists. Log in to continue." };
   }
 
   const errorText = await response.text();
@@ -268,6 +270,17 @@ const getSignupValidationError = ({
   return null;
 };
 
+async function passwordLoginError(response: Response): Promise<string> {
+  if (response.status === 403) {
+    const errorText = (await response.text()).trim();
+    return errorText || ACCOUNT_BLOCKED_MESSAGE;
+  }
+  if (response.status === 401) {
+    return "Invalid email or password";
+  }
+  return "Login failed. Please try again.";
+}
+
 export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const [authConfig, setAuthConfig] = useState<AuthConfig>({
     providers: [],
@@ -275,6 +288,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     signupEnabled: true,
     signupsBlockedByEnvironment: false,
     magicCodeEnabled: false,
+    ssoEnabled: false,
   });
   const [configLoading, setConfigLoading] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -299,12 +313,24 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const [showPasswordLogin, setShowPasswordLogin] = useState(false);
 
   const [lastUsedMethod, setLastUsedMethod] = useState<LastUsedLoginMethod | null>(null);
+  const [ssoPrompt, setSsoPrompt] = useState<{
+    startUrl: string;
+    required: boolean;
+    email: string;
+    resume: () => void;
+  } | null>(null);
+  const skippedSsoEmail = useRef("");
+  const ssoDiscoveryVersion = useRef(0);
 
   const [searchParams] = useSearchParams();
   const { account, loading: accountLoading } = useAccount();
 
   const redirectParam = searchParams.get("redirect");
-  const safeRedirect = useMemo(() => getSafeRedirectPath(redirectParam), [redirectParam]);
+  const safeRedirect = useMemo(() => {
+    const path = getSafeRedirectPath(redirectParam);
+    // Browsers strip tabs and newlines and treat backslashes as path separators.
+    return path && !/[\\\t\r\n]/.test(path) ? path : null;
+  }, [redirectParam]);
 
   const inviteToken = useMemo(() => {
     const path = safeRedirect?.split(/[?#]/)[0];
@@ -314,6 +340,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const magicLinkToken = searchParams.get("magic_link_token");
   const redirectTarget = safeRedirect || "";
   const authError = searchParams.get("auth_error");
+  const ssoErrorMessage = ssoAuthErrorMessage(authError);
+  const isSignedInSsoError = Boolean(account && ssoErrorMessage);
+  const shouldRedirect = !accountLoading && Boolean(account) && !isSignedInSsoError;
+  const isLoading = configLoading || accountLoading || shouldRedirect;
 
   const handleRedirectAfterAuth = useCallback(
     async (response: Response, authRedirectURL?: string) => {
@@ -343,10 +373,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, []);
 
   useEffect(() => {
-    if (!accountLoading && account) {
+    if (shouldRedirect) {
       window.location.href = safeRedirect || "/";
     }
-  }, [account, accountLoading, safeRedirect]);
+  }, [shouldRedirect, safeRedirect]);
 
   useEffect(() => {
     setIsSignupMode(mode === "signup");
@@ -381,7 +411,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         });
 
         if (!response.ok) {
-          setFormError("Invalid or expired link. Please request a new code.");
+          setFormError("Invalid or expired link. Request a new verification code.");
           setSubmitLoading(false);
           return;
         }
@@ -419,6 +449,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             signupEnabled: Boolean(data.signupEnabled),
             signupsBlockedByEnvironment: Boolean(data.signupsBlockedByEnvironment),
             magicCodeEnabled: Boolean(data.magicCodeEnabled),
+            ssoEnabled: Boolean(data.ssoEnabled),
           });
         }
       } catch {
@@ -445,18 +476,19 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const hasProviders = activeProviders.length > 0;
   const canSignup = authConfig.signupEnabled || Boolean(inviteToken);
 
-  useReportPageReady(!configLoading && !accountLoading, {
+  useReportPageReady(!isLoading, {
     failed: !!configError,
   });
 
   const canSignupWithPassword = authConfig.passwordLoginEnabled && canSignup;
   const canLoginWithPassword = authConfig.passwordLoginEnabled;
   const redirectQuery = safeRedirect ? `?redirect=${encodeURIComponent(safeRedirect)}` : "";
-  const showProviderButtons = hasProviders && (!isSignupMode || canSignup);
+  const showProviderButtons =
+    (hasProviders && (!isSignupMode || canSignup)) || (Boolean(authConfig.ssoEnabled) && !isSignupMode);
   const canUseMagicCode = authConfig.magicCodeEnabled && (!isSignupMode || canSignup);
   const useMagicCodePrimary = canUseMagicCode && !showPasswordLogin;
   const isSignupDisabledReturn = authError === SIGNUP_DISABLED_AUTH_ERROR || emailSignupDisabled;
-  const showSignupUnavailable = !configLoading && ((!canSignup && isSignupMode) || isSignupDisabledReturn);
+  const showSignupUnavailable = (!canSignup && isSignupMode) || isSignupDisabledReturn;
   const hasConfiguredSignupWaitlist = hasSignupWaitlistConfig();
   const signupUnavailableReason = getSignupUnavailableReason(
     showSignupUnavailable,
@@ -472,9 +504,53 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     isSignupMode && canSignup && magicCodeStep === "email" && !canSignupWithPassword && !useMagicCodePrimary;
   const visibleFormError = formError ?? authErrorMessage;
   const showTermsDisclosure =
-    !configLoading && !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
-  const showAuthMethods = !configLoading && !isSignupDisabledReturn;
-  const logoutHref = redirectQuery ? `/logout${redirectQuery}` : "/logout";
+    !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
+  const showAuthMethods = !isSignupDisabledReturn && !isSignedInSsoError;
+
+  const normalizedLoginEmail = (email: string) => email.trim().toLowerCase();
+  const ssoBypassed = (email: string) => {
+    const normalized = normalizedLoginEmail(email);
+    return normalized !== "" && skippedSsoEmail.current === normalized;
+  };
+  const clearOrganizationSsoChoice = useCallback(() => {
+    ssoDiscoveryVersion.current += 1;
+    setSsoPrompt(null);
+    skippedSsoEmail.current = "";
+  }, []);
+  useLayoutEffect(() => {
+    clearOrganizationSsoChoice();
+  }, [clearOrganizationSsoChoice, redirectTarget, mode, isSignupMode, useMagicCodePrimary]);
+
+  const promptForOrganizationSso = async (email: string, signup: boolean, resume: () => void) => {
+    if (ssoBypassed(email)) {
+      return false;
+    }
+    const version = ssoDiscoveryVersion.current;
+    const decision = await resolveEmailFirstSso({
+      email: email.trim(),
+      signup,
+      ssoEnabled: authConfig.ssoEnabled,
+      redirect: redirectTarget,
+    });
+    if (version !== ssoDiscoveryVersion.current) {
+      setSubmitLoading(false);
+      return true;
+    }
+    if (decision.kind !== "prompt") {
+      return false;
+    }
+    setSsoPrompt({
+      startUrl: decision.startUrl,
+      required: decision.required,
+      email: email.trim(),
+      resume: () => {
+        skippedSsoEmail.current = normalizedLoginEmail(email);
+        resume();
+      },
+    });
+    setSubmitLoading(false);
+    return true;
+  };
 
   const requestMagicCode = async (signup: boolean) => {
     const response = await fetch("/auth/magic-code/request", {
@@ -502,7 +578,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     }
 
     clearSignupPreference(signup);
-    setFormError(errorBody || "Failed to send code. Please try again.");
+    setFormError(errorBody || "Could not send the verification code. Try again.");
     setSubmitLoading(false);
   };
 
@@ -520,6 +596,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setSubmitLoading(true);
 
     try {
+      if (await promptForOrganizationSso(magicCodeEmail, isSignupMode, () => void handleMagicCodeRequest(e))) {
+        return;
+      }
       await requestMagicCode(isSignupMode);
     } catch {
       clearSignupPreference(isSignupMode);
@@ -611,6 +690,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setSubmitLoading(true);
 
     try {
+      if (await promptForOrganizationSso(loginEmail, false, () => void handleLoginSubmit(e))) {
+        return;
+      }
+
       const formData = new URLSearchParams();
       formData.append("email", loginEmail.trim());
       formData.append("password", loginPassword);
@@ -626,14 +709,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       });
 
       if (!response.ok) {
-        if (response.status === 403) {
-          const errorText = (await response.text()).trim();
-          setFormError(errorText || ACCOUNT_BLOCKED_MESSAGE);
-        } else if (response.status === 401) {
-          setFormError("Invalid email or password");
-        } else {
-          setFormError("Login failed. Please try again.");
-        }
+        setFormError(await passwordLoginError(response));
         setSubmitLoading(false);
         return;
       }
@@ -718,17 +794,22 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     if (showSignupClosedNotice) return "Signups are closed";
     if (showSignupWaitlist) return "SuperPlane Cloud";
     if (useMagicCodePrimary && magicCodeStep === "code") return "Check your email";
-    if (isSignupMode) return "Create your account";
+    if (isSignupMode) return "Sign up";
     return "Welcome to SuperPlane";
   };
 
   const getSubheading = () => {
     if (showSignupClosedNotice) return "New accounts are not available.";
     if (showSignupWaitlist) return "Join the waitlist for access.";
-    if (isSignupMode) return "Set up your account.";
-    if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a code to ${magicCodeEmail}`;
+    if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a verification code to ${magicCodeEmail}`;
+    if (isSignupMode) return "Sign up for SuperPlane.";
     return "Log in to continue";
   };
+
+  // Keep the loading return after all hooks so loading transitions preserve hook order.
+  if (isLoading) {
+    return <AuthLoadingScreen />;
+  }
 
   return (
     <LoginLayout
@@ -736,19 +817,17 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       subheading={getSubheading()}
       footer={showTermsDisclosure ? <SignUpTermsDisclosure /> : undefined}
     >
-      {configLoading && <p className="text-sm text-gray-500 dark:text-gray-400">Loading...</p>}
-
       {configError && (
         <div className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300">
           {configError}
         </div>
       )}
 
-      {!configLoading && showSignupWaitlist && <SignupWaitlist />}
-      {!configLoading && showSignupClosedNotice && <SignupClosedNotice />}
-      {!configLoading && isSignupDisabledReturn && (
-        <Button variant="outline" className="mt-4 w-full" asChild>
-          <a href={logoutHref}>Back to sign in</a>
+      {showSignupWaitlist && <SignupWaitlist />}
+      {showSignupClosedNotice && <SignupClosedNotice />}
+      {isSignupDisabledReturn && (
+        <Button type="button" variant="outline" className="mt-4 w-full" onClick={() => submitSignOut(safeRedirect)}>
+          Back to login
         </Button>
       )}
 
@@ -756,9 +835,41 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         <p className="text-sm text-gray-500 dark:text-gray-400">No login methods are configured.</p>
       )}
 
-      {showAuthMethods && visibleFormError && (
-        <div className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300">
+      {showAuthMethods && ssoPrompt && (
+        <div className="mb-4">
+          <SsoOrganizationPrompt
+            required={ssoPrompt.required}
+            onContinue={() => {
+              recordLastUsedLoginMethod("sso");
+              window.location.href = ssoStartHref(ssoPrompt.startUrl, ssoPrompt.email, redirectTarget);
+            }}
+            onUseAnother={() => {
+              const resume = ssoPrompt.resume;
+              setSsoPrompt(null);
+              resume();
+            }}
+          />
+        </div>
+      )}
+
+      {(showAuthMethods || isSignedInSsoError) && visibleFormError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300"
+        >
           {visibleFormError}
+        </div>
+      )}
+
+      {isSignedInSsoError && (
+        <div className="mb-4 space-y-3">
+          <p className="text-sm text-gray-600 dark:text-gray-400">Log out to use a different account.</p>
+          <Button type="button" variant="outline" className="w-full" onClick={() => submitSignOut()}>
+            Log out
+          </Button>
+          <Button className="w-full" asChild>
+            <a href="/">Try again</a>
+          </Button>
         </div>
       )}
 
@@ -773,7 +884,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
               required
               autoComplete="email"
               value={magicCodeEmail}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMagicCodeEmail(e.target.value)}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                setMagicCodeEmail(e.target.value);
+                clearOrganizationSsoChoice();
+              }}
             />
           </div>
 
@@ -781,7 +895,12 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             <ProductUpdatesOptIn checked={signupProductUpdatesOptIn} onCheckedChange={setSignupProductUpdatesOptIn} />
           )}
 
-          <LoadingButton type="submit" loading={submitLoading} loadingText="Sending code..." className="w-full">
+          <LoadingButton
+            type="submit"
+            loading={submitLoading}
+            loadingText="Sending verification code..."
+            className="w-full"
+          >
             Continue with email
           </LoadingButton>
         </form>
@@ -790,8 +909,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {showAuthMethods && useMagicCodePrimary && magicCodeStep === "code" && (
         <form onSubmit={handleMagicCodeVerify} className="space-y-4">
           <div className="space-y-2">
-            <Label>Code</Label>
+            <Label htmlFor="login-verification-code">Verification code</Label>
             <Input
+              id="login-verification-code"
               type="text"
               name="code"
               placeholder="Enter 6-digit code"
@@ -805,7 +925,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
           </div>
 
           <LoadingButton type="submit" loading={submitLoading} loadingText="Verifying..." className="w-full">
-            {isSignupMode ? "Create account" : "Sign in"}
+            {isSignupMode ? "Sign up" : "Log in"}
           </LoadingButton>
 
           <div className="text-center">
@@ -831,7 +951,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
               required
               autoComplete="email"
               value={loginEmail}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLoginEmail(e.target.value)}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                setLoginEmail(e.target.value);
+                clearOrganizationSsoChoice();
+              }}
             />
           </div>
 
@@ -851,7 +974,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
           <div>
             <LoadingButton type="submit" loading={submitLoading} loadingText="Logging in..." className="w-full">
-              Login
+              Log in
             </LoadingButton>
             {showLastUsedMethodHints && lastUsedMethod === "password" && <LastUsedHint label="email" />}
           </div>
@@ -930,7 +1053,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
           {signupEmailProofRequired && (
             <div className="space-y-2">
-              <Label htmlFor="signup-email-code">Email code</Label>
+              <Label htmlFor="signup-email-code">Verification code</Label>
               <Input
                 id="signup-email-code"
                 name="emailCode"
@@ -941,7 +1064,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
                 value={signupEmailCode}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSignupEmailCode(e.target.value)}
               />
-              <p className="text-sm text-gray-600 dark:text-gray-400">Enter the code sent to this email address.</p>
+              <p className="text-sm text-gray-600 dark:text-gray-400">
+                Enter the verification code sent to this email address.
+              </p>
             </div>
           )}
 
@@ -951,10 +1076,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             type="submit"
             disabled={!canSignup}
             loading={submitLoading}
-            loadingText={inviteToken && !signupEmailProofRequired ? "Sending code..." : "Creating account..."}
+            loadingText="Signing up..."
             className="w-full"
           >
-            Create account
+            Sign up
           </LoadingButton>
         </form>
       )}
@@ -969,7 +1094,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             }}
             className="login-secondary-action text-sm underline underline-offset-2"
           >
-            Sign in with password instead
+            Log in with password instead
           </button>
         </div>
       )}
@@ -984,7 +1109,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             }}
             className="login-secondary-action text-sm underline underline-offset-2"
           >
-            Sign in with email code instead
+            Log in with a verification code instead
           </button>
         </div>
       )}
@@ -1011,6 +1136,13 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
       {showAuthMethods && showProviderButtons && (!useMagicCodePrimary || magicCodeStep === "email") && (
         <div className={providerButtonsNeedTopSpacing ? "mt-4 space-y-3" : "space-y-3"}>
+          {authConfig.ssoEnabled && !isSignupMode && (
+            <ContinueWithSso
+              redirect={redirectTarget}
+              lastUsed={showLastUsedMethodHints && lastUsedMethod === "sso"}
+              onLastUsedHint="You used SSO to log in last time"
+            />
+          )}
           {activeProviders.map((provider) => (
             <div key={provider}>
               <Button variant="outline" className="w-full justify-center gap-2" asChild>
@@ -1061,7 +1193,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             to={`/signup${redirectQuery}`}
             className="font-medium text-gray-900 underline underline-offset-2 dark:text-gray-100"
           >
-            Create an account
+            Sign up
           </Link>
         </div>
       )}
@@ -1073,7 +1205,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             to={`/login${redirectQuery}`}
             className="font-medium text-gray-900 underline underline-offset-2 dark:text-gray-100"
           >
-            Sign in
+            Log in
           </Link>
         </div>
       )}

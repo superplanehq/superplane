@@ -9,6 +9,9 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automationspec"
+	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -30,6 +33,16 @@ func RunFactoryCustomAutomation(
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
 	db := database.DB(ctx)
+	if userID, ok := authentication.GetUserIdFromMetadata(ctx); ok {
+		users, err := models.FindUsersByIDsInOrganization(db, organizationID, []string{userID})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to record run initiator")
+		}
+		if len(users) == 1 {
+			db = db.WithContext(models.WithFactoryRunInitiator(db.Statement.Context, users[0]))
+		}
+	}
+
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
@@ -39,11 +52,14 @@ func RunFactoryCustomAutomation(
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
 	if strings.TrimSpace(req.GetWorkOrderId()) == "" {
-		return startScheduledCustomAutomation(db, canvas)
+		return startColumnCustomAutomation(db, canvas)
 	}
 	order, err := findWorkOrder(db, factory, req.GetWorkOrderId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
+	}
+	if canvas.ColumnKey != nil && strings.HasPrefix(*canvas.ColumnKey, "custom-") {
+		return startCustomStageAutomation(db, factory, canvas, order)
 	}
 	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
 	if err != nil {
@@ -60,14 +76,17 @@ func RunFactoryCustomAutomation(
 	if len(events) == 0 {
 		return nil, factoryErrorToStatus(errors.New("custom automation did not create a run"), "failed to run custom automation")
 	}
+	runIDs := make([]string, 0, len(events))
 	for _, event := range events {
+		runIDs = append(runIDs, event.RunID.String())
 		if err := messages.PublishCanvasEventCreatedMessage(event); err != nil {
 			log.WithError(err).Warnf("custom automation: failed to publish event %s", event.ID)
 		}
 	}
 	return &pb.RunFactoryCustomAutomationResponse{
-		RunId:   events[0].RunID.String(),
+		RunId:   runIDs[0],
 		EventId: events[0].ID.String(),
+		RunIds:  runIDs,
 	}, nil
 }
 
@@ -102,8 +121,7 @@ func StartAutomaticCustomAutomations(
 		if err != nil || models.FactoryAppTemplateID(version.Nodes) != models.FactoryAppTemplateCustomAutomationID {
 			continue
 		}
-		mode, err := customAutomationCanvasModeFromVersion(version)
-		if err != nil || mode != pb.FactoryCustomAutomation_START_MODE_AUTOMATIC {
+		if taskCustomAutomationEntryID(version, "automatic") == "" {
 			continue
 		}
 		events, err := startCustomAutomation(ctx, db, deps, factory, canvas, order, true)
@@ -166,10 +184,9 @@ func StartColumnLeaveCustomAutomations(
 	return nil
 }
 
-// startScheduledCustomAutomation starts the schedule chain. That chain creates a
-// task from the prompt result, so it does not need a task to already exist.
-func startScheduledCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.RunFactoryCustomAutomationResponse, error) {
-	if canvas.ColumnKey == nil || *canvas.ColumnKey != models.CanvasColumnKeyBacklog {
+// startColumnCustomAutomation runs a no-task manual trigger or a Backlog schedule.
+func startColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.RunFactoryCustomAutomationResponse, error) {
+	if canvas.ColumnKey == nil || !automationspec.Stage(*canvas.ColumnKey).SupportsBoardManual() {
 		return nil, factoryErrorToStatus(invalidArgument("This automation starts from a task."), "failed to run custom automation")
 	}
 	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
@@ -180,7 +197,7 @@ func startScheduledCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.Run
 		return emitColumnCustomAutomation(db, canvas, startID)
 	}
 	scheduleID := scheduledCustomAutomationTriggerID(version)
-	if scheduleID == "" {
+	if *canvas.ColumnKey != models.CanvasColumnKeyBacklog || scheduleID == "" {
 		return nil, factoryErrorToStatus(invalidArgument("This automation starts from a task."), "failed to run custom automation")
 	}
 	trigger, err := models.FindCanvasNode(db, canvas.ID, scheduleID)
@@ -205,6 +222,7 @@ func startScheduledCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.Run
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
@@ -213,7 +231,14 @@ func columnStartTriggerID(version *models.CanvasVersion) string {
 		return ""
 	}
 	for _, node := range version.Nodes {
-		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "start" {
+		if node.Type != models.NodeTypeTrigger || node.ComponentName() != "start" || node.ErrorMessage != nil {
+			continue
+		}
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if !triggerMetadataHasMode(template, "manual") {
+			continue
+		}
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
 			return node.ID
 		}
 	}
@@ -224,6 +249,9 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	trigger, err := models.FindCanvasNode(db, canvas.ID, triggerID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
+	}
+	if trigger.State != models.CanvasNodeStateReady {
+		return nil, grpcerrors.FailedPrecondition(nil, "The board trigger is not ready to start a run.")
 	}
 	var created []models.CanvasEvent
 	events := contexts.NewEventContext(db, trigger, nil, func(newEvents []models.CanvasEvent) {
@@ -242,12 +270,23 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
-func taskCustomAutomationTriggerID(version *models.CanvasVersion) string {
+func taskCustomAutomationEntryID(version *models.CanvasVersion, mode string) string {
+	if version == nil {
+		return ""
+	}
 	for _, node := range version.Nodes {
-		if node.Type == models.NodeTypeTrigger && node.ComponentName() != "schedule" {
+		if node.Type != models.NodeTypeTrigger || (node.ComponentName() != "github.onPullRequest" && node.ComponentName() != "bitbucket.onPullRequest") {
+			continue
+		}
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if mode != "" && !triggerMetadataHasMode(template, mode) {
+			continue
+		}
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
 			return node.ID
 		}
 	}
@@ -255,12 +294,11 @@ func taskCustomAutomationTriggerID(version *models.CanvasVersion) string {
 }
 
 func scheduledCustomAutomationTriggerID(version *models.CanvasVersion) string {
-	connected := map[string]bool{}
-	for _, edge := range version.Edges {
-		connected[edge.SourceID] = true
+	if version == nil {
+		return ""
 	}
 	for _, node := range version.Nodes {
-		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "schedule" && connected[node.ID] {
+		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "schedule" && models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
 			return node.ID
 		}
 	}
@@ -279,6 +317,9 @@ func startCustomAutomation(
 	column := ""
 	if canvas.ColumnKey != nil {
 		column = *canvas.ColumnKey
+	}
+	if strings.HasPrefix(column, "custom-") {
+		return nil, grpcFailedPrecondition("Start this automation through the task stage action.")
 	}
 	if column == models.CanvasColumnKeyBacklog {
 		event, err := contexts.StartBacklogCustomAutomation(db, factory, canvas, order, automatic)
@@ -314,7 +355,15 @@ func startCustomAutomation(
 	if err != nil {
 		return nil, err
 	}
-	trigger, err := models.FindCanvasNode(db, canvas.ID, taskCustomAutomationTriggerID(version))
+	mode := "manual"
+	if automatic {
+		mode = "automatic"
+	}
+	triggerID := taskCustomAutomationEntryID(version, mode)
+	if triggerID == "" {
+		return nil, grpcFailedPrecondition("The automation has no matching task trigger.")
+	}
+	trigger, err := models.FindCanvasNode(db, canvas.ID, triggerID)
 	if err != nil {
 		return nil, err
 	}
@@ -360,6 +409,34 @@ func startCustomAutomation(
 		return nil, err
 	}
 	return events, nil
+}
+
+func startCustomStageAutomation(db *gorm.DB, factory *models.Factory, canvas *models.Canvas, order *models.FactoryWorkOrder) (*pb.RunFactoryCustomAutomationResponse, error) {
+	var result *models.FactoryLineStepResult
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockFactoryWorkOrder(tx, order.ID); err != nil {
+			return err
+		}
+		current, err := factory.FindWorkOrder(tx, order.ID)
+		if err != nil {
+			return err
+		}
+		result, err = current.StartCustomStageAutomation(tx, canvas.ID, *canvas.ColumnKey)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(grpcFailedPrecondition(err.Error()), "failed to run custom automation")
+	}
+	publishDispatchedWorkOrder(log.WithField("order_id", order.ID), factory.OrganizationID, factory.ID, order, nil, order.State, []*models.FactoryLineStepResult{result})
+	response := &pb.RunFactoryCustomAutomationResponse{}
+	if result != nil && result.Run != nil {
+		response.RunId = result.Run.ID.String()
+		response.RunIds = []string{response.RunId}
+	}
+	if result != nil && result.QueueItem != nil {
+		response.QueueItemId = result.QueueItem.ID.String()
+	}
+	return response, nil
 }
 
 type customAutomationStart struct {
@@ -488,11 +565,7 @@ func bitbucketCustomAutomationEventData(
 			"title":       pullRequest.Title,
 			"state":       pullRequest.State,
 		},
-		"workOrder": map[string]any{
-			"id":          order.ID.String(),
-			"title":       order.Title,
-			"description": order.Description,
-		},
+		"workOrder": verifyTaskPayload(order),
 	}
 }
 
@@ -541,6 +614,12 @@ func customAutomationCanvasModeFromVersion(version *models.CanvasVersion) (pb.Fa
 			found = pb.FactoryCustomAutomation_START_MODE_MANUAL
 			continue
 		}
+		if triggerMetadataHasMode(template, "webhook") {
+			if found == pb.FactoryCustomAutomation_START_MODE_UNSPECIFIED {
+				found = pb.FactoryCustomAutomation_START_MODE_WEBHOOK
+			}
+			continue
+		}
 		if found != pb.FactoryCustomAutomation_START_MODE_MANUAL && found != pb.FactoryCustomAutomation_START_MODE_ON_LEAVE {
 			found = pb.FactoryCustomAutomation_START_MODE_SCHEDULED
 		}
@@ -555,21 +634,20 @@ func customAutomationAllowsManualStart(version *models.CanvasVersion) bool {
 	if version == nil {
 		return false
 	}
-	sawManual := false
 	for i := range version.Nodes {
 		node := version.Nodes[i]
-		if node.Type != models.NodeTypeTrigger {
+		if node.Type != models.NodeTypeTrigger || node.ComponentName() == "start" || node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName {
 			continue
 		}
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-		if runsOnTask, ok := template["runsOnTask"].(bool); ok && !runsOnTask {
-			return false
+		if !triggerMetadataHasMode(template, "manual") {
+			continue
 		}
-		if triggerMetadataHasMode(template, "manual") {
-			sawManual = true
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
+			return true
 		}
 	}
-	return sawManual
+	return false
 }
 
 func triggerMetadataHasMode(template map[string]any, mode string) bool {
@@ -586,4 +664,10 @@ func triggerMetadataHasMode(template map[string]any, mode string) bool {
 
 func grpcFailedPrecondition(message string) error {
 	return grpcerrors.FailedPrecondition(errors.New(message), message)
+}
+
+func verifyTaskPayload(order *models.FactoryWorkOrder) map[string]any {
+	task := map[string]any{"id": order.ID.String(), "title": order.Title, "description": order.Description}
+	order.AddLabelsToPayload(task)
+	return task
 }

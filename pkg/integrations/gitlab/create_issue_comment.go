@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -136,26 +135,22 @@ func (c *CreateIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssueComment) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.createIssueComment", c.perform)
+}
+
+func (c *CreateIssueComment) perform(ctx core.ActionCallContext) (any, error) {
 	var config CreateIssueCommentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	note, err := client.CreateIssueNote(context.Background(), config.Project, config.IssueIID, &CreateNoteRequest{Body: config.Body})
-	if err != nil {
-		return fmt.Errorf("failed to create issue comment: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.createIssueComment",
-		[]any{note},
-	)
+	note, err := client.CreateIssueNote(ctx.Context, config.Project, config.IssueIID, &CreateNoteRequest{Body: config.Body})
+	return describeGitLabResult(note, err, "create issue comment")
 }
 
 func (c *CreateIssueComment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

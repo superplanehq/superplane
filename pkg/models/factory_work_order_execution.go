@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -290,6 +291,10 @@ func (e *FactoryWorkOrderExecution) RecordFinished(tx *gorm.DB, result string) e
 // information now lives on the parent FactoryWorkOrderLineDispatch instead
 // of being joined/serialized per execution.
 type FactoryWorkOrderExecutionRecord struct {
+	CursorChoices  map[string]CursorChoice `gorm:"serializer:json"`
+	ExecutedModels []string                `gorm:"-"`
+	UsageMeasured  bool                    `gorm:"-"`
+	UsagePartial   bool                    `gorm:"-"`
 	FactoryWorkOrderExecution
 	CanvasID   *uuid.UUID
 	CanvasName string
@@ -316,7 +321,8 @@ func ListFactoryWorkOrderExecutionsByLineDispatchIDs(
 			c.id AS canvas_id,
 			COALESCE(c.name, '') AS canvas_name,
 			COALESCE(r.state, '') AS run_state,
-			COALESCE(r.result, '') AS run_result
+			COALESCE(r.result, '') AS run_result,
+			r.factory_context->'cursorChoices' AS cursor_choices
 		`).
 		Joins("LEFT JOIN workflow_runs r ON r.id = e.run_id").
 		Joins("LEFT JOIN workflows c ON c.id = r.workflow_id").
@@ -329,6 +335,9 @@ func ListFactoryWorkOrderExecutionsByLineDispatchIDs(
 		return nil, err
 	}
 
+	if err := loadCursorExecutionResults(tx, records); err != nil {
+		return nil, err
+	}
 	for _, record := range records {
 		result[record.LineDispatchID] = append(result[record.LineDispatchID], record)
 	}
@@ -336,7 +345,67 @@ func ListFactoryWorkOrderExecutionsByLineDispatchIDs(
 	return result, nil
 }
 
+const CursorResultKey = "cursorResult"
+
+type CursorExecutionResult struct {
+	Model         string `json:"model,omitempty"`
+	UsageMeasured bool   `json:"usageMeasured"`
+	UsagePartial  bool   `json:"usagePartial,omitempty"`
+	TotalTokens   int64  `json:"totalTokens"`
+	FailureReason string `json:"failureReason,omitempty"`
+}
+
+func loadCursorExecutionResults(tx *gorm.DB, records []FactoryWorkOrderExecutionRecord) error {
+	runs := map[uuid.UUID]*FactoryWorkOrderExecutionRecord{}
+	for i := range records {
+		if records[i].RunID != nil {
+			runs[*records[i].RunID] = &records[i]
+		}
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	var rows []struct {
+		RunID uuid.UUID
+		Facts datatypes.JSONType[CursorExecutionResult]
+	}
+	err := tx.Table("workflow_node_executions").Select("run_id, metadata->? AS facts", CursorResultKey).
+		Where("run_id IN ? AND metadata->? IS NOT NULL AND metadata->? IS NOT NULL", slices.Collect(maps.Keys(runs)), CursorFundingOwnerKey, CursorResultKey).
+		Order("created_at,id").Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	totals := map[uuid.UUID]int64{}
+	for _, row := range rows {
+		facts := row.Facts.Data()
+		record := runs[row.RunID]
+		if facts.Model != "" && !slices.Contains(record.ExecutedModels, facts.Model) {
+			record.ExecutedModels = append(record.ExecutedModels, facts.Model)
+		}
+		record.UsageMeasured = record.UsageMeasured || facts.UsageMeasured
+		record.UsagePartial = record.UsagePartial || facts.UsagePartial || !facts.UsageMeasured
+		totals[row.RunID] += facts.TotalTokens
+		if facts.FailureReason != "" {
+			record.FailureReason = &facts.FailureReason
+		}
+	}
+	for id, total := range totals {
+		record := runs[id]
+		record.UsagePartial = record.UsagePartial && record.UsageMeasured
+		if record.TotalTokens == 0 {
+			record.TotalTokens = total
+		}
+	}
+	return nil
+}
+
 func factoryWorkOrderRunInput(tx *gorm.DB, order *FactoryWorkOrder) (map[string]any, error) {
+	// Dispatch can reload the task under a lock without its associations.
+	if order.Labels == nil {
+		if err := loadTaskLabels(tx, order); err != nil {
+			return nil, err
+		}
+	}
 	workOrder := map[string]any{
 		"id":          order.ID.String(),
 		"title":       order.Title,
@@ -344,6 +413,7 @@ func factoryWorkOrderRunInput(tx *gorm.DB, order *FactoryWorkOrder) (map[string]
 		"factory_id":  order.FactoryID.String(),
 	}
 
+	order.AddLabelsToPayload(workOrder)
 	if order.SourceRunID != nil {
 		rootEvent, err := FindRootEventForRun(tx, *order.SourceRunID)
 		if err != nil {

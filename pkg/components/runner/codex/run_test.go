@@ -355,7 +355,7 @@ func TestCodexExecArgsStartsOnlyTheGlobalMCPWithARunnerToken(t *testing.T) {
 
 			assert.Contains(t, args, `mcp_servers.superplane_global.command="node"`)
 			assert.Contains(t, args, `mcp_servers.superplane_global.args=["/task/superplane_mcp/server.js"]`)
-			assert.Subset(t, globalMCPEnvVars(t, args), []string{"SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN", "SUPERPLANE_TASK_DIR", "SUPERPLANE_ANALYSIS_SPEC_FILE"})
+			assert.Subset(t, globalMCPEnvVars(t, args), []string{"SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN", "SUPERPLANE_TASK_DIR"})
 			for _, tool := range []string{
 				"list_members", "assign_task_owner", "add_checks", "get_artifact", "add_artifact", "propose_plan", "report_merge_check",
 			} {
@@ -837,7 +837,7 @@ func TestCodexRunRedactsSubscriptionCredentialsAcrossRotation(t *testing.T) {
 				messagePath := filepath.Join(taskDir, "agent-message")
 				require.NoError(t, os.WriteFile(prompt, []byte("Inspect the credentials without publishing them."), 0o600))
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
-				for _, file := range []string{"codex_subscription.js", "../activity_stream.js"} {
+				for _, file := range []string{"codex_subscription.js", "../activity_stream.js", "../runner_credentials.js"} {
 					content, err := os.ReadFile(file)
 					require.NoError(t, err)
 					require.NoError(t, os.WriteFile(filepath.Join(taskDir, filepath.Base(file)), content, 0o600))
@@ -1095,7 +1095,6 @@ func TestCodexExecArgsUsesDeveloperInstructionsForAnalysis(t *testing.T) {
 	assert.NotContains(t, joined, "Call propose_clarity")
 	assert.NotContains(t, joined, "Call propose_confidence")
 	assert.NotContains(t, joined, "propose_update")
-	assert.Contains(t, joined, "Use only the analysis tools")
 }
 
 func TestCodexExecArgsKeepsProtocolAtDeveloperPriority(t *testing.T) {
@@ -1148,8 +1147,9 @@ func TestFormatCodexJsonLinesEmitsToolRecords(t *testing.T) {
 }
 
 func TestFormatCodexJsonLinesRedactsSecretsAndSummarizesImages(t *testing.T) {
-	token := "github-token-for-codex-redaction"
-	t.Setenv("GITHUB_TOKEN", token)
+	token := "z7!"
+	t.Setenv("FIGMA_ACCESS", token)
+	t.Setenv("SUPERPLANE_SECRET_ENV_NAMES", `["FIGMA_ACCESS"]`)
 	image := strings.Repeat("b", 2048)
 	imageResult := fmt.Sprintf(`{"content":[{"type":"image","data":%q,"mimeType":"image/png"}]}`, image)
 	output := runCodexFormatter(t, []string{

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
 
 import {
   FACTORY_SETTINGS_NAV_GROUPS,
@@ -7,6 +9,20 @@ import {
   filterFactorySettingsNavGroupsByPermission,
   omitFactorySettingsBillingItem,
 } from "./settingsNavItems";
+
+describe("subscription settings icons", () => {
+  it("gives Claude Code its own icon instead of reusing the Codex one", () => {
+    const items = FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
+    const codex = items.find((item) => item.id === "account-codex-usage");
+    const claude = items.find((item) => item.id === "account-claude-code");
+    if (!codex || !claude) throw new Error("Missing subscription settings items");
+    const codexLogo = render(createElement(codex.Icon)).container.querySelector("img")?.getAttribute("src");
+    const claudeLogo = render(createElement(claude.Icon)).container.querySelector("img")?.getAttribute("src");
+    expect(codexLogo).toBeTruthy();
+    expect(claudeLogo).toBeTruthy();
+    expect(claudeLogo).not.toBe(codexLogo);
+  });
+});
 
 describe("factorySettingsRouteFromPathname", () => {
   it("reads a canonical scoped settings route", () => {
@@ -46,17 +62,26 @@ describe("factorySettingsRouteFromPathname", () => {
 
 describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
   it("contains only the approved settings in display order", () => {
-    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual(["Account", "Workspace", "Organization"]);
+    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual([
+      "Account",
+      "Subscriptions",
+      "Workspace",
+      "Organization",
+    ]);
     expect(FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.label))).toEqual([
       "Account",
       "Notifications",
       "Codex",
+      "Claude Code",
+      "Grok Build",
       "General",
       "Models",
       "MCP Server",
+      "Webhooks",
       "Usage",
       "General",
       "Members",
+      "Single Sign-On",
       "Fleets",
       "Integrations",
       "Model status",
@@ -65,6 +90,22 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Billing",
       "Spending",
     ]);
+  });
+});
+
+describe("Subscriptions group", () => {
+  it("sits below Account and keeps the provider URLs", () => {
+    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.id).slice(0, 2)).toEqual(["account", "subscriptions"]);
+    const subscriptions = FACTORY_SETTINGS_NAV_GROUPS.find((group) => group.id === "subscriptions");
+    expect(subscriptions?.items.map((item) => `${item.scope}/${item.section}`)).toEqual([
+      "account/codex-usage",
+      "account/claude-code",
+      "account/cursor",
+    ]);
+    expect(factorySettingsRouteFromPathname("/org/workspaces/RF/settings/account/codex-usage")?.id).toBe(
+      "account-codex-usage",
+    );
+    expect(factorySettingsRouteFromPathname("/org/workspaces/RF/settings/account/cursor")?.id).toBe("account-cursor");
   });
 });
 
@@ -93,6 +134,7 @@ describe("filterFactorySettingsNavGroups", () => {
       "workspace-general",
       "workspace-models",
       "workspace-superplane-mcp-server",
+      "workspace-webhooks",
       "workspace-usage",
     ]);
   });
@@ -136,7 +178,7 @@ describe("filterFactorySettingsNavGroupsByPermission", () => {
       (resource, action) => resource === "org" && action === "read",
       false,
     );
-    expect(filtered.map((group) => group.id)).toEqual(["account", "workspace", "organization"]);
+    expect(filtered.map((group) => group.id)).toEqual(["account", "subscriptions", "workspace", "organization"]);
     expect(filtered.find((group) => group.id === "workspace")?.items.map((item) => item.id)).toEqual([
       "workspace-usage",
     ]);

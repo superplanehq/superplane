@@ -18,9 +18,11 @@ func init() {
 type CreateWorkOrder struct{}
 
 type CreateWorkOrderConfiguration struct {
-	DefaultOwnerID string `json:"defaultOwnerId" mapstructure:"defaultOwnerId"`
-	Title          string `json:"title" mapstructure:"title"`
-	Description    string `json:"description" mapstructure:"description"`
+	Labels         []string `json:"labels" mapstructure:"labels"`
+	DefaultOwnerID string   `json:"defaultOwnerId" mapstructure:"defaultOwnerId"`
+	Title          string   `json:"title" mapstructure:"title"`
+	Description    string   `json:"description" mapstructure:"description"`
+	OriginURL      string   `json:"originUrl" mapstructure:"originUrl"`
 }
 
 func (c *CreateWorkOrder) Name() string {
@@ -87,6 +89,20 @@ func (c *CreateWorkOrder) Configuration() []configuration.Field {
 			Type:        configuration.FieldTypeString,
 			Required:    false,
 		},
+		{
+			Name:        "labels",
+			Label:       "Labels",
+			Description: "Apply these labels to the new task. New names create workspace labels.",
+			Type:        configuration.FieldTypeList,
+			TypeOptions: &configuration.TypeOptions{List: &configuration.ListTypeOptions{ItemLabel: "Label", ItemDefinition: &configuration.ListItemDefinition{Type: configuration.FieldTypeString}}},
+		},
+		{
+			Name:        "originUrl",
+			Label:       "Source link",
+			Description: "Link to the item that the task comes from. A task with the same link is not created again.",
+			Type:        configuration.FieldTypeString,
+			Required:    false,
+		},
 	}
 }
 
@@ -97,9 +113,11 @@ func (c *CreateWorkOrder) Execute(ctx core.ExecutionContext) error {
 	}
 
 	workOrder, created, err := ctx.Factory.CreateWorkOrder(core.WorkOrderParams{
+		Labels:         config.Labels,
 		DefaultOwnerID: config.DefaultOwnerID,
 		Title:          config.Title,
 		Description:    config.Description,
+		OriginURL:      config.OriginURL,
 	})
 	if err != nil {
 		return err

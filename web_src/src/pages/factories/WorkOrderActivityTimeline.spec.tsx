@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderEvent } from "@/api-client";
 
+const { labels } = vi.hoisted(() => ({ labels: { enabled: false } }));
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => labels.enabled }));
+
 vi.mock("@/hooks/useOrganizationData", () => ({
   useOrganizationUsers: () => ({ data: [] }),
 }));
@@ -47,6 +50,18 @@ function renderTimeline(
     </MemoryRouter>,
   );
 }
+
+describe("WorkOrderActivityTimeline task labels", () => {
+  it.each([true, false])("keeps label history behind the organization flag enabled=%s", (enabled) => {
+    labels.enabled = enabled;
+    renderTimeline(undefined, [
+      PULL_REQUEST_ADDED_EVENT,
+      { type: "order.labels.updated", event: { added: [{ name: "Security" }] } },
+    ]);
+    expect(Boolean(screen.queryByText(/Security/))).toBe(enabled);
+    expect(screen.getByRole("link")).toHaveTextContent("#42");
+  });
+});
 
 describe("WorkOrderActivityTimeline pull request chip", () => {
   it("renders the event's own snapshot when no live pull request data is provided", () => {
@@ -108,4 +123,15 @@ describe("WorkOrderActivityTimeline owner assignment", () => {
     expect(screen.queryByText("SuperPlane")).not.toBeInTheDocument();
     expect(screen.queryByText("Ignored reason.")).not.toBeInTheDocument();
   });
+});
+
+it("shows an improvement in Correctness across historical check reports", () => {
+  const { container } = renderTimeline(undefined, [
+    {
+      type: "order.check.reported",
+      timestamp: "2026-08-01T12:00:00.000Z",
+      event: { check: { key: "drift-review", name: "Drift", previousScore: 4, score: 1, maxScore: 5 } },
+    },
+  ]);
+  expect(container).toHaveTextContent("re-scored Correctness: 2 → 5/5");
 });

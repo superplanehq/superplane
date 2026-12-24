@@ -45,9 +45,18 @@ type ToolResult struct {
 }
 
 type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string           `json:"name"`
+	Title       string           `json:"title"`
+	Description string           `json:"description"`
+	InputSchema map[string]any   `json:"inputSchema"`
+	Annotations *ToolAnnotations `json:"annotations"`
+}
+
+type ToolAnnotations struct {
+	Title           string `json:"title"`
+	ReadOnlyHint    bool   `json:"readOnlyHint"`
+	DestructiveHint bool   `json:"destructiveHint"`
+	OpenWorldHint   bool   `json:"openWorldHint"`
 }
 
 func ParseJSONRPC(body io.Reader) (*JSONRPCRequest, error) {
@@ -83,7 +92,7 @@ func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, 
 	case "ping":
 		return rpcResult(message.ID, map[string]any{})
 	case "tools/list":
-		return rpcResult(message.ID, map[string]any{"tools": Tools()})
+		return rpcResult(message.ID, map[string]any{"tools": Tools(claims != nil && TaskLabelsEnabled(claims.OrgID))})
 	case "tools/call":
 		return callTool(ctx, runtime, claims, message)
 	case "resources/list":
@@ -101,7 +110,7 @@ func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, 
 }
 
 func initializeResult(params json.RawMessage) map[string]any {
-	version := "2024-11-05"
+	version := slices.Max(supportedProtocolVersions)
 	var parsed struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}

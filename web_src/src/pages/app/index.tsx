@@ -27,6 +27,7 @@ import {
   renderCanvasVersionsSidebarPanel,
 } from "@/pages/app/canvasToolSidebarPanelContent";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useCanEditCanvasDraft } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useComponents } from "@/hooks/useComponentData";
 import {
   canvasKeys,
@@ -213,10 +214,6 @@ function getCanvasVersionEditPermissionState({
     canStageCanvasVersion: true,
     tooltip: undefined,
   };
-}
-
-function canEditCanvasDraftVersion(canUpdateCanvas: boolean, canAct: (resource: string, action: string) => boolean) {
-  return canUpdateCanvas || canAct("canvases", "update_version");
 }
 
 function whenAllowed<T>(allowed: boolean, value: T): T | undefined {
@@ -630,7 +627,7 @@ export function AppPage({
   const createCanvasMemoryNamespace = useCreateCanvasMemoryNamespace(canvasId!);
   const updateCanvasMemoryNamespace = useUpdateCanvasMemoryNamespace(canvasId!);
   const canUpdateCanvas = canAct("canvases", "update");
-  const canEditCanvasDraft = canEditCanvasDraftVersion(canUpdateCanvas, canAct);
+  const canEditCanvasDraft = useCanEditCanvasDraft(canUpdateCanvas, canAct);
   usePageTitle([canvas?.metadata?.name || "Canvas"]);
   const [canvasDeletedRemotely, setCanvasDeletedRemotely] = useState(false);
   const [remoteCanvasUpdatePending, setRemoteCanvasUpdatePending] = useState(false);

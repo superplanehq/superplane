@@ -94,8 +94,10 @@ type FactoryWorkOrder struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 
-	CreatedBy *User                      `gorm:"foreignKey:CreatedByID"`
-	Assignees []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
+	CreatedBy      *User                      `gorm:"foreignKey:CreatedByID"`
+	LabelsRevision int64                      `gorm:"->"`
+	Labels         []FactoryTaskLabel         `gorm:"-"`
+	Assignees      []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
 }
 
 func (FactoryWorkOrder) TableName() string {
@@ -183,6 +185,19 @@ func (o *FactoryWorkOrder) SetRefinementModel(tx *gorm.DB, model string) error {
 	}
 	var selected *string
 	if model != "" {
+		provider, err := o.SubscriptionProvider(tx)
+		if err != nil {
+			return err
+		}
+		if provider == SubscriptionProviderCursor {
+			owner, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
+			if err != nil {
+				return err
+			}
+			if _, err := ResolveFactorySubscriptionModel(tx, provider, o.OrganizationID, o.FactoryID, owner, model); err != nil {
+				return err
+			}
+		}
 		selected = &model
 	}
 	if err := tx.Model(o).Omit(clause.Associations).Update("refinement_model", selected).Error; err != nil {
@@ -240,6 +255,9 @@ func FindUnscopedWorkOrder(db *gorm.DB, id uuid.UUID) (*FactoryWorkOrder, error)
 	var order FactoryWorkOrder
 	err := db.Where("id = ?", id).First(&order).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := loadTaskLabels(db, &order); err != nil {
 		return nil, err
 	}
 	return &order, nil
@@ -316,7 +334,8 @@ func ResolveFactoryWorkOrderCreatorAutomations(
 			AppID:  run.WorkflowID,
 			NodeID: run.NodeID,
 		}
-		ref.AppName = canvasesByID[run.WorkflowID]
+		ref.AppName = canvasesByID[run.WorkflowID].Name
+		ref.TemplateID = canvasesByID[run.WorkflowID].TemplateID
 		ref.NodeName = nodesByKey[creatorAutomationNodeKey{CanvasID: run.WorkflowID, NodeID: run.NodeID}]
 
 		for _, orderID := range orderIDsByRunID[run.ID] {
@@ -621,11 +640,15 @@ func (o *FactoryWorkOrder) ClearAutoStart(tx *gorm.DB) (bool, error) {
 
 func (o *FactoryWorkOrder) LockForUpdate(tx *gorm.DB) error {
 	var locked FactoryWorkOrder
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", o.ID).
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", o.ID).
 		First(&locked).
 		Error
 	if err != nil {
+		return err
+	}
+	if o.Labels == nil {
+		locked.LabelsRevision = 0
+	} else if err := loadTaskLabels(tx, &locked); err != nil {
 		return err
 	}
 	*o = locked
@@ -655,7 +678,7 @@ func (o *FactoryWorkOrder) TransitionOnDispatch(tx *gorm.DB, actor *uuid.UUID) e
 // assigned. Used when someone takes part in refining a draft: a reply in the
 // chat makes them an owner.
 func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid.UUID) (bool, error) {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return false, err
 	}
@@ -675,7 +698,7 @@ func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid
 }
 
 func (o *FactoryWorkOrder) assignStarterIfUnassigned(tx *gorm.DB, actor uuid.UUID) error {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return err
 	}
@@ -701,6 +724,10 @@ func (o *FactoryWorkOrder) ReplaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID
 }
 
 func (o *FactoryWorkOrder) replaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID) error {
+	// Credential admission locks the work order before reading its assignees.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&FactoryWorkOrder{}, "id = ?", o.ID).Error; err != nil {
+		return err
+	}
 	if err := tx.Where("work_order_id = ?", o.ID).Delete(&FactoryWorkOrderAssignee{}).Error; err != nil {
 		return err
 	}
@@ -737,8 +764,17 @@ func (o *FactoryWorkOrder) ListAssignees(tx *gorm.DB) ([]FactoryWorkOrderAssigne
 	return assignees, nil
 }
 
+func (o *FactoryWorkOrder) visibleEvents(tx *gorm.DB) *gorm.DB {
+	query := tx.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ?", o.ID)
+	// Exclude label events before the page limit and count when labels are unavailable.
+	if o.Labels == nil {
+		return query.Where("type <> ?", factory.EventTypeOrderLabelsUpdated)
+	}
+	return query
+}
+
 func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time) ([]FactoryWorkOrderEvent, error) {
-	query := tx.Where("work_order_id = ?", o.ID)
+	query := o.visibleEvents(tx)
 
 	if limit > 0 {
 		query = query.Limit(limit)
@@ -764,11 +800,7 @@ func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time)
 func (o *FactoryWorkOrder) CountEvents(tx *gorm.DB) (int64, error) {
 	var count int64
 
-	err := tx.
-		Model(&FactoryWorkOrderEvent{}).
-		Where("work_order_id = ?", o.ID).
-		Count(&count).
-		Error
+	err := o.visibleEvents(tx).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
@@ -957,20 +989,25 @@ func (o *FactoryWorkOrder) updateAssigneesWithStart(tx *gorm.DB, assigneeIDs []u
 }
 
 func (o *FactoryWorkOrder) recordEvent(tx *gorm.DB, eventType string, payload any) error {
-	jsonData, err := json.Marshal(payload)
+	event, err := newWorkOrderEvent(o.ID, eventType, payload)
 	if err != nil {
 		return err
 	}
+	return tx.Create(event).Error
+}
 
-	event := &FactoryWorkOrderEvent{
+func newWorkOrderEvent(orderID uuid.UUID, eventType string, payload any) (*FactoryWorkOrderEvent, error) {
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &FactoryWorkOrderEvent{
 		ID:          uuid.New(),
-		WorkOrderID: o.ID,
+		WorkOrderID: orderID,
 		Type:        eventType,
 		Data:        datatypes.JSON(jsonData),
 		CreatedAt:   time.Now(),
-	}
-
-	return tx.Create(event).Error
+	}, nil
 }
 
 // IsValidWorkOrderCommentAuthorKind reports whether the given author kind is
@@ -1036,15 +1073,28 @@ func collectCreatorAutomationKeys(runs []CanvasRun) ([]uuid.UUID, []creatorAutom
 	return canvasIDs, nodeKeys
 }
 
-func loadCreatorAutomationCanvases(tx *gorm.DB, canvasIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+type creatorAutomationCanvas struct {
+	Name       string
+	TemplateID string
+}
+
+func loadCreatorAutomationCanvases(tx *gorm.DB, canvasIDs []uuid.UUID) (map[uuid.UUID]creatorAutomationCanvas, error) {
 	var canvases []Canvas
 	if err := tx.Unscoped().Where("id IN ?", canvasIDs).Find(&canvases).Error; err != nil {
 		return nil, err
 	}
+	versions, err := FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return nil, err
+	}
 
-	result := make(map[uuid.UUID]string, len(canvases))
+	result := make(map[uuid.UUID]creatorAutomationCanvas, len(canvases))
 	for i := range canvases {
-		result[canvases[i].ID] = canvases[i].Name
+		canvas := creatorAutomationCanvas{Name: canvases[i].Name}
+		if version := versions[canvases[i].ID]; version != nil {
+			canvas.TemplateID = FactoryAppTemplateID(version.Nodes)
+		}
+		result[canvases[i].ID] = canvas
 	}
 	return result, nil
 }

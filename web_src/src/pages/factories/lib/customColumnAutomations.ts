@@ -11,11 +11,12 @@ export type ColumnAutomationApp = {
   id?: string;
   name?: string;
   columnKey?: string;
+  displayColumnKey?: string;
   templateId?: string;
   customAutomationMode?: CustomAutomationMode;
   customAutomationIcon?: string;
   customAutomationCronExpression?: string;
-  customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string }>;
+  customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>;
   customAutomationRunsOnTask?: boolean;
 };
 
@@ -49,6 +50,7 @@ export function customColumnAutomations(
         runningCount: runningCountForApp(id, workOrders),
         catalogId: columnKey === "backlog" ? "scheduled-intake" : CUSTOM_CATALOG_ID,
         canvasId: id,
+        columnKey,
       },
     ];
   });
@@ -70,8 +72,6 @@ export function firstPhaseAutomations(
   if (key !== "phase-0") {
     return steps;
   }
-  return [
-    ...steps,
-    ...customColumnAutomations(input.apps ?? [], "implement", workOrders, new Set(), runningCountForApp),
-  ];
+  const skip = new Set(steps.flatMap((automation) => (automation.canvasId ? [automation.canvasId] : [])));
+  return [...steps, ...customColumnAutomations(input.apps ?? [], "implement", workOrders, skip, runningCountForApp)];
 }

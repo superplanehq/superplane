@@ -1,8 +1,11 @@
 import type { FactoriesFactoryLine } from "@/api-client";
+import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/date";
 import { Link } from "react-router";
 import { workOrderOpenPath } from "../lib/factoryPagePaths";
+import { taskLabelNames } from "../lib/taskLabels";
+import { TaskLabelBadges } from "./TaskLabelBadges";
 import { groupWorkOrderEntriesByLane, type WorkOrderListEntry } from "../lib/workOrderListModel";
 import { WORK_ORDER_BOARD_LANES, getWorkOrderDisplayStatusMeta } from "../lib/workOrderProgress";
 import { WorkOrderLineStep } from "./WorkOrderLineStep";
@@ -27,6 +30,7 @@ interface WorkOrdersListViewProps {
  * users have a single mental model across layouts.
  */
 export function WorkOrdersListView(props: WorkOrdersListViewProps) {
+  const showLabels = useTaskLabelsEnabled(props.organizationId);
   const grouped = groupWorkOrderEntriesByLane(props.entries);
   return (
     <div className="flex flex-col gap-4" data-testid="work-orders-list">
@@ -46,7 +50,7 @@ export function WorkOrdersListView(props: WorkOrdersListViewProps) {
             <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
               {laneEntries.map((entry) => (
                 <li key={entry.id}>
-                  <ListRow entry={entry} {...props} />
+                  <ListRow entry={entry} showLabels={showLabels} {...props} />
                 </li>
               ))}
             </ul>
@@ -58,6 +62,7 @@ export function WorkOrdersListView(props: WorkOrdersListViewProps) {
 }
 
 function ListRow({
+  showLabels,
   entry,
   organizationId,
   factoryKey,
@@ -68,14 +73,16 @@ function ListRow({
   isAssigneesSaving,
   onDispatch,
   onAssigneesSave,
-}: WorkOrdersListViewProps & { entry: WorkOrderListEntry }) {
+}: WorkOrdersListViewProps & { entry: WorkOrderListEntry; showLabels: boolean }) {
   const meta = getWorkOrderDisplayStatusMeta(entry.displayStatus);
-  const href = workOrderOpenPath(organizationId, factoryKey, entry.order.number, factoryLines[0]?.id);
+  const href = workOrderOpenPath(organizationId, factoryKey, entry.order.number);
   const timeLabel = entry.updatedAtMs > 0 ? formatTimeAgo(new Date(entry.updatedAtMs)) : "—";
+  const labels = showLabels ? taskLabelNames(entry.order.labels) : [];
   return (
     <article
       className="group relative flex items-center gap-3 px-3 py-2 transition-colors hover:bg-accent/40"
       data-testid={`work-orders-list-row-${entry.id}`}
+      title={labels.join(", ") || undefined}
     >
       <Link to={href} className="absolute inset-0 z-0" aria-label={`Open ${entry.title}`} />
 
@@ -95,6 +102,7 @@ function ListRow({
 
       <div className="relative z-10 pointer-events-none min-w-0 flex-1">
         <p className="truncate text-[13px] font-medium text-foreground">{entry.title}</p>
+        <TaskLabelBadges names={labels} />
         <WorkOrderLineStep entry={entry} className="mt-0.5 max-w-full" />
       </div>
 

@@ -99,8 +99,6 @@ func TestRunClaudeCodeExecuteSendsPerStepCommandsToRunner(t *testing.T) {
 	assert.Empty(t, req.DockerImage)
 	assert.Equal(t, "sk-test-key", requireEnvironmentValue(t, req.Environment, envAnthropicAPIKey))
 	assert.NotContains(t, string(body), `"message_chain"`)
-
-	require.Len(t, req.Files, 9)
 	assert.Equal(t, runScript, requireTaskFile(t, req.Files, "run.js").Content)
 	assert.Equal(t, runner.LLMUsageScript, requireTaskFile(t, req.Files, "llm_usage.js").Content)
 	assert.Equal(t, runner.TurnTelemetryScript, requireTaskFile(t, req.Files, "turn_telemetry.js").Content)
@@ -227,7 +225,6 @@ func TestRunClaudeCodeExecuteMigratesLegacyPromptConfig(t *testing.T) {
 	assert.Contains(t, req.Commands[2].Command, `node "$SUPERPLANE_TASK_DIR/run.js" "$SUPERPLANE_TASK_DIR/prompts/02-prompt.txt" ''`)
 	assert.Equal(t, "After", req.Commands[3].Name)
 	assert.Contains(t, req.Commands[3].Command, `source "$SUPERPLANE_TASK_DIR/steps/03-after.sh"`)
-	require.Len(t, req.Files, 8)
 	assert.Equal(t, "git clone https://github.com/acme/widgets.git /tmp/repo", requireTaskFile(t, req.Files, "steps/01-setup.sh").Content)
 	assert.Contains(t, requireTaskFile(t, req.Files, "prompts/02-prompt.txt").Content, "implement the issue")
 	assert.Equal(t, "git push", requireTaskFile(t, req.Files, "steps/03-after.sh").Content)

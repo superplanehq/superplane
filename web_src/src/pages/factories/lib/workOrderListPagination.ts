@@ -4,6 +4,7 @@ import type {
   FactoriesWorkOrderState,
   FactoriesWorkOrderSummary,
 } from "@/api-client";
+import type { InfiniteData } from "@tanstack/react-query";
 
 import { belongsToLineBoard } from "./linePhaseRuns";
 import type { WorkOrderDisplayStatus } from "./workOrderProgress";
@@ -47,6 +48,8 @@ export type WorkOrdersPage = {
   orders: FactoriesWorkOrderSummary[];
   hasNextPage: boolean;
   totalCount?: number;
+  countVersion?: number;
+  countFinishedVersion?: number;
 };
 
 export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[] {
@@ -66,7 +69,7 @@ export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[
 }
 
 export function flattenWorkOrdersPages(
-  pages: Array<WorkOrdersPage | undefined> | undefined,
+  pages: readonly (WorkOrdersPage | undefined)[] | undefined,
 ): FactoriesWorkOrderSummary[] {
   return uniqueWorkOrdersById(pages?.flatMap((page) => page?.orders ?? []) ?? []);
 }
@@ -76,10 +79,36 @@ export function getWorkOrdersNextPageParam(lastPage: WorkOrdersPage | undefined)
     return undefined;
   }
   const last = lastPage.orders.at(-1);
-  if (!last?.id) {
-    return undefined;
+  return last?.id ? { beforeId: last.id } : undefined;
+}
+
+export function trimEmptyBoardTail<T extends InfiniteData<WorkOrdersPage>>(data: T): T {
+  const { pages, pageParams } = data;
+  const last = pages.at(-1);
+  if (!last || last.orders.length > 0 || pages.length < 2) return data;
+  let retainedCount = pages.length - 1;
+  while (retainedCount > 1 && pages[retainedCount - 1]!.orders.length === 0) {
+    retainedCount--;
   }
-  return { beforeId: last.id };
+  const retained = pages.slice(0, retainedCount);
+  retained[retained.length - 1] = { ...retained[retained.length - 1]!, hasNextPage: last.hasNextPage };
+  return { ...data, pages: retained, pageParams: pageParams.slice(0, retained.length) };
+}
+
+export function needsBoardStart(data: InfiniteData<WorkOrdersPage>): boolean {
+  const last = data.pages.at(-1);
+  return Boolean(last?.hasNextPage && !getWorkOrdersNextPageParam(last));
+}
+
+export function withBoardTotal<T>(data: InfiniteData<WorkOrdersPage, T>, totalCount?: number) {
+  return totalCount === undefined ? data : { ...data, pages: data.pages.map((page) => ({ ...page, totalCount })) };
+}
+
+export function shiftPagesTotalCount(pages: WorkOrdersPage[], delta: number): WorkOrdersPage[] {
+  if (delta === 0) return pages;
+  return pages.map((page) =>
+    page.totalCount === undefined ? page : { ...page, totalCount: Math.max(0, page.totalCount + delta) },
+  );
 }
 
 export function workOrdersPageFromResponse(response: FactoriesListWorkOrdersResponse | undefined): WorkOrdersPage {
@@ -100,6 +129,7 @@ export type WorkOrdersPageQuery = {
   unassigned: boolean;
   results: readonly FactoriesWorkOrderResult[];
   lineId?: string;
+  labelIds?: readonly string[];
 };
 
 export function normalizeWorkOrdersPageQuery(query?: Partial<WorkOrdersPageQuery>): WorkOrdersPageQuery {
@@ -108,6 +138,7 @@ export function normalizeWorkOrdersPageQuery(query?: Partial<WorkOrdersPageQuery
     unassigned: Boolean(query?.unassigned),
     results: [...(query?.results ?? [])].sort(),
     lineId: query?.lineId,
+    ...(query?.labelIds?.length ? { labelIds: [...new Set(query.labelIds)].sort() } : {}),
   };
 }
 
@@ -125,6 +156,7 @@ export function factoryWorkOrdersPageKey(
     normalized.unassigned ? "unassigned" : "",
     normalized.results.join(","),
     normalized.lineId ?? "",
+    normalized.labelIds?.join(",") ?? "",
   ] as const;
 }
 
@@ -132,6 +164,7 @@ export function workOrdersPageQueryFromKey(queryKey: readonly unknown[]): WorkOr
   const userId = queryKey[5];
   const resultsJoined = queryKey[7];
   const lineId = queryKey[8];
+  const labelIds = queryKey[9];
   return normalizeWorkOrdersPageQuery({
     userId: typeof userId === "string" && userId.length > 0 ? userId : undefined,
     unassigned: queryKey[6] === "unassigned",
@@ -140,7 +173,26 @@ export function workOrdersPageQueryFromKey(queryKey: readonly unknown[]): WorkOr
         ? (resultsJoined.split(",") as FactoriesWorkOrderResult[])
         : [],
     lineId: typeof lineId === "string" && lineId.length > 0 ? lineId : undefined,
+    labelIds: typeof labelIds === "string" && labelIds ? labelIds.split(",") : undefined,
   });
+}
+
+export function workOrdersPageStatesFromKey(queryKey: readonly unknown[]): FactoriesWorkOrderState[] {
+  const joined = queryKey[4];
+  return typeof joined === "string" && joined ? (joined.split(",") as FactoriesWorkOrderState[]) : [];
+}
+
+export function describedOrderBelongsOnPage(
+  order: FactoriesWorkOrderSummary,
+  states: readonly FactoriesWorkOrderState[],
+  query: WorkOrdersPageQuery,
+): boolean {
+  return (
+    order.state !== undefined &&
+    states.includes(order.state) &&
+    (query.results.length === 0 || (order.result !== undefined && query.results.includes(order.result))) &&
+    workOrderMatchesPageQuery(order, query)
+  );
 }
 
 export function workOrderMatchesUser(
@@ -153,10 +205,20 @@ export function workOrderMatchesUser(
   return (order.assignees ?? []).some((assignee) => assignee.id === userId);
 }
 
+export function workOrderMatchesTaskLabels(
+  order: Pick<FactoriesWorkOrderSummary, "labels">,
+  labelIds: readonly string[],
+): boolean {
+  return order.labels?.some(({ id }) => id && labelIds.includes(id)) ?? false;
+}
+
 export function workOrderMatchesPageQuery(
-  order: Pick<FactoriesWorkOrderSummary, "assignees" | "createdBy" | "lineDispatches">,
+  order: Pick<FactoriesWorkOrderSummary, "assignees" | "createdBy" | "lineDispatches" | "labels">,
   query: WorkOrdersPageQuery,
 ): boolean {
+  if (query.labelIds?.length && !workOrderMatchesTaskLabels(order, query.labelIds)) {
+    return false;
+  }
   if (query.lineId && !belongsToLineBoard(order, query.lineId)) {
     return false;
   }

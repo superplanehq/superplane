@@ -1,5 +1,11 @@
 const STORAGE_PREFIX = "integration-setup-return";
 const MAX_AGE_MS = 15 * 60 * 1000;
+const CLI_WORKSPACE_SETUP_PATH =
+  /^\/cli\/workspace-onboarding\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\?grant=1)?$/i;
+
+export function cliWorkspaceSetupReturnPath(manageAccess: boolean): string {
+  return window.location.pathname + (manageAccess ? "?grant=1" : "");
+}
 
 /** Sent with the GitHub callback so setup can return to onboarding in one hop. */
 export const INTEGRATION_SETUP_RETURN_COOKIE = "sp_integration_setup_return";
@@ -41,6 +47,7 @@ function storageKey(organizationId: string): string {
 }
 
 function isSafePath(path: string, organizationId: string): boolean {
+  if (CLI_WORKSPACE_SETUP_PATH.test(path)) return true;
   const pathname = path.split("?")[0] ?? path;
   const isOrganizationPath = path.startsWith(`/${organizationId}/`);
   return (isOrganizationPath || pathname === "/onboarding") && !path.startsWith("//");

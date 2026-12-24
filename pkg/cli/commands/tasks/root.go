@@ -60,14 +60,17 @@ Examples:
 	taskListCmd.Flags().StringSliceVar(&taskListResults, "result", nil, "filter by task result (repeatable, e.g. completed or RESULT_COMPLETED)")
 	taskListCmd.Flags().BoolVar(&taskListUnassigned, "unassigned", false, "only show tasks with no assignees")
 	taskListCmd.Flags().BoolVar(&taskListAll, "all", false, "show every matching task")
-	core.Bind(taskListCmd, &taskListCommand{
+	list := &taskListCommand{
 		workspace:  &taskListWorkspace,
 		user:       &taskListUser,
 		states:     &taskListStates,
 		results:    &taskListResults,
 		unassigned: &taskListUnassigned,
 		all:        &taskListAll,
-	}, options)
+	}
+	taskListCmd.Flags().StringArrayVar(&list.labels, "label", nil, "match any of these task label names (repeatable)")
+	taskListCmd.Flags().BoolVar(&list.full, "full", false, "show state, result, and other details in text output")
+	core.Bind(taskListCmd, list, options)
 
 	var (
 		taskDescribeWorkspace string
@@ -76,9 +79,8 @@ Examples:
 
 	taskDescribeCmd := &cobra.Command{
 		Use:   "describe",
-		Short: "Show a task's details, comments, and event timeline",
-		Long: `Show a task's title, assignees, description, comments, and
-timeline of events.
+		Short: "Show task details and links",
+		Long: `Show task details and links. Pass --full to show assignees, comments, and events in text output.
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID
@@ -90,10 +92,12 @@ Example:
 	}
 	taskDescribeCmd.Flags().StringVar(&taskDescribeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDescribeCmd, &taskDescribeTaskID)
-	core.Bind(taskDescribeCmd, &taskDescribeCommand{
+	describe := &taskDescribeCommand{
 		workspace: &taskDescribeWorkspace,
 		taskID:    &taskDescribeTaskID,
-	}, options)
+	}
+	taskDescribeCmd.Flags().BoolVar(&describe.full, "full", false, "show assignees, comments, and events in text output")
+	core.Bind(taskDescribeCmd, describe, options)
 
 	var (
 		taskCreateWorkspace   string
@@ -131,13 +135,15 @@ Examples:
 	taskCreateCmd.Flags().StringVar(&taskCreateDescription, "description", "", "task description (inline)")
 	taskCreateCmd.Flags().StringVarP(&taskCreateFile, "file", "f", "", "read description from file (or - for stdin)")
 	taskCreateCmd.Flags().StringArrayVar(&taskCreateAssignees, "assignee", nil, "assignee user UUID or email (repeatable); defaults to the current user when omitted")
-	core.Bind(taskCreateCmd, &taskCreateCommand{
+	create := &taskCreateCommand{
 		workspace:   &taskCreateWorkspace,
 		title:       &taskCreateTitle,
 		description: &taskCreateDescription,
 		file:        &taskCreateFile,
 		assignees:   &taskCreateAssignees,
-	}, options)
+	}
+	taskCreateCmd.Flags().StringArrayVar(&create.labels, "label", nil, "apply a task label by name (repeatable)")
+	core.Bind(taskCreateCmd, create, options)
 
 	var (
 		taskDispatchWorkspace string
@@ -449,6 +455,7 @@ Example:
 	root.AddCommand(taskCreateCmd)
 	root.AddCommand(taskDispatchCmd)
 	root.AddCommand(taskAssignCmd)
+	root.AddCommand(newTaskLabelsCommand(options))
 	root.AddCommand(taskSuggestCmd)
 	root.AddCommand(taskCloseCmd)
 	root.AddCommand(artifactCmd)

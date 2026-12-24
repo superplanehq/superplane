@@ -111,10 +111,11 @@ func ListIntegrationSecretsInTransaction(tx *gorm.DB, installationID uuid.UUID) 
 }
 
 type BrowserAction struct {
-	URL         string
-	Method      string
-	FormFields  map[string]string
-	Description string
+	OpenInNewTab bool `json:",omitempty"`
+	URL          string
+	Method       string
+	FormFields   map[string]string
+	Description  string
 }
 
 func CreateIntegration(id, orgID uuid.UUID, appName string, installationName string, config map[string]any) (*Integration, error) {
@@ -372,6 +373,10 @@ func LockIntegration(tx *gorm.DB, ID uuid.UUID) (*Integration, error) {
 	return &integration, nil
 }
 
+func (a *Integration) HardDelete(tx *gorm.DB) error {
+	return tx.Unscoped().Delete(a).Error
+}
+
 func (a *Integration) SoftDelete() error {
 	return a.SoftDeleteInTransaction(database.Conn())
 }
@@ -385,6 +390,23 @@ func (a *Integration) SoftDeleteInTransaction(tx *gorm.DB) error {
 		"deleted_at":        now,
 		"installation_name": newName,
 	}).Error
+}
+
+// UpdateCallbackState reports whether the integration was still active at the write.
+func (a *Integration) UpdateCallbackState(tx *gorm.DB) (bool, error) {
+	fields := a.callbackFields()
+	fields["capabilities"] = a.Capabilities
+	result := a.updateActiveCallbackFields(tx, fields)
+	return result.RowsAffected > 0, result.Error
+}
+
+func (a *Integration) PersistCallbackBeforeRedirect(tx *gorm.DB, assignedName *string) error {
+	fields := a.callbackFields()
+	if assignedName != nil {
+		fields["installation_name"] = *assignedName
+	}
+	// The dispatcher writes capabilities after the provider returns.
+	return a.updateActiveCallbackFields(tx, fields).Error
 }
 
 func (a *Integration) GetRequest(ID string) (*IntegrationRequest, error) {
@@ -751,4 +773,23 @@ func ListSentryIntegrationsByInstallationUUID(tx *gorm.DB, installationUUID stri
 		return nil, err
 	}
 	return integrations, nil
+}
+
+func registeredIntegrationIDs(tx *gorm.DB, integrationNames []string) *gorm.DB {
+	return tx.Model(&Integration{}).Select("id").Where("app_name IN ?", integrationNames)
+}
+
+func (a *Integration) callbackFields() map[string]any {
+	return map[string]any{
+		"metadata":          a.Metadata,
+		"properties":        a.Properties,
+		"state":             a.State,
+		"state_description": a.StateDescription,
+		"setup_state":       a.SetupState,
+		"browser_action":    a.BrowserAction,
+	}
+}
+
+func (a *Integration) updateActiveCallbackFields(tx *gorm.DB, fields map[string]any) *gorm.DB {
+	return tx.Model(&Integration{}).Where("id = ? AND deleted_at IS NULL", a.ID).Updates(fields)
 }

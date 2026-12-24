@@ -27,9 +27,10 @@ const (
 )
 
 type Config struct {
-	BaseURL      string
-	Registration protocol.Registration
-	Version      string
+	TaskIsolation *TaskIsolation
+	BaseURL       string
+	Registration  protocol.Registration
+	Version       string
 
 	MaxOutputBytes      int
 	MaxExecutionSeconds int
@@ -94,11 +95,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	session, err := protocol.NewSession(protocol.SessionConfig{
-		BaseURL:      a.Config.BaseURL,
-		Registration: a.Config.Registration,
-		Version:      a.Config.Version,
-		ReconnectMin: a.Config.ReconnectMin,
-		ReconnectMax: a.Config.ReconnectMax,
+		BaseURL:        a.Config.BaseURL,
+		Registration:   a.Config.Registration,
+		Version:        a.Config.Version,
+		ReconnectMin:   a.Config.ReconnectMin,
+		ReconnectMax:   a.Config.ReconnectMax,
+		CursorSDKReady: a.Config.Registration.Ephemeral && cursorSDKInstalled(),
 	})
 	if err != nil {
 		return err
@@ -219,6 +221,9 @@ func (a *Agent) runTask(
 	if strings.TrimSpace(task.ID) == "" {
 		return errors.New("task payload does not contain an ID")
 	}
+	if a.Config.TaskIsolation != nil && !isolatedTaskID.MatchString(task.ID) {
+		return errors.New("invalid isolated task ID")
+	}
 	task.Environment = useRunnerBaseURL(
 		task.Environment,
 		a.Config.BaseURL,
@@ -338,8 +343,12 @@ func (a *Agent) execute(
 		return taskExecutionResult{ExitCode: 1, RunErr: err}
 	}
 
-	resultPath := filepath.Join(os.TempDir(), "superplane-result-"+task.ID+".json")
-	_ = os.Remove(resultPath)
+	resultDir, err := os.MkdirTemp("", "sp-result-")
+	if err != nil {
+		return taskExecutionResult{ExitCode: 1, RunErr: err}
+	}
+	defer os.RemoveAll(resultDir)
+	resultPath := filepath.Join(resultDir, "result.json")
 
 	timeoutContext, cancelTimeout := context.WithTimeout(
 		ctx,
@@ -369,12 +378,7 @@ func (a *Agent) execute(
 		}
 	}()
 
-	exitCode, _, runErr := executor.Execute(
-		executionContext,
-		task,
-		live,
-		resultPath,
-	)
+	exitCode, runErr := a.executeWithCredentials(executionContext, executor, task, live, resultPath)
 	resultLimit := a.Config.MaxOutputBytes
 	if task.WebhookPayloadSizeLimit > 0 {
 		webhookResultLimit := task.WebhookPayloadSizeLimit - 1024
@@ -425,12 +429,14 @@ func (a *Agent) executorFor(task *api.TaskPayload) (Executor, error) {
 		return &HostExecutor{
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			TaskWorkDir:    a.Config.TaskWorkDir,
-			ResetTaskHome:  a.Config.ResetTaskHome,
+			ResetTaskHome:  a.Config.ResetTaskHome || task.CursorSubscription,
+			Isolation:      a.Config.TaskIsolation,
 		}, nil
 	case models.ExecutionDocker:
 		return &DockerExecutor{
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			RunnerID:       a.Config.Registration.RunnerID,
+			Isolation:      a.Config.TaskIsolation,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown execution_mode %q", task.ExecutionMode)

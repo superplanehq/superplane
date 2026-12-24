@@ -4837,6 +4837,8 @@ Enabled defaults to true. Bind Activation Node ID to the starting check node to 
 
 The GitHub App needs Checks write and Pull requests read permissions. Existing installations must accept the permission update. This component does not change branch rules.
 
+In a GitHub factory, set with.pr_feedback.publish_check to true on @superplane/pr-discussion to show SuperPlane / Addressing comments. The check links to the feedback run. If the GitHub App lacks permission, the feedback run can continue.
+
 ### Example Output
 
 ```json
@@ -4888,7 +4890,11 @@ Provider failures publish error and retry. Delivery is durable and at least once
     "sha": "abc",
     "sourceRunId": "source-run-id",
     "state": "pending",
-    "status": "applied"
+    "status": "applied",
+    "verification": {
+      "reason": "Waiting for one qualifying human approval",
+      "result": "pending"
+    }
   },
   "timestamp": "2026-11-13T09:00:00Z",
   "type": "github.pullRequestReviewCheck"

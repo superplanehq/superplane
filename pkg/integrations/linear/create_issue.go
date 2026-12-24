@@ -231,31 +231,45 @@ func (c *CreateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, IssuePayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.create(call, false)
+	})
+}
+
+func (c *CreateIssue) Call(ctx core.ActionCallContext) (any, error) {
+	return c.create(ctx, true)
+}
+
+func (c *CreateIssue) create(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := CreateIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid issue input")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	input, err := buildCreateIssueInput(spec)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
+	if validateScope {
+		if _, err := requireTeam(ctx.Integration, spec.Team); err != nil {
+			return nil, inputError("team is not available on this connection")
+		}
+		if err := client.requireProjectTeam(spec.Project, spec.Team); err != nil {
+			return nil, err
+		}
+	}
 	issue, err := client.CreateIssue(input)
 	if err != nil {
-		return fmt.Errorf("failed to create issue: %v", err)
+		return nil, fmt.Errorf("failed to create issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		IssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func buildCreateIssueInput(spec CreateIssueSpec) (map[string]any, error) {

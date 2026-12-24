@@ -13,6 +13,32 @@ Manager. Fleet Manager must launch the instance with an SSM-capable IAM
 instance profile; the agent cannot register without one. With that profile,
 no SSH key is required.
 
+EC2 task isolation requires `bubblewrap` and `setpriv` from `util-linux`.
+Use an AMI from this template revision for the isolated runner release.
+See the [rollout handoff](../../../../pkg/fleets/ec2-task-egress-handoff.md).
+
+## System logs
+
+Set `aws.cloudWatch.logGroupName` and allow the VM instance profile to write
+logs. Keep the group outside the VM lifecycle and configure its retention.
+The CloudWatch Agent collects runner output, the system journal, and both
+cloud-init logs. System and cloud-init streams use the instance ID with
+`/system`, `/cloud-init`, and `/cloud-init-output` suffixes.
+
+Build and select new AMIs before upgrading Fleet Manager. The build checks
+native journal support. No runner binary release or new secrets are required.
+
+```bash
+aws logs tail "$GROUP" --region "$REGION" \
+  --log-stream-name-prefix "$INSTANCE_ID" --since 24h
+```
+
+If export fails, check
+`/opt/aws/amazon-cloudwatch-agent/logs/amazon-cloudwatch-agent.log`.
+Verify collection, reboot, and retained logs after deletion on a disposable VM.
+Logs can miss final events and do not guarantee SIGTERM sender attribution.
+Automatic alerts are not configured.
+
 ## Build
 
 Install Packer 1.16.1 or later and export AWS credentials that can create an

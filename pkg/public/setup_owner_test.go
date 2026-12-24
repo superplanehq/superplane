@@ -2,8 +2,11 @@ package public
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +41,7 @@ func TestSetupOwnerIgnoresInstallationSettings(t *testing.T) {
 		"test",
 		"/app/templates",
 		r.AuthService, false,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -110,9 +114,43 @@ func setupOwnerTestServer(t *testing.T) *Server {
 		"test",
 		"/app/templates",
 		r.AuthService, false,
+		nil,
 	)
 	require.NoError(t, err)
 	return server
+}
+
+func TestSetupOwnerRequestBodyLimit(t *testing.T) {
+	server := setupOwnerTestServer(t)
+	post := func(body string) *httptest.ResponseRecorder {
+		// Wrap the reader so httptest does not infer a content length.
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/setup-owner", io.NopCloser(strings.NewReader(body)))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.Router.ServeHTTP(response, request)
+		return response
+	}
+
+	const limit = 16 * 1024
+	const ownerJSON = `{"email":"owner@example.com","first_name":"Owner","last_name":"User","password":"Password1"}`
+	atLimit := ownerJSON + strings.Repeat(" ", limit-len(ownerJSON))
+	overLimit := atLimit + " "
+	require.Equal(t, http.StatusRequestEntityTooLarge, post(overLimit).Code)
+
+	db := database.DB(t.Context())
+	var accounts, organizations int64
+	require.NoError(t, db.Model(&models.Account{}).Count(&accounts).Error)
+	require.NoError(t, db.Model(&models.Organization{}).Count(&organizations).Error)
+	require.Zero(t, accounts)
+	require.Zero(t, organizations)
+
+	require.Equal(t, http.StatusBadRequest, post(`{"email":`).Code)
+	response := post(atLimit)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.True(t, slices.ContainsFunc(response.Result().Cookies(), func(cookie *http.Cookie) bool {
+		return cookie.Name == "account_token" && cookie.Value != ""
+	}), "owner session cookie was not issued")
+	assert.Equal(t, http.StatusConflict, post(overLimit).Code)
 }
 
 // submitOwnerForm creates the owner account through the public endpoint and

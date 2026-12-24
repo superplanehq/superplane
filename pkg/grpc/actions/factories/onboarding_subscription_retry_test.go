@@ -87,7 +87,7 @@ func TestOnboardingRetryChangesSubscriptionCredentials(t *testing.T) {
 	}
 }
 
-func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testing.T) {
+func TestHostedOnboardingClearsOldCodexChoiceAndRejectsNewCodexChoice(t *testing.T) {
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
@@ -100,8 +100,12 @@ func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testi
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription, AgentHarness: &harness}))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String(), CodexSubscription: &subscription})
-	require.Error(t, err)
+	requestedHarness := pb.FactoryOnboarding_AGENT_HARNESS_CODEX
+	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &requestedHarness,
+	})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "Choose hosted models or an API key")
 	response, err := UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()})
 	require.NoError(t, err)
 	assert.False(t, response.Factory.Onboarding.CodexSubscription)
@@ -254,6 +258,16 @@ func TestOnboardingSubscriptionRequiresEligibleConnection(t *testing.T) {
 				case "not-member":
 					require.NoError(t, db.Model(&models.User{}).Where("id = ?", r.User).Update("type", models.UserTypeAPIKey).Error)
 				}
+			}
+			sources, err := ListWorkspaceModelSources(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String())
+			require.NoError(t, err)
+			require.NotContains(t, sourceIDs(sources.Ready), "subscription")
+			if state == "not-member" {
+				require.NotContains(t, sourceIDs(sources.Connectable), "subscription")
+				require.NotContains(t, sourceIDs(sources.Connectable), "cursor-subscription")
+			} else {
+				require.Contains(t, sourceIDs(sources.Connectable), "subscription")
+				require.Contains(t, sourceIDs(sources.Connectable), "cursor-subscription")
 			}
 			subscription := true
 			_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String(), CodexSubscription: &subscription})

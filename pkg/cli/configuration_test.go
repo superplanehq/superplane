@@ -245,6 +245,25 @@ func TestSwitchContextByOrganizationDuplicateSameURLError(t *testing.T) {
 	require.Contains(t, err.Error(), "multiple saved contexts")
 }
 
+func TestSwitchContextUsesLatestSavedCredential(t *testing.T) {
+	setupViper(t)
+
+	const url = "https://app.superplane.com"
+	legacy := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", APIToken: "existing-token"}
+	first := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", CredentialID: "first"}
+	latest := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-id", CredentialID: "latest"}
+	require.NoError(t, SaveContexts([]ConfigContext{legacy, first, latest}))
+
+	selected, err := SwitchContextByOrganization("Shared", "")
+	require.NoError(t, err)
+	require.Equal(t, latest.CredentialID, selected.CredentialID)
+
+	selected, err = SwitchContext(url, "org-id")
+	require.NoError(t, err)
+	require.Equal(t, latest.CredentialID, selected.CredentialID)
+	require.Len(t, GetContexts(), 3)
+}
+
 func TestSwitchContextByOrganizationUnknown(t *testing.T) {
 	setupViper(t)
 
@@ -373,4 +392,57 @@ func TestCurrentContext_SetActiveWorkspace_WritesWorkspace(t *testing.T) {
 	require.NotNil(t, saved.Workspace)
 	require.Equal(t, "ws-1", *saved.Workspace)
 	require.Nil(t, saved.Factory)
+}
+
+func TestSwitchContextRejectsSharedNameAcrossOrganizations(t *testing.T) {
+	setupViper(t)
+
+	const url = "https://app.superplane.com"
+	a := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-a", CredentialID: "a"}
+	b := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-b", CredentialID: "b"}
+	require.NoError(t, SaveContexts([]ConfigContext{a, b}))
+
+	_, err := SwitchContextByOrganization("Shared", "")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "multiple saved contexts")
+}
+
+func TestSavedOrganizationMatchResolvesNameAndAmbiguity(t *testing.T) {
+	setupViper(t)
+
+	a := ConfigContext{
+		URL:            "https://app.superplane.com",
+		Organization:   "Playground",
+		OrganizationID: "aaaaaaaa-0000-0000-0000-000000000001",
+		APIToken:       "tok-a",
+	}
+	b := ConfigContext{
+		URL:            "https://staging.example.com",
+		Organization:   "Shared",
+		OrganizationID: "bbbbbbbb-0000-0000-0000-000000000002",
+		APIToken:       "tok-b",
+	}
+	c := ConfigContext{
+		URL:            "https://app.superplane.com",
+		Organization:   "Shared",
+		OrganizationID: "cccccccc-0000-0000-0000-000000000003",
+		APIToken:       "tok-c",
+	}
+	require.NoError(t, SaveContexts([]ConfigContext{a, b, c}))
+
+	id, url, ok := savedOrganizationMatch("Playground", "")
+	require.True(t, ok)
+	require.Equal(t, a.OrganizationID, id)
+	require.Equal(t, a.URL, url)
+
+	_, _, ok = savedOrganizationMatch("Shared", "")
+	require.False(t, ok)
+
+	id, url, ok = savedOrganizationMatch("Shared", b.URL)
+	require.True(t, ok)
+	require.Equal(t, b.OrganizationID, id)
+	require.Equal(t, b.URL, url)
+
+	_, _, ok = savedOrganizationMatch("Unknown", "")
+	require.False(t, ok)
 }

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type OnPullRequest struct{}
@@ -19,6 +21,7 @@ type OnPullRequestConfiguration struct {
 	Actions                 []string `json:"actions" mapstructure:"actions"`
 	IgnoreDrafts            bool     `json:"ignoreDrafts" mapstructure:"ignoreDrafts"`
 	OnlyFactoryPullRequests bool     `json:"onlyFactoryPullRequests" mapstructure:"onlyFactoryPullRequests"`
+	WorkspaceActivity       bool     `json:"workspaceActivity" mapstructure:"workspaceActivity"`
 }
 
 func (p *OnPullRequest) Name() string {
@@ -208,7 +211,7 @@ func (p *OnPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *cor
 		return http.StatusBadRequest, nil, fmt.Errorf("error parsing request body: %v", err)
 	}
 
-	if !common.WhitelistedAction(data, config.Actions) {
+	if !common.WhitelistedAction(data, config.Actions) && !isPullRequestAccessApproval(data, ctx.Metadata) {
 		action, ok := common.ExtractAction(data)
 		if !ok {
 			ctx.Logger.Info("Ignoring event - without a valid action")
@@ -221,6 +224,15 @@ func (p *OnPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *cor
 
 	if config.IgnoreDrafts && pullRequestIsDraft(data) {
 		ctx.Logger.Info("Ignoring event - pull request is a draft")
+		return http.StatusOK, nil, nil
+	}
+	if config.WorkspaceActivity {
+		if !strings.EqualFold(common.EventRepository(data, ""), config.Repository) {
+			return http.StatusOK, nil, nil
+		}
+		if err := ctx.Events.Emit("github.pullRequestActivity", map[string]any{"body": data, "delivery": ctx.Headers.Get("X-GitHub-Delivery")}); err != nil {
+			return http.StatusInternalServerError, nil, err
+		}
 		return http.StatusOK, nil, nil
 	}
 
@@ -245,6 +257,18 @@ func (p *OnPullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *cor
 	}
 
 	return http.StatusOK, nil, nil
+}
+
+func isPullRequestAccessApproval(event map[string]any, metadata core.MetadataReader) bool {
+	action, _ := event["action"].(string)
+	if metadata == nil || (action != "labeled" && action != "reopened") {
+		return false
+	}
+	// Older saved PR-opened triggers only list "opened" in their actions.
+	nodeMetadata, _ := metadata.Get().(map[string]any)
+	template, _ := nodeMetadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["id"] == models.FactoryAppTemplateCustomAutomationID &&
+		template["startMode"] == models.FactoryCustomAutomationPROpenedMode && template["onlyOrgMembers"] == true
 }
 
 func matchFactoryPullRequest(ctx core.WebhookRequestContext, data map[string]any) (bool, int, error) {

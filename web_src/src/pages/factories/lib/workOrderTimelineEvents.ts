@@ -20,6 +20,7 @@ export type WorkOrderTimelineEventKind =
   | "dispatched"
   | "queued"
   | "assigned"
+  | "labelsUpdated"
   | "statusChanged"
   | "commented"
   | "artifactAdded"
@@ -88,6 +89,7 @@ export interface WorkOrderTimelineArtifact {
 
 /** Score snapshot carried by an `order.check.reported` event. */
 export interface WorkOrderTimelineCheck {
+  key?: string;
   name: string;
   score: number;
   maxScore: number;

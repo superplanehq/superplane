@@ -95,9 +95,15 @@ func UpdateIntegration(
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
+	previousAction := instance.BrowserAction
+	previousDescription := instance.StateDescription
+	instance.StateDescription = ""
+	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:         ctx,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            registry.HTTPContext(),
+		HTTP:            network.ForRequest(ctx),
+		DialTCP:         network.DialTCP,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         baseURL,
 		WebhooksBaseURL: webhooksBaseURL,
@@ -108,10 +114,14 @@ func UpdateIntegration(
 	})
 
 	if syncErr != nil {
-		instance.State = "error"
+		instance.State = models.IntegrationStateError
 		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else {
-		instance.StateDescription = ""
+	} else if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
+		if instance.BrowserAction != nil && instance.BrowserAction != previousAction {
+			instance.State = models.IntegrationStatePending
+		} else {
+			instance.StateDescription = previousDescription
+		}
 	}
 
 	err = database.Conn().Save(instance).Error

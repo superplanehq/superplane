@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
@@ -13,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func UpdateFactoryOnboarding(
@@ -31,42 +33,11 @@ func UpdateFactoryOnboarding(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
-	wasComplete := factory.IsOnboardingComplete()
+	var wasComplete bool
 
 	patch, err := factoryOnboardingPatchFromRequest(req)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-	}
-	if !wasComplete {
-		defaultModel, err := models.GetInstallationDefaultHostedLLMModel(db)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		if defaultModel.IsSet() {
-			// Hosted onboarding keeps its rollout rules and clears stale choices.
-			if req.GetCodexSubscription() {
-				return nil, factoryErrorToStatus(invalidArgument("Choose hosted models or an API key during workspace setup"), "failed to update factory onboarding")
-			}
-			subscription := false
-			patch.CodexSubscription = &subscription
-			if factory.OnboardingConfigValue().CodexSubscription && patch.AgentHarness == nil {
-				unset := ""
-				patch.AgentHarness = &unset
-				patch.AgentIntegrationID = &unset
-			}
-		} else {
-			subscription := factory.OnboardingConfigValue().CodexSubscription
-			if patch.CodexSubscription != nil {
-				subscription = *patch.CodexSubscription
-			}
-			if subscription {
-				harness, integrationID := models.FactoryOnboardingAgentHarnessCodex, ""
-				patch.AgentHarness = &harness
-				patch.AgentIntegrationID = &integrationID
-			}
-		}
-	} else {
-		patch.CodexSubscription = nil
 	}
 	setOnboardingVCSProvider(db, orgID, &patch)
 	patch, err = verifiedOnboardingDefaultBranch(ctx, deps, db, orgID, organizationID, factory, patch)
@@ -78,40 +49,48 @@ func UpdateFactoryOnboarding(
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
 
-	config, err := factory.OnboardingConfigAfter(patch)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-	}
-	if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
-		integration, err := findReadyOnboardingIntegration(db, orgID, config.AgentIntegrationID)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		provider := ""
-		if integration.AppName == models.CustomLLMAppName {
-			provider = models.UsageProviderCustom
-		}
-		if err := models.RequireOrganizationBYOKAccess(db, orgID, provider); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-	}
-
-	if req.GetComplete() && !wasComplete && billing.Enabled() {
-		if err := billing.AssertOrganizationPlanAllowsRuns(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-		if err := billing.AssertOrganizationPaymentMethod(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
-		}
-	}
-
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		wasComplete = factory.IsOnboardingComplete()
+		if err := setOnboardingSubscriptionChoice(tx, factory, &patch); err != nil {
+			return err
+		}
+		config, err := factory.OnboardingConfigAfter(patch)
+		if err != nil {
+			return err
+		}
+		if config.AgentIntegrationID != "" && (patch.AgentIntegrationID != nil || patch.AgentHarness != nil || req.GetComplete()) {
+			if err := requireOnboardingAgentBYOK(tx, orgID, config.AgentIntegrationID); err != nil {
+				return err
+			}
+		}
+		if req.GetComplete() && !wasComplete && billing.Enabled() {
+			if err := billing.AssertOrganizationPlanAllowsRuns(tx, orgID); err != nil {
+				return err
+			}
+			if err := billing.AssertOrganizationPaymentMethod(tx, orgID); err != nil {
+				return err
+			}
+		}
+		if !wasComplete || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
+			if err := requireWorkspaceSubscriptionAccess(tx, orgID, config.SubscriptionProvider()); err != nil {
+				return err
+			}
+		}
+		if patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
+			if err := validateCodexAssignmentSettings(tx, factory, config); err != nil {
+				return err
+			}
+		}
 		if !wasComplete && config.CodexSubscription {
-			ownerID, err := onboardingSubscriptionOwner(ctx, tx, factory)
+			ownerID, err := onboardingSubscriptionOwner(ctx, tx, factory, config, req.DefaultOwnerId)
 			if err != nil {
 				return err
 			}
-			if req.GetCodexSubscription() || config.CodexDefaultOwnerID == "" {
+			changedCursorOwner := config.SubscriptionProvider() == models.SubscriptionProviderCursor && ownerID != config.CodexDefaultOwnerID
+			if req.GetCodexSubscription() || config.CodexDefaultOwnerID == "" || changedCursorOwner {
 				patch.CodexDefaultOwnerID = &ownerID
 				config.CodexDefaultOwnerID = ownerID
 				if _, err := replaceSubscriptionIntakeOwners(tx, factory, uuid.MustParse(ownerID), versionOwnerID(ctx)); err != nil {
@@ -175,9 +154,89 @@ func UpdateFactoryOnboarding(
 	}, nil
 }
 
-// Use the signed-in member as the initial intake owner. Settings can change
-// the owner after setup; onboarding does not need another owner selection.
-func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *models.Factory) (string, error) {
+func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
+	if factory.IsOnboardingComplete() {
+		patch.CodexSubscription = nil
+		return nil
+	}
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	if err != nil {
+		return err
+	}
+	current := factory.OnboardingConfigValue()
+	unset := ""
+	patch.MemberSubscriptionProvider = &unset
+	harness := onboardingSubscriptionHarness(factory, *patch)
+	subscriptionRequested := patch.CodexSubscription != nil && *patch.CodexSubscription
+	keepSubscription := patch.CodexSubscription == nil
+	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
+		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
+	claudeChoice := harness == models.FactoryOnboardingAgentHarnessClaudeCode &&
+		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderClaude))
+	if defaultModel.IsSet() && !cursorChoice && !claudeChoice {
+		if subscriptionRequested {
+			return invalidArgument("Choose hosted models or an API key during workspace setup")
+		}
+		subscription := false
+		patch.CodexSubscription = &subscription
+		if current.CodexSubscription && patch.AgentHarness == nil {
+			patch.AgentHarness = &unset
+			patch.AgentIntegrationID = &unset
+		}
+		return nil
+	}
+	subscription := current.CodexSubscription
+	if patch.CodexSubscription != nil {
+		subscription = *patch.CodexSubscription
+	}
+	if subscription {
+		patch.AgentHarness = &harness
+		patch.AgentIntegrationID = &unset
+		if harness == models.FactoryOnboardingAgentHarnessCursor {
+			if !cursorChoice {
+				return invalidArgument("Confirm Grok Build and select a default task owner.")
+			}
+			provider := string(models.SubscriptionProviderCursor)
+			patch.MemberSubscriptionProvider = &provider
+			if current.SubscriptionProvider() != models.SubscriptionProviderCursor && patch.CodexAssignmentMode == nil {
+				patch.CodexAssignmentMode = &unset
+				patch.CodexAssignmentMemberIDs = &[]string{}
+			}
+		}
+		if harness == models.FactoryOnboardingAgentHarnessClaudeCode {
+			provider := string(models.SubscriptionProviderClaude)
+			patch.MemberSubscriptionProvider = &provider
+		}
+	}
+	return nil
+}
+
+func requireOnboardingAgentBYOK(tx *gorm.DB, orgID uuid.UUID, integrationID string) error {
+	integration, err := findReadyOnboardingIntegration(tx, orgID, integrationID)
+	if err != nil {
+		return err
+	}
+	provider := ""
+	if integration.AppName == models.CustomLLMAppName {
+		provider = models.UsageProviderCustom
+	}
+	return models.RequireOrganizationBYOKAccess(tx, orgID, provider)
+}
+
+// Older setup requests omit the harness for ChatGPT subscriptions.
+func onboardingSubscriptionHarness(factory *models.Factory, patch models.FactoryOnboardingPatch) string {
+	harness := factory.OnboardingConfigValue().AgentHarness
+	if patch.AgentHarness != nil {
+		harness = strings.TrimSpace(*patch.AgentHarness)
+	}
+	if harness == models.FactoryOnboardingAgentHarnessClaudeCode || harness == models.FactoryOnboardingAgentHarnessCursor {
+		return harness
+	}
+	return models.FactoryOnboardingAgentHarnessCodex
+}
+
+func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *models.Factory, config models.FactoryOnboardingConfig, selected *string) (string, error) {
+	provider := config.SubscriptionProvider()
 	callerID, err := codexCallerID(ctx)
 	if err != nil {
 		return "", err
@@ -185,23 +244,61 @@ func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *mode
 	if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 		return "", err
 	}
-	connection, err := models.FindCodexConnection(tx, factory.OrganizationID, callerID)
-	if errors.Is(err, models.ErrCodexConnectionNotFound) {
-		return "", errCodexConnectionRequired
+	if provider == models.SubscriptionProviderCursor {
+		value := ""
+		if factory.SubscriptionProvider() == provider {
+			value = config.CodexDefaultOwnerID
+		}
+		if selected != nil {
+			value = strings.TrimSpace(*selected)
+		}
+		owner, err := uuid.Parse(value)
+		if err != nil || owner == uuid.Nil {
+			return "", invalidArgument(subscriptionDefaultOwnerRequired(provider))
+		}
+		if err := requireSubscriptionConnection(tx, factory, provider, owner); err != nil {
+			if owner != callerID && errors.Is(err, errCursorConnectionRequired) {
+				return "", models.ErrCursorSubscriptionOwner
+			}
+			return "", err
+		}
+		return owner.String(), nil
 	}
-	if err != nil {
+	if provider == models.SubscriptionProviderClaude {
+		connected, err := models.ClaudeSubscriptionOwnerEligible(tx, factory.OrganizationID, callerID, time.Now())
+		if err != nil {
+			return "", err
+		}
+		if !connected {
+			return "", errClaudeConnectionRequired
+		}
+		return callerID.String(), nil
+	}
+	if err := requireOnboardingCodexConnection(tx, factory.OrganizationID, callerID); err != nil {
 		return "", err
-	}
-	if len(connection.AvailableSubscriptionModels()) == 0 {
-		return "", errCodexConnectionRequired
-	}
-	if err := connection.AttachLoginLease(tx); err != nil {
-		return "", err
-	}
-	if connection.Reserved() {
-		return "", &models.CodexConnectionBusyError{}
 	}
 	return callerID.String(), nil
+}
+
+func requireOnboardingCodexConnection(tx *gorm.DB, organizationID, callerID uuid.UUID) error {
+	connection, err := models.FindCodexConnection(tx, organizationID, callerID)
+	if errors.Is(err, models.ErrCodexConnectionNotFound) {
+		return errCodexConnectionRequired
+	}
+	if err != nil {
+		return err
+	}
+	if len(connection.AvailableSubscriptionModels()) == 0 {
+		return errCodexConnectionRequired
+	}
+	lease, err := models.FindCodexLoginLease(tx, connection.ID)
+	if err != nil {
+		return err
+	}
+	if lease != nil {
+		return &models.CodexConnectionBusyError{}
+	}
+	return nil
 }
 
 func ensureOnboardingDiscussionHandler(
@@ -446,6 +543,19 @@ func factoryOnboardingPatchFromRequest(req *pb.UpdateFactoryOnboardingRequest) (
 	if req.CodexSubscription != nil {
 		value := req.GetCodexSubscription()
 		patch.CodexSubscription = &value
+	}
+	if req.CodexAssignmentMode != nil {
+		mode := strings.TrimSpace(req.GetCodexAssignmentMode())
+		if mode != "" && mode != models.FactoryCodexAssignmentModeRoundRobin {
+			return models.FactoryOnboardingPatch{}, invalidArgument("invalid Codex assignment mode")
+		}
+		patch.CodexAssignmentMode = &mode
+	}
+	// Supplying the mode replaces the full rotation settings because protobuf
+	// repeated fields do not retain presence for an empty member list.
+	if req.CodexAssignmentMode != nil || req.CodexAssignmentMemberIds != nil {
+		members := slices.Clone(req.CodexAssignmentMemberIds)
+		patch.CodexAssignmentMemberIDs = &members
 	}
 
 	return patch, nil

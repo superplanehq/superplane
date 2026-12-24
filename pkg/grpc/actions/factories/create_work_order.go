@@ -68,6 +68,11 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 		if err := order.SetRefinementModel(tx, strings.TrimSpace(req.GetModel())); err != nil {
 			return err
 		}
+		if len(req.GetLabels()) > 0 {
+			if _, err := order.UpdateLabels(tx, req.GetLabels(), nil, models.TaskLabelActor{UserID: createdByID}); err != nil {
+				return err
+			}
+		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
 			ctx,
 			tx,
@@ -131,7 +136,7 @@ func workOrderCreationOwners(tx *gorm.DB, factory *models.Factory, creatorID uui
 		return nil, nil
 	}
 	if len(req.GetAssigneeIds()) == 0 {
-		if err := requireCallerCodexConnection(tx, factory, creatorID); err != nil {
+		if err := requireCallerSubscriptionConnection(tx, factory, creatorID); err != nil {
 			return nil, err
 		}
 		return []uuid.UUID{creatorID}, nil
@@ -145,7 +150,7 @@ func workOrderCreationOwners(tx *gorm.DB, factory *models.Factory, creatorID uui
 		owners = append(owners, id)
 	}
 	if slices.Contains(owners, creatorID) {
-		if err := requireCallerCodexConnection(tx, factory, creatorID); err != nil {
+		if err := requireCallerSubscriptionConnection(tx, factory, creatorID); err != nil {
 			return nil, err
 		}
 	}

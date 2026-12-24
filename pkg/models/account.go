@@ -23,6 +23,8 @@ type Account struct {
 	InstallationAdmin      bool `gorm:"default:false"`
 	PasswordChangedAt      *time.Time
 	BlockedAt              *time.Time
+	SuspendedUntil         *time.Time
+	BannedAt               *time.Time
 	WelcomeCreditGrantedAt *time.Time
 	CreatedAt              *time.Time
 	UpdatedAt              *time.Time
@@ -38,7 +40,7 @@ func (a *Account) IsInstallationAdmin() bool {
 }
 
 func (a *Account) IsBlocked() bool {
-	return a != nil && a.BlockedAt != nil
+	return a != nil && (a.BlockedAt != nil || a.BannedAt != nil || (a.SuspendedUntil != nil && time.Now().Before(*a.SuspendedUntil)))
 }
 
 // IsSessionFresh reports whether a token issued at the given Unix timestamp
@@ -50,6 +52,14 @@ func (a *Account) IsSessionFresh(issuedAt int64) bool {
 	}
 
 	return issuedAt >= a.PasswordChangedAt.Unix()
+}
+
+// PasswordVersion is the persisted credential version, independent of JWT iat.
+func (a *Account) PasswordVersion() string {
+	if a.PasswordChangedAt == nil {
+		return "never"
+	}
+	return a.PasswordChangedAt.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z")
 }
 
 // MarkPasswordChangedInTransaction stamps the password rotation time on the
@@ -87,17 +97,27 @@ func (a *Account) Block(tx *gorm.DB, now time.Time) error {
 	if a == nil {
 		return errors.New("account is required")
 	}
-	if a.IsBlocked() {
+	if a.BlockedAt != nil {
 		return nil
 	}
+	return a.suspend(tx, now, nil)
+}
 
-	err := tx.Model(a).Update("blocked_at", now).Error
-	if err != nil {
+func (a *Account) suspend(tx *gorm.DB, now time.Time, until *time.Time) error {
+	var blocked *time.Time
+	if until == nil {
+		blocked = &now
+	}
+	// Session tokens only store whole seconds. Reject tokens from the second of suspension too.
+	cutoff := now.Truncate(time.Second).Add(time.Second)
+	if err := tx.Model(a).Updates(map[string]any{"blocked_at": blocked, "suspended_until": until, "password_changed_at": cutoff}).Error; err != nil {
 		return err
 	}
-	a.BlockedAt = &now
-
-	if err := a.MarkPasswordChangedInTransaction(tx, now); err != nil {
+	a.BlockedAt, a.SuspendedUntil, a.PasswordChangedAt = blocked, until, &cutoff
+	if err := DeleteMCPOAuthCredentialsForAccount(tx, a.ID); err != nil {
+		return err
+	}
+	if err := tx.Model(&CLIDeviceSession{}).Where("account_id = ? AND state IN ?", a.ID, []string{CLIDeviceApproved, CLIDeviceRedeemed}).Updates(map[string]any{"state": CLIDeviceRevoked, "token_hash": nil}).Error; err != nil {
 		return err
 	}
 	if err := ClearTokenHashesForAccountInTransaction(tx, a.ID); err != nil {
@@ -115,15 +135,21 @@ func (a *Account) Unblock(tx *gorm.DB) error {
 	if a == nil {
 		return errors.New("account is required")
 	}
+	if a.BannedAt != nil {
+		return ErrAccountBanned
+	}
 	if !a.IsBlocked() {
 		return nil
 	}
 
-	err := tx.Model(a).Update("blocked_at", nil).Error
+	if err := tx.Where("account_id = ?", a.ID).Delete(&accountAbuseState{}).Error; err != nil {
+		return err
+	}
+	err := tx.Model(a).Where("banned_at IS NULL").Updates(map[string]any{"blocked_at": nil, "suspended_until": nil}).Error
 	if err != nil {
 		return err
 	}
-	a.BlockedAt = nil
+	a.BlockedAt, a.SuspendedUntil = nil, nil
 	return nil
 }
 
@@ -141,10 +167,16 @@ func CreateAccountInTransaction(tx *gorm.DB, name, email string) (*Account, erro
 	return account, nil
 }
 
-func ListAccounts(search string, limit, offset int, sortBy, sortDirection string) ([]Account, int64, error) {
-	query := database.Conn().Model(&Account{})
+func ListAccounts(tx *gorm.DB, search string, limit, offset int, sortBy, sortDirection string, installationAdminsOnly bool) ([]Account, int64, error) {
+	query := tx.Model(&Account{})
 
-	if search != "" {
+	if installationAdminsOnly {
+		query = query.Where("installation_admin = ?", true)
+	}
+
+	if id, err := uuid.Parse(search); err == nil {
+		query = query.Where("id = ?", id)
+	} else if search != "" {
 		query = query.Where("name ILIKE ? OR email ILIKE ?", "%"+search+"%", "%"+search+"%")
 	}
 
@@ -186,12 +218,32 @@ func FindAccountByID(id string) (*Account, error) {
 	return &account, nil
 }
 
+func FindActiveAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
+	var account Account
+	err := tx.First(&account, "id = ?", id).Error
+	return &account, err
+}
+
 // LockAccount reloads an account that is not deleted and locks its row until
 // the transaction ends. Flows that change memberships of an account take this
-// lock before any organization lock.
+// lock before any organization lock. NO KEY UPDATE lets a member removal
+// holding the organization lock complete its foreign key checks on the account.
 func LockAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
 	var account Account
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&account).Error
+	err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("id = ?", id).First(&account).Error
+	if err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+// LockAccountByEmail uses the same lock as LockAccount for a normalized email.
+// A missing account returns gorm.ErrRecordNotFound.
+func LockAccountByEmail(tx *gorm.DB, email string) (*Account, error) {
+	var account Account
+	err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+		Where("email = ?", utils.NormalizeEmail(email)).
+		First(&account).Error
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +331,7 @@ func CountActiveInstallationAdmins(tx *gorm.DB) (int64, error) {
 	var count int64
 	err := tx.Model(&Account{}).
 		Where("installation_admin = ?", true).
-		Where("blocked_at IS NULL").
+		Where("blocked_at IS NULL AND (suspended_until IS NULL OR suspended_until <= NOW())").
 		Count(&count).
 		Error
 	return count, err

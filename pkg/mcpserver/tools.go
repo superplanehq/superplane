@@ -28,22 +28,45 @@ type Runtime struct {
 	BaseURL string
 }
 
-func Tools() []Tool {
+func Tools(labelsEnabled bool) []Tool {
 	tools := []Tool{
 		{
 			Name:        "list_workspaces",
-			Description: "List workspaces this connection can use. Each workspace has an id and a name.",
+			Annotations: &ToolAnnotations{Title: "List workspaces", ReadOnlyHint: true},
+			Description: "List workspaces this connection can use. Each workspace has an ID, name, slug, and URL.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
 			},
 		},
 		{
+			Name:        "list_task_labels",
+			Annotations: &ToolAnnotations{Title: "List task labels", ReadOnlyHint: true},
+			Description: "Search the workspace for reusable task labels by name. Returns up to 100 labels and the total match count.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"search": map[string]any{"type": "string"},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				"offset": map[string]any{"type": "integer", "minimum": 0},
+			}},
+		},
+		{
+			Name:        "update_task_labels",
+			Annotations: &ToolAnnotations{Title: "Update task labels", DestructiveHint: true},
+			Description: "Add or remove labels only when instructed. Reuse workspace names. Adding a new name creates it. Specify at least one name. Other labels stay on the task.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"task"}, "properties": map[string]any{
+				"task":   map[string]any{"type": "string", "description": "Task ID, number, or key."},
+				"add":    labelNamesSchema("Names to add."),
+				"remove": labelNamesSchema("Names to remove from this task."),
+			}},
+		},
+		{
 			Name:        "list_tasks",
-			Description: "List tasks in this workspace. Draft is the backlog. Open is in progress. Closed is finished. Set mine to true to return tasks assigned to you or created by you. Set source_url to the full issue URL to return tasks created from that issue. Archived tasks stay hidden. Poll after a write to see new state.",
+			Annotations: &ToolAnnotations{Title: "List tasks", ReadOnlyHint: true},
+			Description: "List tasks in the workspace by state, creator or owner, or source issue URL. Draft means Backlog, open means in progress, and closed means finished. The list excludes archived tasks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels": labelNamesSchema("Match any of these task label names."),
 					"states": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string", "enum": []string{"draft", "open", "closed"}},
@@ -66,7 +89,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task_report",
-			Description: "Return recorded usage, pull requests, line steps, and automation runs for one task. The task is an id, a number, or a key. Archived tasks are included. usage.recorded is false when the task has no usage rows. Do not treat missing totals as zero. vm_duration_seconds is runner time, not elapsed time. Task totals are the usage authority. run_counts cover every associated run. The runs list is one page.",
+			Annotations: &ToolAnnotations{Title: "Get task report", ReadOnlyHint: true},
+			Description: "Return recorded usage, pull requests, line dispatches, and automation runs for one task, including archived tasks. Missing usage totals mean no usage is recorded. vm_duration_seconds measures runner time. Run counts cover all associated runs. The runs list is one page.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -88,7 +112,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "run_merge_confidence",
-			Description: "Assess tracked open pull requests for an existing task in Verify with its saved Merge confidence settings. Every call starts new assessments, even when the current revision already has an assessment. The tool returns immediately without waiting for completion. Call get_task_report to follow run status.",
+			Annotations: &ToolAnnotations{Title: "Run merge confidence", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Start new Merge confidence assessments for eligible tracked open pull requests on a task in Verify. A repeat call starts new assessments. The saved settings can publish results or update an earlier pull request comment. The call does not wait for completion.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -97,7 +122,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task",
-			Description: "Return one task by id, number, or key.",
+			Annotations: &ToolAnnotations{Title: "Get task", ReadOnlyHint: true},
+			Description: "Return one task by ID, number, or key. Archived tasks are not available.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -106,7 +132,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "list_task_artifacts",
-			Description: "List artifacts on a task. File artifacts include a public download URL. The response does not include file bytes.",
+			Annotations: &ToolAnnotations{Title: "List task artifacts", ReadOnlyHint: true},
+			Description: "List artifact details for a task. The response includes download URLs when available and does not include file contents.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -115,7 +142,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task_agent",
-			Description: "Return the refinement agent for a task: session state, recent messages, and an open survey when one is waiting. If the task has no agent session, the tool reports that.",
+			Annotations: &ToolAnnotations{Title: "Get task agent", ReadOnlyHint: true},
+			Description: "Return the refinement session state, messages, and any open survey for a task. If the task has no refinement session, the call returns an error.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -124,7 +152,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "send_task_message",
-			Description: "Send a message to the refinement agent on a draft task. This stores the message and may restart refinement. It does not wait for the agent. Call get_task_agent to read the reply. Use the same tool to answer a survey.",
+			Annotations: &ToolAnnotations{Title: "Send task message", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Send a message to the refinement agent on a draft task. Each call stores another message and closes any open survey. It can restart refinement and add the sender as an owner. The call does not wait for a reply.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -136,10 +165,12 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "create_task",
-			Description: "Create a draft task in this workspace. The creator is the signed-in user. Refinement starts when the workspace backlog app is on. The result is the new task. It does not wait for an agent session.",
+			Annotations: &ToolAnnotations{Title: "Create task", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Create a draft task. A repeat call can create another task. SuperPlane sets the default owner and can start refinement and automatic Backlog automations. It moves referenced workspace files to the new task, so a repeat call cannot reuse those files.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels":      labelNamesSchema("Only classify tasks when instructed. Reuse workspace names. New names create labels."),
 					"title":       map[string]any{"type": "string", "description": "Short task title."},
 					"description": map[string]any{"type": "string", "description": "Task description in markdown."},
 				},
@@ -148,10 +179,12 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "hand_off_task",
-			Description: "Create an open task from this MCP client and move it to Implement or Verify. Store plan as the spec the implement agent reads. Implement starts the implementation stage. Verify tracks one or more open pull requests and does not start an agent. Each pull request must be in a workspace repository. It does not wait for an agent.",
+			Annotations: &ToolAnnotations{Title: "Hand off task", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Create a task and store the plan as its spec. A repeat call can create another task. Referenced workspace files move to the new task. Implement starts the implementation stage. Verify starts checks and automations for open pull requests in workspace repositories. If member subscriptions are required and no owner is eligible, the task stays in Backlog with a pending handoff.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels":           labelNamesSchema("Only classify tasks when instructed. Reuse workspace names. New names create labels."),
 					"title":            map[string]any{"type": "string", "description": "Short task title."},
 					"description":      map[string]any{"type": "string", "description": "Task description in markdown."},
 					"plan":             map[string]any{"type": "string", "description": "Implementation plan stored as the task spec."},
@@ -169,7 +202,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "assign_task",
-			Description: "Set or clear the owner of an existing task. assignee is an email, a GitHub login, or a user id. Set unassign to true to clear every owner. Set one of those values, not both.",
+			Annotations: &ToolAnnotations{Title: "Assign task", DestructiveHint: true},
+			Description: "Replace all current owners with one owner, or clear all owners with unassign. The two options are mutually exclusive. A repeat call with the same values leaves the owner list unchanged but updates the task timestamp.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -182,14 +216,26 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "list_members",
-			Description: "List human members of this organization. Each member has an id, a name, an email, and a GitHub login. Use this list to choose an assignee.",
+			Annotations: &ToolAnnotations{Title: "List members", ReadOnlyHint: true},
+			Description: "List human members of this organization with their IDs, names, email addresses, and GitHub logins when available.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
 			},
 		},
 	}
+	if !labelsEnabled {
+		tools = slices.DeleteFunc(tools, func(tool Tool) bool { return taskLabelTool(tool.Name) })
+	}
 	for i := range tools {
+		if !labelsEnabled {
+			properties, _ := tools[i].InputSchema["properties"].(map[string]any)
+			delete(properties, "labels")
+		}
+		// Older clients use annotations.title instead of the top-level title.
+		if tools[i].Annotations != nil {
+			tools[i].Title = tools[i].Annotations.Title
+		}
 		if tools[i].Name == "list_members" || tools[i].Name == "list_workspaces" {
 			continue
 		}
@@ -229,10 +275,17 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 		"action": name,
 		"object": "task",
 	})
+	if (taskLabelTool(name) || args["labels"] != nil) && !TaskLabelsEnabled(claims.OrgID) {
+		return ToolResult{}, ToolError("Not found")
+	}
 	switch name {
 	case "list_workspaces":
 		logging.AddRequestLogFields(ctx, log.Fields{"object": "workspace"})
 		return rt.listWorkspaces(ctx, claims, args)
+	case "list_task_labels":
+		return rt.listTaskLabels(ctx, claims, args)
+	case "update_task_labels":
+		return rt.updateTaskLabels(ctx, claims, args)
 	case "list_tasks":
 		return rt.listTasks(ctx, claims, args)
 	case "get_task":
@@ -266,7 +319,7 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 }
 
 func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
@@ -292,7 +345,7 @@ func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ m
 }
 
 func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -318,6 +371,10 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 		return ToolResult{}, err
 	}
 	req.States = states
+	req.LabelNames, err = optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 
 	resp, err := factories.ListWorkOrders(toolContext(ctx, claims), claims.OrgID.String(), req)
 	if err != nil {
@@ -325,13 +382,14 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	type taskRow struct {
-		ID        string        `json:"id"`
-		Key       string        `json:"key"`
-		Title     string        `json:"title"`
-		State     string        `json:"state"`
-		Assignees []assigneeRef `json:"assignees"`
-		SourceURL string        `json:"source_url"`
-		URL       string        `json:"url"`
+		Labels    []*pb.TaskLabel `json:"labels,omitzero"`
+		ID        string          `json:"id"`
+		Key       string          `json:"key"`
+		Title     string          `json:"title"`
+		State     string          `json:"state"`
+		Assignees []assigneeRef   `json:"assignees"`
+		SourceURL string          `json:"source_url"`
+		URL       string          `json:"url"`
 	}
 	rows := make([]taskRow, 0, len(resp.GetOrders()))
 	for _, order := range resp.GetOrders() {
@@ -340,6 +398,7 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 			sourceURL = origin.GetUrl()
 		}
 		rows = append(rows, taskRow{
+			Labels:    order.GetLabels(),
 			ID:        order.GetId(),
 			Key:       order.GetKey(),
 			Title:     order.GetTitle(),
@@ -357,7 +416,7 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 }
 
 func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -378,7 +437,7 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 		"object":    "task",
 		"object_id": order.GetId(),
 	})
-	return TextResult(mustJSON(map[string]any{
+	payload := map[string]any{
 		"id":          order.GetId(),
 		"key":         order.GetKey(),
 		"title":       order.GetTitle(),
@@ -386,11 +445,15 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 		"state":       protoStateName(order.GetState()),
 		"assignees":   assigneeRefs(order.GetAssignees()),
 		"url":         links.url(order.GetNumber()),
-	})), nil
+	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
+	}
+	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -401,7 +464,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 	resp, err := factories.ListWorkOrderArtifacts(toolContext(ctx, claims), claims.OrgID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factory.ID.String(),
 		OrderId:   task,
-	})
+	}, false)
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
@@ -433,7 +496,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 }
 
 func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -445,7 +508,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 	if err != nil {
 		return ToolResult{}, err
 	}
-	resp, err := factories.FindPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+	resp, err := factories.ReadPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
 		FactoryId:   factory.ID.String(),
 		WorkOrderId: orderID,
 	})
@@ -459,7 +522,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 }
 
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -497,12 +560,12 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 		"status":     "stored",
 		"session_id": resp.GetSession().GetId(),
 		"state":      resp.GetSession().GetState(),
-		"note":       "The message is stored. Call get_task_agent to read the agent reply.",
+		"note":       "The message is stored. get_task_agent returns the agent reply when available.",
 	})), nil
 }
 
 func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:create")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeCreate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -510,8 +573,13 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 	if err != nil {
 		return ToolResult{}, err
 	}
+	labels, err := optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 	description, _ := args["description"].(string)
 	resp, err := factories.CreateWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.CreateWorkOrderRequest{
+		Labels:      labels,
 		FactoryId:   factory.ID.String(),
 		Title:       title,
 		Description: strings.TrimSpace(description),
@@ -525,20 +593,24 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 		"object":    "task",
 		"object_id": order.GetId(),
 	})
-	return TextResult(mustJSON(map[string]any{
+	payload := map[string]any{
 		"id":    order.GetId(),
 		"key":   order.GetKey(),
 		"title": order.GetTitle(),
 		"state": protoStateName(order.GetState()),
 		"url":   links.url(order.GetNumber()),
-	})), nil
+	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
+	}
+	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:create"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeCreate); err != nil {
 		return ToolResult{}, err
 	}
-	if err := rt.authorize(ctx, claims, "work_orders:update"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeUpdate); err != nil {
 		return ToolResult{}, err
 	}
 	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
@@ -557,16 +629,24 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 	if err != nil {
 		return ToolResult{}, err
 	}
+	labels, err := optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 	description, _ := args["description"].(string)
 	pullRequestURL, _ := args["pull_request_url"].(string)
 	pullRequestURLs, err := optionalStringListArg(args, "pull_request_urls")
 	if err != nil {
 		return ToolResult{}, err
 	}
+	for i, url := range pullRequestURLs {
+		pullRequestURLs[i] = strings.TrimSpace(url)
+	}
 	line, _ := args["line"].(string)
 
 	clientName := ClientDisplayName(database.DB(ctx), claims.ClientID)
 	result, err := factories.HandOffWorkOrder(toolContext(ctx, claims), rt.Intake, claims.OrgID.String(), factories.HandOffWorkOrderRequest{
+		Labels:          labels,
 		FactoryID:       factory.ID.String(),
 		Title:           title,
 		Description:     strings.TrimSpace(description),
@@ -608,11 +688,14 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 	if len(result.PullRequestURLs) > 0 {
 		payload["pull_request_urls"] = result.PullRequestURLs
 	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
+	}
 	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -664,7 +747,7 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) listMembers(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
@@ -770,7 +853,7 @@ func optionalStringListArg(args map[string]any, name string) ([]string, error) {
 		if !ok {
 			return nil, ToolError(name + " must be a list of text values.")
 		}
-		values = append(values, strings.TrimSpace(value))
+		values = append(values, value)
 	}
 	return values, nil
 }
@@ -851,15 +934,19 @@ func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scope st
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
-	resource, action, ok := strings.Cut(scope, ":")
-	if !ok {
-		return ToolError("Not found")
-	}
-	allowed, err := rt.Auth.CheckOrganizationPermission(ctx, claims.UserID.String(), claims.OrgID.String(), resource, action)
+	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
 	if err != nil || !allowed {
 		return ToolError("Not found")
 	}
 	return nil
+}
+
+func checkScopePermission(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID, scope string) (bool, error) {
+	resource, action, ok := strings.Cut(scope, ":")
+	if !ok {
+		return false, nil
+	}
+	return auth.CheckOrganizationPermission(ctx, userID.String(), orgID.String(), resource, action)
 }
 
 func toolContext(ctx context.Context, claims *AccessClaims) context.Context {

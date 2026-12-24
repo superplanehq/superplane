@@ -5,13 +5,12 @@ import (
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
 )
 
-func UpdateFactoryLine(ctx context.Context, organizationID string, req *pb.UpdateFactoryLineRequest) (*pb.UpdateFactoryLineResponse, error) {
+func UpdateFactoryLine(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.UpdateFactoryLineRequest) (*pb.UpdateFactoryLineResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory line")
@@ -29,7 +28,12 @@ func UpdateFactoryLine(ctx context.Context, organizationID string, req *pb.Updat
 	}
 
 	var line *models.FactoryLine
+	var notifications []func()
 	err = db.Transaction(func(tx *gorm.DB) error {
+		factory, err = models.LockAutomationFactory(tx, orgID, factory.ID)
+		if err != nil {
+			return err
+		}
 		line, err = factory.FindLineForUpdate(tx, lineID)
 		if err != nil {
 			return err
@@ -73,13 +77,6 @@ func UpdateFactoryLine(ctx context.Context, organizationID string, req *pb.Updat
 		}
 
 		if req.StageConfiguration != nil {
-			organization, findErr := models.FindOrganizationByIDInTransaction(tx, orgID.String())
-			if findErr != nil {
-				return findErr
-			}
-			if !organization.HasExperimentalFeature(features.FeatureFactoryCustomStages) {
-				return errFactoryCustomStagesDisabled
-			}
 			stages, err = parseFactoryLineStages(line, req.GetStageConfiguration().GetStages())
 			if err != nil {
 				return err
@@ -88,7 +85,12 @@ func UpdateFactoryLine(ctx context.Context, organizationID string, req *pb.Updat
 				columnColors = line.ColumnColorsValue()
 			}
 			columnColors = remapNewFactoryLineStageColors(req.GetStageConfiguration().GetStages(), stages, columnColors)
-			if err := line.DetachRemovedCustomStageAutomations(tx, stages); err != nil {
+			backend := CanvasAutomationBackend{Deps: deps}
+			if err := backend.moveAutomationCards(ctx, tx, factory, line, stages, req.StageConfiguration); err != nil {
+				return err
+			}
+			steps, notifications, err = removeFactoryLineStageAutomations(tx, factory, line, stages)
+			if err != nil {
 				return err
 			}
 		}
@@ -101,6 +103,10 @@ func UpdateFactoryLine(ctx context.Context, organizationID string, req *pb.Updat
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory line")
+	}
+
+	for _, notify := range notifications {
+		notify()
 	}
 
 	return &pb.UpdateFactoryLineResponse{

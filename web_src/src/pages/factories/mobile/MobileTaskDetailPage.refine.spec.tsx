@@ -131,6 +131,8 @@ vi.mock("@/lib/toast", () => ({
   showErrorToast: vi.fn(),
 }));
 
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
+
 vi.mock("@/hooks/useOrganizationData", () => ({
   useOrganizationUsers: () => ({
     data: [
@@ -195,7 +197,7 @@ function renderTask(
               <TestLineSwitch />
               <Routes>
                 <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
-                <Route path="/org-1/workspaces/:factoryKey/lines/:lineId" element={<LocationProbe />} />
+                <Route path="/org-1/workspaces/:factoryKey" element={<LocationProbe />} />
               </Routes>
             </FactoriesLayoutContext.Provider>
           </MemoryRouter>
@@ -418,6 +420,25 @@ describe("MobileTaskDetailPage phase log", () => {
     resetPlanningSession();
   });
 
+  it("keeps Grok Build refinement usage in the standard mobile task summary", () => {
+    const order: FactoriesWorkOrder = {
+      ...RUNNING_WORK_ORDER,
+      refinementRuns: [
+        {
+          id: "refine",
+          request: { provider: "cursor", name: "Refine" },
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+        },
+      ],
+    };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
+    renderTask(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`);
+
+    expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("$0.73 · 2.7k tokens");
+    expect(screen.queryByRole("region", { name: "Grok Build subscription" })).not.toBeInTheDocument();
+  });
+
   it("shows the desktop console card for a task that is not a draft", async () => {
     liveCanvas.current = {
       enabled: true,
@@ -483,12 +504,16 @@ describe("MobileTaskDetailPage owner", () => {
     expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("Leonardo DiCaprio");
   });
 
-  it("does not offer an owner change on a completed task", () => {
-    useWorkOrder.mockReturnValue({ data: CLOSED_WORK_ORDER, isLoading: false, isError: false });
+  it.each([true, false])("locks the completed task owner but honors label edit permission=%s", (canUpdate) => {
+    canUpdateWorkOrder.current = canUpdate;
+    const order = { ...CLOSED_WORK_ORDER, labels: [{ id: "label-1", name: "Security" }] };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
     renderTask(
       `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${CLOSED_WORK_ORDER.number}?lineId=${REFUND_LINE_PLAN_ID}`,
     );
 
+    expect(screen.getByText("Security")).toBeInTheDocument();
+    expect(Boolean(screen.queryByRole("button", { name: "Remove Security" }))).toBe(canUpdate);
     expect(screen.queryByTestId("popup-edit-owner")).not.toBeInTheDocument();
     expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("Leonardo DiCaprio");
   });
