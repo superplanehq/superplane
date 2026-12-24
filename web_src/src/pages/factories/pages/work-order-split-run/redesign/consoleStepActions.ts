@@ -1,4 +1,5 @@
 import type { FactoriesWorkOrderEvent } from "@/api-client";
+import { describeTaskLabelChange } from "../../../lib/taskLabels";
 import { formatCheckScore, workOrderCheckDisplayName } from "../../../lib/workOrderChecks";
 import type { SplitRunPhase } from "../splitRunMocks";
 import type { ConsoleAutomation } from "./automationsViewModel";
@@ -60,9 +61,10 @@ function validTimestamp(timestamp?: string): string | undefined {
 }
 
 const OWNER_EVENT = "order.assignees.updated";
+const LABELS_EVENT = "order.labels.updated";
 const CHECK_EVENT = "order.check.reported";
 
-/** One timeline row per owner assignment or check report on this card's runs. Oldest first. */
+/** One timeline row per owner, label, or check update on this card's runs. Oldest first. */
 export function stepActionRows(
   events: FactoriesWorkOrderEvent[],
   runIds: ReadonlySet<string>,
@@ -99,6 +101,11 @@ function stepActionRow(
   }
   if (event.type === OWNER_EVENT) {
     return ownerRow(event, index, payload, resolveName);
+  }
+  if (event.type === LABELS_EVENT) {
+    const title = describeTaskLabelChange(payload.added, payload.removed);
+    if (!title) return undefined;
+    return { id: actionId(event, index), title: title.charAt(0).toUpperCase() + title.slice(1) };
   }
   if (event.type === CHECK_EVENT) {
     return checkRow(event, index, payload);

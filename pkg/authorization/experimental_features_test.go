@@ -313,6 +313,26 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	}
 }
 
+func TestDeleteTaskLabelRequiresWorkspaceUpdate(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("label-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+	route := HTTPRoute{Method: "DELETE", Pattern: "/api/v1/factories/{factory_id}/labels/{label_id}"}
+	authorize := func(permission string) codes.Code {
+		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+		_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request, route, nil)
+		return status.Code(err)
+	}
+
+	require.Equal(t, codes.PermissionDenied, authorize("factories:update"))
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
+	clearOrgExperimentalFeatureCacheForTest()
+	require.Equal(t, codes.NotFound, authorize("work_orders:update"))
+	require.Equal(t, codes.OK, authorize("factories:update"))
+}
+
 func TestConfigurationSourceRecoveryKeepsPermissionsWithoutFactoryAsCode(t *testing.T) {
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	t.Cleanup(clearOrganizationPermissionCacheForTest)
