@@ -96,6 +96,11 @@ function agent(options, resumed) {
   assert.equal(env.DRAFT_PULL_REQUESTS, task ? "true" : undefined);
   assert.equal(env.UNRELATED_SECRET, undefined);
   assert.equal(env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY, undefined);
+  if (scenario === "planning") {
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY"]) {
+      assert.equal(env[name], process.env[name], name);
+    }
+  }
   if (task) {
     // SDK 1.5.3 rejects shell with local.fs and mounts an in-memory /tmp there.
     assert.equal(options.local.fs, undefined);
@@ -282,6 +287,11 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
         SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
         SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
         BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",
+        ...(scenario === "planning" && {
+          HTTP_PROXY: "http://127.0.0.1:3128", HTTPS_PROXY: "http://127.0.0.1:3128", NO_PROXY: "localhost,127.0.0.1",
+          http_proxy: "http://127.0.0.1:3128", https_proxy: "http://127.0.0.1:3128", no_proxy: "localhost,127.0.0.1",
+          NODE_USE_ENV_PROXY: "1",
+        }),
         ...((failingPlan || ["planning", "rewind"].includes(scenario)) && {
           SUPERPLANE_PLANNING_SESSION_KIND: "work_order_analysis", SUPERPLANE_PLANNING_SESSION_ID: "session",
           SUPERPLANE_ANALYSIS_REWIND: scenario === "rewind" ? "yes" : "",

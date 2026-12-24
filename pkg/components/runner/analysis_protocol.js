@@ -5,8 +5,11 @@ const path = require("path");
 
 const ANALYSIS_PROTOCOL_REVIEW = fs.readFileSync(path.join(__dirname, "analysis_protocol_review.md"), "utf8").trim();
 
-function analysisProtocol() {
-  return ANALYSIS_PROTOCOL_REVIEW;
+function analysisProtocol(toolPrefix = "") {
+  return ANALYSIS_PROTOCOL_REVIEW.replace(
+    /\b(?:propose_plan|get_artifact|list_members|assign_task_owner|list_task_labels|update_task_labels)\b/g,
+    (tool) => toolPrefix + tool,
+  );
 }
 
 function withoutEmbeddedAnalysisProtocol(prompt) {
