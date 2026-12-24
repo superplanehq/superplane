@@ -121,7 +121,7 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	err = persistIntegrationSync(ctx, instance, syncErr)
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")

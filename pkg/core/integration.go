@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -9,6 +10,13 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/oidc"
 )
+
+var ErrIntegrationSecretNotFound = errors.New("integration secret not found")
+
+// ErrRetryIntegrationSync marks a transient sync failure eligible for a queued retry.
+var ErrRetryIntegrationSync = errors.New("retry integration sync")
+
+const IntegrationWebhookSecretHeader = "X-SuperPlane-Webhook-Secret"
 
 type Integration interface {
 	/*

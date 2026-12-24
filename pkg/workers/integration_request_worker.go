@@ -53,12 +53,19 @@ const requestLeaseDuration = 5 * time.Minute
 func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	var nextBackfill time.Time
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if _, ok := w.registry.Integrations["dash0"]; ok && time.Now().After(nextBackfill) {
+				if err := models.EnqueueDash0WebhookBackfill(database.DB(ctx)); err != nil {
+					w.log("Error queuing Dash0 webhook backfill: %v", err)
+				}
+				nextBackfill = time.Now().Add(time.Minute)
+			}
 			requests, err := models.ListIntegrationRequests(database.DB(ctx), slices.Collect(maps.Keys(w.registry.Integrations)))
 			if err != nil {
 				w.log("Error finding app installation requests: %v", err)
@@ -87,7 +94,7 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 //
 //   - Phase 1 (short tx): Lease the request by pushing run_at past the work window
 //   - Phase 2 (no tx): Run integration.Sync / HandleHook with a non-transactional context
-//   - Phase 3 (short tx): Persist instance state and mark the request completed
+//   - Phase 3 (short tx): Persist instance state and complete or retry the request
 func (w *IntegrationRequestWorker) LockAndProcessRequest(request models.IntegrationRequest) error {
 	claimed, err := w.claimRequest(request)
 	if err != nil {
@@ -131,7 +138,7 @@ func (w *IntegrationRequestWorker) claimRequest(request models.IntegrationReques
 
 func (w *IntegrationRequestWorker) processRequest(request *models.IntegrationRequest) error {
 	switch request.Type {
-	case models.IntegrationRequestTypeSync:
+	case models.IntegrationRequestTypeSync, models.IntegrationRequestTypeDash0WebhookBackfill, models.IntegrationRequestTypeDash0SyncRetry:
 		return w.syncIntegration(request)
 	case models.IntegrationRequestTypeInvokeAction:
 		return w.invokeIntegrationAction(request)
@@ -146,6 +153,9 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	instance, err := models.FindUnscopedIntegrationInTransaction(db, request.AppInstallationID)
 	if err != nil {
 		return fmt.Errorf("failed to find integration: %v", err)
+	}
+	if request.Type == models.IntegrationRequestTypeDash0WebhookBackfill && instance.Metadata.Data()["authenticatedWebhook"] == true {
+		return request.Complete(db)
 	}
 
 	integration, err := w.registry.GetIntegration(instance.AppName)
@@ -179,13 +189,20 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	}
 
 	//
-	// Phase 3: persist instance state and complete the claimed request.
+	// Phase 3: persist instance state and complete or retry the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(instance).Error; err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}
 
+		if errors.Is(syncErr, core.ErrRetryIntegrationSync) {
+			return request.Retry(tx, syncErr)
+		}
+		if syncErr != nil && instance.AppName == "dash0" {
+			// Legacy workers completed generic syncs even when they did not provision authentication.
+			return request.Fail(tx)
+		}
 		return request.Complete(tx)
 	})
 }
