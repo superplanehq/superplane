@@ -262,6 +262,30 @@ func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
 	}
 }
 
+func TestClaudeAuthorizedBodyDropsBufferedBytesOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const buffered = "buffered event"
+	body := claudeAuthorizedBody{
+		ReadCloser: io.NopCloser(cancelingClaudeReader{Reader: strings.NewReader(buffered), cancel: cancel}),
+		ctx:        ctx,
+	}
+
+	n, err := body.Read(make([]byte, len(buffered)))
+	require.Zero(t, n)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+type cancelingClaudeReader struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelingClaudeReader) Read(buf []byte) (int, error) {
+	r.cancel()
+	return r.Reader.Read(buf)
+}
+
 type claudeProxyTestStream struct {
 	body     io.Reader
 	events   chan string
