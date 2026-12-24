@@ -126,7 +126,9 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     return <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
   }
   if (report.view === "health") {
-    return <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} />;
+    return (
+      <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} query={query} />
+    );
   }
   return <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
 }

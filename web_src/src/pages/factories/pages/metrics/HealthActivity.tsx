@@ -13,7 +13,6 @@ import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { dateLabel, formatCount, formatSpend } from "./metricsReport";
 import {
   recurringFailures,
-  healthRowLimit,
   type HealthAutomation,
   type HealthReport,
   type HealthTask,
@@ -61,7 +60,7 @@ function TaskLink({ task }: { task: HealthTask }) {
 }
 
 function FailureTasks({ group }: { group: RecurringFailure }) {
-  const { reason, failures, tasks, automation } = group;
+  const { reason, count, tasks, automation } = group;
   if (!tasks.length) return <span className="block truncate font-medium">{reason}</span>;
   return (
     <Dialog>
@@ -78,7 +77,7 @@ function FailureTasks({ group }: { group: RecurringFailure }) {
       <DialogContent className="max-h-[85vh] gap-3 overflow-hidden bg-card sm:max-w-xl">
         <DialogTitle className="pr-6 leading-snug">{reason}</DialogTitle>
         <DialogDescription className="text-[13px]">
-          {automation.name} · {formatCount(failures.length)} failures · {formatCount(tasks.length)}{" "}
+          {automation.name} · {formatCount(count)} failures · {formatCount(tasks.length)}{" "}
           {tasks.length === 1 ? "task" : "tasks"}
         </DialogDescription>
         <ul className="min-h-0 min-w-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
@@ -108,14 +107,15 @@ export function RecurringFailures({ report }: { report: HealthReport }) {
       </div>
       <ul className="divide-y divide-border/70">
         {groups.map((group) => {
-          const { failures, tasks, automation } = group;
-          const first = failures.at(-1)?.finishedAt;
-          const latest = failures[0];
-          const start = first && dateLabel(first);
-          const end = latest.finishedAt && dateLabel(latest.finishedAt);
+          const { count, tasks, automation, firstFailureAt, lastFailureAt } = group;
+          const start = firstFailureAt && dateLabel(firstFailureAt);
+          const end = lastFailureAt && dateLabel(lastFailureAt);
           const dates = start && end && start !== end ? start + " – " + end : end;
           return (
-            <li key={latest.id} className="flex min-h-16 items-center gap-4 px-5 py-2 text-[13px] tabular-nums">
+            <li
+              key={automation.id + ":" + group.reason}
+              className="flex min-h-16 items-center gap-4 px-5 py-2 text-[13px] tabular-nums"
+            >
               <div className="min-w-0 flex-1">
                 <FailureTasks group={group} />
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -127,7 +127,7 @@ export function RecurringFailures({ report }: { report: HealthReport }) {
                 </div>
               </div>
               <span>{formatCount(tasks.length)}</span>
-              <span className="w-14 text-right text-rose-600 dark:text-rose-400">{formatCount(failures.length)}</span>
+              <span className="w-14 text-right text-rose-600 dark:text-rose-400">{formatCount(count)}</span>
             </li>
           );
         })}
@@ -203,7 +203,7 @@ export function TaskOutliers({ report }: { report: HealthReport }) {
   const visible = taskOutliers(report)
     .filter((row) => !openOnly || row.outcome === "Open")
     .sort((a, b) => b[sort] - a[sort] || b.spend - a.spend)
-    .slice(0, healthRowLimit);
+    .slice(0, 5);
   return (
     <section className={cn(factoryCardClassName, "flex min-w-0 flex-col")}>
       <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 px-5 py-2">

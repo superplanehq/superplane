@@ -105,6 +105,51 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Equal(t, canvas.Name, next.Automations[canvas.ID])
 	require.Len(t, next.Tasks, 1)
 	require.Empty(t, next.Tasks[0].Labels)
+
+	t.Run("filter failed runs before taking a page", func(t *testing.T) {
+		unassigned, err := f.CreateWorkOrder(db, "Fix build", "", &user, nil, nil)
+		require.NoError(t, err)
+		unowned := run(CanvasRunResultFailed, active, nil, false)
+		require.NoError(t, unassigned.RecordRefinementRun(db, unowned))
+		taskless := run(CanvasRunResultFailed, done, nil, false)
+		run(CanvasRunResultFailed, done.Add(time.Minute), nil, false)
+		run(CanvasRunResultFailed, start, nil, false)
+
+		filters := FactoryHealthFailureFilter{Now: done.Add(time.Second), Limit: 10}
+		page, err := f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Len(t, page, 3)
+		require.Equal(t, taskless, page[0].ID)
+		require.Empty(t, page[0].TaskKey)
+
+		filters.Limit = 1
+		filters.OwnerIDs = []string{"unassigned"}
+		page, err = f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, unowned, page[0].ID)
+
+		filters.OwnerIDs = []string{user.String()}
+		filters.AutomationIDs = []string{canvas.ID.String()}
+		filters.Labels = []string{"Other", "Tests"}
+		page, err = f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, report.Runs[1], page[0].FactoryHealthRun)
+		require.Equal(t, row.Key, page[0].TaskKey)
+		require.Equal(t, canvas.Name, page[0].AutomationName)
+
+		filters.OwnerIDs = nil
+		filters.Labels = []string{"tests"}
+		page, err = f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Empty(t, page)
+		filters.Labels = nil
+		filters.AutomationIDs = []string{shared.ID.String()}
+		page, err = f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Empty(t, page)
+	})
 }
 
 func TestFactoryLoadHealthFailureReasons(t *testing.T) {
@@ -163,4 +208,19 @@ func TestFactoryLoadHealthFailureReasons(t *testing.T) {
 		got[run.ID] = run.Failure
 	}
 	require.Equal(t, want, got)
+
+	t.Run("continue across identical finish times without gaps or duplicates", func(t *testing.T) {
+		filters := FactoryHealthFailureFilter{Now: now.Add(time.Minute), Limit: 2}
+		for offset := 0; offset < len(report.Runs); offset += filters.Limit {
+			page, err := f.ListHealthFailures(db, now, now.Add(time.Minute), filters)
+			require.NoError(t, err)
+			require.Len(t, page, min(filters.Limit, len(report.Runs)-offset))
+			for i, failure := range page {
+				require.Equal(t, report.Runs[offset+i].ID, failure.ID)
+				require.Equal(t, want[failure.ID], failure.Failure)
+			}
+			last := page[len(page)-1]
+			filters.BeforeTime, filters.BeforeID = last.FinishedAt, last.ID
+		}
+	})
 }

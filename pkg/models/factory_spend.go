@@ -109,14 +109,16 @@ func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[stri
 	}
 }
 
+const metricAutomationNameSQL = `CASE WHEN w.deleted_at IS NULL THEN w.name
+		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END`
+
 func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time) (map[uuid.UUID]string, error) {
 	var automations []struct {
 		ID   uuid.UUID
 		Name string
 	}
 	// Keep historical names when an automation was deleted during the period.
-	err := tx.Table("workflows").Select(`id, CASE WHEN deleted_at IS NULL THEN name
-		ELSE regexp_replace(name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS name`).
+	err := tx.Table("workflows w").Select("id, "+metricAutomationNameSQL+" AS name").
 		Where("organization_id = ? AND factory_id = ?", f.OrganizationID, f.ID).
 		Where("deleted_at IS NULL OR deleted_at >= ?", from.UTC()).Scan(&automations).Error
 	if err != nil {
@@ -162,7 +164,9 @@ GROUP BY 1, 2, 3, 4
 // All three reports count only passed and failed runs. Spend reads charges
 // separately because cancelled runs can also incur costs. Attribute each run
 // once to its initiating task, or the first task it created or attached to.
-const factoryMetricRunsSQL = `
+const factoryMetricRunsSQL = factoryMetricFinishedRunsSQL + factoryMetricRunAttributionSQL
+
+const factoryMetricFinishedRunsSQL = `
 WITH finished AS (
 	SELECT r.id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
 	FROM workflows w
@@ -170,6 +174,9 @@ WITH finished AS (
 	WHERE w.organization_id = @organization AND w.factory_id = @workspace
 		AND r.state = @finished AND r.result IN (@passed, @failed)
 		AND r.finished_at >= @start AND r.finished_at < @end
+`
+
+const factoryMetricRunAttributionSQL = `
 ), executions AS (
 	SELECT DISTINCT ON (x.run_id) x.run_id, x.work_order_id, x.failure_reason
 	FROM factory_work_order_executions x
@@ -257,8 +264,7 @@ LEFT JOIN LATERAL (
 
 const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
-	CASE WHEN w.deleted_at IS NULL THEN w.name
-		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS automation,
+	` + metricAutomationNameSQL + ` AS automation,
 	i.source AS intake, owner.id AS owner_id, owner.name AS owner_name,
 	` + metricTaskLabelsSQL
 

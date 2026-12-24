@@ -1,5 +1,4 @@
 import type {
-  FactoriesFactoryHealthFailure,
   FactoriesFactoryHealthPeriod,
   FactoriesFactoryHealthTaskActivity,
   FactoriesFactoryHealthTotals,
@@ -80,7 +79,7 @@ export function healthPeriod(period: FactoriesFactoryHealthPeriod) {
     days,
     automations,
     tasks,
-    failures: period.failures ?? [],
+    recurringFailures: period.recurringFailures ?? [],
     start: days[0]?.date ?? "",
     end: days.at(-1)?.date ?? "",
     runsOnly: !period.hasTaskActivity && !tasks.size && totals.runs > 0,
@@ -90,38 +89,16 @@ export function healthPeriod(period: FactoriesFactoryHealthPeriod) {
 export type HealthReport = ReturnType<typeof healthPeriod>;
 export type HealthAutomation = HealthReport["automations"][number];
 
-function affectedTasks(failures: FactoriesFactoryHealthFailure[], tasks: Map<string, HealthTask>) {
-  const counts = new Map<HealthTask, number>();
-  for (const failure of failures) {
-    const task = failure.taskKey && tasks.get(failure.taskKey);
-    if (task) counts.set(task, (counts.get(task) ?? 0) + 1);
-  }
-  return [...counts].map(([task, count]) => ({ task, count })).sort((a, b) => b.count - a.count);
-}
-
-export const healthRowLimit = 5;
-
 export function recurringFailures(report: HealthReport) {
-  // Failure records are newest first. Automation names can be shared or renamed.
-  const byId = new Map(report.automations.map((row) => [row.id, row]));
-  const groups = new Map<
-    string,
-    { automation: HealthAutomation; reason: string; failures: FactoriesFactoryHealthFailure[] }
-  >();
-  for (const failure of report.failures) {
-    const automation = failure.automationId && byId.get(failure.automationId);
-    if (!automation) continue;
-    const reason = failure.reason || "Run failed";
-    const key = JSON.stringify([automation.id, reason]);
-    const existing = groups.get(key);
-    if (existing) existing.failures.push(failure);
-    else groups.set(key, { automation, reason, failures: [failure] });
-  }
-  return [...groups.values()]
-    .filter((group) => group.failures.length > 1)
-    .sort((a, b) => b.failures.length - a.failures.length)
-    .slice(0, healthRowLimit)
-    .map((group) => ({ ...group, tasks: affectedTasks(group.failures, report.tasks) }));
+  return report.recurringFailures.flatMap((group) => {
+    const automation = report.automations.find((row) => row.id === group.automationId);
+    if (!automation) return [];
+    const tasks = (group.tasks ?? []).flatMap(({ taskKey, count }) => {
+      const task = taskKey && report.tasks.get(taskKey);
+      return task ? [{ task, count: count ?? 0 }] : [];
+    });
+    return [{ ...group, automation, tasks, reason: group.reason || "Run failed", count: group.count ?? 0 }];
+  });
 }
 
 export type RecurringFailure = ReturnType<typeof recurringFailures>[number];

@@ -69,11 +69,20 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 	assert.Equal(t, []int32{3, 1}, current.Automations[0].DailyFailed)
 	assert.Equal(t, "Timeout", current.Automations[0].LatestFailure)
 	assert.EqualValues(t, 30, current.Automations[0].FailedCostMicros)
-	require.Len(t, current.Failures, 5)
-	assert.Equal(t, "SP-2", current.Failures[0].TaskKey)
-	assert.Empty(t, current.Failures[2].TaskKey)
+	// Same automation name and reason, but only automation a failed repeatedly.
+	require.Len(t, current.RecurringFailures, 1)
+	group := current.RecurringFailures[0]
+	assert.Equal(t, a.String(), group.AutomationId)
+	assert.Equal(t, "Run failed", group.Reason)
+	assert.EqualValues(t, 3, group.Count) // Includes one taskless run.
+	assert.Equal(t, from, group.FirstFailureAt.AsTime())
+	assert.Equal(t, from.Add(3*time.Hour), group.LastFailureAt.AsTime())
+	require.Len(t, group.Tasks, 2)
+	assert.Equal(t, "SP-2", group.Tasks[0].TaskKey)
+	assert.Equal(t, "SP-3", group.Tasks[1].TaskKey)
+	assert.EqualValues(t, 1, group.Tasks[0].Count)
 	assert.EqualValues(t, 32, report.Previous.Totals.FailedCostMicros)
-	assert.Empty(t, report.Previous.Failures)
+	assert.Empty(t, report.Previous.RecurringFailures)
 	assert.Empty(t, report.Previous.Tasks)
 
 	req = &pb.DescribeFactoryHealthRequest{OwnerIds: []string{owner.String()}, Labels: []string{"bug", "cleanup"}, AutomationIds: []string{a.String()}}
@@ -86,7 +95,7 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 	assert.EqualValues(t, 3, report.Current.Tasks[0].FinishedRuns)
 	assert.EqualValues(t, 2, report.Current.Tasks[0].FailedRuns)
 	assert.Nil(t, report.Current.Automations[0].LongestRecoveredStreak)
-	assert.Len(t, report.Current.Failures, 2)
+	assert.Empty(t, report.Current.RecurringFailures)
 	assert.Len(t, report.Automations, 2)
 	assert.Zero(t, report.Previous.Totals.FinishedRuns)
 	req.Labels = []string{"missing"}
@@ -156,6 +165,29 @@ func TestFactoryHealthReportFilteredRunHistory(t *testing.T) {
 	// One failure from each automation on the first day is not a repeat.
 	assert.Zero(t, report.Current.Days[0].Totals.RepeatedFailureTasks)
 	assert.EqualValues(t, 1, report.Current.Days[1].Totals.RepeatedFailureTasks)
+	require.Len(t, report.Current.RecurringFailures, 1)
+	require.Len(t, report.Current.RecurringFailures[0].Tasks, 1)
+	assert.EqualValues(t, 10, report.Current.RecurringFailures[0].Tasks[0].Count)
+}
+
+func TestFactoryHealthRanksRecurringFailures(t *testing.T) {
+	until := time.Now().UTC().Truncate(24 * time.Hour)
+	from := until.AddDate(0, 0, -1)
+	automation := uuid.New()
+	data := &models.FactoryHealthData{}
+	for _, reason := range []string{"a", "b", "c", "d", "e", "f", "a", "b", "c", "d", "e", "f", "f"} {
+		data.Runs = append(data.Runs, models.FactoryHealthRun{
+			AutomationID: automation, Failure: reason, Failed: true,
+			FinishedAt: until.Add(-time.Duration(len(data.Runs)+1) * time.Minute),
+		})
+	}
+	report := buildFactoryHealthReport(data, from, until, until, &pb.DescribeFactoryHealthRequest{})
+	var reasons []string
+	for _, group := range report.Current.RecurringFailures {
+		reasons = append(reasons, group.Reason)
+	}
+	assert.Equal(t, []string{"f", "a", "b", "c", "d"}, reasons)
+	assert.EqualValues(t, 13, report.Current.Totals.FailedRuns)
 }
 
 func TestFactoryHealthReportTaskActivity(t *testing.T) {

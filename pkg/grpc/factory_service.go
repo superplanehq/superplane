@@ -484,6 +484,11 @@ func (s *FactoryService) DescribeFactoryHealth(ctx context.Context, req *pb.Desc
 	return actions.DescribeFactoryHealth(ctx, organizationID, req)
 }
 
+func (s *FactoryService) ListFactoryHealthFailures(ctx context.Context, req *pb.ListFactoryHealthFailuresRequest) (*pb.ListFactoryHealthFailuresResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryHealthFailures(ctx, organizationID, req)
+}
+
 func (s *FactoryService) DescribeFactorySpend(ctx context.Context, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.DescribeFactorySpend(ctx, organizationID, req)

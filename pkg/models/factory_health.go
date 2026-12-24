@@ -45,6 +45,22 @@ type FactoryHealthRun struct {
 	CostMicros   int64
 }
 
+type FactoryHealthFailure struct {
+	FactoryHealthRun `gorm:"embedded"`
+	TaskKey          string
+	AutomationName   string
+}
+
+type FactoryHealthFailureFilter struct {
+	Labels        []string
+	OwnerIDs      []string
+	AutomationIDs []string
+	Now           time.Time
+	BeforeTime    time.Time
+	BeforeID      uuid.UUID
+	Limit         int
+}
+
 // LoadHealth reads runs finished in [from, until) and task states for both periods.
 func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryHealthData, error) {
 	args := f.metricArgs(from, until, includeLabels)
@@ -76,6 +92,76 @@ func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels b
 	return data, nil
 }
 
+// ListHealthFailures returns the next page of failed runs, newest first.
+// Resolve charges and task links over the same interval as the full report.
+func (f *Factory) ListHealthFailures(tx *gorm.DB, from, until time.Time, filters FactoryHealthFailureFilter) ([]FactoryHealthFailure, error) {
+	args := f.metricArgs(from.Add(-until.Sub(from)), until, len(filters.Labels) > 0)
+	args["nodeFailed"] = CanvasNodeExecutionResultFailed
+	args["from"] = from.UTC()
+	args["now"] = filters.Now.UTC()
+	args["automations"] = pq.Array(filters.AutomationIDs)
+	args["owners"] = pq.Array(filters.OwnerIDs)
+	args["selectedLabels"] = pq.Array(filters.Labels)
+	args["beforeTime"] = filters.BeforeTime.UTC()
+	args["beforeID"] = filters.BeforeID
+	args["limit"] = filters.Limit
+
+	query := `
+	SELECT p.*, t.number AS task_number, COALESCE(NULLIF(` + metricAutomationNameSQL + `, ''), 'Unknown automation') AS automation_name
+	FROM (WITH RECURSIVE runs AS (` + filters.pageRunsSQL() + `),` + factoryHealthRunDetailsSQL + `) p
+	LEFT JOIN factory_work_orders t ON t.id = p.task_id AND t.organization_id = @organization
+		AND t.factory_id = @workspace AND t.created_at < @end
+	LEFT JOIN workflows w ON w.id = p.automation_id AND w.organization_id = @organization
+		AND w.factory_id = @workspace AND (w.deleted_at IS NULL OR w.deleted_at >= @start)
+	ORDER BY p.finished_at DESC, p.id DESC`
+	var rows []struct {
+		FactoryHealthFailure `gorm:"embedded"`
+		TaskNumber           *int64
+	}
+	if err := tx.Raw(query, args).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read workspace failed runs: %w", err)
+	}
+	failures := make([]FactoryHealthFailure, len(rows))
+	for i, row := range rows {
+		failures[i] = row.FactoryHealthFailure
+		if row.TaskNumber != nil {
+			failures[i].TaskKey = f.WorkOrderKey(*row.TaskNumber)
+		}
+	}
+	return failures, nil
+}
+
+func (filters FactoryHealthFailureFilter) pageRunsSQL() string {
+	const page = " ORDER BY r.finished_at DESC, r.id DESC LIMIT @limit "
+	query := factoryMetricFinishedRunsSQL + `
+		AND r.result = @failed AND r.finished_at >= @from AND r.finished_at < @now`
+	if !filters.BeforeTime.IsZero() {
+		query += " AND (r.finished_at, r.id) < (@beforeTime, @beforeID)"
+	}
+	if len(filters.AutomationIDs) > 0 {
+		query += " AND r.workflow_id::text = ANY(CAST(@automations AS text[]))"
+	}
+	// Without task filters, limit the page before resolving run attribution.
+	if len(filters.OwnerIDs) == 0 && len(filters.Labels) == 0 {
+		return query + page + factoryMetricRunAttributionSQL
+	}
+	query = `SELECT r.* FROM (` + query + factoryMetricRunAttributionSQL + `) r
+		JOIN factory_work_orders t ON t.id = r.task_id AND t.organization_id = @organization
+			AND t.factory_id = @workspace AND t.created_at < @end`
+	if len(filters.Labels) > 0 {
+		query += ` AND t.labels_revision > 0 AND EXISTS (
+			SELECT 1 FROM factory_work_order_labels m
+			JOIN factory_task_labels l ON l.id = m.label_id AND l.factory_id = m.factory_id
+			WHERE m.work_order_id = t.id AND m.factory_id = @workspace
+				AND l.name = ANY(CAST(@selectedLabels AS text[]))
+		)`
+	}
+	if len(filters.OwnerIDs) > 0 {
+		query += metricTaskOwnerSQL + " WHERE COALESCE(owner.id::text, 'unassigned') = ANY(CAST(@owners AS text[]))"
+	}
+	return query + page
+}
+
 // A component can emit a failure even if its execution passed. Only project
 // known outcomes and numeric exit codes. Provider messages can contain secrets.
 // GitHub gives each observed check a key. It adds a pending placeholder with
@@ -103,10 +189,14 @@ WHERE e.run_id = r.id AND e.workflow_id = r.automation_id AND e.execution_id IS 
 ORDER BY e.created_at DESC, e.id DESC LIMIT 1
 `
 
+const factoryHealthRunsSQL = `
+WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),` + factoryHealthRunDetailsSQL + `
+ORDER BY r.finished_at DESC, r.id DESC
+`
+
 // A shared child canvas bills its nearest workspace run. Stop at another
 // workspace automation because it has its own result and charges.
-const factoryHealthRunsSQL = `
-WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),
+const factoryHealthRunDetailsSQL = `
 charged_runs AS (
 	SELECT id, id AS root_id, 0 AS depth FROM runs
 	UNION ALL
@@ -138,24 +228,24 @@ SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cos
 		'Run failed'
 	) END AS failure
 FROM runs r LEFT JOIN costs c ON c.root_id = r.id
-ORDER BY r.finished_at DESC, r.id DESC
 `
 
-// The last status before the comparison period gives the initial state.
-// Keep later transitions so each cutoff can resolve its own state and result.
-const factoryHealthTasksSQL = `
-SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
-	` + metricTaskLabelsSQL + `,
-	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
-		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
-	 FROM (
+// Health and Velocity need the state at the comparison period boundary
+// and every transition through the end of the selected period.
+const metricStatusWindowSQL = `
 		(SELECT id, created_at, data FROM factory_work_order_events
 		 WHERE work_order_id = t.id AND type = @status AND created_at < @start
 		 ORDER BY created_at DESC, id DESC LIMIT 1)
 		UNION ALL
 		SELECT id, created_at, data FROM factory_work_order_events
-		WHERE work_order_id = t.id AND type = @status AND created_at >= @start AND created_at < @end
-	 ) e) AS events
+		WHERE work_order_id = t.id AND type = @status AND created_at >= @start AND created_at < @end`
+
+const factoryHealthTasksSQL = `
+SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
+	` + metricTaskLabelsSQL + `,
+	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
+		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
+	 FROM (` + metricStatusWindowSQL + `) e) AS events
 FROM factory_work_orders t
 ` + metricTaskOwnerSQL + `
 WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.created_at < @end

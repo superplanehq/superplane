@@ -58,19 +58,14 @@ type factoryMetricsRequest interface {
 	GetAutomationIds() []string
 }
 
-type factoryMetricsWindow[T any] struct {
-	data          *T
+type factoryMetricsScope struct {
+	factory       *models.Factory
 	from, until   time.Time
 	now           time.Time
 	labelsEnabled bool
 }
 
-func loadFactoryMetrics[T any](
-	ctx context.Context,
-	organizationID string,
-	req factoryMetricsRequest,
-	load func(*models.Factory, *gorm.DB, time.Time, time.Time, bool) (*T, error),
-) (*factoryMetricsWindow[T], error) {
+func resolveFactoryMetrics(ctx context.Context, organizationID string, req factoryMetricsRequest) (*factoryMetricsScope, error) {
 	const message = "failed to describe workspace metrics"
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
@@ -98,20 +93,38 @@ func loadFactoryMetrics[T any](
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
+	return &factoryMetricsScope{factory: factory, from: from, until: until, now: now, labelsEnabled: labelsEnabled}, nil
+}
+
+type factoryMetricsWindow[T any] struct {
+	*factoryMetricsScope
+	data *T
+}
+
+func loadFactoryMetrics[T any](
+	ctx context.Context,
+	organizationID string,
+	req factoryMetricsRequest,
+	load func(*models.Factory, *gorm.DB, time.Time, time.Time, bool) (*T, error),
+) (*factoryMetricsWindow[T], error) {
+	scope, err := resolveFactoryMetrics(ctx, organizationID, req)
+	if err != nil {
+		return nil, err
+	}
 
 	// Read both periods from one snapshot so a run that finishes during
 	// the request cannot change the totals between queries.
-	previousFrom := from.Add(-until.Sub(from))
+	previousFrom := scope.from.Add(-scope.until.Sub(scope.from))
 	var data *T
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var loadErr error
-		data, loadErr = load(factory, tx, previousFrom, until, labelsEnabled)
+		data, loadErr = load(scope.factory, tx, previousFrom, scope.until, scope.labelsEnabled)
 		return loadErr
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return nil, factoryErrorToStatus(err, message)
+		return nil, factoryErrorToStatus(err, "failed to describe workspace metrics")
 	}
-	return &factoryMetricsWindow[T]{data: data, from: from, until: until, now: now, labelsEnabled: labelsEnabled}, nil
+	return &factoryMetricsWindow[T]{factoryMetricsScope: scope, data: data}, nil
 }
 
 // Convert inclusive UTC dates to a half-open time window for ledger queries.

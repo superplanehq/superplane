@@ -79,6 +79,7 @@ type healthPeriod struct {
 	daily        []healthBucket
 	total        healthBucket
 	rows         map[uuid.UUID]*pb.FactoryHealthAutomation
+	failures     map[failureKey]*recurringFailure
 	taskRuns     map[uuid.UUID]*healthTaskRuns
 	report       *pb.FactoryHealthPeriod
 }
@@ -101,6 +102,7 @@ func (scope healthScope) period(from, until time.Time, details bool) *pb.Factory
 	}
 	if details {
 		p.rows = make(map[uuid.UUID]*pb.FactoryHealthAutomation)
+		p.failures = make(map[failureKey]*recurringFailure)
 	}
 	p.addRuns(scope)
 	p.addTasks(scope)
@@ -148,10 +150,10 @@ func (p *healthPeriod) addRuns(scope healthScope) {
 					DailyFinished: make([]int32, len(p.daily)), DailyFailed: make([]int32, len(p.daily)),
 				}
 			}
-			addHealthRunDetail(p.report, p.rows[id], day, run, task)
+			p.addRunDetail(p.rows[id], day, run, task)
 		}
 	}
-	slices.Reverse(p.report.Failures)
+	p.report.RecurringFailures = topRecurringFailures(p.failures)
 	for _, row := range p.rows {
 		if row.OngoingStreak.GetCount() < minHealthStreak {
 			row.OngoingStreak = nil
@@ -206,7 +208,7 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 	}
 }
 
-func addHealthRunDetail(report *pb.FactoryHealthPeriod, row *pb.FactoryHealthAutomation, day int, run *models.FactoryHealthRun, task *models.FactoryHealthTask) {
+func (p *healthPeriod) addRunDetail(row *pb.FactoryHealthAutomation, day int, run *models.FactoryHealthRun, task *models.FactoryHealthTask) {
 	row.FinishedRuns++
 	row.DailyFinished[day]++
 	at := timestamppb.New(run.FinishedAt)
@@ -230,14 +232,59 @@ func addHealthRunDetail(report *pb.FactoryHealthPeriod, row *pb.FactoryHealthAut
 	row.FailedRuns++
 	row.DailyFailed[day]++
 	row.FailedCostMicros += run.CostMicros
-	failure := &pb.FactoryHealthFailure{
-		Id: run.ID.String(), AutomationId: row.Id, AutomationName: row.Name,
-		FinishedAt: at, CostMicros: run.CostMicros, Reason: run.Failure,
+	key := failureKey{row.Id, cmp.Or(run.Failure, "Run failed")}
+	group := p.failures[key]
+	if group == nil {
+		group = &recurringFailure{
+			summary: &pb.FactoryHealthRecurringFailure{AutomationId: row.Id, Reason: key.reason, FirstFailureAt: at},
+			tasks:   make(map[string]int32),
+		}
+		p.failures[key] = group
 	}
-	if task != nil {
-		failure.TaskKey = task.Key
+	group.summary.Count++
+	group.summary.LastFailureAt = at
+	group.latest = run
+	if task != nil && task.CreatedAt.Before(p.cutoff) {
+		group.tasks[task.Key]++
 	}
-	report.Failures = append(report.Failures, failure)
+}
+
+// Names can change and two automations can share a name.
+type failureKey struct {
+	automationID, reason string
+}
+
+type recurringFailure struct {
+	summary *pb.FactoryHealthRecurringFailure
+	latest  *models.FactoryHealthRun
+	tasks   map[string]int32
+}
+
+func topRecurringFailures(groups map[failureKey]*recurringFailure) []*pb.FactoryHealthRecurringFailure {
+	const limit = 5
+	var repeated []*recurringFailure
+	for _, group := range groups {
+		if group.summary.Count > 1 {
+			repeated = append(repeated, group)
+		}
+	}
+	// Resolve ties in the same order as the failed runs list.
+	slices.SortFunc(repeated, func(a, b *recurringFailure) int {
+		return cmp.Or(cmp.Compare(b.summary.Count, a.summary.Count),
+			b.latest.FinishedAt.Compare(a.latest.FinishedAt), slices.Compare(b.latest.ID[:], a.latest.ID[:]))
+	})
+	var results []*pb.FactoryHealthRecurringFailure
+	for _, group := range repeated[:min(limit, len(repeated))] {
+		summary := group.summary
+		for key, count := range group.tasks {
+			summary.Tasks = append(summary.Tasks, &pb.FactoryHealthAffectedTask{TaskKey: key, Count: count})
+		}
+		slices.SortFunc(summary.Tasks, func(a, b *pb.FactoryHealthAffectedTask) int {
+			return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.TaskKey, b.TaskKey))
+		})
+		results = append(results, summary)
+	}
+	return results
 }
 
 func healthTaskAt(task *models.FactoryHealthTask, cutoff time.Time) models.FactoryHealthEvent {

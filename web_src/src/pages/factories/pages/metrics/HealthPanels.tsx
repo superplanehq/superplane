@@ -1,7 +1,16 @@
 import { useState } from "react";
-import type { FactoriesFactoryHealthPeriod, FactoriesFactoryHealthFailure } from "@/api-client";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import {
+  factoriesListFactoryHealthFailures,
+  type FactoriesDescribeFactoryHealthData,
+  type FactoriesFactoryHealthPeriod,
+  type FactoriesFactoryHealthFailure,
+} from "@/api-client";
 import { Link } from "@/components/Link/link";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryAppRunPath, workOrderDetailPath } from "../../lib/factoryPagePaths";
 import { AutomationReliability } from "./AutomationReliability";
@@ -106,12 +115,78 @@ function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
   );
 }
 
+type HealthQuery = NonNullable<FactoriesDescribeFactoryHealthData["query"]>;
+
+function FailedRuns({ query }: { query: HealthQuery }) {
+  const { organizationId, factoryId } = useFactoriesLayout();
+  const result = useInfiniteQuery({
+    queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", "health", "failures", query],
+    // Open a fresh first page after the dialog closes, even if the report stays mounted.
+    gcTime: 0,
+    initialPageParam: "",
+    queryFn: async ({ pageParam, signal }) => {
+      const response = await factoriesListFactoryHealthFailures(
+        withOrganizationHeader({
+          organizationId,
+          path: { factoryId },
+          query: { ...query, cursor: pageParam || undefined },
+          signal,
+        }),
+      );
+      return response.data;
+    },
+    getNextPageParam: (page) => page.nextCursor || undefined,
+  });
+  const runs = result.data?.pages.flatMap((page) => page.failures ?? []) ?? [];
+  return (
+    <div className="min-h-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
+      {runs.map((run) => (
+        <FailureRow key={run.id} run={run} />
+      ))}
+      {result.isPending && (
+        <p role="status" className="pt-3">
+          Loading failed runs…
+        </p>
+      )}
+      {result.isSuccess && !runs.length && <p className="pt-3">No failed runs match these filters.</p>}
+      {result.isError ? (
+        <div role="alert" className="flex items-center justify-between gap-2 pt-3">
+          SuperPlane could not load failed runs.
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={result.isFetching}
+            onClick={() => void (result.isFetchNextPageError ? result.fetchNextPage() : result.refetch())}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : (
+        result.hasNextPage && (
+          <div className="pt-3 text-center">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={result.isFetching}
+              onClick={() => void result.fetchNextPage()}
+            >
+              {result.isFetchingNextPage ? "Loading…" : "Load more"}
+            </Button>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 export function HealthPanels({
   current,
   previous,
+  query,
 }: {
   current: FactoriesFactoryHealthPeriod;
   previous?: FactoriesFactoryHealthPeriod;
+  query: HealthQuery;
 }) {
   const [showFailures, setShowFailures] = useState(false);
   const report = healthPeriod(current);
@@ -130,11 +205,7 @@ export function HealthPanels({
           <DialogDescription className="text-[13px]">
             Runs that failed in this period, most recent first.
           </DialogDescription>
-          <div className="min-h-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
-            {report.failures.map((run) => (
-              <FailureRow key={run.id} run={run} />
-            ))}
-          </div>
+          {showFailures && <FailedRuns query={query} />}
         </DialogContent>
       </Dialog>
     </>

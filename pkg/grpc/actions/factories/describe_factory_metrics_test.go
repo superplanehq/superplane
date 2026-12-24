@@ -102,6 +102,43 @@ func TestDescribeFactoryHealth(t *testing.T) {
 	require.Len(t, report.Current.Tasks, 2)
 }
 
+func TestListFactoryHealthFailures(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(database.DB(ctx), org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	req := &pb.ListFactoryHealthFailuresRequest{FactoryId: factory.ID.String(), Limit: 1}
+	_, err = ListFactoryHealthFailures(ctx, org.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	canvas, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Check", "start")
+	now := time.Now().UTC()
+	first := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultFailed, now.Add(-time.Hour), time.Minute)
+	last := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultFailed, now.Add(-2*time.Hour), time.Minute)
+
+	page, err := ListFactoryHealthFailures(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, page.Failures, 1)
+	require.Equal(t, first.ID.String(), page.Failures[0].Id)
+	require.NotEmpty(t, page.NextCursor)
+	req.Cursor = page.NextCursor
+	page, err = ListFactoryHealthFailures(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, page.Failures, 1)
+	require.Equal(t, last.ID.String(), page.Failures[0].Id)
+	require.Empty(t, page.NextCursor)
+
+	req.Cursor = "invalid"
+	_, err = ListFactoryHealthFailures(ctx, org.String(), req)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	req.Cursor = ""
+	req.Labels = []string{"Security"}
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	_, err = ListFactoryHealthFailures(ctx, org.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+}
+
 func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
