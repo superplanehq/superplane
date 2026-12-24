@@ -236,10 +236,21 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, updatedPRSource, prRead.YAML)
 	prCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, prAutomation.ID)
 	require.NoError(t, err)
+	prLive, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	opened := customAutomationNode(prLive.Nodes, customAutomationPROpenedTriggerID)
+	require.NotNil(t, opened)
+	opened.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)["repositories"] = []any{}
+	require.NoError(t, db.Save(prLive).Error)
+	_, err = importAutomationCanvas(db, factory, prCanvas, prLive)
+	require.ErrorIs(t, err, errUnrepresentableAutomation)
 	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
 	})
 	require.NoError(t, err)
+	openedSettings := form.GetCustomAutomation().GetSettings().GetTriggers()[1]
+	require.Equal(t, new(false), openedSettings.AllRepositories)
+	openedSettings.Repositories = []string{"acme/app"}
 	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
 		Name: prCanvas.Name, Settings: form.GetCustomAutomation().GetSettings(),
@@ -254,6 +265,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, automationspec.TaskEntersStage, legacyPRs[0].Uses)
 	require.Equal(t, automationspec.PullRequestOpened, legacyPRs[1].Uses)
 	require.Equal(t, new(true), legacyPRs[1].Config.IncludeDrafts)
+	require.Equal(t, []string{"acme/app"}, legacyPRs[1].Config.Repositories)
 	require.Equal(t, automationspec.PullRequestUpdated, legacyPRs[2].Uses)
 	require.Equal(t, automationspec.Manual, legacyPRs[3].Uses)
 	require.Equal(t, []string{"workspace"}, legacyPRs[3].ResolvedRunContext())
@@ -643,7 +655,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 		{"verify PR and schedule", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED, Schedule: &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 1}, RunContext: []string{"workspace"}}}},
 		{"verify PR and leave", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_ON_LEAVE}}},
 		{"verify leave and PR", pb.FactoryCustomAutomation_START_MODE_ON_LEAVE, automationspec.TaskLeavesStage, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC}}},
-		{"verify updated and opened", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, IncludeDrafts: new(false), OnlyOrgMembers: new(true)}}},
+		{"verify updated and opened", pb.FactoryCustomAutomation_START_MODE_AUTOMATIC, automationspec.PullRequestUpdated, true, models.CanvasColumnKeyVerify, []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, IncludeDrafts: new(false), OnlyOrgMembers: new(true), Repositories: []string{"ACME/App"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -723,6 +735,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			if opened != nil {
 				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
 				require.Equal(t, new(true), doc.Triggers[1].Config.OnlyOrgMembers)
+				require.Equal(t, []string{"ACME/App"}, doc.Triggers[1].Config.Repositories)
 				require.Equal(t, []any{"opened", "labeled", "reopened"}, opened.Configuration["actions"])
 				runtime, err := models.FindCanvasNode(db, id, opened.ID)
 				require.NoError(t, err)
@@ -733,6 +746,24 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				require.Equal(t, warning, described.GetCustomAutomation().GetSettings().GetTriggers()[1].GetOrgMembershipWarning())
 				_, err = ResetOrganizationBuiltInAutomations(ctx, r.Organization.ID, deps)
 				require.NoError(t, err)
+				require.Equal(t, version.ID, resetTestLiveVersion(t, &models.Canvas{ID: id, OrganizationID: r.Organization.ID}).ID)
+				refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
+				described, err = DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+				require.NoError(t, err)
+				require.Equal(t, []string{"ACME/App"}, described.GetCustomAutomation().GetSettings().GetTriggers()[1].GetRepositories())
+				runtime, err = models.FindCanvasNode(db, id, opened.ID)
+				require.NoError(t, err)
+				template := runtime.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				require.Equal(t, []any{"ACME/App"}, template["repositories"])
+
+				_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(source, "ACME/App", "acme/elsewhere", 1), nil)
+				require.ErrorContains(t, err, "triggers[1].config.repositories[0]")
+				invalid := described.GetCustomAutomation().GetSettings()
+				invalid.Triggers[1].Repositories = []string{"acme/elsewhere"}
+				_, err = UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+					FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Invalid selection", Settings: invalid,
+				})
+				require.ErrorContains(t, err, "not available in this workspace")
 				require.Equal(t, version.ID, resetTestLiveVersion(t, &models.Canvas{ID: id, OrganizationID: r.Organization.ID}).ID)
 				source = strings.Replace(source, "include_drafts: false", "include_drafts: true", 1)
 				source = strings.Replace(source, "only_org_members: true", "only_org_members: false", 1)
@@ -751,6 +782,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
 				require.Equal(t, new(false), described.GetCustomAutomation().GetSettings().GetTriggers()[1].OnlyOrgMembers)
+				require.Equal(t, []string{"ACME/App"}, described.GetCustomAutomation().GetSettings().GetTriggers()[1].GetRepositories())
 				runtime, err := models.FindCanvasNode(db, id, opened.ID)
 				require.NoError(t, err)
 				require.NotContains(t, runtime.Metadata.Data(), models.PROpenedMembershipWarningKey)
@@ -798,6 +830,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			require.Equal(t, tc.use, doc.Triggers[0].Uses)
 			require.Len(t, doc.Triggers, len(triggers))
 			if opened != nil {
+				require.Equal(t, []string{"ACME/App"}, doc.Triggers[1].Config.Repositories)
 				// Remove PR-updated while keeping the PR-opened subscription.
 				doc.Triggers = doc.Triggers[1:]
 				require.Equal(t, automationspec.PullRequestOpened, doc.Triggers[0].Uses)
