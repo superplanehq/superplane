@@ -1,0 +1,342 @@
+package public
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
+	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
+	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/supportsession"
+	"github.com/superplanehq/superplane/pkg/workers"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/encoding/protojson"
+	"gorm.io/datatypes"
+)
+
+func TestOpenRouterBrowserConsent(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID.String()
+	baseURL := "http://localhost"
+	signer := jwt.NewSigner("test-openrouter-session")
+	keys := openRouterTestKeys{crypto.DataKey{ID: uuid.New(), Material: bytes.Repeat([]byte{1}, 32)}}
+	encryptor := crypto.NewVersionedEncryptor(keys)
+	integrations, err := registry.NewRegistry(encryptor, registry.HTTPOptions{})
+	require.NoError(t, err)
+	oidc := support.NewOIDCProvider()
+	server, err := NewServer(encryptor, integrations, signer, oidc, "/api/v1", baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
+	require.NoError(t, err)
+	registerTestGRPCGateway(t, server, r.AuthService, integrations, encryptor, oidc)
+
+	const readerRole, creatorRole = "integration-reader", "integration-creator"
+	for _, role := range []struct{ name, action string }{{readerRole, "read"}, {creatorRole, "create"}} {
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
+			Name: role.name, DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "integrations", Action: role.action, DomainType: models.DomainTypeOrganization}},
+		}))
+	}
+	newMember := func(name, role string) (*models.Account, *models.User) {
+		t.Helper()
+		account, err := models.CreateAccountInTransaction(db, name+"@example.test", name)
+		require.NoError(t, err)
+		if role == "" {
+			return account, nil
+		}
+		member, err := models.CreateUserInTransaction(db, r.Organization.ID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), role, orgID, models.DomainTypeOrganization))
+		return account, member
+	}
+	initiator, member := newMember("initiator", models.RoleOrgMaintainer)
+	reader, _ := newMember("reader", readerRole)
+	creator, _ := newMember("creator", creatorRole)
+	outsider, _ := newMember("outsider", "")
+	foreignOrg, err := models.CreateOrganizationInTransaction(db, "foreign-workspace", "Foreign workspace")
+	require.NoError(t, err)
+	foreignMember, err := models.CreateUserInTransaction(db, foreignOrg.ID, outsider.ID, outsider.Email, outsider.Name)
+	require.NoError(t, err)
+	require.NoError(t, r.AuthService.SetupOrganization(db, foreignOrg.ID.String(), foreignMember.ID.String()))
+	token := func(account *models.Account) string {
+		t.Helper()
+		value, err := authentication.GenerateAccountToken(signer, account.ID.String(), time.Now().Add(-time.Minute), time.Hour)
+		require.NoError(t, err)
+		return value
+	}
+	ownerToken, readerToken, creatorToken := token(initiator), token(reader), token(creator)
+	otherToken, foreignToken := token(r.Account), token(outsider)
+	request := func(method, path, cookie, body string, extraCookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Organization-ID", orgID)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: cookie})
+		}
+		for _, extra := range extraCookies {
+			req.AddCookie(extra)
+		}
+		results := httptest.NewRecorder()
+		server.Router.ServeHTTP(results, req)
+		return results
+	}
+	orgPath := "/api/v1/organizations/" + orgID + "/integrations"
+	createConnection := func(name string) *pb.Integration {
+		t.Helper()
+		body := fmt.Sprintf(`{"integrationName":"openrouter","name":%q}`, name)
+		result := request(http.MethodPost, orgPath, ownerToken, body)
+		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+		var created pb.CreateIntegrationResponse
+		require.NoError(t, protojson.Unmarshal(result.Body.Bytes(), &created))
+		return created.GetIntegration()
+	}
+	deniedCreate := request(http.MethodPost, orgPath, creatorToken, `{"integrationName":"openrouter","name":"create-only"}`)
+	require.Equal(t, http.StatusForbidden, deniedCreate.Code)
+	connection := createConnection("openrouter-test")
+	id := uuid.MustParse(connection.GetMetadata().GetId())
+	callbackPath := "/api/v1/integrations/" + id.String() + "/callback"
+	settingsPath := orgPath + "/" + id.String()
+	startPath := "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
+
+	described := request(http.MethodGet, settingsPath, readerToken, "")
+	require.Equal(t, http.StatusOK, described.Code, described.Body.String())
+	var description pb.DescribeIntegrationResponse
+	require.NoError(t, protojson.Unmarshal(described.Body.Bytes(), &description))
+	require.Equal(t, baseURL+startPath, description.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
+	require.Empty(t, description.GetIntegration().GetStatus().GetMetadata().GetFields())
+	require.Equal(t, http.StatusForbidden, request(http.MethodGet, startPath, readerToken, "").Code)
+	require.Equal(t, http.StatusNotFound, request(http.MethodPut, settingsPath+"/secrets", readerToken, `{"secretName":"apiKey","value":"dummy"}`).Code)
+
+	startConsent := func() url.Values {
+		t.Helper()
+		started := request(http.MethodGet, startPath, ownerToken, "")
+		require.Equal(t, http.StatusSeeOther, started.Code, started.Body.String())
+		location, err := url.Parse(started.Header().Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, "openrouter.ai", location.Host)
+		require.Equal(t, baseURL+callbackPath, location.Query().Get("callback_url"))
+		require.Equal(t, "S256", location.Query().Get("code_challenge_method"))
+		require.NotEmpty(t, location.Query().Get("state"))
+		return location.Query()
+	}
+	consent := startConsent()
+	callback := func(state string) string {
+		return callbackPath + "?" + url.Values{"state": {state}, "code": {"fixture-code"}}.Encode()
+	}
+	validReturn := callback(consent.Get("state"))
+	var exchanges atomic.Int32
+	server.openRouterOAuthHTTP = &http.Client{Transport: githubAppManifestTransport(func(*http.Request) (*http.Response, error) {
+		exchanges.Add(1)
+		return nil, fmt.Errorf("unexpected provider exchange")
+	})}
+	assertPending := func() {
+		t.Helper()
+		stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+		require.NoError(t, err)
+		require.Equal(t, models.IntegrationStatePending, stored.State)
+		require.NotNil(t, stored.BrowserAction)
+		secrets, err := models.ListIntegrationSecretsInTransaction(db, id)
+		require.NoError(t, err)
+		require.Len(t, secrets, 1)
+		require.Equal(t, openrouter.SecretCodeVerifier, secrets[0].Name)
+		require.Zero(t, exchanges.Load())
+	}
+	for _, tc := range []struct {
+		name, method, path, cookie string
+		status                     int
+	}{
+		{"anonymous", "GET", validReturn, "", http.StatusUnauthorized},
+		{"reader", "GET", validReturn, readerToken, http.StatusForbidden},
+		{"other updater", "GET", validReturn, otherToken, http.StatusBadRequest},
+		{"foreign organization", "GET", validReturn, foreignToken, http.StatusForbidden},
+		{"missing state", "GET", callbackPath + "?code=fixture-code", ownerToken, http.StatusBadRequest},
+		{"missing code", "GET", callbackPath + "?state=" + url.QueryEscape(consent.Get("state")), ownerToken, http.StatusBadRequest},
+		{"wrong state", "GET", callback("wrong"), ownerToken, http.StatusBadRequest},
+		{"alternate path", "GET", strings.Replace(validReturn, "/callback", "/alternate/callback", 1), ownerToken, http.StatusNotFound},
+		{"POST", "POST", validReturn, ownerToken, http.StatusMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := request(tc.method, tc.path, tc.cookie, "")
+			require.Equal(t, tc.status, result.Code, result.Body.String())
+		})
+		assertPending()
+	}
+	require.NoError(t, models.PromoteToInstallationAdmin(initiator.ID.String()))
+	supportToken, err := supportsession.GenerateToken(signer, initiator.ID.String(), r.Account.ID.String())
+	require.NoError(t, err)
+	supportCallback := request(http.MethodGet, validReturn, ownerToken, "", &http.Cookie{Name: supportsession.CookieName, Value: supportToken})
+	require.Equal(t, http.StatusUnauthorized, supportCallback.Code)
+	assertPending()
+	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+	require.Equal(t, http.StatusForbidden, request(http.MethodGet, validReturn, ownerToken, "").Code)
+	assertPending()
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+	updated := request(http.MethodPatch, settingsPath, otherToken, `{}`)
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	require.Equal(t, consent, startConsent())
+
+	// An attempt without a bound initiator cannot be adopted by actorless sync or a callback.
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", id).Update("metadata", datatypes.NewJSONType(map[string]any{"state": "legacy-state"})).Error)
+	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, callback("legacy-state"), ownerToken, "").Code)
+	worker := workers.NewIntegrationRequestWorker(encryptor, integrations, oidc, baseURL, baseURL)
+	backgroundSync := func() {
+		t.Helper()
+		stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+		require.NoError(t, err)
+		now := time.Now().Add(-time.Second)
+		require.NoError(t, stored.CreateSyncRequest(db, &now))
+		requests, err := models.ListIntegrationRequests(db, []string{openrouter.Name})
+		require.NoError(t, err)
+		require.Len(t, requests, 1)
+		require.NoError(t, worker.LockAndProcessRequest(requests[0]))
+	}
+	backgroundSync()
+	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, startPath, ownerToken, "").Code)
+	restart := func(oldState string) url.Values {
+		t.Helper()
+		updated := request(http.MethodPatch, settingsPath, ownerToken, `{}`)
+		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+		fresh := startConsent()
+		require.NotEqual(t, oldState, fresh.Get("state"))
+		require.Equal(t, http.StatusBadRequest, request(http.MethodGet, callback(oldState), ownerToken, "").Code)
+		return fresh
+	}
+	consent = restart(consent.Get("state"))
+	assertPending()
+
+	// A provider error consumes the attempt without writing a key.
+	server.openRouterOAuthHTTP = &http.Client{Transport: githubAppManifestTransport(func(*http.Request) (*http.Response, error) {
+		exchanges.Add(1)
+		return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+	})}
+	validReturn = callback(consent.Get("state"))
+	require.Equal(t, http.StatusBadGateway, request(http.MethodGet, validReturn, ownerToken, "").Code)
+	backgroundSync()
+	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
+	secrets, err := models.ListIntegrationSecretsInTransaction(db, id)
+	require.NoError(t, err)
+	require.Empty(t, secrets)
+	require.EqualValues(t, 1, exchanges.Load())
+	consent = restart(consent.Get("state"))
+
+	const issuedKey = "dummy-inference-key"
+	redeem := func(consent url.Values, duringExchange func()) *httptest.ResponseRecorder {
+		t.Helper()
+		entered, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		var exchanged atomic.Bool
+		server.openRouterOAuthHTTP = &http.Client{Transport: githubAppManifestTransport(func(req *http.Request) (*http.Response, error) {
+			exchanges.Add(1)
+			if exchanged.Swap(true) {
+				return nil, fmt.Errorf("unexpected concurrent exchange")
+			}
+			close(entered)
+			<-release
+			return openRouterFixtureExchange(req, consent.Get("code_challenge"), issuedKey)
+		})}
+		returnPath := callback(consent.Get("state"))
+		result := make(chan *httptest.ResponseRecorder, 1)
+		go func() { result <- request(http.MethodGet, returnPath, ownerToken, "") }()
+		select {
+		case <-entered:
+		case early := <-result:
+			t.Fatalf("callback ended before exchange: %d %s", early.Code, early.Body)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the exchange")
+		}
+		duringExchange()
+		release <- struct{}{}
+		return <-result
+	}
+	var replacement url.Values
+	stale := redeem(consent, func() { replacement = restart(consent.Get("state")) })
+	require.Equal(t, http.StatusBadRequest, stale.Code, stale.Body.String())
+	secrets, err = models.ListIntegrationSecretsInTransaction(db, id)
+	require.NoError(t, err)
+	require.Len(t, secrets, 1)
+	require.Equal(t, openrouter.SecretCodeVerifier, secrets[0].Name)
+	validReturn = callback(replacement.Get("state"))
+	completed := redeem(replacement, func() {
+		require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
+	})
+	require.Equal(t, http.StatusSeeOther, completed.Code, completed.Body.String())
+	require.Equal(t, baseURL+"/"+orgID+"/settings/integrations/"+id.String(), completed.Header().Get("Location"))
+	stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+	require.NoError(t, err)
+	require.Equal(t, models.IntegrationStateReady, stored.State)
+	require.Nil(t, stored.BrowserAction)
+	require.Empty(t, stored.Metadata.Data())
+	secrets, err = models.ListIntegrationSecretsInTransaction(db, id)
+	require.NoError(t, err)
+	require.Len(t, secrets, 1)
+	require.Equal(t, openrouter.SecretAPIKey, secrets[0].Name)
+	require.NotEqual(t, []byte(issuedKey), secrets[0].Value)
+	key, err := encryptor.Decrypt(t.Context(), secrets[0].Value, []byte(id.String()))
+	require.NoError(t, err)
+	require.Equal(t, issuedKey, string(key))
+	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
+
+	removed := createConnection("openrouter-removed-during-exchange")
+	id = uuid.MustParse(removed.GetMetadata().GetId())
+	callbackPath = "/api/v1/integrations/" + id.String() + "/callback"
+	startPath = "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
+	deletionResult := redeem(startConsent(), func() {
+		pending, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+		require.NoError(t, err)
+		require.NoError(t, pending.SoftDeleteInTransaction(db))
+	})
+	require.Equal(t, http.StatusBadRequest, deletionResult.Code, deletionResult.Body.String())
+	deleted, err := models.FindMaybeDeletedIntegrationInTransaction(db, id)
+	require.NoError(t, err)
+	require.True(t, deleted.DeletedAt.Valid)
+	secrets, err = models.ListIntegrationSecretsInTransaction(db, id)
+	require.NoError(t, err)
+	require.Empty(t, secrets)
+	require.EqualValues(t, 4, exchanges.Load())
+}
+
+func openRouterFixtureExchange(req *http.Request, challenge, key string) (*http.Response, error) {
+	var body struct {
+		Code     string `json:"code"`
+		Verifier string `json:"code_verifier"`
+		Method   string `json:"code_challenge_method"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256([]byte(body.Verifier))
+	if req.Method != http.MethodPost || req.URL.String() != openrouter.KeysURL || body.Code != "fixture-code" || body.Method != "S256" || base64.RawURLEncoding.EncodeToString(digest[:]) != challenge {
+		return nil, fmt.Errorf("provider rejected the exchange")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"key":"` + key + `"}`))}, nil
+}
+
+type openRouterTestKeys struct{ key crypto.DataKey }
+
+func (k openRouterTestKeys) Active(context.Context) (crypto.DataKey, error) { return k.key, nil }
+
+func (k openRouterTestKeys) Find(_ context.Context, id uuid.UUID) (crypto.DataKey, error) {
+	if id != k.key.ID {
+		return crypto.DataKey{}, fmt.Errorf("unknown test key")
+	}
+	return k.key, nil
+}

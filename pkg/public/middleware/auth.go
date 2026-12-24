@@ -822,10 +822,19 @@ func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account
 	return account, true
 }
 
+// RealAccountFromRequest excludes support sessions from browser-only actions.
+func RealAccountFromRequest(r *http.Request, signer *jwt.Signer) (*models.Account, bool) {
+	account, ok := AccountFromRequest(r, signer)
+	if !ok || isActiveSupportSession(signer, r) {
+		return nil, false
+	}
+	return account, true
+}
+
 // RealAccountSessionFromRequest requires a valid account cookie and excludes
 // support sessions. Older cookies must refresh or sign in to obtain a session ID.
 func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authentication.AccountSession, bool) {
-	if _, ok := AccountFromRequest(r, signer); !ok || isActiveSupportSession(signer, r) {
+	if _, ok := RealAccountFromRequest(r, signer); !ok {
 		return authentication.AccountSession{}, false
 	}
 	session, err := authentication.AccountSessionFromRequest(r, signer)
