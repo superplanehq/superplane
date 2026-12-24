@@ -112,6 +112,10 @@ function agent(options, resumed) {
       assert.deepEqual(send.model, expected);
       assert.equal(send.mode, options.mode);
       assert.deepEqual(send.mcpServers, options.mcpServers);
+      if (planning && !failingPlan) {
+        const resultBeforeTurn = fs.readFileSync(process.env.SUPERPLANE_RESULT_FILE, "utf8");
+        assert.equal(resultBeforeTurn, scenario === "planning" ? "" : "{}");
+      }
       let stop;
       const canceled = new Promise((resolve) => { stop = resolve; });
       return {
@@ -427,9 +431,14 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   }});
 
   reset();
+  // Both paths must keep referring to the same result file, as with a bind mount.
+  const hostResultFile = path.join(root, "host-result.json");
+  fs.writeFileSync(resultFile, "");
+  fs.linkSync(resultFile, hostResultFile);
   for (const scenario of ["planning", "rewind"]) {
     const {exit, result, stdout} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
     assert.equal(exit, 0, JSON.stringify(result));
+    assert.deepEqual(JSON.parse(fs.readFileSync(hostResultFile, "utf8")), result);
     const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
     const file = path.join(checkout, "published");
