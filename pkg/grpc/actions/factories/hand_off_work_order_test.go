@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -994,7 +996,13 @@ func TestSubscriptionHandOffWaitsForAssignmentAndExplicitStart(t *testing.T) {
 	}
 }
 
-func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
+func TestResumeVerifyHandOffRecordsOwnerModelWithoutRunningLineSteps(t *testing.T) {
+	t.Run("runnable line", func(t *testing.T) { assertResumeVerifyHandOffRecordsOwnerModel(t, false) })
+	t.Run("unpublished custom stage", func(t *testing.T) { assertResumeVerifyHandOffRecordsOwnerModel(t, true) })
+}
+
+func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage bool) {
+	t.Helper()
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
@@ -1003,13 +1011,27 @@ func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
 	}))
-	implement := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "openai/gpt-5")
+	implement := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "openai/gpt-5")
 	verify := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "opus")
-	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: implement.ID, Entrypoint: "start"},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: verify.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	if unpublishedStage {
+		stageID := uuid.New()
+		stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
+		stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+		require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+		custom := support.CreateFactoryCanvas(t, r, factory.ID, "QA")
+		require.NoError(t, custom.SetColumnKey(db, stage.Key))
+		_, err = line.ExecutionPlan(db)
+		var stageErr *models.FactoryLineStageAutomationError
+		require.ErrorAs(t, err, &stageErr)
+		require.Equal(t, custom.Name, stageErr.AutomationName)
+	}
+
 	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
 		FactoryID: factory.ID.String(), Title: "Verify existing changes", Plan: "The saved plan",
 		Column: HandOffColumnVerify, PullRequestURL: "https://github.com/acme/app/pull/42",
@@ -1027,18 +1049,63 @@ func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
 	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
 
 	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), ThinkingLevel: "high",
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), Model: "opus", ThinkingLevel: "high",
 	})
 	require.NoError(t, err)
 	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
 	require.Len(t, resumed.GetOrder().GetLineDispatches(), 1)
 	dispatch := resumed.GetOrder().GetLineDispatches()[0]
+	assert.Equal(t, models.ConcreteClaudeModelID("opus", nil), dispatch.GetModel())
 	assert.Equal(t, "high", dispatch.GetThinkingLevel())
 	require.Len(t, dispatch.GetStepExecutions(), 1)
 	execution := dispatch.GetStepExecutions()[0]
 	assert.Equal(t, int32(1), execution.GetStepIndex())
 	assert.Equal(t, pb.WorkOrderExecution_STATE_FINISHED, execution.GetState())
 	assert.Nil(t, execution.GetRun())
+}
+
+func TestResumeVerifyHandOffAcceptsPublishedCustomStageModel(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	factory := seedHandOffFactory(t, r, db)
+	orgID, factoryID := r.Organization.ID.String(), factory.ID.String()
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	subscription, provider := true, string(models.SubscriptionProviderCursor)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	hosted := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	custom := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "subscription", "composer")
+	require.NoError(t, custom.SetColumnKey(db, stage.Key))
+
+	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, orgID, HandOffWorkOrderRequest{
+		FactoryID: factoryID, Title: "Verify existing changes", Plan: "The saved plan",
+		Column: HandOffColumnVerify, PullRequestURL: "https://github.com/acme/app/pull/42",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, handoff.Order.GetPendingHandoff())
+	connectCursorForTest(t, db, r.Organization.ID, r.User, cursor.Model{ID: "composer"})
+	choices, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: handoff.Order.GetId(), LineName: line.Name,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"composer"}, codexLineModelIDs(choices.Models))
+
+	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
+	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, orgID, &pb.ResumeHandOffWorkOrderRequest{
+		FactoryId: factoryID, OrderId: handoff.Order.GetId(), Model: "composer",
+	})
+	require.NoError(t, err)
+	require.Len(t, resumed.Order.GetLineDispatches(), 1)
+	assert.Equal(t, "composer", resumed.Order.GetLineDispatches()[0].GetModel())
 }
 
 func seedPendingVerifyHandOff(t *testing.T) (context.Context, *support.ResourceRegistry, *models.Factory, *models.FactoryWorkOrder) {

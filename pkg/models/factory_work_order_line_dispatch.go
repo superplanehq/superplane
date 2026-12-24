@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1230,6 +1231,7 @@ type FactoryWorkOrderLineDispatchRecord struct {
 	FactoryWorkOrderLineDispatch
 	Executions []FactoryWorkOrderExecutionRecord
 	QueueItem  *FactoryWorkOrderQueueItemRecord
+	liveLine   *FactoryLine
 }
 
 // ListWorkOrderLineDispatchesByWorkOrderIDs bulk-loads line dispatches (with
@@ -1258,8 +1260,21 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 	}
 
 	dispatchIDs := make([]uuid.UUID, len(dispatches))
+	lineIDs := map[uuid.UUID]struct{}{}
 	for i := range dispatches {
 		dispatchIDs[i] = dispatches[i].ID
+		lineIDs[dispatches[i].LineID] = struct{}{}
+	}
+
+	liveLines := map[uuid.UUID]*FactoryLine{}
+	if len(lineIDs) > 0 {
+		var lines []FactoryLine
+		if err := tx.Select("id", "steps", "stages").Where("id IN ?", slices.Collect(maps.Keys(lineIDs))).Find(&lines).Error; err != nil {
+			return nil, err
+		}
+		for i := range lines {
+			liveLines[lines[i].ID] = &lines[i]
+		}
 	}
 
 	executionsByDispatchID, err := ListFactoryWorkOrderExecutionsByLineDispatchIDs(tx, dispatchIDs)
@@ -1277,6 +1292,7 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 		record := FactoryWorkOrderLineDispatchRecord{
 			FactoryWorkOrderLineDispatch: dispatch,
 			Executions:                   executionsByDispatchID[dispatch.ID],
+			liveLine:                     liveLines[dispatch.LineID],
 		}
 		if queueItem, ok := queueItemsByDispatchID[dispatch.ID]; ok {
 			record.QueueItem = &queueItem
@@ -1289,7 +1305,7 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 
 // WorkOrderIsWaitingAfterPassedStage reports the backend invariant used by the
 // Verify board: an open task whose latest line traversal has no active step and
-// whose furthest step passed.
+// whose latest attempt reached Verify.
 func WorkOrderIsWaitingAfterPassedStage(tx *gorm.DB, workOrderID uuid.UUID) (bool, error) {
 	var order FactoryWorkOrder
 	if err := tx.Where("id = ?", workOrderID).First(&order).Error; err != nil {
@@ -1310,33 +1326,196 @@ func (o *FactoryWorkOrder) IsWaitingAfterPassedStage(tx *gorm.DB) (bool, error) 
 	if len(dispatches) == 0 {
 		return false, nil
 	}
-	current := dispatches[len(dispatches)-1]
+	return dispatches[len(dispatches)-1].isWaitingAfterPassedStage(), nil
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bool {
 	if current.CurrentStageKey != "" && current.CurrentStageKey != CanvasColumnKeyVerify {
-		return false, nil
+		return false
 	}
 	if current.QueueItem != nil {
-		return false, nil
+		return false
 	}
-	executions := current.Executions
-	if len(executions) == 0 {
+	if len(current.Executions) == 0 {
 		return current.CurrentStageKey == CanvasColumnKeyVerify &&
 			current.State == FactoryWorkOrderLineDispatchStateFinished &&
-			current.Result == CanvasRunResultPassed, nil
+			current.Result == CanvasRunResultPassed
 	}
-	furthest := executions[0].FactoryWorkOrderExecution
-	for i := range executions {
-		execution := executions[i].FactoryWorkOrderExecution
-		if execution.Status == FactoryWorkOrderExecutionStatusPending ||
-			execution.Status == FactoryWorkOrderExecutionStatusRunning {
-			return false, nil
+	if current.CurrentStageKey == "" {
+		// A legacy traversal can stop after a passed step without reaching Verify.
+		latest := current.stageExecution()
+		return current.State == FactoryWorkOrderLineDispatchStateFinished &&
+			current.Result == CanvasRunResultPassed &&
+			latest.Status == FactoryWorkOrderExecutionStatusFinished && latest.Result == CanvasRunResultPassed
+	}
+
+	// Keyed traversals keep the Verify stage policy for parallel steps.
+	furthest := current.Executions[0]
+	for _, execution := range current.Executions {
+		if isActiveStageExecution(execution) {
+			return false
 		}
 		if execution.StepIndex > furthest.StepIndex ||
 			(execution.StepIndex == furthest.StepIndex && execution.UpdatedAt.After(furthest.UpdatedAt)) {
 			furthest = execution
 		}
 	}
-	return furthest.Status == FactoryWorkOrderExecutionStatusFinished &&
-		furthest.Result == CanvasRunResultPassed, nil
+	return furthest.Status == FactoryWorkOrderExecutionStatusFinished && furthest.Result == CanvasRunResultPassed
+}
+
+// CurrentStageLabel reports the board label. Open tasks prefer the active
+// traversal, then the most recently updated one.
+func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord, singleLine *FactoryLine) string {
+	switch o.State {
+	case FactoryWorkOrderStateDraft:
+		if label := liveLineStageLabel(singleLine, CanvasColumnKeyBacklog); label != "" {
+			return label
+		}
+		return "Backlog"
+	case FactoryWorkOrderStateClosed:
+		if o.IsArchived() {
+			return ""
+		}
+		if dispatch := doneStageDispatch(dispatches); dispatch != nil {
+			return dispatch.stageLabelForKey(CanvasColumnKeyDone)
+		}
+		if len(dispatches) == 0 {
+			if label := liveLineStageLabel(singleLine, CanvasColumnKeyDone); label != "" {
+				return label
+			}
+		}
+		return "Done"
+	case FactoryWorkOrderStateOpen:
+		var latest *FactoryWorkOrderLineDispatchRecord
+		for i := len(dispatches) - 1; i >= 0; i-- {
+			dispatch := &dispatches[i]
+			if dispatch.IsActive() {
+				return dispatch.stageLabel()
+			}
+			if latest == nil || dispatch.UpdatedAt.After(latest.UpdatedAt) {
+				latest = dispatch
+			}
+		}
+		if latest != nil {
+			return latest.stageLabel()
+		}
+		return "Implement"
+	}
+	return ""
+}
+
+func doneStageDispatch(dispatches []FactoryWorkOrderLineDispatchRecord) *FactoryWorkOrderLineDispatchRecord {
+	if len(dispatches) == 0 {
+		return nil
+	}
+	latest := &dispatches[len(dispatches)-1]
+	oneLine := true
+	var completed *FactoryWorkOrderLineDispatchRecord
+	for i := len(dispatches) - 1; i >= 0; i-- {
+		dispatch := &dispatches[i]
+		oneLine = oneLine && dispatch.LineID == latest.LineID
+		if dispatch.CurrentStageKey == CanvasColumnKeyDone && (completed == nil || dispatch.UpdatedAt.After(completed.UpdatedAt)) {
+			completed = dispatch
+		}
+	}
+	if completed != nil {
+		return completed
+	}
+	// Older traversals may have no Done stage recorded.
+	if oneLine {
+		return latest
+	}
+	return nil
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
+	if key := current.CurrentStageKey; key != "" {
+		return current.stageLabelForKey(key)
+	}
+	if queued := current.QueueItem; queued != nil {
+		if queued.StageKey != "" {
+			return current.stageLabelForKey(queued.StageKey)
+		}
+		return current.stepStageLabel(queued.StepIndex, queued.StepName)
+	}
+	if current.isWaitingAfterPassedStage() {
+		return current.stageLabelForKey(CanvasColumnKeyVerify)
+	}
+	if execution := current.stageExecution(); execution != nil {
+		return current.stepStageLabel(execution.StepIndex, execution.StepName)
+	}
+	return "Implement"
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) string {
+	if label := liveLineStageLabel(current.liveLine, key); label != "" {
+		return label
+	}
+	if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
+		return stage.Name
+	}
+	switch key {
+	case CanvasColumnKeyImplement:
+		return "Implement"
+	case CanvasColumnKeyVerify:
+		return "Verify"
+	case CanvasColumnKeyDone:
+		return "Done"
+	default:
+		return key
+	}
+}
+
+func liveLineStageLabel(line *FactoryLine, key string) string {
+	if line != nil {
+		for _, stage := range line.Stages {
+			if stage.Key == key {
+				return stage.Name
+			}
+		}
+	}
+	return ""
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) stepStageLabel(index int, stepName string) string {
+	if key := current.StepStageKey(index); key != "" {
+		return current.stageLabelForKey(key)
+	}
+	line := current.liveLine
+	// A line edit can replace the app at this index. Use the recorded step name in that case.
+	if line != nil && index >= 0 && index < len(current.Steps) && index < len(line.Steps) &&
+		current.Steps[index].AppID == line.Steps[index].AppID {
+		for _, stage := range line.Stages {
+			if stage.StepIndex != nil && *stage.StepIndex == index && stage.Name != "" {
+				return stage.Name
+			}
+		}
+	}
+	if stepName != "" {
+		return stepName
+	}
+	return "Implement"
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) stageExecution() *FactoryWorkOrderExecutionRecord {
+	var active *FactoryWorkOrderExecutionRecord
+	for i := range current.Executions {
+		execution := &current.Executions[i]
+		if isActiveStageExecution(*execution) {
+			if active == nil || execution.StepIndex >= active.StepIndex {
+				active = execution
+			}
+		}
+	}
+	if active != nil || len(current.Executions) == 0 {
+		return active
+	}
+	// Executions are loaded in attempt order. A retry can go back a step.
+	return &current.Executions[len(current.Executions)-1]
+}
+
+func isActiveStageExecution(execution FactoryWorkOrderExecutionRecord) bool {
+	return execution.Status == FactoryWorkOrderExecutionStatusPending || execution.Status == FactoryWorkOrderExecutionStatusRunning
 }
 
 // WorkOrderBoardColumn is the board column that currently shows this task.

@@ -326,6 +326,16 @@ func RequireSubscriptionRunOwnerFor(tx *gorm.DB, provider SubscriptionProvider, 
 
 // ResolveSubscriptionCatalogOwner returns the member whose catalog applies.
 func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, false)
+}
+
+// ResolveLineSubscriptionCatalogOwner also previews the caller's subscription models
+// for an unassigned draft that the caller could start.
+func (f *Factory) ResolveLineSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, f.SubscriptionProvider() != "")
+}
+
+func (f *Factory) resolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string, previewStarter bool) (uuid.UUID, error) {
 	if f.SubscriptionProvider() == SubscriptionProviderCursor {
 		if err := CheckCursorMemberForRead(tx, f.OrganizationID, callerID); err != nil {
 			return uuid.Nil, err
@@ -333,7 +343,7 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	} else if _, err := ActiveCodexMember(tx, f.OrganizationID, callerID); err != nil {
 		return uuid.Nil, err
 	}
-	ownerID, err := f.savedSubscriptionCatalogOwner(tx, callerID, taskRef)
+	ownerID, err := f.subscriptionCatalogOwner(tx, callerID, taskRef, previewStarter)
 	if err != nil || ownerID == uuid.Nil || taskRef == "" {
 		return ownerID, err
 	}
@@ -378,13 +388,15 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 	if err != nil {
 		return err
 	}
+	managed := FactoryAppTemplateID(version.Nodes) != ""
 	for _, node := range version.Nodes {
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
 		nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
 		if nodeProvider == "" || credentials["source"] != "subscription" {
 			continue
 		}
-		model := strings.TrimSpace(modelOverride(nodeProvider))
+		override := strings.TrimSpace(modelOverride(nodeProvider))
+		model := override
 		if model == "" {
 			model, _ = node.Configuration["model"].(string)
 			model = strings.TrimSpace(model)
@@ -408,6 +420,17 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 				return err
 			}
 		}
+		_, portable := node.Configuration[AutomationRequestedModelKey]
+		if override != "" && (managed || portable) {
+			route, err := ResolveAutomationModel(tx, o.OrganizationID, &o.FactoryID, ownerID, node.ComponentName(), node.Configuration, override)
+			if errors.Is(err, ErrAutomationModelUnavailable) || errors.Is(err, ErrAutomationModelAmbiguous) || errors.Is(err, ErrSelectableLLMModelIncomplete) {
+				return newSubscriptionAdmissionErrorKind(err.Error(), ErrSubscriptionModelUnavailable)
+			}
+			if err != nil {
+				return err
+			}
+			model = route.Model
+		}
 		_, err := ResolveFactorySubscriptionModel(tx, nodeProvider, o.OrganizationID, o.FactoryID, ownerID, model)
 		if err != nil {
 			return err
@@ -417,6 +440,10 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 }
 
 func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.subscriptionCatalogOwner(tx, callerID, taskRef, false)
+}
+
+func (f *Factory) subscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string, previewStarter bool) (uuid.UUID, error) {
 	if taskRef == "" {
 		return callerID, nil
 	}
@@ -427,6 +454,13 @@ func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID,
 	owners, err := order.ListAssignees(tx)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if previewStarter && len(owners) == 0 && order.State == FactoryWorkOrderStateDraft {
+		blocked, err := order.SubscriptionOwnershipBlockedForStart(tx)
+		if err != nil || blocked {
+			return uuid.Nil, err
+		}
+		return callerID, nil
 	}
 	if len(owners) != 1 {
 		return uuid.Nil, nil
