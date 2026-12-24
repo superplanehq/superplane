@@ -59,8 +59,11 @@ func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, exter
 		if err != nil {
 			return err
 		}
-		authUnix := now.Unix()
-		claim, sessionStart := sessionClaim(existing, account.ID, conn.ID, authUnix)
+		claim, sessionStart := sessionClaim(existing, account.ID, authentication.SSOSession{
+			ConnectionID: conn.ID,
+			AuthUnix:     now.Unix(),
+			SubjectOnly:  external.SessionID == "" && external.IDPSubject != "",
+		})
 		result = SignInResult{
 			AccountID:    account.ID.String(),
 			SessionStart: sessionStart,

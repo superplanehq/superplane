@@ -368,7 +368,7 @@ func TestBackchannelLogoutFindsRenewableCLIProofAfterBrowserExpiry(t *testing.T)
 	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
 	require.NoError(t, providerSessions.Where("created_at >= ?", cutoff).Update("created_at", authAt.Add(time.Hour)).Error)
 
-	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", conn.ID, authAt.Unix()))
+	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: conn.ID, AuthUnix: authAt.Unix()}))
 	hash, err := middleware.BearerCLISessionHash(cliRequest)
 	require.NoError(t, err)
 	device, err := models.FindCLIDeviceSessionByToken(db, hash)
@@ -405,7 +405,7 @@ func TestRenewableCLIProofWithoutProviderSessionExpiresWithBrowser(t *testing.T)
 		Where("connection_id = ? AND idp_session_id = ?", conn.ID, "reused-sid").
 		Update("created_at", authAt.Add(time.Second)).Error)
 
-	request := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", conn.ID, authAt.Unix()))
+	request := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: conn.ID, AuthUnix: authAt.Unix()}))
 	hash, err := middleware.BearerCLISessionHash(request)
 	require.NoError(t, err)
 	device, err := models.FindCLIDeviceSessionByToken(db, hash)
@@ -418,6 +418,44 @@ func TestRenewableCLIProofWithoutProviderSessionExpiresWithBrowser(t *testing.T)
 	f.service.Now = func() time.Time { return deadline }
 	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, request))
 	require.True(t, required, "a later provider mapping cannot extend the original SSO proof")
+}
+
+func TestSubjectLogoutRevokesRenewableCLIProofAfterBrowserExpiry(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	fake.extraClaims = map[string]any{"sid": nil}
+	response := f.callback(t, conn, fake, callbackOptions{})
+	require.Equal(t, http.StatusFound, response.Code)
+	browser := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, cookie := range response.Result().Cookies() {
+		browser.AddCookie(cookie)
+	}
+	session, err := authentication.AccountSessionFromRequest(browser, f.service.Signer)
+	require.NoError(t, err)
+	require.NotEmpty(t, session.SSO)
+
+	request := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
+	db := database.DB(t.Context())
+	hash, err := middleware.BearerCLISessionHash(request)
+	require.NoError(t, err)
+	device, err := models.FindCLIDeviceSessionByToken(db, hash)
+	require.NoError(t, err)
+	deadline := session.SessionStart.Add(authentication.AccountSessionMaxAge())
+	require.NoError(t, db.Model(device).Updates(map[string]any{
+		"renewable":          true,
+		"session_started_at": session.SessionStart,
+		"session_expires_at": deadline.Add(time.Hour),
+	}).Error)
+
+	f.service.Now = func() time.Time { return deadline }
+	requireCLIMembership(t, f, request)
+
+	logout := signLogoutToken(t, fake, jwtLib.MapClaims{
+		"sid":    nil,
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+	})
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
+	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, request))
+	require.True(t, required, "subject logout must revoke access after the browser deadline")
 }
 
 func TestBackchannelLogoutRevokesBeforeTheConnectionRulesChange(t *testing.T) {

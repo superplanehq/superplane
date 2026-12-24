@@ -38,8 +38,8 @@ func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.Use
 	now := p.now()
 	entry, ok := sessionProofFor(session.SSO, conn.ID)
 	if ok {
-		requireProviderSession := !browserDeadline.IsZero() && !now.Before(browserDeadline)
-		valid, err := validSessionProof(db, user.AccountID, entry, requireProviderSession)
+		pastBrowserDeadline := !browserDeadline.IsZero() && !now.Before(browserDeadline)
+		valid, err := validSessionProof(db, user.AccountID, entry, pastBrowserDeadline)
 		if err != nil {
 			return nil, err
 		}
@@ -84,8 +84,8 @@ func sessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSess
 	return authentication.SSOSession{}, false
 }
 
-// validSessionProof also requires a logout mapping after the browser deadline.
-func validSessionProof(db *gorm.DB, accountID *uuid.UUID, proof authentication.SSOSession, requireProviderSession bool) (bool, error) {
+// validSessionProof also requires a way to match back-channel logout after the browser deadline.
+func validSessionProof(db *gorm.DB, accountID *uuid.UUID, proof authentication.SSOSession, pastBrowserDeadline bool) (bool, error) {
 	if accountID == nil {
 		return false, nil
 	}
@@ -99,8 +99,11 @@ func validSessionProof(db *gorm.DB, accountID *uuid.UUID, proof authentication.S
 	if !identity.Active || revoked(identity, proof.AuthUnix) {
 		return false, nil
 	}
-	if !requireProviderSession {
+	if !pastBrowserDeadline {
 		return true, nil
+	}
+	if proof.SubjectOnly {
+		return identity.IDPSubject != nil && *identity.IDPSubject != "", nil
 	}
 	return identity.HasUnrevokedProviderSession(db, time.Unix(proof.AuthUnix, 0))
 }

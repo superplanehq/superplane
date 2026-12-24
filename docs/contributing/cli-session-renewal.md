@@ -18,6 +18,8 @@ The CLI can send the pending exchange to `POST /api/v1/cli/session/revoke` to re
 
 SuperPlane keeps a provider session mapping past the browser age limit while a renewable CLI session depends on that sign-in. This lets an identity provider log out that CLI session with a back-channel request that supplies only the provider session ID.
 
+If the ID token has no provider session ID, SuperPlane records that the sign-in uses subject-based logout. After the browser deadline, the CLI can continue to use that sign-in under the organization's SSO rules. A subject-based logout still revokes access.
+
 ## Release order
 
 Apply the migrations first. Update all API replicas and node request cleanup workers before releasing a CLI that requests renewal. An older worker can delete a renewable session or remove a provider session mapping that the CLI still uses. An older API can replace sign-in history for a reused provider session ID. Publish the CLI guide with the compatible release. No new service configuration is required.
