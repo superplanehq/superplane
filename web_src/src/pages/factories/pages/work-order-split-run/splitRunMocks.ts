@@ -184,6 +184,7 @@ export interface SplitRunPhase {
   totalTokens?: string;
   /** Runner model this automation used. Hidden when empty. */
   model?: string;
+  provider?: string;
   /** Start thinking level from the dispatch that owns this run. Hidden when empty or Auto. */
   thinkingLevel?: string;
   /** Board column this app sits on, when it is a column automation. */
@@ -248,6 +249,7 @@ export interface SplitRunFixture {
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
   lineName: string;
+  pendingHandoff?: FactoriesWorkOrder["pendingHandoff"];
   currentStepIndex: number;
   lineStatus: SplitRunPhaseStatus;
   /** Verify eligibility remains independent of the review strip. */
@@ -558,6 +560,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
       options?.lineName?.trim() ||
       visibleDispatchForLine(order, options?.lineId)?.line?.name ||
       SPLIT_RUN_RUNNING.lineName,
+    pendingHandoff: order.pendingHandoff,
     currentStepIndex: current?.stepIndex ?? 0,
     manualAutomationTask: order,
     currentStageKey: order.state === "STATE_OPEN" ? visibleDispatch?.currentStageKey : undefined,
@@ -872,11 +875,10 @@ function phasesForOrder(
 function attachedRunPhases(order: FactoriesWorkOrder, apiChecks?: FactoriesWorkOrderCheck[]): SplitRunPhase[] {
   const runs = order.attachedRuns ?? [];
   // No step index: line-step retry would restart the task line, not this run.
-  return runs.map((execution) => ({
-    ...executionToPhase(order, execution, apiChecks, false, runs),
-    stepIndex: undefined,
-    attachedRun: true,
-  }));
+  return runs.map((execution) => {
+    const phase = executionToPhase(order, execution, apiChecks, false, runs);
+    return { ...phase, name: phase.componentName, stepIndex: undefined, attachedRun: true };
+  });
 }
 
 export const SPLIT_RUN_CLOSURE_PHASE_ID = "done-closure";
@@ -970,7 +972,7 @@ function phasesForBacklogCustomRuns(
       return [
         {
           id: `backlog-custom-${run.id}`,
-          name: "Backlog",
+          name: componentName,
           componentName,
           columnKey: "backlog" as const,
           status,
@@ -1837,20 +1839,7 @@ function executionToPhase(
   const duration = durationForExecution(execution, status);
   const artifacts = demoArtifacts ? artifactsForLineExecution(order, execution) : [];
   const pullRequest = demoArtifacts ? pullRequestForLineExecution(order, execution) : undefined;
-  const line: SplitRunStreamLine = {
-    id: execution.id ?? name,
-    at: clockLabel(execution.updatedAt ?? execution.createdAt),
-    componentName,
-    status,
-    duration,
-    detail: execution.step,
-    artifact: artifacts[0],
-    pullRequest,
-    kind: "action",
-    componentType: componentName,
-    action: status === "passed" ? "passed" : status === "failed" ? "failed" : status === "running" ? "running" : "—",
-    iconSlug: "box",
-  };
+  const line = executionToStreamLine(execution, { name, componentName, status, duration, artifacts, pullRequest });
   return {
     id: phaseIdForExecution(execution, peers),
     name,
@@ -1868,9 +1857,48 @@ function executionToPhase(
     stepIndex: execution.stepIndex,
     costCents: execution.costCents,
     totalTokens: execution.totalTokens,
-    model: modelsForExecution(order, execution),
+    ...executionPhaseModel(order, execution),
     thinkingLevel: thinkingLevelForExecution(order, execution),
     columnKey: execution.stageKey?.trim() || undefined,
+  };
+}
+
+function executionPhaseModel(order: FactoriesWorkOrder, execution: FactoriesWorkOrderExecution) {
+  const provider = dispatchForExecution(order, execution)?.steps?.find(
+    (step) => (step.stepIndex ?? 0) === (execution.stepIndex ?? 0),
+  )?.provider;
+  const model =
+    provider === "cursor"
+      ? joinRunnerModels(execution.executedModels ?? []) || undefined
+      : modelsForExecution(order, execution);
+  return { provider, model };
+}
+
+function executionToStreamLine(
+  execution: FactoriesWorkOrderExecution,
+  context: {
+    name: string;
+    componentName: string;
+    status: SplitRunPhaseStatus;
+    duration: string;
+    artifacts: FactoriesWorkOrderArtifact[];
+    pullRequest: FactoriesFactoryPullRequest | undefined;
+  },
+): SplitRunStreamLine {
+  const { name, componentName, status, duration, artifacts, pullRequest } = context;
+  return {
+    id: execution.id ?? name,
+    at: clockLabel(execution.updatedAt ?? execution.createdAt),
+    componentName,
+    status,
+    duration,
+    detail: execution.step,
+    artifact: artifacts[0],
+    pullRequest,
+    kind: "action",
+    componentType: componentName,
+    action: status === "passed" ? "passed" : status === "failed" ? "failed" : status === "running" ? "running" : "—",
+    iconSlug: "box",
   };
 }
 

@@ -40,6 +40,19 @@ func ListFactoryAutomations(ctx context.Context, organizationID string, req *pb.
 	if err := applyAutomationTemplateIDs(db, canvases, automations); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list factory automations")
 	}
+	mappings, err := models.ListFactoryConfigurationAutomations(db, orgID, factory.ID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to list factory automation IDs")
+	}
+	byCanvas := make(map[string]models.FactoryConfigurationAutomation, len(mappings))
+	for _, mapping := range mappings {
+		byCanvas[mapping.CanvasID.String()] = mapping
+	}
+	for _, automation := range automations {
+		mapping := byCanvas[automation.GetId()]
+		automation.ManifestId = mapping.ManifestID
+		automation.ManifestStageKey = mapping.StageKey
+	}
 
 	return &pb.ListFactoryAutomationsResponse{
 		Automations: automations,

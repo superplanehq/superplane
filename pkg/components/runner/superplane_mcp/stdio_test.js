@@ -179,7 +179,7 @@ test("server.js serves the flow tools with the runner token", async (t) => {
 
   const plan = await request("tools/call", { name: "propose_plan", arguments: { spec: "# Plan" } });
   assert.equal(plan.result.isError, undefined);
-  assert.equal(fs.readFileSync(specFile, "utf8"), "# Plan");
+  assert.equal(fs.existsSync(specFile), false);
 
   await request("tools/call", { name: "get_artifact", arguments: { path: "evidence/checkout.png" } });
   const upload = await request("tools/call", {

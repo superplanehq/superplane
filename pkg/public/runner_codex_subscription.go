@@ -25,6 +25,7 @@ import (
 
 const (
 	maxCodexSubscriptionBodyBytes  = 256*1024 + 4096
+	codexRefreshBodyReadTimeout    = 5 * time.Second
 	codexRefreshOperationTimeout   = 30 * time.Second
 	codexRefreshExchangeTimeout    = 15 * time.Second
 	codexRefreshPersistenceReserve = 5 * time.Second
@@ -53,6 +54,10 @@ func (s *Server) handleRunnerCodexSubscriptionCredentials(w http.ResponseWriter,
 	scope, ok := s.authenticateCodexSubscriptionRunner(w, r)
 	if !ok {
 		return
+	}
+	refinementToken := ""
+	if scope.Refinement {
+		refinementToken = bearerToken(r.Header.Get("Authorization"))
 	}
 	operation, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), codexRefreshOperationTimeout)
 	defer cancel()
@@ -87,11 +92,15 @@ func (s *Server) handleRunnerCodexSubscriptionCredentials(w http.ResponseWriter,
 			changedOrganizationID = connection.OrganizationID
 		}
 		if lease.Purpose == models.CodexLeasePurposeRun {
-			secret, secretErr := s.encryptor.Decrypt(operation, lease.SecretCiphertext, []byte(connection.ID.String()))
-			if secretErr != nil {
-				return secretErr
+			secret := refinementToken
+			if secret == "" {
+				raw, secretErr := s.encryptor.Decrypt(operation, lease.SecretCiphertext, []byte(connection.ID.String()))
+				if secretErr != nil {
+					return secretErr
+				}
+				secret = string(raw)
 			}
-			plain, err = runneraction.CodexRunnerAuthBundle(plain, string(secret))
+			plain, err = runneraction.CodexRunnerAuthBundle(plain, secret)
 			if err != nil {
 				return err
 			}
@@ -115,6 +124,11 @@ func (s *Server) handleRunnerCodexSubscriptionCredentials(w http.ResponseWriter,
 		} else {
 			writeCodexRefreshFailure(w, err)
 		}
+		return
+	}
+	offer := bearerToken(r.Header.Get("Authorization"))
+	if err := s.recordCodexIssuedCredentials(operation, scope, runneraction.CodexBundleCredentials(bundle), offer); err != nil {
+		writeCodexRefreshFailure(w, err)
 		return
 	}
 	_ = writeJSON(w, http.StatusOK, map[string]any{"bundle": bundle, "version": version})
@@ -257,10 +271,18 @@ func (s *Server) handleRunnerCodexSubscriptionProgress(w http.ResponseWriter, r 
 }
 
 func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *http.Request) {
-	body, err := readCodexSubscriptionBody(w, r)
-	if err != nil {
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(codexRefreshBodyReadTimeout)); err != nil {
+		rejectCodexRefreshWithoutBodyDeadline(w, r, controller)
 		return
 	}
+	body, err := readCodexSubscriptionBody(w, r)
+	if err != nil {
+		// Keep the deadline in force while net/http cleans up the unread body.
+		return
+	}
+	_ = controller.SetReadDeadline(time.Time{})
+
 	var request codexRefreshProxyRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -277,25 +299,23 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 	defer cancel()
 	var accessToken string
 	var idToken string
+	var issuedScope *runneraction.CodexSubscriptionScope
 	var permanent *runneraction.CodexTokenRefreshError
 	var changedOrganizationID uuid.UUID
+	refinementScope, _ := runneraction.ParseCodexSubscriptionToken(s.jwt, secret)
+	if refinementScope != nil && !refinementScope.Refinement {
+		refinementScope = nil
+	}
 	err = database.DB(operation).Transaction(func(tx *gorm.DB) error {
-		lease, err := models.FindCodexRunLeaseBySecret(tx, secret)
+		scope, err := codexRefreshScope(tx, refinementScope, secret)
 		if err != nil {
 			return err
 		}
-		connection, err := models.FindFactoryCodexConnectionByID(tx, lease.ConnectionID)
+		locked, err := models.LockScopedFactoryCodexConnection(tx, scope.OrganizationID, scope.ConnectionID)
 		if err != nil {
 			return err
 		}
-		if lease.FactoryID == nil {
-			return models.ErrCodexConnectionStale
-		}
-		locked, err := models.LockScopedFactoryCodexConnection(tx, connection.OrganizationID, lease.ConnectionID)
-		if err != nil {
-			return err
-		}
-		if _, err := scopedCodexLease(tx, locked, &runneraction.CodexSubscriptionScope{OrganizationID: locked.OrganizationID, FactoryID: *lease.FactoryID, ConnectionID: locked.ID, TaskID: lease.TaskID, Generation: lease.Generation}); err != nil {
+		if _, err := scopedCodexLease(tx, locked, scope); err != nil {
 			return err
 		}
 		if len(locked.BundleCiphertext) == 0 {
@@ -317,6 +337,7 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		}
 		accessToken = runneraction.CodexAuthToken(plain, "access_token")
 		idToken = runneraction.CodexAuthToken(plain, "id_token")
+		issuedScope = scope
 		return nil
 	})
 	if err == nil && changedOrganizationID != uuid.Nil {
@@ -338,11 +359,49 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		writeCodexRefreshFailure(w, permanent)
 		return
 	}
+	if err := s.recordCodexIssuedCredentials(operation, issuedScope, []string{accessToken, idToken, secret}, ""); err != nil {
+		writeCodexRefreshFailure(w, err)
+		return
+	}
 	_ = writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":  accessToken,
 		"id_token":      idToken,
 		"refresh_token": secret,
 	})
+}
+
+func rejectCodexRefreshWithoutBodyDeadline(w http.ResponseWriter, r *http.Request, controller *http.ResponseController) {
+	if r.ProtoMajor != 1 {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusInternalServerError)
+	// net/http can still drain the body after the response. Take over and close the connection.
+	_ = controller.Flush()
+	if conn, _, err := controller.Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+func codexRefreshScope(tx *gorm.DB, refinement *runneraction.CodexSubscriptionScope, secret string) (*runneraction.CodexSubscriptionScope, error) {
+	if refinement != nil {
+		return refinement, nil
+	}
+	lease, err := models.FindCodexRunLeaseBySecret(tx, secret)
+	if err != nil {
+		return nil, err
+	}
+	if lease.FactoryID == nil {
+		return nil, models.ErrCodexConnectionStale
+	}
+	connection, err := models.FindFactoryCodexConnectionByID(tx, lease.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	return &runneraction.CodexSubscriptionScope{OrganizationID: connection.OrganizationID, FactoryID: *lease.FactoryID, ConnectionID: connection.ID, TaskID: lease.TaskID, Generation: lease.Generation}, nil
 }
 
 // The connection row is locked by the caller. Keep the provider exchange and

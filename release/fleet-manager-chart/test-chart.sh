@@ -28,7 +28,7 @@ helm template fleet-manager "${TMP_DIR}/fleet-manager-chart-1.2.3.tgz" \
   >"${TMP_DIR}/packaged.yaml"
 grep -q 'image: "ghcr.io/superplanehq/fleet-manager:v1.2.3"' "${TMP_DIR}/packaged.yaml"
 
-for provider in aws gcp azure; do
+for provider in aws gcp azure daytona; do
   render_provider "${provider}"
   grep -q 'helm.sh/hook: post-install,post-upgrade' "${TMP_DIR}/${provider}.yaml"
   grep -q 'automountServiceAccountToken: false' "${TMP_DIR}/${provider}.yaml"
@@ -70,8 +70,21 @@ for provider in aws gcp azure; do
     deployment_container = deployment.dig("spec", "template", "spec", "containers").first
     abort "startup Job uses a different image" unless job_container["image"] == deployment_container["image"]
     abort "startup Job does not run sync-fleets" unless job_container["args"] == ["sync-fleets"]
+    if config.fetch("fleets").any? { |fleet| fleet["provider"] == "daytona" }
+      key = deployment_container.fetch("env").find { |entry| entry["name"] == "DAYTONA_API_KEY" }
+      expected = {"name" => "fleet-manager-credentials", "key" => "daytona-api-key"}
+      abort "Daytona key must come from the external Secret" unless key&.dig("valueFrom", "secretKeyRef") == expected
+      abort "startup Job receives the Daytona key" if job_container.fetch("env").any? { |entry| entry["name"] == "DAYTONA_API_KEY" }
+    end
   ' "${TMP_DIR}/${provider}.yaml"
 done
+
+if helm template fleet-manager "${CHART_DIR}" \
+  --values "${SCRIPT_DIR}/testdata/daytona.yaml" \
+  --set daytona.apiKeySecretRef.key= >/dev/null 2>&1; then
+  echo "Daytona fleets must specify the API key entry in the Secret" >&2
+  exit 1
+fi
 
 grep -q 'eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/fleet-manager' "${TMP_DIR}/aws.yaml"
 grep -q 'iam.gke.io/gcp-service-account: fleet-manager@example.iam.gserviceaccount.com' "${TMP_DIR}/gcp.yaml"

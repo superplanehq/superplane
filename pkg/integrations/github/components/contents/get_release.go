@@ -1,7 +1,6 @@
 package contents
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 
@@ -171,27 +170,30 @@ func (c *GetRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetRelease) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.release", []any{result})
+}
+
+func (c *GetRelease) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	// Validate required fields based on strategy BEFORE creating client
 	if config.ReleaseStrategy == "byId" && (config.ReleaseID == nil || *config.ReleaseID == "") {
-		return fmt.Errorf("release ID is required when using byId strategy")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("release ID is required when using byId strategy")}
 	}
 	if config.ReleaseStrategy == "specific" && (config.TagName == nil || *config.TagName == "") {
-		return fmt.Errorf("tag name is required when using specific tag strategy")
-	}
-
-	var nodeMetadata common.NodeMetadata
-	if err := mapstructure.Decode(ctx.NodeMetadata.Get(), &nodeMetadata); err != nil {
-		return fmt.Errorf("failed to decode node metadata: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("tag name is required when using specific tag strategy")}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
@@ -203,24 +205,24 @@ func (c *GetRelease) Execute(ctx core.ExecutionContext) error {
 	case "byId":
 		releaseID, err := strconv.ParseInt(*config.ReleaseID, 10, 64)
 		if err != nil {
-			return fmt.Errorf("invalid release ID '%s': must be a valid number", *config.ReleaseID)
+			return nil, &core.ActionInputError{Err: fmt.Errorf("invalid release ID '%s': must be a valid number", *config.ReleaseID)}
 		}
 
-		r, _, err := client.GetRelease(context.Background(), config.Repository, releaseID)
+		r, _, err := client.GetRelease(ctx.Context, config.Repository, releaseID)
 		if err != nil {
-			return fmt.Errorf("failed to get release with ID %d: %w", releaseID, err)
+			return nil, fmt.Errorf("failed to get release with ID %d: %w", releaseID, err)
 		}
 		release = r
 	case "specific":
-		r, err := fetchReleaseByStrategy(client, config.Repository, config.ReleaseStrategy, *config.TagName)
+		r, err := fetchReleaseByStrategy(ctx.Context, client, config.Repository, config.ReleaseStrategy, *config.TagName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		release = r
 	default:
-		r, err := fetchReleaseByStrategy(client, config.Repository, config.ReleaseStrategy, "")
+		r, err := fetchReleaseByStrategy(ctx.Context, client, config.Repository, config.ReleaseStrategy, "")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		release = r
 	}
@@ -228,11 +230,7 @@ func (c *GetRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	// Emit output with release data
 	//
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.release",
-		[]any{release},
-	)
+	return release, nil
 }
 
 func (c *GetRelease) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

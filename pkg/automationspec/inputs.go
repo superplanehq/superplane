@@ -84,6 +84,9 @@ func (d *Document) validateInputs() error {
 		}
 	}
 	for i, step := range d.Steps {
+		if err := d.validateInputReferences(itemPath("steps", i)+".javascript", step.JavaScript); err != nil {
+			return err
+		}
 		if err := d.validateInputReferences(itemPath("steps", i)+".bash", step.Bash); err != nil {
 			return err
 		}

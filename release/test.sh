@@ -13,6 +13,8 @@ bash release/runner/upload_test.sh
 bash release/fleet-manager/publish_image_test.sh
 bash release/fleet-manager/skopeo_image_pin_test.sh
 bash release/fleet-manager/verify_image_test.sh
+bash release/fleet-manager/install_test.sh
+bash release/fleet-manager/install_systemd_test.sh
 bash release/fleet-manager/verify_binary_archives_test.sh
 bash release/fleet-manager/publish_chart_test.sh
 bash release/fleet-manager-chart/test-chart.sh
@@ -29,6 +31,7 @@ bash release/superplane-single-host-tarball/test.sh
 bash release/generate_sbom_test.sh
 bash release/superplane/verify_prepared_archive_test.sh
 bash release/superplane/verify_image_test.sh
+bash release/prepare_cache_test.sh
 
 bash -n \
   release/generate-sbom.sh \
@@ -43,6 +46,8 @@ bash -n \
   release/verify_component_release_source_test.sh \
   release/verify-public-assets.sh \
   release/runner/build.sh \
+  release/runner/install.sh \
+  release/runner/test-ec2-isolation.sh \
   release/runner/upload.sh \
   release/fleet-manager/build.sh \
   release/fleet-manager/build-release.sh \
@@ -53,6 +58,9 @@ bash -n \
   release/fleet-manager/skopeo_image_pin_test.sh \
   release/fleet-manager/run-skopeo.sh \
   release/fleet-manager/verify-binary-archives.sh \
+  release/fleet-manager/install.sh \
+  release/fleet-manager/install_test.sh \
+  release/fleet-manager/install_systemd_test.sh \
   release/fleet-manager/verify_binary_archives_test.sh \
   release/fleet-manager/verify-oci-archive.sh \
   release/fleet-manager/verify-image.sh \

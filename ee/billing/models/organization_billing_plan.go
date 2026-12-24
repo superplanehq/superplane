@@ -330,6 +330,9 @@ func (p *OrganizationBillingPlan) PastDueAccessEndsAt(graceDays int) *time.Time 
 func (p *OrganizationBillingPlan) AssignAdminPlanAfterPolarVerification(tx *gorm.DB, planName string, trialEndsAt *time.Time) (*OrganizationBillingPlan, error) {
 	var saved *OrganizationBillingPlan
 	err := tx.Transaction(func(inner *gorm.DB) error {
+		if _, err := coremodels.LockOrganization(inner, p.OrganizationID); err != nil {
+			return err
+		}
 		current, err := lockOrganizationBillingPlan(inner, p.OrganizationID)
 		if err != nil {
 			return err
@@ -620,8 +623,11 @@ func SetAdminOrganizationPlan(tx *gorm.DB, orgID uuid.UUID, planName string, tri
 	}
 	var saved *OrganizationBillingPlan
 	err := tx.Transaction(func(inner *gorm.DB) error {
-		// Match the subscription path's lock order: organization billing row,
-		// then catalog row. Keep both locks through validation and assignment.
+		// Serialize with runner admission and match the subscription lock order:
+		// organization, billing row, then catalog row.
+		if _, err := coremodels.LockOrganization(inner, orgID); err != nil {
+			return err
+		}
 		if _, err := lockOrganizationBillingPlan(inner, orgID); err != nil {
 			return err
 		}

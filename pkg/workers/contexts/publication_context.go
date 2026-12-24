@@ -70,6 +70,10 @@ func (c *PublicationContext) AttemptEnded(id uuid.UUID) (bool, error) {
 	return models.PublicationAttemptEnded(c.tx, c.organizationID, id)
 }
 
+func (c *PublicationContext) AttemptStepResult(id uuid.UUID, nodeID string) (core.PublicationStepResult, error) {
+	return models.PublicationAttemptStepResult(c.tx, c.organizationID, id, nodeID)
+}
+
 func (c *PublicationContext) OwnerStatus(canvasID uuid.UUID, nodeID string) (core.PublicationOwnerStatus, error) {
 	return models.PublicationOwnerStatus(c.tx, c.organizationID, c.integrationID, canvasID, nodeID)
 }

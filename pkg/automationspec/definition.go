@@ -19,20 +19,25 @@ const (
 	DefaultTimeoutSeconds = 3600
 )
 
+type IntegrationBinding struct {
+	Uses string `yaml:"uses" json:"uses"`
+}
+
 type Definition struct {
-	APIVersion             string           `yaml:"apiVersion" json:"apiVersion"`
-	Kind                   string           `yaml:"kind" json:"kind"`
-	Name                   string           `yaml:"name" json:"name"`
-	Icon                   string           `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Timeout                string           `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	MaxSimultaneousRuns    int              `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
-	Fleet                  string           `yaml:"fleet,omitempty" json:"fleet,omitempty"`
-	Inputs                 map[string]Input `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	Agent                  *Agent           `yaml:"agent,omitempty" json:"agent,omitempty"`
-	GitHubPullRequestTools []string         `yaml:"github_pull_request_tools,omitempty" json:"github_pull_request_tools,omitempty"`
-	Triggers               []Trigger        `yaml:"triggers" json:"triggers"`
-	Steps                  []Step           `yaml:"steps" json:"steps"`
-	TimeoutSeconds         int              `yaml:"-" json:"-"`
+	Integrations           map[string]IntegrationBinding `yaml:"integrations,omitempty" json:"integrations,omitempty"`
+	APIVersion             string                        `yaml:"apiVersion" json:"apiVersion"`
+	Kind                   string                        `yaml:"kind" json:"kind"`
+	Name                   string                        `yaml:"name" json:"name"`
+	Icon                   string                        `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Timeout                string                        `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxSimultaneousRuns    int                           `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
+	Fleet                  string                        `yaml:"fleet,omitempty" json:"fleet,omitempty"`
+	Inputs                 map[string]Input              `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Agent                  *Agent                        `yaml:"agent,omitempty" json:"agent,omitempty"`
+	GitHubPullRequestTools []string                      `yaml:"github_pull_request_tools,omitempty" json:"github_pull_request_tools,omitempty"`
+	Triggers               []Trigger                     `yaml:"triggers" json:"triggers"`
+	Steps                  []Step                        `yaml:"steps" json:"steps"`
+	TimeoutSeconds         int                           `yaml:"-" json:"-"`
 }
 
 type Input struct {
@@ -87,28 +92,32 @@ func (trigger Trigger) defaultRunContext() string {
 
 // TriggerConfig holds settings that the schema restricts by trigger type.
 type TriggerConfig struct {
-	Cron          string   `yaml:"cron,omitempty" json:"cron,omitempty"`
-	Timezone      string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	WebhookID     string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
-	IncludeDrafts *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
-	Repository    string   `yaml:"repository,omitempty" json:"repository,omitempty"`
-	Actions       []string `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Cron           string   `yaml:"cron,omitempty" json:"cron,omitempty"`
+	Timezone       string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	WebhookID      string   `yaml:"webhook_id,omitempty" json:"webhook_id,omitempty"`
+	IncludeDrafts  *bool    `yaml:"include_drafts,omitempty" json:"include_drafts,omitempty"`
+	OnlyOrgMembers *bool    `yaml:"only_org_members,omitempty" json:"only_org_members,omitempty"`
+	Repository     string   `yaml:"repository,omitempty" json:"repository,omitempty"`
+	Actions        []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
 type Step struct {
-	Name    string   `yaml:"name" json:"name"`
-	Bash    string   `yaml:"bash,omitempty" json:"bash,omitempty"`
-	Prompt  string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Secrets []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	Name       string   `yaml:"name" json:"name"`
+	Bash       string   `yaml:"bash,omitempty" json:"bash,omitempty"`
+	JavaScript string   `yaml:"javascript,omitempty" json:"javascript,omitempty"`
+	Prompt     string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Secrets    []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 type Agent struct {
+	CursorVariant          string       `yaml:"cursor_variant,omitempty" json:"cursor_variant,omitempty"`
 	AdditionalInstructions *string      `yaml:"additional_instructions,omitempty" json:"additional_instructions,omitempty"`
 	ThinkingLevel          string       `yaml:"thinking_level,omitempty" json:"thinking_level,omitempty"`
 	Timeout                string       `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Harness                Harness      `yaml:"harness,omitempty" json:"harness,omitempty"`
 	Model                  string       `yaml:"model,omitempty" json:"model,omitempty"`
 	Credentials            *Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	EnableReviewer         bool         `yaml:"enable_reviewer,omitempty" json:"enable_reviewer,omitempty"`
 	SkipRepositoryCheckout *bool        `yaml:"skip_repository_checkout,omitempty" json:"skip_repository_checkout,omitempty"`
 	SkipSetupCommands      *bool        `yaml:"skip_setup_commands,omitempty" json:"skip_setup_commands,omitempty"`
 }
@@ -119,6 +128,7 @@ const (
 	SuperPlane Harness = "superplane"
 	ClaudeCode Harness = "claude-code"
 	Codex      Harness = "codex"
+	Cursor     Harness = "cursor"
 	OpenRouter Harness = "openrouter"
 )
 
@@ -172,9 +182,9 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates a stored override after the factory switches providers.
-// A definition that inherits its agent keeps its exact authored source.
-func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
+// ReplaceExplicitAgent updates a stored agent selection without making inherited
+// choices explicit. If provided, keepThinkingLevel also applies to inherited agents.
+func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -191,29 +201,28 @@ func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
 	if err := field.value.Decode(&previous); err != nil {
 		return "", err
 	}
-	if previous.Harness == "" && previous.Model == "" && previous.Credentials == nil {
-		return source, nil
-	}
-	next := *agent
-	next.AdditionalInstructions = previous.AdditionalInstructions
-	next.ThinkingLevel = previous.ThinkingLevel
-	next.Timeout = previous.Timeout
-	next.SkipRepositoryCheckout = previous.SkipRepositoryCheckout
-	next.SkipSetupCommands = previous.SkipSetupCommands
-	agent = &next
-	if previous.Harness == "" && previous.Credentials == nil {
+	next := previous
+	next.CursorVariant = agent.CursorVariant
+	if previous.Harness != "" || previous.Credentials != nil {
+		next.Harness = agent.Harness
+		next.Credentials = agent.Credentials
+		next.Model = agent.Model
+	} else if previous.Model != "" {
 		// Keep a model-only selection independent of the workspace's source.
-		if agent.Model == "" && previous.SkipRepositoryCheckout == nil && previous.SkipSetupCommands == nil && previous.AdditionalInstructions == nil && previous.ThinkingLevel == "" && previous.Timeout == "" {
-			i := slices.Index(document.Content, field.key)
-			document.Content = slices.Delete(document.Content, i, i+2)
-			return encodeYAML(&root)
-		}
-		agent = &Agent{Model: agent.Model, AdditionalInstructions: previous.AdditionalInstructions, ThinkingLevel: previous.ThinkingLevel, Timeout: previous.Timeout, SkipRepositoryCheckout: previous.SkipRepositoryCheckout, SkipSetupCommands: previous.SkipSetupCommands}
+		next.Model = agent.Model
 	}
-	if reflect.DeepEqual(&previous, agent) {
+	if keepThinkingLevel != nil && !keepThinkingLevel(previous.ThinkingLevel) {
+		next.ThinkingLevel = ""
+	}
+	if reflect.DeepEqual(previous, next) {
 		return source, nil
 	}
-	if err := field.value.Encode(agent); err != nil {
+	if next == (Agent{}) {
+		i := slices.Index(document.Content, field.key)
+		document.Content = slices.Delete(document.Content, i, i+2)
+		return encodeYAML(&root)
+	}
+	if err := field.value.Encode(&next); err != nil {
 		return "", err
 	}
 	return encodeYAML(&root)
@@ -250,6 +259,9 @@ func RestoreStoredAgentSelection(generatedSource, storedSource string) (string, 
 	if mappingProperty(field.value, "harness").value != nil {
 		document.Agent.Harness = authored.Harness
 	}
+	if mappingProperty(field.value, "cursor_variant").value != nil {
+		document.Agent.CursorVariant = authored.CursorVariant
+	}
 	if mappingProperty(field.value, "model").value != nil {
 		document.Agent.Model = authored.Model
 	}
@@ -285,6 +297,16 @@ func ValidateDispatch(document *Document) error {
 	return nil
 }
 
+// SupportsBoardManual reports whether a stage allows manual launches without a task.
+func (stage Stage) SupportsBoardManual() bool {
+	switch stage {
+	case Backlog, Implement, Verify:
+		return true
+	default:
+		return strings.HasPrefix(string(stage), "custom-") && len(stage) > len("custom-")
+	}
+}
+
 func ValidateStage(document *Document, stage Stage) error {
 	switch stage {
 	case Backlog, Implement, Verify, Done:
@@ -295,14 +317,15 @@ func ValidateStage(document *Document, stage Stage) error {
 	}
 	for index, trigger := range document.Triggers {
 		triggerPath := itemPath("triggers", index)
-		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
-			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
+		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && !stage.SupportsBoardManual() {
+			return document.Diagnostic(triggerPath+".run_context", "This stage requires a task for manual launches.")
 		}
-		if (trigger.Uses == PullRequestUpdated || trigger.Uses == PullRequestOpened) && stage != Verify {
-			return document.Diagnostic(triggerPath+".uses", "The "+string(trigger.Uses)+" trigger requires Verify.")
-		}
-		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook && trigger.Uses != GitHubPullRequest {
-			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support manual, task_enters_stage, webhook, and github_pull_request triggers.")
+		if strings.HasPrefix(string(stage), "custom-") {
+			switch trigger.Uses {
+			case Manual, TaskEntersStage, Webhook, GitHubPullRequest, PullRequestOpened, PullRequestUpdated:
+			default:
+				return document.Diagnostic(triggerPath+".uses", "Custom stage automations do not support this trigger.")
+			}
 		}
 		if trigger.Uses == TaskEntersStage && stage == Verify {
 			return document.Diagnostic(triggerPath+".uses", "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")

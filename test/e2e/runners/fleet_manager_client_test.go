@@ -5,9 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/fleets/adminclient"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
 )
 
 // Exercise Fleet Manager's transport against the real gateway and authorization.
@@ -60,7 +61,7 @@ func TestOrganizationFleetManagerClientLifecycle(t *testing.T) {
 		require.Nil(t, foreign)
 		require.ErrorContains(t, err, "does not match")
 	}
-	require.NoError(t, models.DisableExperimentalFeature(s.resource.Organization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), s.resource.Organization.ID, false))
 	_, err = client.CreateRunner(t.Context(), "builds", adminclient.CreateRunnerRequest{Ephemeral: true})
 	require.True(t, adminclient.IsStatus(err, http.StatusBadRequest), "%v", err)
 	runner, err = client.DeleteRunner(t.Context(), "builds", created.Runner.ID, []string{adminclient.RunnerStatePending})

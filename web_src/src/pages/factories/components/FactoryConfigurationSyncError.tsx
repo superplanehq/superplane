@@ -9,6 +9,16 @@ import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { WorkspaceWarning } from "./WorkspaceWarning";
 
+function resolveSyncWarningProviderName(
+  source: FactoryConfigurationSourceState | undefined,
+  failure: ReturnType<typeof factoryConfigurationFailure>,
+  needsWebhookSetup: boolean,
+): string {
+  return factoryConfigurationSourceProviderName(
+    needsWebhookSetup ? source?.source : (failure?.source ?? source?.source),
+  );
+}
+
 export function FactoryConfigurationSyncError({
   source,
   settingsUrl,
@@ -21,9 +31,7 @@ export function FactoryConfigurationSyncError({
   const webhookMissing = factoryConfigurationWebhookStatus(source) === "missing";
   const needsWebhookSetup = Boolean(webhookError || webhookMissing);
   if (!failure && !needsWebhookSetup) return null;
-  const providerName = factoryConfigurationSourceProviderName(
-    needsWebhookSetup ? source?.source : (failure?.source ?? source?.source),
-  );
+  const providerName = resolveSyncWarningProviderName(source, failure, needsWebhookSetup);
   const diagnostic = failure?.diagnostics?.[0];
   return (
     <div className="shrink-0 p-3">

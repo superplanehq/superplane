@@ -40,6 +40,7 @@ interface Account {
   has_password: boolean;
   providers?: AccountProviderMethod[];
   linked_accounts?: AccountLinkedAccount[];
+  linkable_providers?: string[];
   organizations_pending_deletion?: AccountOrganizationPendingDeletion[];
   roles?: string[];
   groups?: string[];

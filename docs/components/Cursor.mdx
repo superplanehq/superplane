@@ -2,20 +2,20 @@
 title: "Cursor"
 ---
 
-Build workflows with Cursor AI Agents and track usage
+Run Cursor agents in workflows and track usage
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 ## Actions
 
 <CardGrid>
-  <LinkCard title="Get Daily Usage Data" href="#get-daily-usage-data" description="Fetches daily team usage metrics from Cursor's Admin API." />
+  <LinkCard title="Get Daily Usage Data" href="#get-daily-usage-data" description="Fetches daily team usage metrics from the Cursor Admin API." />
   <LinkCard title="Launch Cloud Agent" href="#launch-cloud-agent" description="Launches a Cursor Cloud Agent to perform coding tasks asynchronously." />
 </CardGrid>
 
 ## Instructions
 
-To get your API keys, visit the [Cursor Dashboard](https://cursor.com/dashboard). You may need separate keys for Agents and Admin features.
+Get your API keys from the [Cursor dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys.
 
 <a id="get-daily-usage-data"></a>
 
@@ -23,7 +23,7 @@ To get your API keys, visit the [Cursor Dashboard](https://cursor.com/dashboard)
 
 **Component key:** `cursor.getDailyUsageData`
 
-The Get Daily Usage Data component fetches team usage metrics from Cursor's Admin API.
+The Get Daily Usage Data component fetches team usage metrics from the Cursor Admin API.
 
 ### Use Cases
 
@@ -33,7 +33,7 @@ The Get Daily Usage Data component fetches team usage metrics from Cursor's Admi
 
 ### How It Works
 
-1. Fetches usage data for the specified date range from Cursor's Admin API
+1. Fetches usage data for the specified date range from the Cursor Admin API
 2. Returns detailed metrics per user including lines added/deleted, requests, and model usage
 
 ### Configuration
@@ -98,7 +98,7 @@ The output includes per-user daily metrics:
 
 **Component key:** `cursor.launchAgent`
 
-The Launch Cloud Agent component triggers a Cursor AI coding agent and waits for it to complete.
+The Launch Cloud Agent component starts a Cursor Cloud Agent and waits for it to finish.
 
 ### Use Cases
 - **Automated code generation**: Generate code from natural language prompts

@@ -21,8 +21,8 @@ for another task.
 
 ## Local development
 
-Start the development environment and complete owner setup. Enable the
-`organization_runners` feature for your organization and select its CLI context.
+Start the development environment and complete owner setup. Select the CLI context for your organization. If billing is enabled, the
+organization needs the Self-hosted runners plan feature or an organization grant.
 Create an organization fleet with `superplane fleets create --file fleet.yaml`.
 Use `runnerVersion: dev` in the fleet definition.
 
@@ -66,8 +66,7 @@ superplane runners create --fleet my-fleet
 superplane runners create --fleet my-fleet --ephemeral=false
 ```
 
-Organization creation and configuration require the `organization_runners`
-feature. Authorized inspection and runner termination remain available when
+Creating and configuring organization fleets requires access to self-hosted runners. Authorized inspection and runner termination remain available when
 the feature is disabled. Fleet lists include disabled managed fleets.
 
 For installation fleets, set both `SUPERPLANE_URL` and

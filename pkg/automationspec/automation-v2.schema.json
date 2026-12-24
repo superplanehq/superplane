@@ -28,6 +28,11 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
       "additionalProperties": { "$ref": "#/$defs/input" }
     },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {
       "type": "array", "uniqueItems": true,
@@ -49,6 +54,10 @@
     "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
   },
   "$defs": {
+    "integrationBinding": {
+      "type": "object", "additionalProperties": false, "required": ["uses"],
+      "properties": { "uses": { "$ref": "#/$defs/nonblank" } }
+    },
     "input": {
       "type": "object",
       "additionalProperties": false,
@@ -91,7 +100,7 @@
           "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
           "else": {
             "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
-            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false } } } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } } } } },
             "else": { "properties": { "config": false } }
           }
         }
@@ -140,28 +149,43 @@
       "properties": {
         "name": { "$ref": "#/$defs/nonblank" },
         "bash": { "$ref": "#/$defs/nonblank" },
+        "javascript": { "$ref": "#/$defs/nonblank" },
         "prompt": { "$ref": "#/$defs/nonblank" },
         "secrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/nonblank" } }
       },
       "if": { "required": ["bash"] },
-      "then": { "properties": { "prompt": false } },
-      "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      "then": { "properties": { "prompt": false, "javascript": false } },
+      "else": {
+        "if": { "required": ["javascript"] },
+        "then": { "properties": { "prompt": false } },
+        "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      }
     },
     "agent": {
       "type": "object",
       "additionalProperties": false,
-      "dependentRequired": { "credentials": ["harness"] },
+      "dependentRequired": { "credentials": ["harness"], "cursor_variant": ["model"] },
       "properties": {
-        "harness": { "enum": ["superplane", "claude-code", "codex", "openrouter"] },
+        "harness": { "enum": ["superplane", "claude-code", "codex", "cursor", "openrouter"] },
         "model": { "$ref": "#/$defs/nonblank", "description": "A portable model ID, such as gpt-6.2-sol. The workspace supplies credentials. Omit this field to use the workspace default." },
         "credentials": { "$ref": "#/$defs/credentials" },
         "additional_instructions": { "type": "string" },
+        "cursor_variant": { "$ref": "#/$defs/nonblank" },
         "thinking_level": { "$ref": "#/$defs/nonblank" },
         "timeout": { "$ref": "#/$defs/nonblank" },
+        "enable_reviewer": { "type": "boolean", "description": "Allow scripts to use runner review with the selected model. The workspace supplies credentials." },
         "skip_repository_checkout": { "type": "boolean" },
         "skip_setup_commands": { "type": "boolean" }
       },
       "allOf": [
+        {
+          "if": { "required": ["cursor_variant"] },
+          "then": { "properties": { "harness": { "const": "cursor" }, "thinking_level": false } }
+        },
+        {
+          "if": { "required": ["harness"], "properties": { "harness": { "const": "cursor" } } },
+          "then": { "properties": { "credentials": { "properties": { "source": { "const": "subscription" } } }, "thinking_level": false } }
+        },
         {
           "if": { "required": ["harness"], "properties": { "harness": { "const": "superplane" } } },
           "then": { "properties": { "credentials": false } }
@@ -174,7 +198,7 @@
             }
           },
           "then": {
-            "properties": { "harness": { "const": "codex" } }
+            "properties": { "harness": { "enum": ["claude-code", "codex", "cursor"] } }
           }
         }
       ]

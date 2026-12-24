@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -137,42 +136,46 @@ func (c *RemoveIssueLabel) Setup(ctx core.SetupContext) error {
 }
 
 func (c *RemoveIssueLabel) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.labels", []any{result})
+}
+
+func (c *RemoveIssueLabel) Call(ctx core.ActionCallContext) (any, error) {
 	var config RemoveIssueLabelConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	for _, label := range config.Labels {
-		_, err = client.RemoveLabelForIssue(context.Background(), config.Repository, issueNumber, label)
+		_, err = client.RemoveLabelForIssue(ctx.Context, config.Repository, issueNumber, label)
 		if err != nil {
 			if !config.FailIfNotFound {
 				continue
 			}
 
-			return fmt.Errorf("failed to remove label %s from issue: %w", label, err)
+			return nil, fmt.Errorf("failed to remove label %s from issue: %w", label, err)
 		}
 	}
 
-	remainingLabels, _, err := client.ListLabelsForIssue(context.Background(), config.Repository, issueNumber)
+	remainingLabels, _, err := client.ListLabelsForIssue(ctx.Context, config.Repository, issueNumber)
 	if err != nil {
-		return fmt.Errorf("failed to list remaining labels: %w", err)
+		return nil, fmt.Errorf("failed to list remaining labels: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.labels",
-		[]any{remainingLabels},
-	)
+	return remainingLabels, nil
 }
 
 func (c *RemoveIssueLabel) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

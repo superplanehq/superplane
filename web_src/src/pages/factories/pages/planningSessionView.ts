@@ -56,6 +56,7 @@ type PlanningSessionActivityItemPayload = {
   input?: string;
   output?: string;
   outputStreams?: Array<{ stream?: string; text?: string }>;
+  providerStatus?: string;
   status?: string;
   code?: string;
   startedAt?: string;
@@ -462,6 +463,7 @@ function toolActivityItem(payload: PlanningSessionActivityItemPayload, id: strin
       text: output.text ?? "",
     })),
     status: parsedActivityStatus(payload.status) ?? "failed",
+    providerStatus: payload.providerStatus,
     startedAtMs: optionalTimestampMs(payload.startedAt),
     durationMs: optionalNumericValue(payload.durationMs),
     exitCode: payload.exitCode,

@@ -28,6 +28,7 @@ export function createStorybookAccountState(orgId: string, options?: { billingEn
     avatar_url: STORYBOOK_ME_USER_AVATAR_URL,
     has_password: true,
     providers: providers.map((provider) => ({ ...provider })),
+    linkable_providers: ["github", "bitbucket"],
     ...(options?.billingEnabled === undefined ? {} : { billing_enabled: options.billingEnabled }),
   });
 

@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -213,28 +212,36 @@ func (c *UpdatePullRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdatePullRequest) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.pullRequest", []any{result})
+}
+
+func (c *UpdatePullRequest) Call(ctx core.ActionCallContext) (any, error) {
 	var config UpdatePullRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if err := validateUpdatePullRequestConfiguration(config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	repository := strings.TrimSpace(config.Repository)
 	pullNumber, err := parsePullNumber(config.PullNumber)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	editPullRequest := func(update *github.PullRequest) error {
-		if _, _, err := client.EditPullRequest(context.Background(), repository, pullNumber, update); err != nil {
+		if _, _, err := client.EditPullRequest(ctx.Context, repository, pullNumber, update); err != nil {
 			return fmt.Errorf("failed to update pull request: %w", explainGitHubError(err))
 		}
 		return nil
@@ -267,19 +274,19 @@ func (c *UpdatePullRequest) Execute(ctx core.ExecutionContext) error {
 
 	if reopening && titleBodyStateUpdate != nil {
 		if err := editPullRequest(titleBodyStateUpdate); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if baseUpdate != nil {
 		if err := editPullRequest(baseUpdate); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if !reopening && titleBodyStateUpdate != nil {
 		if err := editPullRequest(titleBodyStateUpdate); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -294,8 +301,8 @@ func (c *UpdatePullRequest) Execute(ctx core.ExecutionContext) error {
 		// check first rather than mutating a plain issue's labels/assignees
 		// only to fail once the pull request re-fetch below 404s.
 		if titleBodyStateUpdate == nil && baseUpdate == nil {
-			if _, _, err := client.GetPullRequest(context.Background(), repository, pullNumber); err != nil {
-				return fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
+			if _, _, err := client.GetPullRequest(ctx.Context, repository, pullNumber); err != nil {
+				return nil, fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
 			}
 		}
 
@@ -308,8 +315,8 @@ func (c *UpdatePullRequest) Execute(ctx core.ExecutionContext) error {
 			issueRequest.Assignees = &assignees
 		}
 
-		if _, _, err := client.EditIssue(context.Background(), repository, pullNumber, issueRequest); err != nil {
-			return fmt.Errorf("failed to update pull request labels/assignees: %w", explainGitHubError(err))
+		if _, _, err := client.EditIssue(ctx.Context, repository, pullNumber, issueRequest); err != nil {
+			return nil, fmt.Errorf("failed to update pull request labels/assignees: %w", explainGitHubError(err))
 		}
 	}
 
@@ -317,16 +324,12 @@ func (c *UpdatePullRequest) Execute(ctx core.ExecutionContext) error {
 	// The Issues API response does not carry the full pull request shape, so
 	// the pull request is re-fetched to emit an up-to-date object either way.
 	//
-	pullRequest, _, err := client.GetPullRequest(context.Background(), repository, pullNumber)
+	pullRequest, _, err := client.GetPullRequest(ctx.Context, repository, pullNumber)
 	if err != nil {
-		return fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
+		return nil, fmt.Errorf("failed to get pull request: %w", explainGitHubError(err))
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.pullRequest",
-		[]any{pullRequest},
-	)
+	return pullRequest, nil
 }
 
 func (c *UpdatePullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

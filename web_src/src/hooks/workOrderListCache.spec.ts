@@ -9,8 +9,10 @@ import {
 } from "@/pages/factories/lib/workOrderListPagination";
 
 import {
+  applyWorkOrderToListCaches,
   patchCachedWorkOrderList,
   patchCachedWorkOrderPages,
+  reconcileWorkOrderPageFetch,
   removeWorkOrderFromListCaches,
 } from "./workOrderListCache";
 
@@ -72,14 +74,159 @@ describe("patchCachedWorkOrderList", () => {
     ]);
   });
 
-  it("prepends a missing row", () => {
+  it("prepends a missing row with its source run", () => {
     const next = patchCachedWorkOrderList([{ id: "wo-2", title: "Other" }], "wo-1", {
       id: "wo-1",
       title: "New",
+      sourceRunId: "intake-run",
       checks: [],
     });
     expect(next?.map((order) => order.id)).toEqual(["wo-1", "wo-2"]);
+    expect(next?.[0]?.sourceRunId).toBe("intake-run");
   });
+
+  it("clears cached scores when the API returns an empty check list", () => {
+    const next = patchCachedWorkOrderList([{ id: "wo-1", checkScores: [{ key: "quality", score: 4 }] }], "wo-1", {
+      checks: [],
+    });
+    expect(next?.[0]?.checkScores).toEqual([]);
+  });
+});
+
+it("does not reinsert an older task version into a filter it already left", () => {
+  const client = new QueryClient();
+  const alice = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"], { userId: "alice" });
+  const bob = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"], { userId: "bob" });
+  const older: FactoriesWorkOrder = {
+    id: "task",
+    state: "STATE_OPEN",
+    assignees: [{ id: "alice" }],
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const newer = { ...older, assignees: [{ id: "bob" }], updatedAt: "2026-01-02T00:00:00Z" };
+  client.setQueryData(alice, pages([{ id: "task" }]));
+  client.setQueryData(bob, pages([]));
+  applyWorkOrderToListCaches(client, "org", "factory", "task", newer);
+  applyWorkOrderToListCaches(client, "org", "factory", "task", older);
+  expect(client.getQueryData<InfiniteData<WorkOrdersPage>>(alice)?.pages[0]?.orders).toEqual([]);
+  expect(client.getQueryData<InfiniteData<WorkOrdersPage>>(bob)?.pages[0]?.orders[0]).toMatchObject(newer);
+});
+
+it("recounts when a duplicate archive gains count relevance during a repair", async () => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const initial = { pageParams: [undefined], pages: [{ orders: [{ id: "first" }], hasNextPage: true, totalCount: 3 }] };
+  client.setQueryData(key, initial);
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching" });
+  let finish!: (page: WorkOrdersPage) => void;
+  let started!: () => void;
+  const startedRepair = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const firstCount = new Promise<WorkOrdersPage>((resolve) => {
+    finish = resolve;
+  });
+  const page = initial.pages[0]!;
+  let requested = false;
+  const refetch = reconcileWorkOrderPageFetch(
+    () => initial,
+    query,
+    { client, signal: new AbortController().signal },
+    () => {
+      if (requested) return Promise.resolve({ ...page, totalCount: 1 });
+      requested = true;
+      started();
+      return firstCount;
+    },
+  );
+  removeWorkOrderFromListCaches(client, "org", "factory", "known-unloaded");
+  removeWorkOrderFromListCaches(client, "org", "factory", "other", {
+    order: { state: "STATE_DRAFT" },
+    unknownMembershipKeys: [],
+  });
+  await startedRepair;
+  removeWorkOrderFromListCaches(client, "org", "factory", "other");
+  finish({ ...page, totalCount: 2 });
+  expect((await refetch).pages[0]?.totalCount).toBe(1);
+});
+
+it.each([false, true])("bounds archive recounts with membership changes=%s", async (movesCards) => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const initial = {
+    pageParams: [undefined],
+    pages: [{ orders: [{ id: "first" }, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 4 }],
+  };
+  client.setQueryData(key, initial);
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching" });
+  let requests = 0;
+  const refetch = reconcileWorkOrderPageFetch(
+    () => initial,
+    query,
+    { client, signal: new AbortController().signal },
+    async () => {
+      if (++requests === 1) {
+        applyWorkOrderToListCaches(client, "org", "factory", "first", { state: "STATE_OPEN", title: "Edited title" });
+        applyWorkOrderToListCaches(client, "org", "factory", "other", { state: "STATE_DRAFT" });
+      }
+      const moved = ["second", "third"][requests - 1];
+      if (movesCards && moved) {
+        applyWorkOrderToListCaches(client, "org", "factory", moved, { state: "STATE_DRAFT" });
+      }
+      return { ...initial.pages[0]!, totalCount: requests === 1 ? 3 : 2 };
+    },
+  );
+  removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
+  const result = await refetch;
+  expect(result.pages[0]?.orders[0]).toMatchObject({ title: "Edited title" });
+  expect(result.pages[0]?.orders.map(({ id }) => id)).toEqual(movesCards ? ["first"] : ["first", "second", "third"]);
+  expect(result.pages[0]?.totalCount).toBe(movesCards ? 2 : 3);
+  expect(requests).toBe(movesCards ? 2 : 1);
+});
+
+it("refreshes from the start when replay removes the only fetched row", async () => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const first = pages([{ id: "moved" }]);
+  client.setQueryData(key, first);
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching" });
+  const refetch = reconcileWorkOrderPageFetch(
+    () => first,
+    query,
+    { client, signal: new AbortController().signal },
+    async (cursor) => {
+      expect(cursor).toBeUndefined();
+      return { orders: [{ id: "replacement" }], hasNextPage: true };
+    },
+  );
+  applyWorkOrderToListCaches(client, "org", "factory", "moved", { state: "STATE_DRAFT" });
+  const result = await refetch;
+  expect(result.pages[0]?.orders).toEqual([{ id: "replacement" }]);
+  expect(getWorkOrdersNextPageParam(result.pages[0])).toEqual({ beforeId: "replacement" });
+});
+
+it("reuses retained and unchanged fetched pages when loading more", async () => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const first = { orders: [{ id: "first" }], hasNextPage: true };
+  const next = { orders: [{ id: "last" }], hasNextPage: false };
+  client.setQueryData(key, { pages: [first], pageParams: [undefined] });
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching", fetchMeta: { fetchMore: { direction: "forward" } } });
+
+  const result = await reconcileWorkOrderPageFetch(
+    () => ({ pages: [first, next], pageParams: [undefined, { beforeId: "first" }] }),
+    query,
+    { client, signal: new AbortController().signal },
+    async () => {
+      throw new Error("Unexpected repair request");
+    },
+  );
+  expect(result.pages[0]).toBe(first);
+  expect(result.pages[1]).toBe(next);
 });
 
 describe("patchCachedWorkOrderPages", () => {
@@ -146,14 +293,14 @@ describe("patchCachedWorkOrderPages", () => {
     const next = patchCachedWorkOrderPages(
       {
         pageParams: [undefined],
-        pages: [{ orders: [{ id: "wo-2", title: "Other", state: "STATE_OPEN" }], hasNextPage: false, totalCount: 8 }],
+        pages: [{ orders: [{ id: "wo-2", title: "Other", state: "STATE_OPEN" }], hasNextPage: false, totalCount: 1 }],
       },
       "wo-1",
       { id: "wo-1", title: "New", state: "STATE_OPEN", checks: [] },
       ["STATE_OPEN"],
     );
     expect(next?.pages[0]?.orders.map((order) => order.id)).toEqual(["wo-1", "wo-2"]);
-    expect(next?.pages[0]?.totalCount).toBe(9);
+    expect(next?.pages[0]?.totalCount).toBe(2);
   });
 
   it("does not increment totalCount when the task may already be on a later page", () => {

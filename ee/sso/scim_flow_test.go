@@ -7,15 +7,19 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -88,17 +92,57 @@ func TestSCIMUsers(t *testing.T) {
 	})
 
 	t.Run("deactivates and reactivates with a string boolean", func(t *testing.T) {
+		db := database.DB(t.Context())
+		member, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
+		require.NoError(t, err)
+		sessionRequest := redeemedCLISessionRequest(t, member, "")
+		requireCLIMembership(t, f, sessionRequest)
+		codeHash, refreshHash := uuid.NewString(), uuid.NewString()
+		factoryID := uuid.New()
+		expires := time.Now().Add(time.Hour)
+		require.NoError(t, models.CreateMCPOAuthCode(db, &models.MCPOAuthCode{
+			CodeHash: codeHash, ClientID: "scim-test", OrganizationID: member.OrganizationID, UserID: member.ID,
+			FactoryID: factoryID, Scopes: datatypes.NewJSONSlice([]string{"work_orders:read"}), ExpiresAt: expires,
+		}))
+		require.NoError(t, models.CreateMCPOAuthRefreshToken(db, &models.MCPOAuthRefreshToken{
+			TokenHash: refreshHash, ClientID: "scim-test", OrganizationID: member.OrganizationID, UserID: member.ID,
+			FactoryID: factoryID, Scopes: datatypes.NewJSONSlice([]string{"work_orders:read"}), ExpiresAt: expires,
+		}))
+		rollback := errors.New("test rollback")
+		require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+			if _, err := organizations.RemoveUserInTransaction(tx, f.r.AuthService, member.OrganizationID, member.ID.String()); err != nil {
+				return err
+			}
+			return rollback
+		}), rollback)
+		_, err = models.FindMCPOAuthCode(db, codeHash, time.Now())
+		require.NoError(t, err)
+		_, err = models.FindMCPOAuthRefreshToken(db, refreshHash, time.Now())
+		require.NoError(t, err)
+		stillActive, err := models.FindActiveUserByIDAnyOrg(db, member.ID)
+		require.NoError(t, err)
+		require.Equal(t, member.MCPCredentialsVersion, stillActive.MCPCredentialsVersion)
+
 		patch := `{"Operations":[{"op":"replace","value":{"active":"false"}}]}`
 		response := f.scim(http.MethodPatch, conn, secret, "/Users/"+userID, patch)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		_, err := models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "ada@example.com")
+		_, err = models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.Error(t, err)
+		_, err = models.FindMCPOAuthCode(db, codeHash, time.Now())
+		require.ErrorIs(t, err, models.ErrMCPOAuthCodeNotFound)
+		_, err = models.FindMCPOAuthRefreshToken(db, refreshHash, time.Now())
+		require.ErrorIs(t, err, models.ErrMCPOAuthRefreshNotFound)
 
 		patch = `{"Operations":[{"op":"replace","value":{"active":"TRUE"}}]}`
 		response = f.scim(http.MethodPatch, conn, secret, "/Users/"+userID, patch)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		_, err = models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "ada@example.com")
+		restored, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.NoError(t, err)
+		require.Equal(t, member.ID, restored.ID)
+		require.Equal(t, member.MCPCredentialsVersion+2, restored.MCPCredentialsVersion)
+		_, err = middleware.AuthenticateCLISession(sessionRequest)
+		require.NoError(t, err, "the account session survives a membership change")
+		requireCLIMembership(t, f, sessionRequest)
 	})
 
 	t.Run("rolls back deactivation when membership removal fails", func(t *testing.T) {

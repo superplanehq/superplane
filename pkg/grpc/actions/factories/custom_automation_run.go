@@ -10,6 +10,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -75,14 +76,17 @@ func RunFactoryCustomAutomation(
 	if len(events) == 0 {
 		return nil, factoryErrorToStatus(errors.New("custom automation did not create a run"), "failed to run custom automation")
 	}
+	runIDs := make([]string, 0, len(events))
 	for _, event := range events {
+		runIDs = append(runIDs, event.RunID.String())
 		if err := messages.PublishCanvasEventCreatedMessage(event); err != nil {
 			log.WithError(err).Warnf("custom automation: failed to publish event %s", event.ID)
 		}
 	}
 	return &pb.RunFactoryCustomAutomationResponse{
-		RunId:   events[0].RunID.String(),
+		RunId:   runIDs[0],
 		EventId: events[0].ID.String(),
+		RunIds:  runIDs,
 	}, nil
 }
 
@@ -182,7 +186,7 @@ func StartColumnLeaveCustomAutomations(
 
 // startColumnCustomAutomation runs a no-task manual trigger or a Backlog schedule.
 func startColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.RunFactoryCustomAutomationResponse, error) {
-	if canvas.ColumnKey == nil || (*canvas.ColumnKey != models.CanvasColumnKeyBacklog && *canvas.ColumnKey != models.CanvasColumnKeyVerify) {
+	if canvas.ColumnKey == nil || !automationspec.Stage(*canvas.ColumnKey).SupportsBoardManual() {
 		return nil, factoryErrorToStatus(invalidArgument("This automation starts from a task."), "failed to run custom automation")
 	}
 	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
@@ -218,6 +222,7 @@ func startColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.RunFac
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
@@ -226,7 +231,7 @@ func columnStartTriggerID(version *models.CanvasVersion) string {
 		return ""
 	}
 	for _, node := range version.Nodes {
-		if node.Type != models.NodeTypeTrigger || node.ComponentName() != "start" {
+		if node.Type != models.NodeTypeTrigger || node.ComponentName() != "start" || node.ErrorMessage != nil {
 			continue
 		}
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
@@ -245,6 +250,9 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
+	if trigger.State != models.CanvasNodeStateReady {
+		return nil, grpcerrors.FailedPrecondition(nil, "The board trigger is not ready to start a run.")
+	}
 	var created []models.CanvasEvent
 	events := contexts.NewEventContext(db, trigger, nil, func(newEvents []models.CanvasEvent) {
 		created = append(created, newEvents...)
@@ -262,6 +270,7 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
@@ -422,6 +431,7 @@ func startCustomStageAutomation(db *gorm.DB, factory *models.Factory, canvas *mo
 	response := &pb.RunFactoryCustomAutomationResponse{}
 	if result != nil && result.Run != nil {
 		response.RunId = result.Run.ID.String()
+		response.RunIds = []string{response.RunId}
 	}
 	if result != nil && result.QueueItem != nil {
 		response.QueueItemId = result.QueueItem.ID.String()

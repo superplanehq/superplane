@@ -83,34 +83,39 @@ func Test__ListSelectableLLMModels(t *testing.T) {
 		"claude-sonnet-4-6",
 	})
 	require.NoError(t, err)
+	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
+		AllowedModels: datatypes.JSONSlice[string]{"anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-6"},
+	})
+	require.NoError(t, err)
 
 	listed, err = models.ListSelectableLLMModels(db, r.Organization.ID, nil)
 	require.NoError(t, err)
 	require.Len(t, listed, 3)
-	assert.Equal(t, "hosted::anthropic::claude-opus-4-6", listed[0].Key)
+	assert.Equal(t, "hosted::openrouter::anthropic/claude-opus-4-6", listed[0].Key)
 	assert.Equal(t, "byok::anthropic::claude-sonnet-4-6", listed[1].Key)
-	assert.Equal(t, "hosted::anthropic::claude-sonnet-4-6", listed[2].Key)
+	assert.Equal(t, "hosted::openrouter::anthropic/claude-sonnet-4-6", listed[2].Key)
 	assert.Equal(t, "hosted", listed[2].Source.ID)
 	assert.Equal(t, "byok", listed[1].Source.ID)
 	assert.Equal(t, listed[1].Label, listed[2].Label)
 
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
-		"claude-sonnet-4-6",
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
+		"anthropic/claude-sonnet-4-6",
 	})
 	require.NoError(t, err)
 
 	listed, err = models.ListSelectableLLMModels(db, r.Organization.ID, &factory.ID)
 	require.NoError(t, err)
 	require.Len(t, listed, 2)
-	assert.Equal(t, []string{"byok::anthropic::claude-sonnet-4-6", "hosted::anthropic::claude-sonnet-4-6"}, selectableKeys(listed))
+	assert.Equal(t, []string{"byok::anthropic::claude-sonnet-4-6", "hosted::openrouter::anthropic/claude-sonnet-4-6"}, selectableKeys(listed))
 
-	found, err := models.FindSelectableLLMModel(db, r.Organization.ID, &factory.ID, "hosted::anthropic::claude-opus-4-6")
+	found, err := models.FindSelectableLLMModel(db, r.Organization.ID, &factory.ID, "hosted::openrouter::anthropic/claude-opus-4-6")
 	assert.ErrorIs(t, err, models.ErrSelectableLLMModelNotAllowed)
 	assert.Equal(t, models.SelectableLLMModel{}, found)
 
-	found, err = models.FindSelectableLLMModel(db, r.Organization.ID, &factory.ID, "hosted::anthropic::claude-sonnet-4-6")
+	found, err = models.FindSelectableLLMModel(db, r.Organization.ID, &factory.ID, "hosted::openrouter::anthropic/claude-sonnet-4-6")
 	require.NoError(t, err)
-	assert.Equal(t, "hosted::anthropic::claude-sonnet-4-6", found.Key)
+	assert.Equal(t, "hosted::openrouter::anthropic/claude-sonnet-4-6", found.Key)
 }
 
 func Test__ListSelectableLLMModels__HidesCustomModelsWithoutFlags(t *testing.T) {

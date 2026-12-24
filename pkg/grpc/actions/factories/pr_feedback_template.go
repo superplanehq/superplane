@@ -2,10 +2,13 @@ package factories
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
@@ -34,6 +37,9 @@ const (
 	prFeedbackDefaultDescription  = "Address pull request comments and reviews after a mention."
 	prFeedbackDefaultMention      = "@superplaneagent"
 	prFeedbackCommentScopeReplies = "replies"
+	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
+	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
+	prFeedbackCheckSkipCapability = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
 
 	prFeedbackRunnerNodeName = "Address PR feedback"
 	prFeedbackMachineType    = runner.MachineTypeE1LargeAMD64
@@ -85,6 +91,8 @@ type prFeedbackBuildRequest struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
+	PublishCheck           bool
 	IncludeVisualEvidence  bool
 	AllowedBots            []string
 	CheckNames             []string
@@ -126,6 +134,15 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 	name := prFeedbackCanvasName(request, prFeedbackDefaultName)
 	mention := strings.TrimSpace(request.Mention)
 
+	// The publisher merges node metadata. An empty reason clears an earlier skip.
+	checkSkipReason := ""
+	if integration := request.Binding.installation(); request.PublishCheck && integration != nil && !integration.HasCapabilityEnabled(prFeedbackCheckComponent) {
+		// Retain the requested setting for export and reset without creating an invalid node.
+		checkSkipReason = prFeedbackCheckSkipCapability
+		log.WithField("integration_id", integration.ID).Warn(checkSkipReason)
+		request.PublishCheck = false
+	}
+
 	includeReviewSubmissions := false
 	commentFlow := prFeedbackDiscussionFlowNodes(prFeedbackDiscussionFlowRequest{
 		Trigger: yaml.Node{
@@ -135,6 +152,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Component:     "github.onPRComment",
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
+			Metadata:      map[string]any{prFeedbackCheckSkippedKey: checkSkipReason},
 		},
 		FindID:       prFeedbackFindNodeID,
 		FindName:     "Find Pull Request",
@@ -262,7 +280,7 @@ func buildBitbucketDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *y
 		Description:  prFeedbackCommentActivityDescriptionExpression(),
 		Y:            prFeedbackCommentFlowY,
 	}, request)
-	commentFlow = commentFlow.withAcknowledgeFrom(prFeedbackFindNodeID, "found", yaml.Node{
+	commentFlow = commentFlow.withAcknowledge(yaml.Node{
 		ID:        prFeedbackAcknowledgeCommentNodeID,
 		Name:      "Acknowledge PR Comment",
 		Type:      yaml.NodeTypeAction,
@@ -354,10 +372,10 @@ type prFeedbackDiscussionFlowSpec struct {
 // The reaction stays on that path, so the canvas remains one line.
 // A mention on a pull request that is not a factory task does not reach it.
 func (flow prFeedbackDiscussionFlowSpec) withAcknowledge(node yaml.Node) prFeedbackDiscussionFlowSpec {
-	return flow.withAcknowledgeFrom(flow.findID, "found", node)
+	return flow.insertNodeAfter(flow.findID, "found", node)
 }
 
-func (flow prFeedbackDiscussionFlowSpec) withAcknowledgeFrom(sourceID, channel string, node yaml.Node) prFeedbackDiscussionFlowSpec {
+func (flow prFeedbackDiscussionFlowSpec) insertNodeAfter(sourceID, channel string, node yaml.Node) prFeedbackDiscussionFlowSpec {
 	flow.nodes = append(flow.nodes, node)
 	for i := range flow.edges {
 		if flow.edges[i].SourceID != sourceID || flow.edges[i].Channel != channel {
@@ -413,8 +431,17 @@ func prFeedbackDiscussionFlowNodes(
 	request prFeedbackBuildRequest,
 ) prFeedbackDiscussionFlowSpec {
 	flow.Trigger = request.TriggerSettings[flow.Trigger.ID].configure(flow.Trigger)
+	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
+	if request.FixSuperPlaneReviews {
+		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
+	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
-	return prFeedbackDiscussionFlowSpec{
+	request.PublishCheck = request.PublishCheck && prFeedbackVCSProvider(request) == models.ProviderGitHub
+	runnerX := prFeedbackRunnerX
+	if request.PublishCheck {
+		runnerX += prFeedbackRunnerX - prFeedbackActivityX
+	}
+	spec := prFeedbackDiscussionFlowSpec{
 		findID: flow.FindID,
 		nodes: []yaml.Node{
 			flow.Trigger,
@@ -450,7 +477,7 @@ func prFeedbackDiscussionFlowNodes(
 				Type:          yaml.NodeTypeAction,
 				Component:     request.Agent.component(),
 				Configuration: prFeedbackRunnerConfiguration(request),
-				Position:      yaml.Position{X: prFeedbackRunnerX, Y: flow.Y},
+				Position:      yaml.Position{X: runnerX, Y: flow.Y},
 			}),
 		},
 		edges: []yaml.Edge{
@@ -459,6 +486,26 @@ func prFeedbackDiscussionFlowNodes(
 			{Channel: "default", SourceID: flow.ActivityID, TargetID: flow.RunnerID},
 		},
 	}
+	if !request.PublishCheck {
+		return spec
+	}
+	config := map[string]any{
+		"repository": `{{ previous().data.pullRequest.repository }}`,
+		"pullNumber": `{{ previous().data.pullRequest.number }}`,
+		"context":    pulls.FeedbackCheckName,
+		"state":      "pending",
+		"reason":     "SuperPlane is addressing pull request comments.",
+		"resultUrl":  `{{ run().url }}`,
+		"followStep": flow.RunnerID,
+	}
+	if request.FixSuperPlaneReviews {
+		config["assessedSha"] = `{{ (root().data.superplane_review_batch ?? "") != "" ? root().data.review.commit_id : "" }}`
+	}
+	return spec.insertNodeAfter(flow.ActivityID, "default", yaml.Node{
+		ID: flow.RunnerID + "-check", Name: "Publish Feedback Check", Component: prFeedbackCheckComponent,
+		Type: yaml.NodeTypeAction, Configuration: config, Integration: request.Binding.integrationRef(),
+		Position: yaml.Position{X: prFeedbackRunnerX, Y: flow.Y},
+	})
 }
 
 func prFeedbackReplyTriggerConfiguration(mention string, ignoreBots bool, allowedBots []string, addressAllBots bool, includeReviewSubmissions bool) map[string]any {
@@ -597,6 +644,14 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 		},
 	}
 
+	if request.FixSuperPlaneReviews {
+		configuration["environment"] = append(configuration["environment"].([]any),
+			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
+		)
+	}
+
 	if credentials := request.Agent.credentials(); credentials != nil {
 		configuration["credentials"] = credentials
 	}
@@ -671,6 +726,29 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
 		return append(steps, prFeedbackBitbucketWorkSteps(request)...)
 	}
+	publish := strings.Join(append([]string{"set -euo pipefail"},
+		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
+	if request.FixSuperPlaneReviews {
+		steps = append(steps, map[string]any{
+			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
+		})
+		publish = publishSuperPlaneReviewFix + publish + "\nfi"
+	}
+	if request.PublishCheck {
+		// Report the checkout and resulting commit, never a model-supplied check target.
+		publish += `
+checkout_file=$(git rev-parse --git-path superplane-checkout-head) || exit $?
+FEEDBACK_START=$(cat "$checkout_file") || exit $?
+FEEDBACK_HEAD=$(git rev-parse HEAD) || exit $?
+export FEEDBACK_START FEEDBACK_HEAD
+node -e '
+  const fs = require("node:fs");
+  const file = process.env.SUPERPLANE_RESULT_FILE;
+  let result;
+  try { result = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+  fs.writeFileSync(file, JSON.stringify({ ...result, feedbackStart: process.env.FEEDBACK_START, feedbackHead: process.env.FEEDBACK_HEAD }));
+'`
+	}
 	return append(steps,
 		map[string]any{
 			"name":             "Address PR feedback",
@@ -682,21 +760,26 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 			"name":             "Commit and Push",
 			"type":             "bash",
 			"workingDirectory": "repo",
-			"command": strings.Join(append([]string{"set -euo pipefail"},
-				prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n"),
+			"command":          publish,
 		},
 	)
 }
 
 func prFeedbackCommitPushLines(message, push string) []string {
 	return []string{
-		"git add -A",
-		"if ! git diff --cached --quiet; then",
-		`  git commit -s -m "` + message + `"`,
+		"git add -A || exit $?",
+		"if git diff --cached --quiet; then",
+		"  :",
+		"else",
+		"  diff_status=$?",
+		`  [ "$diff_status" -eq 1 ] || exit "$diff_status"`,
+		`  git commit -s -m "` + message + `" || exit $?`,
 		"fi",
-		`FACTORY_CHECKOUT_HEAD=$(cat "$(git rev-parse --git-path superplane-checkout-head)")`,
-		`if [ "$(git rev-parse HEAD)" != "${FACTORY_CHECKOUT_HEAD}" ]; then`,
-		"  " + push,
+		`checkout_file=$(git rev-parse --git-path superplane-checkout-head) || exit $?`,
+		`FACTORY_CHECKOUT_HEAD=$(cat "$checkout_file") || exit $?`,
+		`head=$(git rev-parse HEAD) || exit $?`,
+		`if [ "$head" != "$FACTORY_CHECKOUT_HEAD" ]; then`,
+		"  " + push + " || exit $?",
 		"fi",
 	}
 }
@@ -751,13 +834,16 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 			runner.FactoryCommitIdentityPrompt,
 		}, "\n")
 	}
-	return strings.Join([]string{
+	target := "Repository: {{ root().data.repository.full_name }}\nPull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}"
+	if request.FixSuperPlaneReviews {
+		target = "Read the repository name from REPO and the pull request number from PR_NUMBER."
+	}
+	prompt := strings.Join([]string{
 		"You address current pull request feedback for a SuperPlane work order.",
 		"The repository is already checked out in the current working directory.",
 		"Stay on this branch. Push commits to this branch. Do not create a new branch.",
 		"",
-		"Repository: {{ root().data.repository.full_name }}",
-		"Pull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}",
+		target,
 		"",
 		"Use the GitHub token in GITHUB_TOKEN.",
 		strings.Join(prFeedbackGitHubReadInstructions(request), "\n"),
@@ -774,6 +860,10 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Keep the change focused. Add tests where they are needed.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
+	if request.FixSuperPlaneReviews {
+		return `{{ (root().data.superplane_review_batch ?? "") != "" ? ` + strconv.Quote(superPlaneReviewFixPrompt) + " : " + strconv.Quote(prompt) + " }}"
+	}
+	return prompt
 }
 
 func prFeedbackGitHubReadInstructions(request prFeedbackBuildRequest) []string {

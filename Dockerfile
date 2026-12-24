@@ -1,9 +1,8 @@
 ARG UBUNTU_VERSION=22.04
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG PLAYWRIGHT_GO_VERSION=v0.6201.1
 ARG RUNNER_IMAGE="ubuntu:${UBUNTU_VERSION}"
 ARG APPLICATION_IMAGE="alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
-ARG ALPINE_NODEJS_VERSION=24.22.3-r0
 ARG ARTIFACTS_STAGE=builder
 
 # Optional CI module caches. `make image.build` replaces these with
@@ -16,8 +15,7 @@ FROM ghcr.io/securego/gosec@sha256:7bcf1edbab3e80d8006a28d53e7031a9c9775be8eec30
 # Login uses no native execution helpers. Keep its dependency resolution locked
 # and independent of the compiled-artifacts path used by CI.
 FROM ${APPLICATION_IMAGE} AS cursor-sdk
-ARG ALPINE_NODEJS_VERSION
-RUN apk add --no-cache "nodejs=${ALPINE_NODEJS_VERSION}" npm
+RUN apk add --no-cache nodejs npm
 WORKDIR /opt/cursor-sdk
 COPY release/cursor-login/package.json release/cursor-login/package-lock.json ./
 RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --force && \
@@ -47,7 +45,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
   -e 's|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list && \
   apt-get update && \
-  apt-get install -y --no-install-recommends bash ca-certificates git make unzip && \
+  apt-get install -y --no-install-recommends bash ca-certificates git jq make unzip && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
@@ -123,6 +121,7 @@ RUN --mount=from=ci-go-mod,target=/mnt/ci-go-mod \
     if [ -n "$(ls -A /mnt/ci-go-build 2>/dev/null)" ]; then \
       cp -a /mnt/ci-go-build/. "${GOCACHE}/"; \
     fi && \
+    go run ./cmd/runner-integrations && \
     rm -rf build && CGO_ENABLED=0 go build -tags "${GO_BUILD_TAGS}" -o build/superplane cmd/server/main.go
 
 WORKDIR /app/web_src
@@ -213,22 +212,8 @@ FROM ${ARTIFACTS_STAGE} AS artifacts
 
 FROM ${APPLICATION_IMAGE} AS runner
 
-ARG ALPINE_NODEJS_VERSION
-ARG SUPERPLANE_VERSION=dev
-ARG SOURCE_REVISION=unknown
-ENV SUPERPLANE_VERSION=${SUPERPLANE_VERSION}
-
-LABEL org.opencontainers.image.title="superplane" \
-  org.opencontainers.image.description="SuperPlane" \
-  org.opencontainers.image.vendor="SuperPlane" \
-  org.opencontainers.image.source="https://github.com/superplanehq/superplane" \
-  org.opencontainers.image.url="https://superplane.com" \
-  org.opencontainers.image.documentation="https://docs.superplane.com" \
-  org.opencontainers.image.version="${SUPERPLANE_VERSION}" \
-  org.opencontainers.image.revision="${SOURCE_REVISION}"
-
 # Use native client tools; Ubuntu executables depend on glibc.
-RUN apk add --no-cache bash ca-certificates curl "nodejs=${ALPINE_NODEJS_VERSION}" postgresql17-client=17.12-r0 \
+RUN apk add --no-cache bash ca-certificates curl nodejs postgresql17-client=17.12-r0 \
   'busybox>=1.37.0-r32' 'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
 
 # We don't need Docker health checks, since these containers
@@ -251,6 +236,19 @@ COPY --from=artifacts --chown=nobody:root /app/rbac /app/rbac
 COPY --from=artifacts --chown=nobody:root /app/templates /app/templates
 COPY --from=artifacts --chown=nobody:root /app/LICENSE /app/NOTICE /app/
 COPY --from=artifacts --chown=nobody:root /app/ee/LICENSE /app/ee/LICENSE
+
+# Keep release metadata out of the runtime dependency layers.
+ARG SUPERPLANE_VERSION=dev
+ARG SOURCE_REVISION=unknown
+ENV SUPERPLANE_VERSION=${SUPERPLANE_VERSION}
+LABEL org.opencontainers.image.title="superplane" \
+  org.opencontainers.image.description="SuperPlane" \
+  org.opencontainers.image.vendor="SuperPlane" \
+  org.opencontainers.image.source="https://github.com/superplanehq/superplane" \
+  org.opencontainers.image.url="https://superplane.com" \
+  org.opencontainers.image.documentation="https://docs.superplane.com" \
+  org.opencontainers.image.version="${SUPERPLANE_VERSION}" \
+  org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 USER nobody
 

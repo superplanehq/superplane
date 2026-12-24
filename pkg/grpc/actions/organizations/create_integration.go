@@ -88,7 +88,7 @@ func CreateIntegration(
 		var configuration map[string]any
 		if integrationName == "github" {
 			var err error
-			configuration, err = github.WizardCreateConfiguration(org, configMap, registry.HTTPContext())
+			configuration, err = github.WizardCreateConfiguration(org, configMap, registry.HTTPContext().ForRequest(ctx))
 			if err != nil {
 				if isGitHubEnterpriseClientError(err) {
 					return nil, err
@@ -107,7 +107,7 @@ func CreateIntegration(
 			return nil, grpcerrors.Internal(err, "failed to get setup provider")
 		}
 
-		return setupIntegration(registry, setupProvider, newIntegration)
+		return setupIntegration(ctx, registry, setupProvider, newIntegration)
 	}
 
 	//
@@ -129,7 +129,7 @@ func CreateIntegration(
 	}
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
-	return syncIntegration(registry, baseURL, webhooksBaseURL, oidcProvider, orgID, newIntegration, integration, userID)
+	return syncIntegration(ctx, registry, baseURL, webhooksBaseURL, oidcProvider, orgID, newIntegration, integration, userID)
 }
 
 // These providers verify credentials without writing setup state or secrets.
@@ -160,10 +160,10 @@ func allCapabilities(setupProvider core.IntegrationSetupProvider) []core.Capabil
 	return capabilities
 }
 
-func setupIntegration(registry *registry.Registry, setupProvider core.IntegrationSetupProvider, newIntegration *models.Integration) (*pb.CreateIntegrationResponse, error) {
+func setupIntegration(ctx context.Context, registry *registry.Registry, setupProvider core.IntegrationSetupProvider, newIntegration *models.Integration) (*pb.CreateIntegrationResponse, error) {
 	logrus.Infof("setting up integration %s", newIntegration.ID)
 
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
+	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		capabilityCtx := contexts.NewCapabilityContext(allCapabilities(setupProvider), newIntegration.Capabilities)
 		logging.ForIntegration(*newIntegration).WithField("source", "integration_create_first_step").Info("Integration operation may write secrets")
 		firstStep := setupProvider.FirstStep(core.SetupStepContext{
@@ -199,6 +199,7 @@ func setupIntegration(registry *registry.Registry, setupProvider core.Integratio
 }
 
 func syncIntegration(
+	ctx context.Context,
 	registry *registry.Registry,
 	baseURL string,
 	webhooksBaseURL string,
@@ -222,9 +223,12 @@ func syncIntegration(
 	)
 
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
+	network := registry.HTTPContext()
 	syncErr := integrationImpl.Sync(core.SyncContext{
+		Context:         ctx,
 		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            registry.HTTPContext(),
+		HTTP:            network.ForRequest(ctx),
+		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   newIntegration.Configuration.Data(),
 		BaseURL:         baseURL,
@@ -307,10 +311,11 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	if instance.BrowserAction != nil {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
-			Description: browserAction.Description,
-			Url:         browserAction.URL,
-			Method:      browserAction.Method,
-			FormFields:  browserAction.FormFields,
+			OpenInNewTab: browserAction.OpenInNewTab,
+			Description:  browserAction.Description,
+			Url:          browserAction.URL,
+			Method:       browserAction.Method,
+			FormFields:   browserAction.FormFields,
 		}
 	}
 

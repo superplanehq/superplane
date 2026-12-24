@@ -392,7 +392,7 @@ describe("splitRunSourceForOrder", () => {
     );
   });
 
-  it("uses the Cursor logo for a Cursor MCP client", () => {
+  it("shows Grok Build as the source of a legacy MCP task", () => {
     const source = splitRunSourceForOrder({
       ...DRAFT_WORK_ORDER,
       mcpClient: { id: "superplane-local", name: "Cursor" },
@@ -400,12 +400,12 @@ describe("splitRunSourceForOrder", () => {
     expect(source).toEqual(
       expect.objectContaining({
         kind: "mcp",
-        name: "Cursor",
+        name: "Grok Build",
         iconSrc: cursorIcon,
-        iconAlt: "Cursor",
+        iconAlt: "Grok Build",
       }),
     );
-    expect(addedByForSource(source)).toEqual({ kind: "mcp", name: "Cursor" });
+    expect(addedByForSource(source)).toEqual({ kind: "mcp", name: "Grok Build" });
   });
 
   it("uses the Claude logo for a Claude Code MCP client", () => {
