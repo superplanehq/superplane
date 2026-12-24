@@ -40,6 +40,7 @@ function taskActivity(task: FactoriesFactoryHealthTaskActivity, key: string) {
   return {
     key,
     title: task.title || key,
+    archived: task.archived ?? false,
     outcome: taskOutcome(task),
     runs: task.finishedRuns ?? 0,
     failed: task.failedRuns ?? 0,

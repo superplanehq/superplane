@@ -77,7 +77,11 @@ export function VelocityPanels({
   labelsEnabled: boolean;
 }) {
   const report = velocityPeriod(current);
-  const cards = velocityCards(report, previous && velocityTotals(previous.totals));
+  const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
+  const cards = velocityCards(
+    report,
+    previous && !runComparisonIncomplete ? velocityTotals(previous.totals) : undefined,
+  );
   return (
     <>
       <MetricCards metrics={cards} days={report.days} runCount={report.runs} />

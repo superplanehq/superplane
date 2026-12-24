@@ -19,6 +19,7 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 		return nil, err
 	}
 	report := buildFactoryMetricVelocityReport(window.data, window.from, window.until, window.now, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
 	if !window.labelsEnabled {
 		report.Labels = nil
 		report.Current.Labels = nil
@@ -32,7 +33,9 @@ func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.D
 	if err != nil {
 		return nil, err
 	}
-	return buildFactoryHealthReport(window.data, window.from, window.until, window.now, req), nil
+	report := buildFactoryHealthReport(window.data, window.from, window.until, window.now, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
+	return report, nil
 }
 
 func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
@@ -41,6 +44,7 @@ func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.De
 		return nil, err
 	}
 	report := buildFactorySpendReport(window.data, window.from, window.until, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
 	if !window.labelsEnabled {
 		report.Labels = nil
 		report.Current.Labels = nil
@@ -59,10 +63,19 @@ type factoryMetricsRequest interface {
 }
 
 type factoryMetricsScope struct {
-	factory       *models.Factory
-	from, until   time.Time
-	now           time.Time
-	labelsEnabled bool
+	factory         *models.Factory
+	from, until     time.Time
+	now             time.Time
+	labelsEnabled   bool
+	runHistorySince time.Time
+}
+
+func (s *factoryMetricsScope) previousFrom() time.Time {
+	return s.from.Add(-s.until.Sub(s.from))
+}
+
+func (s *factoryMetricsScope) incompleteRunHistory() (current, previous bool) {
+	return s.from.Before(s.runHistorySince), s.previousFrom().Before(s.runHistorySince)
 }
 
 func resolveFactoryMetrics(ctx context.Context, organizationID string, req factoryMetricsRequest) (*factoryMetricsScope, error) {
@@ -93,7 +106,11 @@ func resolveFactoryMetrics(ctx context.Context, organizationID string, req facto
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	return &factoryMetricsScope{factory: factory, from: from, until: until, now: now, labelsEnabled: labelsEnabled}, nil
+	scope := &factoryMetricsScope{factory: factory, from: from, until: until, now: now, labelsEnabled: labelsEnabled}
+	if days := org.UsageRetentionWindowDays; days != nil && *days > 0 {
+		scope.runHistorySince = now.AddDate(0, 0, -int(*days))
+	}
+	return scope, nil
 }
 
 type factoryMetricsWindow[T any] struct {
@@ -114,11 +131,10 @@ func loadFactoryMetrics[T any](
 
 	// Read both periods from one snapshot so a run that finishes during
 	// the request cannot change the totals between queries.
-	previousFrom := scope.from.Add(-scope.until.Sub(scope.from))
 	var data *T
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var loadErr error
-		data, loadErr = load(scope.factory, tx, previousFrom, scope.until, scope.labelsEnabled)
+		data, loadErr = load(scope.factory, tx, scope.previousFrom(), scope.until, scope.labelsEnabled)
 		return loadErr
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {

@@ -82,7 +82,7 @@ function TaskLink({ taskKey }: { taskKey: string }) {
   );
 }
 
-function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
+function FailureRow({ run, tasks }: { run: FactoriesFactoryHealthFailure; tasks: HealthReport["tasks"] }) {
   const { organizationId, routeSegment } = useFactoriesLayout();
   const name = run.automationName || "Unknown automation";
   const href =
@@ -107,7 +107,8 @@ function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
             {dateLabel(run.finishedAt)} · {run.finishedAt.slice(11, 16)} UTC
           </time>
         )}
-        {run.taskKey && <TaskLink taskKey={run.taskKey} />}
+        {run.taskKey &&
+          (tasks.get(run.taskKey)?.archived ? <span>{run.taskKey}</span> : <TaskLink taskKey={run.taskKey} />)}
         {run.id && <span title={run.id}>Run {run.id.slice(0, 8)}</span>}
       </div>
       {run.reason && <p className="wrap-anywhere text-rose-600 dark:text-rose-400">{run.reason}</p>}
@@ -117,7 +118,7 @@ function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
 
 type HealthQuery = NonNullable<FactoriesDescribeFactoryHealthData["query"]>;
 
-function FailedRuns({ query }: { query: HealthQuery }) {
+function FailedRuns({ query, tasks }: { query: HealthQuery; tasks: HealthReport["tasks"] }) {
   const { organizationId, factoryId } = useFactoriesLayout();
   const result = useInfiniteQuery({
     queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", "health", "failures", query],
@@ -141,7 +142,7 @@ function FailedRuns({ query }: { query: HealthQuery }) {
   return (
     <div className="min-h-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
       {runs.map((run) => (
-        <FailureRow key={run.id} run={run} />
+        <FailureRow key={run.id} run={run} tasks={tasks} />
       ))}
       {result.isPending && (
         <p role="status" className="pt-3">
@@ -179,6 +180,16 @@ function FailedRuns({ query }: { query: HealthQuery }) {
   );
 }
 
+function HealthActivity({ report, showRunDetails }: { report: HealthReport; showRunDetails: boolean }) {
+  if (!showRunDetails) return report.runsOnly ? null : <TaskOutliers report={report} />;
+  return (
+    <div className={report.runsOnly ? "min-w-0" : "grid min-w-0 items-start gap-4 lg:grid-cols-2"}>
+      <RecurringFailures report={report} />
+      {!report.runsOnly && <TaskOutliers report={report} />}
+    </div>
+  );
+}
+
 export function HealthPanels({
   current,
   previous,
@@ -190,22 +201,26 @@ export function HealthPanels({
 }) {
   const [showFailures, setShowFailures] = useState(false);
   const report = healthPeriod(current);
-  const cards = healthCards(report, previous && healthTotals(previous.totals));
+  const failuresOpen = showFailures && !current.runDetailsHidden;
+  const comparable = previous && !current.runHistoryIncomplete && !previous.runHistoryIncomplete;
+  const cards = healthCards(report, comparable ? healthTotals(previous.totals) : undefined);
   return (
     <>
       <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
-      <div className={report.runsOnly ? "min-w-0" : "grid min-w-0 items-start gap-4 lg:grid-cols-2"}>
-        <RecurringFailures report={report} />
-        {!report.runsOnly && <TaskOutliers report={report} />}
-      </div>
-      {report.runs > 0 && <AutomationReliability report={report} onViewAll={() => setShowFailures(true)} />}
-      <Dialog open={showFailures} onOpenChange={setShowFailures}>
+      <HealthActivity report={report} showRunDetails={!current.runDetailsHidden} />
+      {report.runs > 0 && (
+        <AutomationReliability
+          report={report}
+          onViewAll={current.runDetailsHidden ? undefined : () => setShowFailures(true)}
+        />
+      )}
+      <Dialog open={failuresOpen} onOpenChange={setShowFailures}>
         <DialogContent className="max-h-[85vh] gap-3 overflow-hidden bg-card sm:max-w-xl">
           <DialogTitle className="pr-6 leading-snug">Failed runs</DialogTitle>
           <DialogDescription className="text-[13px]">
             Runs that failed in this period, most recent first.
           </DialogDescription>
-          {showFailures && <FailedRuns query={query} />}
+          {failuresOpen && <FailedRuns query={query} tasks={report.tasks} />}
         </DialogContent>
       </Dialog>
     </>

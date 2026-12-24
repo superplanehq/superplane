@@ -72,7 +72,7 @@ function FailureStreaks({ automation }: { automation: HealthAutomation }) {
   );
 }
 
-export function AutomationReliability({ report, onViewAll }: { report: HealthReport; onViewAll: () => void }) {
+export function AutomationReliability({ report, onViewAll }: { report: HealthReport; onViewAll?: () => void }) {
   const [scope, setScope] = useState<(typeof scopes)[number]["id"]>("failed");
   const { automations, failed, days } = report;
   const filtered = failed > 0 && scope === "failed";
@@ -158,7 +158,7 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
             </span>
           ))}
         </div>
-        {failed > 0 && (
+        {failed > 0 && onViewAll && (
           <Button variant="link" size="xs" className="h-5 px-0 text-muted-foreground" onClick={onViewAll}>
             View all failed runs <ChevronRight className="size-3" />
           </Button>

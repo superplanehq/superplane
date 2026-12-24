@@ -3,6 +3,9 @@ import {
   factoriesDescribeFactoryHealth,
   factoriesDescribeFactoryMetricVelocity,
   factoriesDescribeFactorySpend,
+  type FactoriesDescribeFactoryHealthResponse,
+  type FactoriesDescribeFactoryMetricVelocityResponse,
+  type FactoriesDescribeFactorySpendResponse,
   type FactoriesFactoryHealthPeriod,
   type FactoriesFactoryMetricVelocityPeriod,
   type FactoriesFactorySpendOption,
@@ -22,6 +25,10 @@ import { VelocityPanels } from "./VelocityPanels";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
+type MetricsReport =
+  | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
+  | ({ view: "velocity" } & FactoriesDescribeFactoryMetricVelocityResponse)
+  | ({ view: "spend" } & FactoriesDescribeFactorySpendResponse);
 
 function validDay(day: string | null): day is string {
   return !!day && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) && offsetDay(day, 0) === day;
@@ -63,7 +70,7 @@ function useWorkspaceMetrics() {
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
   const scope = [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", view.id, labelsEnabled];
-  const result = useQuery({
+  const result = useQuery<MetricsReport>({
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
@@ -106,6 +113,53 @@ function hasSpendActivity(period: FactoriesFactorySpendPeriod) {
   );
 }
 
+function RunHistoryNotice({ currentIncomplete }: { currentIncomplete?: boolean }) {
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      {currentIncomplete
+        ? "Run history is incomplete for the selected period because it starts outside your retention window."
+        : "Run history is incomplete for the comparison period because it starts outside your retention window."}
+    </p>
+  );
+}
+
+function MetricsPanels({
+  report,
+  labelsEnabled,
+  query,
+}: {
+  report: MetricsReport;
+  labelsEnabled: boolean;
+  query: ReturnType<typeof useWorkspaceMetrics>["query"];
+}) {
+  if (!report.current) return null;
+  if (report.view === "health") {
+    return (
+      <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} query={query} />
+    );
+  }
+
+  const taskComparisonIncomplete =
+    query.automationIds.length > 0 && (report.current.runHistoryIncomplete || report.previous?.runHistoryIncomplete);
+  if (report.view === "velocity") {
+    return (
+      <VelocityPanels
+        current={report.current}
+        previous={taskComparisonIncomplete ? undefined : report.previous}
+        labelsEnabled={labelsEnabled}
+      />
+    );
+  }
+  return (
+    <SpendPanels
+      current={report.current}
+      previous={report.previous}
+      labelsEnabled={labelsEnabled}
+      compareTaskAverage={!taskComparisonIncomplete}
+    />
+  );
+}
+
 function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
   if (!report?.current || result.isError) {
@@ -120,17 +174,15 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
   }
 
   const active = report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current);
-  if (!active) return <EmptyMetrics />;
-
-  if (report.view === "velocity") {
-    return <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
-  }
-  if (report.view === "health") {
-    return (
-      <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} query={query} />
-    );
-  }
-  return <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
+  const currentIncomplete = report.current.runHistoryIncomplete;
+  const showPreviousNotice =
+    report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
+  return (
+    <>
+      {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
+      {active ? <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} /> : <EmptyMetrics />}
+    </>
+  );
 }
 
 export function LiveMetrics() {

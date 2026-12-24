@@ -61,10 +61,12 @@ export function SpendPanels({
   current,
   previous: previousPeriod,
   labelsEnabled,
+  compareTaskAverage = true,
 }: {
   current: FactoriesFactorySpendPeriod;
   previous?: FactoriesFactorySpendPeriod;
   labelsEnabled: boolean;
+  compareTaskAverage?: boolean;
 }) {
   const [group, setGroup] = useState<SpendGroup>("Automation");
   const { totals, previous, days, breakdown, rankings, automations } = spendPeriod(current, previousPeriod, group);
@@ -74,7 +76,7 @@ export function SpendPanels({
       ...card,
       value,
       display: value === null ? "—" : formatSpend(value),
-      previous: previous?.[card.metric] ?? null,
+      previous: card.metric === "averageTaskCost" && !compareTaskAverage ? null : (previous?.[card.metric] ?? null),
     };
   });
   return (

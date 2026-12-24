@@ -481,11 +481,37 @@ func (s *FactoryService) DescribeFactoryMetricVelocity(ctx context.Context, req 
 
 func (s *FactoryService) DescribeFactoryHealth(ctx context.Context, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.DescribeFactoryHealth(ctx, organizationID, req)
+	canReadRuns, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "canvases")
+	if err != nil {
+		return nil, err
+	}
+	report, err := actions.DescribeFactoryHealth(ctx, organizationID, req)
+	if err != nil {
+		return nil, err
+	}
+	if !canReadRuns {
+		report.Current.RunDetailsHidden = true
+		report.Current.RecurringFailures = nil
+		for _, automation := range report.Current.Automations {
+			automation.LatestSuccessRunId = ""
+			automation.LatestSuccessAt = nil
+			automation.LatestFailure = ""
+			automation.OngoingStreak = nil
+			automation.LongestRecoveredStreak = nil
+		}
+	}
+	return report, nil
 }
 
 func (s *FactoryService) ListFactoryHealthFailures(ctx context.Context, req *pb.ListFactoryHealthFailuresRequest) (*pb.ListFactoryHealthFailuresResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	canReadRuns, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "canvases")
+	if err != nil {
+		return nil, err
+	}
+	if !canReadRuns {
+		return nil, grpcerrors.PermissionDenied(nil, "You need read access to all canvases to view failed runs.")
+	}
 	return actions.ListFactoryHealthFailures(ctx, organizationID, req)
 }
 

@@ -70,9 +70,9 @@ func TestFactoryMetricVelocityOutcomes(t *testing.T) {
 	}}
 	report := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{})
 	totals := report.Current.Totals
-	assert.EqualValues(t, 1, totals.Archived)
+	assert.EqualValues(t, 2, totals.Archived)
 	assert.EqualValues(t, 1, totals.FailedTasks)
-	assert.EqualValues(t, 3, totals.Rejected)
+	assert.EqualValues(t, 2, totals.Rejected)
 	assert.EqualValues(t, 2, totals.RejectedAfterStart)
 	assert.Zero(t, totals.TimedTasks)
 	require.Len(t, report.Current.People, 1)

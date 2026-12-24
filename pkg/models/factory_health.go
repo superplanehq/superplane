@@ -26,6 +26,7 @@ type FactoryHealthTask struct {
 	OwnerName string
 	Labels    []string `gorm:"serializer:json"`
 	CreatedAt time.Time
+	Archived  bool
 	Events    []FactoryHealthEvent `gorm:"serializer:json"`
 }
 
@@ -78,6 +79,8 @@ func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels b
 		}
 	}
 	args["linked"] = pq.Array(slices.Collect(maps.Keys(linked)))
+	args["archived"] = FactoryWorkOrderResultArchived
+	args["legacyArchive"] = FactoryWorkOrderResultRejected
 	if err := tx.Raw(factoryHealthTasksSQL, args).Scan(&data.Tasks).Error; err != nil {
 		return nil, fmt.Errorf("read workspace health tasks: %w", err)
 	}
@@ -242,6 +245,7 @@ const metricStatusWindowSQL = `
 
 const factoryHealthTasksSQL = `
 SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
+	t.state = @closed AND t.result IN (@archived, @legacyArchive) AS archived,
 	` + metricTaskLabelsSQL + `,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)

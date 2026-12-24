@@ -48,9 +48,19 @@ func TestFactoryLoadHealth(t *testing.T) {
 		return r.ID
 	}
 	failed := run(CanvasRunResultFailed, from.Add(time.Minute), nil, false)
-	require.NoError(t, task.RecordRefinementRun(db, failed))
+	line, err := f.CreateLine(db, "Check", nil)
+	require.NoError(t, err)
+	insertOrderLineDispatch(t, db, line, task, FactoryWorkOrderLineDispatchStateFinished)
+	dispatch, err := task.LatestLineDispatch(db)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: org.ID, FactoryID: f.ID, WorkOrderID: task.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, RunID: &failed, StepName: "Check",
+		Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultFailed,
+	}).Error)
 	child := run(CanvasRunResultFailed, from, &failed, true)
 	independent := run(CanvasRunResultPassed, from, &failed, false)
+	standalone := run(CanvasRunResultPassed, from.Add(time.Second), nil, false)
 	run(CanvasRunResultCancelled, from, nil, false)
 	run(CanvasRunResultFailed, until, nil, false)
 	// A task-scoped automation can have no line execution or attached run.
@@ -77,16 +87,19 @@ func TestFactoryLoadHealth(t *testing.T) {
 
 	report, err := f.LoadHealth(db, from, until, true)
 	require.NoError(t, err)
-	require.Len(t, report.Runs, 3)
+	require.Len(t, report.Runs, 4)
 	require.Equal(t, &task.ID, report.Runs[0].TaskID)
 	require.Equal(t, failed, report.Runs[1].ID)
 	require.Equal(t, &task.ID, report.Runs[1].TaskID)
 	require.True(t, report.Runs[1].Failed)
 	require.EqualValues(t, 124, report.Runs[1].CostMicros)
 	require.NotContains(t, report.Runs[1].Failure, "Private provider error")
-	require.Equal(t, independent, report.Runs[2].ID)
-	require.False(t, report.Runs[2].Failed)
-	require.EqualValues(t, 650, report.Runs[2].CostMicros)
+	require.Equal(t, standalone, report.Runs[2].ID)
+	require.Nil(t, report.Runs[2].TaskID)
+	require.Equal(t, independent, report.Runs[3].ID)
+	require.Equal(t, &task.ID, report.Runs[3].TaskID)
+	require.False(t, report.Runs[3].Failed)
+	require.EqualValues(t, 650, report.Runs[3].CostMicros)
 
 	require.Len(t, report.Tasks, 1)
 	row := report.Tasks[0]
@@ -109,6 +122,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	t.Run("filter failed runs before taking a page", func(t *testing.T) {
 		unassigned, err := f.CreateWorkOrder(db, "Fix build", "", &user, nil, nil)
 		require.NoError(t, err)
+		inherited := run(CanvasRunResultFailed, active.Add(-time.Second), &failed, false)
 		unowned := run(CanvasRunResultFailed, active, nil, false)
 		require.NoError(t, unassigned.RecordRefinementRun(db, unowned))
 		taskless := run(CanvasRunResultFailed, done, nil, false)
@@ -118,9 +132,10 @@ func TestFactoryLoadHealth(t *testing.T) {
 		filters := FactoryHealthFailureFilter{Now: done.Add(time.Second), Limit: 10}
 		page, err := f.ListHealthFailures(db, from, until, filters)
 		require.NoError(t, err)
-		require.Len(t, page, 3)
+		require.Len(t, page, 4)
 		require.Equal(t, taskless, page[0].ID)
 		require.Empty(t, page[0].TaskKey)
+		require.Equal(t, row.Key, page[2].TaskKey)
 
 		filters.Limit = 1
 		filters.OwnerIDs = []string{"unassigned"}
@@ -135,10 +150,18 @@ func TestFactoryLoadHealth(t *testing.T) {
 		page, err = f.ListHealthFailures(db, from, until, filters)
 		require.NoError(t, err)
 		require.Len(t, page, 1)
+		require.Equal(t, inherited, page[0].ID)
+		require.Equal(t, row.Key, page[0].TaskKey)
+
+		filters.BeforeTime, filters.BeforeID = page[0].FinishedAt, page[0].ID
+		page, err = f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
 		require.Equal(t, report.Runs[1], page[0].FactoryHealthRun)
 		require.Equal(t, row.Key, page[0].TaskKey)
 		require.Equal(t, canvas.Name, page[0].AutomationName)
 
+		filters.BeforeTime, filters.BeforeID = time.Time{}, uuid.Nil
 		filters.OwnerIDs = nil
 		filters.Labels = []string{"tests"}
 		page, err = f.ListHealthFailures(db, from, until, filters)

@@ -40,7 +40,19 @@ it("keeps the direction of small changes in counts and percentage points", () =>
   expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("No change");
 });
 
-it("links each recurring failure to its affected tasks and the matching successful run", async () => {
+it("keeps Health aggregates without offering run details to task-only readers", () => {
+  renderHealth({
+    totals: { finishedRuns: 4, failedRuns: 1 },
+    automations: [{ id: "scan", name: "Scan", finishedRuns: 4, failedRuns: 1 }],
+    runDetailsHidden: true,
+  });
+  expect(screen.getByRole("article", { name: "Run success rate" })).toHaveTextContent("75%");
+  expect(screen.getByRole("row", { name: /Scan/ })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Recurring failures" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "View all failed runs" })).toBeNull();
+});
+
+it("links each recurring failure to its available tasks and the matching successful run", async () => {
   const user = userEvent.setup();
   const now = new Date().toISOString();
   renderHealth({
@@ -66,12 +78,15 @@ it("links each recurring failure to its affected tasks and the matching successf
         count: 3,
         firstFailureAt: now,
         lastFailureAt: now,
-        tasks: [{ taskKey: "SP-12", count: 2 }],
+        tasks: [
+          { taskKey: "SP-12", count: 2 },
+          { taskKey: "SP-13", count: 1 },
+        ],
       },
     ],
     tasks: [
       { key: "SP-12", title: "Fix timeout", state: "STATE_OPEN", finishedRuns: 3, failedRuns: 2 },
-      { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", finishedRuns: 1, failedRuns: 1 },
+      { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", archived: true, finishedRuns: 2, failedRuns: 2 },
     ],
   });
   expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("1");
@@ -84,6 +99,7 @@ it("links each recurring failure to its affected tasks and the matching successf
   const tasks = within(await screen.findByRole("dialog", { name: "Build timeout" }));
   expect(tasks.getAllByRole("link")).toHaveLength(1);
   expect(tasks.getByRole("link", { name: /Fix timeout/ })).toHaveAttribute("href", "/org/workspaces/sp-abcd/task/12");
+  expect(tasks.getByText("Fix tests")).toBeVisible();
   expect(tasks.getByText("2 failures")).toBeVisible();
 });
 
@@ -98,7 +114,9 @@ it("requests filtered failures on demand and keeps the first page when the next 
       const url = new URL(new Request(input).url);
       requests.push(url);
       if (requests.length === 2) return Response.json({}, { status: 500 });
-      if (url.searchParams.get("cursor") === "next") return Response.json({ failures: [{ ...run, id: "run-2" }] });
+      if (url.searchParams.get("cursor") === "next") {
+        return Response.json({ failures: [{ ...run, id: "run-2", taskKey: "SP-13" }] });
+      }
       return Response.json({ failures: [{ ...run, id: "run-1" }], nextCursor: "next" });
     },
   });
@@ -106,6 +124,10 @@ it("requests filtered failures on demand and keeps the first page when the next 
     renderHealth({
       totals: { finishedRuns: 3, failedRuns: 2 },
       automations: [{ id: "scan", name: "Scan", failedRuns: 2 }],
+      tasks: [
+        { key: "SP-12", finishedRuns: 2 },
+        { key: "SP-13", finishedRuns: 1, archived: true },
+      ],
     });
     expect(requests).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "View all failed runs" }));
@@ -122,6 +144,8 @@ it("requests filtered failures on demand and keeps the first page when the next 
     expect(failures.getByText("Run run-1")).toBeVisible();
     await user.click(failures.getByRole("button", { name: "Try again" }));
     expect(await failures.findByText("Run run-2")).toBeVisible();
+    expect(failures.getByText("SP-13")).toBeVisible();
+    expect(failures.queryByRole("link", { name: "SP-13" })).toBeNull();
     expect(failures.getAllByRole("link", { name: "Scan" })).toHaveLength(2);
     expect(failures.queryByRole("button", { name: "Load more" })).toBeNull();
     expect(requests.map((url) => url.searchParams.get("cursor") || "")).toEqual(["", "next", "next"]);
@@ -178,6 +202,7 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
     key: "SP-" + (i + 1),
     title: "Task " + (i + 1),
     state: i === 1 ? ("STATE_CLOSED" as const) : ("STATE_OPEN" as const),
+    archived: i === 1,
     finishedRuns: i === 0 ? 24 : 3,
     failedRuns: i === 0 ? 2 : 0,
     costMicros: i === 1 ? "10000000" : "1000000",
@@ -189,5 +214,7 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
   expect(screen.queryByText(/Spend outlier/)).toBeNull();
   await user.click(screen.getByRole("checkbox", { name: "Open only" }));
   expect(screen.getByText(/Spend outlier/)).toHaveTextContent("5.3×");
+  expect(screen.getByText("Task 2")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Task 2\b/ })).toBeNull();
   expect(screen.getByText(/Runs outlier/)).toHaveTextContent("4.7×");
 });
