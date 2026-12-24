@@ -40,3 +40,30 @@ it("separates linked and merged pull requests by origin without inferring review
   expect(table.getByRole("row", { name: /Merged\s+4\s+2/ })).toBeVisible();
   expect(table.queryByRole("row", { name: /review/i })).toBeNull();
 });
+
+it("shows cycle time and unassigned tasks in the people breakdown without labels", async () => {
+  const user = userEvent.setup();
+  const timed = { started: 2, completed: 1, rejected: 1, timedTasks: 1, medianCycleMinutes: 90 };
+  const current = {
+    hasTaskActivity: true,
+    totals: { ...timed, started: 3, failedTasks: 1 },
+    people: [
+      { id: "alex", name: "Alex", totals: timed },
+      { id: "unassigned", name: "No Owner", totals: { started: 1, failedTasks: 1 } },
+    ],
+  };
+  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  await user.click(screen.getByRole("button", { name: "People" }));
+  const table = within(screen.getByRole("table", { name: "Velocity by person" }));
+  expect(table.getByRole("row", { name: /Alex/ })).toHaveTextContent("1h 30m");
+  expect(table.getByRole("row", { name: /No Owner/ })).toHaveTextContent("0%");
+  await user.click(screen.getByRole("button", { name: "Cycle time" }));
+  expect(screen.getByText(/Period median/)).toHaveTextContent("1h 30m");
+});
+
+it("shows run activity for workspaces without tasks", () => {
+  render(<VelocityPanels current={{ totals: { finishedRuns: 1234, failedRuns: 2 } }} labelsEnabled={false} />);
+  expect(screen.getByRole("article", { name: "Finished runs" })).toHaveTextContent("1,234");
+  expect(screen.getByRole("heading", { name: "Run activity" })).toBeVisible();
+  expect(screen.queryByRole("article", { name: "Tasks completed" })).toBeNull();
+});

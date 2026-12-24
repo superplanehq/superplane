@@ -2,6 +2,15 @@ import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatCount } from "./metricsReport";
 
+function formatChange(difference: number, previous: number, percentagePoints: boolean) {
+  if (percentagePoints) {
+    const points = Math.round(difference * 1000) / 10;
+    return points ? formatCount(points) + " pp" : "<0.1 pp";
+  }
+  const percent = Math.round((difference / previous) * 100);
+  return percent ? formatCount(percent) + "%" : "<1%";
+}
+
 export function Change({
   value,
   previous,
@@ -19,8 +28,6 @@ export function Change({
   const direction = value > previous ? "up" : "down";
   const Icon = direction === "up" ? ArrowUpRight : ArrowDownRight;
   const difference = Math.abs(value - previous);
-  const delta = percentagePoints ? Math.round(difference * 1000) / 10 : Math.round((difference / previous) * 100);
-  const display = delta ? formatCount(delta) : percentagePoints ? "<0.1" : "<1";
   const tone =
     better === undefined
       ? "text-muted-foreground"
@@ -31,8 +38,7 @@ export function Change({
     <span className={cn("inline-flex items-center gap-0.5 font-medium", tone)}>
       <Icon className="size-3.5" aria-hidden />
       <span className="sr-only">{direction} </span>
-      {display}
-      {percentagePoints ? " pp" : "%"}
+      {formatChange(difference, previous, percentagePoints)}
     </span>
   );
 }

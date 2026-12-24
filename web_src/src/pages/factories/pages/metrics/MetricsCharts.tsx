@@ -13,10 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { spendGroups, type SpendBreakdown, type SpendGroup, type SpendTotals } from "./spendBreakdown";
-import { dateLabel, formatCount, formatSpend, type MetricsReport } from "./metricsReport";
-
-const completedColor = "var(--color-emerald-500)";
-const createdColor = "var(--color-slate-400)";
+import { dateLabel, formatCount, formatSpend } from "./metricsReport";
 
 function Fade({ id, color }: { id: string; color: string }) {
   return (
@@ -62,55 +59,30 @@ export function Sparkline<Key extends string>({
   );
 }
 
-function seriesFor(runsOnly?: boolean): {
-  title: string;
-  primary: string;
-  secondary: string;
-  config: Record<string, { label: string; color: string }>;
-} {
-  if (runsOnly)
-    return {
-      title: "Run activity",
-      primary: "runs",
-      secondary: "failed",
-      config: {
-        runs: { label: "Finished", color: completedColor },
-        failed: { label: "Failed", color: "var(--color-rose-400)" },
-      },
-    };
-  return {
-    title: "Task activity",
-    primary: "completed",
-    secondary: "created",
-    config: {
-      completed: { label: "Completed", color: completedColor },
-      created: { label: "Created", color: createdColor },
-    },
-  };
-}
+const runSeries = {
+  runs: { label: "Finished", color: "var(--color-emerald-500)" },
+  failed: { label: "Failed", color: "var(--color-rose-400)" },
+};
 
-type RunActivity = { runsOnly: true; days: { date: string; runs: number; failed: number }[] };
-type DailyChartPoint = MetricsReport["days"][number] | RunActivity["days"][number] | SpendBreakdown["days"][number];
+type RunActivity = { date: string; runs: number; failed: number };
+type DailyChartPoint = RunActivity | SpendBreakdown["days"][number];
 
-type ActivityChartProps =
-  | { report: MetricsReport | RunActivity; breakdown?: never }
-  | { report?: never; breakdown: SpendBreakdown };
+type ActivityChartProps = { runs: RunActivity[]; breakdown?: never } | { runs?: never; breakdown: SpendBreakdown };
 
-export function ActivityChart({ report, breakdown }: ActivityChartProps) {
+export function ActivityChart({ runs, breakdown }: ActivityChartProps) {
   const id = useId();
-  const days = breakdown ? breakdown.days : report.days;
-  const { title, primary, secondary, config } = seriesFor(report?.runsOnly);
-  const spendTitle = breakdown && `Daily spend by ${breakdown.group.toLowerCase()}`;
+  const days = breakdown ? breakdown.days : runs;
+  const title = breakdown ? `Daily spend by ${breakdown.group.toLowerCase()}` : "Run activity";
   return (
     <section className={cn(factoryCardClassName, "min-w-0 p-5 pb-3")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">{spendTitle ?? title}</h2>
+        <h2 className="text-sm font-semibold">{title}</h2>
         {!breakdown && (
           <div className="flex gap-4 text-xs text-muted-foreground">
-            {Object.entries(config).map(([key, series]) => (
+            {Object.entries(runSeries).map(([key, series]) => (
               <span key={key} className="flex items-center gap-1.5">
                 <span
-                  className={cn("w-3.5 border-t-2", key === secondary && "border-dashed")}
+                  className={cn("w-3.5 border-t-2", key === "failed" && "border-dashed")}
                   style={{ borderColor: series.color }}
                 />
                 {series.label}
@@ -119,9 +91,9 @@ export function ActivityChart({ report, breakdown }: ActivityChartProps) {
           </div>
         )}
       </div>
-      <ChartContainer config={breakdown ? {} : config} className="mt-6 h-[205px] w-full aspect-auto">
+      <ChartContainer config={breakdown ? {} : runSeries} className="mt-6 h-[205px] w-full aspect-auto">
         <AreaChart<DailyChartPoint> data={days} margin={{ top: 4, left: 0, bottom: 0, right: 12 }}>
-          {!breakdown && <Fade id={id} color={config[primary].color} />}
+          {!breakdown && <Fade id={id} color={runSeries.runs.color} />}
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false} />
           <XAxis
             tick={{ fill: "var(--muted-foreground)" }}
@@ -185,9 +157,9 @@ export function ActivityChart({ report, breakdown }: ActivityChartProps) {
           ) : (
             <>
               <Area
-                dataKey={secondary}
+                dataKey="failed"
                 type="monotone"
-                stroke={config[secondary].color}
+                stroke={runSeries.failed.color}
                 strokeDasharray="5 4"
                 strokeWidth={1.8}
                 fill="none"
@@ -196,9 +168,9 @@ export function ActivityChart({ report, breakdown }: ActivityChartProps) {
                 activeDot={{ r: 3 }}
               />
               <Area
-                dataKey={primary}
+                dataKey="runs"
                 type="monotone"
-                stroke={config[primary].color}
+                stroke={runSeries.runs.color}
                 strokeWidth={2.4}
                 fill={`url(#${id})`}
                 fillOpacity={1}

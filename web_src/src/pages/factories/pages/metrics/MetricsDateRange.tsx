@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Calendar } from "@/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import { dateLabel, offsetDay, sampleDays } from "./metricsReport";
+import { dateLabel, offsetDay } from "./metricsReport";
 
 const presets = [7, 14, 30];
 
@@ -21,19 +21,17 @@ export function MetricsDateRange({
   onChange,
 }: {
   asOf: string;
-  maxDays?: number;
+  maxDays: number;
   start: string;
   end: string;
   onChange: (start: string, end: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [firstDay, setFirstDay] = useState<string>();
-  const earliest = maxDays ? undefined : new Date(offsetDay(asOf, 1 - sampleDays));
   const latest = new Date(asOf);
   const disabled = [
     { after: latest },
-    ...(earliest ? [{ before: earliest }] : []),
-    ...(firstDay && maxDays
+    ...(firstDay
       ? [{ before: new Date(offsetDay(firstDay, 1 - maxDays)) }, { after: new Date(offsetDay(firstDay, maxDays - 1)) }]
       : []),
   ];
@@ -100,18 +98,13 @@ export function MetricsDateRange({
                 hidden: "invisible",
               }}
               defaultMonth={new Date(end)}
-              startMonth={earliest}
               endMonth={latest}
               disabled={disabled}
               selected={firstDay ? { from: new Date(firstDay) } : { from: new Date(start), to: new Date(end) }}
               onSelect={(_, day) => selectDay(day)}
             />
             <p className="px-3 pb-3 text-xs text-muted-foreground" aria-live="polite">
-              {firstDay
-                ? `From ${dateLabel(firstDay)}. Select the end date.`
-                : maxDays
-                  ? `Select up to ${maxDays} days in UTC.`
-                  : "Select a start and end date in UTC."}
+              {firstDay ? `From ${dateLabel(firstDay)}. Select the end date.` : `Select up to ${maxDays} days in UTC.`}
             </p>
           </div>
         </div>

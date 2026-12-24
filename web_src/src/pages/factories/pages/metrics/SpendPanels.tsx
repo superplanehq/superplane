@@ -57,19 +57,17 @@ function Automations({ rows }: { rows: SpendPeriod["automations"] }) {
   );
 }
 
-export function SpendBody({
-  totals,
-  previous,
-  days,
-  breakdown,
-  rankings,
-  automations,
-  onGroupChange,
+export function SpendPanels({
+  current,
+  previous: previousPeriod,
   labelsEnabled,
-}: SpendPeriod & {
-  onGroupChange: (group: SpendGroup) => void;
+}: {
+  current: FactoriesFactorySpendPeriod;
+  previous?: FactoriesFactorySpendPeriod;
   labelsEnabled: boolean;
 }) {
+  const [group, setGroup] = useState<SpendGroup>("Automation");
+  const { totals, previous, days, breakdown, rankings, automations } = spendPeriod(current, previousPeriod, group);
   const metrics = cards.map((card) => {
     const value = totals[card.metric];
     return {
@@ -84,25 +82,10 @@ export function SpendBody({
       <MetricCards metrics={metrics} days={days} />
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[1.42fr_1fr]">
         <ActivityChart breakdown={breakdown} />
-        <SpendChart totals={totals} breakdown={breakdown} onGroupChange={onGroupChange} />
+        <SpendChart totals={totals} breakdown={breakdown} onGroupChange={setGroup} />
       </div>
       <SpendRanks rankings={rankings} labelsEnabled={labelsEnabled} />
       {automations.length > 0 && <Automations rows={automations} />}
     </>
-  );
-}
-
-export function SpendPanels({
-  current,
-  previous,
-  labelsEnabled,
-}: {
-  current: FactoriesFactorySpendPeriod;
-  previous?: FactoriesFactorySpendPeriod;
-  labelsEnabled: boolean;
-}) {
-  const [group, setGroup] = useState<SpendGroup>("Automation");
-  return (
-    <SpendBody {...spendPeriod(current, previous, group)} labelsEnabled={labelsEnabled} onGroupChange={setGroup} />
   );
 }

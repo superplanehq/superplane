@@ -83,7 +83,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityR
                     className="sticky left-0 min-w-32 bg-card py-3 pr-3 pl-5 text-left font-medium md:w-1/3"
                   >
                     <span className="flex max-w-32 items-center gap-2 wrap-anywhere md:max-w-none">
-                      {group === "People" && <MetricsOwnerAvatar owner={row.owner} />}
+                      {group === "People" && <MetricsOwnerAvatar owner={row.id === "unassigned" ? undefined : row} />}
                       {row.name}
                     </span>
                   </th>

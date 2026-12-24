@@ -1,11 +1,10 @@
-import type { ReactNode } from "react";
 import type { FactoriesFactoryMetricVelocityPeriod } from "@/api-client";
 import { formatCompactDuration } from "@/lib/duration";
 import { MetricCards } from "./MetricCards";
 import { ActivityChart } from "./MetricsCharts";
 import { VelocityBreakdown } from "./VelocityBreakdown";
 import { VelocityCharts } from "./VelocityCharts";
-import { RecordedVelocityDelivery } from "./VelocityDelivery";
+import { VelocityDelivery } from "./VelocityDelivery";
 import { velocityPeriod, velocityTotals, type VelocityReport, type VelocityTotals } from "./velocityReport";
 
 function failedRunsCard(report: VelocityReport, previous?: VelocityTotals) {
@@ -68,33 +67,6 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
   ] as const;
 }
 
-export function VelocityBody({
-  report,
-  previous,
-  labelsEnabled,
-  children,
-}: {
-  report: VelocityReport;
-  previous?: VelocityTotals;
-  labelsEnabled: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      <MetricCards metrics={velocityCards(report, previous)} days={report.days} runCount={report.runs} />
-      {report.runsOnly ? (
-        <ActivityChart report={{ runsOnly: true, days: report.days }} />
-      ) : (
-        <>
-          <VelocityCharts report={report} />
-          {children}
-          <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />
-        </>
-      )}
-    </>
-  );
-}
-
 export function VelocityPanels({
   current,
   previous,
@@ -104,13 +76,20 @@ export function VelocityPanels({
   previous?: FactoriesFactoryMetricVelocityPeriod;
   labelsEnabled: boolean;
 }) {
+  const report = velocityPeriod(current);
+  const cards = velocityCards(report, previous && velocityTotals(previous.totals));
   return (
-    <VelocityBody
-      report={velocityPeriod(current)}
-      previous={previous && velocityTotals(previous.totals)}
-      labelsEnabled={labelsEnabled}
-    >
-      <RecordedVelocityDelivery current={current} />
-    </VelocityBody>
+    <>
+      <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
+      {report.runsOnly ? (
+        <ActivityChart runs={report.days} />
+      ) : (
+        <>
+          <VelocityCharts report={report} />
+          <VelocityDelivery current={current} />
+          <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />
+        </>
+      )}
+    </>
   );
 }

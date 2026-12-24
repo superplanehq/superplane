@@ -3,8 +3,7 @@ import type {
   FactoriesFactoryMetricVelocityRow,
   FactoriesFactoryMetricVelocityTotals,
 } from "@/api-client";
-import { elapsedMinutes, median, type MetricsReport, type MetricsTask } from "./metricsReport";
-import { groupsFor, type TaskGroup } from "./spendRanks";
+import type { TaskGroup } from "./spendRanks";
 
 export function velocityTotals(totals: FactoriesFactoryMetricVelocityTotals = {}) {
   const timedCount = totals.timedTasks ?? 0;
@@ -33,10 +32,10 @@ export type VelocityRow = Pick<
 > & {
   id: string;
   name: string;
-  owner: MetricsTask["owner"];
+  avatarUrl?: string;
 };
 export type VelocityReport = VelocityTotals & {
-  days: (Omit<VelocityTotals, "timedCount" | "rejectedAfterStart"> & { date: string })[];
+  days: (VelocityTotals & { date: string })[];
   runsOnly: boolean;
   breakdown: (group: TaskGroup) => { rows: VelocityRow[]; overlap: boolean };
 };
@@ -47,7 +46,7 @@ function velocityRow(row: FactoriesFactoryMetricVelocityRow): VelocityRow {
   return {
     id,
     name,
-    owner: id === "unassigned" ? undefined : { id, name, avatarUrl: row.avatarUrl },
+    avatarUrl: row.avatarUrl,
     ...velocityTotals(row.totals),
   };
 }
@@ -64,60 +63,4 @@ export function velocityPeriod(period: FactoriesFactoryMetricVelocityPeriod): Ve
       overlap: group === "Labels" && Boolean(period.overlappingLabels),
     }),
   };
-}
-
-export function previewVelocityTotals(report: MetricsReport): VelocityTotals {
-  return {
-    started: report.started.length,
-    completed: report.completed.length,
-    rejected: report.rejected.length,
-    failedTasks: report.failedTasks.length,
-    archived: report.archived.length,
-    rejectedAfterStart: report.rejected.filter((task) => task.startedAt).length,
-    timedCount: report.timedCount,
-    elapsed: report.medianMinutes,
-    runs: report.runs.length,
-    failed: report.failed.length,
-  };
-}
-
-export function previewVelocity(report: MetricsReport): VelocityReport {
-  return {
-    ...previewVelocityTotals(report),
-    days: report.days,
-    runsOnly: report.runsOnly,
-    breakdown: (group) => previewBreakdown(report, group),
-  };
-}
-
-function previewBreakdown(report: MetricsReport, group: TaskGroup) {
-  type Row = Omit<VelocityRow, "elapsed"> & { minutes: number[] };
-  const rows = new Map<string, Row>();
-  let overlap = false;
-  for (const event of ["started", "completed", "rejected", "failedTasks", "archived"] as const) {
-    for (const task of report[event]) {
-      const groups = groupsFor(task, group);
-      if (groups.length > 1) overlap = true;
-      const minutes = event === "completed" ? elapsedMinutes(task) : null;
-      for (const item of groups) {
-        const row: Row = rows.get(item.id) ?? {
-          ...item,
-          owner: task.owner,
-          started: 0,
-          completed: 0,
-          rejected: 0,
-          failedTasks: 0,
-          archived: 0,
-          minutes: [],
-        };
-        row[event]++;
-        if (minutes !== null) row.minutes.push(minutes);
-        rows.set(item.id, row);
-      }
-    }
-  }
-  const sorted = Array.from(rows.values(), ({ minutes, ...row }) => ({ ...row, elapsed: median(minutes) })).sort(
-    (a, b) => b.completed - a.completed || b.started - a.started || a.name.localeCompare(b.name),
-  );
-  return { rows: sorted, overlap };
 }

@@ -1,5 +1,3 @@
-import type { MetricsReport, MetricsRun, MetricsTask } from "./metricsReport";
-
 export const spendGroups = ["Automation", "Resource", "People", "Source"] as const;
 export type SpendGroup = (typeof spendGroups)[number];
 
@@ -12,49 +10,6 @@ export interface SpendTotals {
 }
 export type SpendDay = SpendTotals & { date: string };
 export type SpendBucket = { name: string; spend: number; daily: number[]; separate?: boolean };
-
-function category(group: SpendGroup, run: MetricsRun, task?: MetricsTask) {
-  if (group === "Automation") return { id: run.automation, name: run.automation };
-  if (!run.taskId) return { id: "standalone", name: "Standalone runs", separate: true };
-  if (group === "Source") {
-    const name = task?.source ?? "Unknown source";
-    return { id: `source-${name}`, name };
-  }
-  if (!task?.owner) return { id: "unassigned", name: "No Owner", separate: true };
-  return { id: `owner-${task.owner.id}`, name: task.owner.name };
-}
-
-export function reportTotals(report: MetricsReport): SpendTotals {
-  return {
-    spend: report.spend,
-    model: report.modelSpend,
-    compute: report.spend - report.modelSpend,
-    averageTaskCost: report.taskCosts.average,
-  };
-}
-
-export function spendBreakdown(report: MetricsReport, group: SpendGroup) {
-  const { runs, days, byId } = report;
-  const totals = reportTotals(report);
-  if (group === "Resource") return groupedSpend(group, totals, days, []);
-  const dayIndex = new Map(days.map((day, index) => [day.date, index]));
-  const buckets = new Map<string, SpendBucket>();
-  for (const run of runs) {
-    const cost = run.modelCents + run.computeCents;
-    if (!cost) continue;
-    const item = category(group, run, run.taskId ? byId.get(run.taskId) : undefined);
-    const bucket = buckets.get(item.id) ?? {
-      name: item.name,
-      separate: item.separate,
-      spend: 0,
-      daily: days.map(() => 0),
-    };
-    bucket.spend += cost;
-    bucket.daily[dayIndex.get(run.finishedAt.slice(0, 10))!] += cost;
-    buckets.set(item.id, bucket);
-  }
-  return groupedSpend(group, totals, days, [...buckets.values()]);
-}
 
 function rankedBuckets(group: SpendGroup, buckets: SpendBucket[]) {
   // Rank once for the full period so "Other" contains the same categories on every day.

@@ -102,7 +102,6 @@ export interface OrgWorkspacePageOverrides {
   workOrders?: ComponentType;
   /** Storybook-only Velocity page (e.g. work-order flow prototype). */
   velocity?: ComponentType;
-  metrics?: ComponentType;
   /** Storybook-only Organization Spending explorer. Live app ignores this. */
   organizationSpending?: ComponentType;
   /** Storybook-only Models page. Live app ignores this. */
@@ -246,7 +245,6 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
   const OverviewRoutePage = pageOverrides?.overview ?? OverviewPage;
   const WorkOrdersRoutePage = pageOverrides?.workOrders ?? WorkOrdersPage;
   const VelocityRoutePage = pageOverrides?.velocity ?? VelocityPage;
-  const MetricsContent = pageOverrides?.metrics;
   const OnboardingRoutePage = pageOverrides?.onboarding;
   const onboardingEnabled = Boolean(OnboardingRoutePage);
 
@@ -276,7 +274,7 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
               <Route path="missions/:missionId" element={<MissionDetailPage />} />
               <Route path="wiki" element={<WikiRoutePage />} />
               <Route path="velocity" element={<VelocityRoutePage />} />
-              <Route path="metrics" element={<MetricsPage>{MetricsContent && <MetricsContent />}</MetricsPage>} />
+              <Route path="metrics" element={<MetricsPage />} />
               {agentSectionRoute}
               <Route path="more" element={<FactoryMoreRouteSwitch />} />
               <Route path="tasks">

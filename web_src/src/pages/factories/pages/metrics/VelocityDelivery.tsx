@@ -6,46 +6,15 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   History,
-  MessageSquareText,
   RotateCcw,
-  Timer,
-  Undo2,
 } from "lucide-react";
 import type { FactoriesFactoryMetricVelocityPeriod, FactoriesFactoryMetricVelocityPrs } from "@/api-client";
-import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import { deliveryMetrics } from "./deliveryMetrics";
-import { formatCount, formatRate, type MetricsReport } from "./metricsReport";
+import { formatCount, formatRate } from "./metricsReport";
 import { deliveryCount, velocityTotals } from "./velocityReport";
 
-type Delivery = ReturnType<typeof deliveryMetrics>;
 const card = cn(factoryCardClassName, "flex min-w-0 flex-col px-5 pt-4 pb-3");
-
-function previewQuality(data: Delivery) {
-  const { reviewed, accepted, changes, reopened, reverted, merged } = data;
-  return [
-    {
-      label: "First-pass acceptance",
-      icon: CheckCircle2,
-      value: reviewed ? formatRate(accepted / reviewed) : "—",
-      detail: reviewed ? `${formatCount(accepted)} of ${formatCount(reviewed)} tasks` : "No decisions",
-    },
-    {
-      label: "Changes requested",
-      icon: RotateCcw,
-      value: reviewed ? formatCount(changes) : "—",
-      detail: "At first review",
-    },
-    { label: "Tasks reopened", icon: History, value: formatCount(reopened), detail: "After completion" },
-    {
-      label: "PRs reverted",
-      icon: Undo2,
-      value: merged ? formatRate(reverted / merged) : "—",
-      detail: merged ? `${formatCount(reverted)} of ${formatCount(merged)} merges` : "No merges",
-    },
-  ];
-}
 
 type QualityRow = { label: string; icon: LucideIcon; value: string; detail: string };
 
@@ -69,24 +38,6 @@ function DeliveryQuality({ rows }: { rows: QualityRow[] }) {
       </dl>
     </section>
   );
-}
-
-const previewRows = [
-  { key: "opened", label: "Opened", icon: GitPullRequest },
-  { key: "reviewed", label: "Reviewed by workspace", icon: MessageSquareText },
-  { key: "merged", label: "Merged", icon: GitMerge },
-  { key: "closed", label: "Closed without merge", icon: GitPullRequestClosed },
-  { key: "medianReview", label: "Median time to first review", icon: Timer },
-] as const;
-
-function previewPullRequests(data: Delivery) {
-  return previewRows.map(({ key, label, icon }) => {
-    const format = (value: number | null) => {
-      if (value === null) return "—";
-      return key === "medianReview" ? formatCompactDuration(value * 60_000) || "<1m" : formatCount(value);
-    };
-    return { label, icon, workspace: format(data.workspace[key]), imported: format(data.imported[key]) };
-  });
 }
 
 type PullRequestRow = { label: string; icon: LucideIcon; workspace: string; imported: string };
@@ -126,20 +77,6 @@ function PullRequestDelivery({ rows }: { rows: PullRequestRow[] }) {
   );
 }
 
-export function VelocityDelivery({ report }: { report: MetricsReport }) {
-  const data = deliveryMetrics(report);
-  const hasRequests = [data.workspace, data.imported].some(
-    (group) => group.opened || group.merged || group.reviewed || group.closed || group.medianReview !== null,
-  );
-  if (!hasRequests && !data.reviewed && !data.reopened) return null;
-  return (
-    <div className={cn("grid min-w-0 gap-4", hasRequests && "lg:grid-cols-2")}>
-      <DeliveryQuality rows={previewQuality(data)} />
-      {hasRequests && <PullRequestDelivery rows={previewPullRequests(data)} />}
-    </div>
-  );
-}
-
 const trackedRows = [
   { key: "linked", label: "Linked", icon: GitPullRequest },
   { key: "merged", label: "Merged", icon: GitMerge },
@@ -170,7 +107,7 @@ function TrackedPullRequests({ current }: { current: FactoriesFactoryMetricVeloc
   return <PullRequestDelivery rows={rows} />;
 }
 
-export function RecordedVelocityDelivery({ current }: { current: FactoriesFactoryMetricVelocityPeriod }) {
+export function VelocityDelivery({ current }: { current: FactoriesFactoryMetricVelocityPeriod }) {
   const totals = velocityTotals(current.totals);
   const { completed, failedTasks, rejectedAfterStart } = totals;
   const closed = deliveryCount(totals);

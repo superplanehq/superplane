@@ -5,7 +5,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { isNotFoundError } from "@/pages/app/workflowPageHelpers";
 import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useRef } from "react";
+import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys, invalidateAfterTaskLabelDeletion } from "./useFactoryData";
 import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
@@ -435,10 +435,7 @@ export function invalidateFactoryWorkOrderQueries(
   });
 }
 
-export const FactoryLiveUpdates = createContext(true);
-
 export function useFactoryWebsocket(organizationId: string, factoryId: string, enabled = true): void {
-  const liveUpdates = useContext(FactoryLiveUpdates);
   const queryClient = useQueryClient();
   const hasConnectedOnce = useRef(false);
   const refreshVersion = useRef(new Map<string, number>());
@@ -512,7 +509,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       onMessage,
       onOpen,
     },
-    liveUpdates && enabled && url !== null,
+    enabled && url !== null,
   );
 }
 
