@@ -56,6 +56,38 @@ type AttachAnalysisSessionParams struct {
 	WorkOrderID uuid.UUID
 }
 
+func (o *FactoryWorkOrder) capturePlanningCursorChoices(tx *gorm.DB, params AttachAnalysisSessionParams, override string) error {
+	run, err := FindCanvasRunInTransaction(tx, params.CanvasID, params.CanvasRunID)
+	if err != nil {
+		return err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, params.CanvasID, run.VersionID)
+	if err != nil {
+		return err
+	}
+	var snapshot FactoryRunContext
+	if run.FactoryContext != nil {
+		snapshot = run.FactoryContext.Data()
+	}
+	choices, err := o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override}, snapshot.CursorChoices)
+	if err != nil || snapshot.CursorChoices != nil || len(choices) == 0 {
+		return err
+	}
+	if snapshot.FactoryID == "" {
+		// A planning canvas without a stage still appears in workspace
+		// history when we save the requested model on its run.
+		canvas, err := FindCanvasInTransaction(tx, o.OrganizationID, params.CanvasID)
+		if err != nil {
+			return err
+		}
+		snapshot.FactoryID, snapshot.WorkOrderID = o.FactoryID.String(), o.ID.String()
+		snapshot.StageKey, snapshot.StageName = CanvasColumnKeyBacklog, "Backlog"
+		snapshot.AutomationName, snapshot.Trigger = canvas.Name, "Automatic"
+	}
+	snapshot.CursorChoices = choices
+	return tx.Model(run).UpdateColumn("factory_context", factoryRunContext(snapshot)).Error
+}
+
 func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessionParams) (*FactoryPlanningSession, error) {
 	if params.CanvasID == uuid.Nil || params.CanvasRunID == uuid.Nil || params.WorkOrderID == uuid.Nil {
 		return nil, ErrFactoryPlanningSessionInvalid
@@ -85,7 +117,14 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 	if order.RefinementModel != nil {
 		override = *order.RefinementModel
 	}
-	if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+	if f.SubscriptionProvider() == SubscriptionProviderCursor {
+		if err := order.capturePlanningCursorChoices(tx, params, override); err != nil {
+			return nil, err
+		}
+	} else if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+		return nil, err
+	}
+	if err := markAnalysisSessionRuns(tx, f.OrganizationID, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	if existing != nil {
@@ -204,7 +243,11 @@ func (o *FactoryWorkOrder) CompletePlanningForStart(tx *gorm.DB, actor *uuid.UUI
 	return completion, nil
 }
 
-func (s *FactoryPlanningSession) ProposeSpec(tx *gorm.DB, body string) error {
+// PublishSpec redacts the final Markdown after restoring file references.
+func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact func(string) string) error {
+	if redact == nil {
+		return fmt.Errorf("%w: refinement plan credential protection is required", ErrFactoryPlanningSessionInvalid)
+	}
 	markdown := unwrapPlanningMarkdown(body)
 	if markdown == "" {
 		return fmt.Errorf("%w: spec body is required", ErrFactoryPlanningSessionInvalid)
@@ -221,7 +264,7 @@ func (s *FactoryPlanningSession) ProposeSpec(tx *gorm.DB, body string) error {
 		if err != nil {
 			return err
 		}
-		return upsertPlanningSpecArtifact(inner, order, stored, s.CanvasRunID)
+		return upsertPlanningSpecArtifact(inner, order, redact(stored), s.CanvasRunID, nil)
 	})
 }
 
@@ -369,14 +412,14 @@ func planningSpecArtifactKey(orderID uuid.UUID) string {
 	return PlanningSpecArtifactKey + ":" + orderID.String()
 }
 
-func (o *FactoryWorkOrder) StorePlanningSpec(tx *gorm.DB, body string) error {
+func (o *FactoryWorkOrder) StorePlanningSpec(tx *gorm.DB, body string, author uuid.UUID) error {
 	if o == nil {
 		return ErrFactoryWorkOrderNotFound
 	}
-	return upsertPlanningSpecArtifact(tx, o, strings.TrimSpace(body), nil)
+	return upsertPlanningSpecArtifact(tx, o, strings.TrimSpace(body), nil, &author)
 }
 
-func upsertPlanningSpecArtifact(tx *gorm.DB, order *FactoryWorkOrder, body string, runID *uuid.UUID) error {
+func upsertPlanningSpecArtifact(tx *gorm.DB, order *FactoryWorkOrder, body string, runID, author *uuid.UUID) error {
 	key := planningSpecArtifactKey(order.ID)
 	data := map[string]any{
 		"name":  PlanningSpecArtifactTitle,
@@ -386,15 +429,12 @@ func upsertPlanningSpecArtifact(tx *gorm.DB, order *FactoryWorkOrder, body strin
 	if runID != nil && *runID != uuid.Nil {
 		data[PlanningSpecArtifactCanvasRunID] = runID.String()
 	}
-	if _, err := order.UpdateArtifactData(tx, key, data); err == nil {
-		return nil
-	} else if !errors.Is(err, ErrFactoryWorkOrderArtifactNotFound) {
-		return err
-	}
-	_, err := order.CreateArtifact(tx, FactoryWorkOrderArtifactParams{
-		Type: FactoryWorkOrderArtifactTypeMarkdown,
-		Key:  key,
-		Data: data,
+	_, _, err := order.UpsertArtifact(tx, FactoryWorkOrderArtifactParams{
+		Type:          FactoryWorkOrderArtifactTypeMarkdown,
+		Key:           key,
+		Data:          data,
+		CreatedBy:     author,
+		publishedPlan: author == nil,
 	})
 	return err
 }
@@ -608,7 +648,7 @@ func analysisContinuationArtifacts(tx *gorm.DB, session *FactoryPlanningSession)
 		}
 		return state, err
 	}
-	state.spec, err = planningSpecBody(tx, order)
+	state.spec, err = order.PlanningSpecBody(tx)
 	if err != nil {
 		return state, err
 	}
@@ -659,7 +699,7 @@ func WorkOrderReadyForAutoStart(
 	if !firstReady {
 		return false, nil
 	}
-	spec, err := planningSpecBody(tx, order)
+	spec, err := order.PlanningSpecBody(tx)
 	if err != nil {
 		return false, err
 	}
@@ -781,25 +821,15 @@ func (turn planningTurn) reportedScore(checks []FactoryWorkOrderCheck, key strin
 	return false
 }
 
-func planningSpecBody(tx *gorm.DB, order *FactoryWorkOrder) (string, error) {
-	artifacts, err := order.ListArtifacts(tx)
+func (o *FactoryWorkOrder) PlanningSpecBody(tx *gorm.DB) (string, error) {
+	artifact, err := o.FindArtifactByKey(tx, planningSpecArtifactKey(o.ID))
+	if errors.Is(err, ErrFactoryWorkOrderArtifactNotFound) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	key := planningSpecArtifactKey(order.ID)
-	for i := range artifacts {
-		if artifacts[i].Key == nil || *artifacts[i].Key != key {
-			continue
-		}
-		var data map[string]any
-		if json.Unmarshal(artifacts[i].Data, &data) != nil {
-			continue
-		}
-		if body := unwrapPlanningMarkdown(extractArtifactString(data, "body")); body != "" {
-			return body, nil
-		}
-	}
-	return "", nil
+	return artifact.PublishedPlanBody(), nil
 }
 
 func planningScoreTextFromChecks(checks []FactoryWorkOrderCheck, key string) planningScoreText {

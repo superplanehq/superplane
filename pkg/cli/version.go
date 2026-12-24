@@ -70,6 +70,10 @@ func ShouldStartUpdateCheck(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
+	cmd, _, _ := RootCmd.Find(args)
+	if isWorkspaceValidation(cmd) {
+		return false
+	}
 
 	skipValue := false
 	for _, arg := range args {
@@ -84,7 +88,7 @@ func ShouldStartUpdateCheck(args []string) bool {
 		case "--config", "--output", "-o":
 			skipValue = true
 			continue
-		case "-h", "--help", "help", "--version", "version", "completion", "upgrade", "self-update":
+		case "-h", "--help", "help", "--version", "version", "completion", "upgrade", "self-update", "auth":
 			return false
 		}
 

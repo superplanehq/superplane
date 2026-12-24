@@ -7,6 +7,12 @@ import (
 
 const MaxWebhookPayloadSize = 512 * 1024
 
+// IsSelfHosted identifies single-host installs and the self-hosted Helm chart.
+// Kubernetes alone does not distinguish a self-hosted cluster from Cloud.
+func IsSelfHosted() bool {
+	return os.Getenv("SUPERPLANE_INSTALLATION_TYPE") == "single-host" || os.Getenv("SUPERPLANE_SELF_HOSTED") == "yes"
+}
+
 func RabbitMQURL() (string, error) {
 	URL := os.Getenv("RABBITMQ_URL")
 	if URL == "" {

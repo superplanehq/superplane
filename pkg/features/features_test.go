@@ -104,7 +104,7 @@ func Test__Get(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, FeatureSuperPlaneMCPServer, f.ID)
 		assert.Equal(t, "MCP Server", f.Label)
-		assert.Equal(t, "Allow Cursor and other MCP clients to connect to workspaces in this organization", f.Description)
+		assert.Equal(t, "Allow Grok Build and other MCP clients to connect to workspaces in this organization", f.Description)
 		assert.True(t, IsReleased(FeatureSuperPlaneMCPServer))
 	})
 

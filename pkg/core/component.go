@@ -36,6 +36,7 @@ type ExecutionContext struct {
 	Configuration     any
 	Logger            *log.Entry
 	HTTP              HTTPContext
+	DialTCP           TCPDialer
 	Metadata          MetadataWriter
 	NodeMetadata      MetadataReader
 	ExecutionState    ExecutionStateContext
@@ -62,6 +63,8 @@ type ExecutionContext struct {
 	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
 	RunnerEnvironment       map[string]string
 	RunnerEnvironmentRemove []string
+	// RunnerPlanningReadOnly marks a planning run without its own session token.
+	RunnerPlanningReadOnly bool
 }
 
 // CodexSubscriptionLease is one run using a factory ChatGPT connection.

@@ -152,7 +152,7 @@ func (s *magicCodeSteps) insertKnownMagicCode(email, code string) {
 
 func (s *magicCodeSteps) enterCodeAndSubmit(code string) {
 	s.session.FillIn(q.Locator(`input[name="code"]`), code)
-	s.session.Click(q.Text("Sign in"))
+	s.session.Click(q.Locator(`button:text-is("Log in")`))
 	s.session.Sleep(1500)
 }
 
@@ -180,17 +180,17 @@ func (s *magicCodeSteps) assertInvalidCodeError() {
 }
 
 func (s *magicCodeSteps) clickPasswordLoginToggle() {
-	s.session.Click(q.Text("Sign in with password instead"))
+	s.session.Click(q.Text("Log in with password instead"))
 	s.session.Sleep(300)
 }
 
 func (s *magicCodeSteps) assertPasswordFormVisible() {
 	s.session.AssertVisible(q.Locator(`input[type="password"]`))
-	s.session.AssertVisible(q.Text("Login"))
+	s.session.AssertVisible(q.Locator(`button:text-is("Log in")`))
 }
 
 func (s *magicCodeSteps) clickMagicCodeToggle() {
-	s.session.Click(q.Text("Sign in with email code instead"))
+	s.session.Click(q.Text("Log in with a verification code instead"))
 	s.session.Sleep(300)
 }
 

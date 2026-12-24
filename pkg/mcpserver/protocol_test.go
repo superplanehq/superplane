@@ -1,12 +1,65 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestToolsListSerializesAnnotations(t *testing.T) {
+	t.Parallel()
+
+	expected := map[string]struct {
+		title       string
+		readOnly    bool
+		destructive bool
+		openWorld   bool
+	}{
+		"list_workspaces":      {"List workspaces", true, false, false},
+		"list_tasks":           {"List tasks", true, false, false},
+		"get_task":             {"Get task", true, false, false},
+		"get_task_report":      {"Get task report", true, false, false},
+		"list_task_artifacts":  {"List task artifacts", true, false, false},
+		"get_task_agent":       {"Get task agent", true, false, false},
+		"list_members":         {"List members", true, false, false},
+		"create_task":          {"Create task", false, true, true},
+		"send_task_message":    {"Send task message", false, true, true},
+		"assign_task":          {"Assign task", false, true, false},
+		"run_merge_confidence": {"Run merge confidence", false, true, true},
+		"hand_off_task":        {"Hand off task", false, true, true},
+	}
+
+	response := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	raw, err := json.Marshal(response)
+	require.NoError(t, err)
+	var decoded struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Title       string         `json:"title"`
+				Annotations map[string]any `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Len(t, decoded.Result.Tools, len(expected))
+	for _, tool := range decoded.Result.Tools {
+		want, ok := expected[tool.Name]
+		require.True(t, ok, "unexpected or duplicate tool %q", tool.Name)
+		delete(expected, tool.Name)
+		assert.Equal(t, want.title, tool.Title, tool.Name)
+		// Map values distinguish explicit booleans from missing, null, or string values.
+		assert.Equal(t, map[string]any{
+			"title":           want.title,
+			"readOnlyHint":    want.readOnly,
+			"destructiveHint": want.destructive,
+			"openWorldHint":   want.openWorld,
+		}, tool.Annotations, tool.Name)
+	}
+}
 
 func TestHandleJSONRPCEmptyDiscoveryLists(t *testing.T) {
 	t.Parallel()
@@ -38,6 +91,35 @@ func TestHandleJSONRPCEmptyDiscoveryLists(t *testing.T) {
 func TestParseJSONRPCRejectsInvalidVersion(t *testing.T) {
 	_, err := ParseJSONRPC(strings.NewReader(`{"jsonrpc":"1.0","id":1,"method":"ping"}`))
 	require.Error(t, err)
+}
+
+func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		requested string
+		want      string
+	}{
+		{requested: "2024-11-05", want: "2024-11-05"},
+		{requested: "2025-03-26", want: "2025-03-26"},
+		{requested: "2025-06-18", want: "2025-06-18"},
+		{requested: "2025-11-25", want: "2025-06-18"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.requested, func(t *testing.T) {
+			resp := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
+				JSONRPC: "2.0",
+				ID:      1,
+				Method:  "initialize",
+				Params:  json.RawMessage(`{"protocolVersion":"` + tc.requested + `"}`),
+			})
+			require.NotNil(t, resp)
+			require.Nil(t, resp.Error)
+			result, ok := resp.Result.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, result["protocolVersion"])
+		})
+	}
 }
 
 func TestInitializeIncludesServerIcons(t *testing.T) {

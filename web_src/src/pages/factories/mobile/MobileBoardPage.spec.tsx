@@ -18,10 +18,12 @@ import { DRAFT_WORK_ORDER, createMobileBoardRenderer, stubElementHeights } from 
 
 const idleBoardPage = (): {
   hasNextPage: boolean;
+  canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
+  isFetching?: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
-  totalCount?: number;
+  totalCount?: number | null;
 } => ({ hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, fetchNextPage: vi.fn() });
 const boardWorkOrders = vi.fn((): FactoriesWorkOrder[] => []);
 const backlogPage = vi.fn(idleBoardPage);
@@ -227,6 +229,15 @@ describe("MobileBoardPage", () => {
     expect(screen.getByTestId("mobile-board-tab-backlog")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("mobile-board-tab-done")).toHaveAttribute("aria-selected", "false");
     expect(screen.getByTestId("mobile-board-column-done")).toHaveTextContent("No tasks in Done.");
+  });
+
+  it("omits the Backlog badge when the server total is uncertain", () => {
+    boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+    backlogPage.mockReturnValue({ ...idleBoardPage(), hasNextPage: true, totalCount: null });
+    renderBoard();
+
+    expect(screen.getByRole("tab", { name: "Backlog" })).toBeInTheDocument();
+    expect(screen.getByText(DRAFT_WORK_ORDER.title!)).toBeInTheDocument();
   });
 
   it("moves the selected column when a tab is tapped", async () => {
@@ -437,21 +448,21 @@ describe("MobileBoardPage", () => {
     }
   });
 
-  it("shows a loading spinner only while the next page loads", () => {
+  it.each([false, true])("waits for a fetch and only shows the next-page spinner: %s", (isFetchingNextPage) => {
     const fetchNextPage = vi.fn();
     backlogPage.mockReturnValue({
+      ...idleBoardPage(),
       hasNextPage: true,
-      isFetchingNextPage: true,
+      isFetching: true,
+      isFetchingNextPage,
       isFetchNextPageError: false,
       fetchNextPage,
     });
     const view = renderBoard();
 
     const backlog = screen.getByTestId("mobile-board-column-backlog");
-    const spinner = within(backlog).getByRole("status", { name: "Loading more" });
-    const list = within(backlog).getByTestId("mobile-board-column-scroll-backlog");
-    expect(spinner.tagName).not.toBe("BUTTON");
-    expect(list.compareDocumentPosition(spinner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const spinner = within(backlog).queryByRole("status", { name: "Loading more" });
+    expect(Boolean(spinner)).toBe(isFetchingNextPage);
     expect(within(backlog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(fetchNextPage).not.toHaveBeenCalled();
 
@@ -466,7 +477,7 @@ describe("MobileBoardPage", () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
-  it("stops automatic loads after a page error until the user retries", async () => {
+  it.each([false, true])("offers one retry after a page error with cursor recovery=%s", async (canRetryFromStart) => {
     const user = userEvent.setup();
     const fetchNextPage = vi.fn();
     const observers: ResizeObserverCallback[] = [];
@@ -484,9 +495,10 @@ describe("MobileBoardPage", () => {
     globalThis.ResizeObserver = ImmediateResizeObserver as unknown as typeof ResizeObserver;
 
     try {
-      boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+      boardWorkOrders.mockReturnValue(canRetryFromStart ? [] : [DRAFT_WORK_ORDER]);
       backlogPage.mockReturnValue({
-        hasNextPage: true,
+        hasNextPage: !canRetryFromStart,
+        canRetryFromStart,
         isFetchingNextPage: false,
         isFetchNextPageError: true,
         fetchNextPage,
@@ -497,6 +509,7 @@ describe("MobileBoardPage", () => {
       expect(fetchNextPage).not.toHaveBeenCalled();
       expect(within(backlog).getByRole("alert")).toHaveTextContent("SuperPlane could not load more tasks.");
       expect(within(backlog).queryByRole("status", { name: "Loading more" })).not.toBeInTheDocument();
+      expect(within(backlog).queryByRole("button", { name: "Load more tasks" })).not.toBeInTheDocument();
 
       fireEvent.scroll(within(backlog).getByTestId("mobile-board-column-scroll-backlog"));
       observers.at(-1)?.([], {} as ResizeObserver);

@@ -1,6 +1,7 @@
 import type { OrganizationsIntegration } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { integrationKeys } from "@/hooks/useIntegrations";
+import { WebhookSetupListener } from "@/hooks/useWebhookSetupWebsocket";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
@@ -15,13 +16,26 @@ vi.mock("@/contexts/usePermissions", () => ({
 }));
 
 const originalConfig = client.getConfig();
+const originalWebSocket = globalThis.WebSocket;
+const organizationId = "a2a0956a-89b8-433b-aeef-014fa04a2242";
+const organizationSlug = "org-1";
+const webhookSockets: WebSocket[] = [];
 let queryClient: QueryClient;
 let integrations: OrganizationsIntegration[];
 let workspaceIntegrations: OrganizationsIntegration[];
 let retryFailsFor: string | undefined;
 let retriedWebhooks: string[];
 
+class WebhookSetupSocket extends originalWebSocket {
+  constructor(url: string | URL, protocols?: string | string[]) {
+    super(url, protocols);
+    webhookSockets.push(this);
+  }
+}
+
 beforeEach(() => {
+  webhookSockets.length = 0;
+  globalThis.WebSocket = WebhookSetupSocket;
   canRead = true;
   canUpdate = true;
   retryFailsFor = undefined;
@@ -108,6 +122,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  globalThis.WebSocket = originalWebSocket;
   queryClient.clear();
   client.setConfig({ ...originalConfig, fetch: originalConfig.fetch });
 });
@@ -115,9 +130,10 @@ afterEach(() => {
 function notice(factoryId = "factory-1") {
   return (
     <QueryClientProvider client={queryClient}>
+      <WebhookSetupListener organizationId={organizationId} organizationSlug={organizationSlug} />
       <MemoryRouter>
         <WebhookFailuresNotice
-          organizationId="org-1"
+          organizationId={organizationSlug}
           factoryId={factoryId}
           integrationsBasePath="/org-1/workspaces/ENG/settings/organization/integrations"
         />
@@ -126,7 +142,7 @@ function notice(factoryId = "factory-1") {
   );
 }
 
-it("groups GitHub failures without dropping retries and clears the notice when setup succeeds", async () => {
+it("groups GitHub failures without dropping retries", async () => {
   render(notice());
   await screen.findByRole("alert");
   expect(screen.getAllByRole("heading", { name: "acme/api" })).toHaveLength(1);
@@ -145,12 +161,46 @@ it("groups GitHub failures without dropping retries and clears the notice when s
   await screen.findByText("Setup in progress for 4 of 4 webhooks.");
   expect(retriedWebhooks).toEqual(["issues", "reviews", "reviews-duplicate"]);
   expect(screen.getByText(accessError)).toBeVisible();
+});
 
-  workspaceIntegrations[0].status!.webhookFailures = [];
+async function retrySingleWebhook() {
+  const webhook = workspaceIntegrations[0].status!.webhookFailures![0];
+  workspaceIntegrations[0].status!.webhookFailures = [webhook];
+  render(notice());
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Setup in progress for 1 of 1 webhooks.")).toBeVisible();
+  // Let the retry finish its own refresh before sending a live update.
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Trying again" })).toBeDisabled();
+  return webhook;
+}
+
+async function receiveWebhookSetupChanged() {
+  const webhookSocket = webhookSockets.at(-1);
+  expect(webhookSocket?.url).toContain(`organization_id=${organizationId}`);
+  expect(typeof webhookSocket?.onmessage).toBe("function");
   await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: integrationKeys.connected("org-1") });
+    webhookSocket?.onmessage?.(
+      new MessageEvent("message", { data: JSON.stringify({ event: "webhook_setup_changed" }) }),
+    );
   });
-  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+}
+
+it("clears the workspace notice when a live setup update resolves the webhook", async () => {
+  await retrySingleWebhook();
+  workspaceIntegrations[0].status!.webhookFailures = [];
+  await receiveWebhookSetupChanged();
+  await waitFor(() => expect(screen.queryByRole("alert") === null).toBe(true));
+});
+
+it("shows the current webhook error and enables retry after a live failure update", async () => {
+  const webhook = await retrySingleWebhook();
+  const message = "GitHub could not create the webhook. Check repository access and try again.";
+  workspaceIntegrations[0].status!.webhookFailures = [{ ...webhook, state: "failed", limitEvent: undefined, message }];
+  await receiveWebhookSetupChanged();
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
 
 it("identifies each affected connection and opens its settings without merging shared repositories", async () => {

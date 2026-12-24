@@ -17,15 +17,15 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 )
 
-func Test__ListLineRunnerModels__ClaudeLineUsesAnthropicAllowlist(t *testing.T) {
+func Test__ListLineRunnerModels__ClaudeLineUsesAnthropicBYOKAllowlist(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
-	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenAI, "gpt-5")
 
-	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
+	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "integration", "claude-sonnet-4-6")
 	_, err = factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
@@ -35,7 +35,7 @@ func Test__ListLineRunnerModels__ClaudeLineUsesAnthropicAllowlist(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"claude-opus-4-6", "claude-sonnet-4-6"}, ids)
 	assert.NotContains(t, ids, "gpt-5")
-	assert.True(t, usesHostedFunding)
+	assert.False(t, usesHostedFunding)
 }
 
 func Test__ListLineRunnerModels__CodexLineOmitsClaudeAliases(t *testing.T) {
@@ -43,10 +43,10 @@ func Test__ListLineRunnerModels__CodexLineOmitsClaudeAliases(t *testing.T) {
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "sonnet", "opus")
-	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5", "gpt-5-mini")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "sonnet", "opus")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenAI, "gpt-5", "gpt-5-mini")
 
-	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerCodex, "hosted", "gpt-5")
+	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerCodex, "integration", "gpt-5")
 	_, err = factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
@@ -57,7 +57,7 @@ func Test__ListLineRunnerModels__CodexLineOmitsClaudeAliases(t *testing.T) {
 	assert.Equal(t, []string{"gpt-5", "gpt-5-mini"}, ids)
 	assert.NotContains(t, ids, "sonnet")
 	assert.NotContains(t, ids, "opus")
-	assert.True(t, usesHostedFunding)
+	assert.False(t, usesHostedFunding)
 }
 
 func Test__ListLineRunnerModels__OpenRouterLineUsesOpenRouterIds(t *testing.T) {
@@ -118,11 +118,11 @@ func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
-	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenAI, "gpt-5")
 
-	claudeApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
-	codexApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerCodex, "hosted", "gpt-5")
+	claudeApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "integration", "claude-sonnet-4-6")
+	codexApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerCodex, "integration", "gpt-5")
 	_, err = factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: claudeApp.ID, Entrypoint: "start"},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: codexApp.ID, Entrypoint: "start"},
@@ -132,7 +132,7 @@ func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
 	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"claude-sonnet-4-6", "gpt-5"}, ids)
-	assert.True(t, usesHostedFunding)
+	assert.False(t, usesHostedFunding)
 }
 
 func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T) {
@@ -264,7 +264,6 @@ func Test__ListLineRunnerModels__SuperPlaneLineUsesHostedSelectableKeys(t *testi
 	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderAnthropic, "claude-sonnet-4-6"),
 		models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderOpenRouter, "x-ai/grok-4.6"),
 	}, ids)
 	assert.True(t, usesHostedFunding)
@@ -309,11 +308,10 @@ func TestLineRunnerModelsKeepSubscriptionAndAPIKeyCatalogsSeparate(t *testing.T)
 	}
 }
 
-func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing.T) {
+func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	subscription, provider := true, string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
@@ -322,9 +320,12 @@ func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing
 	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
 	require.NoError(t, err)
 	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
-		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5"},
+		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5", SupportedEffortLevels: &[]string{"low", "high"}},
+		{ID: "opus", DisplayName: "Claude Opus 5.5", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
+		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
 	}, time.Now()))
-	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "")
+	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "sonnet[1m]")
 	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
@@ -334,9 +335,16 @@ func TestListFactoryLineRunnerModelsUsesClaudeSubscriptionDisplayName(t *testing
 		FactoryId: factory.ID.String(), LineName: "ship",
 	})
 	require.NoError(t, err)
-	require.Len(t, response.Models, 1)
-	assert.Equal(t, "sonnet[1m]", response.Models[0].GetId())
-	assert.Equal(t, "Claude Sonnet 5 (1M context)", response.Models[0].GetName())
+	names := make(map[string]string, len(response.Models))
+	for _, model := range response.Models {
+		names[model.GetId()] = model.GetName()
+	}
+	assert.Equal(t, "Claude Sonnet 5 (1M context)", names["sonnet[1m]"])
+	assert.Equal(t, []string{"low", "high"}, response.GetDefaultThinking().GetSupportedEffortLevels())
+	assert.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, response.GetThinkingByModel()["opus"].GetSupportedEffortLevels())
+	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
+	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
+	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
@@ -358,6 +366,13 @@ func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
 	assert.False(t, usesHostedFunding)
 }
 
+func seedLineBYOKModels(t *testing.T, db *gorm.DB, orgID uuid.UUID, provider string, modelIDs ...string) {
+	t.Helper()
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureOrganizationBYOK))
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, orgID, provider, modelIDs)
+	require.NoError(t, err)
+}
+
 func seedHostedModels(t *testing.T, db *gorm.DB, provider string, modelsIDs ...string) {
 	t.Helper()
 	var previous models.HostedLLMProvider
@@ -373,6 +388,7 @@ func seedHostedModels(t *testing.T, db *gorm.DB, provider string, modelsIDs ...s
 		Provider:      provider,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string](modelsIDs),
 	})
 	require.NoError(t, err)

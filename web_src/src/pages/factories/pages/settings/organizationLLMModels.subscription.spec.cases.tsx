@@ -9,12 +9,15 @@ import {
   meDescribeClaudeConnection,
   meStartClaudeConnection,
   meCancelCodexConnection,
+  organizationsDescribeOrganizationWorkspaceUsage,
   type FactoriesFactoryCodexConnection,
 } from "@/api-client";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factoryCodexConnectionKey } from "../onboarding/useFactoryCodexConnection";
 import { claudeConnectionKey } from "../../claude/useClaudeConnection";
-import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
+import { renderPage } from "./organizationLLMModels.spec.render";
+
+export const hostedDefault = { defaultHostedProvider: "openrouter", defaultHostedModel: "openai/gpt-5" };
 
 function expectSingleDialog(name: string) {
   expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
@@ -49,11 +52,7 @@ type SubscriptionSwitchMocks = {
   switchSource: ReturnType<typeof vi.fn>;
 };
 
-export function subscriptionModelSourceSwitchCases({
-  setConnection,
-  switchSource,
-  setClaudeAccess,
-}: SubscriptionSwitchMocks & { setClaudeAccess: (enabled: boolean, loading?: boolean) => void }) {
+export function subscriptionModelSourceSwitchCases({ setConnection, switchSource }: SubscriptionSwitchMocks) {
   it("can retry a failed member usage request", async () => {
     vi.mocked(factoriesListFactoryCodexUsage).mockRejectedValueOnce(new Error("Unavailable"));
     renderPage("AGENT_HARNESS_CODEX", true);
@@ -61,55 +60,24 @@ export function subscriptionModelSourceSwitchCases({
     expect(await screen.findByText("Other member")).toBeInTheDocument();
   });
 
-  it("waits for access before showing the active Claude model source", async () => {
-    setClaudeAccess(false, true);
-    const args = ["AGENT_HARNESS_CLAUDE_CODE", true, new QueryClient(), { subscriptionProvider: "claude" }] as const;
-    const view = renderPage(...args);
-    expect(screen.queryAllByText("Model source unavailable")).toHaveLength(0);
-    setClaudeAccess(true);
-    view.rerender(modelsPage(...args));
-    expect(await screen.findByRole("status", { name: "Claude subscriptions is active" })).toBeVisible();
-  });
-
-  it("keeps a revoked Claude switch dialog closed after access returns", async () => {
-    const args = ["AGENT_HARNESS_SUPERPLANE", false, new QueryClient()] as const;
-    const view = renderPage(...args);
+  it.each([
+    { scenario: "in Cloud with a hosted default", usage: { ...hostedDefault, selfHosted: false } },
+    { scenario: "on a self-hosted instance without a hosted default", usage: { selfHosted: true } },
+  ])("switches to Claude $scenario", async ({ usage }) => {
+    vi.mocked(organizationsDescribeOrganizationWorkspaceUsage).mockResolvedValue({ data: usage } as never);
+    vi.mocked(factoriesListFactoryClaudeUsage).mockResolvedValue({ data: { members: [] } } as never);
+    renderPage("AGENT_HARNESS_CODEX", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    await user.click(screen.getByRole("button", { name: "Select Claude subscriptions" }));
-    expect(await screen.findByRole("dialog", { name: "Switch to Claude Code" })).toBeVisible();
-    setClaudeAccess(false);
-    view.rerender(modelsPage(...args));
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
-    setClaudeAccess(true);
-    view.rerender(modelsPage(...args));
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
-  });
-
-  it("lets an admin leave a disabled Claude subscription without loading its usage", async () => {
-    setClaudeAccess(false);
-    vi.mocked(factoriesListFactoryClaudeUsage).mockClear();
-    renderPage("AGENT_HARNESS_CLAUDE_CODE", true, undefined, { subscriptionProvider: "claude" });
-    const user = userEvent.setup();
-    expect(await screen.findByRole("status", { name: "Model source unavailable" })).toBeVisible();
-    expect(screen.getByTestId("factory-settings-llm-models")).not.toHaveTextContent(/Claude/i);
-    await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    expect(screen.queryByText("Claude subscriptions", { selector: "h3" })).not.toBeInTheDocument();
-    expect(factoriesListFactoryClaudeUsage).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
-    expect(screen.getByRole("dialog")).not.toHaveTextContent(/Claude/i);
-    await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
-    expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
-  });
-
-  it("does not offer Claude as a new model source in a hosted workspace without opt-in", async () => {
-    setClaudeAccess(false);
-    renderPage("AGENT_HARNESS_SUPERPLANE", false);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Change model source" }));
-    const chooser = screen.getByRole("dialog", { name: "Change model source" });
-    expect(within(chooser).getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
-    expect(within(chooser).queryByRole("button", { name: "Select Claude subscriptions" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Select Claude subscriptions" }));
+    await user.click(await screen.findByRole("combobox", { name: "Default task owner (required)" }));
+    await user.click(await screen.findByRole("option", { name: "Other member" }));
+    await user.click(screen.getByRole("button", { name: "Switch to Claude Code" }));
+    expect(switchSource).toHaveBeenCalledWith({
+      source: "claude-subscription",
+      defaultOwnerId: "other",
+      apiKey: undefined,
+    });
   });
 
   subscriptionSignInCases({ setConnection, switchSource });

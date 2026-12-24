@@ -51,10 +51,10 @@ func NormalizeClaudeThinkingLevel(value string) (string, error) {
 func NormalizeDispatchThinkingLevel(value string) (string, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(value))
 	switch trimmed {
-	case "", DispatchThinkingDefault, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh:
+	case "", DispatchThinkingDefault, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh, ThinkingLevelMax:
 		return trimmed, nil
 	default:
-		return "", fmt.Errorf("thinking_level must be empty, default, minimal, low, medium, high, or xhigh")
+		return "", fmt.Errorf("thinking_level must be empty, default, minimal, low, medium, high, xhigh, or max")
 	}
 }
 

@@ -1,12 +1,12 @@
 import type { FactoriesClaudeUsageWindow } from "@/api-client";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
+import { remainingPercent, usageWindowStatus } from "@/lib/subscriptionUsage";
 
 function useClaudeWindowStatus(window: FactoriesClaudeUsageWindow) {
   const expired = useTimeHasPassed(window.resetsAt);
   const label = window.label || (window.id === "seven_day" ? "Weekly limit" : "5-hour limit");
-  const remaining =
-    window.usedPercent === undefined ? undefined : Math.max(0, Math.min(100, Math.round(100 - window.usedPercent)));
-  const status = expired ? "Update needed" : remaining === undefined ? "Usage unavailable" : `${remaining}% remaining`;
+  const remaining = remainingPercent(window.usedPercent);
+  const status = usageWindowStatus(expired, remaining === undefined ? undefined : Math.round(remaining));
   return { label, expired, status };
 }
 

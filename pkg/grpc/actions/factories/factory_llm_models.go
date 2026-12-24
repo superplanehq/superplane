@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -125,16 +126,9 @@ func UpdateFactoryLLMModels(
 }
 
 func factoryLLMPolicyScope(provider, source string) (string, string, error) {
-	normalized, err := models.NormalizeBYOKLLMProvider(provider)
+	normalized, source, err := models.NormalizeFactoryLLMPolicyScope(provider, source)
 	if err != nil {
-		return "", "", grpcerrors.InvalidArgument(err, "Select a supported model provider.")
-	}
-	source = strings.ToLower(strings.TrimSpace(source))
-	if !slices.Contains([]string{models.UsageFundingSourceHosted, models.UsageFundingSourceBYOK, models.UsageFundingSourceSubscription}, source) {
-		return "", "", grpcerrors.InvalidArgument(nil, "Select a supported model source.")
-	}
-	if source == models.UsageFundingSourceSubscription && normalized != models.UsageProviderOpenAI && normalized != models.UsageProviderAnthropic {
-		return "", "", grpcerrors.InvalidArgument(nil, "Subscription model policies require provider openai or anthropic.")
+		return "", "", grpcerrors.InvalidArgument(err, "Select a supported model provider and source.")
 	}
 	return normalized, source, nil
 }
@@ -145,13 +139,19 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 		if err != nil {
 			return nil, nil, err
 		}
+		if provider == models.UsageProviderCursor {
+			if err := models.CheckCursorMemberForRead(tx, factory.OrganizationID, callerID); err != nil {
+				if errors.Is(err, models.ErrCursorMemberIneligible) {
+					return nil, nil, grpcerrors.PermissionDenied(nil, "Grok Build requires an active workspace member.")
+				}
+				return nil, nil, err
+			}
+			return models.ListEligibleCursorModels(tx, factory.OrganizationID)
+		}
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 			return nil, nil, err
 		}
 		if provider == models.UsageProviderAnthropic {
-			if err := models.RequireClaudeSubscriptionAccess(tx, factory.OrganizationID); err != nil {
-				return nil, nil, err
-			}
 			connections, err := models.ListReadyClaudeConnections(tx, factory.OrganizationID, time.Now())
 			if err != nil {
 				return nil, nil, err

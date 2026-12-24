@@ -16,11 +16,12 @@ import (
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
+	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 )
 
 const (
-	WorkspaceMCPConfigPath          = "workspace_mcp.json"
+	WorkspaceMCPConfigPath          = runnerapi.WorkspaceMCPConfigPath
 	EnvSuperplaneWorkspaceMCPConfig = "SUPERPLANE_WORKSPACE_MCP_CONFIG"
 	workspaceMCPConfigEnvValue      = "$SUPERPLANE_TASK_DIR/" + WorkspaceMCPConfigPath
 	workspaceClaudeSkillPath        = ".claude/skills/%s/SKILL.md"
@@ -86,6 +87,15 @@ func AttachWorkspaceAgentResources(
 	environment []TaskEnvironmentVariable,
 	files []TaskFile,
 ) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, true)
+}
+
+// AttachWorkspaceCheckoutResources adds checkout files without sending workspace MCP credentials.
+func AttachWorkspaceCheckoutResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, false)
+}
+
+func attachWorkspaceAgentResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile, includeMCP bool) ([]TaskEnvironmentVariable, []TaskFile) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	orgID, err := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if err != nil {
@@ -119,11 +129,6 @@ func AttachWorkspaceAgentResources(
 		skillsEnabled = false
 	}
 
-	mcpServers, err := factory.ListEnabledMCPServers(db)
-	if err != nil {
-		logger.WithError(err).Warn("skip workspace MCP: list failed")
-		mcpServers = nil
-	}
 	var skills []models.FactoryAgentResource
 	if skillsEnabled {
 		skills, err = factory.ListEnabledSkills(db)
@@ -140,9 +145,6 @@ func AttachWorkspaceAgentResources(
 	}
 
 	disabled := disabledAgentResourceIDs(ctx.Configuration)
-	disabledTools := disabledAgentResourceTools(ctx.Configuration)
-	enabledTools := enabledAgentResourceTools(ctx.Configuration)
-	mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
 	skills = rejectDisabledAgentResources(skills, disabled)
 	contextRepos = rejectDisabledAgentResources(contextRepos, disabled)
 	setupCommands = rejectDisabledSetupCommands(db, factory, setupCommands, disabled)
@@ -151,7 +153,16 @@ func AttachWorkspaceAgentResources(
 	}
 
 	var mcpNames []string
-	environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers, disabledTools, enabledTools, environment, files)
+	if includeMCP {
+		mcpServers, err := factory.ListEnabledMCPServers(db)
+		if err != nil {
+			logger.WithError(err).Warn("skip workspace MCP: list failed")
+		} else {
+			mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
+			environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers,
+				disabledAgentResourceTools(ctx.Configuration), enabledAgentResourceTools(ctx.Configuration), environment, files)
+		}
+	}
 	files = appendWorkspaceSkillFiles(skills, files)
 	files = appendWorkspaceSetupFiles(setupCommands, files)
 	files = appendWorkspaceContextFiles(db, factory, contextRepos, files)
@@ -865,10 +876,11 @@ func factoryCheckoutCommands(files []TaskFile, skipCheckout bool) []TaskCommand 
 	commands := make([]TaskCommand, 0, 2)
 	if !skipCheckout {
 		commands = append(commands, TaskCommand{
-			Name:    "Checkout",
-			Command: WrapAgentStepCommand("checkout"),
-			Kind:    LiveLogKindBash,
-			Preview: LiveLogText("Checkout"),
+			Name:         "Checkout",
+			Command:      WrapAgentStepCommand("checkout"),
+			Kind:         LiveLogKindBash,
+			Preview:      LiveLogText("Checkout"),
+			CheckoutOnly: true,
 		})
 	}
 	setup := setupCommandsFromFiles(files)
@@ -1016,7 +1028,8 @@ func assembleWorkspaceMCPServer(
 ) (workspaceMCPServer, bool) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	config := resource.Config.Data()
-	if strings.TrimSpace(config.URL) == "" || resource.Name == models.ReservedFactoryAgentResourceName {
+	endpoint := strings.TrimSpace(config.URL)
+	if endpoint == "" || resource.Name == models.ReservedFactoryAgentResourceName {
 		return workspaceMCPServer{}, false
 	}
 	if !config.ToolsDefaultApplied {
@@ -1064,7 +1077,7 @@ func assembleWorkspaceMCPServer(
 
 	return workspaceMCPServer{
 		Name:          resource.Name,
-		URL:           config.URL,
+		URL:           endpoint,
 		Headers:       headers,
 		DisabledTools: effectiveMCPDisabledTools(config.DisabledTools, enabledOverride, automationDisabledTools),
 	}, true

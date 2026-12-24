@@ -152,7 +152,7 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 		WorkOrderID: order.ID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", func(body string) string { return body }))
 	require.NoError(t, session.SendUserMessage(db, "Use the current retry form.", uuid.Nil))
 	require.NoError(t, session.RecordAgentMessage(db, "I updated the plan with the current form."))
 	require.NoError(t, session.End(db))

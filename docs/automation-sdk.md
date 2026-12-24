@@ -105,7 +105,7 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | `tasks.getCurrent()`                                                              | Returns details for the task identified by `SUPERPLANE_TASK_ID`, or `null` when the run has no task.                                                                                       |
 | `tasks.create({ title, description, origin })`                                    | Requires title. Description and HTTP(S) origin URL are optional. Returns task identity and `created`. An existing task with the same origin returns `created: false`.                     |
 | `tasks.importPullRequest({ pull_request_url, line_id, owner_from_pr })`           | Workspace runs only. Requires a PR URL and line ID. Optional owner assignment uses the GitHub author, then assignees. Imports into Verify; returns task identity and `created`.           |
-| `tasks.close({ result })`                                                         | Closes the run's task. Result: `completed` (default), `rejected`, or `failed`. Returns the task.                                                                                          |
+| `tasks.close({ task, result })`                                                   | Task runs close their own task and omit `task`. Result: `completed` (default), `rejected`, or `failed`. Workspace runs pass `task` to archive a task that their automation created. The task must have no running stage and no open pull request. Returns the task. |
 | `tasks.move({ task, stage, next, previous })`                                     | Choose exactly one of stage key/name, `next: true`, or `previous: true`. Task runs omit `task`; workspace runs supply it. Returns task identity, `from_stage`, `stage`, and `state`.      |
 | `tasks.attach({ task })`                                                          | Workspace runs only. Attaches the run to an eligible waiting task for its timeline. Attach before moving. Returns task details.                                                           |
 | `tasks.suggestOwner({ paths })`                                                   | Optional repository-relative paths, up to 10. Returns members, current owners, and ranked code owners.                                                                                    |
@@ -388,6 +388,7 @@ to `slack_get_interaction` to check the result.
 | --- | --- |
 | Post or modify messages | `sendTextMessage`, `sendThreadReply`, `updateMessage`, `deleteMessage` |
 | Find or read conversations | `listConversations`, `getConversation`, `getConversationHistory`, `getThreadReplies` |
+| Link to a message | `getMessagePermalink` |
 | Find users | `getUser`, `lookupUserByEmail` |
 | Manage reactions | `getReactions`, `addReaction`, `removeReaction` |
 | Manage files | `getFile`, `uploadFile`, `completeFileUpload`, `getFileUpload`, `cancelFileUpload` |
@@ -414,6 +415,64 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 `users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
+
+### Turn a support thread into a Factory task
+
+Use an internal Slack app and invite its bot to the support and private review
+channels. Grant `channels:history` for public channels or `groups:history` for
+private channels, and `chat:write` to post messages. Bind the connection under
+`integrations.slack`. Test `getThreadReplies` with an existing thread that has
+replies. If Slack denies access, check the bot's channel membership and scopes.
+
+In a Backlog automation with a manual workspace trigger, use
+`getConversationHistory({ channel, limit: 15 })` to find a parent message. Keep
+its `ts` as a string and pass it as `threadTs` in the example. To read more pages
+of history or replies, pass `nextCursor` as `cursor` with the same filters.
+
+```js
+import superplane from "@superplane/sdk";
+
+const channel = "C012345";
+const threadTs = "1700000000.000001";
+const { messages } = await superplane.slack.getThreadReplies({ channel, ts: threadTs, limit: 15 });
+const { permalink } = await superplane.slack.getMessagePermalink({ channel, ts: threadTs });
+const task = await superplane.tasks.create({
+  title: "Investigate the support report",
+  origin: permalink,
+  description: `Support thread: ${permalink}\nSlack channel: ${channel}\nSlack parent timestamp: ${threadTs}`,
+});
+console.log(`${task.key}: read ${messages.length} messages on the first page`);
+```
+
+Running intake again with the same permalink returns the existing draft or open
+task. To use the conversation as evidence, summarize the relevant messages and
+include the summary in the task description.
+
+Start the task in Factory. Record the investigation with `artifacts.add` and
+read it in the approval stage with `artifacts.get`. Disable auto-advance in that
+stage. Post the summary in the review channel with `waitForButtonClick`. Poll
+`getInteraction` in the same execution and check `clickedBy` against the allowed
+Slack user IDs. On approval, use `tasks.move` to enter Implement. On rejection,
+use `tasks.close({ result: "rejected" })`. For further investigation, move the
+task back to the investigation stage. Leave the task waiting if the operation
+times out or a user outside the allowlist clicks first.
+
+After tests pass and `pullRequests.open` returns a review-ready PR, reply in the
+original thread. Read `channel` and `threadTs` from the task description, and
+use the returned PR URL as `pr.url`.
+
+```js
+await superplane.slack.sendThreadReply({ channel, threadTs, text: `A fix is ready for review: ${pr.url}` });
+```
+
+The permalink lookup also works from a Bash step:
+
+```bash
+superplane integrations call slack.getMessagePermalink --json '{"channel":"C012345","ts":"1700000000.000001"}'
+```
+
+In a Prompt step, call `slack_get_message_permalink` with the same fields and
+read the URL from `result.permalink`.
 
 ### GitLab merge requests and CI
 

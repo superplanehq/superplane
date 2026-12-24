@@ -32,7 +32,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// The fixture substitutes only GitHub responses and the external agent task.
+// The fixture substitutes GitHub and OpenRouter responses and the external agent task.
 // Both materialized graphs, expressions, component execution, and runner hooks are real.
 type reviewRequestHTTP struct {
 	statusDenied          bool
@@ -123,6 +123,9 @@ func (h *reviewRequestHTTP) commentResponse(request *http.Request) (*http.Respon
 func (h *reviewRequestHTTP) Do(request *http.Request) (*http.Response, error) {
 	h.requests = append(h.requests, request)
 	path := request.URL.Path
+	if request.Method == http.MethodPost && request.URL.Host == "openrouter.ai" && path == "/api/v1/keys" {
+		return publicationHTTPResponse(http.StatusOK, `{"key":"test-child-key","data":{"hash":"test-child-hash"}}`), nil
+	}
 	if request.Method == http.MethodGet && path == "/repos/acme/app/commits/abc" {
 		return publicationHTTPResponse(200, fmt.Sprintf(`{"sha":"abc","commit":{"message":%q}}`, h.commitMessage)), nil
 	}
@@ -470,7 +473,10 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 					setReviewRequestInstructions(t, f, canvas, "A newer preference for future attempts.")
 				}
 				if scenario == "hosted agent" {
-					ctx.HostedLLM = &contexts.HostedLLMContext{Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderAnthropic, Model: "claude-sonnet-4-6"}, Access: core.HostedLLMAccess{APIKey: "test-key", AllowedModels: []string{"claude-sonnet-4-6"}}}
+					ctx.HostedLLM = &contexts.HostedLLMContext{
+						Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderOpenRouter, Model: testSuperPlaneDefaultModel},
+						Access:  core.HostedLLMAccess{ManagementKey: "test-management-key", AllowedModels: []string{testSuperPlaneDefaultModel}},
+					}
 				}
 				require.NoError(t, action.Execute(ctx))
 				var dispatched struct {
@@ -634,7 +640,14 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 	return recorded, agentRuns, err
 }
 
+const publicationTestBaseURL = "https://superplane.example"
+
+func (f publicationFixture) workspaceRunURL(canvas *models.Canvas, runID uuid.UUID) string {
+	return fmt.Sprintf("%s/%s/workspaces/%s/automations/%s?run=%s", publicationTestBaseURL, canvas.OrganizationID, f.workspace.RouteSegment(), canvas.ID, runID)
+}
+
 func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for _, publishCheck := range []bool{false, true} {
 		for _, scenario := range []string{"favorable", "favorable policy", "favorable no candidates", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch", "concerning no review", "fallback", "no candidate", "no suitable candidate", "ineligible fallback", "malformed output", "reported lookup error", "agent failure", "author selected", "bot selected", "reader selected", "duplicate reviewer", "additional reviewer without reason", "additional reviewer", "discovery error", "permission error", "lost permission", "identity changed", "qualifying approval", "old approval", "withdrawn approval", "request error", "already requested", "head moved", "head moved during lookups", "stale report", "closed before selection", "closed during selection"} {
 			t.Run(fmt.Sprintf("publish_check=%t/%s", publishCheck, scenario), func(t *testing.T) {
@@ -670,7 +683,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					setReviewRequestInstructions(t, f, consumer, instructions)
 				}
 				if scenario == "hosted agent" {
-					seedHostedModels(t, f.db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+					enableInstanceSuperPlaneDefault(t)
 					node, err := models.FindCanvasNode(f.db, consumer.ID, reviewRequestAgentNodeID)
 					require.NoError(t, err)
 					config := node.Configuration.Data()
@@ -716,6 +729,9 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.NoError(t, pulls.RefreshReviewCheck(core.IntegrationHookContext{Parameters: map[string]any{"key": records[0].Key}, Integration: integration, HTTP: host}))
 					require.NotEmpty(t, host.statuses)
 					require.Equal(t, "superplane/review-request", host.statuses[len(host.statuses)-1].GetContext())
+					if scenario == "concerning" {
+						require.Equal(t, f.workspaceRunURL(consumer, root.RunID), host.statuses[len(host.statuses)-1].GetTargetURL())
+					}
 					want := "pending"
 					switch scenario {
 					case "favorable", "favorable no candidates", "qualifying approval":

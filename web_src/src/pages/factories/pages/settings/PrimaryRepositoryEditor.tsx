@@ -43,6 +43,8 @@ type PrimaryRepositoryProps = {
   repositories: string[];
   repositoriesLoading: boolean;
   repositoriesError: boolean;
+  canGrantAccess: boolean;
+  retryRepositories: () => void;
   canUpdate: boolean;
 };
 
@@ -68,6 +70,8 @@ export function PrimaryRepositoryListItem(props: {
       repositories={props.choices.repositories}
       repositoriesLoading={props.choices.isLoading}
       repositoriesError={props.choices.isError}
+      canGrantAccess={props.choices.canGrantAccess}
+      retryRepositories={props.choices.retryRepositories}
       canUpdate={props.canUpdate}
     />
   );
@@ -279,6 +283,8 @@ function ChangePrimaryRepositoryDialog(props: PrimaryRepositoryProps & { draft: 
           connected={Boolean(props.integrationId)}
           loading={props.repositoriesLoading}
           error={props.repositoriesError}
+          canGrantAccess={props.canGrantAccess}
+          retryRepositories={props.retryRepositories}
           catalog={props.repositories}
           disabled={props.draft.disabled}
           onSelect={props.draft.chooseRepository}

@@ -1,6 +1,8 @@
 package organizations
 
 import (
+	"context"
+
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -33,7 +35,7 @@ func enableAllBYOKModelsByDefault(
 // enableAllConnectedBYOKModelsByDefault applies the default for every
 // connected provider without a saved list. Provider failures only skip the
 // default, so the caller can still list the models that are known.
-func enableAllConnectedBYOKModelsByDefault(tx *gorm.DB, reg *registry.Registry, orgID uuid.UUID) {
+func enableAllConnectedBYOKModelsByDefault(ctx context.Context, tx *gorm.DB, reg *registry.Registry, orgID uuid.UUID) {
 	for _, provider := range models.KnownHostedLLMProviders() {
 		logger := log.WithFields(log.Fields{"organization_id": orgID.String(), "provider": provider})
 		exists, err := models.OrganizationBYOKModelAllowlistExists(tx, orgID, provider)
@@ -54,7 +56,7 @@ func enableAllConnectedBYOKModelsByDefault(tx *gorm.DB, reg *registry.Registry, 
 			continue
 		}
 
-		candidates, err := listBYOKCandidateModels(tx, reg, integration)
+		candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration, "model")
 		if err != nil {
 			logger.WithError(err).Warn("list byok candidate models")
 			continue
