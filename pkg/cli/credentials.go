@@ -240,7 +240,7 @@ func saveCredentialFile(id, token string, replace bool) error {
 		return nil
 	}
 	// The pending exchange must survive a crash after the server rotates.
-	directory, err := os.Open(dir)
+	directory, err := os.OpenInRoot(filepath.Dir(dir), filepath.Base(dir))
 	if err != nil {
 		return err
 	}
