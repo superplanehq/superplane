@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -34,6 +36,35 @@ func (c ConfigContext) credentialType() string {
 }
 
 func (c ConfigContext) loadCredential() (string, error) {
+	record, err := c.loadCredentialRecord()
+	return record.AccessToken, err
+}
+
+type deviceCredentialRecord struct {
+	Installation     string                   `json:"installation"`
+	AccessToken      string                   `json:"access_token"`
+	RefreshToken     string                   `json:"refresh_token"`
+	AccessExpiresAt  time.Time                `json:"access_expires_at"`
+	RefreshExpiresAt time.Time                `json:"refresh_expires_at"`
+	Pending          *cliauth.RefreshExchange `json:"pending,omitempty"`
+}
+
+func (c ConfigContext) loadCredentialRecord() (deviceCredentialRecord, error) {
+	stored, err := c.readCredential()
+	if err != nil {
+		return deviceCredentialRecord{}, fmt.Errorf("could not read the local CLI credential: %w", err)
+	}
+	if c.credentialType() != deviceCredential || !strings.HasPrefix(stored, "{") {
+		return deviceCredentialRecord{AccessToken: stored}, nil
+	}
+	var record deviceCredentialRecord
+	if err := json.Unmarshal([]byte(stored), &record); err != nil || record.Installation != normalizeBaseURL(c.URL) {
+		return deviceCredentialRecord{}, errors.New("the saved CLI credential is invalid for this installation")
+	}
+	return record, nil
+}
+
+func (c ConfigContext) readCredential() (string, error) {
 	if c.CredentialID == "" {
 		return c.APIToken, nil
 	}
@@ -165,6 +196,10 @@ func credentialFile(id string) (string, error) {
 }
 
 func writeCredentialFile(id, token string) error {
+	return saveCredentialFile(id, token, false)
+}
+
+func saveCredentialFile(id, token string, replace bool) error {
 	path, err := credentialFile(id)
 	if err != nil {
 		return err
@@ -181,17 +216,35 @@ func writeCredentialFile(id, token string) error {
 		return fmt.Errorf("credential directory must be private")
 	}
 
-	// #nosec G304 -- path is a generated UUID beneath the private credential directory.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.CreateTemp(dir, ".credential-*")
 	if err != nil {
 		return fmt.Errorf("create private credential file: %w", err)
 	}
-	_, writeErr := io.WriteString(file, token)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		_ = os.Remove(path)
-		return fmt.Errorf("write private credential file: %w", err)
+	defer os.Remove(file.Name())
+	if _, err := io.WriteString(file, token); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write private credential: %w", err)
 	}
-	return nil
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return fmt.Errorf("sync private credential: %w", err)
+	}
+	if replace {
+		err = os.Rename(file.Name(), path)
+	} else {
+		err = os.Link(file.Name(), path)
+	}
+	if err != nil {
+		return fmt.Errorf("save private credential: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	// The pending exchange must survive a crash after the server rotates.
+	directory, err := os.OpenInRoot(filepath.Dir(dir), filepath.Base(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }
 
 func updateAuthConfig(ctx context.Context, update func(*viper.Viper) error) error {
