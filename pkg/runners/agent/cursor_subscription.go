@@ -151,9 +151,25 @@ func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upst
 		w.WriteHeader(status)
 		return
 	}
+	// Match the runner API timeout without applying it to the open stream.
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
 	status = http.StatusBadGateway
-	defer func() { q.finish(stream, status) }()
+	defer func() {
+		// The deadline can also expire while the proxy copies the response body.
+		if ctx.Err() == context.DeadlineExceeded {
+			status = http.StatusGatewayTimeout
+		}
+		q.finish(stream, status)
+	}()
 	proxy := *upstream
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if ctx.Err() == context.DeadlineExceeded {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		upstream.ErrorHandler(w, r, err)
+	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if err := upstream.ModifyResponse(resp); err != nil {
 			return err
@@ -161,7 +177,7 @@ func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upst
 		status = resp.StatusCode
 		return nil
 	}
-	proxy.ServeHTTP(w, r)
+	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 func (q *cursorAppendQueue) open(id uuid.UUID) bool {

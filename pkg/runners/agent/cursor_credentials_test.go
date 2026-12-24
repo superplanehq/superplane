@@ -106,20 +106,7 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("stream did not open")
 	}
-	frame := func(seq byte) []byte {
-		field := func(n protowire.Number, b []byte) []byte {
-			return protowire.AppendBytes(protowire.AppendTag(nil, n, protowire.BytesType), b)
-		}
-		message := field(3, []byte{8, 1})
-		if seq == 0 {
-			message = field(1, append(field(9, field(1, []byte("model"))), field(25, []byte(id.String()))...))
-		}
-		body := append(field(1, hex.AppendEncode(nil, message)), field(2, stream[5:])...)
-		if seq > 0 {
-			body = append(body, 24, seq)
-		}
-		return body
-	}
+	frame := func(seq byte) []byte { return cursorAppendFrame(id, seq) }
 	later := make(chan int, 1)
 	go func() { later <- send(ctx, cursor.Bidi, frame(2)) }()
 	select {
@@ -145,6 +132,83 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 	require.Equal(t, 429, send(ctx, cursor.Bidi, frame(4)), "a later append must preserve the upstream failure")
 	require.EqualValues(t, 3, <-received)
 	require.Empty(t, received)
+}
+
+func TestCursorProxyTimesOutStalledAppend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		forwarded := make(chan string, 8)
+		a := &Agent{
+			Config: Config{BaseURL: "http://runner-api.test", TaskIsolation: &TaskIsolation{}},
+			HTTP: &http.Client{Transport: cursorTestTransport(func(r *http.Request) (*http.Response, error) {
+				forwarded <- r.URL.Path
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})},
+		}
+		proxy, err := a.startCursorProxy(&api.RunnerAccessToken{CursorSubscriptionToken: "grant", ExpiresAt: time.Now().Add(time.Minute)})
+		require.NoError(t, err)
+		defer proxy.close()
+		var session struct{ Credential string }
+		require.NoError(t, json.Unmarshal([]byte(proxy.url), &session))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		send := func(path string, body []byte) <-chan int {
+			result := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+session.Credential)
+				response := httptest.NewRecorder()
+				proxy.server.Handler.ServeHTTP(response, req)
+				result <- response.Code
+			}()
+			return result
+		}
+		id := uuid.New()
+		stream := send(cursor.Stream, cursor.StreamBody(id))
+		synctest.Wait()
+		require.Len(t, forwarded, 1)
+		require.Equal(t, api.CursorSubscriptionPath+cursor.Stream, <-forwarded)
+		first := send(cursor.Bidi, cursorAppendFrame(id, 0))
+		synctest.Wait()
+		require.Len(t, forwarded, 1)
+		require.Equal(t, api.CursorSubscriptionPath+cursor.Bidi, <-forwarded)
+		queued := send(cursor.Bidi, cursorAppendFrame(id, 1))
+		synctest.Wait()
+
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		require.Len(t, first, 1, "the runner must time out without SDK cancellation")
+		require.Equal(t, http.StatusGatewayTimeout, <-first)
+		require.Len(t, queued, 1, "the timeout must release queued appends")
+		require.Equal(t, http.StatusGatewayTimeout, <-queued)
+		require.Empty(t, stream, "the append deadline must not close the stream")
+		retry := send(cursor.Bidi, cursorAppendFrame(id, 0))
+		synctest.Wait()
+		require.Len(t, retry, 1)
+		require.Equal(t, http.StatusGatewayTimeout, <-retry)
+		require.Empty(t, forwarded, "no queued or retried append should reach the API")
+	})
+}
+
+type cursorTestTransport func(*http.Request) (*http.Response, error)
+
+func (f cursorTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func cursorAppendFrame(id uuid.UUID, seq byte) []byte {
+	field := func(n protowire.Number, b []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, n, protowire.BytesType), b)
+	}
+	message := field(3, []byte{8, 1})
+	if seq == 0 {
+		message = field(1, append(field(9, field(1, []byte("model"))), field(25, []byte(id.String()))...))
+	}
+	body := append(field(1, hex.AppendEncode(nil, message)), field(2, cursor.StreamBody(id)[5:])...)
+	if seq > 0 {
+		body = append(body, 24, seq)
+	}
+	return body
 }
 
 func TestCursorExchangeReturnsOnlyRecoveryStatus(t *testing.T) {
