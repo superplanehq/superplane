@@ -10,11 +10,14 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 )
 
 func Test__ListLineRunnerModels__ClaudeLineUsesAnthropicBYOKAllowlist(t *testing.T) {
@@ -113,7 +116,7 @@ func Test__ListLineRunnerModels__CustomProviderUsesItsAllowlistOnOpenCode(t *tes
 	assert.False(t, usesHostedFunding)
 }
 
-func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
+func Test__ListLineRunnerModels__MixedLineOmitsOverridesWithoutACommonModel(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -131,7 +134,7 @@ func Test__ListLineRunnerModels__MixedLineUnionsProviders(t *testing.T) {
 
 	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"claude-sonnet-4-6", "gpt-5"}, ids)
+	assert.Empty(t, ids)
 	assert.False(t, usesHostedFunding)
 }
 
@@ -140,8 +143,8 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-haiku-4-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
 
 	hostedApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
 	byokApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "integration", "claude-opus-4-6")
@@ -151,8 +154,9 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	_, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
+	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-sonnet-4-6"}, ids)
 	assert.True(t, usesHostedFunding)
 }
 
@@ -326,13 +330,26 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
 	}, time.Now()))
 	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "sonnet[1m]")
-	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	const hostedModel = "hosted::openrouter::claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6")
+	script := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	require.NoError(t, script.SetColumnKey(db, stage.Key))
+	version := resetTestLiveVersion(t, script)
+	configuration := findIntakeNode(version.Nodes, "agent").Configuration
+	configuration["steps"] = []any{map[string]any{"type": "bash", "script": "true"}}
+	require.NoError(t, db.Model(version).UpdateColumn("nodes", version.Nodes).Error)
 
+	draft, err := factory.CreateWorkOrder(db, "Unassigned Claude draft", "", &r.User, []uuid.UUID{}, nil)
+	require.NoError(t, err)
 	response, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
-		FactoryId: factory.ID.String(), LineName: "ship",
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
 	})
 	require.NoError(t, err)
 	names := make(map[string]string, len(response.Models))
@@ -340,11 +357,31 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 		names[model.GetId()] = model.GetName()
 	}
 	assert.Equal(t, "Claude Sonnet 5 (1M context)", names["sonnet[1m]"])
+	assert.NotContains(t, names, hostedModel)
+	assert.False(t, response.GetUsesHostedFunding())
 	assert.Equal(t, []string{"low", "high"}, response.GetDefaultThinking().GetSupportedEffortLevels())
 	assert.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, response.GetThinkingByModel()["opus"].GetSupportedEffortLevels())
 	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
 	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
 	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
+	assignees, err := draft.ListAssignees(db)
+	require.NoError(t, err)
+	assert.Empty(t, assignees)
+
+	configuration[models.EnableReviewerField] = true
+	require.NoError(t, db.Model(version).UpdateColumn("nodes", version.Nodes).Error)
+	response, err = ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, response.Models)
+	assert.True(t, response.GetUsesHostedFunding())
+
+	_, err = DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(), Model: hostedModel,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
@@ -364,6 +401,39 @@ func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 	assert.False(t, usesHostedFunding)
+}
+
+func TestCustomStageRunnerModelCanBeListedAndDispatched(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	const model = "claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, model)
+	app := createLineAppWithRunner(t, r, workspace.ID, runnerOpenRouter, "hosted", model)
+	line, err := workspace.CreateLine(db, "QA", nil)
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	require.NoError(t, app.SetColumnKey(db, stage.Key))
+
+	orgID, factoryID, orderID := r.Organization.ID.String(), workspace.ID.String(), order.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{model}, codexLineModelIDs(catalog.Models))
+	result, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: model,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, model, result.Order.LineDispatches[0].Model)
 }
 
 func seedLineBYOKModels(t *testing.T, db *gorm.DB, orgID uuid.UUID, provider string, modelIDs ...string) {
