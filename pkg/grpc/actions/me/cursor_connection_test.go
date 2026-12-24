@@ -21,7 +21,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/encryption"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
@@ -95,7 +94,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	previousOutput := log.StandardLogger().Out
 	log.SetOutput(&logs)
 	defer log.SetOutput(previousOutput)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	// Hosted API containers can start sign-in without a writable temp directory.
 	t.Setenv("TMPDIR", "/dev/null")
 	var responses [2]*pb.StartCursorConnectionResponse
@@ -163,14 +162,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	status, err := replica.Describe(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ready", status.Status)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
-	status, err = replica.Describe(ctx)
-	require.NoError(t, err)
-	require.Equal(t, "ready", status.Status)
-	require.False(t, status.Available)
-	_, err = service.Start(ctx, encryptor, "")
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.True(t, status.Available)
 	for range 2 {
 		_, err = replica.Disconnect(ctx)
 		require.NoError(t, err)
@@ -191,7 +183,6 @@ func TestConcurrentCursorStartsSharePendingURLPoll(t *testing.T) {
 	ctx := meContext(r)
 	db := database.DB(ctx)
 	service := cursorFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	// An existing attempt makes both requests wait for the URL in PostgreSQL.
 	attempt, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
@@ -268,7 +259,6 @@ func TestCursorCancellationOnAnotherReplicaStopsTheProvider(t *testing.T) {
 	ctx := meContext(r)
 	service := cursorFixture(t)
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	attemptID := uuid.Must(uuid.NewV7()).String()
 	first, err := service.Start(ctx, r.Encryptor, attemptID)
 	require.NoError(t, err)
@@ -302,7 +292,6 @@ func TestCursorCancelCanTargetAnExistingServerIssuedAttempt(t *testing.T) {
 	ctx := meContext(r)
 	service := cursorFixture(t)
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 
 	// Before clients could supply IDs, the API generated a UUIDv4 for each attempt.
 	id := uuid.New()
@@ -350,7 +339,6 @@ func TestCursorAttemptIDCannotStartAfterCancellationOrExpiry(t *testing.T) {
 	ctx := meContext(r)
 	service := cursorFixture(t)
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 
 	canceledID := uuid.Must(uuid.NewV7()).String()
 	status, err := service.Cancel(ctx, canceledID)
@@ -376,7 +364,6 @@ func TestCursorStartReturnsMatchingPendingAttemptAfterIDExpires(t *testing.T) {
 	r := support.Setup(t)
 	ctx := meContext(r)
 	service := cursorFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	now := time.Now()
 	id := cursorAttemptIDAt(now.Add(-10 * time.Minute))
 	deadline := now.Add(models.CursorAttemptLifetime).Truncate(time.Microsecond)
@@ -405,7 +392,6 @@ func TestCursorCancellationReservationsAreBounded(t *testing.T) {
 	r := support.Setup(t)
 	ctx := meContext(r)
 	service := cursorFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	db := database.DB(ctx)
 	ownerReservations := db.Table("cursor_login_attempt_ids").Where("organization_id = ? AND owner_user_id = ?", r.Organization.ID, r.User)
 	issued := time.Now().Add(-10 * time.Minute)
@@ -444,7 +430,6 @@ func TestCursorProviderFailuresAreBoundedAndSanitized(t *testing.T) {
 			ctx := meContext(r)
 			service := cursorFixture(t)
 			t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 			require.NoError(t, os.WriteFile(filepath.Join(service.sdkDirectory, "mode"), []byte(mode), 0600))
 			if mode == "missing" {
 				service.sdkDirectory = filepath.Join(service.sdkDirectory, "missing")
@@ -467,7 +452,6 @@ func TestCursorProviderFailuresAreBoundedAndSanitized(t *testing.T) {
 
 func TestCursorOperationsRequireAHumanMember(t *testing.T) {
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	service := cursorFixture(t)
 	apiKey, err := models.CreateAPIKey(database.DB(t.Context()), r.Organization.ID, "bot", nil, r.User, nil, nil)
 	require.NoError(t, err)
@@ -528,7 +512,6 @@ func TestCursorConnectionsAreIsolatedByOrganizationAndMember(t *testing.T) {
 	var contexts []context.Context
 	attemptID := uuid.Must(uuid.NewV7())
 	for _, organization := range []*models.Organization{r.Organization, secondOrganization} {
-		require.NoError(t, models.EnableExperimentalFeature(organization.ID, features.FeatureCursor))
 		for _, account := range []*models.Account{r.Account, secondAccount} {
 			member := r.UserModel
 			if organization.ID != r.Organization.ID || account.ID != r.Account.ID {

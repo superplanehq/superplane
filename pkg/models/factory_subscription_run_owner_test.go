@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -87,7 +86,6 @@ func TestCursorRoundRobinRejectsUnrelatedRunWithPriorAssignment(t *testing.T) {
 
 	// The same member connects Cursor, but the earlier run has no Cursor
 	// workspace trigger, linked task or intake.
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	now := time.Now()
 	login, started, err := models.BeginCursorLogin(db, orgID, owner, now)
 	require.NoError(t, err)

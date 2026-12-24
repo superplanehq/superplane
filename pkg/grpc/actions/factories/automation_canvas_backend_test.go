@@ -1257,7 +1257,6 @@ func TestCanvasAutomationPreservesNativeCursorModel(t *testing.T) {
 	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	const model = "claude-opus-4.6"
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{
 		ID: model, Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}},
@@ -1303,9 +1302,9 @@ func TestCanvasAutomationPreservesNativeCursorModel(t *testing.T) {
 
 func TestCanvasAutomationPreservesNativeCursorModelInConfiguration(t *testing.T) {
 	f := newConfigurationLifecycleFixture(t)
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	db := database.DB(t.Context())
 	orgID := f.r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	const model = "anthropic/claude-opus-4.6"
 	connectCursorForTest(t, db, orgID, f.r.User, cursor.Model{ID: model, Default: true})
 	_, _, err := SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, orgID.String(), f.factory.ID.String(), modelSourceCursorSubscription, "", "", "", f.r.User.String())

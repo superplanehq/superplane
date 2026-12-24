@@ -1,5 +1,3 @@
-import { useSubscriptionAccessBlock } from "./subscriptions/subscriptionActionContext";
-import { ClaudeSubscriptionAccessNotice } from "./subscriptions/ClaudeSubscriptionAccessNotice";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -40,15 +38,8 @@ interface WorkOrderAssigneePickerProps {
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
   const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
-  const accessBlock = useSubscriptionAccessBlock(subscription);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
-  if (accessBlock)
-    return (
-      <div className="p-3">
-        <ClaudeSubscriptionAccessNotice {...accessBlock} />
-      </div>
-    );
   if (factoryId && subscription)
     return <ScopedWorkOrderAssigneePicker {...props} orderId={props.orderId ?? task.orderId} factoryId={factoryId} />;
   return <OwnerPickerOptions {...props} />;

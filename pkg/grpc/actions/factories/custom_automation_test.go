@@ -1092,7 +1092,7 @@ func TestCursorCustomAutomationValidatesAndRestoresOwnerVariant(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	orgID := r.Organization.ID
 	owner := support.CreateUser(t, r, orgID)
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	connectCursorForTest(t, db, orgID, owner.ID, cursor.Model{ID: "composer", Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}}})
 	integrationID := createReadyOnboardingIntegration(t, orgID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID, AgentHarness: proto.String(models.FactoryOnboardingAgentHarnessCursor),
@@ -1132,10 +1132,6 @@ func TestCursorCustomAutomationValidatesAndRestoresOwnerVariant(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, doc.Agent)
 	require.Equal(t, "fast=true", doc.Agent.CursorVariant)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
-	_, err = service.Validate(ctx, placement, exported.YAML)
-	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
 }
 
 func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {

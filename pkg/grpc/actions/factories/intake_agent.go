@@ -95,13 +95,6 @@ func defaultIntakeAgentModel(component string) string {
 	return intakeAgentSpecs[index].model
 }
 
-func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
-	if a.subscription() && a.Component == models.CursorRunnerComponent {
-		return models.CheckCursorFeature(tx, factory.OrganizationID)
-	}
-	return nil
-}
-
 func (a *intakeAgent) subscription() bool {
 	if a == nil {
 		return false

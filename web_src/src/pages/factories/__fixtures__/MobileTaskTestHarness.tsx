@@ -11,7 +11,6 @@ import { TooltipProvider } from "@/ui/tooltip";
 
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { MobileTaskDetailPage } from "../mobile/MobileTaskDetailPage";
-import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import {
   PRIMARY_FACTORY_ID,
   PRIMARY_FACTORY_KEY,
@@ -23,13 +22,11 @@ export function MobileTaskTestHarness({
   entry,
   factory,
   billing,
-  cursorAccess,
   invalidCursorDefault,
 }: {
   entry: string | { pathname: string; search?: string; state?: unknown };
   factory: FactoriesFactory;
   billing?: OrganizationsDescribeOrganizationBillingResponse;
-  cursorAccess: boolean;
   invalidCursorDefault: boolean;
 }) {
   const [client] = useState(() => {
@@ -61,14 +58,12 @@ export function MobileTaskTestHarness({
                 openCreateWorkOrder: vi.fn(),
               }}
             >
-              <CursorSubscriptionAccessContext.Provider value={{ enabled: cursorAccess }}>
-                <TestLineSwitch />
-                <TestDefaultsSave />
-                <Routes>
-                  <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
-                  <Route path="/org-1/workspaces/:factoryKey" element={<LocationProbe />} />
-                </Routes>
-              </CursorSubscriptionAccessContext.Provider>
+              <TestLineSwitch />
+              <TestDefaultsSave />
+              <Routes>
+                <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
+                <Route path="/org-1/workspaces/:factoryKey" element={<LocationProbe />} />
+              </Routes>
             </FactoriesLayoutContext.Provider>
           </MemoryRouter>
         </TooltipProvider>

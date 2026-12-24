@@ -80,9 +80,6 @@ func claimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID, initialCre
 		if _, err := ActiveCursorMember(tx, orgID, ownerID); err != nil {
 			return err
 		}
-		if err := RequireCursorAdmission(tx, orgID); err != nil {
-			return err
-		}
 		var err error
 		c, err = FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), orgID, ownerID)
 		if err != nil {

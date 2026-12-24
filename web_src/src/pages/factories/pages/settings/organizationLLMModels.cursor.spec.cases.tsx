@@ -8,13 +8,12 @@ import {
   meStartCursorConnection,
   meRefreshCursorModels,
   organizationsListSelectableLlmModels,
-  organizationsDescribeOrganizationWorkspaceUsage,
   factoriesListFactoryCursorUsage,
   factoriesListFactoryOwnerEligibility,
   type FactoriesListFactoryLlmModelsResponse,
 } from "@/api-client";
 import { usersListUsers } from "@/api-client/sdk.gen";
-import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
+import { renderPage } from "./organizationLLMModels.spec.render";
 import { organizationKeys } from "@/hooks/useOrganizationData";
 import { cursorPendingSignInCases, cursorSetupCases } from "./organizationLLMModels.cursorSetup.spec.cases";
 
@@ -31,34 +30,11 @@ export function mockWorkspaceMembers() {
     } as never);
 }
 
-async function retryRevokedCancellation(
-  releaseStart: () => void,
-  user: ReturnType<typeof userEvent.setup>,
-  recoverAccess: () => void,
-) {
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(meCancelCursorConnection).not.toHaveBeenCalled();
-  releaseStart();
-  const retry = await screen.findByRole("button", { name: "Retry cancellation" });
-  expect(meCancelCursorConnection).toHaveBeenCalledTimes(1);
-  recoverAccess();
-  await user.click(screen.getByRole("button", { name: "Change model source" }));
-  expect(screen.getByRole("button", { name: "Select Grok Build subscriptions" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "Select ChatGPT subscriptions" }));
-  expect(screen.getByRole("button", { name: "Switch to Codex" })).toBeVisible();
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  await user.click(retry);
-  await waitFor(() => expect(retry).not.toBeInTheDocument());
-}
-
 export function cursorPolicyCases(
   saveModels: ReturnType<typeof vi.fn>,
   policies: Record<string, FactoriesListFactoryLlmModelsResponse>,
-  enableCursor: () => void,
 ) {
   it("groups Grok Build models and saves each Auto permission independently", async () => {
-    enableCursor();
     const parent = [
       { id: "auto-smart", name: "Auto" },
       { id: "claude-opus-5", name: "Claude Opus 5" },
@@ -86,24 +62,18 @@ export function cursorPolicyCases(
   });
 }
 
-export function cursorSourceCases(
-  switchSource: ReturnType<typeof vi.fn>,
-  saveAssignment: ReturnType<typeof vi.fn>,
-  setCursorEnabled: (enabled: boolean) => void,
-) {
-  const enableCursor = () => setCursorEnabled(true);
-  cursorOwnerStatusCases(enableCursor);
-  cursorAssignmentCases(enableCursor, saveAssignment, switchSource);
-  cursorSourceSwitchCases(enableCursor, switchSource);
-  cursorSignInCancellationCases(enableCursor, setCursorEnabled);
-  cursorSetupCases(enableCursor, setCursorEnabled);
-  cursorPendingSignInCases(enableCursor);
+export function cursorSourceCases(switchSource: ReturnType<typeof vi.fn>, saveAssignment: ReturnType<typeof vi.fn>) {
+  cursorOwnerStatusCases();
+  cursorAssignmentCases(saveAssignment, switchSource);
+  cursorSourceSwitchCases(switchSource);
+  cursorSignInCancellationCases();
+  cursorSetupCases();
+  cursorPendingSignInCases();
   cursorSwitchAwayCases(switchSource);
 }
 
-function cursorOwnerStatusCases(enableCursor: () => void) {
+function cursorOwnerStatusCases() {
   it("identifies a configured default owner without a ready connection", async () => {
-    enableCursor();
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, {
       subscriptionProvider: "cursor",
       codexDefaultOwnerId: "other",
@@ -113,7 +83,6 @@ function cursorOwnerStatusCases(enableCursor: () => void) {
   });
 
   it("asks for a replacement when the default owner has left", async () => {
-    enableCursor();
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, {
       subscriptionProvider: "cursor",
       codexDefaultOwnerId: "former",
@@ -122,7 +91,6 @@ function cursorOwnerStatusCases(enableCursor: () => void) {
   });
 
   it("reuses a recent roster and checks membership when the owner status is refreshed", async () => {
-    enableCursor();
     const client = new QueryClient();
     client.setQueryData(organizationKeys.users("org-1"), {
       users: [{ metadata: { id: "other" }, spec: { displayName: "Other member" } }],
@@ -142,7 +110,6 @@ function cursorOwnerStatusCases(enableCursor: () => void) {
   });
 
   it("warns when the connected default owner has no usable models", async () => {
-    enableCursor();
     vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
       data: { members: [{ userId: "me", displayName: "Current member" }] },
     } as never);
@@ -165,7 +132,6 @@ function cursorOwnerStatusCases(enableCursor: () => void) {
   });
 
   it("refreshes the owner connection and eligibility after changes in another session", async () => {
-    enableCursor();
     let connected = true;
     focusManager.setFocused(false);
     vi.mocked(factoriesListFactoryCursorUsage).mockImplementation(
@@ -207,13 +173,8 @@ function cursorOwnerStatusCases(enableCursor: () => void) {
   });
 }
 
-function cursorAssignmentCases(
-  enableCursor: () => void,
-  saveAssignment: ReturnType<typeof vi.fn>,
-  switchSource: ReturnType<typeof vi.fn>,
-) {
+function cursorAssignmentCases(saveAssignment: ReturnType<typeof vi.fn>, switchSource: ReturnType<typeof vi.fn>) {
   it("checks the roster again before saying a default owner has left", async () => {
-    enableCursor();
     const client = new QueryClient();
     client.setQueryData(organizationKeys.users("org-1"), { users: [] });
     let releaseRoster = () => {};
@@ -248,7 +209,6 @@ function cursorAssignmentCases(
   });
 
   it("shows the current plan balance for each connected Grok Build member with round robin off", async () => {
-    enableCursor();
     const planPeriodEnd = new Date(Date.now() + 3600000).toISOString();
     const expired = new Date(Date.now() - 3600000).toISOString();
     vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
@@ -287,7 +247,6 @@ function cursorAssignmentCases(
   });
 
   it("saves a rotation of eligible Grok Build members without changing the default owner", async () => {
-    enableCursor();
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, {
       subscriptionProvider: "cursor",
       codexDefaultOwnerId: "other",
@@ -309,11 +268,8 @@ function cursorAssignmentCases(
   });
 }
 
-function cursorSourceSwitchCases(enableCursor: () => void, switchSource: ReturnType<typeof vi.fn>) {
-  it("switches to Grok Build without opt-in when there is no hosted default", async () => {
-    vi.mocked(organizationsDescribeOrganizationWorkspaceUsage).mockResolvedValue({
-      data: { selfHosted: true },
-    } as never);
+function cursorSourceSwitchCases(switchSource: ReturnType<typeof vi.fn>) {
+  it("switches to Grok Build with a hosted default", async () => {
     vi.mocked(factoriesListFactoryOwnerEligibility).mockImplementation(
       async (options) =>
         ({
@@ -345,7 +301,6 @@ function cursorSourceSwitchCases(enableCursor: () => void, switchSource: ReturnT
   });
 
   it("refreshes a connected member’s missing catalog and still waits for switch confirmation", async () => {
-    enableCursor();
     let refreshed = false;
     vi.mocked(meDescribeCursorConnection).mockResolvedValue({
       data: { connection: { status: "ready", available: true } },
@@ -381,11 +336,10 @@ function cursorSourceSwitchCases(enableCursor: () => void, switchSource: ReturnT
   });
 }
 
-function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnabled: (enabled: boolean) => void) {
-  it.each(["back", "close", "revocation", "lost response", "unmount", "unmount during reconciliation"])(
+function cursorSignInCancellationCases() {
+  it.each(["back", "close", "lost response", "unmount", "unmount during reconciliation"])(
     "cancels a Grok Build sign-in started by the switch on %s",
     async (action) => {
-      enableCursor();
       const openTab = vi
         .spyOn(window, "open")
         .mockImplementation(() => null)
@@ -418,7 +372,7 @@ function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnable
       });
       vi.mocked(meStartCursorConnection).mockImplementation(async (options) => {
         attemptId = options?.body?.attemptId;
-        if (action === "revocation" || action === "unmount") await startGate;
+        if (action === "unmount") await startGate;
         if (action === "lost response" || action === "unmount during reconciliation") {
           throw new TypeError("Connection lost");
         }
@@ -437,23 +391,8 @@ function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnable
       await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
       await user.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
       await waitFor(() => expect(attemptId).toBeDefined());
-      const cancelCalls = action === "revocation" ? [attemptId, attemptId] : [attemptId];
-      if (action === "revocation") {
-        vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
-          data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] },
-        } as never);
-        act(() => client.setQueryData(["cursor-connection", "org-1", "me"], { status: "ready", available: true }));
-        await screen.findByText("Waiting for Grok Build sign-in to finish…");
-        expect(screen.getByRole("heading", { name: "Connect Grok Build" })).toBeVisible();
-        vi.mocked(meCancelCursorConnection).mockRejectedValueOnce(new TypeError("Connection lost"));
-        setCursorEnabled(false);
-        view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
-        await retryRevokedCancellation(releaseStart, user, () => {
-          setCursorEnabled(true);
-          view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
-        });
-        expect(openTab).not.toHaveBeenCalled();
-      } else if (action.startsWith("unmount")) {
+      const cancelCalls = [attemptId];
+      if (action.startsWith("unmount")) {
         if (action === "unmount during reconciliation") await waitFor(() => expect(reconciling).toBe(true));
         view.unmount();
         await act(async () => releaseStart());
@@ -474,11 +413,10 @@ function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnable
 }
 
 function cursorSwitchAwayCases(switchSource: ReturnType<typeof vi.fn>) {
-  it("keeps switch-away available when the Grok Build flag is off", async () => {
+  it("switches from Grok Build to SuperPlane", async () => {
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor" });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    expect(screen.queryByText("Grok Build subscriptions", { selector: "h3" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
     await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
     expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });

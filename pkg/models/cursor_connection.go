@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -20,7 +19,6 @@ const (
 )
 
 var (
-	ErrCursorFeatureDisabled  = newSubscriptionAdmissionError("Grok Build is disabled for this organization")
 	ErrCursorMemberIneligible = errors.New("Grok Build requires an active member with a usable account")
 	ErrCursorAttemptStale     = errors.New("Grok Build sign-in attempt is no longer active")
 	ErrCursorAttemptIDExpired = errors.New("Grok Build sign-in attempt ID expired")
@@ -29,7 +27,7 @@ var (
 )
 
 // CursorConnection belongs to one organization member. Before using its
-// credential, call ActiveCursorMember and RequireCursorAdmission in a transaction.
+// credential, call ActiveCursorMember in a transaction.
 type CursorConnection struct {
 	ID                     uuid.UUID
 	OrganizationID         uuid.UUID
@@ -71,30 +69,6 @@ func (c *CursorConnection) Status(now time.Time) string {
 	return "ready"
 }
 
-// RequireCursorAdmission is the shared guard for new sign-ins, switches into
-// Cursor, and new runs. Cleanup and historical reads must not use this guard.
-// Call inside a transaction to serialize admission with feature changes.
-func RequireCursorAdmission(tx *gorm.DB, organizationID uuid.UUID) error {
-	return CheckCursorFeature(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
-}
-
-// CheckCursorFeature also supports read-only automation previews.
-func CheckCursorFeature(tx *gorm.DB, organizationID uuid.UUID) error {
-	enabled, err := CursorSubscriptionAvailable(tx, organizationID)
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrCursorFeatureDisabled
-	}
-	return nil
-}
-
-// CursorSubscriptionAvailable allows access without opt-in when the installation has no hosted default.
-func CursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
-	return subscriptionAvailable(tx, organizationID, features.FeatureCursor)
-}
-
 // ActiveCursorMember locks account, organization, then membership to match
 // account deletion and member removal. Account blocking locks the account first.
 // Call inside a transaction; the membership lock also serializes first starts.
@@ -102,10 +76,12 @@ func ActiveCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID) (*User, e
 	return activeCursorMember(tx, organizationID, userID, "UPDATE")
 }
 
-// CheckCursorMemberForRead checks member and account eligibility without row locks.
-// The caller must also check the organization in the same read snapshot.
+// CheckCursorMemberForRead checks member, account, and organization eligibility without row locks.
 func CheckCursorMemberForRead(tx *gorm.DB, organizationID, userID uuid.UUID) error {
-	_, err := activeCursorMember(tx, organizationID, userID, "")
+	if _, err := activeCursorMember(tx, organizationID, userID, ""); err != nil {
+		return err
+	}
+	_, err := FindOrganizationByIDInTransaction(tx, organizationID.String())
 	return err
 }
 
@@ -127,9 +103,6 @@ func BeginCursorLoginWithAttemptID(tx *gorm.DB, organizationID, ownerID, attempt
 	started := false
 	err := tx.Transaction(func(tx *gorm.DB) error {
 		if _, err := ActiveCursorMember(tx, organizationID, ownerID); err != nil {
-			return err
-		}
-		if err := RequireCursorAdmission(tx, organizationID); err != nil {
 			return err
 		}
 		var err error
@@ -233,15 +206,6 @@ func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 	return tx.Model(&CursorConnection{}).Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID).Updates(cursorDisconnectUpdates(now)).Error
 }
 
-func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
-	if err != nil || enabled {
-		return enabled, err
-	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
-	return err == nil && !defaultModel.IsSet(), err
-}
-
 func cursorAttemptIDExpiry(tx *gorm.DB, attemptID uuid.UUID) (time.Time, time.Time, error) {
 	if attemptID.Version() != 7 || attemptID.Variant() != uuid.RFC4122 {
 		return time.Time{}, time.Time{}, ErrCursorAttemptStale
@@ -331,9 +295,6 @@ func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, memberLoc
 func (c *CursorConnection) withAdmission(tx *gorm.DB, apply func(*gorm.DB) error) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
 		if _, err := ActiveCursorMember(tx, c.OrganizationID, c.OwnerUserID); err != nil {
-			return err
-		}
-		if err := RequireCursorAdmission(tx, c.OrganizationID); err != nil {
 			return err
 		}
 		return apply(tx)

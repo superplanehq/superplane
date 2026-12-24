@@ -1,4 +1,3 @@
-import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -76,11 +75,7 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
   };
 }
 
-function switchFromSource(
-  selection: ReturnType<typeof useCommittedModelSource>,
-  cursorEnabled: boolean,
-): LLMModelsSwitchSource {
-  if (selection.source === "cursor-subscription" && !cursorEnabled) return "unavailable";
+function switchFromSource(selection: ReturnType<typeof useCommittedModelSource>): LLMModelsSwitchSource {
   if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
   return selection.source;
 }
@@ -94,16 +89,13 @@ export function useWorkspaceModelSettings() {
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
-  const cursorAccess = useCursorSubscriptionAccess(organizationId);
   const subscription = {
     offered: canRead,
-    cursorEnabled: cursorAccess.enabled === true,
   };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
-    cursorAccess.enabled,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
@@ -150,8 +142,7 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
-    sourceAccess: selection.source === "cursor-subscription" ? cursorAccess : undefined,
-    switchFrom: switchFromSource(selection, subscription.cursorEnabled),
+    switchFrom: switchFromSource(selection),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
