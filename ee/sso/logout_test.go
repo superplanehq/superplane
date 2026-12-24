@@ -62,6 +62,16 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 		"renewable": true, "session_started_at": time.Now().Add(-authentication.AccountSessionMaxAge() - time.Hour),
 	}).Error)
 	requireCLIMembership(t, f, cliRequest)
+	conn.Enforcement, conn.AllowOwnerBypass = models.SSOEnforcementRequired, false
+	require.NoError(t, conn.Save(db))
+	current := f.service.Now
+	adapterClock := f.service.adapter.Now
+	f.service.Now = func() time.Time { return time.Now().Add(time.Duration(conn.MaxSessionAgeSeconds+1) * time.Second) }
+	f.service.adapter.Now = f.service.Now
+	_, expired := middleware.IsCLISSORequired(resolveCLIMembership(f, cliRequest))
+	require.True(t, expired, "renewed CLI access must not extend the original SSO proof")
+	f.service.Now = current
+	f.service.adapter.Now = adapterClock
 
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
 	require.True(t, ok)
