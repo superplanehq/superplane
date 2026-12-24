@@ -21,7 +21,6 @@ import { deliveryCount, velocityTotals } from "./velocityReport";
 
 type Delivery = ReturnType<typeof deliveryMetrics>;
 const card = cn(factoryCardClassName, "flex min-w-0 flex-col px-5 pt-4 pb-3");
-const caption = "mt-auto border-t border-border pt-3 text-xs text-muted-foreground";
 
 function previewQuality(data: Delivery) {
   const { reviewed, accepted, changes, reopened, reverted, merged } = data;
@@ -50,7 +49,7 @@ function previewQuality(data: Delivery) {
 
 type QualityRow = { label: string; icon: LucideIcon; value: string; detail: string };
 
-function DeliveryQuality({ rows, note }: { rows: QualityRow[]; note: string }) {
+function DeliveryQuality({ rows }: { rows: QualityRow[] }) {
   return (
     <section className={card}>
       <h2 className="text-sm font-semibold">Delivery quality</h2>
@@ -68,7 +67,6 @@ function DeliveryQuality({ rows, note }: { rows: QualityRow[]; note: string }) {
           </div>
         ))}
       </dl>
-      <p className={caption}>{note}</p>
     </section>
   );
 }
@@ -93,7 +91,7 @@ function previewPullRequests(data: Delivery) {
 
 type PullRequestRow = { label: string; icon: LucideIcon; workspace: string; imported: string };
 
-function PullRequestDelivery({ rows, note }: { rows: PullRequestRow[]; note: string }) {
+function PullRequestDelivery({ rows }: { rows: PullRequestRow[] }) {
   return (
     <section className={card}>
       <h2 className="text-sm font-semibold">Pull request delivery</h2>
@@ -124,7 +122,6 @@ function PullRequestDelivery({ rows, note }: { rows: PullRequestRow[]; note: str
           ))}
         </tbody>
       </table>
-      <p className={caption}>{note}</p>
     </section>
   );
 }
@@ -137,16 +134,8 @@ export function VelocityDelivery({ report }: { report: MetricsReport }) {
   if (!hasRequests && !data.reviewed && !data.reopened) return null;
   return (
     <div className={cn("grid min-w-0 gap-4", hasRequests && "lg:grid-cols-2")}>
-      <DeliveryQuality
-        rows={previewQuality(data)}
-        note="First-pass acceptance counts tasks approved at the first review. Reverts use PRs merged in this period through the end date."
-      />
-      {hasRequests && (
-        <PullRequestDelivery
-          rows={previewPullRequests(data)}
-          note="PRs are grouped by where they originated. Review time runs from opening to the first human review."
-        />
-      )}
+      <DeliveryQuality rows={previewQuality(data)} />
+      {hasRequests && <PullRequestDelivery rows={previewPullRequests(data)} />}
     </div>
   );
 }
@@ -178,12 +167,7 @@ function TrackedPullRequests({ current }: { current: FactoriesFactoryMetricVeloc
     workspace: formatCount(current.workspace?.[key] ?? 0),
     imported: formatCount(current.imported?.[key] ?? 0),
   }));
-  return (
-    <PullRequestDelivery
-      rows={rows}
-      note="Linked counts PRs when SuperPlane first tracks them. Imported PRs are those that created a task."
-    />
-  );
+  return <PullRequestDelivery rows={rows} />;
 }
 
 export function RecordedVelocityDelivery({ current }: { current: FactoriesFactoryMetricVelocityPeriod }) {
@@ -206,10 +190,7 @@ export function RecordedVelocityDelivery({ current }: { current: FactoriesFactor
   ];
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-      <DeliveryQuality
-        rows={rows}
-        note="Completion rate is the percentage of closed tasks that finished successfully. It excludes archived tasks."
-      />
+      <DeliveryQuality rows={rows} />
       <TrackedPullRequests current={current} />
     </div>
   );

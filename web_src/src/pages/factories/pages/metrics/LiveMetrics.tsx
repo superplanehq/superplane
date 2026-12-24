@@ -14,7 +14,7 @@ import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import { EmptyMetrics, MetricsComparison, MetricsLayout } from "./MetricsLayout";
+import { EmptyMetrics, MetricsLayout } from "./MetricsLayout";
 import { offsetDay } from "./metricsReport";
 import { HealthPanels } from "./HealthPanels";
 import { SpendPanels } from "./SpendPanels";
@@ -122,23 +122,13 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
   const active = report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current);
   if (!active) return <EmptyMetrics />;
 
-  const days = report.previous?.days ?? [];
-  const start = days[0]?.date;
-  const end = days.at(-1)?.date;
-  return (
-    <>
-      {report.view === "velocity" && (
-        <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />
-      )}
-      {report.view === "health" && (
-        <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} />
-      )}
-      {report.view === "spend" && (
-        <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />
-      )}
-      {start && end && <MetricsComparison start={start} end={end} />}
-    </>
-  );
+  if (report.view === "velocity") {
+    return <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
+  }
+  if (report.view === "health") {
+    return <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} />;
+  }
+  return <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
 }
 
 export function LiveMetrics() {

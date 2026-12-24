@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { EmptyMetrics, MetricsComparison, MetricsLayout } from "./MetricsLayout";
+import { EmptyMetrics, MetricsLayout } from "./MetricsLayout";
 import { useMetricsNavigation } from "./useMetricsNavigation";
 import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 
@@ -31,7 +31,6 @@ export function MetricsDashboard({ snapshot, sample = false }: { snapshot: Metri
             columns={columns}
             inspect={inspect}
           />
-          {previous && <MetricsComparison start={previous.start} end={previous.end} />}
         </>
       ) : (
         <EmptyMetrics />

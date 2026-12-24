@@ -45,14 +45,6 @@ export function MetricsLayout({
   );
 }
 
-export function MetricsComparison({ start, end }: { start: string; end: string }) {
-  return (
-    <p className="text-xs text-muted-foreground">
-      Changes compare with {dateLabel(start)} – {dateLabel(end, true)}.
-    </p>
-  );
-}
-
 export function EmptyMetrics() {
   return (
     <section className={cn(factoryCardClassName, "flex flex-col items-center gap-2 px-6 py-24 text-center")}>
