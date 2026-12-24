@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -14,9 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration/expressionvalidation"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -26,6 +29,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"gorm.io/datatypes"
@@ -891,10 +895,23 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	require.NoError(t, err)
 	automationID := created.GetCustomAutomation().GetAutomation().GetId()
 
-	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+	started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
 	})
 	require.NoError(t, err)
+	var events []models.CanvasEvent
+	require.NoError(t, db.Where("workflow_id = ?", automationID).Find(&events).Error)
+	require.Len(t, events, 2)
+	// Read the response as JSON to verify the API field and its legacy counterpart.
+	receipt, err := protojson.Marshal(started)
+	require.NoError(t, err)
+	var runIDs struct {
+		RunID  string   `json:"runId"`
+		RunIDs []string `json:"runIds"`
+	}
+	require.NoError(t, json.Unmarshal(receipt, &runIDs))
+	require.ElementsMatch(t, []string{events[0].RunID.String(), events[1].RunID.String()}, runIDs.RunIDs)
+	require.Equal(t, runIDs.RunIDs[0], runIDs.RunID)
 
 	startedRepositories := func() []string {
 		var events []models.CanvasEvent
@@ -1054,7 +1071,6 @@ func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	subscription := true
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 
 	_, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(),
@@ -1066,6 +1082,60 @@ func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
 	})
 	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 	require.ErrorContains(t, err, "matching subscription")
+}
+
+func TestCursorCustomAutomationValidatesAndRestoresOwnerVariant(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	orgID := r.Organization.ID
+	owner := support.CreateUser(t, r, orgID)
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	connectCursorForTest(t, db, orgID, owner.ID, cursor.Model{ID: "composer", Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}}})
+	integrationID := createReadyOnboardingIntegration(t, orgID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID, AgentHarness: proto.String(models.FactoryOnboardingAgentHarnessCursor),
+		CodexSubscription: proto.Bool(true), MemberSubscriptionProvider: proto.String("cursor"), CodexDefaultOwnerID: proto.String(owner.ID.String())}))
+	r.Registry.Integrations["github"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})}})
+	deps := onboardingDeps(r)
+	agent := &pb.FactoryAppTemplateAgent{Component: models.CursorRunnerComponent, CredentialSource: runner.CredentialsSourceSubscription, Model: "composer", CursorVariant: "fast=true"}
+	created, err := CreateFactoryCustomAutomation(ctx, deps, orgID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), Name: "Review changes", Settings: &pb.FactoryCustomAutomation_Settings{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
+			Agent: agent, Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the pull request."}}}})
+	require.NoError(t, err)
+	id := created.GetCustomAutomation().GetAutomation().GetId()
+	describe := func() *pb.FactoryCustomAutomation_Settings {
+		result, err := DescribeFactoryCustomAutomation(ctx, orgID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id})
+		require.NoError(t, err)
+		return result.CustomAutomation.Settings
+	}
+	settings := describe()
+	require.Equal(t, "fast=true", settings.Agent.CursorVariant)
+	settings.Agent.CursorVariant = "fast=false"
+	update := &pb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id, Name: "Review", Settings: settings}
+	_, err = UpdateFactoryCustomAutomation(ctx, deps, orgID.String(), update)
+	require.Error(t, err)
+	update.Settings = describe()
+	require.Equal(t, "fast=true", update.Settings.Agent.CursorVariant)
+	update.Settings.Steps[0].Prompt = "Review the updated files."
+	_, err = UpdateFactoryCustomAutomation(ctx, deps, orgID.String(), update)
+	require.NoError(t, err)
+	require.Equal(t, "fast=true", describe().Agent.CursorVariant)
+	require.Nil(t, r.Registry.Actions[models.CursorRunnerComponent])
+
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	exported, err := service.Read(ctx, orgID, uuid.MustParse(id))
+	require.NoError(t, err)
+	placement := automations.Placement{OrganizationID: orgID, FactoryID: factory.ID, Stage: exported.Stage}
+	doc, err := service.Validate(ctx, placement, exported.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Equal(t, "fast=true", doc.Agent.CursorVariant)
+	support.SetHostedDefaultModel(t, "hosted-model")
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	_, err = service.Validate(ctx, placement, exported.YAML)
+	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
 }
 
 func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {
@@ -1213,24 +1283,26 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 		Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})},
 	})
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
-	anthropic := models.UsageProviderAnthropic
+	provider := models.UsageProviderOpenRouter
 	modelName := "claude-sonnet-4-6"
 	const selectedModel = "claude-opus-4-6"
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      anthropic,
+		Provider:      provider,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{modelName, selectedModel},
 	})
 	require.NoError(t, err)
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
-		DefaultHostedProvider: &anthropic,
+		DefaultHostedProvider: &provider,
 		DefaultHostedModel:    &modelName,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		db := database.DB(context.Background())
 		_, _ = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
-		_ = db.Where("provider = ?", anthropic).Delete(&models.HostedLLMProvider{}).Error
+		_ = db.Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error
 	})
 	ctx := onboardingContext(r)
 	deps := onboardingDeps(r)
@@ -1268,7 +1340,7 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 	node.StateReason = &reason
 	require.NoError(t, db.Save(node).Error)
 
-	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, anthropic, selectedModel)
+	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, provider, selectedModel)
 	_, err = UpdateFactoryCustomAutomation(ctx, deps, organizationID, &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId:    factory.ID.String(),
 		AutomationId: automationID,

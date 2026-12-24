@@ -110,12 +110,12 @@ func runnerArtifactKey(orderID uuid.UUID, artifact *models.FactoryWorkOrderArtif
 
 func runnerArtifactViewFrom(orderID uuid.UUID, artifact *models.FactoryWorkOrderArtifact, withContent bool) runnerArtifactView {
 	data := map[string]any{}
-	_ = json.Unmarshal(artifact.Data, &data)
+	_ = json.Unmarshal(artifact.ReadableData(), &data)
 	view := runnerArtifactView{
 		ID:        artifact.ID.String(),
 		Key:       runnerArtifactKey(orderID, artifact),
 		Type:      artifact.Type,
-		Title:     artifactTitle(artifact.Data),
+		Title:     runnerArtifactField(data, "title"),
 		URL:       runnerArtifactField(data, "url"),
 		CreatedAt: artifact.CreatedAt.UTC().Format(time.RFC3339),
 	}

@@ -160,9 +160,12 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	//
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
+	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:         context.Background(),
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            w.registry.HTTPContext(),
+		HTTP:            network,
+		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         w.baseURL,

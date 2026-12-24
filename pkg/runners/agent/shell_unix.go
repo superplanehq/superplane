@@ -53,9 +53,7 @@ func runHostShellDirectiveList(ctx context.Context, maxOut int, workDir string, 
 	// omit `--noediting`; readline editing is irrelevant on our PTY-driven line protocol anyway.
 	cmd := exec.Command(bash, "--norc", "--noprofile", "+m", "-i") // #nosec G204 -- the runner intentionally executes the configured shell.
 	cmd.Dir = workDir
-	if env != nil {
-		cmd.Env = env
-	}
+	applyCmdEnv(cmd, env, "")
 	return runShellPTYSession(ctx, maxOut, cmd, directives, live, resultHostPath)
 }
 
@@ -142,7 +140,11 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 	if len(directives) == 0 {
 		return 1, "", errEmptyCommands()
 	}
-	tmpRoot, err := os.MkdirTemp("", "runner-sh-*")
+	stagingDir := ""
+	if isolatedHost(ctx) != nil {
+		stagingDir = hostIsolationStagingDir
+	}
+	tmpRoot, err := os.MkdirTemp(stagingDir, "runner-sh-*")
 	if err != nil {
 		return 1, "", err
 	}
@@ -158,6 +160,11 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 	prepareTaskProcessGroup(cmd)
 	defer killTaskProcessGroup(cmd)
 	applyCmdEnv(cmd, env, resultHostPath)
+	cleanup, err := hostCommand(ctx, cmd, tmpRoot)
+	if err != nil {
+		return 1, "", err
+	}
+	defer cleanup()
 	max := maxOut
 	if max <= 0 {
 		max = 512 * 1024
@@ -212,6 +219,11 @@ type shellSession struct {
 }
 
 func (s *shellSession) appendOut(p []byte) {
+	// The log spool applies its own limits. Cutting live output here could
+	// leave part of a credential in the last line sent to the spool.
+	if s.live != nil && len(p) > 0 {
+		_, _ = s.live.Write(p)
+	}
 	if s.maxOut <= 0 || len(p) == 0 {
 		return
 	}
@@ -222,16 +234,9 @@ func (s *shellSession) appendOut(p []byte) {
 	if len(p) > room {
 		s.out.Write(p[:room])
 		s.out.WriteString("\n…(truncated)")
-		if s.live != nil {
-			_, _ = s.live.Write(p[:room])
-			_, _ = s.live.Write([]byte("\n…(truncated)\n"))
-		}
 		return
 	}
 	s.out.Write(p)
-	if s.live != nil {
-		_, _ = s.live.Write(p)
-	}
 }
 
 func (s *shellSession) push(b []byte) {
@@ -281,6 +286,25 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 	}
 
 	setResultEnv(shellCmd, resultHostPath)
+	var bundle string
+	if isolatedHost(ctx) != nil {
+		var err error
+		bundle, err = os.MkdirTemp(hostIsolationStagingDir, "sp-pty-")
+		if err != nil {
+			return 1, "", err
+		}
+		defer os.RemoveAll(bundle)
+		for i, directive := range directives {
+			if err := writePTYDirective(bundle, i, directive); err != nil {
+				return 1, "", err
+			}
+		}
+		cleanup, err := hostCommand(ctx, shellCmd, bundle)
+		if err != nil {
+			return 1, "", err
+		}
+		defer cleanup()
+	}
 
 	bootMarker := fmt.Sprintf("bootready-%d", time.Now().UnixNano())
 
@@ -351,11 +375,13 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 		sess.push(post)
 	}
 
-	tmpRoot, err := os.MkdirTemp("", "runner-sh-*")
-	if err != nil {
-		return 1, truncateString(sess.out.String(), max), err
+	if bundle == "" {
+		bundle, err = os.MkdirTemp("", "runner-sh-*")
+		if err != nil {
+			return 1, truncateString(sess.out.String(), max), err
+		}
+		defer os.RemoveAll(bundle)
 	}
-	defer func() { _ = os.RemoveAll(tmpRoot) }()
 
 	readerErr := make(chan error, 1)
 	go func() {
@@ -377,9 +403,11 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 	}()
 
 	for i, dir := range directives {
-		dPath := filepath.Join(tmpRoot, fmt.Sprintf("d%d.sh", i))
-		if err := os.WriteFile(dPath, []byte(wrapSourcedDirective(dir.Shell)+"\n"), 0600); err != nil {
-			return 1, truncateString(sess.out.String(), max), err
+		dPath := filepath.Join(bundle, fmt.Sprintf("d%d.sh", i))
+		if isolatedHost(ctx) == nil {
+			if err := writePTYDirective(bundle, i, dir); err != nil {
+				return 1, truncateString(sess.out.String(), max), err
+			}
 		}
 		commandStart := time.Now()
 		writeLiveLogCommandStart(sess.live, i, dir.Text, dir.Kind, dir.Preview, commandStart)
@@ -413,6 +441,11 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 	}
 
 	return 0, truncateString(sess.out.String(), max), nil
+}
+
+func writePTYDirective(bundle string, index int, directive shellDirective) error {
+	path := filepath.Join(bundle, fmt.Sprintf("d%d.sh", index))
+	return os.WriteFile(path, []byte(wrapSourcedDirective(directive.Shell)+"\n"), 0o600)
 }
 
 func consumeThroughFirstExactLine(data []byte, want string) int {

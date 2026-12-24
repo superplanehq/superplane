@@ -15,8 +15,6 @@ import {
 import { ModelSourceBody } from "./llmModelSourceBody";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
-import { organizationKeys } from "@/hooks/useOrganizationData";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaudeConnection";
 
@@ -28,19 +26,9 @@ vi.mock("@/api-client", () => ({
   meSubmitClaudeConnectionCode: vi.fn(),
 }));
 
-function renderPage(connection: MeClaudeConnection, enabled = true, hosted = true) {
+function renderPage(connection: MeClaudeConnection) {
   vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection } } as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  queryClient.setQueryData(organizationKeys.details("org-1"), {
-    spec: { enabledExperimentalFeatures: enabled ? ["claude_code_byos"] : [] },
-  });
-  queryClient.setQueryData(experimentalFeaturesKeys.registry(), {
-    features: [{ id: "claude_code_byos", released: false }],
-  });
-  queryClient.setQueryData(
-    ["organizations", "org-1", "workspace-usage", 30],
-    hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
-  );
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/org-1/workspaces/RF/settings/account/claude-code"]}>
@@ -48,7 +36,6 @@ function renderPage(connection: MeClaudeConnection, enabled = true, hosted = tru
           value={{ organizationId: "org-1", factoryId: "factory-1", factory: REFUND_FACTORY }}
         >
           <Routes>
-            <Route path="/:organizationId" element={<h1>Organization home</h1>} />
             <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
           </Routes>
         </FactorySettingsLayoutContext.Provider>
@@ -63,18 +50,12 @@ describe("Claude Code settings", () => {
     vi.mocked(meStartClaudeConnection).mockReset();
   });
 
-  it("redirects a deep link before loading a disabled account connection", async () => {
-    renderPage({ status: "ready", eligible: true }, false);
-    expect(await screen.findByRole("heading", { name: "Organization home" })).toBeInTheDocument();
-    expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
-  });
-
-  it("lets members manage their connection without opt-in when there is no hosted default", async () => {
-    renderPage({ status: "disconnected", eligible: true }, false, false);
+  it("loads the account connection from a direct link", async () => {
+    renderPage({ status: "disconnected", eligible: true });
     expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeEnabled();
   });
 
-  it("shows remaining subscription usage without model controls", async () => {
+  it("shows remaining subscription usage without a model refresh button", async () => {
     renderPage({
       status: "ready",
       eligible: true,
@@ -176,21 +157,6 @@ describe("Claude Code settings", () => {
     await waitFor(() => expect(result.current.query.data?.status).toBe("ready"), { timeout: 3500 });
   });
 
-  it("retries model discovery with the saved connection", async () => {
-    const refreshing = { status: "ready", eligible: true, activeTaskId: "refresh-task" };
-    vi.mocked(meStartClaudeConnection).mockResolvedValue({ data: { connection: refreshing } } as never);
-    renderPage({ status: "ready", eligible: true, error: "Claude Code could not load the available models." });
-
-    const refresh = await screen.findByRole("button", { name: "Refresh models" });
-    vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: refreshing } } as never);
-    await userEvent.setup().click(refresh);
-
-    expect(meStartClaudeConnection).toHaveBeenCalledTimes(1);
-    expect(meStartClaudeConnection).toHaveBeenCalledWith(expect.objectContaining({ body: { refreshCatalog: true } }));
-    expect(await screen.findByRole("button", { name: "Refreshing models..." })).toBeDisabled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("shows a connected subscription before Claude Code reports usage", async () => {
     renderPage({ status: "ready", eligible: true });
 
@@ -202,5 +168,6 @@ describe("Claude Code settings", () => {
 
     expect(await screen.findByText("Not connected")).toBeInTheDocument();
     expect(screen.queryByText(/No usage reported yet/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh models" })).not.toBeInTheDocument();
   });
 });

@@ -147,8 +147,12 @@ if (process.argv.includes("--input-format")) {
     const message = JSON.parse(line);
     if (message.type !== "control_request" || message.request.subtype !== "initialize") process.exit(3);
     setTimeout(() => console.log(JSON.stringify({type: "control_response", response: {subtype: "success", request_id: message.request_id,
-      response: {models: [{value: "default", displayName: "Default", resolvedModel: "claude-sonnet-5-5"},
-        {value: "sonnet", displayName: "Sonnet", resolvedModel: "claude-sonnet-5-5"}]}}})), 25);
+      response: {models: [
+        {value: "default", displayName: "Default", resolvedModel: "claude-sonnet-5-5", supportedEffortLevels: ["low", "high", "xhigh", "max"]},
+        {value: "sonnet", displayName: "Sonnet", resolvedModel: "claude-sonnet-5-5", supportedEffortLevels: ["low", "high", "xhigh", "max", "future-level", "high"]},
+        {value: "haiku", displayName: "Haiku", resolvedModel: "claude-haiku-4-5", supportsEffort: false},
+        {value: "opus", displayName: "Opus", resolvedModel: "claude-opus-5-5"},
+      ]}}})), 25);
   }).on("close", () => process.exit(1));
   return;
 }
@@ -199,7 +203,7 @@ type fakeClaudeServer struct {
 	acknowledged        []int
 	droppedCodeResponse bool
 	token               string
-	models              []map[string]string
+	models              json.RawMessage
 }
 
 func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
@@ -249,7 +253,7 @@ func (f *fakeClaudeServer) handler(t *testing.T) http.Handler {
 	mux.HandleFunc("/api/v1/runner/claude-subscription/checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token  string
-			Models []map[string]string
+			Models json.RawMessage
 		}
 		raw, _ := io.ReadAll(r.Body)
 		require.NoError(t, json.Unmarshal(raw, &body))
@@ -307,7 +311,12 @@ func TestClaudeSetupTokenLoginRetriesARejectedCodeThroughThePty(t *testing.T) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	assert.Equal(t, fakeToken, fake.token)
-	assert.Equal(t, []map[string]string{{"id": "sonnet", "displayName": "Claude Sonnet 5.5", "resolvedModel": "claude-sonnet-5-5"}}, fake.models)
+	assert.JSONEq(t, `[
+		{"id":"default","displayName":"Claude Sonnet 5.5 (default)","resolvedModel":"claude-sonnet-5-5","supportedEffortLevels":["low","high","xhigh","max"]},
+		{"id":"sonnet","displayName":"Claude Sonnet 5.5","resolvedModel":"claude-sonnet-5-5","supportedEffortLevels":["low","high","xhigh","max"]},
+		{"id":"haiku","displayName":"Claude Haiku 4.5","resolvedModel":"claude-haiku-4-5","supportedEffortLevels":[]},
+		{"id":"opus","displayName":"Claude Opus 5.5","resolvedModel":"claude-opus-5-5"}
+	]`, string(fake.models))
 	require.Len(t, fake.progress, 2)
 	assert.Equal(t, fixtureURL, fake.progress[0].AuthorizeURL)
 	assert.Empty(t, fake.progress[0].Error)

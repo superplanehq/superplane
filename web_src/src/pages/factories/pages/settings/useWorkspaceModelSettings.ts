@@ -1,4 +1,4 @@
-import { useClaudeSubscriptionAccess, useClaudeSubscriptionOptIn } from "@/hooks/useClaudeSubscriptionAccess";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -78,9 +78,9 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
 
 function switchFromSource(
   selection: ReturnType<typeof useCommittedModelSource>,
-  claudeEnabled: boolean,
+  cursorEnabled: boolean,
 ): LLMModelsSwitchSource {
-  if (selection.source === "claude-subscription" && !claudeEnabled) return "unavailable";
+  if (selection.source === "cursor-subscription" && !cursorEnabled) return "unavailable";
   if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
   return selection.source;
 }
@@ -94,20 +94,21 @@ export function useWorkspaceModelSettings() {
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
-  const access = useClaudeSubscriptionAccess(organizationId);
-  const optIn = useClaudeSubscriptionOptIn(organizationId);
-  const usesClaude = selection.source === "claude-subscription";
-  const subscription = { offered: canRead, claudeEnabled: optIn.enabled === true };
+  const cursorAccess = useCursorSubscriptionAccess(organizationId);
+  const subscription = {
+    offered: canRead,
+    cursorEnabled: cursorAccess.enabled === true,
+  };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
-    usesClaude ? access.enabled : optIn.enabled,
+    cursorAccess.enabled,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
     if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
-    if (target === "subscription" || target === "claude-subscription") {
+    if (isSubscriptionTarget(target)) {
       switcher.openDialog(target);
       return;
     }
@@ -149,8 +150,8 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
-    sourceStatus: selection.source === "claude-subscription" ? access.message : undefined,
-    switchFrom: switchFromSource(selection, access.enabled === true),
+    sourceAccess: selection.source === "cursor-subscription" ? cursorAccess : undefined,
+    switchFrom: switchFromSource(selection, subscription.cursorEnabled),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),

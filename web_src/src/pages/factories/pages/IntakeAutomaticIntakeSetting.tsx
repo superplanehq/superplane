@@ -6,10 +6,12 @@ export function IntakeAutomaticIntakeSetting({
   paused,
   disabled,
   onPausedChange,
+  help = "Changes apply immediately. Manual imports remain available.",
 }: {
   paused: boolean;
   disabled: boolean;
   onPausedChange: (paused: boolean) => Promise<void> | void;
+  help?: string;
 }) {
   const id = useId();
   return (
@@ -19,7 +21,7 @@ export function IntakeAutomaticIntakeSetting({
           Automatic task creation
         </Label>
         <p id={`${id}-help`} className="text-xs text-muted-foreground">
-          Changes apply immediately. Manual imports remain available.
+          {help}
         </p>
       </div>
       <Switch

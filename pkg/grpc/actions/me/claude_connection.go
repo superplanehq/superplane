@@ -42,10 +42,6 @@ func DescribeClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (
 			}
 			return err
 		}
-		eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
-		if err != nil {
-			return err
-		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
 		if errors.Is(err, models.ErrClaudeConnectionNotFound) {
 			connection = nil
@@ -148,9 +144,6 @@ func SubmitClaudeConnectionCode(ctx context.Context, encryptor crypto.Encryptor,
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeSubscriptionAccess(tx, orgID); err != nil {
-			return err
-		}
 		code, err := runner.NormalizeClaudeAuthorizeCode(rawCode)
 		if err != nil {
 			return grpcerrors.InvalidArgument(err, err.Error())
@@ -190,13 +183,8 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		return nil, err
 	}
 	var connection *models.FactoryClaudeConnection
-	var eligible bool
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveClaudeMember(tx, orgID, callerID); err != nil {
-			return err
-		}
-		eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
-		if err != nil {
 			return err
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
@@ -217,7 +205,7 @@ func CancelClaudeConnection(ctx context.Context, encryptor crypto.Encryptor) (*p
 		return nil, claudeErrorToStatus(err, "failed to cancel Claude sign-in")
 	}
 	_ = messages.PublishOrganizationClaudeConnectionUpdated(database.DB(ctx), orgID)
-	return &pb.CancelClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, eligible, time.Now())}, nil
+	return &pb.CancelClaudeConnectionResponse{Connection: SerializeClaudeConnection(connection, true, time.Now())}, nil
 }
 
 // DisconnectClaudeConnection removes the caller's token once active runs finish.
@@ -235,12 +223,6 @@ func DisconnectClaudeConnection(ctx context.Context, encryptor crypto.Encryptor)
 		eligible, err = models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactories)
 		if err != nil {
 			return err
-		}
-		if eligible {
-			eligible, err = models.ClaudeSubscriptionAvailable(tx, orgID)
-			if err != nil {
-				return err
-			}
 		}
 		connection, err = models.LockClaudeConnection(tx, orgID, callerID)
 		if errors.Is(err, models.ErrClaudeConnectionNotFound) {
@@ -275,6 +257,9 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 		view.Status = models.ClaudeConnectionStatusReconnectRequired
 	}
 	view.Error = connection.LoginError
+	if view.Error == "Claude Code could not load the available models. Refresh models to try again." {
+		view.Error = models.ClaudeCatalogLoadErrorMessage
+	}
 	view.AccountLabel = connection.AccountLabel
 	view.CodeSubmitted = connection.CodeSubmitted()
 	if connection.LoginTaskID != nil {
@@ -295,8 +280,9 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	if connection.CatalogLoadedAt != nil {
 		view.ModelsLoadedAt = timestamppb.New(*connection.CatalogLoadedAt)
 	}
-	view.ModelNames = make(map[string]string, len(connection.AvailableModels))
-	for _, model := range connection.AvailableModels {
+	choices := connection.CatalogModelChoices()
+	view.ModelNames = make(map[string]string, len(choices))
+	for _, model := range choices {
 		view.ModelNames[model.ID] = model.DisplayName
 	}
 	view.AuthorizeUrl = connection.AuthorizeURL
@@ -306,7 +292,7 @@ func SerializeClaudeConnection(connection *models.FactoryClaudeConnection, eligi
 	for _, window := range connection.UsageWindows {
 		view.Usage = append(view.Usage, actions.SerializeClaudeUsageWindow(window))
 	}
-	view.AvailableModels = actions.ClaudeModelIDs(connection.AvailableModels)
+	view.AvailableModels = actions.ClaudeModelIDs(choices)
 	return view
 }
 
@@ -412,7 +398,7 @@ func claudeErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerNoCreditMessage+" Add hosted credit to continue.")
 	case errors.Is(err, models.ErrClaudeConnectionNotReady), errors.Is(err, models.ErrClaudeConnectionActive), errors.Is(err, models.ErrClaudeConnectionUnavailable):
 		return grpcerrors.FailedPrecondition(err, err.Error())
-	case errors.Is(err, models.ErrClaudeConnectionNotEligible), errors.Is(err, models.ErrClaudeCodeBYOSDisabled):
+	case errors.Is(err, models.ErrClaudeConnectionNotEligible):
 		return grpcerrors.PermissionDenied(err, err.Error())
 	case errors.Is(err, models.ErrClaudeConnectionBusy):
 		return grpcerrors.Conflict(err, "Claude is verifying your code. Wait for sign-in to finish.")

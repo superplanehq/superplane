@@ -42,9 +42,8 @@ func Test__ListHostedLLMModels(t *testing.T) {
 		Provider: "anthropic",
 	})
 	require.NoError(t, err)
-	assert.True(t, resp.Enabled)
-	require.Len(t, resp.Models, 2)
-	assert.Equal(t, "claude-sonnet-4-6", resp.Models[0].Id)
+	assert.False(t, resp.Enabled)
+	assert.Empty(t, resp.Models)
 
 	require.NoError(t, db.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{}).Error)
 	t.Cleanup(func() {
@@ -55,6 +54,7 @@ func Test__ListHostedLLMModels(t *testing.T) {
 		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       false,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"openai/gpt-4.1", "moonshotai/kimi-k2.6"},
 	})
 	require.NoError(t, err)

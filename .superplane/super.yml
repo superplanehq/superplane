@@ -97,6 +97,8 @@ stages:
           agent:
             model: gpt-6.2-sol
           pr_feedback:
+            fix_superplane_reviews: true
+            publish_check: true
             allowed_bots:
               - greptile-apps
       - id: deploy-to-preview
@@ -124,15 +126,26 @@ stages:
               - security
               - correctness
               - reversibility
-            publish_pr_check: true
+            publish_pr_check: false
+            publish_results: true
+            results_body: false
+            results_comment: true
+      - id: review-pull-request
+        name: Review pull request
+        uses: automations/review-pull-request.yaml
       - id: review-request
         name: Review request
         uses: '@superplane/review-request'
         with:
           agent:
+            additional_instructions: >-
+              Select reviewers only from these GitHub accounts: shiroyasha, andrecalil, forestileao, mytmlt.
+              Apply the existing eligibility checks, ownership preferences, review requirements, and fallback rules within this pool.
+              Never request a review from the PR author. Use shiroyasha as the fallback reviewer when eligible.
+              If no allowed reviewer is eligible, report that no eligible reviewer is available instead of selecting someone outside this pool.
             model: gpt-6.2-sol
           template:
-            fallback_reviewer: lucaspin
+            fallback_reviewer: shiroyasha
             merge_confidence:
               automation: merge-confidence
               stage: verify

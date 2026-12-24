@@ -45,7 +45,7 @@ func (a *Agent) requestTaskAccessToken(ctx context.Context, taskID string) (*api
 	}
 	var credential api.RunnerAccessToken
 	if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&credential) != nil ||
-		(credential.Token == "" && credential.ClaudeSubscriptionToken == "") {
+		(credential.Token == "" && credential.ClaudeSubscriptionToken == "" && credential.CursorSubscriptionToken == "") {
 		return nil, false, errCredentialRenewal
 	}
 	if !credential.ExpiresAt.After(time.Now()) {
@@ -84,12 +84,22 @@ func (a *Agent) issueInitialTaskAccessToken(ctx context.Context, taskID string) 
 	}
 }
 
-func writeAccessToken(directory, token string) error {
+func writeAccessToken(directory, token string, isolation *TaskIsolation) error {
 	file, err := os.CreateTemp(directory, ".token-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
+	if isolation != nil {
+		if err := file.Chown(-1, taskUID); err != nil {
+			_ = file.Close()
+			return err
+		}
+		if err := file.Chmod(0o640); err != nil { // #nosec G302 -- the sandbox group reads the token through a read-only mount.
+			_ = file.Close()
+			return err
+		}
+	}
 	if _, err = file.WriteString(token); err != nil {
 		_ = file.Close()
 		return err
@@ -103,14 +113,24 @@ func writeAccessToken(directory, token string) error {
 // Renewal runs in the trusted runner. Child processes receive only the current access token.
 func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (context.Context, func(), <-chan error, error) {
 	failures := make(chan error, 1)
-	if len(task.Authorization) == 0 && !task.ClaudeSubscription {
+	if len(task.Authorization) == 0 && !task.ClaudeSubscription && !task.CursorSubscription {
 		return ctx, func() {}, failures, nil
 	}
 	credential, err := a.issueInitialTaskAccessToken(ctx, task.ID)
 	if err != nil {
 		return ctx, func() {}, failures, err
 	}
-	var proxy *claudeSubscriptionProxy
+	var proxy *subscriptionProxy
+	if task.CursorSubscription {
+		if task.ClaudeSubscription || task.ExecutionMode != "host" || !a.Config.Registration.Ephemeral || credential.CursorSubscriptionToken == "" {
+			return ctx, func() {}, failures, errCredentialRenewal
+		}
+		proxy, err = a.startCursorProxy(credential)
+		if err != nil {
+			return ctx, func() {}, failures, err
+		}
+		task.Environment = append(task.Environment, api.EnvironmentVariable{Name: api.CursorSubscriptionProxyEnvironment, Value: proxy.url})
+	}
 	if task.ClaudeSubscription {
 		if task.ExecutionMode != "host" || credential.ClaudeSubscriptionToken == "" {
 			return ctx, func() {}, failures, errCredentialRenewal
@@ -123,13 +143,25 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	}
 	var directory string
 	if len(task.Authorization) > 0 {
-		directory, err = prepareToolCredentials(task, credential.Token)
+		directory, err = prepareToolCredentials(task, credential.Token, a.Config.TaskIsolation)
 		if err != nil {
 			proxy.close()
 			return ctx, func() {}, failures, err
 		}
 	}
 	accessContext, cancel := context.WithCancel(ctx)
+	networkCleanup := func() {}
+	if a.Config.TaskIsolation != nil && proxy != nil {
+		accessContext, networkCleanup, err = a.Config.TaskIsolation.network(accessContext, proxy.server.Handler)
+		if err != nil {
+			cancel()
+			proxy.close()
+			if directory != "" {
+				_ = os.RemoveAll(directory)
+			}
+			return ctx, func() {}, failures, err
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -140,6 +172,7 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	}()
 	cleanup := func() {
 		cancel()
+		networkCleanup()
 		proxy.close()
 		<-done
 		if directory != "" {
@@ -149,13 +182,23 @@ func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (con
 	return accessContext, cleanup, failures, nil
 }
 
-func prepareToolCredentials(task *api.TaskPayload, token string) (string, error) {
+func prepareToolCredentials(task *api.TaskPayload, token string, isolation *TaskIsolation) (string, error) {
 	if token == "" {
 		return "", errCredentialRenewal
 	}
-	directory, err := os.MkdirTemp("", "superplane-credentials-"+task.ID+"-*")
+	parent := ""
+	if isolation != nil {
+		parent = "/run/superplane-runner"
+		if _, err := os.Stat(parent); err != nil {
+			return "", errors.New("EC2 runner credential directory is unavailable")
+		}
+	}
+	directory, err := os.MkdirTemp(parent, "superplane-credentials-*")
+	if err == nil && isolation != nil {
+		err = configureTaskCredentials(directory)
+	}
 	if err == nil {
-		err = writeAccessToken(directory, token)
+		err = writeAccessToken(directory, token, isolation)
 	}
 	if err != nil {
 		if directory != "" {
@@ -168,7 +211,7 @@ func prepareToolCredentials(task *api.TaskPayload, token string) (string, error)
 	return directory, nil
 }
 
-func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, proxy *claudeSubscriptionProxy, credential *api.RunnerAccessToken) error {
+func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, proxy *subscriptionProxy, credential *api.RunnerAccessToken) error {
 	delay := time.Until(credential.ExpiresAt) * 3 / 5
 	for {
 		timer := time.NewTimer(delay)
@@ -198,12 +241,12 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 			if renewed.Token == "" {
 				return errCredentialRenewal
 			}
-			if err := writeAccessToken(directory, renewed.Token); err != nil {
+			if err := writeAccessToken(directory, renewed.Token, a.Config.TaskIsolation); err != nil {
 				return errors.New("SuperPlane runner credentials could not be stored")
 			}
 		}
 		if proxy != nil {
-			if renewed.ClaudeSubscriptionToken == "" {
+			if (proxy.cursor && renewed.CursorSubscriptionToken == "") || (!proxy.cursor && renewed.ClaudeSubscriptionToken == "") {
 				return errCredentialRenewal
 			}
 			proxy.grant.Store(renewed)
@@ -219,11 +262,19 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 }
 
 func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, task *api.TaskPayload, live io.Writer, resultPath string) (int, error) {
+
 	accessContext, cleanup, failures, err := a.taskCredentials(ctx, task)
 	if err != nil {
 		return 1, err
 	}
 	defer cleanup()
+	if a.Config.TaskIsolation != nil && taskNetworkFrom(accessContext).sockets == "" {
+		accessContext, cleanup, err = a.Config.TaskIsolation.network(accessContext, nil)
+		if err != nil {
+			return 1, err
+		}
+		defer cleanup()
+	}
 	exit, _, runErr := executor.Execute(accessContext, task, live, resultPath)
 	select {
 	case err := <-failures:

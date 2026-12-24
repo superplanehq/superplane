@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -37,7 +36,6 @@ type claudeRunnerFixture struct {
 func newClaudeRunnerFixture(t *testing.T) *claudeRunnerFixture {
 	t.Helper()
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
@@ -113,8 +111,7 @@ func TestClaudeRunnerEndpointsRequireTheLoginToken(t *testing.T) {
 
 func TestClaudeRunnerSignInFlow(t *testing.T) {
 	f := newClaudeRunnerFixture(t)
-	support.SetHostedDefaultModel(t, "")
-	require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	token := f.loginToken()
 
 	for _, url := range []string{
@@ -140,15 +137,6 @@ func TestClaudeRunnerSignInFlow(t *testing.T) {
 	_, err := me.SubmitClaudeConnectionCode(ctx, f.r.Encryptor, "code#state")
 	require.NoError(t, err)
 	catalog := []models.ClaudeModel{{ID: "fable", DisplayName: "Fable (claude-fable-5-2)"}}
-	t.Run("hosted default requires opt-in", func(t *testing.T) {
-		support.SetHostedDefaultModel(t, "sonnet")
-		response := f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
-		require.Equal(t, http.StatusConflict, response.Code)
-		assert.NotContains(t, response.Body.String(), "code#state")
-		response = f.call(f.server.handleRunnerClaudeSubscriptionCheckpoint, http.MethodPost, token, map[string]any{"token": testClaudeToken, "models": catalog})
-		require.Equal(t, http.StatusConflict, response.Code)
-		assert.Empty(t, f.reload().TokenCiphertext)
-	})
 	t.Run("lost code response", func(t *testing.T) {
 		// The request reached the server, but the runner did not receive the response.
 		f.call(f.server.handleRunnerClaudeSubscriptionCode, http.MethodGet, token, nil)
@@ -307,17 +295,22 @@ func TestClaudeCatalogRefreshRequiresTheCurrentTaskAndCredential(t *testing.T) {
 	require.NoError(t, c.StartCatalog(db, task.ID))
 	require.Equal(t, http.StatusUnauthorized, read(f.loginToken()).Code)
 	require.Equal(t, http.StatusConflict, read(f.token(runneraction.ClaudeSubscriptionCatalogPurpose, c.CredentialVersion+1)).Code)
-	require.NoError(t, models.DisableExperimentalFeature(c.OrganizationID, features.FeatureClaudeCodeBYOS))
-	require.Equal(t, http.StatusConflict, read(token).Code)
-	require.NoError(t, models.EnableExperimentalFeature(c.OrganizationID, features.FeatureClaudeCodeBYOS))
 	require.JSONEq(t, `{"token":"`+testClaudeToken+`"}`, read(token).Body.String())
-	write := func(id string) *httptest.ResponseRecorder {
-		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodPost, token, map[string]any{"models": []models.ClaudeModel{{ID: id, DisplayName: "Model choice"}}})
+	write := func(id string, levels *[]string) *httptest.ResponseRecorder {
+		return f.call(f.server.handleRunnerClaudeSubscriptionCatalog, http.MethodPost, token, map[string]any{
+			"models": []models.ClaudeModel{{ID: id, DisplayName: "Model choice", SupportedEffortLevels: levels}},
+		})
 	}
-	require.Equal(t, http.StatusBadRequest, write("--invalid").Code)
-	require.Equal(t, http.StatusOK, write("new-alias[1m]").Code)
+	require.Equal(t, http.StatusBadRequest, write("--invalid", nil).Code)
+	for _, invalid := range [][]string{{"future-level"}, {"high", "high"}, {""}} {
+		require.Equal(t, http.StatusBadRequest, write("new-alias[1m]", &invalid).Code)
+	}
+	levels := []string{"high", "max"}
+	require.Equal(t, http.StatusOK, write("new-alias[1m]", &levels).Code)
 	stored := f.reload()
 	require.Equal(t, []string{"new-alias[1m]"}, stored.AvailableSubscriptionModels())
+	require.Len(t, stored.AvailableModels, 1)
+	require.Equal(t, &levels, stored.AvailableModels[0].SupportedEffortLevels)
 	require.Equal(t, c.CredentialVersion, stored.CredentialVersion)
 	require.Equal(t, http.StatusConflict, read(token).Code)
 }

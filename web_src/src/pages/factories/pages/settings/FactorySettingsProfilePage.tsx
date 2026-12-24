@@ -165,14 +165,12 @@ function ApiTokensCard({ panel }: { panel: PersonalTokensPanel }) {
       }
     >
       <p className="text-[12px] text-muted-foreground">
-        Use a personal API token to authenticate API requests to SuperPlane. Keep your tokens secure and do not share
-        them.
+        A personal API token belongs to you and uses your permissions in this organization. Do not share your tokens.
       </p>
       <PersonalApiTokensTable
         className="mt-4"
         tokens={panel.tokens}
         isLoading={panel.tokensLoading}
-        onCreate={panel.openCreateDialog}
         onRevoke={panel.requestRevoke}
       />
     </FactorySettingsCard>

@@ -20,7 +20,6 @@ import (
 func claudeTestSetup(t *testing.T) *support.ResourceRegistry {
 	t.Helper()
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
 	require.NoError(t, fleet.Create(db))
@@ -36,10 +35,9 @@ func memberContext(organizationID, userID uuid.UUID) context.Context {
 	))
 }
 
-func TestMemberCanStartClaudeSignInWithoutHostedDefaultOrOptIn(t *testing.T) {
+func TestMemberCanStartClaudeSignInWithHostedDefault(t *testing.T) {
 	r := claudeTestSetup(t)
-	support.SetHostedDefaultModel(t, "")
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 
 	response, err := StartClaudeConnection(meContext(r), r.Encryptor, false)
@@ -82,8 +80,14 @@ func TestRefreshClaudeCatalogKeepsTheConnectionReadyAndRecoversFromFailure(t *te
 	after, err := DescribeClaudeConnection(ctx, r.Encryptor)
 	require.NoError(t, err)
 	require.Empty(t, after.Connection.ActiveTaskId)
-	require.NotEmpty(t, after.Connection.Error)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 	require.Equal(t, []string{"sonnet"}, after.Connection.AvailableModels)
+
+	legacyMessage := "Claude Code could not load the available models. Refresh models to try again."
+	require.NoError(t, db.Model(c).Update("login_error", legacyMessage).Error)
+	after, err = DescribeClaudeConnection(ctx, r.Encryptor)
+	require.NoError(t, err)
+	require.Contains(t, after.Connection.Error, "Reconnect Claude")
 }
 
 func TestClaudeConnectionIsPersonalToTheMember(t *testing.T) {
@@ -266,22 +270,12 @@ func TestDescribeClaudeConnectionShowsUsageAndModels(t *testing.T) {
 	assert.Len(t, stored.UsageWindows, 2)
 }
 
-func TestClaudeConnectionFeatureRevocationAllowsCleanup(t *testing.T) {
+func TestClaudeConnectionCancelAndDisconnectWithHostedDefault(t *testing.T) {
 	r := claudeTestSetup(t)
 	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := meContext(r)
 	_, err := StartClaudeConnection(ctx, r.Encryptor, false)
 	require.NoError(t, err)
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-
-	view, err := DescribeClaudeConnection(ctx, r.Encryptor)
-	require.NoError(t, err)
-	require.False(t, view.Connection.Eligible)
-	require.Empty(t, view.Connection.AuthorizeUrl)
-	_, err = StartClaudeConnection(ctx, r.Encryptor, false)
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	_, err = SubmitClaudeConnectionCode(ctx, r.Encryptor, "sample-auth-code")
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	cancelled, err := CancelClaudeConnection(ctx, r.Encryptor)
 	require.NoError(t, err)
 	require.Empty(t, cancelled.Connection.ActiveTaskId)

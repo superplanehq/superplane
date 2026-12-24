@@ -456,6 +456,18 @@ func ListFactories(tx *gorm.DB, organizationID uuid.UUID) ([]Factory, error) {
 	return factories, nil
 }
 
+// FindNameConflict includes deleted workspaces because they still reserve their names.
+func (f *Factory) FindNameConflict(tx *gorm.DB, name string) (*Factory, error) {
+	var conflict Factory
+	result := tx.Unscoped().Select("key", "deleted_at").
+		Where("organization_id = ? AND name = ? AND id <> ?", f.OrganizationID, name, f.ID).
+		Limit(1).Find(&conflict)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	return &conflict, nil
+}
+
 // ListOrganizationFactoriesByRecentUpdate returns non-deleted workspaces of an
 // organization, most recently updated first. Equal update times use id
 // descending so the order stays stable.

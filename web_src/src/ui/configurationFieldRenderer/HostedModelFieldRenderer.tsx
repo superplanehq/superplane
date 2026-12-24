@@ -2,13 +2,13 @@ import React from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/Text/text";
-import { preferredFactoryScope, useCanvasFactoryScope } from "@/hooks/useCanvasFactoryScope";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
+import { useSelectablePickerModels } from "@/hooks/useSelectablePickerModels";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
-import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
+import { cursorModelPicker } from "@/lib/cursorModelPicker";
 import { HOSTED_MODEL_ALL_PROVIDERS, shortClaudeModelLabel } from "@/lib/hostedLLMModels";
 import {
   byokRunnerModelOptions,
+  cursorCatalogMessage,
   defaultByokRunnerModel,
   hostedSelectableLLMModelKey,
   normalizeSuperPlaneModelValue,
@@ -18,26 +18,33 @@ import {
   selectableLLMModelLabelFromKey,
   selectableLLMModelsForProvider,
   type SelectableLLMModel,
-  type SelectableLLMSourceID,
 } from "@/lib/selectableLLMModels";
 import { toTestId } from "@/lib/testID";
 import {
   CODEX_THINKING_LEVELS,
   THINKING_LEVEL_KEY,
   THINKING_LEVELS,
+  THINKING_LEVEL_MAX,
+  THINKING_LEVEL_XHIGH,
   normalizeThinkingLevel,
+  visibleThinkingLevelLabel,
 } from "@/lib/thinkingLevel";
 import { cn } from "@/lib/utils";
+import { CursorModelSelect } from "@/ui/CursorModelMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 import type { FieldRendererProps } from "./types";
 import { StringFieldRenderer } from "./StringFieldRenderer";
+
+const modelTriggerClass =
+  "h-8 w-full justify-between !rounded-md border-gray-300 bg-white px-2.5 font-normal shadow-xs dark:border-gray-600/70 dark:bg-gray-800";
 
 export const HostedModelFieldRenderer: React.FC<FieldRendererProps> = (props) => {
   const provider = props.field.typeOptions?.hostedModel?.provider ?? "";
   if (provider === HOSTED_MODEL_ALL_PROVIDERS) {
     return <SuperPlaneModelField {...props} />;
   }
+  if (provider === "cursor") return <SubscriptionModelField {...props} provider="cursor" />;
   if (provider !== "") {
     const credentials = props.allValues?.credentials;
     if (
@@ -123,27 +130,23 @@ function superPlanePickerValue(current: string, defaultKey: string, models: Arra
 
 /** Copy and controls that differ between the member subscriptions. */
 const SUBSCRIPTION_MODEL_FIELDS = {
+  cursor: {
+    empty: cursorCatalogMessage("ready"),
+    unavailable:
+      "The saved Grok Build model is unavailable. Select another model or refresh models in Settings → Subscriptions → Grok Build.",
+  },
   openai: {
     empty: "No ChatGPT models are available. Connect ChatGPT and select models in Workspace Models.",
     unavailable: "Your Codex account cannot run this model. Choose an available model here or for a specific task.",
-    thinkingOptions: CODEX_THINKING_LEVELS,
   },
   anthropic: {
     empty: "No Claude models are available. Connect Claude in your account settings.",
     unavailable:
       "Your Claude subscription cannot run this model. Choose an available model here or for a specific task.",
-    thinkingOptions: THINKING_LEVELS,
   },
 } as const;
 
 function ClaudeSubscriptionModelField(props: FieldRendererProps) {
-  const access = useClaudeSubscriptionAccess(props.organizationId);
-  if (access.message) return <Text role="status">{access.message}</Text>;
-  if (!access.enabled) {
-    return (
-      <Text className="text-sm text-muted-foreground">Choose an available credential source to select a model.</Text>
-    );
-  }
   return <SubscriptionModelField {...props} provider="anthropic" />;
 }
 
@@ -158,31 +161,127 @@ function SubscriptionModelField(props: FieldRendererProps & { provider: keyof ty
   if (status) return status;
   const models = selection.models.filter((model) => model.provider.id === props.provider);
   const current = typeof props.value === "string" ? props.value : "";
+  const cursor = props.provider === "cursor";
+  const empty = cursor ? cursorCatalogMessage(selection.catalogStatus, true, "default owner") : copy.empty;
   if (models.length === 0 && current === "") {
-    return <Text className="text-sm text-gray-500 dark:text-gray-400">{copy.empty}</Text>;
+    return (
+      <Text role="status" className="text-sm text-gray-500 dark:text-gray-400">
+        {empty}
+      </Text>
+    );
+  }
+  if (cursor)
+    return (
+      <CursorModelField
+        {...props}
+        current={current}
+        models={models}
+        effectiveDefaultModelId={selection.effectiveDefaultModelId}
+        unavailable={models.length ? copy.unavailable : empty}
+      />
+    );
+  const usesClaudeThinking = props.provider === "anthropic";
+  const reportedLevels = (model: string) =>
+    model === "" ? selection.defaultThinkingLevels : models.find((entry) => entry.model.id === model)?.thinkingLevels;
+  const savedThinking = props.allValues?.[THINKING_LEVEL_KEY];
+  const thinkingLevel =
+    usesClaudeThinking && typeof savedThinking === "string" ? savedThinking : normalizeThinkingLevel(savedThinking);
+  const options = models.map((model) => ({ value: model.model.id, label: model.model.name }));
+  if (usesClaudeThinking && !props.modelOnly) {
+    options.unshift({ value: "", label: "Default" });
   }
   return (
     <ModelThinkingSelect
       fieldName={props.field.name}
       model={current}
       committedModel={current}
-      thinkingLevel={normalizeThinkingLevel(props.allValues?.[THINKING_LEVEL_KEY])}
+      thinkingLevel={thinkingLevel}
+      savedThinkingLabel={usesClaudeThinking ? claudeThinkingLabel(thinkingLevel) : undefined}
       placeholder="Default"
       readOnly={props.readOnly}
-      options={models.map((model) => ({
-        value: model.model.id,
-        label: (props.provider === "anthropic" ? shortClaudeModelLabel(model.model.id) : null) ?? model.model.name,
-      }))}
-      modelOnly={props.modelOnly ?? false}
-      thinkingOptions={copy.thinkingOptions}
+      options={options}
+      modelOnly={Boolean(props.modelOnly)}
+      thinkingOptions={usesClaudeThinking ? claudeThinkingOptions(reportedLevels(current)) : CODEX_THINKING_LEVELS}
       unavailableSeverity="warning"
       unavailableMessage={copy.unavailable}
       triggerClassName={props.triggerClassName}
-      onCommit={(model, thinking) =>
-        commitModelAndThinking(props.field.name, model, thinking, props.onChange, props.onValuesChange)
-      }
+      onCommit={(model, thinking) => {
+        const nextThinking =
+          usesClaudeThinking && model !== current
+            ? claudeThinkingAfterModelChange(thinking, reportedLevels(model))
+            : thinking;
+        commitModelAndThinking(props.field.name, model, nextThinking, props.onChange, props.onValuesChange);
+      }}
     />
   );
+}
+
+function CursorModelField(
+  props: FieldRendererProps & {
+    models: SelectableLLMModel[];
+    current: string;
+    effectiveDefaultModelId?: string;
+    unavailable: string;
+  },
+) {
+  const { models, current, allValues, onValuesChange, field, readOnly, triggerClassName } = props;
+  const modelOnly = props.modelOnly || !onValuesChange;
+  const defaultModel = models.find(({ model }) => model.id === props.effectiveDefaultModelId);
+  const selected = current ? models.find(({ model }) => model.id === current) : defaultModel;
+  const saved = typeof allValues?.cursorVariant === "string" ? allValues.cursorVariant : "";
+  const picker = cursorModelPicker(
+    models.map(({ model, cursorVariants }) => ({ ...model, cursorVariants })),
+    selected?.model.id ?? current,
+    { variant: saved, modelOnly },
+  );
+  const { variant } = picker;
+  const commit = (model: string, cursorVariant?: string) => {
+    if (modelOnly || !onValuesChange || !field.name) return props.onChange(model || undefined);
+    onValuesChange({
+      [field.name]: model || undefined,
+      cursorVariant: cursorVariant || undefined,
+      thinkingLevel: undefined,
+    });
+  };
+  return (
+    <>
+      <CursorModelSelect
+        triggerTestId={modelFieldTestId(field.name, "model")}
+        menuTestId={modelFieldTestId(field.name, "model-list")}
+        triggerClassName={cn(modelTriggerClass, triggerClassName)}
+        disabled={readOnly}
+        inherited={!current && Boolean(defaultModel)}
+        picker={picker}
+        onChange={({ model, cursorVariant }) => commit(model, cursorVariant)}
+        onReset={current && defaultModel ? () => commit("") : undefined}
+      />
+      {current && !selected && (
+        <Text role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          {props.unavailable}
+        </Text>
+      )}
+      {selected && variant.unavailable ? (
+        <Text role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          The saved Grok Build variant is unavailable. Select a model or variant.
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function claudeThinkingAfterModelChange(thinking: string, reportedLevels?: string[]) {
+  const level = thinking.trim().toLowerCase();
+  // Claude execution requires reported support for advanced effort levels.
+  const supported = reportedLevels?.includes(level) ?? (level !== THINKING_LEVEL_XHIGH && level !== THINKING_LEVEL_MAX);
+  return supported ? thinking : "";
+}
+
+function claudeThinkingLabel(level: string) {
+  return visibleThinkingLevelLabel(level) ?? (level || THINKING_LEVELS[0].label);
+}
+
+function claudeThinkingOptions(levels?: string[]) {
+  return [THINKING_LEVELS[0], ...(levels ?? []).map((value) => ({ value, label: claudeThinkingLabel(value) }))];
 }
 
 function ProviderBYOKModelField({
@@ -272,6 +371,7 @@ function ModelThinkingSelect({
   model,
   committedModel,
   thinkingLevel,
+  savedThinkingLabel,
   placeholder,
   readOnly,
   options,
@@ -286,6 +386,7 @@ function ModelThinkingSelect({
   model: string;
   committedModel: string;
   thinkingLevel: string;
+  savedThinkingLabel?: string;
   placeholder: string;
   readOnly?: boolean;
   options: Array<{ value: string; label: string }>;
@@ -297,7 +398,8 @@ function ModelThinkingSelect({
   onCommit: (model: string, thinkingLevel: string) => void;
 }) {
   const { unavailable, label: selectedLabel } = modelSelectionLabel(model, options, placeholder);
-  const thinkingLabel = thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
+  const thinkingLabel =
+    savedThinkingLabel ?? thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
   const modelListTestId = modelFieldTestId(fieldName, "model-list");
   const thinkingTestId = modelFieldTestId(fieldName, "thinking");
 
@@ -310,10 +412,7 @@ function ModelThinkingSelect({
             variant="outline"
             aria-invalid={(unavailable && unavailableSeverity === "error") || undefined}
             data-testid={modelFieldTestId(fieldName, "model")}
-            className={cn(
-              "h-8 w-full justify-between !rounded-md border-gray-300 bg-white px-2.5 font-normal shadow-xs dark:border-gray-600/70 dark:bg-gray-800",
-              triggerClassName,
-            )}
+            className={cn(modelTriggerClass, triggerClassName)}
           >
             <span className="min-w-0 truncate">{selectedLabel}</span>
             {modelOnly ? null : (
@@ -347,6 +446,7 @@ function ModelThinkingSelect({
                   label="Thinking"
                   testId={thinkingTestId}
                   value={thinkingLevel}
+                  displayedValue={savedThinkingLabel}
                   options={[...thinkingOptions]}
                   disabled={unavailable}
                   onValueChange={(nextThinking) => onCommit(committedModel, nextThinking)}
@@ -400,23 +500,4 @@ function modelFieldStatus(organizationId: string | undefined, isLoading: boolean
     return <Text className="text-sm text-gray-500 dark:text-gray-400">Unable to load models. Try again.</Text>;
   }
   return null;
-}
-
-function useSelectablePickerModels(
-  organizationId: string | undefined,
-  sources: SelectableLLMSourceID[],
-  explicitFactoryId?: string,
-) {
-  const canvasScope = useCanvasFactoryScope(organizationId);
-  const { factoryId, waitingForCanvas } = preferredFactoryScope(explicitFactoryId, canvasScope);
-  const query = useSelectableLLMModels(organizationId, {
-    factoryId,
-    sources,
-    enabled: Boolean(organizationId) && !waitingForCanvas,
-  });
-  return {
-    isLoading: waitingForCanvas || query.isLoading,
-    isError: Boolean(query.isError),
-    models: query.data ?? [],
-  };
 }

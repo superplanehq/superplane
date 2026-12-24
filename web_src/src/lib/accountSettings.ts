@@ -101,7 +101,7 @@ export async function disconnectAccountProvider(provider: string): Promise<void>
     credentials: "include",
   });
   if (!response.ok) {
-    throw new Error(await readResponseError(response, "Failed to disconnect sign-in method."));
+    throw new Error(await readResponseError(response, "Could not disconnect the login method."));
   }
 }
 

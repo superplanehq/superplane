@@ -44,7 +44,7 @@ export const ORGANIZATION_SETTINGS_LINKS: Array<{
   },
   {
     id: "api-keys",
-    label: "API Keys",
+    label: "API keys",
     description: "Programmatic API access",
     path: "settings/api-keys",
     icon: KeyRound,

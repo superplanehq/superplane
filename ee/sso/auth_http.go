@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/ee/sso/core"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -92,24 +93,78 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Email string `json:"email"`
+		Email       string `json:"email"`
+		Destination string `json:"destination"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
 	response := map[string]any{"ssoAvailable": false}
-	domain, ok := core.EmailDomain(body.Email)
-	if ok {
-		verified, err := models.FindVerifiedOrganizationDomain(database.DB(r.Context()), domain)
-		if err == nil {
-			conn, err := models.FindActiveSSOConnection(database.DB(r.Context()), verified.OrganizationID)
-			if err == nil {
-				response["ssoAvailable"] = true
-				response["startUrl"] = "/auth/sso/" + conn.ID.String() + "/start"
-				response["required"] = conn.Enforcement == models.SSOEnforcementRequired
-			}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body) == nil {
+		if conn := discoverConnection(r.Context(), body.Email, body.Destination); conn != nil {
+			response["ssoAvailable"] = true
+			response["startUrl"] = "/auth/sso/" + conn.ID.String() + "/start"
+			response["required"] = conn.Enforcement == models.SSOEnforcementRequired
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func discoverConnection(ctx context.Context, email, destination string) *models.SSOConnection {
+	organizationRef, allowed := discoveryOrganizationRef(destination)
+	domain, ok := core.EmailDomain(email)
+	if !allowed || !ok {
+		return nil
+	}
+
+	db := database.DB(ctx)
+	verified, err := models.FindVerifiedOrganizationDomain(db, domain)
+	if err != nil {
+		return nil
+	}
+	if organizationRef != "" {
+		org, err := models.FindOrganizationByIDOrSlug(db, organizationRef)
+		if err == nil && org.ID != verified.OrganizationID {
+			return nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+	}
+	conn, err := models.FindActiveSSOConnection(db, verified.OrganizationID)
+	if err != nil {
+		return nil
+	}
+	return conn
+}
+
+func discoveryOrganizationRef(destination string) (string, bool) {
+	if destination == "" {
+		return "", true
+	}
+	if !authentication.IsValidRedirectURL(destination) {
+		return "", false
+	}
+	parsed, err := url.Parse(destination)
+	if err != nil {
+		return "", false
+	}
+	segment, rest, _ := strings.Cut(strings.TrimPrefix(parsed.EscapedPath(), "/"), "/")
+	ref, err := url.PathUnescape(segment)
+	if err != nil {
+		return "", false
+	}
+	rest = strings.TrimRight(rest, "/")
+	if (strings.EqualFold(ref, "invite") || strings.EqualFold(ref, "invitations")) && rest != "" && !strings.Contains(rest, "/") {
+		// Invite links do not participate in discovery, even if the token is valid.
+		return "", false
+	}
+	requestID, cliAuthorization := strings.CutPrefix(strings.ToLower(strings.TrimRight(parsed.Path, "/")), cliauth.AuthorizePath)
+	if cliAuthorization && requestID != "" && !strings.Contains(requestID, "/") {
+		return "", true
+	}
+	if ref == "auth" || !validOrganizationPathSegment(ref) {
+		return "", true
+	}
+	return ref, true
 }
 
 func (s *Service) organizationStart(w http.ResponseWriter, r *http.Request) {
@@ -161,8 +216,10 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 	}
 	test := r.URL.Query().Get("test") == "1" || r.URL.Query().Get("test") == "true"
 	redirect := validatedRedirect(r.URL.Query().Get("redirect"))
+	var accountID uuid.UUID
 	if test {
-		if !s.allowTest(w, r, conn, redirect) {
+		accountID, ok = s.allowTest(w, r, conn, redirect, nil)
+		if !ok {
 			return
 		}
 		if err := requireProviderCredentials(conn); err != nil {
@@ -191,6 +248,7 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 		s.failStart(w, r, conn, test, redirect, "begin", err)
 		return
 	}
+	state.AccountID = accountID
 	if err := s.writeLoginState(w, r, state); err != nil {
 		s.failStart(w, r, conn, test, redirect, "state", err)
 		return
@@ -208,13 +266,17 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		s.failLogin(w, r, core.CodeFailed, "state", conn)
 		return
 	}
+	if state.Test && state.AccountID == uuid.Nil {
+		s.failTestSession(w, r, conn, state.Redirect)
+		return
+	}
 	if !state.Test && conn.Status != models.SSOStatusActive {
 		s.failLogin(w, r, core.CodeNotAvailable, "status", conn)
 		return
 	}
 	identity, err := s.adapter.HandleCallback(r.Context(), conn, r, state)
 	if state.Test {
-		s.finishTest(w, r, conn, state.Redirect, identity, err)
+		s.finishTest(w, r, conn, state, identity, err)
 		return
 	}
 	if err != nil {
@@ -229,6 +291,9 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.pipeline().SignIn(r.Context(), conn, *identity, state.Redirect, existing)
 	if err != nil {
+		if failure, ok := err.(*core.Failure); ok && failure.AttemptedAccountID != uuid.Nil {
+			logging.AddRequestLogFields(r.Context(), map[string]any{"attempted_account_id": failure.AttemptedAccountID.String()})
+		}
 		code := core.CodeOf(err)
 		if code == "" {
 			code = core.CodeFailed
@@ -256,7 +321,10 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, result.Redirect, http.StatusFound)
 }
 
-func (s *Service) finishTest(w http.ResponseWriter, r *http.Request, conn *models.SSOConnection, redirect string, identity *core.ExternalIdentity, err error) {
+func (s *Service) finishTest(w http.ResponseWriter, r *http.Request, conn *models.SSOConnection, state core.LoginState, identity *core.ExternalIdentity, err error) {
+	if _, ok := s.allowTest(w, r, conn, state.Redirect, &state.AccountID); !ok {
+		return
+	}
 	outcome := "success"
 	result := "ok"
 	reason := ""
@@ -280,7 +348,7 @@ func (s *Service) finishTest(w http.ResponseWriter, r *http.Request, conn *model
 		fields["sso_failure_reason"] = reason
 	}
 	logging.AddRequestLogFields(r.Context(), fields)
-	http.Redirect(w, r, s.testResultURL(r, conn, redirect, result, reason), http.StatusFound) // #nosec G710 -- target is an internal settings path from the request or the organization slug.
+	http.Redirect(w, r, s.testResultURL(r, conn, state.Redirect, result, reason), http.StatusFound) // #nosec G710 -- target is an internal settings path from the request or the organization slug.
 }
 
 func (s *Service) backchannelLogout(w http.ResponseWriter, r *http.Request) {
@@ -296,7 +364,7 @@ func (s *Service) backchannelLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	raw := r.Form.Get("logout_token")
-	subject, sessionID, err := s.adapter.VerifyLogoutToken(r.Context(), conn, raw)
+	token, err := s.adapter.VerifyLogoutToken(r.Context(), conn, raw)
 	if err != nil {
 		logging.AddRequestLogFields(r.Context(), map[string]any{
 			"action": "sso_backchannel_logout", "outcome": "failure", "sso_failure_reason": "token",
@@ -305,31 +373,41 @@ func (s *Service) backchannelLogout(w http.ResponseWriter, r *http.Request) {
 		writeBackchannelError(w)
 		return
 	}
-	identity, err := findLogoutIdentity(r.Context(), conn, subject, sessionID, s.now())
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	cutoff := s.now()
+	var identityMissing bool
+	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayBackchannel, token.ID, token.ReplayRetainUntil)
+		if err != nil || !fresh {
+			return err
+		}
+		identity, err := findLogoutIdentity(tx, conn, token.Subject, token.SessionID, cutoff)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			identityMissing = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return identity.RevokeSessions(tx, cutoff)
+	})
+	if err != nil {
 		writeBackchannelError(w)
 		return
-	}
-	if identity != nil {
-		if err := identity.RevokeSessions(database.DB(r.Context()), s.now()); err != nil {
-			writeBackchannelError(w)
-			return
-		}
 	}
 	fields := map[string]any{
 		"action": "sso_backchannel_logout", "object": "sso_identity", "outcome": "success",
 		"sso_connection_id": conn.ID.String(), "organization_id": conn.OrganizationID.String(),
 	}
-	if identity == nil {
+	if identityMissing {
 		fields["sso_logout_identity_found"] = "false"
 	}
 	logging.AddRequestLogFields(r.Context(), fields)
 	w.WriteHeader(http.StatusOK)
 }
 
-func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject, sessionID string, now time.Time) (*models.SSOIdentity, error) {
+func findLogoutIdentity(tx *gorm.DB, conn *models.SSOConnection, subject, sessionID string, now time.Time) (*models.SSOIdentity, error) {
 	if subject != "" {
-		identity, err := models.FindSSOIdentityByIDPSubject(database.DB(ctx), conn.ID, subject)
+		identity, err := models.FindSSOIdentityByIDPSubject(tx, conn.ID, subject)
 		if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) || sessionID == "" {
 			return identity, err
 		}
@@ -338,7 +416,7 @@ func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject
 		return nil, gorm.ErrRecordNotFound
 	}
 	session, err := models.FindUnrevokedSSOIdentitySession(
-		database.DB(ctx),
+		tx,
 		conn.ID,
 		sessionID,
 		now.Add(-authentication.AccountSessionMaxAge()),
@@ -346,7 +424,7 @@ func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject
 	if err != nil {
 		return nil, err
 	}
-	return models.FindSSOIdentityByID(database.DB(ctx), conn.ID, session.IdentityID)
+	return models.FindSSOIdentityByID(tx, conn.ID, session.IdentityID)
 }
 
 func (s *Service) connectionFromPath(w http.ResponseWriter, r *http.Request) (*models.SSOConnection, bool) {
@@ -363,43 +441,50 @@ func (s *Service) connectionFromPath(w http.ResponseWriter, r *http.Request) (*m
 	return conn, true
 }
 
-func (s *Service) allowTest(w http.ResponseWriter, r *http.Request, conn *models.SSOConnection, redirect string) bool {
+func (s *Service) allowTest(w http.ResponseWriter, r *http.Request, conn *models.SSOConnection, redirect string, expectedAccountID *uuid.UUID) (uuid.UUID, bool) {
+	account, ok := middleware.AccountFromRequest(r, s.Signer)
+	if !ok || (expectedAccountID != nil && account.ID != *expectedAccountID) {
+		s.failTestSession(w, r, conn, redirect)
+		return uuid.Nil, false
+	}
 	session, err := authentication.AccountSessionFromRequest(r, s.Signer)
 	if err != nil {
 		s.failTestSession(w, r, conn, redirect)
-		return false
+		return uuid.Nil, false
 	}
-	account, err := models.FindAccountByID(session.AccountID)
-	if err != nil {
-		s.failTest(w, r, conn, "test_account", redirect, nil)
-		return false
-	}
-	user, err := models.FindActiveUserByEmail(conn.OrganizationID.String(), account.Email)
+	ctx := r.Context()
+	user, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), conn.OrganizationID, account.ID)
 	if err != nil {
 		s.failTest(w, r, conn, "test_member", redirect, nil)
-		return false
+		return uuid.Nil, false
 	}
-	allowed, err := s.Auth.CheckOrganizationPermission(r.Context(), user.ID.String(), conn.OrganizationID.String(), "sso", "update")
+	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session)
+	if err != nil || (decision != nil && decision.Required) {
+		s.failTestSession(w, r, conn, redirect)
+		return uuid.Nil, false
+	}
+	allowed, err := s.Auth.CheckOrganizationPermission(ctx, user.ID.String(), conn.OrganizationID.String(), "sso", "update")
 	if err != nil || !allowed {
 		s.failTest(w, r, conn, "test_permission", redirect, nil)
-		return false
+		return uuid.Nil, false
 	}
-	return true
+	return account.ID, true
 }
 
 func (s *Service) writeLoginState(w http.ResponseWriter, r *http.Request, state core.LoginState) error {
-	test := "0"
-	if state.Test {
-		test = "1"
-	}
-	token, err := s.Signer.GenerateWithClaims(10*time.Minute, map[string]string{
+	claims := map[string]string{
 		"cid":   state.ConnectionID.String(),
 		"st":    state.State,
 		"nonce": state.Nonce,
 		"vf":    state.Verifier,
 		"rd":    state.Redirect,
-		"test":  test,
-	})
+		"test":  "0",
+	}
+	if state.Test {
+		claims["test"] = "1"
+		claims["aid"] = state.AccountID.String()
+	}
+	token, err := s.Signer.GenerateWithClaims(10*time.Minute, claims)
 	if err != nil {
 		return err
 	}
@@ -429,12 +514,19 @@ func (s *Service) readLoginState(w http.ResponseWriter, r *http.Request, connect
 	verifier, _ := claims["vf"].(string)
 	redirect, _ := claims["rd"].(string)
 	test, _ := claims["test"].(string)
-	parsed, err := uuid.Parse(cid)
-	if err != nil || state == "" || nonce == "" || verifier == "" {
+	if state == "" || nonce == "" || verifier == "" {
 		return core.LoginState{}, false
 	}
+	var accountID uuid.UUID
+	if test == "1" {
+		aid, _ := claims["aid"].(string)
+		if parsed, err := uuid.Parse(aid); err == nil {
+			accountID = parsed
+		}
+	}
 	return core.LoginState{
-		ConnectionID: parsed,
+		ConnectionID: connectionID,
+		AccountID:    accountID,
 		State:        state,
 		Nonce:        nonce,
 		Verifier:     verifier,

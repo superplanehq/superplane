@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 )
@@ -78,6 +79,17 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	w.deleteExpiredOrganizationInvitationSends()
 	w.deleteUnusedSSOIdentitySessions()
 	w.deleteExpiredSSOLogoutReplays()
+	if _, err := models.DeleteExpiredCLIWorkspaceOnboardings(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI workspace requests: %v", err)
+	}
+	if _, err := models.DeleteExpiredCLIDeviceSessions(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI sign-ins: %v", err)
+	}
+	if config.MCPRegistrationRetentionEnabled() {
+		if _, err := models.DeleteExpiredMCPOAuthClients(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+			w.logger.Errorf("Error cleaning expired MCP client registrations: %v", err)
+		}
+	}
 	w.deleteExpiredSlackRunnerOperations(ctx)
 
 	startedAt := time.Now()

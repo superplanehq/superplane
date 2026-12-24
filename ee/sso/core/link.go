@@ -101,7 +101,11 @@ func (p *Pipeline) bindExistingIdentity(tx *gorm.DB, conn *models.SSOConnection,
 	if err != nil {
 		return nil, nil, err
 	}
+	accountMatches := !assignSubject || utils.NormalizeEmail(account.Email) == utils.NormalizeEmail(external.Email)
 	if account.IsBlocked() {
+		if accountMatches {
+			return nil, nil, &Failure{Code: CodeAccountBlocked, AttemptedAccountID: account.ID}
+		}
 		return nil, nil, Fail(CodeAccountBlocked)
 	}
 	locked, err := models.LockSSOIdentity(tx, identity.ConnectionID, identity.ID)
@@ -115,7 +119,7 @@ func (p *Pipeline) bindExistingIdentity(tx *gorm.DB, conn *models.SSOConnection,
 		return nil, nil, Fail(CodeAccessDenied)
 	}
 	// A SCIM profile change does not transfer ownership of the linked account.
-	if assignSubject && utils.NormalizeEmail(account.Email) != utils.NormalizeEmail(external.Email) {
+	if !accountMatches {
 		return nil, nil, Fail(CodeAccountConflict)
 	}
 	locked.Email = utils.NormalizeEmail(external.Email)
@@ -143,6 +147,9 @@ func (p *Pipeline) AccountForEmail(tx *gorm.DB, conn *models.SSOConnection, emai
 		return nil, err
 	}
 	if account != nil && account.IsBlocked() {
+		if owned {
+			return nil, &Failure{Code: CodeAccountBlocked, AttemptedAccountID: account.ID}
+		}
 		return nil, Fail(CodeAccountBlocked)
 	}
 	if !owned {

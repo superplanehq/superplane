@@ -33,6 +33,29 @@ func TestCreateTaskStoresAuthorizationWithoutBearerCredentials(t *testing.T) {
 	require.Equal(t, scope, saved)
 }
 
+func TestCursorTaskRetainsIssuedTools(t *testing.T) {
+	tasks := &contexts.RunnerTaskContext{}
+	scope := taskRunnerScope()
+	scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite, ScopeEvidenceWrite)
+	encoded, err := json.Marshal(scope)
+	require.NoError(t, err)
+	_, err = CreateTask(tasks, CreateTaskParams{
+		MachineType: "e1-large-amd64", CursorSubscription: true,
+		Environment: []TaskEnvironmentVariable{{Name: EnvSuperplaneRunnerAuthorization, Value: string(encoded)}},
+	})
+	require.NoError(t, err)
+	var payload runnerapi.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
+	var saved RunnerScope
+	require.NoError(t, json.Unmarshal(payload.Authorization, &saved))
+	tools := AllowedRunnerTools(saved.Flow, saved.Scopes)
+	require.Contains(t, tools, "open_pull_request")
+	require.Contains(t, tools, "list_pull_requests")
+	require.Contains(t, tools, "add_artifact")
+	require.Contains(t, tools, "report_visual_evidence_unavailable")
+	require.NotContains(t, tools, "merge_pull_request")
+}
+
 func TestCreateTaskBuildsRunnerPayload(t *testing.T) {
 	tasks := &contexts.RunnerTaskContext{}
 

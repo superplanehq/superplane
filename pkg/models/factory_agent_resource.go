@@ -34,10 +34,11 @@ const (
 	FactoryAgentResourceOAuthNeedsReconnect = "needs_reconnect"
 	FactoryAgentResourceOAuthVendorRejected = "vendor_rejected"
 
-	FactoryAgentResourceSecretRefreshToken = "refresh_token"
-	FactoryAgentResourceSecretAccessToken  = "access_token"
-	FactoryAgentResourceSecretClientSecret = "client_secret"
-	FactoryAgentResourceSecretCodeVerifier = "code_verifier"
+	FactoryAgentResourceSecretRefreshToken        = "refresh_token"
+	FactoryAgentResourceSecretAccessToken         = "access_token"
+	FactoryAgentResourceSecretClientSecret        = "client_secret"
+	FactoryAgentResourceSecretPendingClientSecret = "pending_client_secret"
+	FactoryAgentResourceSecretCodeVerifier        = "code_verifier"
 
 	ReservedFactoryAgentResourceName = "superplane"
 
@@ -86,22 +87,24 @@ var factoryAgentResourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$
 
 // FactoryAgentResource is one workspace-scoped agent capability.
 type FactoryAgentResource struct {
-	ID                 uuid.UUID
-	OrganizationID     uuid.UUID
-	FactoryID          uuid.UUID
-	Kind               string
-	Name               string
-	Enabled            bool
-	Config             datatypes.JSONType[FactoryAgentResourceConfig]
-	OAuthStatus        string                                                `gorm:"column:oauth_status"`
-	OAuthError         string                                                `gorm:"column:oauth_error"`
-	OAuthConnectedBy   *uuid.UUID                                            `gorm:"column:oauth_connected_by"`
-	OAuthConnectedAt   *time.Time                                            `gorm:"column:oauth_connected_at"`
-	OAuthMetadata      datatypes.JSONType[FactoryAgentResourceOAuthMetadata] `gorm:"column:oauth_metadata"`
-	OAuthPendingState  string                                                `gorm:"column:oauth_pending_state"`
-	OAuthPendingExpiry *time.Time                                            `gorm:"column:oauth_pending_expiry"`
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	ID                    uuid.UUID
+	OrganizationID        uuid.UUID
+	FactoryID             uuid.UUID
+	Kind                  string
+	Name                  string
+	Enabled               bool
+	Config                datatypes.JSONType[FactoryAgentResourceConfig]
+	OAuthStatus           string                                                `gorm:"column:oauth_status"`
+	OAuthError            string                                                `gorm:"column:oauth_error"`
+	OAuthConnectedBy      *uuid.UUID                                            `gorm:"column:oauth_connected_by"`
+	OAuthConnectedAt      *time.Time                                            `gorm:"column:oauth_connected_at"`
+	OAuthMetadata         datatypes.JSONType[FactoryAgentResourceOAuthMetadata] `gorm:"column:oauth_metadata"`
+	OAuthPendingState     string                                                `gorm:"column:oauth_pending_state"`
+	OAuthPendingExpiry    *time.Time                                            `gorm:"column:oauth_pending_expiry"`
+	OAuthPendingAccountID *uuid.UUID                                            `gorm:"column:oauth_pending_account_id"`
+	OAuthPendingSessionID *uuid.UUID                                            `gorm:"column:oauth_pending_session_id"`
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 type FactoryAgentResourceConfig struct {
@@ -140,10 +143,13 @@ type FactoryAgentResourceOAuthMetadata struct {
 	AuthorizationEndpoint string `json:"authorizationEndpoint,omitempty"`
 	TokenEndpoint         string `json:"tokenEndpoint,omitempty"`
 	RevocationEndpoint    string `json:"revocationEndpoint,omitempty"`
-	RegistrationEndpoint  string `json:"registrationEndpoint,omitempty"`
-	ClientID              string `json:"clientId,omitempty"`
-	Resource              string `json:"resource,omitempty"`
-	AccessTokenExpiresAt  string `json:"accessTokenExpiresAt,omitempty"`
+	// A non-nil value marks a pending grant, even when it has no revocation endpoint.
+	PendingRevocationEndpoint *string `json:"pendingRevocationEndpoint,omitempty"`
+	RegistrationEndpoint      string  `json:"registrationEndpoint,omitempty"`
+	ClientID                  string  `json:"clientId,omitempty"`
+	Resource                  string  `json:"resource,omitempty"`
+	AccessTokenExpiresAt      string  `json:"accessTokenExpiresAt,omitempty"`
+	GrantVerified             bool    `json:"grantVerified,omitempty"`
 }
 
 type FactoryAgentResourceSecret struct {
@@ -165,6 +171,27 @@ func (FactoryAgentResourceSecret) TableName() string {
 
 func (r *FactoryAgentResource) IsSystemSkill() bool {
 	return r.Kind == FactoryAgentResourceKindSkill && r.Config.Data().SystemSkill != nil
+}
+
+// HasLegacyOAuthAttempt reports whether a sign-in may have overwritten the
+// metadata of a retained grant before pending credentials were stored separately.
+func (r *FactoryAgentResource) HasLegacyOAuthAttempt() bool {
+	return r.OAuthPendingState != "" && r.OAuthMetadata.Data().PendingRevocationEndpoint == nil
+}
+
+// VerifiedOAuthGrantExpiry returns zero if the stored settings cannot be tied to a grant.
+// Only a successful code exchange verifies a grant. A refresh can update the
+// expiry without replacing an old refresh token left by legacy sign-in.
+func (r *FactoryAgentResource) VerifiedOAuthGrantExpiry() time.Time {
+	metadata := r.OAuthMetadata.Data()
+	if !metadata.GrantVerified || r.HasLegacyOAuthAttempt() || metadata.TokenEndpoint == "" || metadata.ClientID == "" {
+		return time.Time{}
+	}
+	expiry, err := time.Parse(time.RFC3339, metadata.AccessTokenExpiresAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return expiry
 }
 
 func NormalizeFactoryAgentResourceName(name string) string {
@@ -941,17 +968,17 @@ func (r *FactoryAgentResource) oauthResetUpdates(nextAuth string) map[string]any
 	r.OAuthConnectedBy = nil
 	r.OAuthConnectedAt = nil
 	r.OAuthMetadata = datatypes.NewJSONType(FactoryAgentResourceOAuthMetadata{})
-	r.OAuthPendingState = ""
-	r.OAuthPendingExpiry = nil
-	return map[string]any{
-		"oauth_status":         status,
-		"oauth_error":          "",
-		"oauth_connected_by":   nil,
-		"oauth_connected_at":   nil,
-		"oauth_metadata":       r.OAuthMetadata,
-		"oauth_pending_state":  "",
-		"oauth_pending_expiry": nil,
+	updates := r.oauthPendingUpdates("", nil, nil, nil)
+	for key, value := range map[string]any{
+		"oauth_status":       status,
+		"oauth_error":        "",
+		"oauth_connected_by": nil,
+		"oauth_connected_at": nil,
+		"oauth_metadata":     r.OAuthMetadata,
+	} {
+		updates[key] = value
 	}
+	return updates
 }
 
 func (r *FactoryAgentResource) Delete(tx *gorm.DB) error {
@@ -972,7 +999,7 @@ func (r *FactoryAgentResource) SetOAuthStatus(tx *gorm.DB, status, message strin
 				return err
 			}
 		}
-		now := time.Now()
+		now := time.Now().Truncate(time.Microsecond)
 		updates := map[string]any{
 			"oauth_status": status,
 			"oauth_error":  strings.TrimSpace(message),
@@ -998,14 +1025,6 @@ func (r *FactoryAgentResource) SetOAuthStatus(tx *gorm.DB, status, message strin
 	})
 }
 
-func (r *FactoryAgentResource) SetOAuthConnector(tx *gorm.DB, userID uuid.UUID) error {
-	r.OAuthConnectedBy = &userID
-	return tx.Model(r).Updates(map[string]any{
-		"oauth_connected_by": userID,
-		"updated_at":         time.Now(),
-	}).Error
-}
-
 func (r *FactoryAgentResource) SetOAuthMetadata(tx *gorm.DB, metadata FactoryAgentResourceOAuthMetadata) error {
 	r.OAuthMetadata = datatypes.NewJSONType(metadata)
 	return tx.Model(r).Updates(map[string]any{
@@ -1014,43 +1033,77 @@ func (r *FactoryAgentResource) SetOAuthMetadata(tx *gorm.DB, metadata FactoryAge
 	}).Error
 }
 
-func (r *FactoryAgentResource) SetOAuthPending(tx *gorm.DB, state string, expiresAt time.Time) error {
-	r.OAuthPendingState = state
-	r.OAuthPendingExpiry = &expiresAt
-	return tx.Model(r).Updates(map[string]any{
-		"oauth_pending_state":  state,
-		"oauth_pending_expiry": expiresAt,
-		"updated_at":           time.Now(),
-	}).Error
+func (r *FactoryAgentResource) SetOAuthPending(tx *gorm.DB, state string, expiresAt time.Time, accountID, sessionID uuid.UUID) error {
+	return tx.Model(r).Updates(r.oauthPendingUpdates(state, &expiresAt, &accountID, &sessionID)).Error
 }
 
 func (r *FactoryAgentResource) ClearOAuthPending(tx *gorm.DB) error {
-	r.OAuthPendingState = ""
-	r.OAuthPendingExpiry = nil
-	return tx.Model(r).Updates(map[string]any{
-		"oauth_pending_state":  "",
-		"oauth_pending_expiry": nil,
-		"updated_at":           time.Now(),
-	}).Error
+	updates := r.oauthPendingUpdates("", nil, nil, nil)
+	metadata := r.OAuthMetadata.Data()
+	if metadata.PendingRevocationEndpoint != nil {
+		metadata.PendingRevocationEndpoint = nil
+		r.OAuthMetadata = datatypes.NewJSONType(metadata)
+		updates["oauth_metadata"] = r.OAuthMetadata
+	}
+	return tx.Model(r).Updates(updates).Error
 }
 
-func FindFactoryAgentResourceByOAuthState(tx *gorm.DB, state string) (*FactoryAgentResource, error) {
-	state = strings.TrimSpace(state)
-	if state == "" {
-		return nil, ErrFactoryAgentResourceNotFound
-	}
+// ClaimOAuthAttempt replaces the public state with an internal claim ID. The
+// caller must hold the row lock from LockPendingFactoryAgentResourceOAuth.
+func (r *FactoryAgentResource) ClaimOAuthAttempt(tx *gorm.DB, claim string) error {
+	return tx.Model(r).Updates(r.oauthPendingUpdates(claim, nil, nil, nil)).Error
+}
+
+func LockPendingFactoryAgentResourceOAuth(tx *gorm.DB, state string, accountID, sessionID uuid.UUID) (*FactoryAgentResource, error) {
 	var resource FactoryAgentResource
-	err := tx.Where("oauth_pending_state = ?", state).First(&resource).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrFactoryAgentResourceNotFound
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("oauth_pending_state = ? AND oauth_pending_account_id = ? AND oauth_pending_session_id = ?", state, accountID, sessionID).
+		First(&resource).Error
+	if err == nil && (resource.OAuthPendingExpiry == nil || !time.Now().Before(*resource.OAuthPendingExpiry)) {
+		err = ErrFactoryAgentResourceNotFound
 	}
-	if err != nil {
-		return nil, err
+	return &resource, err
+}
+
+func (r *FactoryAgentResource) LockClaimedOAuthAttempt(tx *gorm.DB, claim string) error {
+	// SetOAuthStatus enforces URL uniqueness under the factory lock. Take it
+	// before the resource lock, in the same order as resource edits.
+	factory := &Factory{ID: r.FactoryID, OrganizationID: r.OrganizationID}
+	if err := factory.lockAgentResourceCapacity(tx); err != nil {
+		return err
 	}
-	if resource.OAuthPendingExpiry != nil && time.Now().After(*resource.OAuthPendingExpiry) {
-		return nil, ErrFactoryAgentResourceNotFound
+	return r.ReloadForUpdate(tx.Where("oauth_pending_state = ? AND oauth_pending_expiry IS NULL", claim))
+}
+
+// ReloadForConfigUpdate locks the factory before the resource, as Update does
+// when it checks capacity and URL uniqueness.
+func (r *FactoryAgentResource) ReloadForConfigUpdate(tx *gorm.DB) error {
+	factory := &Factory{ID: r.FactoryID, OrganizationID: r.OrganizationID}
+	if err := factory.lockAgentResourceCapacity(tx); err != nil {
+		return err
 	}
-	return &resource, nil
+	return r.ReloadForUpdate(tx)
+}
+
+func (r *FactoryAgentResource) ReloadForUpdate(tx *gorm.DB) error {
+	var current FactoryAgentResource
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("organization_id = ? AND id = ?", r.OrganizationID, r.ID).First(&current).Error; err != nil {
+		return err
+	}
+	*r = current
+	return nil
+}
+
+func (r *FactoryAgentResource) oauthPendingUpdates(state string, expiresAt *time.Time, accountID, sessionID *uuid.UUID) map[string]any {
+	r.OAuthPendingState = state
+	r.OAuthPendingExpiry = expiresAt
+	r.OAuthPendingAccountID = accountID
+	r.OAuthPendingSessionID = sessionID
+	return map[string]any{
+		"oauth_pending_state": state, "oauth_pending_expiry": expiresAt,
+		"oauth_pending_account_id": accountID, "oauth_pending_session_id": sessionID,
+	}
 }
 
 func FindFactoryIDForCanvas(tx *gorm.DB, orgID uuid.UUID, canvasID uuid.UUID) (*uuid.UUID, error) {

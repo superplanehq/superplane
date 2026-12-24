@@ -104,11 +104,14 @@ func (t *RunnerTask) RequireModelPolicyAdmission(tx *gorm.DB) error {
 	if credentials["source"] == "subscription" {
 		return nil // Subscription admission also validates the owner and lease.
 	}
-	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
+	component, err := execution.ComponentName(tx)
 	if err != nil {
 		return err
 	}
-	component, err := execution.ComponentName(tx)
+	if component == CursorRunnerComponent || IsScriptOnlyRunner(component, configuration) {
+		return nil
+	}
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
 	if err != nil {
 		return err
 	}
@@ -151,6 +154,8 @@ var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|son
 
 func runnerLLMProvider(component string, configuration map[string]any) (string, bool) {
 	switch component {
+	case CursorRunnerComponent:
+		return UsageProviderCursor, true
 	case "runnerClaudeCode":
 		return UsageProviderAnthropic, true
 	case "runnerCodex":

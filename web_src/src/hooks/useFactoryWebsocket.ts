@@ -431,23 +431,21 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
       const orderId = data.payload?.orderId;
-      if (!orderId) {
-        return;
-      }
+      if (!orderId) return;
+      const detailKey = factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId);
+      const archivedLocally = () => queryClient.getQueryData(detailKey) === null;
+      if (archivedLocally()) return;
       void invalidateTaskModelQueries(queryClient, organizationId, factoryId);
       const version = (refreshVersion.current.get(orderId) ?? 0) + 1;
       refreshVersion.current.set(orderId, version);
-      const isCurrent = () => refreshVersion.current.get(orderId) === version;
+      const isCurrent = () => refreshVersion.current.get(orderId) === version && !archivedLocally();
       void refreshUpdatedWorkOrder(queryClient, organizationId, factoryId, orderId, isCurrent).catch((error) => {
         // Keep cached tasks through transport failures; later events or reconnects refresh them.
-        if (isExpiredSessionError(error) || isBrowserTransportError(error)) {
+        if (!isCurrent() || isExpiredSessionError(error) || isBrowserTransportError(error)) {
           return;
         }
         if (!isMissingWorkOrderError(error)) {
           console.warn("factory ws: failed to refresh work order", error);
-          return;
-        }
-        if (!isCurrent()) {
           return;
         }
         dropMissingWorkOrder(queryClient, organizationId, factoryId, orderId);

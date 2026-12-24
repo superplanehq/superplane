@@ -1,18 +1,13 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeAll, describe, expect, it, vi } from "bun:test";
 import type { ConfigurationField } from "@/api-client";
-import { FEATURE_CLAUDE_CODE_BYOS } from "@/lib/experimentalFeatures";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import type { SelectableLLMModel, SelectableLLMSourceID } from "@/lib/selectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 vi.mock("@/hooks/useSelectableLLMModels", () => ({ useSelectableLLMModels: vi.fn() }));
-const featureEnabled = vi.fn((id: string) => id === FEATURE_CLAUDE_CODE_BYOS);
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({ organizationReady: true, has: featureEnabled }),
-}));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
   useOrganizationWorkspaceUsage: () => ({
     data: { defaultHostedProvider: "openai", defaultHostedModel: "permitted" },
@@ -42,21 +37,22 @@ function createSuperPlaneField() {
   return createField("all");
 }
 
-function selectableModel(source: SelectableLLMSourceID, provider: string, id: string): SelectableLLMModel {
+function selectableModel(source: SelectableLLMSourceID, provider: string, id: string, name = id): SelectableLLMModel {
   return {
     source: { id: source, name: source },
     provider: { id: provider, name: provider },
-    model: { id, name: id },
+    model: { id, name },
     key: `${source}::${provider}::${id}`,
-    label: source === "subscription" ? id : `${provider}/${id}`,
+    label: source === "subscription" ? name : `${provider}/${id}`,
   };
 }
 
-function mockSelectableModels(models: SelectableLLMModel[]) {
+function mockSelectableModels(models: SelectableLLMModel[], defaultThinkingLevels?: string[]) {
   vi.mocked(useSelectableLLMModels).mockImplementation(
     (_organizationId, options) =>
       ({
         data: models.filter((model) => options?.sources?.includes(model.source.id as SelectableLLMSourceID)),
+        defaultThinkingLevels,
         isLoading: false,
         isError: false,
       }) as unknown as ReturnType<typeof useSelectableLLMModels>,
@@ -114,28 +110,12 @@ describe("subscription model picker", () => {
 describe("Claude subscription model picker", () => {
   const claudeModels = ["sonnet", "opus", "haiku"].map((id) => selectableModel("subscription", "anthropic", id));
 
-  it("does not offer or request subscription models for a saved node after the flag is disabled", () => {
-    featureEnabled.mockReturnValueOnce(false);
-    mockSelectableModels(claudeModels);
-    vi.mocked(useSelectableLLMModels).mockClear();
-    renderField(
-      <HostedModelFieldRenderer
-        field={createField("anthropic")}
-        value="opus"
-        onChange={vi.fn()}
-        organizationId="org-1"
-        allValues={{ credentials: { source: "subscription" } }}
-      />,
-    );
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    expect(useSelectableLLMModels).not.toHaveBeenCalled();
-  });
-
-  it("offers the subscription models and keeps an alias saved by the workspace", async () => {
+  it("shows catalog names and saves the selected subscription model ID", async () => {
     // API-key models must not leak in, and a workspace without API keys must still get a usable list.
     mockSelectableModels([
-      ...claudeModels,
-      selectableModel("byok", "anthropic", "claude-opus-5-5"),
+      selectableModel("subscription", "anthropic", "sonnet", "Claude Sonnet 5"),
+      selectableModel("subscription", "anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
+      selectableModel("byok", "anthropic", "claude-opus-5-4"),
       selectableModel("subscription", "openai", "gpt-native"),
     ]);
     const onChange = vi.fn();
@@ -158,15 +138,106 @@ describe("Claude subscription model picker", () => {
     });
     const trigger = screen.getByTestId("field-model-hosted-model");
     expect(trigger).toBeEnabled();
-    expect(trigger).toHaveTextContent("sonnet");
+    expect(trigger).toHaveTextContent("Claude Sonnet 5");
     expect(trigger).not.toHaveTextContent("unavailable");
     await user.click(trigger);
-    expect(screen.getByRole("menuitem", { name: "opus" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "haiku" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: /claude-opus-5-5/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /opus 5-4/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "gpt-native" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("menuitem", { name: "opus" }));
-    expect(onChange).toHaveBeenCalledWith("opus");
+    await user.click(screen.getByRole("menuitem", { name: "Claude Opus 5.5" }));
+    expect(onChange).toHaveBeenCalledWith("claude-opus-5-5");
+  });
+
+  it("offers the effective default model's efforts and clears an incompatible effort when the model changes", async () => {
+    mockSelectableModels(
+      [{ ...selectableModel("subscription", "anthropic", "sonnet", "Claude Sonnet"), thinkingLevels: ["high"] }],
+      ["medium", "xhigh", "max"],
+    );
+    const onValuesChange = vi.fn();
+    const user = userEvent.setup();
+    const picker = (value: string, thinkingLevel?: string) => (
+      <MemoryRouter>
+        <HostedModelFieldRenderer
+          field={createField()}
+          value={value}
+          onChange={vi.fn()}
+          onValuesChange={onValuesChange}
+          organizationId="org-1"
+          allValues={{ credentials: { source: "subscription" }, thinkingLevel }}
+        />
+      </MemoryRouter>
+    );
+    const view = render(picker(""));
+    const trigger = screen.getByTestId("field-model-hosted-model");
+    await user.click(trigger);
+    await user.hover(screen.getByTestId("field-model-hosted-thinking"));
+    expect(await screen.findByRole("menuitem", { name: "Extra high" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "High" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Max" }));
+    expect(onValuesChange).toHaveBeenLastCalledWith({ model: undefined, thinkingLevel: "max" });
+
+    view.rerender(picker("", "max"));
+    await user.hover(screen.getByTestId("field-model-hosted-model-list"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Claude Sonnet" }));
+    expect(onValuesChange).toHaveBeenLastCalledWith({ model: "sonnet", thinkingLevel: undefined });
+
+    view.rerender(picker("sonnet"));
+    await user.hover(screen.getByTestId("field-model-hosted-thinking"));
+    expect(await screen.findByRole("menuitem", { name: "High" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Max" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a saved effort visible and resettable while the catalog lacks capabilities", async () => {
+    mockSelectableModels(claudeModels);
+    const onValuesChange = vi.fn();
+    const user = userEvent.setup();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="sonnet"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        organizationId="org-1"
+        allValues={{ credentials: { source: "subscription" }, thinkingLevel: "max" }}
+      />,
+    );
+    const trigger = screen.getByTestId("field-model-hosted-model");
+    expect(trigger).toHaveAccessibleName(/Max/);
+    expect(onValuesChange).not.toHaveBeenCalled();
+    await user.click(trigger);
+    await user.hover(screen.getByTestId("field-model-hosted-thinking"));
+    const useDefault = await screen.findByRole("menuitem", { name: "Default" });
+    expect(screen.queryByRole("menuitem", { name: "Low" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Max" })).not.toBeInTheDocument();
+    fireEvent.click(useDefault);
+    expect(onValuesChange.mock.calls).toEqual([[{ model: "sonnet", thinkingLevel: undefined }]]);
+  });
+
+  it.each([
+    ["max", undefined],
+    ["xhigh", undefined],
+    ["high", "high"],
+  ])("handles saved %s effort when switching to a model without reported effort levels", async (effort, expected) => {
+    mockSelectableModels([
+      { ...selectableModel("subscription", "anthropic", "opus"), thinkingLevels: ["high", "xhigh", "max"] },
+      selectableModel("subscription", "anthropic", "sonnet"),
+    ]);
+    const onValuesChange = vi.fn();
+    const user = userEvent.setup();
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="opus"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        organizationId="org-1"
+        allValues={{ credentials: { source: "subscription" }, thinkingLevel: effort }}
+      />,
+    );
+
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.hover(screen.getByTestId("field-model-hosted-model-list"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "sonnet" }));
+    expect(onValuesChange).toHaveBeenLastCalledWith({ model: "sonnet", thinkingLevel: expected });
   });
 
   it("warns in Claude terms when the saved model is not offered", () => {

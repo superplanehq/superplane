@@ -15,6 +15,8 @@ type prFeedbackSettings struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
+	PublishCheck           bool
 	AllowedBots            []string
 	CheckNames             []string
 	MaximumAttempts        int
@@ -94,6 +96,8 @@ func allowedBotsNodeValue(bots []string) []any {
 
 func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSpec) prFeedbackSettings {
 	settings := defaultPRFeedbackSettings()
+	review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID)
+	settings.FixSuperPlaneReviews = prFeedbackNodeBool(review, "fixSuperPlaneReviews", false)
 	for _, nodeID := range graph.triggerNodeIDs() {
 		node := findIntakeNode(spec.Nodes, nodeID)
 		if node == nil {
@@ -120,8 +124,24 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 		}
 		settings.RunnerIntegrationNames = runnerExtraIntegrationNames(findIntakeNode(spec.Nodes, graph.RunnerNodeID))
 	}
+	if !graph.isChecks() {
+		check := findIntakeNode(spec.Nodes, prFeedbackRunnerNodeID+"-check")
+		settings.PublishCheck = prFeedbackCheckSkipReason(spec.Nodes) != ""
+		if check != nil && check.ComponentName() == prFeedbackCheckComponent {
+			settings.PublishCheck = prFeedbackNodeBool(check, "enabled", true)
+		}
+	}
 
 	return settings.normalized()
+}
+
+func prFeedbackCheckSkipReason(nodes []models.Node) string {
+	trigger := findIntakeNode(nodes, prFeedbackCommentTriggerNodeID)
+	if trigger == nil {
+		return ""
+	}
+	reason, _ := trigger.Metadata[prFeedbackCheckSkippedKey].(string)
+	return reason
 }
 
 // Workspace-scoped triggers can retain a repository pin from an older v2 manifest.
