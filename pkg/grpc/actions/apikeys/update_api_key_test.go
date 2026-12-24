@@ -108,6 +108,26 @@ func TestUpdateAPIKeyRejectsDuplicateName(t *testing.T) {
 	require.Equal(t, "ci-bot", original.Name)
 }
 
+func TestUpdateAPIKeyReusesDeletedName(t *testing.T) {
+	r := support.Setup(t)
+	ctx := apiKeyContext(r)
+	db := database.DB(ctx)
+
+	deleted, err := models.CreateAPIKey(db, r.Organization.ID, "ci-bot", nil, r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = DeleteAPIKey(ctx, &pb.DeleteAPIKeyRequest{Id: deleted.ID.String()}, r.AuthService)
+	require.NoError(t, err)
+
+	apiKey, err := models.CreateAPIKey(db, r.Organization.ID, "nightly-bot", nil, r.User, nil, nil)
+	require.NoError(t, err)
+	response, err := UpdateAPIKey(ctx, &pb.UpdateAPIKeyRequest{
+		Id:   apiKey.ID.String(),
+		Name: "  ci-bot  ",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ci-bot", response.ApiKey.Name)
+}
+
 func TestUpdateAPIKeyRejectsBlankName(t *testing.T) {
 	r := support.Setup(t)
 	apiKey, err := models.CreateAPIKey(
