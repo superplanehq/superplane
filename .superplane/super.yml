@@ -41,9 +41,12 @@ stages:
       - id: cloudflare-security-audit
         name: CloudFlare security audit
         uses: automations/cloudflare-security-audit.yaml
-      - id: dependabot-alerts
-        name: Dependabot alerts
-        uses: '@superplane/intake/dependabot-alerts'
+      - id: dependabot-alert-scan
+        name: Dependabot alert scan
+        uses: automations/dependabot-alert-scan.yaml
+      - id: osv-vulnerability-scan
+        name: OSV vulnerability scan
+        uses: automations/osv-vulnerability-scan.yaml
       - id: e2e-pruner
         name: E2E Pruner
         uses: automations/e2e-pruner.yaml
@@ -157,6 +160,9 @@ stages:
       - id: resolve-pr-conflicts
         name: Resolve PR conflicts
         uses: automations/resolve-pr-conflicts.yaml
+      - id: merge-unreviewed-dependency-fixes
+        name: Merge unreviewed dependency fixes
+        uses: automations/merge-unreviewed-dependency-fixes.yaml
   - id: done
     name: Done
     auto_advance: true
