@@ -8257,7 +8257,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261223202109	f
+20261224100640	f
 \.
 
 
