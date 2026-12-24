@@ -31,11 +31,17 @@ const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
 }));
 let route = { harness: "codex", source: "integration", model: "custom-test-model" };
 let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
-let mode, trailer = "", rejectInline = false;
+let mode, fixHistory = [], rejectInline = false;
+let summary = "Review complete.";
+const resolutions = [];
 
 function execute(bin, args, opts) {
   if (bin === "git") {
-    if (args.includes("log")) return trailer;
+    if (args.includes("log")) return fixHistory.join("\n");
+    if (args.includes("diff") && args.includes("--unified=0")) {
+      if (mode === "guard") return "@@ -1,0 +2 @@\n+guard()\n";
+      return "@@ -2 +2 @@\n-broken()\n+guard()\n";
+    }
     if (args.includes("merge-base")) return pr.base.sha;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
@@ -63,6 +69,7 @@ function execute(bin, args, opts) {
     assert.equal(flag("--min-severity"), "medium");
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"]) assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
+    if (mode === "reply") threads.at(-1).comments.totalCount++;
     if (mode === "advance") pr.head.sha = "d".repeat(40);
     if (mode === "concurrent") {
       reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: pr.head.sha },
@@ -73,7 +80,7 @@ function execute(bin, args, opts) {
       const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
       throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
     }
-    const doc = { schema_version: 4, verdict: findings.length ? "fail" : "pass", findings };
+    const doc = { schema_version: 4, summary, verdict: findings.length ? "fail" : "pass", findings };
     if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
     if (route.harness === "openrouter") return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
     return [
@@ -83,6 +90,14 @@ function execute(bin, args, opts) {
   }
   assert.equal(bin, "gh");
   const body = opts.input && JSON.parse(opts.input);
+  if (body?.query?.includes("resolveReviewThread")) {
+    const thread = threads.find(t => t.id === body.variables.id);
+    assert.ok(thread && thread.viewerCanResolve && !thread.isResolved);
+    if (mode === "revoked") throw new Error("Forbidden");
+    resolutions.push(thread.id);
+    thread.isResolved = true;
+    return JSON.stringify({ data: { resolveReviewThread: { thread } } });
+  }
   if (args.includes("graphql")) {
     const prNumber = args.find(arg => arg.startsWith("number=")).split("=")[1];
     const pullRequest = { reviews: { nodes: reviews.filter(r => r.number === prNumber) },
@@ -92,9 +107,11 @@ function execute(bin, args, opts) {
   if (args.some(a => a.endsWith("/reviews"))) {
     const prNumber = args[3].split("/").at(-2);
     if (rejectInline && body.comments) throw Object.assign(new Error("position"), { stderr: "HTTP 422" });
-    reviews.push({ ...body, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
+    reviews.push({ ...body, id: "review-" + reviews.length, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
     for (const comment of body.comments || []) {
-      threads.push({ number: prNumber, comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
+      threads.push({ id: "thread-" + threads.length, number: prNumber, viewerCanResolve: true, isResolved: false,
+        comments: { totalCount: 1, nodes: [{ viewerDidAuthor: true, body: comment.body, path: comment.path,
+          originalLine: comment.line, pullRequestReview: reviews.at(-1) }] } });
     }
     if (mode === "lost") throw new Error("Accepted before the connection closed");
   } else if (args.some(a => a.includes("/statuses/"))) {
@@ -156,12 +173,11 @@ assert.equal(invocations, 2);
 threads[0].isOutdated = true;
 threads[1].isResolved = true;
 pr.head.sha = "c".repeat(40);
-trailer = "SuperPlane-Review-Batch: " + batch;
 findings = [...issues, { ...issues[1], topic: "performance", problem: "New defect", start_line: 6, end_line: 6 }];
 mode = "lost";
 await assert.rejects(review());
 assert.equal(reviews.length, 2);
-assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 batch=/);
 assert.deepEqual(reviews[1].comments.map(c => c.line).sort(), [2, 6], "only the outdated and new findings get a comment");
 mode = undefined;
 const afterSecondSubmission = invocations;
@@ -172,7 +188,7 @@ assert.equal(invocations, afterSecondSubmission);
 // Invalid inline positions fall back to the review body. Forks never autofix.
 pr.head.sha = "e".repeat(40);
 pr.head.repo = { id: 8 };
-trailer = "";
+fixHistory = [];
 rejectInline = true;
 findings = [{ ...issues[2], topic: undefined, problem: "Fork finding" }];
 mode = "lost";
@@ -311,5 +327,81 @@ mode = "concurrent";
 await review();
 assert.equal(invocations, beforeReuse.invocations + 1);
 assert.equal(reviews.length, beforeReuse.reviews + 1, "only the concurrent run publishes a review");
+
+// Reproduce the new follow-up finding from #10334 with a second, unfixed issue in the same file.
+number = "125";
+pr.base.sha = base;
+pr.head.sha = head;
+mode = undefined;
+findings = issues.slice(0, 2);
+await review();
+const [fixed, open] = threads.slice(-2);
+const findingID = thread => thread.comments.nodes[0].body.match(/finding=(roborev-[a-f0-9]+)/)[1];
+const parentBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+fixed.isOutdated = true;
+pr.head.sha = "8".repeat(40);
+fixHistory = [pr.head.sha + " " + parentBatch, head];
+findings = [issues[0], { ...issues[2], problem: "A stalled append blocks later requests" }];
+summary = "FIXED " + findingID(fixed) + " 2 guard() prevents the invalid call.\n" +
+  "FIXED " + findingID(open) + " 2 This conflicts with a current finding.";
+await review();
+assert.deepEqual(resolutions, [fixed.id]);
+assert.equal(open.isResolved, false);
+assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 batch=/);
+assert.equal(reviews.at(-1).comments.length, 1);
+await review();
+assert.deepEqual(resolutions, [fixed.id], "retry does not resolve twice");
+
+// An outdated duplicate alone must not send the same issue back to the fixer.
+const recurring = threads.at(-1);
+recurring.isOutdated = true;
+const previous = reviews.at(-1);
+pr.head.sha = "0".repeat(40);
+fixHistory = [pr.head.sha + " " + previous.body.match(/batch=([a-f0-9]+)/)[1], previous.commit.oid, head];
+findings = [findings[1]];
+summary = "Review complete.";
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.equal(reviews.at(-1).comments, undefined);
+
+// The next review is clean. Only explicit evidence for the new guard can close a thread.
+for (const scenario of ["clean", "wrong-line", "different-defect", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
+  number = String(Number(number) + 1);
+  pr.head.sha = head;
+  fixHistory = [];
+  findings = [scenario === "different-defect" ? issues[0] : issues[1]];
+  mode = undefined;
+  await review();
+  const thread = threads.at(-1);
+  if (scenario === "human") thread.comments.nodes[0].viewerDidAuthor = false;
+  if (scenario === "denied") thread.viewerCanResolve = false;
+  const trailer = scenario === "wrong-batch" ? parentBatch : reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+  pr.head.sha = "8".repeat(40);
+  fixHistory = [pr.head.sha + " " + trailer, head];
+  mode = scenario;
+  findings = [];
+  const line = scenario === "wrong-line" ? 999 : 2;
+  summary = scenario === "clean" ? "Review complete." : "FIXED " + findingID(thread) + " " + line + " guard() prevents the call.";
+  await review();
+  assert.equal(thread.isResolved, scenario === "guard", scenario);
+  if (scenario === "revoked") assert.match(reviews.at(-1).body, /:v1 verification=/);
+}
+mode = undefined;
+
+// Each follow-up has a distinct new issue. After ten fix commits, review only.
+summary = "Review complete.";
+for (const round of [9, 10]) {
+  pr.head.sha = String(round + 10).repeat(20);
+  fixHistory = [...Array(round).fill(pr.head.sha + " " + parentBatch), head];
+  findings = [{ ...issues[0], problem: "New defect after " + round }];
+  await review();
+  assert.match(reviews.at(-1).body, round === 9 ? /:v1 batch=/ : /:v1 verification=/);
+}
+assert.match(reviews.at(-1).body, /10 automatic fixes/);
+pr.head.sha = "9".repeat(40);
+fixHistory.unshift(pr.head.sha);
+findings = [{ ...issues[0], problem: "Defect after manual changes" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 batch=/);
 
 assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");
