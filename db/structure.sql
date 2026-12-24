@@ -8363,7 +8363,6 @@ COPY public.schema_migrations (version, dirty) FROM stdin;
 
 \unrestrict abcdef123
 
-
 --
 -- PostgreSQL database dump
 --
@@ -8399,3 +8398,4 @@ COPY public.data_migrations (version, dirty) FROM stdin;
 --
 
 \unrestrict abcdef123
+
