@@ -7,6 +7,10 @@ import (
 
 const MaxWebhookPayloadSize = 512 * 1024
 
+func PublicAPIBasePath() string {
+	return os.Getenv("PUBLIC_API_BASE_PATH")
+}
+
 // IsSelfHosted identifies single-host installs and the self-hosted Helm chart.
 // Kubernetes alone does not distinguish a self-hosted cluster from Cloud.
 func IsSelfHosted() bool {

@@ -5,19 +5,22 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
+
+const Name = "openrouter"
 
 const connectDescription = `Connect your OpenRouter account.
 
 You will be sent to OpenRouter to approve the connection, and an API key will be issued back to SuperPlane automatically. Nothing needs to be copied by hand.`
 
 func init() {
-	registry.RegisterIntegration("openrouter", &OpenRouter{})
+	registry.RegisterIntegration(Name, &OpenRouter{})
 }
 
 const (
@@ -32,7 +35,7 @@ type Configuration struct {
 }
 
 func (o *OpenRouter) Name() string {
-	return "openrouter"
+	return Name
 }
 
 func (o *OpenRouter) Label() string {
@@ -93,36 +96,40 @@ func (o *OpenRouter) Cleanup(ctx core.IntegrationCleanupContext) error {
 }
 
 func (o *OpenRouter) Sync(ctx core.SyncContext) error {
+	hasKey, err := SyncConnection(ctx)
+	if err != nil || hasKey || ctx.ActorUserID == "" {
+		return err
+	}
+
+	consent, err := ReadConsent(ctx.Integration.GetMetadata())
+	if err != nil {
+		return fmt.Errorf("failed to read OpenRouter consent")
+	}
+	if consent.Pending() {
+		return nil
+	}
+
+	return StartConsent(ctx)
+}
+
+// SyncConnection verifies an existing connection without writing secrets.
+// It returns false and no error when consent is required.
+func SyncConnection(ctx core.SyncContext) (bool, error) {
 	config := Configuration{}
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
-	}
-
-	callbackURL := fmt.Sprintf("%s/api/v1/integrations/%s/callback", ctx.BaseURL, ctx.Integration.ID())
-
-	//
-	// Without a key, send the user through OpenRouter's OAuth consent screen.
-	// The key is issued there rather than pasted in.
-	//
-	// A read failure must not be treated as "not connected": that would restart
-	// the flow and disconnect a working integration over a transient error.
-	//
-	apiKey, err := findSecret(ctx.Integration, SecretAPIKey)
-	if err != nil {
-		return fmt.Errorf("failed to read integration secrets: %v", err)
-	}
-
-	if apiKey == "" {
-		return o.requestAuthorization(ctx, callbackURL)
+		return false, fmt.Errorf("failed to decode configuration: %v", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("failed to read integration secrets: %w", err)
+	}
+	if client.APIKey == "" {
+		return false, nil
 	}
 
 	if err := client.Verify(); err != nil {
-		return err
+		return true, err
 	}
 
 	// The provisioning key is only used by Get Credits, so a failed verification
@@ -135,123 +142,37 @@ func (o *OpenRouter) Sync(ctx core.SyncContext) error {
 
 	ctx.Integration.RemoveBrowserAction()
 	ctx.Integration.Ready()
-	return nil
+	return true, nil
 }
 
-// requestAuthorization starts the PKCE flow: it mints a verifier, stores it, and
-// points the user at OpenRouter's consent screen.
-func (o *OpenRouter) requestAuthorization(ctx core.SyncContext, callbackURL string) error {
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Logger.Errorf("Failed to decode metadata while setting state: %v", err)
-	}
-
-	verifier, err := findSecret(ctx.Integration, SecretCodeVerifier)
+// StartConsent replaces the verifier and consent for the authorized actor.
+// The caller must persist both in the same transaction.
+func StartConsent(ctx core.SyncContext) error {
+	verifier, err := newCodeVerifier()
 	if err != nil {
-		return fmt.Errorf("failed to read code verifier: %v", err)
+		return fmt.Errorf("failed to generate code verifier: %w", err)
+	}
+	if err := ctx.Integration.SetSecret(SecretCodeVerifier, []byte(verifier)); err != nil {
+		return fmt.Errorf("failed to store code verifier")
 	}
 
-	//
-	// Sync runs on a schedule, so minting on every pass would rotate the
-	// verifier and state underneath a consent screen the user already has open,
-	// and the exchange would then fail even though they approved access. Keep
-	// whatever the pending flow started with; the authorize URL is derived from
-	// both, so rebuilding it from them is idempotent.
-	//
-	if verifier == "" || metadata.State == "" {
-		verifier, err = newCodeVerifier()
-		if err != nil {
-			return fmt.Errorf("failed to generate code verifier: %v", err)
-		}
-
-		if err := ctx.Integration.SetSecret(SecretCodeVerifier, []byte(verifier)); err != nil {
-			return fmt.Errorf("failed to store code verifier: %v", err)
-		}
-
-		state, err := crypto.Base64String(32)
-		if err != nil {
-			return fmt.Errorf("failed to generate state: %v", err)
-		}
-
-		metadata.State = state
-		ctx.Integration.SetMetadata(metadata)
-	}
-
+	ctx.Integration.SetMetadata(Consent{AttemptID: uuid.NewString(), StartedBy: ctx.ActorUserID})
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
 		Description: connectDescription,
-		URL:         authorizeURL(callbackURL, metadata.State, verifier),
-		Method:      "GET",
+		URL:         ctx.BaseURL + AuthorizePath(config.PublicAPIBasePath(), ctx.Integration.ID().String()),
+		Method:      http.MethodGet,
 	})
 
 	return nil
 }
 
+func AuthorizePath(basePath, integrationID string) string {
+	return core.IntegrationRequestPath(basePath, integrationID) + "/openrouter/authorize"
+}
+
 func (o *OpenRouter) HandleRequest(ctx core.HTTPRequestContext) {
-	if !strings.HasSuffix(ctx.Request.URL.Path, "/callback") {
-		ctx.Response.WriteHeader(http.StatusNotFound)
-		return
-	}
-
-	settingsURL := fmt.Sprintf("%s/%s/settings/integrations/%s", ctx.BaseURL, ctx.OrganizationID, ctx.Integration.ID())
-
-	code := ctx.Request.URL.Query().Get("code")
-	if code == "" {
-		ctx.Logger.Error("Callback error: missing code")
-		http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
-		return
-	}
-
-	//
-	// This endpoint is unauthenticated, so the state guards against a forged
-	// callback planting someone else's key. OpenRouter's authorize endpoint takes
-	// no state parameter of its own, so it rides along in callback_url and only
-	// comes back if OpenRouter preserves the query string.
-	//
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Logger.Errorf("Callback error: failed to decode metadata: %v", err)
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-
-	state := ctx.Request.URL.Query().Get("state")
-	if state != "" && state != metadata.State {
-		ctx.Logger.Error("Callback error: invalid state")
-		http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
-		return
-	}
-	if state == "" {
-		ctx.Logger.Warn("Callback did not carry the state parameter; it could not be verified")
-	}
-
-	verifier, err := findSecret(ctx.Integration, SecretCodeVerifier)
-	if err != nil || verifier == "" {
-		ctx.Logger.Error("Callback error: no code verifier stored")
-		http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
-		return
-	}
-
-	apiKey, err := NewAuth(ctx.HTTP).ExchangeCode(code, verifier)
-	if err != nil {
-		ctx.Logger.Errorf("Callback error: %v", err)
-		http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
-		return
-	}
-
-	if err := ctx.Integration.SetSecret(SecretAPIKey, []byte(apiKey)); err != nil {
-		ctx.Logger.Errorf("Callback error: failed to store key: %v", err)
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-
-	// The verifier and state are single-use.
-	_ = ctx.Integration.SetSecret(SecretCodeVerifier, []byte(""))
-	ctx.Integration.SetMetadata(Metadata{})
-
-	ctx.Integration.RemoveBrowserAction()
-	ctx.Integration.Ready()
-
-	http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
+	// OpenRouter consent requires the authenticated browser handler.
+	http.NotFound(ctx.Response, ctx.Request)
 }
 
 // ResourceTypeAgentModel lists models available to the connected key that support tools.

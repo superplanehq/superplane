@@ -38,6 +38,7 @@ import (
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/licensing"
@@ -98,6 +99,7 @@ type Server struct {
 	encryptor             crypto.Encryptor
 	registry              *registry.Registry
 	githubAppManifestHTTP core.HTTPContext
+	openRouterOAuthHTTP   core.HTTPContext
 	jwt                   *jwt.Signer
 	oidcProvider          oidc.Provider
 	authService           authorization.Authorization
@@ -256,6 +258,7 @@ func NewServer(
 	}
 	if registry != nil {
 		server.githubAppManifestHTTP = registry.HTTPContext()
+		server.openRouterOAuthHTTP = registry.HTTPContext()
 	}
 
 	server.timeoutHandlerTimeout = 15 * time.Second
@@ -929,7 +932,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	// HTTP endpoints for app installations
 	// Match all paths under /integrations/{integrationID}/ including subpaths
 	//
-	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
+	r.PathPrefix(core.IntegrationRequestPath(s.BasePath, "{integrationID}")).HandlerFunc(s.HandleIntegrationRequest).
 		Methods("GET", "POST").Name(middleware.IntegrationRequestRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET").Name(middleware.GitHubAppCreatedRoute)
@@ -1091,6 +1094,11 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 	integrationInstance, err := models.FindUnscopedIntegration(integrationID)
 	if err != nil {
 		http.Error(w, "integration not found", http.StatusNotFound)
+		return
+	}
+
+	if integrationInstance.AppName == openrouter.Name {
+		s.handleOpenRouterBrowserRequest(w, r, integrationInstance)
 		return
 	}
 

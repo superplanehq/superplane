@@ -2,14 +2,17 @@ package openrouter
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 
+	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -32,8 +35,20 @@ const (
 	SecretCodeVerifier = "codeVerifier"
 )
 
-type Metadata struct {
-	State string `json:"state" mapstructure:"state"`
+type Consent struct {
+	AttemptID string `json:"attemptId,omitempty" mapstructure:"attemptId"`
+	StartedBy string `json:"startedBy,omitempty" mapstructure:"startedBy"`
+	Claimed   bool   `json:"claimed,omitempty" mapstructure:"claimed"`
+}
+
+func ReadConsent(metadata any) (Consent, error) {
+	var consent Consent
+	err := mapstructure.Decode(metadata, &consent)
+	return consent, err
+}
+
+func (c Consent) Pending() bool {
+	return c.AttemptID != "" && c.StartedBy != "" && !c.Claimed
 }
 
 type Auth struct {
@@ -60,21 +75,30 @@ func codeChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// authorizeURL builds the consent URL. The state is carried inside callback_url
-// rather than as its own parameter, because OpenRouter's authorize endpoint only
-// accepts callback_url, code_challenge and code_challenge_method.
-func authorizeURL(callbackURL, state, verifier string) string {
-	callback := callbackURL
-	if state != "" {
-		callback = fmt.Sprintf("%s?state=%s", callbackURL, url.QueryEscape(state))
-	}
+// consentState derives a separate value from the encrypted verifier so the
+// state cannot be recovered from the S256 challenge or integration metadata.
+func consentState(verifier string) string {
+	sum := sha256.Sum256([]byte("openrouter-oauth-state:" + verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
 
-	return fmt.Sprintf(
-		"%s?callback_url=%s&code_challenge=%s&code_challenge_method=S256",
-		AuthorizeURL,
-		url.QueryEscape(callback),
-		url.QueryEscape(codeChallenge(verifier)),
-	)
+func MatchesState(state, verifier string) bool {
+	return state != "" && verifier != "" && subtle.ConstantTimeCompare([]byte(state), []byte(consentState(verifier))) == 1
+}
+
+// ConsentURL uses OpenRouter's documented state parameter, which the provider
+// echoes on the callback URL after approval.
+func ConsentURL(callbackURL, verifier string) string {
+	return AuthorizeURL + "?" + url.Values{
+		"callback_url":          {callbackURL},
+		"code_challenge":        {codeChallenge(verifier)},
+		"code_challenge_method": {"S256"},
+		"state":                 {consentState(verifier)},
+	}.Encode()
+}
+
+func ConsentVerifier(integration core.IntegrationContext) (string, error) {
+	return findSecret(integration, SecretCodeVerifier)
 }
 
 type exchangeRequest struct {
@@ -90,7 +114,7 @@ type exchangeResponse struct {
 // ExchangeCode trades the authorization code for an inference API key. The
 // response carries a normal sk-or-v1 key; OpenRouter's OAuth cannot issue a
 // provisioning key, which is why Get Credits still takes one from configuration.
-func (a *Auth) ExchangeCode(code, verifier string) (string, error) {
+func (a *Auth) ExchangeCode(ctx context.Context, code, verifier string) (string, error) {
 	body, err := json.Marshal(exchangeRequest{
 		Code:                code,
 		CodeVerifier:        verifier,
@@ -100,7 +124,8 @@ func (a *Auth) ExchangeCode(code, verifier string) (string, error) {
 		return "", fmt.Errorf("failed to marshal exchange request: %v", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, KeysURL, bytes.NewReader(body))
+	ctx = core.WithCredentialRedirectPolicy(ctx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, KeysURL, bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("failed to build exchange request: %v", err)
 	}
@@ -118,7 +143,7 @@ func (a *Auth) ExchangeCode(code, verifier string) (string, error) {
 	}
 
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
-		return "", apiError(res.StatusCode, responseBody)
+		return "", fmt.Errorf("OpenRouter code exchange failed with status %d", res.StatusCode)
 	}
 
 	var parsed exchangeResponse
