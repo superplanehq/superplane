@@ -6,7 +6,7 @@ import type { FactoriesFactoryHealthPeriod } from "@/api-client";
 import { FactoriesLayoutContext } from "../../layout/factoriesLayoutContext";
 import { HealthPanels } from "./HealthPanels";
 
-function renderHealth(current: FactoriesFactoryHealthPeriod) {
+function renderHealth(current: FactoriesFactoryHealthPeriod, previous?: FactoriesFactoryHealthPeriod) {
   const workspace = {
     organizationId: "org",
     factoryId: "id",
@@ -19,11 +19,19 @@ function renderHealth(current: FactoriesFactoryHealthPeriod) {
   render(
     <MemoryRouter>
       <FactoriesLayoutContext.Provider value={workspace}>
-        <HealthPanels current={current} />
+        <HealthPanels current={current} previous={previous} />
       </FactoriesLayoutContext.Provider>
     </MemoryRouter>,
   );
 }
+
+it("keeps the direction of small changes in counts and percentage points", () => {
+  const totals = { finishedRuns: 10_000, failedRuns: 600, affectedTasks: 500 };
+  renderHealth({ hasTaskActivity: true, totals: { ...totals, failedRuns: 601, affectedTasks: 501 } }, { totals });
+  expect(screen.getByRole("article", { name: "Run success rate" })).toHaveTextContent("down <0.1 pp");
+  expect(screen.getByRole("article", { name: "Tasks with failed runs" })).toHaveTextContent("up <1%");
+  expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("No change");
+});
 
 it("keeps identical errors from different automations separate and links the matching successful run and tasks", async () => {
   const user = userEvent.setup();
