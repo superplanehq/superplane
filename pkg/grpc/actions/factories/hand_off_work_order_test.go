@@ -1016,12 +1016,12 @@ func TestResumeVerifyHandOffRecordsModelAndEffortWithoutRunnableLine(t *testing.
 	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
-	custom, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "QA", "start")
+	custom := support.CreateFactoryCanvas(t, r, factory.ID, "QA")
 	require.NoError(t, custom.SetColumnKey(db, stage.Key))
-	require.NoError(t, db.Model(custom).Update("live_version_id", nil).Error)
 	_, err = line.ExecutionPlan(db)
 	var stageErr *models.FactoryLineStageAutomationError
 	require.ErrorAs(t, err, &stageErr)
+	require.Equal(t, custom.Name, stageErr.AutomationName)
 
 	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
 		FactoryID: factory.ID.String(), Title: "Verify existing changes", Plan: "The saved plan",
