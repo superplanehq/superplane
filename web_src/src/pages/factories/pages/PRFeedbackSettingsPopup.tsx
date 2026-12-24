@@ -278,7 +278,7 @@ function PRFeedbackGeneralTab({
                   Could not load model settings.
                 </p>
               ) : null}
-              <fieldset disabled={configurationReadOnly} className="border-0 p-0">
+              <fieldset disabled={configurationReadOnly} className="flex min-w-0 flex-col gap-6 border-0 p-0">
                 {checks ? (
                   <PRFeedbackChecksFields
                     organizationId={organizationId}
