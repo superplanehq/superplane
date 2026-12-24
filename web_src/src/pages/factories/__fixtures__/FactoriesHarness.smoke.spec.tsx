@@ -50,7 +50,7 @@ describe("FactoriesHarness tasks", () => {
     expect(await screen.findByRole("heading", { name: "No activity in this period" })).toBeVisible();
   });
 
-  it("keeps the date and task filters when switching between Spend and Health", async () => {
+  it("keeps the date and task filters across Spend, Health and Velocity", async () => {
     const user = userEvent.setup();
     const requests: URL[] = [];
     const captureMetrics = (request: Request) => {
@@ -84,6 +84,11 @@ describe("FactoriesHarness tasks", () => {
         automations: [{ id: "scan", name: "Scan", ...totals, dailyFinished: [4], dailyFailed: [1] }],
       },
     };
+    const velocityTotals = { started: 9, completed: 5, timedTasks: 4, medianCycleMinutes: 45 };
+    const velocity = {
+      ...report,
+      current: { hasTaskActivity: true, totals: velocityTotals, days: [{ date: today, totals: velocityTotals }] },
+    };
     client.interceptors.request.use(captureMetrics);
     try {
       render(
@@ -94,6 +99,7 @@ describe("FactoriesHarness tasks", () => {
             ...defaultFactoriesFixture,
             spendByFactoryId: { [PRIMARY_FACTORY_ID]: report },
             healthByFactoryId: { [PRIMARY_FACTORY_ID]: health },
+            metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: velocity },
           }}
         />,
       );
@@ -116,6 +122,11 @@ describe("FactoriesHarness tasks", () => {
       expect(screen.getByRole("article", { name: "Spend on failed runs" })).toHaveTextContent("$0.25");
       expect(screen.queryByRole("article", { name: "Total spend" })).toBeNull();
       expect(requests.at(-1)?.pathname).toBe(`/api/v1/factories/${PRIMARY_FACTORY_ID}/metrics/health`);
+      expect(requests.at(-1)?.search).toBe(requests.at(-2)?.search);
+      await user.click(screen.getByRole("button", { name: "Velocity" }));
+      expect(await screen.findByRole("article", { name: "Tasks completed" })).toHaveTextContent("5");
+      expect(screen.getByRole("article", { name: "Median cycle time" })).toHaveTextContent("45m");
+      expect(requests.at(-1)?.pathname).toBe(`/api/v1/factories/${PRIMARY_FACTORY_ID}/metrics/velocity`);
       expect(requests.at(-1)?.search).toBe(requests.at(-2)?.search);
       await user.click(screen.getByRole("button", { name: "Spend" }));
       expect(await screen.findByRole("article", { name: "Total spend" })).toHaveTextContent("$2.00");

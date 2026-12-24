@@ -102,6 +102,51 @@ func TestDescribeFactoryHealth(t *testing.T) {
 	}
 }
 
+func TestDescribeFactoryMetricVelocity(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	req := &pb.DescribeFactoryMetricVelocityRequest{FactoryId: factory.ID.String()}
+	_, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	for label, result := range map[string]string{
+		"Security": models.FactoryWorkOrderResultManualRejected,
+		"Tests":    models.FactoryWorkOrderResultArchived,
+	} {
+		task, err := factory.CreateWorkOrder(db, label, "", &r.User, nil, nil)
+		require.NoError(t, err)
+		_, err = task.UpdateLabels(db, []string{label}, nil, models.TaskLabelActor{UserID: r.User})
+		require.NoError(t, err)
+		_, err = task.Close(db, result, &r.User)
+		require.NoError(t, err)
+	}
+
+	req.Labels = []string{"Security"}
+	report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Labels, 2)
+	require.Len(t, report.Current.Labels, 1)
+	require.EqualValues(t, 1, report.Current.Totals.Rejected)
+	require.Zero(t, report.Current.Totals.Archived)
+	require.Zero(t, report.Current.Totals.Started)
+	require.False(t, report.Previous.HasTaskActivity)
+
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	_, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	req.Labels = nil
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, report.Current.Totals.Archived)
+	require.Empty(t, report.Labels)
+	require.Empty(t, report.Current.Labels)
+}
+
 func TestFactoryMetricsDates(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }

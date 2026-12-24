@@ -5,7 +5,8 @@ import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
-import { dateLabel, formatCount, type MetricsReport } from "./metricsReport";
+import { dateLabel, formatCount, formatRate } from "./metricsReport";
+import type { VelocityReport } from "./velocityReport";
 
 const options = [
   { id: "throughput", label: "Throughput", tooltip: "Daily starts and task outcomes" },
@@ -17,10 +18,10 @@ const series = {
   completed: { label: "Completed", color: "var(--color-emerald-500)" },
   rejected: { label: "Rejected", color: "var(--color-amber-500)" },
   failedTasks: { label: "Failed", color: "var(--color-rose-400)" },
+  archived: { label: "Archived", color: "var(--color-slate-400)" },
   elapsed: { label: "Median cycle time", color: "var(--color-sky-400)" },
 };
-const outcomes = ["completed", "rejected", "failedTasks"] as const;
-const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 }).format;
+const outcomes = ["completed", "rejected", "failedTasks", "archived"] as const;
 
 function duration(minutes: number) {
   return formatCompactDuration(minutes * 60_000) || "<1m";
@@ -43,11 +44,13 @@ function ThroughputLegend() {
   );
 }
 
-function DailyTrend({ report, cycle }: { report: MetricsReport; cycle: boolean }) {
-  if (cycle && report.medianMinutes === null) {
+function DailyTrend({ report, cycle }: { report: VelocityReport; cycle: boolean }) {
+  if (cycle && report.elapsed === null) {
     return (
       <p className="grid h-[226px] place-items-center text-sm text-muted-foreground">
-        No completed tasks with start times in this period.
+        {report.completed === 0
+          ? "No tasks completed in this period."
+          : "The completed tasks have no recorded start time."}
       </p>
     );
   }
@@ -91,8 +94,8 @@ function DailyTrend({ report, cycle }: { report: MetricsReport; cycle: boolean }
         />
         {cycle ? (
           <>
-            {report.medianMinutes !== null && (
-              <ReferenceLine y={report.medianMinutes} stroke="var(--muted-foreground)" strokeDasharray="5 4" />
+            {report.elapsed !== null && (
+              <ReferenceLine y={report.elapsed} stroke="var(--muted-foreground)" strokeDasharray="5 4" />
             )}
             <Line
               type="linear"
@@ -132,9 +135,9 @@ function DailyTrend({ report, cycle }: { report: MetricsReport; cycle: boolean }
   );
 }
 
-function OutcomeSummary({ report }: { report: MetricsReport }) {
-  const closed = outcomes.reduce((sum, key) => sum + report[key].length, 0);
-  const after = report.rejected.filter((task) => task.startedAt).length;
+function OutcomeSummary({ report }: { report: VelocityReport }) {
+  const closed = outcomes.reduce((sum, key) => sum + report[key], 0);
+  const after = report.rejectedAfterStart;
   if (!closed) return <p className="text-xs text-muted-foreground">No tasks closed in this period.</p>;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums text-muted-foreground">
@@ -146,23 +149,22 @@ function OutcomeSummary({ report }: { report: MetricsReport }) {
           {outcomes.map((key) => (
             <li key={key} className="flex items-center gap-1.5">
               <span className="size-2 rounded-[2px]" style={{ background: series[key].color }} />
-              {series[key].label}{" "}
-              <strong className="font-medium text-foreground">{formatCount(report[key].length)}</strong> (
-              {percent(report[key].length / closed)})
+              {series[key].label} <strong className="font-medium text-foreground">{formatCount(report[key])}</strong> (
+              {formatRate(report[key] / closed)})
             </li>
           ))}
         </ul>
       </div>
-      {report.rejected.length > 0 && (
+      {report.rejected > 0 && (
         <span>
-          Rejected · {formatCount(report.rejected.length - after)} before start, {formatCount(after)} after start
+          Rejected · {formatCount(report.rejected - after)} before start, {formatCount(after)} after start
         </span>
       )}
     </div>
   );
 }
 
-export function VelocityCharts({ report }: { report: MetricsReport }) {
+export function VelocityCharts({ report }: { report: VelocityReport }) {
   const [view, setView] = useState<(typeof options)[number]["id"]>("throughput");
   const cycle = view === "time";
   return (
@@ -173,7 +175,7 @@ export function VelocityCharts({ report }: { report: MetricsReport }) {
           {cycle ? (
             <span className="flex items-center gap-2 text-xs text-muted-foreground">
               <span className="w-4 border-t border-dashed" />
-              Period median {report.medianMinutes === null ? "—" : duration(report.medianMinutes)}
+              Period median {report.elapsed === null ? "—" : duration(report.elapsed)}
             </span>
           ) : (
             <ThroughputLegend />
@@ -184,8 +186,10 @@ export function VelocityCharts({ report }: { report: MetricsReport }) {
       <div className="border-t border-border px-5 py-3">
         {cycle ? (
           <p className="text-xs text-muted-foreground">
-            Time from first start to completion, including waits. {formatCount(report.timedCount)} of{" "}
-            {formatCount(report.completed.length)} completed tasks have both timestamps.
+            Cycle time runs from first start to completion, including waits.
+            {report.timedCount > 0 &&
+              report.completed > 1 &&
+              ` Based on ${formatCount(report.timedCount)} of ${formatCount(report.completed)} completed tasks.`}
           </p>
         ) : (
           <OutcomeSummary report={report} />

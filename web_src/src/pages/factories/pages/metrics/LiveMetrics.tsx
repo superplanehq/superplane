@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   factoriesDescribeFactoryHealth,
+  factoriesDescribeFactoryMetricVelocity,
   factoriesDescribeFactorySpend,
   type FactoriesFactoryHealthPeriod,
+  type FactoriesFactoryMetricVelocityPeriod,
   type FactoriesFactorySpendOption,
   type FactoriesFactorySpendPeriod,
 } from "@/api-client";
@@ -16,7 +18,8 @@ import { EmptyMetrics, MetricsComparison, MetricsLayout } from "./MetricsLayout"
 import { offsetDay } from "./metricsReport";
 import { HealthPanels } from "./HealthPanels";
 import { SpendPanels } from "./SpendPanels";
-import { liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
+import { VelocityPanels } from "./VelocityPanels";
+import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
 
@@ -51,8 +54,7 @@ function useWorkspaceMetrics() {
   const { organizationId, factoryId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
   const { params, update } = useMetricsParams();
-  const [health, spend] = liveViews;
-  const view = params.get("view") === health.id ? health : spend;
+  const view = liveViews.find((item) => item.id === params.get("view")) ?? defaultLiveView;
   const asOf = new Date().toISOString().slice(0, 10);
   const { from, to } = metricsRange(params, asOf);
   const selected = (key: Filter["key"]) => [...new Set(params.getAll(key).filter(Boolean))];
@@ -60,12 +62,17 @@ function useWorkspaceMetrics() {
   const automationIds = selected("automation");
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
+  const scope = [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", view.id, labelsEnabled];
   const result = useQuery({
-    queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), view.id, labelsEnabled, query],
+    queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });
+      if (view.id === "velocity") {
+        const response = await factoriesDescribeFactoryMetricVelocity(options);
+        return { view: view.id, ...response.data } as const;
+      }
       if (view.id === "health") {
         const response = await factoriesDescribeFactoryHealth(options);
         return { view: view.id, ...response.data } as const;
@@ -76,8 +83,7 @@ function useWorkspaceMetrics() {
     // Keep the filter menu open across selections within the same workspace.
     placeholderData: (previous, previousQuery) => {
       const key = previousQuery?.queryKey;
-      if (key?.[1] === organizationId && key[2] === factoryId && key[3] === view.id && key[4] === labelsEnabled)
-        return previous;
+      if (scope.every((part, index) => key?.[index] === part)) return previous;
     },
   });
 
@@ -90,7 +96,7 @@ function useWorkspaceMetrics() {
   return { navigation, labelsEnabled, result, query };
 }
 
-function hasHealthActivity(period: FactoriesFactoryHealthPeriod) {
+function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
   return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
 }
 
@@ -113,7 +119,7 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     );
   }
 
-  const active = report.view === "health" ? hasHealthActivity(report.current) : hasSpendActivity(report.current);
+  const active = report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current);
   if (!active) return <EmptyMetrics />;
 
   const days = report.previous?.days ?? [];
@@ -121,14 +127,18 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
   const end = days.at(-1)?.date;
   return (
     <>
-      {report.view === "health" ? (
+      {report.view === "velocity" && (
+        <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />
+      )}
+      {report.view === "health" && (
         <HealthPanels
           key={JSON.stringify(query)}
           current={report.current}
           previous={report.previous}
           labelsEnabled={labelsEnabled}
         />
-      ) : (
+      )}
+      {report.view === "spend" && (
         <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />
       )}
       {start && end && <MetricsComparison start={start} end={end} />}
@@ -146,7 +156,7 @@ export function LiveMetrics() {
           Loading metrics…
         </div>
       )}
-      {/* Keep Spend selections but hide stale totals while filters change. */}
+      {/* Keep chart selections but hide stale totals while filters change. */}
       <div className="space-y-4" hidden={loading}>
         {!metrics.result.isPending && <MetricsResult {...metrics} />}
       </div>

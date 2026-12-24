@@ -22,9 +22,9 @@ import type { MetricView } from "./useMetricsNavigation";
 import { ActivityChart, SpendChart } from "./MetricsCharts";
 import { HealthBody } from "./HealthPanels";
 import { previewHealth } from "./healthReport";
-import { VelocityBreakdown } from "./VelocityBreakdown";
+import { VelocityBody } from "./VelocityPanels";
 import { VelocityDelivery } from "./VelocityDelivery";
-import { VelocityCharts } from "./VelocityCharts";
+import { previewVelocity, previewVelocityTotals } from "./velocityReport";
 import { SpendBody } from "./SpendPanels";
 import { modelRanks, taskRanks } from "./spendRanks";
 import { reportTotals, spendBreakdown, type SpendGroup } from "./spendBreakdown";
@@ -219,13 +219,14 @@ export function MetricsWork({
     );
   }
   if (view === "velocity") {
-    if (report.runsOnly) return <ActivityChart report={report} />;
     return (
-      <>
-        <VelocityCharts report={report} />
+      <VelocityBody
+        report={previewVelocity(report)}
+        previous={previous && previewVelocityTotals(previous)}
+        labelsEnabled={labelsEnabled}
+      >
         <VelocityDelivery report={report} />
-        <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />
-      </>
+      </VelocityBody>
     );
   }
   const breakdown = spendBreakdown(report, group);

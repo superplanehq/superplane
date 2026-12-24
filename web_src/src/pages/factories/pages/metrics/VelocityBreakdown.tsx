@@ -4,8 +4,9 @@ import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { MetricsOwnerAvatar } from "./MetricsOwnerAvatar";
-import { elapsedMinutes, formatCount, formatRate, median, type MetricsReport, type MetricsTask } from "./metricsReport";
-import { groupsFor, type TaskGroup } from "./spendRanks";
+import { formatCount, formatRate } from "./metricsReport";
+import type { TaskGroup } from "./spendRanks";
+import { deliveryCount, type VelocityReport, type VelocityRow } from "./velocityReport";
 
 const options = [
   { id: "Sources", label: "Sources", tooltip: "Group tasks by source" },
@@ -15,55 +16,13 @@ const options = [
 
 const dimensions = { Sources: "Source", Labels: "Label", People: "Person" };
 
-type Row = {
-  id: string;
-  name: string;
-  owner: MetricsTask["owner"];
-  started: number;
-  completed: number;
-  rejected: number;
-  failedTasks: number;
-  minutes: number[];
-};
-
-function breakdown(report: MetricsReport, group: TaskGroup) {
-  const rows = new Map<string, Row>();
-  let overlap = false;
-  for (const event of ["started", "completed", "rejected", "failedTasks"] as const) {
-    for (const task of report[event]) {
-      const groups = groupsFor(task, group);
-      if (groups.length > 1) overlap = true;
-      const minutes = event === "completed" ? elapsedMinutes(task) : null;
-      for (const item of groups) {
-        const row: Row = rows.get(item.id) ?? {
-          ...item,
-          owner: task.owner,
-          started: 0,
-          completed: 0,
-          rejected: 0,
-          failedTasks: 0,
-          minutes: [],
-        };
-        row[event]++;
-        if (minutes !== null) row.minutes.push(minutes);
-        rows.set(item.id, row);
-      }
-    }
-  }
-  const sorted = [...rows.values()].sort(
-    (a, b) => b.completed - a.completed || b.started - a.started || a.name.localeCompare(b.name),
-  );
-  return { rows: sorted, overlap };
-}
-
-function cycleTime(values: number[]) {
-  const minutes = median(values);
+function cycleTime(minutes: number | null) {
   if (minutes === null) return "—";
   return formatCompactDuration(minutes * 60_000) || "<1m";
 }
 
-function CompletionRate({ row }: { row: Row }) {
-  const closed = row.completed + row.rejected + row.failedTasks;
+function CompletionRate({ row }: { row: VelocityRow }) {
+  const closed = deliveryCount(row);
   if (!closed) return "—";
   return (
     <span className="flex items-center justify-end gap-2">
@@ -77,11 +36,12 @@ function CompletionRate({ row }: { row: Row }) {
   );
 }
 
-export function VelocityBreakdown({ report, labelsEnabled }: { report: MetricsReport; labelsEnabled: boolean }) {
+export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityReport; labelsEnabled: boolean }) {
   const [selection, setSelection] = useState<TaskGroup>("Sources");
   const available = options.filter((option) => option.id !== "Labels" || labelsEnabled);
   const group = selection === "Labels" && !labelsEnabled ? "Sources" : selection;
-  const { rows, overlap } = breakdown(report, group);
+  const { rows, overlap } = report.breakdown(group);
+  const showArchived = report.archived > 0;
   const dimension = dimensions[group];
   return (
     <section className={cn(factoryCardClassName, "min-w-0 pb-2")}>
@@ -108,6 +68,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: MetricsRe
                 </th>
                 <th scope="col">Rejected</th>
                 <th scope="col">Failed</th>
+                {showArchived && <th scope="col">Archived</th>}
                 <th scope="col">Completion rate</th>
                 <th scope="col" className="last:pr-5">
                   Median cycle time
@@ -130,15 +91,19 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: MetricsRe
                   <td className="font-medium">{formatCount(row.completed)}</td>
                   <td>{formatCount(row.rejected)}</td>
                   <td>{formatCount(row.failedTasks)}</td>
+                  {showArchived && <td>{formatCount(row.archived)}</td>}
                   <td>
                     <CompletionRate row={row} />
                   </td>
-                  <td className="whitespace-nowrap last:pr-5">{cycleTime(row.minutes)}</td>
+                  <td className="whitespace-nowrap last:pr-5">{cycleTime(row.elapsed)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {showArchived && (
+        <p className="px-5 pt-1 pb-2 text-xs text-muted-foreground">Completion rate excludes archived tasks.</p>
       )}
       {overlap && (
         <p className="px-5 pt-1 pb-2 text-xs text-muted-foreground">

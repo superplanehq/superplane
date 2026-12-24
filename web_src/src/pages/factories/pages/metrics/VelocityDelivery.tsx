@@ -1,5 +1,7 @@
 import {
   CheckCircle2,
+  CircleAlert,
+  type LucideIcon,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -9,24 +11,25 @@ import {
   Timer,
   Undo2,
 } from "lucide-react";
+import type { FactoriesFactoryMetricVelocityPeriod, FactoriesFactoryMetricVelocityPrs } from "@/api-client";
 import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { deliveryMetrics } from "./deliveryMetrics";
-import { formatCount, type MetricsReport } from "./metricsReport";
+import { formatCount, formatRate, type MetricsReport } from "./metricsReport";
+import { deliveryCount, velocityTotals } from "./velocityReport";
 
 type Delivery = ReturnType<typeof deliveryMetrics>;
-const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 }).format;
 const card = cn(factoryCardClassName, "flex min-w-0 flex-col px-5 pt-4 pb-3");
 const caption = "mt-auto border-t border-border pt-3 text-xs text-muted-foreground";
 
-function DeliveryQuality({ data }: { data: Delivery }) {
+function previewQuality(data: Delivery) {
   const { reviewed, accepted, changes, reopened, reverted, merged } = data;
-  const rows = [
+  return [
     {
       label: "First-pass acceptance",
       icon: CheckCircle2,
-      value: reviewed ? percent(accepted / reviewed) : "—",
+      value: reviewed ? formatRate(accepted / reviewed) : "—",
       detail: reviewed ? `${formatCount(accepted)} of ${formatCount(reviewed)} tasks` : "No decisions",
     },
     {
@@ -39,10 +42,15 @@ function DeliveryQuality({ data }: { data: Delivery }) {
     {
       label: "PRs reverted",
       icon: Undo2,
-      value: merged ? percent(reverted / merged) : "—",
+      value: merged ? formatRate(reverted / merged) : "—",
       detail: merged ? `${formatCount(reverted)} of ${formatCount(merged)} merges` : "No merges",
     },
   ];
+}
+
+type QualityRow = { label: string; icon: LucideIcon; value: string; detail: string };
+
+function DeliveryQuality({ rows, note }: { rows: QualityRow[]; note: string }) {
   return (
     <section className={card}>
       <h2 className="text-sm font-semibold">Delivery quality</h2>
@@ -60,15 +68,12 @@ function DeliveryQuality({ data }: { data: Delivery }) {
           </div>
         ))}
       </dl>
-      <p className={caption}>
-        First-pass acceptance counts tasks approved at the first review. Reverts use PRs merged in this period through
-        the end date.
-      </p>
+      <p className={caption}>{note}</p>
     </section>
   );
 }
 
-const prRows = [
+const previewRows = [
   { key: "opened", label: "Opened", icon: GitPullRequest },
   { key: "reviewed", label: "Reviewed by workspace", icon: MessageSquareText },
   { key: "merged", label: "Merged", icon: GitMerge },
@@ -76,7 +81,19 @@ const prRows = [
   { key: "medianReview", label: "Median time to first review", icon: Timer },
 ] as const;
 
-function PullRequestDelivery({ data }: { data: Delivery }) {
+function previewPullRequests(data: Delivery) {
+  return previewRows.map(({ key, label, icon }) => {
+    const format = (value: number | null) => {
+      if (value === null) return "—";
+      return key === "medianReview" ? formatCompactDuration(value * 60_000) || "<1m" : formatCount(value);
+    };
+    return { label, icon, workspace: format(data.workspace[key]), imported: format(data.imported[key]) };
+  });
+}
+
+type PullRequestRow = { label: string; icon: LucideIcon; workspace: string; imported: string };
+
+function PullRequestDelivery({ rows, note }: { rows: PullRequestRow[]; note: string }) {
   return (
     <section className={card}>
       <h2 className="text-sm font-semibold">Pull request delivery</h2>
@@ -93,30 +110,21 @@ function PullRequestDelivery({ data }: { data: Delivery }) {
           </tr>
         </thead>
         <tbody>
-          {prRows.map(({ key, label, icon: Icon }) => (
-            <tr key={key}>
+          {rows.map(({ label, icon: Icon, workspace, imported }) => (
+            <tr key={label}>
               <th scope="row" className="py-1.5 pr-2 text-left font-normal">
                 <span className="flex items-center gap-2">
                   <Icon className="size-4 shrink-0 text-muted-foreground" />
                   {label}
                 </span>
               </th>
-              {(["workspace", "imported"] as const).map((origin) => {
-                const value = data[origin][key];
-                if (value === null) return <td key={origin}>—</td>;
-                return (
-                  <td key={origin} className="whitespace-nowrap font-medium">
-                    {key === "medianReview" ? formatCompactDuration(value * 60_000) || "<1m" : formatCount(value)}
-                  </td>
-                );
-              })}
+              <td className="whitespace-nowrap font-medium">{workspace}</td>
+              <td className="whitespace-nowrap font-medium">{imported}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className={caption}>
-        PRs are grouped by where they originated. Review time runs from opening to the first human review.
-      </p>
+      <p className={caption}>{note}</p>
     </section>
   );
 }
@@ -129,8 +137,80 @@ export function VelocityDelivery({ report }: { report: MetricsReport }) {
   if (!hasRequests && !data.reviewed && !data.reopened) return null;
   return (
     <div className={cn("grid min-w-0 gap-4", hasRequests && "lg:grid-cols-2")}>
-      <DeliveryQuality data={data} />
-      {hasRequests && <PullRequestDelivery data={data} />}
+      <DeliveryQuality
+        rows={previewQuality(data)}
+        note="First-pass acceptance counts tasks approved at the first review. Reverts use PRs merged in this period through the end date."
+      />
+      {hasRequests && (
+        <PullRequestDelivery
+          rows={previewPullRequests(data)}
+          note="PRs are grouped by where they originated. Review time runs from opening to the first human review."
+        />
+      )}
+    </div>
+  );
+}
+
+const trackedRows = [
+  { key: "linked", label: "Linked", icon: GitPullRequest },
+  { key: "merged", label: "Merged", icon: GitMerge },
+  { key: "closedUnmerged", label: "Closed without merge", icon: GitPullRequestClosed },
+] as const;
+
+function hasActivity(group?: FactoriesFactoryMetricVelocityPrs) {
+  return Boolean(group?.linked || group?.merged || group?.closedUnmerged);
+}
+
+function TrackedPullRequests({ current }: { current: FactoriesFactoryMetricVelocityPeriod }) {
+  if (!hasActivity(current.workspace) && !hasActivity(current.imported)) {
+    return (
+      <section className={card}>
+        <h2 className="text-sm font-semibold">Pull request delivery</h2>
+        <p className="my-auto py-8 text-sm text-muted-foreground">
+          No pull requests were linked, merged, or closed in this period. Try another date range.
+        </p>
+      </section>
+    );
+  }
+  const rows = trackedRows.map(({ key, label, icon }) => ({
+    label,
+    icon,
+    workspace: formatCount(current.workspace?.[key] ?? 0),
+    imported: formatCount(current.imported?.[key] ?? 0),
+  }));
+  return (
+    <PullRequestDelivery
+      rows={rows}
+      note="Linked counts PRs when SuperPlane first tracks them. Imported PRs are those that created a task."
+    />
+  );
+}
+
+export function RecordedVelocityDelivery({ current }: { current: FactoriesFactoryMetricVelocityPeriod }) {
+  const totals = velocityTotals(current.totals);
+  const { completed, failedTasks, rejectedAfterStart } = totals;
+  const closed = deliveryCount(totals);
+  const reopened = current.totals?.reopened ?? 0;
+  const rows = [
+    {
+      label: "Completion rate",
+      icon: CheckCircle2,
+      value: closed ? formatRate(completed / closed) : "—",
+      detail: closed
+        ? `${formatCount(completed)} of ${formatCount(closed)} ${closed === 1 ? "task" : "tasks"}`
+        : "No eligible tasks",
+    },
+    { label: "Tasks reopened", icon: History, value: formatCount(reopened), detail: "After completion" },
+    { label: "Tasks rejected", icon: RotateCcw, value: formatCount(rejectedAfterStart), detail: "After start" },
+    { label: "Failed tasks", icon: CircleAlert, value: formatCount(failedTasks), detail: "At closure" },
+  ];
+  return (
+    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+      <DeliveryQuality
+        rows={rows}
+        note="Completion rate is the percentage of closed tasks that finished successfully. It excludes archived tasks."
+      />
+      <TrackedPullRequests current={current} />
     </div>
   );
 }

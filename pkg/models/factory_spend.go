@@ -182,16 +182,18 @@ LEFT JOIN factory_pull_requests pr ON pr.id = p.pull_request_id
 LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
 `
 
-type factorySpendTaskRow struct {
-	FactorySpendTask `gorm:"embedded"`
-	OriginURL        string
-	Intake           string
-	Automation       string
-	MCPClientName    string
+type metricTaskSource struct {
+	OriginURL     string
+	Intake        string
+	Automation    string
+	MCPClientName string
 }
 
 func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTask, error) {
-	var rows []factorySpendTaskRow
+	var rows []struct {
+		FactorySpendTask `gorm:"embedded"`
+		Origin           metricTaskSource `gorm:"embedded"`
+	}
 	if err := tx.Raw(factorySpendTasksSQL, args).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -208,7 +210,7 @@ func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTa
 	tasks := make([]FactorySpendTask, len(rows))
 	for i, row := range rows {
 		tasks[i] = row.FactorySpendTask
-		tasks[i].Source = row.sourceName()
+		tasks[i].Source = row.Origin.sourceName()
 		if row.OwnerID != nil {
 			tasks[i].OwnerAvatarURL = avatars[*row.OwnerID]
 		}
@@ -231,6 +233,19 @@ LEFT JOIN LATERAL (
 	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization AND u.deleted_at IS NULL
 	WHERE a.work_order_id = t.id ORDER BY a.created_at, a.user_id LIMIT 1
 ) owner ON TRUE`
+
+const metricTaskFieldsSQL = `
+	t.id, t.created_at, t.origin_url, t.mcp_client_name,
+	CASE WHEN w.deleted_at IS NULL THEN w.name
+		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS automation,
+	i.source AS intake, owner.id AS owner_id, owner.name AS owner_name,
+	` + metricTaskLabelsSQL
+
+const metricTaskJoinsSQL = `
+LEFT JOIN workflow_runs r ON r.id = t.source_run_id
+LEFT JOIN workflows w ON w.id = r.workflow_id AND w.factory_id = @workspace AND w.organization_id = @organization
+LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace AND i.organization_id = @organization
+` + metricTaskOwnerSQL
 
 // Read the last transition as of the cutoff. A later edit of a closed
 // task must not extend its lifetime. Late charges still need task metadata.
@@ -255,21 +270,14 @@ WITH tasks AS (
 	) status ON TRUE
 	WHERE o.organization_id = @organization AND o.factory_id = @workspace
 )
-SELECT t.id, t.created_at, t.closed_at, t.closed_gaps, t.origin_url, t.mcp_client_name,
-	CASE WHEN w.deleted_at IS NULL THEN w.name
-		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END AS automation,
-	i.source AS intake, owner.id AS owner_id, owner.name AS owner_name,
-	` + metricTaskLabelsSQL + `,
+SELECT ` + metricTaskFieldsSQL + `, t.closed_at, t.closed_gaps,
 	COALESCE((
 		SELECT SUM(e.cost_micros) FROM workspace_usage_events e
 		WHERE e.work_order_id = t.id AND e.organization_id = @organization
 			AND e.factory_id = @workspace AND e.occurred_at < @start
 	), 0) AS opening_micros
 FROM tasks t
-LEFT JOIN workflow_runs r ON r.id = t.source_run_id
-LEFT JOIN workflows w ON w.id = r.workflow_id AND w.factory_id = @workspace AND w.organization_id = @organization
-LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace AND i.organization_id = @organization
-` + metricTaskOwnerSQL + `
+` + metricTaskJoinsSQL + `
 WHERE (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
 	OR EXISTS (
 		SELECT 1 FROM workspace_usage_events e
@@ -290,15 +298,17 @@ var spendIntakeNames = map[string]string{
 	FactoryIntakeSourceSlackMentions:      "Slack",
 }
 
-func (row factorySpendTaskRow) sourceName() string {
+func (row metricTaskSource) sourceName() string {
 	if origin, err := url.Parse(row.OriginURL); err == nil && origin.Host != "" {
 		host := strings.ToLower(origin.Hostname())
 		switch {
 		case host == "github.com" && strings.Contains(origin.Path, "/security/dependabot/"):
 			return "Dependabot alerts"
+		case githubPullRequestURLPattern.MatchString(row.OriginURL):
+			return "GitHub pull requests"
 		case host == "github.com":
 			return "GitHub issues"
-		case host == "bitbucket.org":
+		case bitbucketPullRequestURLPattern.MatchString(row.OriginURL) || host == "bitbucket.org":
 			return "Bitbucket pull requests"
 		case host == "linear.app" || strings.HasSuffix(host, ".linear.app"):
 			return "Linear"

@@ -189,7 +189,7 @@ export function MetricsChips({ navigation }: { navigation: Navigation }) {
       </Button>
       <span className="text-xs text-muted-foreground">
         {active.some(({ group }) => group.key !== "automation")
-          ? "Only matching tasks and their linked runs and spend."
+          ? "Only matching tasks and their linked activity."
           : "Only selected runs and their linked tasks."}
       </span>
     </div>

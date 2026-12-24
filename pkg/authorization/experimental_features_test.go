@@ -314,7 +314,7 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 }
 
 func TestFactoryMetricsRequireFeatureAndTaskRead(t *testing.T) {
-	for _, report := range []string{"spend", "health"} {
+	for _, report := range []string{"spend", "health", "velocity"} {
 		t.Run(report, func(t *testing.T) {
 			checkFactoryMetricsAccess(t, report)
 		})

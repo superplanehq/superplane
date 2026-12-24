@@ -3,14 +3,16 @@ import { useSearchParams } from "react-router";
 import { buildAssigneeFilterOptions, type WorkOrderFilterOption } from "../../lib/workOrderFilterOptions";
 import { offsetDay, reportForPeriod, sampleDays, type MetricsSnapshot } from "./metricsReport";
 
+export const defaultLiveView = { id: "spend", label: "Spend", tooltip: "See where the workspace spent money" } as const;
+
 export const liveViews = [
+  { id: "velocity", label: "Velocity", tooltip: "See what the workspace produced" },
   { id: "health", label: "Health", tooltip: "Find delays and failed runs" },
-  { id: "spend", label: "Spend", tooltip: "See where the workspace spent money" },
+  defaultLiveView,
 ] as const;
 
 const views = [
   { id: "overview", label: "Overview", tooltip: "See results, costs, and issues together" },
-  { id: "velocity", label: "Velocity", tooltip: "See what the workspace produced" },
   ...liveViews,
 ] as const;
 

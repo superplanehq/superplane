@@ -866,6 +866,17 @@ service Factories {
     };
   }
 
+  rpc DescribeFactoryMetricVelocity(DescribeFactoryMetricVelocityRequest) returns (DescribeFactoryMetricVelocityResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/metrics/velocity"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe workspace delivery metrics";
+      description: "Returns task throughput, cycle times and pull request activity for the selected workspace.";
+      tags: "Factory";
+    };
+  }
+
   rpc DescribeFactoryHealth(DescribeFactoryHealthRequest) returns (DescribeFactoryHealthResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/metrics/health"
@@ -3151,6 +3162,70 @@ message FactoryWorkOrderUpdatedMessage {
 message FactoryVelocitySyncRequestedMessage {
   string factory_id = 1;
   google.protobuf.Timestamp timestamp = 2;
+}
+
+// Task delivery metrics use the same filters and inclusive UTC dates as Spend and Health.
+message DescribeFactoryMetricVelocityRequest {
+  string factory_id = 1;
+  string from = 2;
+  string to = 3;
+  repeated string labels = 4;
+  repeated string automation_ids = 5;
+  repeated string owner_ids = 6;
+}
+
+message DescribeFactoryMetricVelocityResponse {
+  FactoryMetricVelocityPeriod current = 1;
+  FactoryMetricVelocityPeriod previous = 2;
+  repeated FactorySpendOption owners = 3;
+  repeated FactorySpendOption labels = 4;
+  repeated FactorySpendOption automations = 5;
+}
+
+message FactoryMetricVelocityPeriod {
+  FactoryMetricVelocityTotals totals = 1;
+  repeated FactoryMetricVelocityDay days = 2;
+  bool has_task_activity = 3;
+  // Only the current period includes breakdowns and pull request activity.
+  repeated FactoryMetricVelocityRow sources = 4;
+  repeated FactoryMetricVelocityRow labels = 5;
+  repeated FactoryMetricVelocityRow people = 6;
+  bool overlapping_labels = 7;
+  FactoryMetricVelocityPRs workspace = 8;
+  FactoryMetricVelocityPRs imported = 9;
+}
+
+message FactoryMetricVelocityDay {
+  string date = 1;
+  FactoryMetricVelocityTotals totals = 2;
+}
+
+message FactoryMetricVelocityTotals {
+  int32 started = 1;
+  int32 completed = 2;
+  int32 rejected = 3;
+  int32 failed_tasks = 4;
+  int32 archived = 5;
+  int32 rejected_after_start = 6;
+  int32 reopened = 7;
+  // Only completed tasks with a recorded first start contribute to cycle time.
+  int32 timed_tasks = 8;
+  double median_cycle_minutes = 9;
+  int32 finished_runs = 10;
+  int32 failed_runs = 11;
+}
+
+message FactoryMetricVelocityRow {
+  string id = 1;
+  string name = 2;
+  string avatar_url = 3;
+  FactoryMetricVelocityTotals totals = 4;
+}
+
+message FactoryMetricVelocityPRs {
+  int32 linked = 1;
+  int32 merged = 2;
+  int32 closed_unmerged = 3;
 }
 
 // Health and Spend use the same inclusive UTC dates and filter semantics.

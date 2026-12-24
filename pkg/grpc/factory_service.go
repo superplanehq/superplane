@@ -474,6 +474,11 @@ func (s *FactoryService) RemoveWorkOrderChecks(ctx context.Context, req *pb.Remo
 	return actions.RemoveWorkOrderChecks(ctx, organizationID, req)
 }
 
+func (s *FactoryService) DescribeFactoryMetricVelocity(ctx context.Context, req *pb.DescribeFactoryMetricVelocityRequest) (*pb.DescribeFactoryMetricVelocityResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DescribeFactoryMetricVelocity(ctx, organizationID, req)
+}
+
 func (s *FactoryService) DescribeFactoryHealth(ctx context.Context, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.DescribeFactoryHealth(ctx, organizationID, req)

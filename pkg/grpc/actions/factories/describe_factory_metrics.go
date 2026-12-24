@@ -13,6 +13,20 @@ import (
 	"gorm.io/gorm"
 )
 
+func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, req *pb.DescribeFactoryMetricVelocityRequest) (*pb.DescribeFactoryMetricVelocityResponse, error) {
+	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadMetricVelocity)
+	if err != nil {
+		return nil, err
+	}
+	report := buildFactoryMetricVelocityReport(window.data, window.from, window.until, window.now, req)
+	if !window.labelsEnabled {
+		report.Labels = nil
+		report.Current.Labels = nil
+		report.Current.OverlappingLabels = false
+	}
+	return report, nil
+}
+
 func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
 	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadHealth)
 	if err != nil {

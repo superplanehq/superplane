@@ -89,9 +89,12 @@ function seriesFor(runsOnly?: boolean): {
   };
 }
 
-type DailyChartPoint = MetricsReport["days"][number] | SpendBreakdown["days"][number];
+type RunActivity = { runsOnly: true; days: { date: string; runs: number; failed: number }[] };
+type DailyChartPoint = MetricsReport["days"][number] | RunActivity["days"][number] | SpendBreakdown["days"][number];
 
-type ActivityChartProps = { report: MetricsReport; breakdown?: never } | { report?: never; breakdown: SpendBreakdown };
+type ActivityChartProps =
+  | { report: MetricsReport | RunActivity; breakdown?: never }
+  | { report?: never; breakdown: SpendBreakdown };
 
 export function ActivityChart({ report, breakdown }: ActivityChartProps) {
   const id = useId();

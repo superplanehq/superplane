@@ -1,0 +1,133 @@
+package factories
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+)
+
+func TestFactoryMetricVelocityCycles(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	at := func(hours int) time.Time { return from.Add(time.Duration(hours) * time.Hour) }
+	start := func(hours int) models.FactoryMetricVelocityEvent {
+		return models.FactoryMetricVelocityEvent{At: at(hours), State: models.FactoryWorkOrderStateOpen}
+	}
+	done := func(hours int) models.FactoryMetricVelocityEvent {
+		return models.FactoryMetricVelocityEvent{At: at(hours), State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultCompleted}
+	}
+	task := func(events ...models.FactoryMetricVelocityEvent) models.FactoryMetricVelocityTask {
+		return models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: at(-4), Source: "GitHub issues", Events: events}
+	}
+	data := &models.FactoryMetricVelocityData{Tasks: []models.FactoryMetricVelocityTask{
+		task(start(-3), done(-2), start(0), done(1), start(2), done(25)),
+		task(start(0), done(2)),
+		task(done(27)),            // Missing history must not become a zero-minute cycle.
+		task(start(24), done(30)), // Exactly at the cutoff.
+	}}
+	report := buildFactoryMetricVelocityReport(data, from, at(48), at(30), &pb.DescribeFactoryMetricVelocityRequest{})
+	current := report.Current
+	require.Len(t, current.Days, 2)
+	assert.EqualValues(t, 2, current.Totals.Started)
+	assert.EqualValues(t, 1, current.Totals.Reopened)
+	assert.EqualValues(t, 3, current.Totals.Completed)
+	assert.EqualValues(t, 2, current.Totals.TimedTasks)
+	assert.Equal(t, 900.0, current.Totals.MedianCycleMinutes)
+	assert.EqualValues(t, 1, current.Days[0].Totals.Completed)
+	assert.Equal(t, 120.0, current.Days[0].Totals.MedianCycleMinutes)
+	assert.Equal(t, 1680.0, current.Days[1].Totals.MedianCycleMinutes)
+	require.Len(t, current.Sources, 1)
+	assert.Equal(t, 900.0, current.Sources[0].Totals.MedianCycleMinutes)
+	assert.EqualValues(t, 1, report.Previous.Totals.Completed)
+	assert.Equal(t, 60.0, report.Previous.Totals.MedianCycleMinutes)
+	assert.Empty(t, report.Previous.Sources)
+}
+
+func TestFactoryMetricVelocityOutcomes(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	until := from.AddDate(0, 0, 1)
+	closed := func(result string, started bool) models.FactoryMetricVelocityTask {
+		task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: from}
+		if started {
+			task.Events = append(task.Events, models.FactoryMetricVelocityEvent{At: from, State: models.FactoryWorkOrderStateOpen})
+		}
+		task.Events = append(task.Events, models.FactoryMetricVelocityEvent{
+			At: from.Add(time.Hour), State: models.FactoryWorkOrderStateClosed, Result: result,
+		})
+		return task
+	}
+	data := &models.FactoryMetricVelocityData{Tasks: []models.FactoryMetricVelocityTask{
+		closed(models.FactoryWorkOrderResultArchived, false),
+		closed(models.FactoryWorkOrderResultFailed, true),
+		closed(models.FactoryWorkOrderResultRejected, false),
+		closed(models.FactoryWorkOrderResultManualRejected, true),
+		closed(models.FactoryWorkOrderResultPRClosed, true),
+	}}
+	report := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{})
+	totals := report.Current.Totals
+	assert.EqualValues(t, 1, totals.Archived)
+	assert.EqualValues(t, 1, totals.FailedTasks)
+	assert.EqualValues(t, 3, totals.Rejected)
+	assert.EqualValues(t, 2, totals.RejectedAfterStart)
+	assert.Zero(t, totals.TimedTasks)
+	require.Len(t, report.Current.People, 1)
+	assert.Equal(t, "unassigned", report.Current.People[0].Id)
+	require.Len(t, report.Current.Labels, 1)
+	assert.Equal(t, "unlabeled", report.Current.Labels[0].Id)
+}
+
+func TestFactoryMetricVelocityFilters(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	until := from.AddDate(0, 0, 1)
+	prior := from.Add(-time.Hour)
+	match, other, automatic, owner := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	task := func(id uuid.UUID) models.FactoryMetricVelocityTask {
+		return models.FactoryMetricVelocityTask{
+			ID: id, OwnerID: &owner, OwnerName: "Alex", CreatedAt: prior, Labels: []string{"Tests", "Security"},
+			Events: []models.FactoryMetricVelocityEvent{{At: from, State: models.FactoryWorkOrderStateOpen}},
+		}
+	}
+	data := &models.FactoryMetricVelocityData{
+		Tasks: []models.FactoryMetricVelocityTask{task(match), task(other)},
+		Runs: []models.FactorySpendRun{
+			{AutomationID: automatic, FinishedAt: from, TaskID: &match, Failed: true},
+			{AutomationID: automatic, FinishedAt: from, TaskID: &match},
+			{AutomationID: automatic, FinishedAt: prior, TaskID: &other},
+			{AutomationID: automatic, FinishedAt: from},
+			{AutomationID: uuid.New(), FinishedAt: from, TaskID: &other},
+		},
+		PullRequests: []models.FactoryMetricVelocityPR{
+			{TaskID: match, CreatedAt: prior, ClosedAt: &from, MergedAt: &from},
+			{TaskID: match, Imported: true, CreatedAt: from, ClosedAt: &from},
+			{TaskID: match, Imported: true, CreatedAt: from, MergedAt: &until},
+			{TaskID: other, CreatedAt: from, MergedAt: &from},
+		},
+	}
+	req := &pb.DescribeFactoryMetricVelocityRequest{
+		OwnerIds: []string{owner.String()}, Labels: []string{"Security"}, AutomationIds: []string{automatic.String()},
+	}
+	current := buildFactoryMetricVelocityReport(data, from, until, until, req).Current
+	assert.EqualValues(t, 2, current.Totals.FinishedRuns)
+	assert.EqualValues(t, 1, current.Totals.FailedRuns)
+	assert.EqualValues(t, 1, current.Totals.Started)
+	assert.True(t, current.OverlappingLabels)
+	require.Len(t, current.Labels, 2)
+	assert.EqualValues(t, 1, current.Labels[1].Totals.Started)
+	assert.EqualValues(t, 1, current.Workspace.Merged)
+	assert.Zero(t, current.Workspace.Linked)
+	assert.Zero(t, current.Workspace.ClosedUnmerged)
+	assert.EqualValues(t, 2, current.Imported.Linked)
+	assert.EqualValues(t, 1, current.Imported.ClosedUnmerged)
+	assert.Zero(t, current.Imported.Merged)
+
+	req.Labels = []string{"Other"}
+	empty := buildFactoryMetricVelocityReport(data, from, until, until, req).Current
+	assert.False(t, empty.HasTaskActivity)
+	assert.Zero(t, empty.Totals.FinishedRuns)
+	assert.Zero(t, empty.GetWorkspace().GetMerged())
+}

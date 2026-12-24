@@ -4,6 +4,7 @@ import type {
   FactoriesDescribeFactoryVelocityResponse,
   FactoriesDescribeFactorySpendResponse,
   FactoriesDescribeFactoryHealthResponse,
+  FactoriesDescribeFactoryMetricVelocityResponse,
   OrganizationsDescribeOrganizationBillingResponse,
   OrganizationsPreviewSeatPurchaseResponse,
   OrganizationsPurchaseSeatsResponse,
@@ -350,6 +351,7 @@ export interface FactoriesFixture {
   usageByFactoryId?: Record<string, StorybookUsageReport>;
   spendByFactoryId?: Record<string, FactoriesDescribeFactorySpendResponse>;
   healthByFactoryId?: Record<string, FactoriesDescribeFactoryHealthResponse>;
+  metricVelocityByFactoryId?: Record<string, FactoriesDescribeFactoryMetricVelocityResponse>;
   /** Paginated task-run spend for Organization Usage. */
   usageHistoryByFactoryId?: Record<string, FactoriesWorkOrderRunUsageRow[]>;
   /**
