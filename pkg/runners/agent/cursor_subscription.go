@@ -214,25 +214,39 @@ func (q *cursorAppendQueue) wait(ctx context.Context, msg *cursor.Append) (*curs
 			}
 			if msg.Sequence == stream.next && !stream.sending {
 				stream.sending = true
+				stream.notify()
 				return stream, 0
 			}
 		}
-		// Bound gaps, but let a burst drain as long as it keeps progressing.
-		if !q.waitForProgress(ctx, stream.changed) {
+		if !q.waitForProgress(ctx, stream) {
 			return nil, http.StatusGatewayTimeout
 		}
 	}
 	return nil, http.StatusForbidden
 }
 
-func (q *cursorAppendQueue) waitForProgress(ctx context.Context, changed <-chan struct{}) bool {
+func (q *cursorAppendQueue) waitForProgress(ctx context.Context, stream *cursorStream) bool {
+	changed := stream.changed
+	var gapTimeout <-chan time.Time
+	// An append already in flight follows its request deadline.
+	if !stream.sending {
+		timer := time.NewTimer(cursor.RequestTimeout + time.Second)
+		defer timer.Stop()
+		gapTimeout = timer.C
+	}
 	q.mu.Unlock()
 	defer q.mu.Lock()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(cursor.RequestTimeout + time.Second):
-		return false
+	case <-gapTimeout:
+		// Prefer progress if the next append started as the timer expired.
+		select {
+		case <-changed:
+			return true
+		default:
+			return false
+		}
 	case <-changed:
 		return true
 	}

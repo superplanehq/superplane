@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,45 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
 	"google.golang.org/protobuf/encoding/protowire"
 )
+
+func TestCursorAppendQueueWaitsForSlowAppend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := cursorAppendQueue{stream: newCursorStream()}
+		id := uuid.New()
+		require.True(t, queue.open(id))
+		defer queue.close()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		appendAsync := func(sequence int64) <-chan int {
+			result := make(chan int, 1)
+			go func() {
+				stream, status := queue.wait(ctx, &cursor.Append{ID: id, Sequence: sequence})
+				if stream != nil {
+					queue.finish(stream, http.StatusOK)
+					status = http.StatusOK
+				}
+				result <- status
+			}()
+			return result
+		}
+
+		queuedBefore := appendAsync(1)
+		synctest.Wait()
+		first, status := queue.wait(ctx, &cursor.Append{ID: id, Sequence: 0})
+		require.Zero(t, status)
+		require.NotNil(t, first)
+		queuedDuring := appendAsync(2)
+		synctest.Wait()
+
+		time.Sleep(12 * time.Second)
+		synctest.Wait()
+		require.Empty(t, queuedBefore, "the queued append must wait for the response")
+		require.Empty(t, queuedDuring, "the queued append must wait for the response")
+		queue.finish(first, http.StatusOK)
+		require.Equal(t, http.StatusOK, <-queuedBefore)
+		require.Equal(t, http.StatusOK, <-queuedDuring)
+	})
+}
 
 func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 	opened := make(chan struct{})
