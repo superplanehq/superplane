@@ -61,7 +61,7 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var start cliauth.DeviceStart
-	if r.Body != nil && r.Body != http.NoBody && !readCLIJSON(w, r, &start) {
+	if r.ContentLength != 0 && !readCLIJSON(w, r, &start) {
 		return
 	}
 	proof := cliauth.NewSecret("")
