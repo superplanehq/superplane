@@ -47,7 +47,7 @@ func TestBranchTreeURL(t *testing.T) {
 			provider:   "bitbucket",
 			repository: "acme/app",
 			branch:     "feature/refund-retry",
-			want:       "https://bitbucket.org/acme/app/src/feature/refund-retry",
+			want:       "https://bitbucket.org/acme/app/branch/feature/refund-retry",
 		},
 		{
 			name:       "unknown provider keeps GitHub owner/repo",
@@ -63,10 +63,10 @@ func TestBranchTreeURL(t *testing.T) {
 			want:       "https://github.com/example/repo/tree/hotfix",
 		},
 		{
-			name:       "full bitbucket.org URL uses src",
+			name:       "full bitbucket.org URL uses branch",
 			repository: "https://bitbucket.org/acme/app",
 			branch:     "feature/refund-retry",
-			want:       "https://bitbucket.org/acme/app/src/feature/refund-retry",
+			want:       "https://bitbucket.org/acme/app/branch/feature/refund-retry",
 		},
 		{
 			name:       "full github.com URL keeps tree when the provider is Bitbucket",
@@ -149,7 +149,7 @@ func TestAddWorkOrderArtifact_Execute_WritesBitbucketBranchURL(t *testing.T) {
 		Factory:        factoryCtx,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "https://bitbucket.org/acme/app/src/feature/refund-retry", factoryCtx.addArtifactParams.Data["url"])
+	assert.Equal(t, "https://bitbucket.org/acme/app/branch/feature/refund-retry", factoryCtx.addArtifactParams.Data["url"])
 }
 
 func TestAddWorkOrderArtifact_Execute_WritesGitHubEnterpriseBranchURL(t *testing.T) {
