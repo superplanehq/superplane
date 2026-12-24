@@ -118,6 +118,7 @@ type Server struct {
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
 	pullRequestPublisher  factoryactions.TaskPullRequestPublisher
 	mcpRegistrationLimit  int
+	planningBodyLimits    planningBodyLimits
 }
 
 // SetLicenseService connects the installation license. Without it, the server
@@ -248,6 +249,7 @@ func NewServer(
 		registry:              registry,
 		pullRequestPublisher:  factoryactions.NewTaskPullRequestPublisher(),
 		authService:           authorizationService,
+		planningBodyLimits:    defaultPlanningBodyLimits(),
 		upgrader: &websocket.Upgrader{
 			CheckOrigin:     makeOriginChecker(getAllowedOrigins()),
 			ReadBufferSize:  1024,
