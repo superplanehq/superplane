@@ -2,7 +2,6 @@ package public
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -105,18 +104,11 @@ func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (
 		return false, nil
 	}
 
-	var scopesJSON string
-	if claims, ok := middleware.GetScopedTokenClaimsFromContext(ctx); ok {
-		encoded, err := json.Marshal(claims.Scopes)
-		if err != nil {
-			return false, err
-		}
-		scopesJSON = string(encoded)
-	}
-
-	for _, resource := range []string{"factories", "work_orders"} {
+	claims, scoped := middleware.GetScopedTokenClaimsFromContext(ctx)
+	// The factory-wide topic also carries stage-run updates for canvases.
+	for _, resource := range []string{"factories", "work_orders", "canvases"} {
 		rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
-		if !authorization.HasRequiredScopedTokenPermissionForScopes(scopesJSON, nil, rule) {
+		if scoped && !authorization.HasRequiredScopedTokenPermission(claims.Scopes, nil, rule) {
 			return false, nil
 		}
 		allowed, err := s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), rule.Resource, rule.Action)
