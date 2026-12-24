@@ -428,13 +428,13 @@ func (g *GitLab) HandleRequest(ctx core.HTTPRequestContext) {
 
 	clientID, err := ctx.Integration.GetConfig("clientId")
 	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		gitLabCallbackFailure(ctx, "read client ID", err)
 		return
 	}
 
 	clientSecret, err := ctx.Integration.GetConfig("clientSecret")
 	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		gitLabCallbackFailure(ctx, "read client secret", err)
 		return
 	}
 
@@ -457,7 +457,12 @@ func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configurati
 	redirectBaseURL := ctx.BaseURL
 	metadata := Metadata{}
 	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		gitLabCallbackFailure(ctx, "decode metadata", err)
+		return
+	}
+
+	if metadata.State == nil || strings.TrimSpace(*metadata.State) == "" {
+		http.Error(ctx.Response, "Start the GitLab connection again.", http.StatusBadRequest)
 		return
 	}
 
@@ -467,7 +472,7 @@ func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configurati
 	tokenResponse, err := auth.HandleCallback(ctx.Request, config, *metadata.State, redirectURI)
 
 	if err != nil {
-		ctx.Logger.Errorf("Callback error: %v", err)
+		ctx.Logger.Warnf("GitLab callback failed during authorization (%T)", err)
 		http.Redirect(ctx.Response, ctx.Request,
 			fmt.Sprintf("%s/%s/settings/integrations/%s", redirectBaseURL, ctx.OrganizationID, ctx.Integration.ID().String()),
 			http.StatusSeeOther)
@@ -476,20 +481,20 @@ func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configurati
 
 	if tokenResponse.AccessToken != "" {
 		if err := ctx.Integration.SetSecret(OAuthAccessToken, []byte(tokenResponse.AccessToken)); err != nil {
-			ctx.Response.WriteHeader(http.StatusInternalServerError)
+			gitLabCallbackFailure(ctx, "save access token", err)
 			return
 		}
 	}
 
 	if tokenResponse.RefreshToken != "" {
 		if err := ctx.Integration.SetSecret(OAuthRefreshToken, []byte(tokenResponse.RefreshToken)); err != nil {
-			ctx.Response.WriteHeader(http.StatusInternalServerError)
+			gitLabCallbackFailure(ctx, "save refresh token", err)
 			return
 		}
 	}
 
 	if err := ctx.Integration.ScheduleResync(tokenResponse.GetExpiration()); err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		gitLabCallbackFailure(ctx, "schedule sync", err)
 		return
 	}
 
@@ -497,8 +502,7 @@ func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configurati
 		HTTP:        ctx.HTTP,
 		Integration: ctx.Integration,
 	}); err != nil {
-		ctx.Logger.Errorf("Callback error: failed to update metadata: %v", err)
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		gitLabCallbackFailure(ctx, "load project metadata", err)
 		return
 	}
 
@@ -508,6 +512,12 @@ func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configurati
 	http.Redirect(ctx.Response, ctx.Request,
 		fmt.Sprintf("%s/%s/settings/integrations/%s", redirectBaseURL, ctx.OrganizationID, ctx.Integration.ID().String()),
 		http.StatusSeeOther)
+}
+
+func gitLabCallbackFailure(ctx core.HTTPRequestContext, step string, err error) {
+	// Provider errors can contain credentials or response bodies.
+	ctx.Logger.WithField("callback_step", step).Errorf("GitLab callback failed (%T)", err)
+	ctx.Response.WriteHeader(http.StatusInternalServerError)
 }
 
 func findSecret(integration core.IntegrationContext, name string) (string, error) {
