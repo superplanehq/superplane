@@ -6,7 +6,7 @@ import { BillingPlans } from "./BillingPlans";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("keeps the synced price read-only while allowing an unused plan to change its Polar link", async () => {
+it("keeps Polar prices read-only and allows unlinking an unused plan", async () => {
   const plan = {
     id: "unused-plan",
     key: "unused",

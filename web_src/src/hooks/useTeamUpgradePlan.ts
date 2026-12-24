@@ -8,14 +8,19 @@ export function useTeamUpgradePlan(
   feature: TeamUpgradeFeature,
   seatsForInvitation = 0,
 ) {
-  const { data: billing } = useOrganizationBilling(organizationId);
+  const { data: billing, refetch } = useOrganizationBilling(organizationId);
   const occupied = billing?.occupiedSeats ?? 0;
   // Billing and invitations refresh separately. Honor the higher reservation count.
   const minimumSeats =
     feature === "members"
       ? Math.max(seatsForInvitation, occupied + (billing?.pendingInvitationSeats ?? 0) + 1)
       : Math.max(1, occupied);
-  return { billing, minimumSeats, plan: organizationId ? teamOffer(billing, feature, minimumSeats) : undefined };
+  return {
+    billing,
+    minimumSeats,
+    refetch,
+    plan: organizationId ? teamOffer(billing, feature, minimumSeats) : undefined,
+  };
 }
 
 function teamOffer(
@@ -28,7 +33,8 @@ function teamOffer(
   if (liveSubscription.includes(billing.polarSubscriptionStatus ?? "")) return;
   const currentLimit = billing.availablePlans?.find((plan) => plan.key === billing.catalogKey)?.parallelTaskLimit;
   return billing.availablePlans?.find((plan) => {
-    if (plan.key !== "team" || !plan.checkoutAvailable || !plan.perSeat || !(Number(plan.priceCents) > 0)) return false;
+    const canReview = plan.checkoutUnavailable || (plan.checkoutAvailable && Number(plan.priceCents) > 0);
+    if (plan.key !== "team" || !plan.perSeat || !canReview) return false;
     if (plan.seatMaximum != null && plan.seatMaximum < minimumSeats) return false;
     if (feature === "members") return true;
     if (feature === "parallelism")

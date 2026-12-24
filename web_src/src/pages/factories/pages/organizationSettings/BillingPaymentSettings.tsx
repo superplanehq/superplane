@@ -7,6 +7,7 @@ import {
 } from "@/api-client";
 import { polarPortalSettingsUrl, useBillingCardSetup } from "@/hooks/useBillingCardSetup";
 import { organizationBillingQueryKey, useOrganizationBilling } from "@/hooks/useOrganizationBilling";
+import { useRefreshBillingPlanPrice } from "@/hooks/useRefreshBillingPlanPrice";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { BillingPaymentFailedBanner } from "./BillingPaymentFailedBanner";
@@ -14,7 +15,7 @@ import { BillingCurrentPlan } from "./BillingCurrentPlan";
 import { BillingChangePlanDialog } from "./BillingChangePlanDialog";
 import { billingIsPastDue, billingPaymentBlocked } from "../../lib/billingPlans";
 
-type BillingAction = { planKey?: string; seats?: number; paymentMethod?: boolean };
+type BillingAction = { planKey?: string; seats?: number; expectedPriceCents?: string; paymentMethod?: boolean };
 
 type BillingPaymentSettingsProps = {
   organizationId: string;
@@ -36,13 +37,15 @@ export function BillingPaymentSettings({
   const [plansOpen, setPlansOpen] = useState(false);
   const cardSetup = useBillingCardSetup(organizationId);
   const payment = useBillingPaymentAction(organizationId, () => setPlansOpen(false));
+  const priceCheck = useRefreshBillingPlanPrice(organizationId);
 
   if (!billing?.billingEnabled) return null;
-  const busy = payment.pending || cardSetup.isPending || subscriptionPending;
+  const busy = payment.pending || cardSetup.isPending || subscriptionPending || priceCheck.isPending;
   const paymentBlocked = billingPaymentBlocked(billing.polarSubscriptionStatus);
   const subscriptionActive = billing.planSource === "polar" && billing.creditPurchaseAllowed;
   const manageInPortal = subscriptionActive || billing.hasPaymentMethod || paymentBlocked;
-  const feedback = <BillingPaymentFeedback setup={cardSetup} error={payment.error} />;
+  const priceError = priceCheck.error ? getApiErrorMessage(priceCheck.error, "Could not check the plan price.") : "";
+  const feedback = <BillingPaymentFeedback setup={cardSetup} error={priceError || payment.error} />;
   return (
     <>
       {billingIsPastDue(billing.polarSubscriptionStatus) && (
@@ -82,7 +85,8 @@ export function BillingPaymentSettings({
             }
             payment.submit(plan.key);
           }}
-          onSubscribeWithSeats={payment.submit}
+          onSubscribeWithSeats={(plan, seats) => payment.submit(plan.key, seats, plan.priceCents)}
+          onCheckPrice={priceCheck.mutate}
           onManageSubscription={() => payment.submit()}
           feedback={feedback}
         />
@@ -98,7 +102,7 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
   const submitting = useRef(false);
   const action = useMutation({
     retry: false,
-    mutationFn: async ({ planKey, seats, paymentMethod }: BillingAction) => {
+    mutationFn: async ({ planKey, seats, expectedPriceCents, paymentMethod }: BillingAction) => {
       setError("");
       if (paymentMethod) {
         const response = await organizationsCreatePaymentMethodSession(
@@ -120,12 +124,17 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId },
-          body: { planKey, ...(seats == null ? {} : { seats }) },
+          body: { planKey, ...(seats == null ? {} : { seats, expectedPriceCents }) },
         }),
       );
       if (response.data?.checkoutUrl) {
         window.location.assign(response.data.checkoutUrl);
         return;
+      }
+      if (response.data?.checkoutPending) {
+        queryClient.setQueryData(organizationBillingQueryKey(organizationId), (current: object | undefined) =>
+          current ? { ...current, subscriptionCheckoutPending: true } : current,
+        );
       }
       await queryClient.invalidateQueries({ queryKey: organizationBillingQueryKey(organizationId) });
       onComplete();
@@ -148,7 +157,8 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
   return {
     error,
     pending: action.isPending,
-    submit: (planKey?: string, seats?: number) => run({ planKey, seats }),
+    submit: (planKey?: string, seats?: number, expectedPriceCents?: string) =>
+      run({ planKey, seats, expectedPriceCents }),
     updatePaymentMethod: () => run({ paymentMethod: true }),
   };
 }

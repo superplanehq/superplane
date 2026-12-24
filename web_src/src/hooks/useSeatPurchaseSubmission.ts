@@ -48,6 +48,8 @@ function billingMatchesPreview(preview: CompletedSeatPurchasePreview, billing: B
   return (
     billing.purchasedSeats === preview.billingBaseline &&
     billing.currentPeriodEnd === preview.billingPeriodEnd &&
+    !billing.subscriptionPriceUnavailable &&
+    (billing.planPriceCents === undefined || billing.planPriceCents === preview.estimate.seatPriceCents) &&
     !billing.cancelAtPeriodEnd &&
     validAdditionalSeats(String(preview.additionalSeats), billing.purchasableSeats) !== undefined
   );
@@ -87,7 +89,7 @@ function purchaseChanged(
 function confirmOperation(organizationId: string, preview: CompletedSeatPurchasePreview) {
   const { estimate, additionalSeats } = preview;
   const binding = previewSeatPurchaseBinding(estimate);
-  if (estimate.purchasedSeats === undefined || !binding) return undefined;
+  if (estimate.purchasedSeats === undefined || !binding?.seatPriceCents) return undefined;
   return confirmSeatPurchaseOperation(
     organizationId,
     { additionalSeats, expectedPurchasedSeats: estimate.purchasedSeats },
@@ -102,6 +104,7 @@ function confirmedContext(binding: SeatPurchaseBinding | undefined) {
     confirmedSubscriptionId: binding.subscriptionId,
     confirmedPeriodStart: binding.periodStart,
     confirmedPeriodEnd: binding.periodEnd,
+    ...(binding.seatPriceCents === undefined ? {} : { confirmedSeatPriceCents: binding.seatPriceCents }),
   };
 }
 
@@ -181,6 +184,23 @@ async function recoverPurchase(error: unknown, submission: Submission) {
   input.requestPreview();
 }
 
+async function refreshMismatchedPreview({
+  state,
+  generation,
+  reloadBilling,
+  input,
+}: Pick<Submission, "state" | "generation" | "reloadBilling" | "input">) {
+  let message = "Billing details changed. Review the new estimate and confirm again.";
+  try {
+    await reloadBilling();
+  } catch {
+    message = "SuperPlane could not refresh billing. Try again.";
+  }
+  if (generation !== state.lifecycle.current) return;
+  state.setMessage(message);
+  input.requestPreview();
+}
+
 export function useSeatPurchaseSubmission({
   organizationId,
   queryClient,
@@ -206,28 +226,26 @@ export function useSeatPurchaseSubmission({
     if (!confirmed || !previewIsCurrent({ preview: confirmed, count, baseline, revision: input.request.current }))
       return;
     const billing = queryClient.getQueryData<Billing>(organizationBillingQueryKey(organizationId));
-    if (!billingMatchesPreview(confirmed, billing)) return;
-    const operation = confirmOperation(organizationId, confirmed);
-    if (!operation) return;
+    const generation = state.lifecycle.current;
     state.submissionLock.current = true;
-    const submission = {
-      organizationId,
-      queryClient,
-      state,
-      input,
-      reloadBilling,
-      operation,
-      generation: state.lifecycle.current,
-    };
-    state.setSubmitting(true);
     input.consumePreview();
-    state.clearFeedback();
     try {
-      await applyPurchaseResponse(await submitPurchase(operation), submission);
-    } catch (error) {
-      await recoverPurchase(error, submission);
+      if (!billingMatchesPreview(confirmed, billing)) {
+        await refreshMismatchedPreview({ state, generation, reloadBilling, input });
+        return;
+      }
+      const operation = confirmOperation(organizationId, confirmed);
+      if (!operation) return;
+      const submission = { organizationId, queryClient, state, input, reloadBilling, operation, generation };
+      state.setSubmitting(true);
+      state.clearFeedback();
+      try {
+        await applyPurchaseResponse(await submitPurchase(operation), submission);
+      } catch (error) {
+        await recoverPurchase(error, submission);
+      }
     } finally {
-      if (submission.generation === state.lifecycle.current) {
+      if (generation === state.lifecycle.current) {
         state.submissionLock.current = false;
         state.setSubmitting(false);
       }

@@ -11,6 +11,7 @@ import {
   billingPaymentBlocked,
   billingPeriodEndLabel,
   billingSubscriptionEndsCopy,
+  BILLING_CHECKOUT_PENDING_COPY,
 } from "../../lib/billingPlans";
 import { formatUsdCents } from "../../lib/workOrderUsage";
 import { FactorySettingsCard } from "../settings/FactorySettingsCard";
@@ -28,27 +29,17 @@ type BillingCurrentPlanProps = {
 };
 
 export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
-  const { billing, canManageBilling, busy, onChangePlan } = props;
+  const { billing, canManageBilling, busy } = props;
   const current = billing.availablePlans?.find((plan) => plan.key === billing.catalogKey);
   const name = billing.planName || current?.name || "No plan selected";
   const price = billing.planPriceCents ?? current?.priceCents;
   const perSeat = billing.planPerSeat ?? current?.perSeat;
-  const canChange =
-    canManageBilling &&
-    !billingPaymentBlocked(billing.polarSubscriptionStatus) &&
-    Boolean(billing.availablePlans?.length);
   return (
     <FactorySettingsCard
       title="Your plan"
       data-testid="billing-plans"
       className="overflow-hidden p-5 sm:p-6"
-      action={
-        canChange && (
-          <Button ref={props.changePlanButtonRef} size="sm" variant="outline" disabled={busy} onClick={onChangePlan}>
-            Change plan
-          </Button>
-        )
-      }
+      action={<ChangePlanButton {...props} />}
     >
       <div className="flex flex-wrap items-start justify-between gap-4 pb-5">
         <div>
@@ -62,8 +53,17 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
             <p className="mt-2 text-sm text-muted-foreground">{billingPlanParallelism(current.parallelTaskLimit)}</p>
           )}
         </div>
-        <PlanPrice price={price} perSeat={perSeat} />
+        {perSeat && billing.subscriptionPriceUnavailable ? (
+          <p role="status">Subscription price unavailable</p>
+        ) : (
+          <PlanPrice price={price} perSeat={perSeat} />
+        )}
       </div>
+      {billing.subscriptionCheckoutPending && (
+        <p role="status" className="pb-4 text-sm text-muted-foreground">
+          {BILLING_CHECKOUT_PENDING_COPY}
+        </p>
+      )}
       <SubscriptionStatus
         billing={billing}
         name={name}
@@ -79,6 +79,29 @@ export function BillingCurrentPlan(props: BillingCurrentPlanProps) {
         onManagePayment={props.onManagePayment}
       />
     </FactorySettingsCard>
+  );
+}
+
+function ChangePlanButton({
+  billing,
+  canManageBilling,
+  busy,
+  changePlanButtonRef,
+  onChangePlan,
+}: Pick<BillingCurrentPlanProps, "billing" | "canManageBilling" | "busy" | "changePlanButtonRef" | "onChangePlan">) {
+  if (!canManageBilling || billingPaymentBlocked(billing.polarSubscriptionStatus) || !billing.availablePlans?.length) {
+    return null;
+  }
+  return (
+    <Button
+      ref={changePlanButtonRef}
+      size="sm"
+      variant="outline"
+      disabled={busy || billing.subscriptionCheckoutPending}
+      onClick={onChangePlan}
+    >
+      Change plan
+    </Button>
   );
 }
 
@@ -136,7 +159,8 @@ function subscriptionStatusCopy(billing: OrganizationsDescribeOrganizationBillin
   if (billingPaymentBlocked(billing.polarSubscriptionStatus)) return "Update your payment to restore access.";
   const periodEnd = billingPeriodEndLabel(billing.currentPeriodEnd);
   if (billing.planSource === "polar" && periodEnd) return `Renews on ${periodEnd}`;
-  if (Number(billing.planPriceCents) === 0) return "No subscription fee. Hosted usage is billed separately.";
+  if (!billing.subscriptionPriceUnavailable && Number(billing.planPriceCents) === 0)
+    return "No subscription fee. Hosted usage is billed separately.";
   return "Hosted usage is billed separately.";
 }
 

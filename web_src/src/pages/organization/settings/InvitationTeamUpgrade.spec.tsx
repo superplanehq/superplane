@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 import type { OrganizationsBillingPlanOption } from "@/api-client";
@@ -29,6 +30,7 @@ vi.mock("@/hooks/useOrganizationBilling", () => ({
           availablePlans: [team],
         }
       : undefined,
+    refetch: async () => undefined,
   }),
 }));
 vi.mock("@/hooks/useOrganizationInvitations", () => ({
@@ -46,6 +48,16 @@ function CapacityNotice() {
   return <InvitationCapacityNotice organizationId="org-1" manager={manager} />;
 }
 
+function renderCapacityNotice(path = "/") {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <CapacityNotice />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 beforeEach(() => {
   canManageBilling = true;
   team = { key: "team", name: "Team", priceCents: "2000", perSeat: true, checkoutAvailable: true };
@@ -57,11 +69,7 @@ beforeEach(() => {
 });
 
 it("includes a seat for the eleventh member and returns checkout to the invitation", async () => {
-  render(
-    <MemoryRouter initialEntries={["/org-1/organization/members?tab=members"]}>
-      <CapacityNotice />
-    </MemoryRouter>,
-  );
+  renderCapacityNotice("/org-1/organization/members?tab=members");
   fireEvent.click(screen.getByRole("button", { name: "Review Team seats" }));
   expect(screen.getByRole("spinbutton", { name: "Seats" })).toHaveValue(11);
   expect(screen.getByText("$220.00")).toBeVisible();
@@ -70,19 +78,16 @@ it("includes a seat for the eleventh member and returns checkout to the invitati
   expect(await checkout.mock.calls[0]![0].json()).toEqual({
     planKey: "team",
     seats: 11,
+    expectedPriceCents: "2000",
     returnPath: "/org-1/organization/members?tab=members&team_action=members",
   });
   expect(await screen.findByRole("alert")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Continue to checkout" })).toBeEnabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue to checkout" })).toBeEnabled());
 });
 
 it("uses the catalog price for the unit price and the monthly subtotal", () => {
   team.priceCents = "1850";
-  render(
-    <MemoryRouter>
-      <CapacityNotice />
-    </MemoryRouter>,
-  );
+  renderCapacityNotice();
   fireEvent.click(screen.getByRole("button", { name: "Review Team seats" }));
   expect(screen.getByText("$18.50/seat")).toBeVisible();
   expect(screen.getByText("$203.50")).toBeVisible();
@@ -90,11 +95,7 @@ it("uses the catalog price for the unit price and the monthly subtotal", () => {
 
 it("gives an inviter without billing permission a way to request the upgrade", () => {
   canManageBilling = false;
-  render(
-    <MemoryRouter>
-      <CapacityNotice />
-    </MemoryRouter>,
-  );
+  renderCapacityNotice();
   expect(screen.getByText(/ask a billing manager/i)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Review Team seats" })).toBeNull();
 });
@@ -103,11 +104,7 @@ it.each([{ checkoutAvailable: false }, { seatMaximum: 10 }, { priceCents: "0" }]
   "preserves capacity guidance when no suitable Team checkout exists",
   (overrides) => {
     Object.assign(team, overrides);
-    render(
-      <MemoryRouter>
-        <CapacityNotice />
-      </MemoryRouter>,
-    );
+    renderCapacityNotice();
     expect(screen.getByRole("status")).toHaveTextContent("contact a site admin");
     expect(screen.queryByRole("button", { name: "Review Team seats" })).toBeNull();
   },
