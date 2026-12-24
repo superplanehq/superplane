@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,12 +12,16 @@ import (
 )
 
 const (
-	IntegrationRequestTypeSync         = "sync"
-	IntegrationRequestTypeInvokeAction = "invoke-action"
+	IntegrationRequestTypeSync                 = "sync"
+	IntegrationRequestTypeInvokeAction         = "invoke-action"
+	IntegrationRequestTypeDash0WebhookBackfill = "dash0-webhook-backfill"
+	IntegrationRequestTypeDash0SyncRetry       = "dash0-sync-retry"
 
 	IntegrationRequestStatePending   = "pending"
 	IntegrationRequestStateCompleted = "completed"
 	IntegrationRequestStateFailed    = "failed"
+	// Older workers only lease requests in the generic pending state.
+	integrationRequestStateDash0Sync = "pending-dash0-sync"
 )
 
 type IntegrationRequest struct {
@@ -45,12 +50,12 @@ func (r *IntegrationRequest) Retry(tx *gorm.DB, cause error) error {
 	spec := r.Spec.Data()
 	spec.Attempts++
 	spec.LastError = cause.Error()
-	state := IntegrationRequestStatePending
+	state := r.State
 	if spec.Attempts >= 10 {
 		state = IntegrationRequestStateFailed
 	}
 	delay := min(time.Second*time.Duration(1<<min(spec.Attempts, 8)), time.Minute)
-	return tx.Model(r).Where("state = ? AND run_at = ?", IntegrationRequestStatePending, r.RunAt).
+	return tx.Model(r).Where("state = ? AND run_at = ?", r.State, r.RunAt).
 		Updates(map[string]any{"state": state, "spec": datatypes.NewJSONType(spec), "run_at": time.Now().Add(delay), "updated_at": time.Now()}).Error
 }
 
@@ -73,7 +78,7 @@ func LeaseIntegrationRequest(tx *gorm.DB, id uuid.UUID, lease time.Duration, int
 		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 		Where("id = ?", id).
 		Where("app_installation_id IN (?)", registeredIntegrationIDs(tx, integrationNames)).
-		Where("state = ?", IntegrationRequestStatePending).
+		Where("state IN ?", []string{IntegrationRequestStatePending, integrationRequestStateDash0Sync}).
 		Where("run_at <= ?", now).
 		First(&request).
 		Error
@@ -109,7 +114,48 @@ func ListIntegrationRequests(tx *gorm.DB, integrationNames []string) ([]Integrat
 		return nil, err
 	}
 
+	if slices.Contains(integrationNames, "dash0") {
+		var dash0Requests []IntegrationRequest
+		err := tx.Where("app_installation_id IN (?)", registeredIntegrationIDs(tx, []string{"dash0"})).
+			Where("state = ? AND run_at <= ?", integrationRequestStateDash0Sync, now).
+			Find(&dash0Requests).Error
+		if err != nil {
+			return nil, err
+		}
+		requests = append(requests, dash0Requests...)
+	}
+
 	return requests, nil
+}
+
+// EnqueueDash0WebhookBackfill recovers legacy channels even if an older worker
+// completed their generic sync during the upgrade. Let pending syncs finish,
+// honor terminal failures, and use a stable request ID to keep recovery bounded.
+func EnqueueDash0WebhookBackfill(db *gorm.DB) error {
+	return db.Exec(`
+		INSERT INTO app_installation_requests
+		    (id, app_installation_id, state, type, spec, run_at, created_at, updated_at)
+		SELECT uuid_generate_v5(integration.id, ?), integration.id, ?, ?, '{}', NOW(), NOW(), NOW()
+		FROM app_installations AS integration
+		WHERE integration.app_name = 'dash0'
+		  AND integration.deleted_at IS NULL
+		  AND integration.metadata->>'notificationChannelId' <> ''
+		  AND integration.metadata->>'authenticatedWebhook' IS DISTINCT FROM 'true'
+		  AND EXISTS (
+		      SELECT 1 FROM app_installation_requests AS request
+		      WHERE request.app_installation_id = integration.id
+		        AND request.type = ? AND request.state = ?
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM app_installation_requests AS request
+		      WHERE request.app_installation_id = integration.id
+		        AND (request.type IN ? OR (request.type = ? AND request.state IN ?))
+		  )
+		ON CONFLICT (id) DO NOTHING`, IntegrationRequestTypeDash0WebhookBackfill,
+		integrationRequestStateDash0Sync, IntegrationRequestTypeDash0WebhookBackfill,
+		IntegrationRequestTypeSync, IntegrationRequestStateCompleted,
+		[]string{IntegrationRequestTypeDash0WebhookBackfill, IntegrationRequestTypeDash0SyncRetry},
+		IntegrationRequestTypeSync, []string{IntegrationRequestStatePending, IntegrationRequestStateFailed}).Error
 }
 
 func FindPendingRequestForIntegration(tx *gorm.DB, installationID uuid.UUID) (*IntegrationRequest, error) {
@@ -132,6 +178,11 @@ func (r *IntegrationRequest) Complete(tx *gorm.DB) error {
 		Update("state", IntegrationRequestStateCompleted).
 		Update("updated_at", time.Now()).
 		Error
+}
+
+func (r *IntegrationRequest) Fail(tx *gorm.DB) error {
+	return tx.Model(r).Where("state = ? AND run_at = ?", r.State, r.RunAt).
+		Updates(map[string]any{"state": IntegrationRequestStateFailed, "updated_at": time.Now()}).Error
 }
 
 // CompletePendingActionRequestsInTransaction completes every pending invoke-action

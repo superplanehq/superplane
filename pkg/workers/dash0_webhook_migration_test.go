@@ -47,9 +47,13 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	}
 	legacy, pending, deleted, unrelated, migrated := create("dash0"), create("dash0"), create("dash0"), create("dummy"), create("dash0")
 	now := time.Now()
+	for _, installation := range []*models.Integration{legacy, pending, deleted, unrelated} {
+		installation.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel"})
+		require.NoError(t, database.Conn().Save(installation).Error)
+	}
 	require.NoError(t, pending.CreateSyncRequest(database.Conn(), &now))
 	require.NoError(t, database.Conn().Delete(deleted).Error)
-	migrated.Metadata = datatypes.NewJSONType(map[string]any{"authenticatedWebhook": true})
+	migrated.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel", "authenticatedWebhook": true})
 	require.NoError(t, database.Conn().Save(migrated).Error)
 	migration, err := os.ReadFile("../../db/migrations/20261224100640_authenticate-dash0-webhooks.up.sql")
 	require.NoError(t, err)
@@ -66,11 +70,32 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	ciphertext, err := r.Encryptor.Encrypt(context.Background(), []byte("dummy-provider-token"), []byte(legacy.ID.String()))
 	require.NoError(t, err)
 	legacy.Configuration = datatypes.NewJSONType(map[string]any{"apiToken": base64.StdEncoding.EncodeToString(ciphertext), "baseURL": "https://dash0.invalid"})
-	legacy.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel"})
 	require.NoError(t, database.Conn().Save(legacy).Error)
 	worker := NewIntegrationRequestWorker(r.Encryptor, r.Registry, nil, "https://superplane.invalid", "https://superplane.invalid")
-	request, err := models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
+	oldRequest, err := models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
 	require.NoError(t, err)
+	require.NoError(t, oldRequest.Complete(database.Conn()))
+
+	require.NoError(t, models.EnqueueDash0WebhookBackfill(database.Conn()))
+	require.NoError(t, models.EnqueueDash0WebhookBackfill(database.Conn()))
+	for _, id := range []uuid.UUID{pending.ID, deleted.ID, unrelated.ID, migrated.ID} {
+		var count int64
+		require.NoError(t, database.Conn().Model(&models.IntegrationRequest{}).
+			Where("app_installation_id = ? AND type = ?", id, models.IntegrationRequestTypeDash0WebhookBackfill).Count(&count).Error)
+		require.Zero(t, count)
+	}
+	due, err := models.ListIntegrationRequests(database.Conn(), []string{"dash0"})
+	require.NoError(t, err)
+	var eligible []models.IntegrationRequest
+	for _, candidate := range due {
+		if candidate.AppInstallationID == legacy.ID {
+			eligible = append(eligible, candidate)
+		}
+	}
+	require.Len(t, eligible, 1)
+	request := eligible[0]
+	// Pre-upgrade workers only lease rows in the generic pending state.
+	require.NotEqual(t, models.IntegrationRequestStatePending, request.State)
 	var persistedSecret string
 	const providerErrorBody = `{"message":"synthetic provider error body"}`
 	for attempt, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {
@@ -81,7 +106,7 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 		}}
 		r.Registry.Integrations["dash0"] = mockedDash0Sync{Integration: &dash0.Dash0{}, http: httpCtx}
 		startedAt := time.Now()
-		require.NoError(t, worker.LockAndProcessRequest(*request))
+		require.NoError(t, worker.LockAndProcessRequest(request))
 		var latest models.Integration
 		require.NoError(t, database.Conn().First(&latest, legacy.ID).Error)
 		ctx := workercontexts.NewIntegrationContext(database.Conn(), nil, &latest, r.Encryptor, r.Registry, nil)
@@ -117,7 +142,7 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 		var saved models.IntegrationRequest
 		require.NoError(t, database.Conn().First(&saved, request.ID).Error)
 		if attempt == 0 {
-			require.Equal(t, models.IntegrationRequestStatePending, saved.State)
+			require.Equal(t, request.State, saved.State)
 			require.NotContains(t, saved.Spec.Data().LastError, "synthetic provider error body")
 			require.NotContains(t, latest.StateDescription, "synthetic provider error body")
 			require.True(t, saved.RunAt.After(startedAt))
@@ -134,6 +159,18 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 			require.Equal(t, models.IntegrationStateReady, latest.State)
 		}
 	}
+
+	// A terminal error from an upgraded worker must not start another backfill.
+	failed, err := models.FindPendingRequestForIntegration(database.Conn(), pending.ID)
+	require.NoError(t, err)
+	require.NoError(t, worker.LockAndProcessRequest(*failed)) // This installation has no API token.
+	require.NoError(t, database.Conn().First(failed, failed.ID).Error)
+	require.Equal(t, models.IntegrationRequestStateFailed, failed.State)
+	require.NoError(t, models.EnqueueDash0WebhookBackfill(database.Conn()))
+	var count int64
+	require.NoError(t, database.Conn().Model(&models.IntegrationRequest{}).
+		Where("app_installation_id = ? AND type = ?", pending.ID, models.IntegrationRequestTypeDash0WebhookBackfill).Count(&count).Error)
+	require.Zero(t, count)
 }
 
 func TestDash0ConcurrentSecretCreationAndDecryptionFailure(t *testing.T) {

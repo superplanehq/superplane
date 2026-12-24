@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -238,18 +239,12 @@ func syncIntegration(
 		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
 	}
 
-	err := database.Conn().Save(newIntegration).Error
-	if err != nil {
-		return nil, grpcerrors.Internal(err, "failed to save integration after sync")
-	}
-
 	if syncErr != nil {
-		newIntegration.State = "error"
+		newIntegration.State = models.IntegrationStateError
 		newIntegration.StateDescription = syncErr.Error()
-		err = database.Conn().Save(newIntegration).Error
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "failed to save integration after sync")
-		}
+	}
+	if err := persistIntegrationSync(ctx, newIntegration, syncErr); err != nil {
+		return nil, grpcerrors.Internal(err, "failed to save integration after sync")
 	}
 
 	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
@@ -260,6 +255,20 @@ func syncIntegration(
 	return &pb.CreateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func persistIntegrationSync(ctx context.Context, instance *models.Integration, syncErr error) error {
+	db := database.DB(ctx)
+	if !errors.Is(syncErr, core.ErrRetryIntegrationSync) {
+		return db.Save(instance).Error
+	}
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(instance).Error; err != nil {
+			return err
+		}
+		return instance.EnqueueSyncRetry(tx)
+	})
 }
 
 func serializeIntegration(registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {

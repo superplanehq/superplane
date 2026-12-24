@@ -3,6 +3,7 @@ package dash0
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"syscall"
@@ -168,6 +169,7 @@ func TestDash0SyncRetriesTransientChannelUpdateFailures(t *testing.T) {
 		retry          bool
 	}{
 		{name: "connection reset", transportError: syscall.ECONNRESET, retry: true},
+		{name: "connection refused", transportError: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, retry: true},
 		{name: "truncated success response", status: http.StatusOK, readError: io.ErrUnexpectedEOF, retry: true},
 		{name: "unreadable 503 response", status: http.StatusServiceUnavailable, readError: io.ErrClosedPipe, retry: true},
 		{name: "truncated 401 response", status: http.StatusUnauthorized, readError: io.ErrUnexpectedEOF},

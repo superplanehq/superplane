@@ -174,7 +174,7 @@ func isTransientDash0Error(err error) bool {
 		return response.status == http.StatusRequestTimeout || response.status == http.StatusTooManyRequests ||
 			(response.status >= 500 && response.status < 600)
 	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}

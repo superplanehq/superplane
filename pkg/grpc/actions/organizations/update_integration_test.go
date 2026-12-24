@@ -3,7 +3,9 @@ package organizations
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +20,69 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+func TestDirectIntegrationSyncQueuesOnlyTransientFailures(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+	const baseURL = "https://superplane.invalid"
+	orgID := r.Organization.ID.String()
+	for _, operation := range []string{"create", "update"} {
+		for _, transient := range []bool{true, false} {
+			name := "permanent"
+			if transient {
+				name = "transient"
+			}
+			t.Run(operation+"/"+name, func(t *testing.T) {
+				var syncErr error
+				r.Registry.Integrations["dash0"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+					OnSync: func(ctx core.SyncContext) error {
+						if syncErr == nil {
+							ctx.Integration.Ready()
+						}
+						return syncErr
+					},
+				})
+				failure := errors.New("provider rejected configuration")
+				if transient {
+					failure = errors.Join(errors.New("provider unavailable"), core.ErrRetryIntegrationSync)
+				}
+				config, err := structpb.NewStruct(map[string]any{"key": "initial"})
+				require.NoError(t, err)
+				wantConfig := "initial"
+				if operation == "create" {
+					syncErr = failure
+				}
+				created, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "dash0", support.RandomName("integration"), config)
+				require.NoError(t, err)
+				id := created.GetIntegration().GetMetadata().GetId()
+				if operation == "update" {
+					syncErr = failure
+					wantConfig = "updated"
+					_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{"key": wantConfig}, "")
+					require.NoError(t, err)
+				}
+				instance, err := models.FindIntegration(r.Organization.ID, uuid.MustParse(id))
+				require.NoError(t, err)
+				requests, err := instance.ListRequests(models.IntegrationRequestTypeDash0SyncRetry)
+				require.NoError(t, err)
+				if !transient {
+					require.Empty(t, requests)
+					return
+				}
+				require.Len(t, requests, 1)
+				require.Equal(t, models.IntegrationRequestTypeDash0SyncRetry, requests[0].Type)
+				require.NotEqual(t, models.IntegrationRequestStatePending, requests[0].State)
+				require.NoError(t, database.Conn().Model(&requests[0]).Update("run_at", time.Now().Add(-time.Second)).Error)
+				listed, err := models.ListIntegrationRequests(database.Conn(), []string{"dash0"})
+				require.NoError(t, err)
+				require.True(t, slices.ContainsFunc(listed, func(request models.IntegrationRequest) bool {
+					return request.ID == requests[0].ID
+				}))
+				require.Equal(t, wantConfig, instance.Configuration.Data()["key"])
+			})
+		}
+	}
+}
 
 func Test__UpdateIntegration(t *testing.T) {
 	r := support.Setup(t)
