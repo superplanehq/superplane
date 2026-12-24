@@ -21,20 +21,23 @@ const (
 var ErrCLIDeviceStartLimit = errors.New("CLI sign-in start rate limit reached")
 
 type CLIDeviceSession struct {
-	ID                 uuid.UUID
-	DeviceHash         string
-	UserCode           string
-	State              string
-	StartedFrom        string
-	CreatedAt          time.Time
-	ExpiresAt          time.Time
-	FailedCodeAttempts int
-	AccountID          *uuid.UUID
-	PasswordVersion    string
-	SSO                string
-	TokenHash          *string
-	SessionStartedAt   *time.Time
-	SessionExpiresAt   *time.Time
+	ID                    uuid.UUID
+	DeviceHash            string
+	UserCode              string
+	State                 string
+	StartedFrom           string
+	CreatedAt             time.Time
+	ExpiresAt             time.Time
+	FailedCodeAttempts    int
+	AccountID             *uuid.UUID
+	PasswordVersion       string
+	SSO                   string
+	TokenHash             *string
+	SessionStartedAt      *time.Time
+	SessionExpiresAt      *time.Time
+	Renewable             bool
+	RefreshTokenHash      *string
+	RefreshTokenExpiresAt *time.Time
 }
 
 func (CLIDeviceSession) TableName() string { return "cli_device_sessions" }
@@ -105,9 +108,10 @@ func RevokeCLIDeviceSession(tx *gorm.DB, hash string) error {
 }
 
 func DeleteExpiredCLIDeviceSessions(tx *gorm.DB, now time.Time, limit int) (int64, error) {
+	const deadline = "COALESCE(refresh_token_expires_at, session_expires_at, expires_at)"
 	expired := tx.Model(&CLIDeviceSession{}).Select("id").
-		Where("COALESCE(session_expires_at, expires_at) <= ?", now).
-		Order("COALESCE(session_expires_at, expires_at), id").Limit(limit)
-	result := tx.Where("id IN (?)", expired).Delete(&CLIDeviceSession{})
+		Where(deadline+" <= ?", now).
+		Order(deadline + ", id").Limit(limit)
+	result := tx.Where("id IN (?) AND "+deadline+" <= ?", expired, now).Delete(&CLIDeviceSession{})
 	return result.RowsAffected, result.Error
 }

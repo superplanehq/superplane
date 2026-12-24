@@ -102,7 +102,7 @@ func TestCLICredentialCannotOpenProtectedWebSockets(t *testing.T) {
 
 func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) string {
 	t.Helper()
-	token := cliauth.CredentialPrefix + cliRandomSecret()
+	token := cliauth.NewSecret(cliauth.CredentialPrefix)
 	now := time.Now()
 	expires := now.Add(time.Hour)
 	require.NoError(t, database.DB(t.Context()).Create(&models.CLIDeviceSession{
