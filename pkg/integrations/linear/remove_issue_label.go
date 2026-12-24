@@ -152,26 +152,44 @@ func (c *RemoveIssueLabel) Setup(ctx core.SetupContext) error {
 }
 
 func (c *RemoveIssueLabel) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, IssuePayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.remove(call, false)
+	})
+}
+
+func (c *RemoveIssueLabel) Call(ctx core.ActionCallContext) (any, error) {
+	return c.remove(ctx, true)
+}
+
+func (c *RemoveIssueLabel) remove(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := RemoveIssueLabelSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid label input")
 	}
 
 	issueID := strings.TrimSpace(spec.Issue)
 	if issueID == "" {
-		return fmt.Errorf("issue is required")
+		return nil, inputError("issue is required")
 	}
 
 	labels := dedupeStrings(trimmedLabels(spec.Labels))
 	if len(labels) == 0 {
-		return fmt.Errorf("at least one label is required")
+		return nil, inputError("at least one label is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
+	var original *Issue
+	if validateScope {
+		original, err = client.scopedIssue(issueID, IssueScope{TeamID: spec.Team})
+		if err != nil {
+			return nil, err
+		}
+		issueID = original.ID
+	}
 	//
 	// Linear removes one label per call. A label already off the issue is the
 	// desired end state, so skipping it keeps re-runs and retries working -
@@ -182,10 +200,9 @@ func (c *RemoveIssueLabel) Execute(ctx core.ExecutionContext) error {
 		updated, err := client.RemoveIssueLabel(issueID, labelID)
 		if err != nil {
 			if spec.FailIfNotFound || !isLabelNotOnIssue(err) {
-				return fmt.Errorf("failed to remove label: %v", err)
+				return nil, labelMutationError(issue != nil, fmt.Errorf("failed to remove label: %w", err))
 			}
 
-			ctx.Logger.Infof("Label %s is not on issue %s - skipping", labelID, issueID)
 			continue
 		}
 
@@ -197,17 +214,16 @@ func (c *RemoveIssueLabel) Execute(ctx core.ExecutionContext) error {
 	// issue so the output shape stays the same either way.
 	//
 	if issue == nil {
+		if original != nil {
+			return original, nil
+		}
 		issue, err = client.GetIssue(issueID)
 		if err != nil {
-			return fmt.Errorf("failed to get issue: %v", err)
+			return nil, fmt.Errorf("failed to get issue: %w", err)
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		IssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 // isLabelNotOnIssue reports whether an error is Linear refusing to remove a

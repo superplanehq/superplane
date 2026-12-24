@@ -1,5 +1,5 @@
 import { SystemSkillBadge } from "./settings/SystemSkillBadge";
-import type { FactoriesFactoryAgentResource } from "@/api-client";
+import type { FactoriesFactoryAgentResource, FactoriesFactoryAgentResourceTool } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -182,17 +182,12 @@ function MCPAutomationRow({
   const name = resource.name?.trim() || AGENT_RESOURCES_COPY.unnamedResource;
   const workspaceOff = resource.enabled === false;
   const checked = !workspaceOff && !disabledIds.includes(id);
-  const showTools = connectionIsEstablished(resource);
-  const toolsQuery = useFactoryAgentResourceTools(organizationId, factoryId, id, showTools && !workspaceOff);
+  const toolsAvailable = connectionIsEstablished(resource) && !workspaceOff;
+  const toolsQuery = useFactoryAgentResourceTools(organizationId, factoryId, id, toolsAvailable);
   const workspaceDisabled = workspaceDisabledTools(resource);
   const automationDisabled = disabledTools[id] ?? [];
   const enabledOverride = enabledTools[id] ?? [];
-  const tools = mcpToolItems(toolsQuery.data);
   const effectiveDisabled = effectiveDisabledTools(workspaceDisabled, enabledOverride, automationDisabled);
-  const count =
-    showTools && !workspaceOff && !toolsQuery.isLoading && !toolsQuery.isError && tools.length > 0
-      ? AGENT_RESOURCES_COPY.toolsCount(enabledToolCount(tools, effectiveDisabled), tools.length)
-      : null;
 
   return (
     <li className={resourceRowClass(flat)}>
@@ -207,12 +202,15 @@ function MCPAutomationRow({
             </p>
           ) : null}
         </div>
-        {count ? (
-          <span className="text-[12px] tabular-nums text-muted-foreground" data-testid={`mcp-tools-count-${id}`}>
-            {count}
-          </span>
-        ) : null}
-        {showTools && !workspaceOff ? (
+        <MCPToolCount
+          id={id}
+          toolsAvailable={toolsAvailable}
+          tools={toolsQuery.data}
+          isLoading={toolsQuery.isLoading}
+          isError={toolsQuery.isError}
+          disabledTools={effectiveDisabled}
+        />
+        {toolsAvailable ? (
           <Button type="button" size="sm" variant="ghost" onClick={() => setExpanded((open) => !open)}>
             <ChevronDown className={cn("size-3.5 transition-transform", expanded && "rotate-180")} aria-hidden />
             {AGENT_RESOURCES_COPY.toolsToggle}
@@ -226,7 +224,7 @@ function MCPAutomationRow({
           data-testid={`planning-review-resource-${id}`}
         />
       </div>
-      {expanded && showTools && !workspaceOff ? (
+      {expanded && toolsAvailable ? (
         <div className="px-5 pb-3">
           <MCPToolsList
             tools={toolsQuery.data ?? []}
@@ -254,6 +252,37 @@ function MCPAutomationRow({
         </div>
       ) : null}
     </li>
+  );
+}
+
+function MCPToolCount({
+  id,
+  toolsAvailable,
+  tools,
+  isLoading,
+  isError,
+  disabledTools,
+}: {
+  id: string;
+  toolsAvailable: boolean;
+  tools: FactoriesFactoryAgentResourceTool[] | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  disabledTools: string[];
+}) {
+  if (!toolsAvailable || isLoading || isError) {
+    return null;
+  }
+
+  const items = mcpToolItems(tools);
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <span className="text-[12px] tabular-nums text-muted-foreground" data-testid={`mcp-tools-count-${id}`}>
+      {AGENT_RESOURCES_COPY.toolsCount(enabledToolCount(items, disabledTools), items.length)}
+    </span>
   );
 }
 

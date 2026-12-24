@@ -12,7 +12,7 @@ import { factoryCustomAutomationRunPath } from "../../lib/customAutomationPaths"
 import { factoryHomePath } from "../../lib/factoryPagePaths";
 import { useMobileFactoryShell } from "../../mobile/useMobileFactoryShell";
 import { WorkOrderSourceRunDetails } from "./WorkOrderSourceRunDetails";
-import { isMonochromeSourceLogo, type SplitRunRunRef, type SplitRunSource } from "./splitRunSource";
+import { addedByForSource, isMonochromeSourceLogo, type SplitRunRunRef, type SplitRunSource } from "./splitRunSource";
 
 export function WorkOrderSplitRunSource({ source, compact = false }: { source: SplitRunSource; compact?: boolean }) {
   if (compact) {
@@ -50,7 +50,9 @@ export function WorkOrderSplitRunSource({ source, compact = false }: { source: S
 export function WorkOrderSourceRun({ source }: { source: SplitRunSource }) {
   const href = useSourceRunHref(source.run);
   if (!source.run || !href) return null;
-  const name = source.kind === "manual" ? "Automation" : source.name;
+  const addedBy = addedByForSource(source);
+  const sourceName = source.kind === "manual" ? "Automation" : source.name;
+  const name = addedBy.kind === "automation" ? addedBy.name : sourceName;
   return (
     <div className="flex min-w-0 items-center justify-between gap-3 text-xs" data-testid="split-run-source-run-row">
       <div className="min-w-0">
@@ -149,10 +151,13 @@ type NamedSplitRunSource = Extract<SplitRunSource, { kind: "mcp" | "automation" 
 
 function NamedSource({ source }: { source: NamedSplitRunSource }) {
   return (
-    <p className="flex min-w-0 items-center gap-1.5 text-foreground">
-      <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
-      <span className="truncate">{source.name}</span>
-    </p>
+    <>
+      <p className="flex min-w-0 items-center gap-1.5 text-foreground">
+        <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
+        <span className="truncate">{source.name}</span>
+      </p>
+      {source.kind === "automation" && <IntakeTicket ticket={source.ticket} />}
+    </>
   );
 }
 
@@ -181,6 +186,7 @@ function CompactNamedSource({ source }: { source: NamedSplitRunSource }) {
     <>
       <IntakeSourceLogo source={source} className="dark:brightness-0 dark:invert" />
       <span className="truncate">{source.name}</span>
+      {source.kind === "automation" && <IntakeTicket ticket={source.ticket} />}
     </>
   );
 }

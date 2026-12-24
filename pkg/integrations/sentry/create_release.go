@@ -257,7 +257,16 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to create sentry client: %w", err)
 	}
 
-	release, err := client.CreateRelease(CreateReleaseRequest{
+	release, err := createRelease(client, config)
+	if err != nil {
+		return fmt.Errorf("failed to create sentry release: %w", err)
+	}
+
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.release", []any{release})
+}
+
+func createRelease(client *Client, config CreateReleaseConfiguration) (*Release, error) {
+	return client.CreateRelease(CreateReleaseRequest{
 		Version:  config.Version,
 		Projects: []string{config.Project},
 		Ref:      config.Ref,
@@ -265,11 +274,6 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 		Commits:  buildReleaseCommitPayload(config.Commits),
 		Refs:     buildReleaseRefPayload(config.Refs),
 	})
-	if err != nil {
-		return fmt.Errorf("failed to create sentry release: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.release", []any{release})
 }
 
 func (c *CreateRelease) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

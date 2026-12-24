@@ -38,3 +38,9 @@ export function savedCardStage(card: ColumnAutomation, originKey: string, saved:
       : card.displayColumnKey;
   return key && saved.some((stage) => stage.key === key) ? key : originKey;
 }
+
+export function stageMoveDirection(key: string, vertical: boolean) {
+  if (key === (vertical ? "ArrowUp" : "ArrowLeft")) return -1;
+  if (key === (vertical ? "ArrowDown" : "ArrowRight")) return 1;
+  return 0;
+}

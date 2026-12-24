@@ -10,6 +10,8 @@ apiToken: ""
 # Compatibility input for existing installation deployments.
 installationAdminToken: ""
 
+daytona: {}
+
 runner:
   releaseBaseUrl: https://github.com/superplanehq/superplane/releases/download/runner%2F{version}
 
@@ -69,4 +71,5 @@ fleets:
       securityGroupIds:
         - <SECURITY_GROUP_ID>
       iamInstanceProfile: <INSTANCE_PROFILE>
+      taskEgress: {} # Offline workloads. Set destinations and immutable images when needed.
       volumeSizeGb: 30

@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -192,14 +191,18 @@ func (c *CreateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.issue", c.perform)
+}
+
+func (c *CreateIssue) perform(ctx core.ActionCallContext) (any, error) {
 	var config CreateIssueConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	var assigneeIDs []int
@@ -227,16 +230,7 @@ func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
 		DueDate:     config.DueDate,
 	}
 
-	issue, err := client.CreateIssue(context.Background(), config.Project, req)
-	if err != nil {
-		return fmt.Errorf("failed to create issue: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.issue",
-		[]any{issue},
-	)
+	return client.CreateIssue(ctx.Context, config.Project, req)
 }
 
 func (c *CreateIssue) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

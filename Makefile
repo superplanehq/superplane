@@ -44,7 +44,7 @@ endif
 
 COMPOSE=docker compose $(COMPOSE_FILES)
 COMPOSE_RUNNER=$(COMPOSE) --profile local-runner --profile local-runner-image
-GENERATED_ARTIFACT_PATHS := pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
+GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/automationspec/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
 OPENAPI_GENERATOR_IMAGE := openapitools/openapi-generator-cli:v7.13.0
 
 #
@@ -159,7 +159,11 @@ endif
 dev.setup:
 	@$(MAKE) dev.test.is.running
 	$(MAKE) dev.setup.npm
+ifeq ($(RELEASE_PREPARE_CACHE),1)
+	+bash scripts/ci_release_cache.sh generate
+else
 	$(MAKE) pb.gen
+endif
 	$(MAKE) dev.setup.go
 	$(MAKE) db.create DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_dev
@@ -171,10 +175,11 @@ endif
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
 dev.setup.npm:
-	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error"
+	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error$(if $(filter 1,$(RELEASE_PREPARE_CACHE)), --prefer-offline --cache /app/tmp/release-cache/npm)"
 
 dev.setup.go:
 	@$(COMPOSE) exec app bash /app/scripts/go-mod-download
+	$(MAKE) runner.integrations.gen
 	@$(COMPOSE) exec app go build cmd/server/main.go
 
 # CI jobs prepare only the tools, generated code, and services they use.
@@ -193,9 +198,13 @@ ci.setup.go:
 	$(MAKE) openapi.spec.gen
 	$(MAKE) openapi.client.gen
 	$(MAKE) ci.setup.modules
+	$(MAKE) runner.integrations.gen
 
 ci.setup.ui:
 	$(MAKE) ci.app.up
+	$(MAKE) pb.gen.go
+	$(MAKE) ci.setup.modules
+	$(MAKE) runner.integrations.gen
 	$(MAKE) dev.setup.npm
 	$(MAKE) openapi.spec.gen
 	$(MAKE) openapi.web.client.gen
@@ -218,6 +227,10 @@ ci.setup.e2e:
 
 test.sharding:
 	$(COMPOSE) exec -T app bash scripts/test_sharding_test.sh
+
+.PHONY: test.ci.failure.intake
+test.ci.failure.intake:
+	bash scripts/notify_ci_failure_test.sh
 
 .PHONY: test.dev.disk
 test.dev.disk:
@@ -338,6 +351,7 @@ doctor-local:
 	  echo "playwright=$$(playwright --version 2>/dev/null | head -n1)"; \
 	  playwright cli --help >/dev/null 2>&1 || missing=1; \
 	  echo "node=$$(node --version 2>/dev/null)"; \
+	  check-cursor-sdk || missing=1; \
 	  echo "gh=$$(gh --version 2>/dev/null | head -n1)"; \
 	  echo "ffmpeg=$$(ffmpeg -version 2>/dev/null | head -n1)"; \
 	  echo "ffprobe=$$(ffprobe -version 2>/dev/null | head -n1)"; \
@@ -514,6 +528,12 @@ db.migrate.all:
 	$(MAKE) db.migrate DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
+# Put a stdlib Git checkout in .local/stdlib. The seed uses its HEAD offline.
+# Replaces the stdlib catalog in superplane_dev.
+.PHONY: db.seed.workspace.templates
+db.seed.workspace.templates: dev.test.is.running
+	@$(COMPOSE) exec -T -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app/.local/stdlib app go run ./scripts/seed_workspace_templates.go
+
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup
 # and GitHub connection. Postgres in this stack is db:5432.
@@ -581,6 +601,7 @@ gen:
 	$(MAKE) format.go
 	$(MAKE) format.js
 	$(MAKE) gen.components.docs
+	$(MAKE) gen.integration.actions.docs
 
 gen.components.docs:
 	rm -rf docs/components
@@ -590,6 +611,17 @@ check.components.docs:
 	rm -rf docs/components
 	$(COMPOSE) run --rm app bash -c "go run scripts/generate_components_docs.go"
 	git diff --exit-code docs/components
+
+.PHONY: gen.integration.actions.docs check.integration.actions.docs
+gen.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d docs/.integration-actions.XXXXXX); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp/reference"; \
+		rm -rf docs/integration-actions; mv "$$tmp/reference" docs/integration-actions'
+
+check.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp"; \
+		diff -ru docs/integration-actions "$$tmp"'
 
 MODULES := \
 	authorization, \
@@ -612,6 +644,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -635,6 +668,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -665,7 +699,7 @@ openapi.spec.gen: dev.test.is.running
 # leaves Docker Desktop with a stale directory, and the generator cannot write.
 openapi.client.gen: dev.test.is.running
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "rm -rf pkg/openapi_client && mkdir -p pkg/openapi_client"
-	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE)
+	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE) $(OPENAPI_GENERATOR_PLATFORM)
 	@log=$$(mktemp); trap 'rm -f "$$log"' EXIT; \
 	if ! docker run --rm --user $(shell id -u):$(shell id -g) \
 		-v ${PWD}:/local $(OPENAPI_GENERATOR_IMAGE) generate \
@@ -685,6 +719,10 @@ openapi.client.gen: dev.test.is.running
 openapi.web.client.gen: dev.test.is.running
 	@rm -rf web_src/src/api-client
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "export HOME=/tmp && export NPM_CONFIG_CACHE=/tmp/.npm && cd web_src && npm -s run generate:api && npx prettier --log-level silent --write 'src/api-client/**/*.{ts,tsx}'"
+
+.PHONY: release.cache.openapi-image
+release.cache.openapi-image:
+	@echo '$(OPENAPI_GENERATOR_IMAGE)'
 
 #
 # Image and CLI build
@@ -737,6 +775,7 @@ image.ci.up: ci.app.up
 
 image.prepare:
 	$(MAKE) pb.gen
+	$(MAKE) runner.integrations.gen
 	mkdir -p "$(IMAGE_BUILD_DIR)"
 	$(COMPOSE) exec -T app bash /app/scripts/with-host-owned-output "$(IMAGE_BUILD_DIR)" bash -lec '\
 	  test "$$(go env GOOS)/$$(go env GOARCH)" = "$(IMAGE_PLATFORM)" || { \
@@ -766,6 +805,7 @@ image.scan.archive:
 
 test.image:
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
+	$(COMPOSE) exec -T app bash /app/scripts/image_push_test.sh
 
 image.auth:
 	@test -n "$$GHCR_PUSH_TOKEN" || (echo "GHCR_PUSH_TOKEN is empty" >&2; exit 1)
@@ -773,4 +813,8 @@ image.auth:
 
 image.push:
 	docker tag $(IMAGE):$(IMAGE_TAG) $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
-	docker push $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+	bash scripts/docker-push-retry $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+
+.PHONY: runner.integrations.gen
+runner.integrations.gen:
+	$(COMPOSE) exec -T app go run ./cmd/runner-integrations

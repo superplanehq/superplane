@@ -10,8 +10,8 @@ apiToken: <ORGANIZATION_ADMINISTRATOR_TOKEN>
 ```
 
 `organization` accepts a slug or UUID. Fleet Manager resolves it at startup.
-Display names are not accepted. Every entry in `fleets` belongs to this organization. Enable the organization's
-`organization_runners` feature before installation. Use a personal token for an
+Display names are not accepted. Every entry in `fleets` belongs to this organization. When billing is enabled, the organization
+needs the Self-hosted runners plan feature or an organization grant. Use a personal token for an
 administrator of that organization. The startup Job synchronizes fleets through
 the same organization API as the manager.
 
@@ -88,6 +88,22 @@ podLabels:
 Build the amd64 and arm64 images with Packer. Set `runner_image_amd64` and
 `runner_image_arm64` before you run `terraform apply`. The setup wizard does not
 let you select a fleet when its architecture does not have an image.
+
+### Daytona authentication
+
+Store the Daytona project API key in an existing Secret in the release
+namespace. Set the Secret name and key in `values.yaml`.
+
+```yaml
+daytona:
+  apiKeySecretRef:
+    name: fleet-manager-credentials
+    key: daytona-api-key
+```
+
+The Deployment reads the selected key as `DAYTONA_API_KEY`.
+Configure the sandbox image, region, and lifetime for each Daytona fleet.
+[Daytona fleet configuration](../../pkg/fleets/README.md#daytona-fleets)
 
 ## Install and upgrade
 

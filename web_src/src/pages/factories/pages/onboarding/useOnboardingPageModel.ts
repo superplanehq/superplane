@@ -1,3 +1,4 @@
+import type { OnboardingSubscriptionChoice } from "./first-run/FirstRunAgentScreen";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import {
@@ -12,10 +13,10 @@ import {
   useDeleteFactoryIntake,
   useUpdateFactoryIntake,
 } from "@/hooks/useFactoryIntakeData";
-import { resolveRepositoryDefaultBranch, useConnectedIntegrations } from "@/hooks/useIntegrations";
+import { resolveRepositoryDefaultBranch } from "@/hooks/useIntegrations";
 import { useUpdateOrganization } from "@/hooks/useOrganizationData";
 import { githubHostFromIntegration } from "@/lib/githubHost";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
+import { useOnboardingModelSources, type OnboardingModelOptions } from "./useOnboardingModelSources";
 import type { IntegrationSelections } from "@/pages/home/InstallIntegrationsSection";
 import { useIntegrationConnectDialog } from "@/pages/home/useIntegrationConnectDialog";
 import { useInstallFactory } from "@/pages/home/useInstallFactory";
@@ -31,8 +32,18 @@ import {
   useDefaultBranchGate,
   type OnboardingRepositorySelection,
 } from "./selectOnboardingRepository";
-import { isHostedAgentReady, type OnboardingAgentPlan } from "./onboardingAgentReadiness";
-import { useOnboardingConnectionDialogs } from "./useOnboardingConnectionDialogs";
+import {
+  AGENT_PROVIDER_IDS,
+  isHostedAgentReady,
+  subscriptionProviderForChoice,
+  type OnboardingAgentCredentialChoice,
+  type OnboardingAgentPlan,
+} from "./onboardingAgentReadiness";
+import {
+  useOnboardingConnectionDialogs,
+  useTrimmedIntegrationNames,
+  ONBOARDING_HIDDEN_CONFIGURATION_FIELDS,
+} from "./useOnboardingConnectionDialogs";
 import { useOnboardingIntegrationSelections } from "./useOnboardingIntegrationSelections";
 import type { IntegrationId, IssuesChoiceId, WizardStepId } from "./onboardingFixtures";
 import { useOnboardingModelSource } from "./onboardingModelSource";
@@ -66,14 +77,6 @@ import {
   type InitialOnboardingSetupState,
   type OnboardingSetupApi,
 } from "./useOnboardingSetupState";
-
-/**
- * Setup only needs the keys that make an agent run. The Anthropic admin key
- * serves usage and cost reports, so users add it later in organization settings.
- */
-const ONBOARDING_HIDDEN_CONFIGURATION_FIELDS: Record<string, string[]> = {
-  claude: ["adminKey"],
-};
 
 function initialSetupState(onboarding: FactoriesFactory["onboarding"]): InitialOnboardingSetupState {
   const appRepository = onboarding?.appRepository || null;
@@ -141,6 +144,7 @@ function useSectionSaves(args: {
       args.updateOnboarding({
         agentHarness: plan.harness,
         codexSubscription: plan.credentialsSource === "subscription",
+        ...(plan.defaultOwnerId ? { defaultOwnerId: plan.defaultOwnerId } : {}),
         agentIntegrationId: plan.credentialsSource === "integration" ? integration?.id : "",
       }),
     );
@@ -200,6 +204,7 @@ type OnboardingGithubSavesAndFinishArgs = {
   setProvisionedDestination: (destination: OnboardingDestination | null) => void;
   onMissingDefaultBranch?: () => void;
   agent: ReturnType<typeof useOnboardingAgentContext>;
+  verifyModelSources: ReturnType<typeof useOnboardingModelSources>["verify"];
 };
 
 function useOnboardingGithubSavesAndFinish(args: OnboardingGithubSavesAndFinishArgs) {
@@ -318,11 +323,11 @@ function onboardingSetupOptions(
   factoryId: string,
   onboarding: FactoriesFactory["onboarding"],
   connected: Set<IntegrationId>,
-  remainingCreditCents: number,
+  hostedAvailable: boolean,
 ) {
   return {
     connected,
-    remainingCreditCents,
+    hostedAvailable,
     simulateDiscovery: false,
     initial: initialSetupState(onboarding),
     persistVcsHostKey: factoryId,
@@ -356,20 +361,16 @@ function wiredVcsFields(
   };
 }
 
-function useTrimmedIntegrationNames(organizationId: string) {
-  const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId, {
-    enabled: Boolean(organizationId),
-  });
-  const existingIntegrationNames = useMemo(
-    () =>
-      new Set(
-        connectedIntegrations
-          .map((item) => item.metadata?.name?.trim())
-          .filter((name): name is string => Boolean(name)),
-      ),
-    [connectedIntegrations],
-  );
-  return { connectedIntegrations, existingIntegrationNames };
+function useOnboardingCredentialChoice(
+  factoryId: string,
+  onboarding: FactoriesFactory["onboarding"],
+  options: OnboardingModelOptions,
+) {
+  const [saved, setAgentCredentialChoice] = useOnboardingModelSource(factoryId);
+  const choice = saved ?? savedSubscriptionChoice(onboarding);
+  const subscription = subscriptionProviderForChoice(choice);
+  const agentCredentialChoice = subscription && !options[subscription] ? null : choice;
+  return { agentCredentialChoice, setAgentCredentialChoice };
 }
 
 export function useOnboardingPageModel(args: {
@@ -382,29 +383,33 @@ export function useOnboardingPageModel(args: {
   reresolveWorkspace?: OnboardingWorkspaceResolution | null;
 }) {
   const { canAct } = usePermissions();
-  const bringYourOwnKey = useBYOKAccess(args.organizationId);
-  const customProvider = bringYourOwnKey.customProviderAllowed;
-  const [savedCredentialChoice, setAgentCredentialChoice] = useOnboardingModelSource(args.factoryId);
+  const sources = useOnboardingModelSources(args.organizationId);
   const onboarding = args.factory?.onboarding;
-  const savedSource = savedCredentialChoice ?? (onboarding?.codexSubscription ? "subscription" : null);
-  // A stored subscription choice cannot enable subscription setup on hosted installations.
-  const agentCredentialChoice = savedSource === "subscription" && !bringYourOwnKey.noHostedDefault ? null : savedSource;
+  const { agentCredentialChoice, setAgentCredentialChoice } = useOnboardingCredentialChoice(
+    args.factoryId,
+    onboarding,
+    sources.options,
+  );
   const integrations = useOnboardingIntegrationSelections(args.organizationId, onboarding);
   const { connectedIntegrations, existingIntegrationNames } = useTrimmedIntegrationNames(args.organizationId);
-  const { agent, subscriptionReady, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
+  const connected = new Set(integrations.connected);
+  for (const id of AGENT_PROVIDER_IDS) {
+    if (!sources.options.readyProviders.includes(id)) connected.delete(id);
+  }
+  const { agent, cursorReady, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
     organizationId: args.organizationId,
     factoryId: args.factoryId,
-    connected: integrations.connected,
-    customProvider,
+    connected,
+    modelOptions: sources.options,
     agentCredentialChoice,
-    subscriptionOffered: bringYourOwnKey.noHostedDefault,
+    loading: !sources.access.ready,
     setSelections: integrations.setSelections,
     connectedIntegrations,
     agentIntegrationId: onboarding?.agentIntegrationId,
   });
   const setup = useOnboardingSetupState(
     args.factory?.name ?? "",
-    onboardingSetupOptions(args.factoryId, onboarding, integrations.connected, agent.remainingCreditCents),
+    onboardingSetupOptions(args.factoryId, onboarding, connected, sources.options.hosted),
   );
   useRestoreIntegrationReadiness(setup, integrations.selections);
   const [searchParams] = useSearchParams();
@@ -441,30 +446,28 @@ export function useOnboardingPageModel(args: {
     setProvisionedDestination,
     onMissingDefaultBranch: branchGate.onMissingDefaultBranch,
     agent,
+    verifyModelSources: sources.verify,
   });
 
   const dialogs = useOnboardingConnectionDialogs({
     ...args,
-    bringYourOwnKey,
+    options: sources.options,
+    cursorReady,
+    onConnected: sources.refresh,
     connect,
     integrations,
     connectedIntegrations,
     existingIntegrationNames,
   });
 
+  const subscription: OnboardingSubscriptionChoice = dialogs.subscription;
   return {
     setup,
     hostedAgentReady: isHostedAgentReady(agent.plan),
-    hostedModelsAvailable: agent.hostedModelsAvailable,
-    hostedModelsAvailableLoading: agent.hostedModelsAvailableLoading,
-    bringYourOwnKey: bringYourOwnKey.allowed,
-    bringYourOwnKeyLoading: !bringYourOwnKey.ready,
-    customProvider,
-    subscription: {
-      offered: bringYourOwnKey.noHostedDefault,
-      ready: subscriptionReady,
-      connect: dialogs.connectSubscription,
-    },
+    modelAccess: sources.access,
+    hostedModelsAvailable: sources.options.hosted,
+    agentProviders: sources.options.providers,
+    subscription,
     agentCredentialChoice,
     setAgentCredentialChoice,
     agentLoading: agent.hostedModelsLoading,
@@ -486,4 +489,10 @@ export function useOnboardingPageModel(args: {
     ...wired.jira,
     ...wired.linear,
   };
+}
+
+function savedSubscriptionChoice(onboarding: FactoriesFactory["onboarding"]): OnboardingAgentCredentialChoice | null {
+  if (!onboarding?.codexSubscription) return null;
+  if (onboarding.subscriptionProvider === "cursor") return "cursor-subscription";
+  return onboarding.subscriptionProvider === "claude" ? "claude-subscription" : "subscription";
 }

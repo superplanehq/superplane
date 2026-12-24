@@ -8,6 +8,8 @@ import { stringOrDash } from "../eventDisplay";
 
 interface OnAppMentionConfiguration {
   channel?: string;
+  channels?: string[];
+  allChannels?: boolean;
 }
 
 interface OnAppMentionMetadata {
@@ -89,6 +91,10 @@ function mentionByline(eventData?: AppMentionEventData): string {
 }
 
 function mentionMetadataItems(metadata?: OnAppMentionMetadata, configuration?: OnAppMentionConfiguration) {
+  if (configuration?.allChannels) return [{ icon: "hash", label: "All channels" }];
+  if (configuration?.channels?.length) {
+    return [{ icon: "hash", label: `${configuration.channels.length} selected channels` }];
+  }
   const channelLabel = metadata?.channel?.name || configuration?.channel;
   if (!channelLabel) {
     return [];

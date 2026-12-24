@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, spyOn, mock } from "bun:test";
 import * as toast from "@/lib/toast";
@@ -7,6 +7,7 @@ import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import type { FactoriesFactoryPullRequestActivity } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { TooltipProvider } from "@/ui/tooltip";
+import { planLineDispatch, planLineExecution } from "../../../__fixtures__/factoryPagePlanLine";
 import { OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { formatWorkOrderDateTime } from "../../../lib/workOrderDateTime";
 import { prFeedbackLogRunsFromPullRequests } from "../../useWorkOrderPRFeedbackRunHref";
@@ -53,6 +54,28 @@ function showRunDetails() {
 }
 
 describe("AutomationsConsoleVariant run footer", () => {
+  it("shows Grok Build spend and tokens without a separate run history in the task summary", () => {
+    const execution = planLineExecution("implement", {
+      executedModels: ["composer"],
+      usageMeasured: true,
+      totalTokens: "1500000",
+      costCents: "3",
+    });
+    const dispatch = planLineDispatch([execution], {
+      steps: [{ name: "Implement", stepIndex: 0, provider: "cursor", requestedModels: ["default"] }],
+    });
+    renderConsole(
+      splitRunFixtureForWorkOrder(
+        { ...OPEN_WORK_ORDER, lineDispatches: [dispatch], totalTokens: execution.totalTokens, totalCostCents: "3" },
+        { demoArtifacts: false },
+      ),
+    );
+
+    const summary = screen.getByTestId("redesign-console-context");
+    expect(summary).toHaveTextContent("$0.03 · 1.5M tokens");
+    expect(within(summary).queryByRole("region", { name: "Grok Build subscription" })).not.toBeInTheDocument();
+  });
+
   it("restarts a failed pull request run without agent steps and recovers from a request error", async () => {
     const now = Date.now();
     const failed = feedbackActivity("failed", 1, {

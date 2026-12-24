@@ -20,13 +20,16 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	allowed, err := s.authService.CheckOrganizationPermission(r.Context(),
-		user.ID.String(),
-		user.OrganizationID.String(),
-		"canvases",
-		"read",
-	)
+	vars := mux.Vars(r)
+	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
 	if err != nil {
+		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
+		return
+	}
+
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	if err != nil {
+		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
 		return
 	}
@@ -35,12 +38,6 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	vars := mux.Vars(r)
-	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
-	if err != nil {
-		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
-		return
-	}
 	executionID, err := uuid.Parse(strings.TrimSpace(vars["execution_id"]))
 	if err != nil {
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
@@ -50,6 +47,9 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 	access, err := runneraction.ResolveLiveLogAccess(database.DB(r.Context()), user.OrganizationID, canvasID, executionID)
 	if err != nil {
 		writeRunnerLiveLogSessionError(w, r, err)
+		return
+	}
+	if !access.Task.IsWaitingForLogs() && !runnerTaskNeverStarted(access.Task) && !s.authorizeRunnerLogs(w, r, user, access.Task) {
 		return
 	}
 	pricing, err := runneraction.ResolveHostedUsagePricing(database.DB(r.Context()), user.OrganizationID, access.ComponentName, access.Configuration)

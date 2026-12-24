@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
+import automationIcon from "@/assets/icons/automation.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 
 import type { SplitRunSource } from "./splitRunSource";
@@ -12,8 +13,8 @@ beforeEach(() => {});
 const AUTOMATION_SOURCE: SplitRunSource = {
   kind: "automation",
   name: "ESLint AutoFix",
-  iconSrc: "/superplane.svg",
-  iconAlt: "SuperPlane",
+  iconSrc: automationIcon,
+  iconAlt: "Automation",
   run: { appId: "canvas-eslint", runId: "run-eslint-1" },
 };
 
@@ -110,11 +111,19 @@ describe("WorkOrderSplitRunSource", () => {
     expect(screen.getByRole("img", { name: "Sentry" })).toHaveClass("dark:brightness-0", "dark:invert");
   });
 
-  it("names an automation source with its name and the SuperPlane mark", () => {
-    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
+  it.each([false, true])("preserves an automation's origin link with compact=%s", (compact) => {
+    renderInFactory(
+      {
+        ...AUTOMATION_SOURCE,
+        run: undefined,
+        ticket: { label: "SDK demo", href: "https://example.com/sdk-demo" },
+      },
+      compact,
+    );
 
     expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "SuperPlane" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Automation" })).toHaveClass("dark:invert");
+    expect(screen.getByRole("link", { name: "SDK demo" }).getAttribute("href")).toBe("https://example.com/sdk-demo");
   });
 
   it("links the task to the run that created it", () => {

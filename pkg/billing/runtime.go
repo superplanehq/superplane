@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const FeatureOrganizationRunners = "organization_runners"
+
 const BillingEnabledEnv = "SUPERPLANE_BILLING_ENABLED"
 
 // Enabled preserves the installation's existing billing switch.

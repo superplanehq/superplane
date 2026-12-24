@@ -37,7 +37,7 @@ func configureBitbucketSource(t *testing.T, f configurationFixture, expiredFirst
 	if len(expiredFirst) > 0 && expiredFirst[0] {
 		createExpired()
 	}
-	require.NoError(t, db.Create(&models.BitbucketForgeInstallation{InstallationID: installation, WorkspaceSlug: "config", WorkspaceUUID: workspaceID, SystemToken: []byte("encrypted"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now}).Error)
+	require.NoError(t, db.Create(&models.BitbucketForgeInstallation{InstallationID: installation, WorkspaceSlug: "config_team", WorkspaceUUID: workspaceID, SystemToken: []byte("encrypted"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now}).Error)
 	if len(expiredFirst) > 0 && !expiredFirst[0] {
 		createExpired()
 	}
@@ -64,7 +64,7 @@ func configureBitbucketSource(t *testing.T, f configurationFixture, expiredFirst
 	unavailable := &atomic.Bool{}
 	checkLocks := &atomic.Bool{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if checkLocks.Load() && !unavailable.Load() && r.URL.Path == "/repositories/config" {
+		if checkLocks.Load() && !unavailable.Load() && r.URL.Path == "/repositories/config_team" {
 			err := db.Transaction(func(tx *gorm.DB) error {
 				return tx.Exec("SELECT id FROM factories WHERE id = ? FOR UPDATE NOWAIT", f.factory.ID).Error
 			})
@@ -74,27 +74,29 @@ func configureBitbucketSource(t *testing.T, f configurationFixture, expiredFirst
 			}
 		}
 		switch r.URL.Path {
-		case "/workspaces/config/permissions/repositories", "/workspaces/{" + workspaceID + "}/permissions/repositories":
+		case "/workspaces/config_team/permissions/repositories", "/workspaces/{" + workspaceID + "}/permissions/repositories":
 			if granted.Load() {
-				_, _ = w.Write([]byte(`{"values":[{"permission":"write","repository":{"uuid":"{` + repository + `}","full_name":"config/manifests"}}]}`))
+				_, _ = w.Write([]byte(`{"values":[{"permission":"write","repository":{"uuid":"{` + repository + `}","full_name":"config_team/manifests"}}]}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"values":[]}`))
-		case "/workspaces/config/permissions", "/workspaces/{" + workspaceID + "}/permissions":
+		case "/workspaces/config_team/permissions", "/workspaces/{" + workspaceID + "}/permissions":
 			_, _ = w.Write([]byte(`{"values":[]}`))
-		case "/repositories/config":
+		case "/repositories/config_team/manifests":
+			_, _ = w.Write([]byte(`{"uuid":"{` + repository + `}","full_name":"config_team/manifests","mainbranch":{"name":"trunk"}}`))
+		case "/repositories/config_team":
 			if unavailable.Load() {
 				http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 				return
 			}
-			_, _ = w.Write([]byte(`{"values":[{"uuid":"{` + repository + `}","full_name":"config/manifests"}]}`))
+			_, _ = w.Write([]byte(`{"values":[{"uuid":"{` + repository + `}","full_name":"config_team/manifests","mainbranch":{"name":"trunk"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(bitbucket.UseDirectory(bitbucket.Directory{BaseURL: server.URL, HTTP: server.Client()}))
-	response, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{FactoryId: f.factory.ID.String(), Provider: models.ProviderBitbucket, Repository: "config/manifests", Branch: "release/config", ManifestPath: ".superplane/team.yml"})
+	response, err := ConfigureFactoryConfigurationSource(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.ConfigureFactoryConfigurationSourceRequest{FactoryId: f.factory.ID.String(), Provider: models.ProviderBitbucket, Repository: "config_team/manifests", Branch: "release/config", ManifestPath: ".superplane/team.yml"})
 	require.NoError(t, err)
 	require.Equal(t, models.ProviderBitbucket, response.Source.Source.Provider)
 	require.Equal(t, repository, response.Source.Source.RepositoryExternalId)

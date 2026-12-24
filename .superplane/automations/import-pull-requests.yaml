@@ -1,17 +1,23 @@
 apiVersion: v2
 kind: Automation
 name: Import new pull requests into Verify
+inputs:
+  line_id:
+    type: string
+    format: uuid
 agent:
   skip_repository_checkout: true
   skip_setup_commands: true
 triggers:
   - uses: pull_request_opened
     config:
-      include_drafts: false
+      include_drafts: true
+      only_org_members: true
 steps:
   - name: Import the pull request
     bash: |-
       set -eu
       superplane task import-pull-request \
         --pull-request "$PR_URL" \
-        --line "de5e8713-2638-426f-9a94-dd4299e13ce4"
+        --line "{{ inputs.line_id }}" \
+        --owner-from-pr

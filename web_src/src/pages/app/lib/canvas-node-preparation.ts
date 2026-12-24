@@ -278,32 +278,42 @@ export function prepareComponentBaseNode(args: PrepareComponentBaseNodeArgs): Ca
       }
     }
 
-    const emptyStateProps = resolveComponentEmptyStateProps(componentBaseProps, node);
-    const componentLabel = metadata?.label || node.component || undefined;
-    const nodeName = typeof node.name === "string" && node.name.trim() ? node.name.trim() : undefined;
-
-    return {
-      id: node.id!,
-      position: getNodePosition(node),
-      data: {
-        type: "component",
-        label: displayLabel,
-        state: "pending" as const,
-        outputChannels: metadata?.outputChannels?.map((channel) => channel.name) || ["default"],
-        component: {
-          ...componentBaseProps,
-          emptyStateProps,
-          componentLabel,
-          nodeName,
-          error: node.errorMessage,
-          warning: node.warningMessage,
-        },
-      },
-    };
+    return buildPreparedComponentCanvasNode({ node, metadata, displayLabel, componentBaseProps });
   } catch (error) {
     console.error(`[CanvasPage] Failed to prepare component node "${node.id}":`, error);
     return buildComponentFallbackCanvasNode({ node, displayLabel, metadata });
   }
+}
+
+function buildPreparedComponentCanvasNode(args: {
+  node: ComponentsNode;
+  metadata?: ActionsAction;
+  displayLabel: string;
+  componentBaseProps: ReturnType<ComponentBaseMapper["props"]>;
+}): CanvasNode {
+  const { node, metadata, displayLabel, componentBaseProps } = args;
+  const emptyStateProps = resolveComponentEmptyStateProps(componentBaseProps, node);
+  const componentLabel = metadata?.label || node.component || undefined;
+  const nodeName = typeof node.name === "string" && node.name.trim() ? node.name.trim() : undefined;
+
+  return {
+    id: node.id!,
+    position: getNodePosition(node),
+    data: {
+      type: "component",
+      label: displayLabel,
+      state: "pending" as const,
+      outputChannels: metadata?.outputChannels?.map((channel) => channel.name) || ["default"],
+      component: {
+        ...componentBaseProps,
+        emptyStateProps,
+        componentLabel,
+        nodeName,
+        error: node.errorMessage,
+        warning: node.warningMessage,
+      },
+    },
+  };
 }
 
 function buildActionContext(queryClient: QueryClient, canvasId: string, nodeId: string): ActionContext {

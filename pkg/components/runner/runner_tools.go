@@ -107,8 +107,9 @@ var runnerFlowScopes = map[RunnerFlow][]RunnerToolScope{
 	RunnerFlowMergeConfidence: withScopes(ScopeMergeChecksWrite, ScopeTasksMove),
 	// A schedule run has no task. It can find and create tasks, and move
 	// tasks that wait in its own stage. It can attach its run to those
-	// tasks, so the task timeline shows the run.
-	RunnerFlowSchedule: {ScopeTasksRead, ScopeTasksCreate, ScopeTasksMove, ScopeTasksAttach},
+	// tasks, so the task timeline shows the run. It can archive idle tasks
+	// that its own automation created.
+	RunnerFlowSchedule: {ScopeTasksRead, ScopeTasksCreate, ScopeTasksClose, ScopeTasksMove, ScopeTasksAttach},
 }
 
 func withScopes(extra ...RunnerToolScope) []RunnerToolScope {

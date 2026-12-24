@@ -56,16 +56,28 @@ export function hostedModelForYaml(value: unknown, hosted?: AutomationHostedMode
   return namespaces.has(parsed.provider.trim().toLowerCase()) && parsed.model ? parsed.model : qualified;
 }
 
+export function automationModelForYaml(
+  value: unknown,
+  component?: string,
+  hosted?: AutomationHostedModels,
+  harness?: string,
+) {
+  // Keep the provider's native ID even while the editor resolves the workspace agent.
+  if (component === "runnerCursor" || harness === "cursor") return typeof value === "string" ? value : undefined;
+  return hostedModelForYaml(value, hosted);
+}
+
 export function updateRequestedAutomationModel(
   previous: Record<string, unknown> | undefined,
   next: Record<string, unknown>,
   canvas?: CanvasesCanvas,
+  component?: string,
 ): Record<string, unknown> {
   if (next.model === previous?.model) return next;
   // Raw Canvas agents keep their provider-native configuration contract.
   if (!Object.prototype.hasOwnProperty.call(previous ?? {}, "requestedModel") && !hasFactoryAutomationTemplate(canvas))
     return next;
-  return { ...next, requestedModel: hostedModelForYaml(next.model) ?? "" };
+  return { ...next, requestedModel: automationModelForYaml(next.model, component) ?? "" };
 }
 
 function hasFactoryAutomationTemplate(canvas: CanvasesCanvas | undefined): boolean {

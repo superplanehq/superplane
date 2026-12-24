@@ -5,6 +5,7 @@ import { Editor } from "@monaco-editor/react";
 import { Textarea } from "@/components/ui/textarea";
 import { useTheme } from "@/contexts/useTheme";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { configureAutomationJavaScript } from "@/lib/automationSdkEditor";
 
 import type { PlanningReviewStepKind } from "./planningReviewMockup";
 
@@ -78,8 +79,10 @@ export function PlanningReviewStepBody({
       data-global-shortcuts="ignore"
     >
       <Editor
+        key={kind}
         height={editorHeight(value)}
-        language="shell"
+        language={kind === "javascript" ? "javascript" : "shell"}
+        beforeMount={kind === "javascript" ? configureAutomationJavaScript : undefined}
         value={value}
         theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
         onChange={(next) => onChange(next ?? "")}
@@ -102,11 +105,19 @@ export function PlanningReviewStepBody({
           padding: { top: 0, bottom: 0 },
           scrollbar: { vertical: "auto", horizontal: "auto", verticalScrollbarSize: 10 },
           tabSize: 2,
+          ...(kind === "javascript"
+            ? {
+                wordBasedSuggestions: "off",
+                suggestOnTriggerCharacters: true,
+                quickSuggestions: { other: true, comments: false, strings: true },
+                parameterHints: { enabled: true },
+              }
+            : {}),
         }}
       />
       {value === "" ? (
         <p className="pointer-events-none absolute top-2 left-3 text-[13px] text-muted-foreground">
-          Shell commands to run on the runner.
+          {kind === "javascript" ? "JavaScript to run on the runner." : "Shell commands to run on the runner."}
         </p>
       ) : null}
     </div>

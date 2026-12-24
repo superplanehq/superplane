@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -20,14 +22,21 @@ import (
 )
 
 const (
-	AuthorizationCodeTTL = 10 * time.Minute
-	RefreshTokenTTL      = 30 * 24 * time.Hour
+	AuthorizationCodeTTL     = 10 * time.Minute
+	RefreshTokenTTL          = 30 * 24 * time.Hour
+	defaultRegistrationLimit = 120
+	maxRegistrationPerSource = 10
+	provisionalClientTTL     = 24 * time.Hour
+	maxClientNameBytes       = 256
+	maxRedirectURIs          = 10
+	maxRedirectURIBytes      = 2048
 )
 
 type Client struct {
 	ID           string
 	Name         string
 	RedirectURIs []string
+	Stored       bool
 }
 
 type AuthorizeRequest struct {
@@ -38,17 +47,19 @@ type AuthorizeRequest struct {
 	CodeChallengeMethod string
 	Resource            string
 	ResponseType        string
+	RequestedScopes     []string
 }
 
 type TokenIssue struct {
-	PasswordVersion string
-	UserID          uuid.UUID
-	OrgID           uuid.UUID
-	FactoryID       uuid.UUID
-	FactoryIDs      []uuid.UUID
-	ClientID        string
-	Resource        string
-	Scopes          []string
+	MCPCredentialsVersion int64
+	PasswordVersion       string
+	UserID                uuid.UUID
+	OrgID                 uuid.UUID
+	FactoryID             uuid.UUID
+	FactoryIDs            []uuid.UUID
+	ClientID              string
+	Resource              string
+	Scopes                []string
 }
 
 type OAuthError struct {
@@ -77,26 +88,58 @@ func ParseAuthorizeRequest(values url.Values, resource string) (*AuthorizeReques
 	if req.ResponseType == "" {
 		req.ResponseType = "code"
 	}
-	if req.ClientID == "" {
+	if req.ClientID == "" || len(values["client_id"]) != 1 {
 		return nil, &OAuthError{Code: "invalid_request", Description: "client_id is required", Status: http.StatusBadRequest}
 	}
-	if req.RedirectURI == "" {
+	if req.RedirectURI == "" || len(values["redirect_uri"]) != 1 {
 		return nil, &OAuthError{Code: "invalid_request", Description: "redirect_uri is required", Status: http.StatusBadRequest}
 	}
 	if req.ResponseType != "code" {
-		return nil, &OAuthError{Code: "unsupported_response_type", Description: "response_type must be code", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "unsupported_response_type", Description: "response_type must be code", Status: http.StatusBadRequest}
 	}
 	if !strings.EqualFold(req.CodeChallengeMethod, "S256") || req.CodeChallenge == "" {
-		return nil, &OAuthError{Code: "invalid_request", Description: "PKCE S256 is required", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "invalid_request", Description: "PKCE S256 is required", Status: http.StatusBadRequest}
 	}
 	req.CodeChallengeMethod = "S256"
 	if req.Resource != "" && req.Resource != resource {
-		return nil, &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 	if req.Resource == "" {
 		req.Resource = resource
 	}
+	if scopes, present := values["scope"]; present {
+		var err *OAuthError
+		req.RequestedScopes, err = parseScopes(scopes)
+		return req, err
+	}
+	req.RequestedScopes = []string{defaultScope}
 	return req, nil
+}
+
+func invalidScope() *OAuthError {
+	return &OAuthError{Code: "invalid_scope", Description: "The requested scope is invalid or exceeds the grant.", Status: http.StatusBadRequest}
+}
+
+func parseScopes(values []string) ([]string, *OAuthError) {
+	if len(values) != 1 {
+		return nil, invalidScope()
+	}
+	var scopes []string
+	for scope := range strings.SplitSeq(values[0], " ") {
+		if !slices.Contains(SupportedScopes, scope) {
+			return nil, invalidScope()
+		}
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes, nil
+}
+
+func coversScopes(granted, requested []string) bool {
+	return len(requested) > 0 && !slices.ContainsFunc(requested, func(scope string) bool {
+		return !slices.Contains(granted, scope)
+	})
 }
 
 func ResolveClient(ctx context.Context, tx *gorm.DB, httpClient mcp.HTTPDoer, clientID, redirectURI string) (*Client, *OAuthError) {
@@ -130,7 +173,7 @@ func lookupClient(ctx context.Context, tx *gorm.DB, httpClient mcp.HTTPDoer, cli
 		return &Client{ID: LocalClientID, Name: LocalClientName, RedirectURIs: append([]string{}, CursorRedirectURIs...)}, nil
 	}
 	if stored, err := models.FindMCPOAuthClient(tx, clientID); err == nil {
-		return &Client{ID: stored.ClientID, Name: stored.ClientName, RedirectURIs: []string(stored.RedirectURIs)}, nil
+		return &Client{ID: stored.ClientID, Name: stored.ClientName, RedirectURIs: []string(stored.RedirectURIs), Stored: true}, nil
 	} else if !errors.Is(err, models.ErrMCPOAuthClientNotFound) {
 		return nil, &OAuthError{Code: "server_error", Description: "failed to load client", Status: http.StatusInternalServerError}
 	}
@@ -141,13 +184,29 @@ func lookupClient(ctx context.Context, tx *gorm.DB, httpClient mcp.HTTPDoer, cli
 }
 
 func redirectAllowed(client *Client, uri string) bool {
-	if slices.Contains(CursorRedirectURIs, uri) {
-		return true
+	if !validRedirectURI(uri) {
+		return false
 	}
-	if slices.Contains(client.RedirectURIs, uri) {
+	if slices.Contains(CursorRedirectURIs, uri) || slices.Contains(client.RedirectURIs, uri) {
 		return true
 	}
 	return ephemeralLoopbackRedirectAllowed(client.RedirectURIs, uri)
+}
+
+func validRedirectURI(uri string) bool {
+	redirect, err := url.Parse(uri)
+	if err != nil || !redirect.IsAbs() || redirect.Opaque != "" || redirect.User != nil || redirectHasFragment(uri, redirect) {
+		return false
+	}
+	switch redirect.Scheme {
+	case "http", "https":
+		if redirect.Hostname() == "" {
+			return false
+		}
+	case "javascript", "data", "vbscript", "file":
+		return false
+	}
+	return true
 }
 
 func ephemeralLoopbackRedirectAllowed(registered []string, requested string) bool {
@@ -257,7 +316,10 @@ func fetchClientMetadata(ctx context.Context, httpClient mcp.HTTPDoer, metadataU
 	}, nil
 }
 
-func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID) (string, error) {
+func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID, scopes []string) (string, error) {
+	if !coversScopes(SupportedScopes, scopes) {
+		return "", invalidScope()
+	}
 	ids, err := models.NormalizeFactoryIDs(factoryIDs)
 	if err != nil {
 		return "", err
@@ -276,7 +338,7 @@ func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID u
 		UserID:              userID,
 		OrganizationID:      orgID,
 		FactoryIDs:          datatypes.NewJSONSlice(factoryIDStrings(ids)),
-		Scopes:              datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:              datatypes.NewJSONSlice(scopes),
 		ExpiresAt:           time.Now().Add(AuthorizationCodeTTL),
 	})
 	if err != nil {
@@ -301,11 +363,12 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 		return nil, "", &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 
-	account, err := models.LockMCPOAuthAccount(tx, &models.MCPOAuthCode{}, "code_hash", crypto.HashToken(code))
+	hash := crypto.HashToken(code)
+	account, orgID, err := models.LockMCPOAuthOwner(tx, &models.MCPOAuthCode{}, "code_hash", hash)
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
-	stored, err := models.FindMCPOAuthCode(tx, crypto.HashToken(code), time.Now())
+	stored, err := models.FindMCPOAuthCode(tx, hash, time.Now())
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
@@ -318,7 +381,11 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 	if err := models.DeleteMCPOAuthCode(tx, stored); err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to issue tokens", Status: http.StatusInternalServerError}
 	}
-	if UserAccountBlocked(tx, stored.UserID) {
+	member, err := activeOAuthMember(tx, account, orgID, stored.OrganizationID, stored.UserID)
+	if err != nil {
+		return nil, "", credentialLookupError(err)
+	}
+	if account.IsBlocked() {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "authorization code is not valid", Status: http.StatusBadRequest}
 	}
 	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
@@ -327,6 +394,7 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 	}
 
 	issue.PasswordVersion = account.PasswordVersion()
+	issue.MCPCredentialsVersion = member.MCPCredentialsVersion
 	refresh, err := storeRefreshToken(tx, issue)
 	if err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to issue refresh token", Status: http.StatusInternalServerError}
@@ -348,39 +416,52 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 		return nil, "", &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 
-	account, err := models.LockMCPOAuthAccount(tx, &models.MCPOAuthRefreshToken{}, "token_hash", crypto.HashToken(raw))
+	hash := crypto.HashToken(raw)
+	account, orgID, err := models.LockMCPOAuthOwner(tx, &models.MCPOAuthRefreshToken{}, "token_hash", hash)
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
-	stored, err := models.FindMCPOAuthRefreshToken(tx, crypto.HashToken(raw), time.Now())
+	stored, err := models.FindMCPOAuthRefreshToken(tx, hash, time.Now())
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
 	if stored.ClientID != clientID || stored.Resource != resource {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
-	if UserAccountBlocked(tx, stored.UserID) {
-		if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
-			return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
+	accessScopes := []string(stored.Scopes)
+	if requested, present := values["scope"]; present {
+		var scopeErr *OAuthError
+		accessScopes, scopeErr = parseScopes(requested)
+		if scopeErr != nil || !coversScopes(stored.Scopes, accessScopes) {
+			return nil, "", invalidScope()
 		}
-		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
+	}
+	member, err := activeOAuthMember(tx, account, orgID, stored.OrganizationID, stored.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", credentialLookupError(err)
 	}
 	if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
+	}
+	if member == nil || account.IsBlocked() || stored.MCPCredentialsVersion != member.MCPCredentialsVersion {
+		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
 	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
 	if err != nil {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
 	issue.PasswordVersion = account.PasswordVersion()
+	issue.MCPCredentialsVersion = member.MCPCredentialsVersion
 	refresh, err := storeRefreshToken(tx, issue)
 	if err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
 	}
+	// A narrower access token does not change the grant for later refreshes.
+	issue.Scopes = accessScopes
 	return &issue, refresh, nil
 }
 
-func RegisterClient(tx *gorm.DB, body []byte) (*Client, *OAuthError) {
+func RegisterClient(db *gorm.DB, body []byte, clientIP string, limit int) (*Client, *OAuthError) {
 	var payload struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
@@ -390,6 +471,17 @@ func RegisterClient(tx *gorm.DB, body []byte) (*Client, *OAuthError) {
 	}
 	if len(payload.RedirectURIs) == 0 {
 		return nil, &OAuthError{Code: "invalid_client_metadata", Description: "redirect_uris is required", Status: http.StatusBadRequest}
+	}
+	if len(payload.ClientName) > maxClientNameBytes || strings.ContainsRune(payload.ClientName, 0) {
+		return nil, &OAuthError{Code: "invalid_client_metadata", Description: "client_name is not valid", Status: http.StatusBadRequest}
+	}
+	if len(payload.RedirectURIs) > maxRedirectURIs {
+		return nil, &OAuthError{Code: "invalid_client_metadata", Description: "too many redirect URIs", Status: http.StatusBadRequest}
+	}
+	for _, uri := range payload.RedirectURIs {
+		if len(uri) > maxRedirectURIBytes || !validRedirectURI(uri) {
+			return nil, &OAuthError{Code: "invalid_client_metadata", Description: "redirect URI is not valid", Status: http.StatusBadRequest}
+		}
 	}
 	clientID, err := mcp.RandomToken()
 	if err != nil {
@@ -405,11 +497,41 @@ func RegisterClient(tx *gorm.DB, body []byte) (*Client, *OAuthError) {
 			redirectURIs = append(redirectURIs, uri)
 		}
 	}
-	stored, err := models.CreateMCPOAuthClient(tx, clientID, name, redirectURIs)
+	if limit <= 0 {
+		limit = defaultRegistrationLimit
+	}
+	var lifetime time.Duration
+	if config.MCPRegistrationRetentionEnabled() {
+		lifetime = provisionalClientTTL
+	}
+	stored := models.NewMCPOAuthClient(clientID, name, redirectURIs)
+	source := registrationSource(clientIP)
+	stored.RegistrationSource = &source
+	sourceLimit := min(maxRegistrationPerSource, max(1, limit/2))
+	err = models.RegisterMCPOAuthClient(db, stored, limit, sourceLimit, lifetime)
+	if errors.Is(err, models.ErrMCPOAuthRegistrationLimit) {
+		return nil, &OAuthError{Code: "rate_limit_exceeded", Description: "The client registration limit is reached. Try again later.", Status: http.StatusTooManyRequests}
+	}
+	if errors.Is(err, models.ErrMCPOAuthRegistrationBusy) {
+		return nil, &OAuthError{Code: "temporarily_unavailable", Description: "Client registration is busy. Try again later.", Status: http.StatusServiceUnavailable}
+	}
 	if err != nil {
 		return nil, &OAuthError{Code: "server_error", Description: "failed to create client", Status: http.StatusInternalServerError}
 	}
 	return &Client{ID: stored.ClientID, Name: stored.ClientName, RedirectURIs: []string(stored.RedirectURIs)}, nil
+}
+
+func registrationSource(clientIP string) string {
+	addr, err := netip.ParseAddr(clientIP)
+	if err != nil {
+		return crypto.HashToken("unknown")
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		// IPv6 privacy addresses on the same network share a budget.
+		return crypto.HashToken(netip.PrefixFrom(addr, 64).Masked().String())
+	}
+	return crypto.HashToken(addr.String())
 }
 
 func credentialLookupError(err error) *OAuthError {
@@ -417,6 +539,20 @@ func credentialLookupError(err error) *OAuthError {
 		return &OAuthError{Code: "invalid_grant", Description: "credential is not valid", Status: http.StatusBadRequest}
 	}
 	return &OAuthError{Code: "server_error", Description: "failed to load credential", Status: http.StatusInternalServerError}
+}
+
+func activeOAuthMember(tx *gorm.DB, account *models.Account, lockedOrgID, grantOrgID, userID uuid.UUID) (*models.User, error) {
+	if lockedOrgID != grantOrgID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	member, err := models.FindActiveUserByIDInTransaction(tx, lockedOrgID.String(), userID.String())
+	if err != nil {
+		return nil, err
+	}
+	if !member.IsHuman() || member.AccountID == nil || *member.AccountID != account.ID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return member, nil
 }
 
 func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
@@ -429,14 +565,15 @@ func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
 		return "", err
 	}
 	err = models.CreateMCPOAuthRefreshToken(tx, &models.MCPOAuthRefreshToken{
-		TokenHash:      crypto.HashToken(raw),
-		ClientID:       issue.ClientID,
-		UserID:         issue.UserID,
-		OrganizationID: issue.OrgID,
-		FactoryIDs:     datatypes.NewJSONSlice(factoryIDStrings(ids)),
-		Resource:       issue.Resource,
-		Scopes:         datatypes.NewJSONSlice(issue.Scopes),
-		ExpiresAt:      time.Now().Add(RefreshTokenTTL),
+		MCPCredentialsVersion: issue.MCPCredentialsVersion,
+		TokenHash:             crypto.HashToken(raw),
+		ClientID:              issue.ClientID,
+		UserID:                issue.UserID,
+		OrganizationID:        issue.OrgID,
+		FactoryIDs:            datatypes.NewJSONSlice(factoryIDStrings(ids)),
+		Resource:              issue.Resource,
+		Scopes:                datatypes.NewJSONSlice(issue.Scopes),
+		ExpiresAt:             time.Now().Add(RefreshTokenTTL),
 	})
 	if err != nil {
 		return "", err
@@ -457,20 +594,20 @@ func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool 
 		return false
 	}
 	for _, token := range tokens {
-		if sameWorkspaceSet(token.WorkspaceIDs(), wanted) {
+		if token.Resource == claims.Resource && sameWorkspaceSet(token.WorkspaceIDs(), wanted) && coversScopes(token.Scopes, claims.Scopes) {
 			return true
 		}
 	}
 	return false
 }
 
-func AccessPasswordIsFresh(tx *gorm.DB, claims *AccessClaims) bool {
-	user, err := models.FindActiveUserByIDAnyOrg(tx, claims.UserID)
-	if err != nil || user.AccountID == nil {
+func AccessCredentialsAreCurrent(tx *gorm.DB, claims *AccessClaims) bool {
+	user, err := models.FindActiveUserByIDInTransaction(tx, claims.OrgID.String(), claims.UserID.String())
+	if err != nil || !user.IsHuman() || user.AccountID == nil || user.MCPCredentialsVersion != claims.MCPCredentialsVersion {
 		return false
 	}
 	var account models.Account
-	if err := tx.Where("id = ?", *user.AccountID).First(&account).Error; err != nil {
+	if err := tx.Where("id = ?", *user.AccountID).First(&account).Error; err != nil || account.IsBlocked() {
 		return false
 	}
 	if claims.PasswordVersion == "" {
@@ -479,13 +616,18 @@ func AccessPasswordIsFresh(tx *gorm.DB, claims *AccessClaims) bool {
 	return claims.PasswordVersion == account.PasswordVersion()
 }
 
-func AuthorizationRedirect(redirectURI, code, state string) (string, error) {
+func AuthorizationRedirect(redirectURI, state string, response url.Values) (string, error) {
 	parsed, err := url.Parse(redirectURI)
 	if err != nil {
 		return "", err
 	}
 	query := parsed.Query()
-	query.Set("code", code)
+	for _, key := range []string{"code", "error", "error_description", "state"} {
+		query.Del(key)
+	}
+	for key, values := range response {
+		query[key] = values
+	}
 	if state != "" {
 		query.Set("state", state)
 	}

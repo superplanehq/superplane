@@ -19,8 +19,9 @@ import (
 
 type configurationExportCommand struct {
 	configurationTarget
-	outputDir string
-	overwrite bool
+	outputDir  string
+	outputFile string
+	overwrite  bool
 }
 
 func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
@@ -30,7 +31,8 @@ func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
 		Long: "Export the workspace name, stages, and automations. Select repositories and integrations in settings.", Args: cobra.NoArgs,
 	}
 	command.bind(cmd)
-	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for the .superplane folder")
+	cmd.Flags().StringVar(&command.outputDir, "output-dir", ".", "destination directory for exported files")
+	cmd.Flags().StringVar(&command.outputFile, "output-file", configurationManifestPath, "manifest path (.yml or .yaml) relative to --output-dir; custom files stay relative to the manifest")
 	cmd.Flags().BoolVar(&command.overwrite, "overwrite", false, "replace existing exported configuration files")
 	core.Bind(cmd, command, options)
 	return cmd
@@ -43,6 +45,13 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 	if strings.TrimSpace(c.outputDir) == "" {
 		return fmt.Errorf("pass --output-dir with a destination directory")
 	}
+	if strings.TrimSpace(c.outputFile) == "" {
+		return fmt.Errorf("invalid --output-file: use a relative YAML path")
+	}
+	outputFile, err := workspaceconfig.NormalizePath(c.outputFile)
+	if err != nil {
+		return fmt.Errorf("invalid --output-file: %w", err)
+	}
 	response, _, err := ctx.API.FactoryAPI.
 		FactoriesExportFactoryConfiguration(ctx.Context, strings.TrimSpace(c.workspace)).Execute()
 	if err != nil {
@@ -52,10 +61,20 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	if err := c.writeFiles(files); err != nil {
+	if err := mapConfigurationExportPaths(files, outputFile); err != nil {
 		return err
 	}
-	manifestPath := filepath.Join(c.outputDir, filepath.FromSlash(configurationManifestPath))
+	conflicts := rejectConfigurationConflicts
+	if c.overwrite {
+		conflicts = replaceConfigurationFiles
+	}
+	if err := writeConfigurationFiles(c.outputDir, files, conflicts); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%w. Pass --overwrite to replace existing files", err)
+		}
+		return err
+	}
+	manifestPath := filepath.Join(c.outputDir, filepath.FromSlash(outputFile))
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(map[string]string{"coverage": response.GetCoverage(), "manifest_path": manifestPath})
 	}
@@ -70,55 +89,94 @@ func validateConfigurationExport(response *openapi_client.FactoriesExportFactory
 		return nil, fmt.Errorf("invalid export response: expected %s and a bundle", configurationCoverage)
 	}
 	bundle := response.GetBundle()
-	if bundle.GetManifestPath() != configurationManifestPath {
-		return nil, fmt.Errorf("invalid export response: expected manifest path %s", configurationManifestPath)
+	return validateConfigurationBundle(bundle.GetManifestPath(), bundle.GetFiles())
+}
+
+func validateConfigurationBundle(manifestPath string, files []openapi_client.FactoriesFactoryConfigurationFile) ([]openapi_client.FactoriesFactoryConfigurationFile, error) {
+	if manifestPath != configurationManifestPath {
+		return nil, fmt.Errorf("invalid configuration bundle: expected manifest path %s", configurationManifestPath)
 	}
 	byPath := map[string]openapi_client.FactoriesFactoryConfigurationFile{}
-	for _, file := range bundle.GetFiles() {
+	for _, file := range files {
 		filePath := file.GetPath()
 		normalized, err := workspaceconfig.NormalizePath(filePath)
 		if err != nil || normalized != filePath || !strings.HasPrefix(filePath, ".superplane/") {
-			return nil, fmt.Errorf("invalid export response: unsafe file path %q", filePath)
+			return nil, fmt.Errorf("invalid configuration bundle: unsafe file path %q", filePath)
 		}
 		if _, exists := byPath[filePath]; exists || !file.HasContent() {
-			return nil, fmt.Errorf("invalid export response: duplicate file or missing content for %q", filePath)
+			return nil, fmt.Errorf("invalid configuration bundle: duplicate file or missing content for %q", filePath)
 		}
 		byPath[filePath] = file
 	}
 	manifest, exists := byPath[configurationManifestPath]
 	if !exists {
-		return nil, fmt.Errorf("invalid export response: missing manifest content")
+		return nil, fmt.Errorf("invalid configuration bundle: missing manifest content")
 	}
 	references, err := workspaceconfig.ManifestReferences(manifest.GetContent(), configurationManifestPath)
 	if err != nil {
 		return nil, err
 	}
 	if len(byPath) != len(references)+1 {
-		return nil, fmt.Errorf("invalid export response: files must match the manifest references")
+		return nil, fmt.Errorf("invalid configuration bundle: files must match the manifest references")
 	}
-	files := make([]openapi_client.FactoriesFactoryConfigurationFile, 0, len(byPath))
+	ordered := make([]openapi_client.FactoriesFactoryConfigurationFile, 0, len(byPath))
 	for _, reference := range references {
 		file, exists := byPath[reference]
 		if !exists {
-			return nil, fmt.Errorf("invalid export response: missing custom automation %q", reference)
+			return nil, fmt.Errorf("invalid configuration bundle: missing custom automation %q", reference)
 		}
 		if _, err := automationspec.Parse(file.GetContent()); err != nil {
-			return nil, fmt.Errorf("invalid export response: %s: %w", reference, err)
+			return nil, fmt.Errorf("invalid configuration bundle: %s: %w", reference, err)
 		}
-		files = append(files, file)
+		ordered = append(ordered, file)
 	}
 	// Publish the manifest after every referenced file is ready.
-	return append(files, manifest), nil
+	return append(ordered, manifest), nil
+}
+
+func mapConfigurationExportPaths(files []openapi_client.FactoriesFactoryConfigurationFile, manifestPath string) error {
+	manifestDir := path.Dir(manifestPath)
+	canonicalPrefix := path.Dir(configurationManifestPath) + "/"
+	destinations := make(map[string]bool, len(files))
+	for i := range files {
+		source := files[i].GetPath()
+		destination := manifestPath
+		if source != configurationManifestPath {
+			destination = path.Join(manifestDir, strings.TrimPrefix(source, canonicalPrefix))
+		}
+		if destinations[destination] {
+			return fmt.Errorf("conflicting export paths: multiple files map to %q", destination)
+		}
+		files[i].SetPath(destination)
+		destinations[destination] = true
+	}
+	for _, file := range files {
+		for parent := path.Dir(file.GetPath()); parent != "."; parent = path.Dir(parent) {
+			if destinations[parent] {
+				return fmt.Errorf("conflicting export paths: %q must be both a file and a directory", parent)
+			}
+		}
+	}
+	return nil
 }
 
 type stagedConfigurationFile struct {
 	directory *os.Root
 	name      string
 	temporary string
+	content   string
 }
 
-func (c *configurationExportCommand) writeFiles(files []openapi_client.FactoriesFactoryConfigurationFile) error {
-	directory, err := openConfigurationOutputDirectory(c.outputDir)
+type configurationConflictPolicy int
+
+const (
+	rejectConfigurationConflicts configurationConflictPolicy = iota
+	replaceConfigurationFiles
+	preserveConfigurationFiles
+)
+
+func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesFactoryConfigurationFile, conflicts configurationConflictPolicy) error {
+	directory, err := openConfigurationOutputDirectory(outputDir)
 	if err != nil {
 		return err
 	}
@@ -138,42 +196,63 @@ func (c *configurationExportCommand) writeFiles(files []openapi_client.Factories
 		if err != nil {
 			return err
 		}
-		staged = append(staged, stagedConfigurationFile{directory: parent, name: path.Base(file.GetPath())})
-		info, err := parent.Lstat(path.Base(file.GetPath()))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		name := path.Base(file.GetPath())
+		skip, err := checkConfigurationFile(parent, name, file.GetPath(), conflicts)
+		if err != nil {
+			parent.Close()
 			return err
 		}
-		if err == nil {
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("unsafe export path: %s must be a regular file", file.GetPath())
-			}
-			if !c.overwrite {
-				return fmt.Errorf("%s already exists; pass --overwrite to replace it", file.GetPath())
-			}
+		if skip {
+			parent.Close()
+			continue
 		}
+		staged = append(staged, stagedConfigurationFile{directory: parent, name: name, content: file.GetContent()})
 	}
-	for index, file := range files {
+	for index := range staged {
 		staged[index].temporary = ".factory-" + rand.Text() + ".yaml"
-		if err := stageConfigurationFile(staged[index], file.GetContent()); err != nil {
+		if err := stageConfigurationFile(staged[index], staged[index].content); err != nil {
 			return err
 		}
 	}
 	for _, file := range staged {
-		if c.overwrite {
+		if conflicts == replaceConfigurationFiles {
 			if err := file.directory.Rename(file.temporary, file.name); err != nil {
 				return err
 			}
 			continue
 		}
-		// Link publishes a complete file without replacing a concurrent export.
+		// Link publishes a complete file without replacing a concurrent write.
 		if err := file.directory.Link(file.temporary, file.name); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("%s already exists; pass --overwrite to replace it", file.name)
+				skip, checkErr := checkConfigurationFile(file.directory, file.name, file.name, conflicts)
+				if checkErr != nil {
+					return checkErr
+				}
+				if skip {
+					continue
+				}
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+func checkConfigurationFile(directory *os.Root, name, displayPath string, conflicts configurationConflictPolicy) (bool, error) {
+	info, err := directory.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("unsafe export path: %s must be a regular file", displayPath)
+	}
+	if conflicts == rejectConfigurationConflicts {
+		return false, fmt.Errorf("%s: %w", displayPath, os.ErrExist)
+	}
+	return conflicts == preserveConfigurationFiles, nil
 }
 
 func stageConfigurationFile(file stagedConfigurationFile, content string) error {

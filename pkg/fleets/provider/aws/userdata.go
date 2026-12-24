@@ -10,6 +10,7 @@ import (
 	"text/template"
 
 	"github.com/superplanehq/superplane/pkg/fleets/provider"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 )
 
 //go:embed userdata.sh.tmpl
@@ -17,12 +18,14 @@ var userDataTemplateSource string
 
 var userDataTemplate = template.Must(template.New("userdata").Funcs(template.FuncMap{
 	"shellQuote": strconv.Quote,
+	"literal":    func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" },
 }).Parse(userDataTemplateSource))
 
 type userData struct {
 	provider.RunnerBootstrap
 	CloudWatchAgentConfig string
 	Tags                  string
+	TaskEgress            string
 }
 
 type cloudWatchAgentConfig struct {
@@ -68,6 +71,7 @@ func buildUserData(
 	request provider.RunnerBootstrap,
 	cloudWatchRegion string,
 	cloudWatchLogGroup string,
+	taskEgress egress.Config,
 ) ([]byte, error) {
 	switch {
 	case strings.TrimSpace(request.RunnerID) == "":
@@ -85,6 +89,11 @@ func buildUserData(
 	}
 
 	templateData := userData{RunnerBootstrap: request}
+	policy, err := json.Marshal(taskEgress)
+	if err != nil {
+		return nil, err
+	}
+	templateData.TaskEgress = string(policy)
 	tags, err := provider.FormatRunnerTags(request.Tags)
 	if err != nil {
 		return nil, fmt.Errorf("encode runner tags: %w", err)

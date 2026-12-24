@@ -23,6 +23,7 @@ func TestLoadAppliesAWSDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"region":"us-east-1",
 				"ami":"ami-123",
 				"architecture":"amd64",
+				"taskEgress":{"destinations":["api.example:443"]},
 				"subnetIds":["subnet-a"],
 				"securityGroupIds":["sg-a"]
 			}
@@ -38,6 +39,13 @@ func TestLoadAppliesAWSDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 	}
 	if config.Fleets[0].AWS.Region != "us-east-1" {
 		t.Fatalf("AWS region = %q", config.Fleets[0].AWS.Region)
+	}
+	if !slices.Equal(config.Fleets[0].AWS.TaskEgress.Destinations, []string{"api.example:443"}) {
+		t.Fatal("task egress policy was not loaded")
+	}
+	blocked := strings.Replace(body, "api.example:443", "169.254.169.254:80", 1)
+	if _, err := Load(writeConfig(t, blocked)); err == nil || !strings.Contains(err.Error(), "aws.taskEgress") {
+		t.Fatalf("expected metadata destination to fail validation: %v", err)
 	}
 	if config.Fleets[0].MaxCapacity != 2 {
 		t.Fatalf("maximum capacity = %d", config.Fleets[0].MaxCapacity)
@@ -60,6 +68,38 @@ func TestLoadAppliesAWSDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 func TestLoadRejectsUnknownFields(t *testing.T) {
 	if _, err := Load(writeConfig(t, `{"unknown":true}`)); err == nil {
 		t.Fatal("expected unknown field to fail")
+	}
+}
+
+func TestLoadDaytonaFleetWithImageAndExplicitLifetime(t *testing.T) {
+	body := `{
+		"id": "manager",
+		"superplaneUrl": "https://superplane.example",
+		"installationAdminToken": "token",
+		"fleets": [{
+			"id": "sandbox",
+			"provider": "daytona",
+			"daytona": {
+				"imageId": "img_runner",
+				"architecture": "amd64",
+				"region": "us-east",
+				"lifetimeSeconds": 7200
+			}
+		}]
+	}`
+	config, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Fleets[0].Daytona; got != (Daytona{
+		ImageID: "img_runner", Architecture: "amd64", Region: "us-east", LifetimeSeconds: 7200,
+	}) {
+		t.Fatalf("Daytona config = %+v", got)
+	}
+
+	noLifetime := strings.Replace(body, "7200", "0", 1)
+	if _, err := Load(writeConfig(t, noLifetime)); err == nil || !strings.Contains(err.Error(), "daytona.lifetimeSeconds") {
+		t.Fatalf("expected invalid Daytona lifetime, got %v", err)
 	}
 }
 
