@@ -47,7 +47,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			ctx, cancel = context.WithTimeout(r.Context(), 30*time.Second)
 		}
 		defer cancel()
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cursor.MaxRequestBytes))
 		if !grant.expires.After(time.Now()) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
