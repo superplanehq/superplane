@@ -527,6 +527,28 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	queueItems, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{queuedDispatch.ID})
 	require.NoError(t, err)
 	require.Equal(t, queueItems[queuedDispatch.ID].ID.String(), queuedResponse.QueueItemId)
+	lookup := &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true}
+	queued, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup)
+	require.NoError(t, err)
+	require.Nil(t, queued.GetRun())
+	require.Equal(t, created.ID.String(), queued.GetQueuedAutomationId())
+	_, err = DescribeFactoryStageRun(ctx, r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+		FactoryId: foreignFactory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true,
+	})
+	require.Error(t, err)
+
+	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, automaticRuns[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := models.AdmitQueuedForStep(tx, line.ID, created.ID, stageKey)
+		return err
+	}))
+	admitted, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup)
+	require.NoError(t, err)
+	require.Empty(t, admitted.GetQueuedAutomationId())
+	require.Equal(t, queuedResponse.QueueItemId, admitted.GetRun().GetRun().GetId())
+	require.Equal(t, queuedOrder.ID.String(), admitted.GetRun().GetWorkOrderId())
 }
 
 func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
@@ -1066,7 +1088,6 @@ func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &vcsID, CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
 	}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
 	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")

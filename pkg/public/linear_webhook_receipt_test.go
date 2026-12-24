@@ -1,10 +1,15 @@
 package public
 
 import (
-	"fmt"
+	"bytes"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -12,50 +17,24 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
-	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/datatypes"
 )
 
+const linearReceiptTestSecret = "direct-linear-webhook-secret"
+
 func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 
-	const triggerName = "linear-receipt-trigger"
-	r.Registry.Triggers[triggerName] = impl.NewDummyTrigger(impl.DummyTriggerOptions{
-		Name: triggerName,
-		HandleWebhookFunc: func(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
-			mode, _ := ctx.Configuration.(map[string]any)["mode"].(string)
-			switch mode {
-			case "reject":
-				return http.StatusForbidden, nil, fmt.Errorf("invalid webhook signature")
-			case "ignore":
-				return http.StatusOK, nil, nil
-			default:
-				if err := ctx.Events.Emit(linear.IssuePayloadType, map[string]any{"action": "create"}); err != nil {
-					return http.StatusInternalServerError, nil, err
-				}
-				return http.StatusOK, nil, nil
-			}
-		},
+	r.Registry.Integrations["linear"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		Triggers: []core.Trigger{&linear.OnIssue{}},
 	})
-
-	signer := jwt.NewSigner("test")
-	server, err := NewServer(
-		r.Encryptor,
-		r.Registry,
-		signer,
-		support.NewOIDCProvider(),
-		"",
-		"http://localhost",
-		"http://localhost",
-		"test",
-		"/app/templates",
-		r.AuthService, false,
-		nil,
-	)
+	server := linearAppWebhookServer(t, r)
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "linear", "linear-receipts", nil)
 	require.NoError(t, err)
 
 	body := []byte(`{
@@ -71,19 +50,85 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 		}
 	}`)
 
-	t.Run("stores the event and stamps the canvas event", func(t *testing.T) {
-		webhookID, canvasID, nodeID := linearReceiptFixture(t, r, triggerName, "emit")
-		response := postLinearWebhook(server, webhookID, body)
+	signature := linearSignature(body, linearReceiptTestSecret)
+	webhookID, canvasID, nodeID := linearReceiptFixture(t, r, integration.ID, "create")
+	otherHook, otherCanvas, otherNode := linearReceiptFixture(t, r, integration.ID, "create")
+
+	t.Run("does not store oversized or unreadable deliveries", func(t *testing.T) {
+		oversized := append(bytes.Clone(body), bytes.Repeat([]byte(" "), MaxEventSize-len(body)+1)...)
+		response := postLinearWebhook(server, webhookID, bytes.NewReader(oversized), signature)
+		require.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
+		assert.Empty(t, linearReceipts(t, webhookID))
+
+		response = postLinearWebhook(server, webhookID, io.MultiReader(bytes.NewReader(body), iotest.ErrReader(errors.New("body read failed"))), signature)
+		require.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Empty(t, linearReceipts(t, webhookID))
+	})
+
+	t.Run("caps diagnostic receipts across hooks and still links a verified delivery", func(t *testing.T) {
+		windowStart := time.Now().Add(-time.Hour)
+		_, err := models.CreateLinearWebhookReceipt(database.Conn(), models.LinearWebhookReceipt{
+			IntegrationID: integration.ID, OrganizationID: r.Organization.ID, WebhookID: webhookID,
+			ReceivedAt: windowStart.Add(-time.Minute), Outcome: models.LinearWebhookOutcomeRejected, HTTPStatus: http.StatusForbidden,
+		})
+		require.NoError(t, err)
+
+		response := postLinearWebhook(server, webhookID, bytes.NewReader(body), "")
+		require.Equal(t, http.StatusForbidden, response.Code)
+		assert.Contains(t, response.Body.String(), "missing Linear-Signature header")
+		require.Len(t, linearReceipts(t, webhookID), 2)
+
+		var group sync.WaitGroup
+		start := make(chan struct{})
+		webhooks := []uuid.UUID{webhookID, otherHook}
+		invalidSignature := linearSignature(body, "wrong-secret")
+		for i := range 16 {
+			group.Go(func() {
+				<-start
+				response := postLinearWebhook(server, webhooks[i%len(webhooks)], bytes.NewReader(body), invalidSignature)
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.Contains(t, response.Body.String(), "invalid webhook signature")
+			})
+		}
+		close(start)
+		group.Wait()
+
+		var receipts []models.LinearWebhookReceipt
+		require.NoError(t, database.Conn().Where("integration_id = ? AND received_at >= ?", integration.ID, windowStart).Find(&receipts).Error)
+		require.Len(t, receipts, 10)
+		for _, receipt := range receipts {
+			assert.NotEqual(t, uuid.Nil, receipt.ID)
+			assert.Contains(t, webhooks, receipt.WebhookID)
+			assert.Equal(t, r.Organization.ID, receipt.OrganizationID)
+			assert.Equal(t, models.LinearWebhookOutcomeRejected, receipt.Outcome)
+			assert.Equal(t, http.StatusForbidden, receipt.HTTPStatus)
+			assert.Empty(t, receipt.EventType)
+			assert.Empty(t, receipt.Action)
+			assert.Empty(t, receipt.IssueIdentifier)
+			assert.Empty(t, receipt.IssueID)
+			assert.Empty(t, receipt.TeamKey)
+			assert.Empty(t, receipt.WorkspaceKey)
+			assert.Empty(t, receipt.DeliveryKey)
+			assert.Empty(t, receipt.TaskIDs)
+			assert.Zero(t, receipt.SubscriptionCount)
+		}
+		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 0)
+		support.VerifyCanvasNodeEventsCount(t, otherCanvas, otherNode, 0)
+
+		response = postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
 		require.Equal(t, http.StatusOK, response.Code)
 
-		receipt := requireLinearReceipt(t, webhookID)
-		assert.Equal(t, models.LinearWebhookOutcomeAccepted, receipt.Outcome)
+		var accepted []models.LinearWebhookReceipt
+		require.NoError(t, database.Conn().Where("webhook_id = ? AND outcome = ?", webhookID, models.LinearWebhookOutcomeAccepted).Find(&accepted).Error)
+		require.Len(t, accepted, 1)
+		receipt := accepted[0]
 		assert.Equal(t, http.StatusOK, receipt.HTTPStatus)
 		assert.Equal(t, "Issue", receipt.EventType)
 		assert.Equal(t, "create", receipt.Action)
 		assert.Equal(t, "ENG-142", receipt.IssueIdentifier)
 		assert.Equal(t, "ENG", receipt.TeamKey)
 		assert.Equal(t, "acme", receipt.WorkspaceKey)
+		assert.NotEmpty(t, receipt.DeliveryKey)
 		assert.Equal(t, 1, receipt.SubscriptionCount)
 		assert.NotContains(t, receipt.IssueIdentifier+receipt.IssueID+receipt.TeamKey, "secret-description")
 		assert.NotContains(t, receipt.IssueIdentifier+receipt.IssueID, "ada@example.com")
@@ -98,23 +143,14 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 		assert.Equal(t, receipt.ID.String(), payload[linear.ReceiptField])
 	})
 
-	t.Run("records a rejected call", func(t *testing.T) {
-		webhookID, _, _ := linearReceiptFixture(t, r, triggerName, "reject")
-		response := postLinearWebhook(server, webhookID, body)
-		require.Equal(t, http.StatusForbidden, response.Code)
-
-		receipt := requireLinearReceipt(t, webhookID)
-		assert.Equal(t, models.LinearWebhookOutcomeRejected, receipt.Outcome)
-		assert.Equal(t, http.StatusForbidden, receipt.HTTPStatus)
-	})
-
 	t.Run("records an ignored call", func(t *testing.T) {
-		webhookID, canvasID, nodeID := linearReceiptFixture(t, r, triggerName, "ignore")
-		response := postLinearWebhook(server, webhookID, body)
+		webhookID, canvasID, nodeID := linearReceiptFixture(t, r, integration.ID, "update")
+		response := postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
 		require.Equal(t, http.StatusOK, response.Code)
 
 		receipt := requireLinearReceipt(t, webhookID)
 		assert.Equal(t, models.LinearWebhookOutcomeIgnored, receipt.Outcome)
+		assert.Equal(t, "ENG-142", receipt.IssueIdentifier)
 		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 0)
 	})
 
@@ -129,25 +165,23 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 			AppInstallationID: &integration.ID,
 		}).Error)
 
-		response := postLinearWebhook(server, webhookID, body)
+		response := postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
 		require.Equal(t, http.StatusNotFound, response.Code)
 		assert.Empty(t, linearReceipts(t, webhookID))
 	})
 }
 
-func linearReceiptFixture(t *testing.T, r *support.ResourceRegistry, triggerName, mode string) (uuid.UUID, uuid.UUID, string) {
+func linearReceiptFixture(t *testing.T, r *support.ResourceRegistry, integrationID uuid.UUID, action string) (uuid.UUID, uuid.UUID, string) {
 	t.Helper()
 
-	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "linear", "linear-"+mode+"-"+uuid.NewString()[:8], nil)
-	require.NoError(t, err)
-
-	webhookID := uuid.New()
-	require.NoError(t, database.Conn().Create(&models.Webhook{
-		ID:                webhookID,
+	webhook := &models.Webhook{
+		ID:                uuid.New(),
 		State:             models.WebhookStateReady,
-		Secret:            []byte("secret"),
-		AppInstallationID: &integration.ID,
-	}).Error)
+		Secret:            []byte{},
+		AppInstallationID: &integrationID,
+	}
+	require.NoError(t, database.Conn().Create(webhook).Error)
+	require.NoError(t, contexts.NewWebhookContext(database.Conn(), webhook, r.Encryptor, "").SetSecret([]byte(linearReceiptTestSecret)))
 
 	nodeID := "trigger-1"
 	canvas, _ := support.CreateCanvas(
@@ -159,8 +193,8 @@ func linearReceiptFixture(t *testing.T, r *support.ResourceRegistry, triggerName
 				NodeID:        nodeID,
 				Name:          nodeID,
 				Type:          models.NodeTypeTrigger,
-				Ref:           datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: triggerName}}),
-				Configuration: datatypes.NewJSONType(map[string]any{"mode": mode}),
+				Ref:           datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "linear.onIssue"}}),
+				Configuration: datatypes.NewJSONType(map[string]any{"team": "team-1", "actions": []string{action}}),
 			},
 		},
 		nil,
@@ -169,21 +203,21 @@ func linearReceiptFixture(t *testing.T, r *support.ResourceRegistry, triggerName
 		Model(&models.CanvasNode{}).
 		Where("workflow_id = ?", canvas.ID).
 		Where("node_id = ?", nodeID).
-		Update("webhook_id", webhookID).
+		Updates(map[string]any{"webhook_id": webhook.ID, "app_installation_id": integrationID}).
 		Error)
 
-	return webhookID, canvas.ID, nodeID
+	return webhook.ID, canvas.ID, nodeID
 }
 
-func postLinearWebhook(server *Server, webhookID uuid.UUID, body []byte) *httptest.ResponseRecorder {
-	return execRequest(server, requestParams{
-		method: "POST",
-		path:   "/webhooks/" + webhookID.String(),
-		body:   body,
-		headers: map[string]string{
-			linear.EventHeader: linear.IssueResourceType,
-		},
-	})
+func postLinearWebhook(server *Server, webhookID uuid.UUID, body io.Reader, signature string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/webhooks/"+webhookID.String(), body)
+	request.Header.Set(linear.EventHeader, linear.IssueResourceType)
+	if signature != "" {
+		request.Header.Set(linear.SignatureHeader, signature)
+	}
+	response := httptest.NewRecorder()
+	server.Router.ServeHTTP(response, request)
+	return response
 }
 
 func requireLinearReceipt(t *testing.T, webhookID uuid.UUID) models.LinearWebhookReceipt {

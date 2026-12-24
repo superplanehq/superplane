@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -29,12 +28,12 @@ func (a *Agent) startCursorProxy(credential *api.RunnerAccessToken) (*subscripti
 		return nil, errCredentialRenewal
 	}
 	target.Path = strings.TrimRight(target.Path, "/") + api.CursorSubscriptionPath
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	listener, address, err := a.subscriptionListener()
 	if err != nil {
 		return nil, errCredentialRenewal
 	}
 	session := uuid.NewString()
-	config, _ := json.Marshal(map[string]string{"url": "http://" + listener.Addr().String(), "credential": session})
+	config, _ := json.Marshal(map[string]string{"url": "http://" + address, "credential": session})
 	p := &subscriptionProxy{url: string(config), cursor: true}
 	p.grant.Store(credential)
 	upstream := &httputil.ReverseProxy{
@@ -83,6 +82,8 @@ func (a *Agent) startCursorProxy(credential *api.RunnerAccessToken) (*subscripti
 		}
 		upstream.ServeHTTP(w, r)
 	})}
-	go func() { _ = p.server.Serve(listener) }()
+	if listener != nil {
+		go func() { _ = p.server.Serve(listener) }()
+	}
 	return p, nil
 }

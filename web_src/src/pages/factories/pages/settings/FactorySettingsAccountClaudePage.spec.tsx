@@ -15,8 +15,6 @@ import {
 import { ModelSourceBody } from "./llmModelSourceBody";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
-import { organizationKeys } from "@/hooks/useOrganizationData";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 import { claudeConnectionKey, useClaudeConnection } from "../../claude/useClaudeConnection";
 
@@ -28,19 +26,9 @@ vi.mock("@/api-client", () => ({
   meSubmitClaudeConnectionCode: vi.fn(),
 }));
 
-function renderPage(connection: MeClaudeConnection, enabled = true, hosted = true) {
+function renderPage(connection: MeClaudeConnection) {
   vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection } } as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  queryClient.setQueryData(organizationKeys.details("org-1"), {
-    spec: { enabledExperimentalFeatures: enabled ? ["claude_code_byos"] : [] },
-  });
-  queryClient.setQueryData(experimentalFeaturesKeys.registry(), {
-    features: [{ id: "claude_code_byos", released: false }],
-  });
-  queryClient.setQueryData(
-    ["organizations", "org-1", "workspace-usage", 30],
-    hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
-  );
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/org-1/workspaces/RF/settings/account/claude-code"]}>
@@ -48,7 +36,6 @@ function renderPage(connection: MeClaudeConnection, enabled = true, hosted = tru
           value={{ organizationId: "org-1", factoryId: "factory-1", factory: REFUND_FACTORY }}
         >
           <Routes>
-            <Route path="/:organizationId" element={<h1>Organization home</h1>} />
             <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
           </Routes>
         </FactorySettingsLayoutContext.Provider>
@@ -63,14 +50,8 @@ describe("Claude Code settings", () => {
     vi.mocked(meStartClaudeConnection).mockReset();
   });
 
-  it("redirects a deep link before loading a disabled account connection", async () => {
-    renderPage({ status: "ready", eligible: true }, false);
-    expect(await screen.findByRole("heading", { name: "Organization home" })).toBeInTheDocument();
-    expect(meDescribeClaudeConnection).not.toHaveBeenCalled();
-  });
-
-  it("lets members manage their connection without opt-in when there is no hosted default", async () => {
-    renderPage({ status: "disconnected", eligible: true }, false, false);
+  it("loads the account connection from a direct link", async () => {
+    renderPage({ status: "disconnected", eligible: true });
     expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeEnabled();
   });
 

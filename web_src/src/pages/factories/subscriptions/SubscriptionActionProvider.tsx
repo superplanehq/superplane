@@ -12,10 +12,8 @@ import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
 import { MODEL_SOURCE_UNAVAILABLE, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import {
-  ClaudeSubscriptionAccessContext,
   CursorSubscriptionAccessContext,
   SubscriptionActionContext,
   type SubscriptionAccess,
@@ -32,7 +30,6 @@ type PendingConnection = {
 export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
   const layout = useOptionalFactoriesLayout();
   const cursor = useCursorSubscriptionAccess(layout?.organizationId);
-  const access = useClaudeSubscriptionAccess(layout?.organizationId);
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
   const requestConnection = useCallback(
@@ -61,42 +58,39 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(undefined), []);
 
-  const accessByProvider = { claude: access, cursor, codex: undefined };
-  const requiredAccess = pending ? accessByProvider[pending.provider] : undefined;
+  const requiredAccess = pending?.provider === "cursor" ? cursor : undefined;
   const blocked = requiredAccess && requiredAccess.enabled !== true;
   return (
-    <ClaudeSubscriptionAccessContext.Provider value={access}>
-      <CursorSubscriptionAccessContext.Provider value={cursor}>
-        <SubscriptionActionContext.Provider value={requestConnection}>
-          {children}
-          <Dialog
-            open={blocked || pending?.stage === "prompt"}
+    <CursorSubscriptionAccessContext.Provider value={cursor}>
+      <SubscriptionActionContext.Provider value={requestConnection}>
+        {children}
+        <Dialog
+          open={blocked || pending?.stage === "prompt"}
+          onOpenChange={(open) => {
+            if (!open) finish(false);
+          }}
+        >
+          <SubscriptionPrompt
+            provider={pending?.provider ?? "codex"}
+            accessBlock={blocked ? requiredAccess : undefined}
+            onCancel={() => finish(false)}
+            onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
+          />
+        </Dialog>
+        {pending && !blocked ? (
+          <SubscriptionConnectionSetupDialog
+            provider={pending.provider}
+            organizationId={pending.organizationId}
+            factoryId={pending.factoryId}
+            open={pending.stage === "setup"}
             onOpenChange={(open) => {
               if (!open) finish(false);
             }}
-          >
-            <SubscriptionPrompt
-              provider={pending?.provider ?? "codex"}
-              accessBlock={blocked ? requiredAccess : undefined}
-              onCancel={() => finish(false)}
-              onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
-            />
-          </Dialog>
-          {pending && !blocked ? (
-            <SubscriptionConnectionSetupDialog
-              provider={pending.provider}
-              organizationId={pending.organizationId}
-              factoryId={pending.factoryId}
-              open={pending.stage === "setup"}
-              onOpenChange={(open) => {
-                if (!open) finish(false);
-              }}
-              onConnected={() => finish(true)}
-            />
-          ) : null}
-        </SubscriptionActionContext.Provider>
-      </CursorSubscriptionAccessContext.Provider>
-    </ClaudeSubscriptionAccessContext.Provider>
+            onConnected={() => finish(true)}
+          />
+        ) : null}
+      </SubscriptionActionContext.Provider>
+    </CursorSubscriptionAccessContext.Provider>
   );
 }
 

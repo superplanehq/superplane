@@ -158,10 +158,10 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	}
 
 	hosted := check()
-	require.False(t, hosted.ShowConnectAgent)
+	require.True(t, hosted.ShowConnectAgent)
 	require.False(t, hosted.BrowserSetupRequired)
 	require.Equal(t, []string{"hosted"}, sourceIDs(hosted.Ready))
-	require.Empty(t, hosted.Connectable)
+	require.Equal(t, []string{"claude-subscription"}, sourceIDs(hosted.Connectable))
 	_, err := PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 
@@ -171,7 +171,7 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	require.True(t, choices.ShowConnectAgent)
 	require.Equal(t, "hosted", choices.DefaultSource)
 	require.Equal(t, []string{"hosted", "openai"}, sourceIDs(choices.Ready))
-	require.Equal(t, []string{"anthropic", "openrouter"}, sourceIDs(choices.Connectable))
+	require.Equal(t, []string{"claude-subscription", "anthropic", "openrouter"}, sourceIDs(choices.Connectable))
 	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, choices, web)
@@ -414,7 +414,6 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 				draftID = draft.ID
 			}
 			if !tc.cli {
-				require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureClaudeCodeBYOS))
 				draft, err := models.FindFactory(db, org.ID, draftID)
 				require.NoError(t, err)
 				enabled, oldKey, oldProvider := true, uuid.NewString(), string(models.SubscriptionProviderClaude)

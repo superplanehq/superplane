@@ -9,7 +9,6 @@ import type {
 } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
@@ -365,10 +364,8 @@ export function SidebarSubscriptionUsage({
   factoryId: string;
   factoryKey: string;
 }) {
-  const claudeAccess = useClaudeSubscriptionAccess(organizationId);
-  const claude = useClaudeConnection(organizationId, claudeAccess.enabled === true);
-  const claudeVisible =
-    claudeAccess.enabled === true && subscriptionUsageVisible(claude.query, claudeConnectionReady(claude.query.data));
+  const claude = useClaudeConnection(organizationId);
+  const claudeVisible = subscriptionUsageVisible(claude.query, claudeConnectionReady(claude.query.data));
 
   const codex = useFactoryCodexConnection(organizationId, factoryId, true, false);
   const codexConnection = codex.query.data;

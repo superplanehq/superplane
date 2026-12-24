@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"gopkg.in/yaml.v3"
 )
 
@@ -122,6 +123,7 @@ type AWS struct {
 	VolumeThroughputMBps int32             `json:"volumeThroughputMbps"`
 	ResourceTags         map[string]string `json:"resourceTags"`
 	CloudWatch           CloudWatch        `json:"cloudWatch"`
+	TaskEgress           egress.Config     `json:"taskEgress"`
 }
 
 type CloudWatch struct {
@@ -501,6 +503,11 @@ func (c *Config) validate() error {
 		}
 		if _, exists := seen[fleet.ID]; exists {
 			return fmt.Errorf("fleet ID %q is duplicated", fleet.ID)
+		}
+		if fleet.Provider == ProviderAWS {
+			if _, err := egress.Compile(fleet.AWS.TaskEgress); err != nil {
+				return fmt.Errorf("%s.aws.taskEgress: %w", prefix, err)
+			}
 		}
 		seen[fleet.ID] = struct{}{}
 	}
