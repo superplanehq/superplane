@@ -994,7 +994,7 @@ func TestSubscriptionHandOffWaitsForAssignmentAndExplicitStart(t *testing.T) {
 	}
 }
 
-func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
+func TestResumeVerifyHandOffRecordsModelAndEffortWithoutRunnableLine(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
@@ -1005,11 +1005,22 @@ func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
 	}))
 	implement := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "haiku")
 	verify := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "opus")
-	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: implement.ID, Entrypoint: "start"},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: verify.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	stageID := uuid.New()
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	custom, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "QA", "start")
+	require.NoError(t, custom.SetColumnKey(db, stage.Key))
+	require.NoError(t, db.Model(custom).Update("live_version_id", nil).Error)
+	_, err = line.ExecutionPlan(db)
+	var stageErr *models.FactoryLineStageAutomationError
+	require.ErrorAs(t, err, &stageErr)
+
 	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), HandOffWorkOrderRequest{
 		FactoryID: factory.ID.String(), Title: "Verify existing changes", Plan: "The saved plan",
 		Column: HandOffColumnVerify, PullRequestURL: "https://github.com/acme/app/pull/42",
@@ -1027,12 +1038,13 @@ func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
 	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
 
 	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), ThinkingLevel: "high",
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), Model: "opus", ThinkingLevel: "high",
 	})
 	require.NoError(t, err)
 	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
 	require.Len(t, resumed.GetOrder().GetLineDispatches(), 1)
 	dispatch := resumed.GetOrder().GetLineDispatches()[0]
+	assert.Equal(t, "opus", dispatch.GetModel())
 	assert.Equal(t, "high", dispatch.GetThinkingLevel())
 	require.Len(t, dispatch.GetStepExecutions(), 1)
 	execution := dispatch.GetStepExecutions()[0]

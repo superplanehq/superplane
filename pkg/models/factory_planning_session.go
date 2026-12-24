@@ -272,11 +272,14 @@ SELECT EXISTS (
 // greet never entered wait. The next user message reopens the session and
 // starts a new run with the analysis rewind.
 func EndPlanningSessionForFinishedRun(tx *gorm.DB, canvasRunID uuid.UUID, _ string) error {
-	session, err := FindPlanningSessionByRun(tx, canvasRunID)
+	session, err := FindPlanningSessionByRun(tx.Clauses(clause.Locking{Strength: "UPDATE"}), canvasRunID)
 	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := session.requeueUnstartedAnalysisTurn(tx, canvasRunID); err != nil {
 		return err
 	}
 	return session.End(tx)

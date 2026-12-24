@@ -144,16 +144,19 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		return lineRunnerModelCatalog{}, err
 	}
 
-	catalog := lineRunnerModelCatalog{names: map[string]string{}}
 	steps, err := line.ExecutionPlan(tx)
 	var stageErr *models.FactoryLineStageAutomationError
 	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
-		return catalog, nil
+		return lineRunnerModelCatalog{}, nil
 	}
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
-	catalog.steps = steps
+	return loadRunnerModelCatalogForSteps(tx, factory, steps, owners)
+}
+
+func loadRunnerModelCatalogForSteps(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		if step.AppID != uuid.Nil {

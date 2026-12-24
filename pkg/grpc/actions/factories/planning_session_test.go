@@ -458,6 +458,24 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	require.NoError(t, err)
 	require.Len(t, events, len(after)+1)
 	assert.Equal(t, events[0].RunID.String(), retried.Session.CanvasRunId)
+
+	resumed, err := models.FindPlanningSessionByRun(db, events[0].RunID)
+	require.NoError(t, err)
+	continuation, err := models.AnalysisContinuationText(db, resumed)
+	require.NoError(t, err)
+	assert.Contains(t, continuation, "Use the current form.")
+	assert.NotContains(t, continuation, "Try again with the corrected model.")
+	require.NoError(t, resumed.RecordAgentMessage(db, "I used the current form."))
+	view, err = DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, sent.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
+	require.NoError(t, resumed.BeginWait(db))
+	next, err := resumed.ConsumeWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, next.MessageID)
+	assert.Equal(t, retried.MessageId, next.MessageID.String())
 }
 
 func TestPlanningSessionReportsPlanPublicationForThePublishingTurn(t *testing.T) {

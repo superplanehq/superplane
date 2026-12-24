@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -99,7 +98,7 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			}
 			return err
 		}
-		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
+		if err := validateVerifyHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
 		// Verify records a passed stage without running any line steps.
@@ -209,16 +208,18 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+func validateVerifyHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil
 	}
-	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
+	// Verify records a saved step and does not need a runnable execution plan.
+	ownerID := subscriptionOrderOwnerID(tx, order)
+	catalog, err := loadRunnerModelCatalogForSteps(tx, factory, line.Steps, lineRunnerModelOwners{subscription: ownerID, cursor: ownerID})
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(allowed, model) {
+	if _, ok := catalog.names[model]; !ok {
 		return invalidArgument("The selected model is unavailable for this task owner.")
 	}
 	return nil

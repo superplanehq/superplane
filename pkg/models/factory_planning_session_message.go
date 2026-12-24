@@ -190,6 +190,19 @@ func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUI
 	return s.reloadMessages(tx)
 }
 
+func (s *FactoryPlanningSession) requeueUnstartedAnalysisTurn(tx *gorm.DB, runID uuid.UUID) error {
+	if !s.IsAnalysisSession() || s.TurnMessageID == nil || s.CanvasID == nil {
+		return nil
+	}
+	// Root routing can reject the run before any node takes the rewind turn.
+	executions := tx.Model(&CanvasNodeExecution{}).Select("1").
+		Where("workflow_id = ? AND run_id = ?", *s.CanvasID, runID)
+	return tx.Model(&PlanningSessionMessage{}).
+		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
+		Where("NOT EXISTS (?)", executions).
+		Update("delivered", false).Error
+}
+
 func (s *FactoryPlanningSession) nextUndeliveredUserMessage(tx *gorm.DB) (PlanningSessionMessage, bool, error) {
 	var message PlanningSessionMessage
 	err := tx.
