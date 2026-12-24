@@ -13,6 +13,7 @@ import { useNavigate } from "react-router";
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { isGitHubEnterpriseAppStep } from "./first-run/githubEnterpriseHostPhase";
 import { writeOnboardingGithubEnterprise } from "./onboardingGithubEnterprise";
+import { openGitHubWindow } from "./useFirstRunGitHub";
 
 const GITHUB_OWNER_TYPE_ORGANIZATION = "Organization";
 const GITHUB_LOCATION_ENTERPRISE_CLOUD = "ghe.com";
@@ -92,20 +93,33 @@ export function useFirstRunGitHubEnterprise(args: {
     return true;
   };
 
-  const resume = (returnTo: string) => {
+  const resume = async (returnTo: string) => {
     if (!integrationId) {
       return false;
     }
-    rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    if (isGitHubEnterpriseAppStep(currentStepName)) {
-      openRedirectPrompt(currentStep ?? null);
-      return Boolean(currentStep?.redirectPrompt?.url);
+    const popup = openGitHubWindow();
+    let opened = false;
+    try {
+      const { data } = await described.refetch({ throwOnError: true });
+      const status = data?.status;
+      if (!status || status.state === "ready") return false;
+      const step = status.setupState?.currentStep;
+      if (!step?.name || step.name === "selectOwner") {
+        return false;
+      }
+      rememberIntegrationSetupReturn(args.organizationId, returnTo);
+      if (isGitHubEnterpriseAppStep(step.name) && step.redirectPrompt?.url) {
+        openRedirectPrompt(step, popup);
+        opened = true;
+        return true;
+      }
+      navigate(
+        `${githubPrivateAppSetupPath(args.organizationId, integrationsBasePath)}?integrationId=${integrationId}`,
+      );
+      return true;
+    } finally {
+      if (!opened) popup?.close();
     }
-    if (currentStepName === "selectOwner" || !currentStepName) {
-      return false;
-    }
-    navigate(`${githubPrivateAppSetupPath(args.organizationId, integrationsBasePath)}?integrationId=${integrationId}`);
-    return true;
   };
 
   return { connect, submitOwner, resume, ready, currentStepName };

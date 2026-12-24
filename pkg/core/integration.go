@@ -294,6 +294,7 @@ type HTTPRequestContext struct {
 type IntegrationCreationCallbacks struct {
 	Claim    func(HTTPRequestContext, string) (HTTPRequestContext, error)
 	Finalize func(func(HTTPRequestContext)) error
+	Restart  func() error
 }
 
 /*

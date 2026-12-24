@@ -139,6 +139,18 @@ func TestGitHubAppCreationClaimsOnce(t *testing.T) {
 			}
 			loser := execRequest(server, requestParams{method: "GET", path: path})
 			require.Equal(t, 400, loser.Code)
+			callbackBase := "/api/v1/integrations/" + i.ID.String()
+			claimed, err := models.FindUnscopedIntegration(i.ID)
+			require.NoError(t, err)
+			// This request loaded the integration before the creation callback claimed it.
+			stale := httptest.NewRecorder()
+			server.dispatchIntegrationRequest(stale, httptest.NewRequest(http.MethodGet, callbackBase+"/unknown", nil), i)
+			assert.Equal(t, http.StatusNotFound, stale.Code)
+			request := execRequest(server, requestParams{method: "GET", path: callbackBase + "/setup?setup_action=request"})
+			assert.Equal(t, http.StatusBadRequest, request.Code)
+			stillClaimed, err := models.FindUnscopedIntegration(i.ID)
+			require.NoError(t, err)
+			assert.Equal(t, claimed, stillClaimed)
 			close(provider.release)
 			var response *httptest.ResponseRecorder
 			select {
@@ -163,6 +175,13 @@ func TestGitHubAppCreationClaimsOnce(t *testing.T) {
 				assert.Equal(t, "GET", action.Method)
 				assert.Equal(t, redirect.String(), action.URL)
 				assert.Empty(t, action.FormFields)
+				_, err := organizations.UpdateIntegration(t.Context(), server.registry, support.NewOIDCProvider(), "", "", i.OrganizationID.String(), i.ID.String(), nil, "renamed-github")
+				require.NoError(t, err)
+				renamed, err := models.FindUnscopedIntegration(i.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "renamed-github", renamed.InstallationName)
+				assert.Equal(t, fresh.Metadata, renamed.Metadata)
+				assert.Equal(t, fresh.BrowserAction, renamed.BrowserAction)
 			} else {
 				_, err := organizations.PreviousIntegrationSetupStep(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
 				code, _, ok := grpcerrors.HandlerStatus(err)
@@ -198,6 +217,15 @@ func TestGitHubAppCreationClaimsOnce(t *testing.T) {
 			replay := execRequest(server, requestParams{method: "GET", path: path})
 			assert.Equal(t, 400, replay.Code)
 			assert.Equal(t, int64(1), provider.calls.Load())
+			for _, requestedState := range []string{"", "expected-state"} {
+				request := execRequest(server, requestParams{method: "GET", path: callbackBase + "/setup?setup_action=request&state=" + requestedState})
+				assert.Equal(t, http.StatusBadRequest, request.Code)
+			}
+			request = execRequest(server, requestParams{method: "GET", path: callbackBase + "/setup?setup_action=request&state=" + url.QueryEscape(state)})
+			require.Equal(t, http.StatusSeeOther, request.Code, request.Body.String())
+			requested, err := models.FindUnscopedIntegration(i.ID)
+			require.NoError(t, err)
+			assert.Equal(t, true, requested.Metadata.Data()["installRequested"])
 			installation := execRequest(server, requestParams{method: "GET", path: "/api/v1/integrations/" + i.ID.String() + "/setup?installation_id=99&setup_action=install&state=" + url.QueryEscape(state)})
 			require.Equal(t, 303, installation.Code, installation.Body.String())
 			fresh, err = models.FindUnscopedIntegration(i.ID)
@@ -220,8 +248,18 @@ func TestGitHubAppCreationFailureAndRestart(t *testing.T) {
 			assert.Equal(t, 400, execRequest(server, requestParams{method: "GET", path: path}).Code)
 			assert.Equal(t, int64(1), provider.calls.Load())
 			provider.status = 201
-			state := restartGitHubCreation(t, server, i)
-			assert.NotEqual(t, "expected-state", state)
+			fresh, err := models.FindUnscopedIntegration(i.ID)
+			require.NoError(t, err)
+			var state string
+			if legacy {
+				require.NotNil(t, fresh.BrowserAction)
+				state = fresh.BrowserAction.Data().FormFields["state"]
+			} else {
+				require.NotNil(t, fresh.SetupState.Data().CurrentStep.RedirectPrompt)
+				state = fresh.SetupState.Data().CurrentStep.RedirectPrompt.FormData["state"]
+			}
+			require.NotEmpty(t, state)
+			require.NotEqual(t, "expected-state", state)
 			assert.Equal(t, 303, execRequest(server, requestParams{method: "GET", path: strings.ReplaceAll(path, "expected-state", url.QueryEscape(state))}).Code)
 		})
 	}
@@ -445,7 +483,14 @@ func seedGitHubCreation(t *testing.T, orgID uuid.UUID, legacy bool) *models.Inte
 		i.BrowserAction = &action
 	} else {
 		setup := datatypes.NewJSONType(models.SetupState{
-			CurrentStep:   &core.SetupStep{Name: github.SetupStepCreateApp, Type: core.SetupStepTypeRedirectPrompt},
+			CurrentStep: &core.SetupStep{
+				Name: github.SetupStepCreateApp,
+				Type: core.SetupStepTypeRedirectPrompt,
+				RedirectPrompt: &core.RedirectPrompt{
+					URL: "https://github.com/organizations/dummy-owner/settings/apps/new", Method: "POST",
+					FormData: map[string]string{"manifest": "{}", "state": "expected-state"},
+				},
+			},
 			PreviousSteps: []core.SetupStep{{Name: github.SetupStepSelectOwner, Type: core.SetupStepTypeInputs}},
 		})
 		i.SetupState = &setup

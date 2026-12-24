@@ -48,32 +48,38 @@ export function usesPrivateGitHubAppWizard(definition?: IntegrationsIntegrationD
   return offersPrivateGitHubAppSetup(definition) && isCapabilityBasedIntegrationDefinition(definition ?? {});
 }
 
-export function openRedirectPrompt(step: IntegrationSetupStepDefinition | null) {
+export function openRedirectPrompt(step: IntegrationSetupStepDefinition | null, tab?: Window | null) {
   const redirectPrompt = step?.redirectPrompt;
   if (!redirectPrompt?.url) {
     return;
   }
+  if (tab?.closed) tab = null;
 
   if (redirectPrompt.method?.toUpperCase() === "POST" && redirectPrompt.formFields) {
-    const form = document.createElement("form");
+    const targetDocument = tab?.document ?? document;
+    const form = targetDocument.createElement("form");
     form.method = "POST";
     form.action = redirectPrompt.url;
-    form.target = "_blank";
+    form.target = tab === undefined ? "_blank" : "_self";
     form.style.display = "none";
 
     Object.entries(redirectPrompt.formFields).forEach(([key, value]) => {
-      const input = document.createElement("input");
+      const input = targetDocument.createElement("input");
       input.type = "hidden";
       input.name = key;
       input.value = String(value);
       form.appendChild(input);
     });
 
-    document.body.appendChild(form);
+    targetDocument.body.appendChild(form);
     form.submit();
-    document.body.removeChild(form);
+    form.remove();
     return;
   }
 
-  window.open(redirectPrompt.url, "_blank");
+  if (tab === undefined) {
+    window.open(redirectPrompt.url, "_blank");
+    return;
+  }
+  (tab ?? window).location.replace(redirectPrompt.url);
 }

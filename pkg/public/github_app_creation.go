@@ -1,11 +1,14 @@
 package public
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"time"
 
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -61,12 +64,29 @@ func (s *Server) gitHubAppCreationCallbacks(r *http.Request, w http.ResponseWrit
 			if err != nil {
 				return err
 			}
-			for key, values := range buffer.Header() {
-				w.Header()[key] = values
+			return writeIntegrationResponse(w, buffer)
+		},
+		Restart: func() error {
+			state, err := crypto.Base64String(32)
+			if err != nil {
+				return err
 			}
-			w.WriteHeader(buffer.Code)
-			_, err = w.Write(buffer.Body.Bytes())
-			return err
+			// Renew the prompt even if the browser closed while GitHub responded.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			return integration.RestartClaimedGitHubAppCreation(database.DB(ctx), claim, state)
 		},
 	}
+}
+
+func writeIntegrationResponse(w http.ResponseWriter, buffer *httptest.ResponseRecorder) error {
+	for key, values := range buffer.Header() {
+		w.Header()[key] = values
+	}
+	w.WriteHeader(buffer.Code)
+	if buffer.Body.Len() == 0 {
+		return nil
+	}
+	_, err := w.Write(buffer.Body.Bytes())
+	return err
 }
