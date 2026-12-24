@@ -221,6 +221,39 @@ func Test__ListLineRunnerModels__BYOKLineSkipsHostedFunding(t *testing.T) {
 	assert.False(t, usesHostedFunding)
 }
 
+func TestDispatchWorkOrderValidatesModelsFromSelectedStage(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Start at Codex", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	const model = "gpt-5.4"
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenAI, model)
+	claude := createLineAppWithRunner(t, r, workspace.ID, runnerClaudeCode, "integration", "")
+	codex := createLineAppWithRunner(t, r, workspace.ID, runnerCodex, "integration", "")
+	line, err := workspace.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: claude.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: codex.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	req := &pb.DispatchWorkOrderRequest{FactoryId: workspace.ID.String(), OrderId: order.ID.String(), LineName: line.Name, Model: model}
+	_, err = DispatchWorkOrder(ctx, r.Organization.ID.String(), req)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+
+	req.StartStepIndex = 1
+	result, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	dispatch := result.Order.LineDispatches[0]
+	assert.Equal(t, model, dispatch.Model)
+	require.Len(t, dispatch.StepExecutions, 1)
+	assert.Equal(t, int32(1), dispatch.StepExecutions[0].StepIndex)
+}
+
 func Test__ListLineRunnerModels__StoredBYOKModelsRespectAllowlists(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -427,6 +460,49 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 }
 
+func TestDispatchWorkOrderAcceptsAdvertisedHostedKeyOnClaudeSubscriptionLine(t *testing.T) {
+	r, workspace := resetTestFactory(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	const model = "claude-sonnet-4-6"
+	const hostedKey = "hosted::openrouter::anthropic/" + model
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{{ID: model, ResolvedModel: model}}, time.Now()))
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "anthropic/"+model)
+	claude := createLineAppWithRunner(t, r, workspace.ID, runnerClaudeCode, "subscription", model)
+	hosted := createLineAppWithRunner(t, r, workspace.ID, models.SuperPlaneRunnerComponent, "hosted", hostedKey)
+	for _, app := range []*models.Canvas{claude, hosted} {
+		require.NoError(t, app.StampFactoryAppTemplate(db, "start", "test-stage", 1))
+	}
+	line, err := workspace.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: claude.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	draft, err := workspace.CreateWorkOrder(db, "Start with advertised model", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	orgID, factoryID, orderID := r.Organization.ID.String(), workspace.ID.String(), draft.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	require.Contains(t, codexLineModelIDs(catalog.Models), hostedKey)
+	result, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: hostedKey,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, hostedKey, result.Order.LineDispatches[0].Model)
+}
+
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -477,6 +553,19 @@ func TestCustomStageRunnerModelCanBeListedAndDispatched(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Order.LineDispatches, 1)
 	assert.Equal(t, model, result.Order.LineDispatches[0].Model)
+}
+
+func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) ([]string, bool, error) {
+	factory, err := models.FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return nil, false, err
+	}
+	var owners lineRunnerModelOwners
+	if len(ownerIDs) == 1 {
+		owners = lineRunnerModelOwners{subscription: ownerIDs[0], cursor: ownerIDs[0]}
+	}
+	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners)
+	return catalog.ids(), catalog.usesHostedFunding, err
 }
 
 func seedLineBYOKModels(t *testing.T, db *gorm.DB, orgID uuid.UUID, provider string, modelIDs ...string) {

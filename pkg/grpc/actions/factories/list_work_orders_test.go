@@ -117,6 +117,7 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	require.NoError(t, err)
 	review := models.FactoryLineStage{ID: uuid.New(), Key: "custom-review", Name: "Final review", Kind: models.FactoryLineStagePhase}
 	liveStages := append([]models.FactoryLineStage{line.StagesValue()[0], review}, line.StagesValue()[1:]...)
+	liveStages[0].Name = "Incoming"
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, liveStages))
 	older := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, open.ID, line.ID, line.Name, nil)
 	require.NoError(t, db.Model(older).Updates(map[string]any{
@@ -133,13 +134,27 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	for _, row := range page.Orders {
 		stages[row.Id] = row.GetCurrentStage()
 	}
-	assert.Equal(t, map[string]string{draft.ID.String(): "Backlog", open.ID.String(): "Final review", closed.ID.String(): "Done"}, stages)
+	assert.Equal(t, map[string]string{draft.ID.String(): "Incoming", open.ID.String(): "Final review", closed.ID.String(): "Done"}, stages)
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: draft.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Incoming", detail.Order.GetCurrentStage())
+
 	completed := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, closed.ID, line.ID, line.Name, nil)
+	otherLine, err := workspace.CreateLine(db, "other", nil)
+	require.NoError(t, err)
+	otherStages := otherLine.StagesValue()
+	otherStages[len(otherStages)-1].Name = "Delivered"
+	require.NoError(t, otherLine.UpdateConfiguration(db, nil, nil, nil, otherStages))
+	abandoned := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, closed.ID, otherLine.ID, otherLine.Name, nil)
+	require.NoError(t, abandoned.Finish(db, models.CanvasRunResultCancelled))
 	liveStages[len(liveStages)-1].Name = "Released"
 	require.NoError(t, db.Model(completed).Update("stages", datatypes.NewJSONSlice(liveStages)).Error)
+	require.NoError(t, completed.EnterStage(db, models.CanvasColumnKeyDone))
 	require.NoError(t, completed.Finish(db, models.CanvasRunResultPassed))
 	liveStages[len(liveStages)-1].Name = "Shipped"
-	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
 		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
 	})
 	require.NoError(t, err)
@@ -153,6 +168,7 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	}
 	assert.Equal(t, "Renamed review", stages[open.ID.String()])
 	assert.Equal(t, "Shipped", stages[closed.ID.String()])
+	assert.Equal(t, "Backlog", stages[draft.ID.String()])
 	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
 		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
 	})

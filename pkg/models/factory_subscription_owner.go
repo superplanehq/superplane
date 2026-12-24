@@ -388,13 +388,15 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 	if err != nil {
 		return err
 	}
+	managed := FactoryAppTemplateID(version.Nodes) != ""
 	for _, node := range version.Nodes {
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
 		nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
 		if nodeProvider == "" || credentials["source"] != "subscription" {
 			continue
 		}
-		model := strings.TrimSpace(modelOverride(nodeProvider))
+		override := strings.TrimSpace(modelOverride(nodeProvider))
+		model := override
 		if model == "" {
 			model, _ = node.Configuration["model"].(string)
 			model = strings.TrimSpace(model)
@@ -417,6 +419,17 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 			if _, err := o.RequireSubscriptionOwnerFor(tx, nodeProvider, true); err != nil {
 				return err
 			}
+		}
+		_, portable := node.Configuration[AutomationRequestedModelKey]
+		if override != "" && (managed || portable) {
+			route, err := ResolveAutomationModel(tx, o.OrganizationID, &o.FactoryID, ownerID, node.ComponentName(), node.Configuration, override)
+			if errors.Is(err, ErrAutomationModelUnavailable) || errors.Is(err, ErrAutomationModelAmbiguous) || errors.Is(err, ErrSelectableLLMModelIncomplete) {
+				return newSubscriptionAdmissionErrorKind(err.Error(), ErrSubscriptionModelUnavailable)
+			}
+			if err != nil {
+				return err
+			}
+			model = route.Model
 		}
 		_, err := ResolveFactorySubscriptionModel(tx, nodeProvider, o.OrganizationID, o.FactoryID, ownerID, model)
 		if err != nil {

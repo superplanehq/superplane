@@ -102,19 +102,6 @@ func ListFactoryLineRunnerModels(
 	return response, nil
 }
 
-func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName string, ownerIDs ...uuid.UUID) ([]string, bool, error) {
-	factory, err := models.FindFactory(tx, orgID, factoryID)
-	if err != nil {
-		return nil, false, err
-	}
-	var owners lineRunnerModelOwners
-	if len(ownerIDs) == 1 {
-		owners = lineRunnerModelOwners{subscription: ownerIDs[0], cursor: ownerIDs[0]}
-	}
-	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners)
-	return catalog.ids(), catalog.usesHostedFunding, err
-}
-
 type lineRunnerModelCatalog struct {
 	steps             []models.FactoryLineStep
 	runners           []lineModelRunner
@@ -159,7 +146,11 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
-	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, owners)
+	return loadDispatchableRunnerModelCatalog(tx, factory, steps, 0, owners)
+}
+
+func loadDispatchableRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, firstStep, owners)
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
@@ -172,7 +163,7 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 }
 
 // Verify handoffs use the combined catalog because they do not run any steps.
-func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
 	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
@@ -186,9 +177,15 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 	}
 	var selection *models.CursorModelSelection
 	var cursorDefaults []string
-	for _, appID := range appIDs {
-		spec, ok := specs[appID]
+	for i, step := range steps {
+		if step.AppID == uuid.Nil {
+			continue
+		}
+		spec, ok := specs[step.AppID]
 		if !ok {
+			if i < firstStep {
+				continue
+			}
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
 		managed := models.FactoryAppTemplateID(spec.Nodes) != ""
@@ -233,6 +230,10 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 					choice = models.CursorChoice{}
 				}
 				cursorDefaults = append(cursorDefaults, choice.Model)
+				continue
+			}
+			// Cursor owns the choice even when its step is skipped.
+			if i < firstStep {
 				continue
 			}
 			if lineRunnerNodeUsesHostedFunding(node) {

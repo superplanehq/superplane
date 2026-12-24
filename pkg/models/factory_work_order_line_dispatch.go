@@ -1365,16 +1365,24 @@ func (current *FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() b
 
 // CurrentStageLabel reports the board label. Open tasks prefer the active
 // traversal, then the most recently updated one.
-func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord) string {
+func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord, singleLine *FactoryLine) string {
 	switch o.State {
 	case FactoryWorkOrderStateDraft:
+		if label := liveLineStageLabel(singleLine, CanvasColumnKeyBacklog); label != "" {
+			return label
+		}
 		return "Backlog"
 	case FactoryWorkOrderStateClosed:
 		if o.IsArchived() {
 			return ""
 		}
-		if len(dispatches) > 0 {
-			return dispatches[len(dispatches)-1].stageLabelForKey(CanvasColumnKeyDone)
+		if dispatch := doneStageDispatch(dispatches); dispatch != nil {
+			return dispatch.stageLabelForKey(CanvasColumnKeyDone)
+		}
+		if len(dispatches) == 0 {
+			if label := liveLineStageLabel(singleLine, CanvasColumnKeyDone); label != "" {
+				return label
+			}
 		}
 		return "Done"
 	case FactoryWorkOrderStateOpen:
@@ -1394,6 +1402,30 @@ func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDi
 		return "Implement"
 	}
 	return ""
+}
+
+func doneStageDispatch(dispatches []FactoryWorkOrderLineDispatchRecord) *FactoryWorkOrderLineDispatchRecord {
+	if len(dispatches) == 0 {
+		return nil
+	}
+	latest := &dispatches[len(dispatches)-1]
+	oneLine := true
+	var completed *FactoryWorkOrderLineDispatchRecord
+	for i := len(dispatches) - 1; i >= 0; i-- {
+		dispatch := &dispatches[i]
+		oneLine = oneLine && dispatch.LineID == latest.LineID
+		if dispatch.CurrentStageKey == CanvasColumnKeyDone && (completed == nil || dispatch.UpdatedAt.After(completed.UpdatedAt)) {
+			completed = dispatch
+		}
+	}
+	if completed != nil {
+		return completed
+	}
+	// Older traversals may have no Done stage recorded.
+	if oneLine {
+		return latest
+	}
+	return nil
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
@@ -1416,12 +1448,8 @@ func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) string {
-	if current.liveLine != nil {
-		for _, stage := range current.liveLine.Stages {
-			if stage.Key == key && stage.Name != "" {
-				return stage.Name
-			}
-		}
+	if label := liveLineStageLabel(current.liveLine, key); label != "" {
+		return label
 	}
 	if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
 		return stage.Name
@@ -1436,6 +1464,17 @@ func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) 
 	default:
 		return key
 	}
+}
+
+func liveLineStageLabel(line *FactoryLine, key string) string {
+	if line != nil {
+		for _, stage := range line.Stages {
+			if stage.Key == key {
+				return stage.Name
+			}
+		}
+	}
+	return ""
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stepStageLabel(index int, stepName string) string {
