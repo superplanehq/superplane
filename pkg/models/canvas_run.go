@@ -595,6 +595,11 @@ func LockCanvasRunInTransaction(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error
 	return lockCanvasRun(tx, runID, "")
 }
 
+// TryLockCanvasRun returns an error if another transaction holds the run lock.
+func TryLockCanvasRun(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error) {
+	return lockCanvasRun(tx, runID, "NOWAIT")
+}
+
 func lockCanvasRun(tx *gorm.DB, runID uuid.UUID, options string) (*CanvasRun, error) {
 	var run CanvasRun
 	err := tx.
