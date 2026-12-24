@@ -380,6 +380,9 @@ func (s *FactoryPlanningSession) hasActiveAnalysisRun(tx *gorm.DB) bool {
 
 func (s *FactoryPlanningSession) DetachAgentRun(tx *gorm.DB) error {
 	if s.IsAnalysisSession() && s.CanvasRunID != nil {
+		if err := s.requeueUnstartedAnalysisTurn(tx, *s.CanvasRunID); err != nil {
+			return err
+		}
 		if err := markAnalysisSessionRuns(tx, s.OrganizationID, *s.CanvasRunID); err != nil {
 			return err
 		}

@@ -1363,15 +1363,20 @@ func (current *FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() b
 	return furthest.Status == FactoryWorkOrderExecutionStatusFinished && furthest.Result == CanvasRunResultPassed
 }
 
-// CurrentStageLabel prefers the active traversal, then the most recently updated one.
+// CurrentStageLabel reports the board label. Open tasks prefer the active
+// traversal, then the most recently updated one.
 func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord) string {
 	switch o.State {
 	case FactoryWorkOrderStateDraft:
 		return "Backlog"
 	case FactoryWorkOrderStateClosed:
-		if !o.IsArchived() {
-			return "Done"
+		if o.IsArchived() {
+			return ""
 		}
+		if len(dispatches) > 0 {
+			return dispatches[len(dispatches)-1].stageLabelForKey(CanvasColumnKeyDone)
+		}
+		return "Done"
 	case FactoryWorkOrderStateOpen:
 		var latest *FactoryWorkOrderLineDispatchRecord
 		for i := len(dispatches) - 1; i >= 0; i-- {
@@ -1426,6 +1431,8 @@ func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) 
 		return "Implement"
 	case CanvasColumnKeyVerify:
 		return "Verify"
+	case CanvasColumnKeyDone:
+		return "Done"
 	default:
 		return key
 	}

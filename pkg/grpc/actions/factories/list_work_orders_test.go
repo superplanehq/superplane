@@ -134,6 +134,11 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 		stages[row.Id] = row.GetCurrentStage()
 	}
 	assert.Equal(t, map[string]string{draft.ID.String(): "Backlog", open.ID.String(): "Final review", closed.ID.String(): "Done"}, stages)
+	completed := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, closed.ID, line.ID, line.Name, nil)
+	liveStages[len(liveStages)-1].Name = "Released"
+	require.NoError(t, db.Model(completed).Update("stages", datatypes.NewJSONSlice(liveStages)).Error)
+	require.NoError(t, completed.Finish(db, models.CanvasRunResultPassed))
+	liveStages[len(liveStages)-1].Name = "Shipped"
 	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
 		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
 	})
@@ -147,6 +152,7 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 		stages[row.Id] = row.GetCurrentStage()
 	}
 	assert.Equal(t, "Renamed review", stages[open.ID.String()])
+	assert.Equal(t, "Shipped", stages[closed.ID.String()])
 	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
 		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
 	})
@@ -158,6 +164,11 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: closed.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Released", detail.Order.GetCurrentStage())
 
 	// A retry can reactivate an older traversal whose stage comes from its step.
 	require.NoError(t, newer.Finish(db, models.CanvasRunResultCancelled))

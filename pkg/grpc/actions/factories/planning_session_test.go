@@ -282,13 +282,27 @@ func Test__SendPlanningSessionMessage__RestartsCancelledAnalysisRun(t *testing.T
 	assert.Contains(t, continuation, "Keep the refund flow.")
 	assert.NotContains(t, continuation, "Keep the current retry form.")
 	assert.NotContains(t, continuation, "Keep the existing retry helper.")
+
+	// Send another message while the rewind is cancelling, before its runner starts.
+	rewind, err := models.FindCanvasRunInTransaction(db, canvas.ID, after[0].RunID)
+	require.NoError(t, err)
+	require.NoError(t, rewind.MarkAsCancelling(db, &r.User))
+	replacement, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(), Text: "Keep the current retry limit.",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, sent.Session.CanvasRunId, replacement.Session.CanvasRunId)
+	restarted, err = factoryModel.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+		CanvasID: canvas.ID, CanvasRunID: uuid.MustParse(replacement.Session.CanvasRunId), WorkOrderID: order.ID,
+	})
+	require.NoError(t, err)
 	require.NoError(t, restarted.RecordAgentMessage(db, "I kept the refund flow."))
 	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
 		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, reserved.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
-	for _, messageID := range []string{queued.MessageId, sent.MessageId} {
+	for _, messageID := range []string{queued.MessageId, sent.MessageId, replacement.MessageId} {
 		require.NoError(t, restarted.BeginWait(db))
 		turn, err := restarted.ConsumeWait(db)
 		require.NoError(t, err)

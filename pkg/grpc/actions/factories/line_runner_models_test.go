@@ -143,11 +143,12 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-haiku-4-5")
-	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
+	const shared = "anthropic/claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, shared, "anthropic/claude-haiku-4-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenRouter, shared, "anthropic/claude-opus-4-6")
 
-	hostedApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
-	byokApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "integration", "claude-opus-4-6")
+	hostedApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerOpenRouter, "hosted", shared)
+	byokApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerOpenRouter, "integration", "anthropic/claude-opus-4-6")
 	_, err = factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: hostedApp.ID, Entrypoint: "start"},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: byokApp.ID, Entrypoint: "start"},
@@ -156,8 +157,50 @@ func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T)
 
 	ids, usesHostedFunding, err := listLineRunnerModels(db, r.Organization.ID, factoryModel.ID, "ship")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"claude-sonnet-4-6"}, ids)
+	assert.Equal(t, []string{shared}, ids)
 	assert.True(t, usesHostedFunding)
+}
+
+func TestLineRunnerModelsDispatchAcrossPortableRoutes(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Ship changes", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	const model = "claude-sonnet-4-6"
+	const hostedModel = "anthropic/" + model
+	hostedKey := models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderOpenRouter, hostedModel)
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, hostedModel, "openai/gpt-5")
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderAnthropic, model, "claude-opus-4-6")
+	hosted := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", hostedKey)
+	byok := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "integration", model)
+	for _, app := range []*models.Canvas{hosted, byok} {
+		version, err := models.FindLiveCanvasVersionInTransaction(db, app.ID)
+		require.NoError(t, err)
+		version.Nodes[1].Configuration[models.AutomationRequestedModelKey] = model
+		require.NoError(t, db.Save(version).Error)
+	}
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: byok.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	orgID, factoryID, orderID := r.Organization.ID.String(), factory.ID.String(), order.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{model, hostedKey}, codexLineModelIDs(catalog.Models))
+	result, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: hostedKey,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Order.LineDispatches, 1)
+	assert.Equal(t, hostedKey, result.Order.LineDispatches[0].Model)
 }
 
 func Test__ListLineRunnerModels__BYOKLineSkipsHostedFunding(t *testing.T) {
