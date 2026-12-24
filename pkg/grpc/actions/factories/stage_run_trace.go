@@ -3,11 +3,11 @@ package factories
 import (
 	"cmp"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/models"
-	canvaspb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
@@ -52,7 +52,7 @@ func describeQueuedStageRun(db *gorm.DB, factory *models.Factory, item *models.F
 	return response, nil
 }
 
-func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, refs []*canvaspb.CanvasNodeExecutionRef, access StageRunReadAccess) (*pb.FactoryStageRunTrace, error) {
+func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, stage *pb.FactoryStageRun, access StageRunReadAccess) (*pb.FactoryStageRunTrace, error) {
 	trace := stageRunTraceScope(factory)
 	if access.Tasks {
 		ids, err := models.ListFactoryStageRunTaskIDs(db, factory, run.ID)
@@ -62,11 +62,17 @@ func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, 
 		for _, id := range ids {
 			trace.TaskIds = append(trace.TaskIds, id.String())
 		}
+		for _, task := range stage.GetCreatedTasks() {
+			trace.TaskIds = append(trace.TaskIds, task.GetId())
+		}
+		slices.Sort(trace.TaskIds)
+		trace.TaskIds = slices.Compact(trace.TaskIds)
 	}
 	executions, err := models.ListExecutionsForRunsInTransaction(db, run.WorkflowID, []uuid.UUID{run.ID})
 	if err != nil {
 		return nil, err
 	}
+	refs := stage.GetRun().GetExecutions()
 	components := make(map[string]string, len(refs))
 	for _, ref := range refs {
 		components[ref.Id] = ref.ComponentName

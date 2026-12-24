@@ -163,7 +163,7 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 		HideStageRunTasks(response.Run)
 	}
 	if req.IncludeTrace {
-		response.Trace, err = traceStageRun(db, factory, run, detail.Run.Executions, access)
+		response.Trace, err = traceStageRun(db, factory, run, response.Run, access)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load run trace")
 		}

@@ -501,6 +501,11 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		SELECT source_run_id, work_order_id FROM factory_work_order_comments
 		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND source_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
+		SELECT r.id, e.work_order_id FROM factory_work_order_events e
+		JOIN factory_work_orders o ON o.id = e.work_order_id
+		JOIN linked_runs r ON r.id::text = e.data#>>'{run,id}'
+		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
+		UNION ALL
 		SELECT decisions.run_id, o.id FROM (@decisions) decisions
 		JOIN factory_work_orders o ON o.id = decisions.work_order_id
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
@@ -508,10 +513,9 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 }
 
 func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
-	// Match the canvas run task lookup: only the last attempt per node counts.
-	// When multiple nodes record a decision, use the latest valid decision.
+	// Each Create Task node can link a different task. Only its last attempt counts.
 	return tx.Raw(`
-		SELECT DISTINCT ON (e.run_id) e.run_id, (e.metadata->>?)::uuid AS work_order_id
+		SELECT e.run_id, (e.metadata->>?)::uuid AS work_order_id
 		FROM workflow_node_executions e
 		JOIN workflow_runs r ON r.id = e.run_id AND r.workflow_id = e.workflow_id
 		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
@@ -525,7 +529,6 @@ func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
 			SELECT 1 FROM workflow_node_executions later
 			WHERE later.run_id = e.run_id AND later.workflow_id = e.workflow_id AND later.node_id = e.node_id
 			AND (later.created_at, later.id) > (e.created_at, e.id)
-		)
-		ORDER BY e.run_id, e.created_at DESC, e.id DESC`, CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionResultPassed,
+		)`, CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionResultPassed,
 		CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionExistingTaskIDKey, uuid.Nil)
 }

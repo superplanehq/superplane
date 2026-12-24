@@ -52,13 +52,19 @@ func TestStageRuns_PreservesOriginAndAllCreatedTasks(t *testing.T) {
 	require.Equal(t, child.ID.String(), exact.GetRun().GetRun().GetId())
 	require.Nil(t, exact.GetTrace())
 
+	request.RunId = rootRun.ID.String()
+	request.IncludeTrace = true
+	trace, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), request, StageRunReadAccess{Tasks: true})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{first.ID.String(), second.ID.String()}, trace.GetTrace().GetTaskIds())
+
 	otherFactory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "OTHR")
 	require.NoError(t, err)
 	_, err = DescribeFactoryStageRun(context.Background(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: otherFactory.ID.String(), RunId: event.RunID.String(), IncludeTrace: true}, StageRunReadAccess{Tasks: true})
 	require.Error(t, err)
 }
 
-func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndComments(t *testing.T) {
+func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "LINK")
@@ -66,21 +72,27 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndComments(t *testing.T)
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
 		{NodeID: "trigger", Type: models.NodeTypeTrigger},
 		{NodeID: "create", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
+		{NodeID: "create-other", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
 	order, err := workspace.CreateWorkOrder(db, "Existing task", "", &r.User, nil, nil)
 	require.NoError(t, err)
+	other, err := workspace.CreateWorkOrder(db, "Other existing task", "", &r.User, nil, nil)
+	require.NoError(t, err)
 	emit := func() *models.CanvasEvent {
 		return support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	}
-	duplicate, retried, commented := emit(), emit(), emit()
-	for _, event := range []*models.CanvasEvent{duplicate, retried} {
-		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "create", event.ID, event.ID)
+	duplicate, retried, commented, statusUpdated := emit(), emit(), emit(), emit()
+	recordDecision := func(event *models.CanvasEvent, nodeID string, taskID uuid.UUID) {
+		execution := support.CreateCanvasNodeExecution(t, canvas.ID, nodeID, event.ID, event.ID)
 		require.NoError(t, db.Model(execution).Updates(map[string]any{
 			"state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
-			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: order.ID.String()}),
+			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: taskID.String()}),
 		}).Error)
 	}
+	recordDecision(duplicate, "create", order.ID)
+	recordDecision(duplicate, "create-other", other.ID)
+	recordDecision(retried, "create", order.ID)
 	later := support.CreateCanvasNodeExecution(t, canvas.ID, "create", retried.ID, retried.ID)
 	require.NoError(t, db.Model(later).Update("created_at", time.Now().Add(time.Minute)).Error)
 	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
@@ -88,26 +100,47 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndComments(t *testing.T)
 		Run: &factorymodel.RunRef{ID: commented.RunID},
 	})
 	require.NoError(t, err)
+	changed, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
+		ToState: models.FactoryWorkOrderStateOpen,
+		Run:     &factorymodel.RunRef{ID: statusUpdated.RunID},
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
 	parent, err := models.FindCanvasRunInTransaction(db, canvas.ID, duplicate.RunID)
 	require.NoError(t, err)
 	child := models.CanvasRun{WorkflowID: canvas.ID, NodeID: "trigger", VersionID: parent.VersionID, ParentRunID: &parent.ID, State: models.CanvasRunStateStarted}
 	require.NoError(t, db.Create(&child).Error)
 
-	page, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{
-		FactoryId: workspace.ID.String(), WorkOrderId: order.ID.String(), TaskHistory: true,
-	})
-	require.NoError(t, err)
-	var ids []string
-	for _, run := range page.GetRuns() {
-		ids = append(ids, run.GetRun().GetId())
+	for _, history := range []struct {
+		taskID uuid.UUID
+		runIDs []string
+	}{
+		{order.ID, []string{duplicate.RunID.String(), commented.RunID.String(), statusUpdated.RunID.String(), child.ID.String()}},
+		{other.ID, []string{duplicate.RunID.String(), child.ID.String()}},
+	} {
+		page, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{
+			FactoryId: workspace.ID.String(), WorkOrderId: history.taskID.String(), TaskHistory: true,
+		})
+		require.NoError(t, err)
+		var ids []string
+		for _, run := range page.GetRuns() {
+			ids = append(ids, run.GetRun().GetId())
+		}
+		require.ElementsMatch(t, history.runIDs, ids)
 	}
-	require.ElementsMatch(t, []string{duplicate.RunID.String(), commented.RunID.String(), child.ID.String()}, ids)
-	for _, id := range []uuid.UUID{child.ID, commented.RunID} {
+	for _, trace := range []struct {
+		runID   uuid.UUID
+		taskIDs []string
+	}{
+		{child.ID, []string{order.ID.String(), other.ID.String()}},
+		{commented.RunID, []string{order.ID.String()}},
+		{statusUpdated.RunID, []string{order.ID.String()}},
+	} {
 		response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
-			FactoryId: workspace.ID.String(), RunId: id.String(), IncludeTrace: true,
+			FactoryId: workspace.ID.String(), RunId: trace.runID.String(), IncludeTrace: true,
 		}, StageRunReadAccess{Tasks: true})
 		require.NoError(t, err)
-		require.Equal(t, []string{order.ID.String()}, response.GetTrace().GetTaskIds())
+		require.ElementsMatch(t, trace.taskIDs, response.GetTrace().GetTaskIds())
 	}
 }
 

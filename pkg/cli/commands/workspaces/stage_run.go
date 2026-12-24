@@ -25,6 +25,8 @@ func describeStageRun(ctx core.CommandContext, workspaceID, runID string, trace 
 	request := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID)
 	if trace {
 		request = request.IncludeQueued(true).IncludeTrace(true)
+	} else {
+		request = request.ExactRun(true)
 	}
 	response, httpResponse, err := request.Execute()
 	if err != nil {
