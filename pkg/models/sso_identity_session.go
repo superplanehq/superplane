@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +41,17 @@ func (identity *SSOIdentity) RememberIDPSession(tx *gorm.DB, sessionID string, s
 		ExpiresAt:    expiresAt,
 		CreatedAt:    signedInAt,
 	}).Error
+}
+
+// HasUnrevokedProviderSession matches a proof's Unix second to its logout mapping.
+func (identity *SSOIdentity) HasUnrevokedProviderSession(tx *gorm.DB, signedInAt time.Time) (bool, error) {
+	var session SSOIdentitySession
+	err := tx.Where("identity_id = ? AND connection_id = ? AND revoked_at IS NULL", identity.ID, identity.ConnectionID).
+		Where("created_at >= ? AND created_at < ?", signedInAt, signedInAt.Add(time.Second)).Take(&session).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // FindUnrevokedSSOIdentitySession loads a provider session that logout can

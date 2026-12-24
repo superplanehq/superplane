@@ -51,16 +51,6 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 		}}),
 	}
 	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
-	// Renewed access can outlive the approving browser session, while the
-	// original SSO proof must still be checked by the organization.
-	db := database.DB(t.Context())
-	hash, err := middleware.BearerCLISessionHash(cliRequest)
-	require.NoError(t, err)
-	device, err := models.FindCLIDeviceSessionByToken(db, hash)
-	require.NoError(t, err)
-	require.NoError(t, db.Model(device).Updates(map[string]any{
-		"renewable": true, "session_started_at": time.Now().Add(-authentication.AccountSessionMaxAge() - time.Hour),
-	}).Error)
 	requireCLIMembership(t, f, cliRequest)
 
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
@@ -398,6 +388,36 @@ func TestBackchannelLogoutFindsRenewableCLIProofAfterBrowserExpiry(t *testing.T)
 	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
 	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, cliRequest))
 	require.True(t, required)
+}
+
+func TestRenewableCLIProofWithoutProviderSessionExpiresWithBrowser(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	db := database.DB(t.Context())
+	now := time.Now()
+	deadline := now.Add(time.Minute).Truncate(time.Second)
+	authAt := deadline.Add(-authentication.AccountSessionMaxAge())
+
+	// Before the upgrade, a second sign-in with the same provider session ID
+	// replaced the first sign-in's timestamp. Only the later mapping survives.
+	fake.extraClaims = map[string]any{"sid": "reused-sid"}
+	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
+	require.NoError(t, db.Model(&models.SSOIdentitySession{}).
+		Where("connection_id = ? AND idp_session_id = ?", conn.ID, "reused-sid").
+		Update("created_at", authAt.Add(time.Second)).Error)
+
+	request := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", conn.ID, authAt.Unix()))
+	hash, err := middleware.BearerCLISessionHash(request)
+	require.NoError(t, err)
+	device, err := models.FindCLIDeviceSessionByToken(db, hash)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(device).Update("session_started_at", authAt).Error)
+	requireCLIMembership(t, f, request) // An ordinary CLI sign-in still works.
+	require.NoError(t, db.Model(device).Update("renewable", true).Error)
+	requireCLIMembership(t, f, request)
+
+	f.service.Now = func() time.Time { return deadline }
+	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, request))
+	require.True(t, required, "a later provider mapping cannot extend the original SSO proof")
 }
 
 func TestBackchannelLogoutRevokesBeforeTheConnectionRulesChange(t *testing.T) {

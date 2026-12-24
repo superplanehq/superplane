@@ -42,7 +42,7 @@ func (s *Service) CheckOrganizationAccess(ctx context.Context, user *models.User
 	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, authentication.AccountSession{
 		AccountID: session.AccountID.String(),
 		SSO:       session.SSO,
-	})
+	}, session.BrowserDeadline)
 	if err != nil || decision == nil || !decision.Required {
 		return nil, err
 	}
@@ -459,7 +459,7 @@ func (s *Service) allowTest(w http.ResponseWriter, r *http.Request, conn *models
 		s.failTest(w, r, conn, "test_member", redirect, nil)
 		return uuid.Nil, false
 	}
-	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session)
+	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session, time.Time{})
 	if err != nil || (decision != nil && decision.Required) {
 		s.failTestSession(w, r, conn, redirect)
 		return uuid.Nil, false

@@ -113,7 +113,11 @@ func ResolveCLIAccount(tx *gorm.DB, session *models.CLIDeviceSession) (*models.A
 // organization that a request targets, then enforces SSO. It never falls back
 // to another organization.
 func ResolveCLIMembership(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, organizationRef string, checker OrganizationSSOChecker) (*CLIMembership, error) {
-	return ResolveAccountMembership(ctx, tx, enterprise.SSOAccessSession{AccountID: account.ID, SSO: session.SSO}, organizationRef, checker)
+	access := enterprise.SSOAccessSession{AccountID: account.ID, SSO: session.SSO}
+	if session.Renewable {
+		access.BrowserDeadline = session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
+	}
+	return ResolveAccountMembership(ctx, tx, access, organizationRef, checker)
 }
 
 // ResolveAccountMembership checks the current membership and SSO proof for the
