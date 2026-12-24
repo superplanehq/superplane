@@ -77,7 +77,11 @@ func (s *Server) handleRunnerListChecks(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.runnerOwnerTarget(runneraction.ScopeChecksWrite)(w, r)
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChecksWrite)
+	if !ok {
+		return
+	}
+	target, ok := s.resolveRunnerOwnerTarget(w, r, scope, runneraction.ScopeChecksWrite)
 	if !ok {
 		return
 	}
@@ -85,13 +89,35 @@ func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 	if err := decodeRunnerJSON(w, r, &request, runnerChecksBodyMaxBytes); err != nil {
 		return
 	}
+	db := database.DB(r.Context())
+	planning := false
+	if scope.Flow == runneraction.RunnerFlowTask {
+		var err error
+		planning, err = models.IsAnalysisSessionRun(db, scope.OrganizationID, scope.CanvasRunID)
+		if err != nil {
+			writeRunnerChecksError(w, err)
+			return
+		}
+	}
+	if planning {
+		redact, ok := s.requireRunnerPublicationRedactor(w, r, scope)
+		if !ok {
+			return
+		}
+		for i := range request.Checks {
+			check := &request.Checks[i]
+			check.Key = redact(check.Key)
+			check.Name = redact(check.Name)
+			check.Reason = redact(check.Reason)
+		}
+	}
 	params, err := models.AgentCheckParams(agentCheckInputs(request.Checks), &factoryevents.RunRef{ID: target.canvasRunID})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	checks, err := target.order.ReportAgentChecks(database.DB(r.Context()), params)
+	checks, err := target.order.ReportAgentChecks(db, params)
 	if err != nil {
 		writeRunnerChecksError(w, err)
 		return

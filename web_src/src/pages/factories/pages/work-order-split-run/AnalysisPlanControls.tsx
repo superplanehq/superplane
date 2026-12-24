@@ -37,17 +37,7 @@ export function AnalysisPlanControls({
   );
 }
 
-/** Keep credit blocks and finished reviews visible; a new run uses its live activity until a plan exists. */
+/** A queued run uses the queue notice. Every other Planning state keeps the score row. */
 function shouldShowPlanningReview(analysis: IntentAnalysisChat): boolean {
-  if (analysis.creditVerdict || analysis.canTogglePlan) {
-    return true;
-  }
-  switch (analysis.view.machineStatus) {
-    case "queued":
-    case "starting":
-    case "running":
-      return false;
-    default:
-      return true;
-  }
+  return analysis.view.machineStatus !== "queued";
 }

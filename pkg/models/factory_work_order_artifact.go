@@ -73,14 +73,24 @@ func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
 }
 
 func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed bool) datatypes.JSON {
+	return a.readableStoredData(a.Data, allowed)
+}
+
+// ReadableVersionData applies the ReadableData checks to the data of one
+// stored version of this artifact.
+func (a *FactoryWorkOrderArtifact) ReadableVersionData(data datatypes.JSON) datatypes.JSON {
+	return a.readableStoredData(data, true)
+}
+
+func (a *FactoryWorkOrderArtifact) readableStoredData(stored datatypes.JSON, allowed bool) datatypes.JSON {
 	if !a.isPlanningSpec() {
 		if !allowed && a.CreatedByID == nil {
 			return nil
 		}
-		return a.Data
+		return stored
 	}
 	var data map[string]any
-	if json.Unmarshal(a.Data, &data) != nil || data == nil {
+	if json.Unmarshal(stored, &data) != nil || data == nil {
 		return nil
 	}
 	filterPlanningArtifactData(data, allowed && a.PlanPublicationVerified, a.CreatedByID != nil)
@@ -174,9 +184,11 @@ func (o *FactoryWorkOrder) CreateArtifact(
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
-		createErr := tx.Clauses(clause.Returning{}).Create(artifact).Error
-		if createErr != nil {
+		if createErr := tx.Clauses(clause.Returning{}).Create(artifact).Error; createErr != nil {
 			return MapFactoryWorkOrderArtifactKeyUniqueConstraintError(createErr)
+		}
+		if err := recordArtifactVersion(tx, artifact, params.Run); err != nil {
+			return err
 		}
 
 		ref := &factory.ArtifactRef{
@@ -641,6 +653,9 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 	if err := artifact.replaceData(tx, dataJSON, params); err != nil {
 		return nil, err
 	}
+	if err := recordArtifactVersion(tx, artifact, params.Run); err != nil {
+		return nil, err
+	}
 
 	return artifact, nil
 }
@@ -667,6 +682,13 @@ func (a *FactoryWorkOrderArtifact) replaceData(tx *gorm.DB, data datatypes.JSON,
 		a.PlanPublicationVerified = params.publishedPlan
 	}
 	return nil
+}
+
+// AsPublishedPlan marks a plan that a runner task wrote through its
+// credential redactor. Call it only after the caller redacted the key and data.
+func (params FactoryWorkOrderArtifactParams) AsPublishedPlan() FactoryWorkOrderArtifactParams {
+	params.publishedPlan = true
+	return params
 }
 
 func (params FactoryWorkOrderArtifactParams) redact() FactoryWorkOrderArtifactParams {

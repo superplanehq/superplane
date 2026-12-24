@@ -27,6 +27,7 @@ type runnerArtifactView struct {
 	PublicURL   string `json:"public_url,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	Version     int64  `json:"version,omitempty"`
 }
 
 var runnerArtifactListTypes = []string{
@@ -91,7 +92,16 @@ func (s *Server) handleRunnerGetArtifact(w http.ResponseWriter, r *http.Request)
 		writeRunnerTaskError(w, err)
 		return
 	}
-	_ = writeJSON(w, http.StatusOK, runnerArtifactViewFrom(target.order.ID, artifact, true))
+	view := runnerArtifactViewFrom(target.order.ID, artifact, true)
+	if artifact.Key != nil && *artifact.Key != "" {
+		version, versionErr := artifact.LatestVersion(db)
+		if versionErr != nil {
+			http.Error(w, "Could not read the artifact", http.StatusInternalServerError)
+			return
+		}
+		view.Version = version
+	}
+	_ = writeJSON(w, http.StatusOK, view)
 }
 
 // findRunnerArtifactByKey finds an artifact by the key that a run gave it,

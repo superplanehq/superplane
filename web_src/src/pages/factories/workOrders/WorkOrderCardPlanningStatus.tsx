@@ -41,6 +41,23 @@ export function WorkOrderCardPlanningStatus({
   );
 }
 
+/** The task chat assistant works on its turn. The list sets it only with the task chat feature. */
+export function WorkOrderAssistantWorkingChip({ entryId }: { entryId: string }) {
+  return (
+    <span
+      className={cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE.blue, "gap-1.5")}
+      data-testid={`work-order-card-assistant-working-${entryId}`}
+      role="status"
+    >
+      <span className="relative flex size-1.5 shrink-0" aria-hidden>
+        <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-60" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-current" />
+      </span>
+      <span className="truncate">Assistant working</span>
+    </span>
+  );
+}
+
 export function WorkOrderAgentQuestionChip({ entryId }: { entryId: string }) {
   return (
     <span

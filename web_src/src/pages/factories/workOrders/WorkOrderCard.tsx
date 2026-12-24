@@ -26,7 +26,11 @@ import { WorkOrderPullRequestChip, WorkOrderMergeableChip } from "./WorkOrderPul
 import { CardOwnerMark, type WorkOrderRowCallbacks } from "./WorkOrderRowActions";
 import { WorkOrderSourceIcon } from "./WorkOrderSourceIcon";
 import { WorkOrderStatusIcon } from "./WorkOrderStatusIcon";
-import { WorkOrderAgentQuestionChip, WorkOrderCardPlanningStatus } from "./WorkOrderCardPlanningStatus";
+import {
+  WorkOrderAgentQuestionChip,
+  WorkOrderAssistantWorkingChip,
+  WorkOrderCardPlanningStatus,
+} from "./WorkOrderCardPlanningStatus";
 import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
 import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
@@ -161,7 +165,7 @@ export function WorkOrderCard({
   const meta = getWorkOrderDisplayStatusMeta(entry.displayStatus);
   const destination = interactive ? (href ?? workOrderOpenPath(organizationId, factoryKey, entry.order.number)) : "";
   const updatedAt = entry.updatedAtMs > 0 ? new Date(entry.updatedAtMs) : null;
-  const { isDraft, planningSession, runnerState, showAgentQuestion, agentWorking } = cardPlanningState(
+  const { isDraft, planningSession, runnerState, showAgentQuestion, agentWorking, agentChip } = cardPlanningState(
     entry,
     isAnalyzing,
     hasAgentQuestion,
@@ -228,7 +232,7 @@ export function WorkOrderCard({
           failedLabel={getWorkOrderFailedAttentionLabel(entry.order)}
           creditLabel={isDraft ? creditLabel : undefined}
           cardPullRequest={cardPullRequest}
-          hasAgentQuestion={showAgentQuestion}
+          agentChip={agentChip}
           showPullRequestMerge={showPullRequestMerge}
           mergeConfidenceChecks={mergeConfidenceChecks}
         />
@@ -267,7 +271,27 @@ function cardPlanningState(entry: WorkOrderListEntry, isAnalyzing: boolean, hasA
       : undefined;
   const planningQueued = runnerState === "queued" || runnerState === "pending";
   const flags = draftCardActionFlags(isDraft, isAnalyzing && !planningQueued, hasAgentQuestion);
-  return { isDraft, planningSession, runnerState, ...flags };
+  return { isDraft, planningSession, runnerState, ...flags, agentChip: agentChipKind(entry, flags, runnerState) };
+}
+
+/**
+ * The agent chip on the card: a draft question first, then the task chat
+ * assistant at work. The list sets the assistant flag only with the task chat
+ * feature. Planning status takes the slot while a draft plans.
+ */
+/** Matches WorkOrderCardPlanningStatus: it shows only for these runner states. */
+function planningStatusShows(runnerState: string | undefined): boolean {
+  return runnerState === "pending" || runnerState === "queued" || runnerState === "running";
+}
+
+function agentChipKind(
+  entry: WorkOrderListEntry,
+  flags: { showAgentQuestion: boolean },
+  runnerState: string | undefined,
+): "question" | "working" | undefined {
+  if (flags.showAgentQuestion) return "question";
+  if (entry.order.taskChatAssistantWorking && !planningStatusShows(runnerState)) return "working";
+  return undefined;
 }
 
 function WorkOrderCardTitleRow({
@@ -333,7 +357,7 @@ function WorkOrderCardStatusRow({
   failedLabel,
   creditLabel,
   cardPullRequest,
-  hasAgentQuestion,
+  agentChip,
   showPullRequestMerge,
   mergeConfidenceChecks,
 }: {
@@ -344,18 +368,19 @@ function WorkOrderCardStatusRow({
   failedLabel?: string;
   creditLabel?: string;
   cardPullRequest: ReturnType<typeof selectWorkOrderCardPullRequest>;
-  hasAgentQuestion: boolean;
+  agentChip?: "question" | "working";
   showPullRequestMerge?: boolean;
   mergeConfidenceChecks?: { key?: string; score?: number }[];
 }) {
   const showCredit = Boolean(creditLabel) && !reasons.includes("failed");
-  if (reasons.length === 0 && !cardPullRequest && !hasAgentQuestion && !showCredit) {
+  if (reasons.length === 0 && !cardPullRequest && !agentChip && !showCredit) {
     return null;
   }
 
   return (
     <div className="mt-px flex min-w-0 flex-wrap items-center gap-1">
-      {hasAgentQuestion ? <WorkOrderAgentQuestionChip entryId={entryId} /> : null}
+      {agentChip === "question" ? <WorkOrderAgentQuestionChip entryId={entryId} /> : null}
+      {agentChip === "working" ? <WorkOrderAssistantWorkingChip entryId={entryId} /> : null}
       {cardPullRequest ? (
         <>
           <WorkOrderPullRequestChip pullRequest={cardPullRequest.pullRequest} extraCount={cardPullRequest.extraCount} />

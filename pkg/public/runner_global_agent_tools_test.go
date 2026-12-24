@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,10 +12,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/blob"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -160,16 +165,191 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderArtifactTypeMarkdown, artifacts[0].Type)
 }
 
+func TestClosedTaskListsArtifactsUntilItIsArchived(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	_, err := order.Close(db, models.FactoryWorkOrderResultManualRejected, &r.User)
+	require.NoError(t, err)
+	// Close cancels the task's runs, and a cancelled run loses its token. A
+	// run that the closed task starts later, such as a Done automation, still
+	// reads the artifacts.
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", ctx.RunID).
+		Update("state", models.CanvasRunStateStarted).Error)
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).
+		Update("state", models.CanvasNodeExecutionStateStarted).Error)
+
+	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts", "")
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+
+	require.NoError(t, db.Model(order).Update("result", models.FactoryWorkOrderResultArchived).Error)
+	archived := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts", "")
+	assert.Equal(t, http.StatusConflict, archived.Code, archived.Body.String())
+	assert.Contains(t, archived.Body.String(), "Task is archived")
+}
+
+func TestRunnerMarkdownSpecKeyStoresPlanName(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan","key":"spec:build"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+	assert.Contains(t, stored.Body.String(), `"title":"plan.md"`)
+
+	artifacts, err := order.ListArtifacts(database.DB(t.Context()))
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Contains(t, string(artifacts[0].Data), "plan.md")
+}
+
+func TestRunnerMarkdownSpecKeyPublishesPlanReady(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "plan-actor", PayloadHash: "hash", Status: "accepted", ActingUserID: &r.User,
+	})
+	require.NoError(t, err)
+	require.NoError(t, request.BindRun(db, ctx.RunID, "accepted", nil))
+
+	var notice messages.FactoryWorkOrderNotificationMessage
+	published := 0
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	restore := messages.SetWorkOrderNotificationPublisherForTest(func(message messages.FactoryWorkOrderNotificationMessage) error {
+		if message.EventType == factoryevents.EventTypeOrderPlanReady {
+			published++
+			notice = message
+		}
+		return nil
+	})
+	t.Cleanup(restore)
+
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan","key":"`+key+`"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+	assert.Equal(t, 1, published)
+	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, notice.EventType)
+	assert.Equal(t, order.ID.String(), notice.OrderID)
+	assert.Equal(t, r.User.String(), notice.SessionStarterUserID)
+
+	again := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Plan again","key":"`+key+`"}`)
+	require.Equal(t, http.StatusOK, again.Code, again.Body.String())
+	assert.Equal(t, 1, published)
+
+	require.NoError(t, db.Model(&models.FactoryWorkOrderArtifactVersion{}).
+		Where("work_order_id = ?", order.ID).
+		Update("run_id", uuid.New()).Error)
+	revised := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# Revised plan","key":"`+key+`"}`)
+	require.Equal(t, http.StatusOK, revised.Code, revised.Body.String())
+	assert.Equal(t, 2, published)
+}
+
+func TestRunnerMarkdownSpecKeyResolvesTaskSpec(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	body := "# Retry refunds. Stop double charges."
+	stored := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"`+body+`","key":"`+key+`"}`)
+	require.Equal(t, http.StatusCreated, stored.Code, stored.Body.String())
+
+	artifact, err := order.FindArtifactByKey(db, key)
+	require.NoError(t, err)
+	require.NotNil(t, artifact.Key)
+	assert.Equal(t, key, *artifact.Key)
+
+	root, err := models.FindRootEventForRun(db, ctx.RunID)
+	require.NoError(t, err)
+	canvasID, err := uuid.Parse(ctx.WorkflowID)
+	require.NoError(t, err)
+	spec, err := contexts.NewNodeConfigurationBuilder(db, canvasID).
+		WithRootEvent(&root.ID).
+		ResolveExpression(`task().spec`)
+	require.NoError(t, err)
+	assert.Equal(t, body, spec)
+}
+
+func TestRunnerMarkdownConflictWithholdsUnverifiedPlan(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	artifact, _, err := order.UpsertArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: key, Data: map[string]any{"body": "unverified historical plan"},
+	})
+	require.NoError(t, err)
+	response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", `{"body":"# New plan","key":"`+key+`","base_version":0}`)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), artifact.ID.String())
+	assert.Contains(t, response.Body.String(), `"version":`)
+	assert.NotContains(t, response.Body.String(), "unverified historical plan")
+}
+
+func TestRunnerPlanKeepsOnlyAuthorizedAttachmentReferences(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	t.Setenv("BASE_URL", "http://files.test")
+	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	createFile := func(orderID uuid.UUID, name string) uuid.UUID {
+		file, err := models.CreatePendingFile(db, models.CreateFileParams{
+			Scope: blob.ScopeTask, OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: orderID,
+			CreatedByID: r.User, Filename: name, ContentType: "image/png",
+		})
+		require.NoError(t, err)
+		require.NoError(t, file.MarkReady(db, 100, ""))
+		return file.ID
+	}
+	descriptionFile := createFile(order.ID, "description.png")
+	inlineFile := createFile(order.ID, "inline.png")
+	other, err := factory.CreateWorkOrder(db, "Other task", "", nil, nil, nil)
+	require.NoError(t, err)
+	foreign := createFile(other.ID, "foreign.png")
+	require.NoError(t, db.Model(order).Update("description", fmt.Sprintf("![Description](%s)", blob.FileRef(descriptionFile))).Error)
+	inlineURL, err := blob.FileAccessURL(inlineFile, time.Minute, []byte("test"))
+	require.NoError(t, err)
+	foreignURL, err := blob.FileAccessURL(foreign, time.Minute, []byte("test"))
+	require.NoError(t, err)
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	input, err := json.Marshal(map[string]string{"key": key, "body": fmt.Sprintf("# Plan\n\n![Inline](%s)\n\n![Foreign](%s)", inlineURL, foreignURL)})
+	require.NoError(t, err)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	response := runnerRequest(t, server, http.MethodPost, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), "/api/v1/runner/task/markdown", string(input))
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	plan, err := order.PlanningSpecBody(db)
+	require.NoError(t, err)
+	assert.Contains(t, plan, blob.FileRef(inlineFile))
+	assert.Contains(t, plan, blob.FileRef(descriptionFile))
+	assert.NotContains(t, plan, foreign.String())
+	assert.NotContains(t, plan, "sp_file=1")
+}
+
 func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
-	token := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
+	token := bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, planningToken))
 
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/links", `{"url":"https://design.example","title":"Design","key":"design"}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/checks",
-		`{"checks":[{"key":"scope","name":"Scope","score":3,"max_score":5,"level":"caution","reason":"Two services change."}]}`)
+		`{"checks":[{"key":"scope","name":"Scope","score":3,"max_score":5,"level":"caution","reason":"Two services use fixture-provider-credential."}]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	db := database.DB(t.Context())
@@ -182,6 +362,8 @@ func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, checks, 1)
 	assert.Equal(t, models.FactoryWorkOrderCheckSourceAgent, checks[0].Source)
+	assert.Contains(t, checks[0].Summary, "[REDACTED]")
+	assert.NotContains(t, checks[0].Summary, "fixture-provider-credential")
 }
 
 func runnerTokenWithScopes(t *testing.T, token string, scopes ...runner.RunnerToolScope) string {

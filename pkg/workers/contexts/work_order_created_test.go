@@ -232,6 +232,59 @@ func TestEmitWorkOrderCreatedSkipsBacklogWhenPlanningOff(t *testing.T) {
 	require.Len(t, customEvents, 1)
 }
 
+func TestEmitWorkOrderCreatedSkipsTheAssistantCanvas(t *testing.T) {
+	r := support.Setup(t)
+	db := database.Conn()
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+
+	assistant, _ := support.CreateCanvas(
+		t,
+		r.Organization.ID,
+		r.User,
+		[]models.CanvasNode{{
+			NodeID: "on-task",
+			Name:   "On Task",
+			Type:   models.NodeTypeTrigger,
+			Ref: datatypes.NewJSONType(models.NodeRef{
+				Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName},
+			}),
+		}},
+		nil,
+	)
+	require.NoError(t, db.Model(assistant).Update("factory_id", factoryModel.ID).Error)
+	require.NoError(t, db.Model(factoryModel).Update("assistant_canvas_id", assistant.ID).Error)
+	factoryModel.AssistantCanvasID = &assistant.ID
+
+	other, _ := support.CreateCanvas(
+		t,
+		r.Organization.ID,
+		r.User,
+		[]models.CanvasNode{{
+			NodeID: "on-work-order",
+			Type:   models.NodeTypeTrigger,
+			Ref: datatypes.NewJSONType(models.NodeRef{
+				Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName},
+			}),
+		}},
+		nil,
+	)
+	require.NoError(t, db.Model(other).Update("factory_id", factoryModel.ID).Error)
+
+	order, err := factoryModel.CreateWorkOrder(db, "Do not wake the assistant", "A ticket", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = emitWorkOrderCreated(db, factoryModel, order, uuid.Nil, nil, false)
+	require.NoError(t, err)
+
+	assistantEvents, err := models.ListCanvasEvents(db, assistant.ID, "on-task", 10, nil)
+	require.NoError(t, err)
+	assert.Empty(t, assistantEvents)
+
+	otherEvents, err := models.ListCanvasEvents(db, other.ID, "on-work-order", 10, nil)
+	require.NoError(t, err)
+	require.Len(t, otherEvents, 1)
+}
+
 func TestCreateWorkOrderEventsOnCanvasStartsBacklogWhenPlanningOff(t *testing.T) {
 	r := support.Setup(t)
 	db := database.Conn()
