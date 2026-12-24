@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
 import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
+import { useWorkspaceWebsocket } from "@/hooks/useWorkspaceWebsocket";
 import { FactoryConfigurationSyncError } from "../../components/FactoryConfigurationSyncError";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { IntegrationsBasePathProvider } from "@/lib/integrationSettingsPaths";
@@ -110,10 +111,10 @@ function FactorySettingsLayoutContent({
   useFactoriesThemeClass();
   useFactorySettingsSectionScroll();
   const isMobile = useIsMobile();
-  const showMobileBottomBar = isMobile;
   const { pathname } = useLocation();
   const { data: describedFactory, isLoading, error } = useFactory(organizationId, factoryId);
   const describedWorkspace = describedFactory ?? factories.find((item) => item.id === factoryId);
+  useWorkspaceWebsocket(organizationId, factoryId);
   const configurationSource = useWorkspaceConfigurationStatus(organizationId, factoryId, describedWorkspace);
   const factory = useMemo(
     () =>
@@ -184,15 +185,13 @@ function FactorySettingsLayoutContent({
             <PinnedPhoneShell testId="factory-settings-layout">
               {isSettingsIndex ? null : <MobileSettingsBar href={settingsIndexPath} />}
               {main}
-              {showMobileBottomBar ? (
-                <MobileSettingsBottomBar
-                  organizationId={organizationId}
-                  factoryId={factoryId}
-                  routeSegment={factoryKey}
-                  factory={factory}
-                  factories={factories}
-                />
-              ) : null}
+              <MobileSettingsBottomBar
+                organizationId={organizationId}
+                factoryId={factoryId}
+                routeSegment={factoryKey}
+                factory={factory}
+                factories={factories}
+              />
             </PinnedPhoneShell>
           ) : (
             <div className="flex h-screen w-full bg-background text-foreground" data-testid="factory-settings-layout">

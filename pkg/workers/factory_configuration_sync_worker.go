@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -89,6 +90,7 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 	ctx, cancel := context.WithTimeout(parent, factoryConfigurationSyncTimeout)
 	defer cancel()
 	logger := w.logger.WithField("factory_id", claim.Source.FactoryID).WithField("attempt_id", claim.Attempt.ID)
+	messages.PublishFactoryConfigurationSourceUpdated(claim.Source.FactoryID)
 	commit, bundle, err := w.load(ctx, claim)
 	if parent.Err() != nil {
 		return
@@ -123,7 +125,10 @@ func (w *FactoryConfigurationSyncWorker) processClaim(parent context.Context, cl
 	}
 	recordContext, stop := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer stop()
-	if failErr := claim.Fail(database.DB(recordContext), commit, datatypes.JSON(encoded), retryAt, time.Now()); failErr != nil && !errors.Is(failErr, models.ErrFactoryConfigurationClaimExpired) {
+	failErr := claim.Fail(database.DB(recordContext), commit, datatypes.JSON(encoded), retryAt, time.Now())
+	if failErr == nil {
+		messages.PublishFactoryConfigurationSourceUpdated(claim.Source.FactoryID)
+	} else if !errors.Is(failErr, models.ErrFactoryConfigurationClaimExpired) {
 		logger.WithError(failErr).Error("failed to record workspace configuration failure")
 	}
 	if code, _, ok := grpcerrors.HandlerStatus(err); ok && code == codes.Internal {
