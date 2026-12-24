@@ -104,6 +104,62 @@ type ComputeUsageEventInput struct {
 	IdempotencyKey  string
 }
 
+type ModelUsageFilters struct {
+	OrganizationID  *uuid.UUID
+	RunID           *uuid.UUID
+	NodeExecutionID *uuid.UUID
+	Provider        *string
+	Model           *string
+	FundingSource   *string
+}
+
+type ModelUsagePosition struct {
+	OccurredAt time.Time
+	ID         uuid.UUID
+}
+
+// ListModelUsageEvents reads recorded model events in descending keyset order.
+func ListModelUsageEvents(tx *gorm.DB, filters ModelUsageFilters, from, to time.Time, after *ModelUsagePosition, limit int) ([]WorkspaceUsageEvent, error) {
+	query := tx.Model(&WorkspaceUsageEvent{}).
+		Select(`id, organization_id, factory_id, canvas_run_id, node_execution_id, occurred_at, created_at,
+			provider, model, funding_source, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+			reasoning_tokens, total_tokens, currency, provider_cost_micros, cost_micros, price_book_version`).
+		// Use the constant predicate so PostgreSQL can use the partial index with a generic plan.
+		Where("usage_kind = 'model' AND occurred_at >= ? AND occurred_at < ?", usageTimestampCeiling(from), usageTimestampCeiling(to))
+	if filters.OrganizationID != nil {
+		query = query.Where("organization_id = ?", *filters.OrganizationID)
+	}
+	if filters.RunID != nil {
+		query = query.Where("canvas_run_id = ?", *filters.RunID)
+	}
+	if filters.NodeExecutionID != nil {
+		query = query.Where("node_execution_id = ?", *filters.NodeExecutionID)
+	}
+	if filters.Provider != nil {
+		query = query.Where("provider = ?", *filters.Provider)
+	}
+	if filters.Model != nil {
+		query = query.Where("model = ?", *filters.Model)
+	}
+	if filters.FundingSource != nil {
+		query = query.Where("funding_source = ?", *filters.FundingSource)
+	}
+	if after != nil {
+		query = query.Where("(occurred_at, id) < (?, ?)", after.OccurredAt, after.ID)
+	}
+	var events []WorkspaceUsageEvent
+	err := query.Order("occurred_at DESC, id DESC").Limit(limit).Find(&events).Error
+	return events, err
+}
+
+// PostgreSQL stores microseconds. Round each bound up to preserve [from, to).
+func usageTimestampCeiling(t time.Time) time.Time {
+	if t.Nanosecond()%1000 == 0 {
+		return t
+	}
+	return t.Truncate(time.Microsecond).Add(time.Microsecond)
+}
+
 // RecordUsage inserts one factory-linked model-usage row and copies ledger
 // totals into the line-step cache when the run belongs to a line execution.
 // Factory canvases without a line step (Backlog analysis, PR feedback)
