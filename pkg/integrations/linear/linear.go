@@ -58,7 +58,9 @@ func init() {
 type Linear struct{}
 
 type Metadata struct {
-	State                *string `json:"state,omitempty" mapstructure:"state,omitempty"`
+	State                *string `json:"linearOAuthState,omitempty" mapstructure:"linearOAuthState"`
+	OAuthAccountID       string  `json:"oauthAccountId,omitempty" mapstructure:"oauthAccountId"`
+	OAuthSessionID       string  `json:"oauthSessionId,omitempty" mapstructure:"oauthSessionId"`
 	User                 *User   `json:"user,omitempty" mapstructure:"user,omitempty"`
 	Teams                []Team  `json:"teams" mapstructure:"teams"`
 	Organization         string  `json:"organization,omitempty" mapstructure:"organization,omitempty"`
@@ -266,16 +268,21 @@ func appCreateURL(baseURL, callbackURL string) string {
 }
 
 func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callbackURL string) error {
+	if ctx.LinearOAuthSession == nil {
+		ctx.Integration.Error("Authorize the Linear connection in integration settings.")
+		return nil
+	}
+
 	metadata := readMetadata(ctx.Integration)
 	rememberSetupReturnPath(ctx, &metadata)
 
-	if metadata.State == nil {
-		state, err := crypto.Base64String(32)
-		if err != nil {
-			return fmt.Errorf("failed to generate state: %v", err)
-		}
-		metadata.State = &state
+	state, err := crypto.Base64String(32)
+	if err != nil {
+		return fmt.Errorf("failed to generate state: %v", err)
 	}
+	metadata.State = &state
+	metadata.OAuthAccountID = ctx.LinearOAuthSession.AccountID
+	metadata.OAuthSessionID = ctx.LinearOAuthSession.SessionID
 	metadata.HostedOAuth = app.Hosted
 	scopes := OAuthScopes(ctx.Integration)
 	metadata.OAuthScopes = scopes
@@ -289,7 +296,7 @@ func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callba
 		url.QueryEscape(clientID),
 		url.QueryEscape(callbackURL),
 		url.QueryEscape(scopes),
-		url.QueryEscape(*metadata.State),
+		url.QueryEscape(state),
 	)
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
@@ -594,10 +601,7 @@ func (l *Linear) HandleRequest(ctx core.HTTPRequestContext) {
 
 	metadata := readMetadata(ctx.Integration)
 	app := resolveOAuthApp(ctx.Integration)
-	if metadata.HostedOAuth {
-		app.Hosted = true
-	}
-	if !app.configured() {
+	if !app.configured() || metadata.HostedOAuth != app.Hosted {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -609,7 +613,7 @@ func (l *Linear) HandleRequest(ctx core.HTTPRequestContext) {
 
 	settingsURL := fmt.Sprintf("%s/%s/settings/integrations/%s", ctx.BaseURL, ctx.OrganizationID, ctx.Integration.ID())
 	redirectURL := callbackRedirectURL(ctx, settingsURL)
-	redirectURI := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), app.Hosted && metadata.HostedOAuth)
+	redirectURI := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), metadata.HostedOAuth)
 
 	auth := NewAuth(ctx.HTTP)
 	tokenResponse, err := auth.HandleCallback(ctx.Request, app.ClientID, app.ClientSecret, expectedState, redirectURI)

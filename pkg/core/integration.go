@@ -167,15 +167,21 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
-	Logger          *logrus.Entry
-	Configuration   any
-	BaseURL         string
-	WebhooksBaseURL string
-	OrganizationID  string
-	ActorUserID     string
-	HTTP            HTTPContext
-	Integration     IntegrationContext
-	OIDC            oidc.Provider
+	Logger             *logrus.Entry
+	Configuration      any
+	BaseURL            string
+	WebhooksBaseURL    string
+	OrganizationID     string
+	ActorUserID        string
+	LinearOAuthSession *BrowserSessionBinding
+	HTTP               HTTPContext
+	Integration        IntegrationContext
+	OIDC               oidc.Provider
+}
+
+type BrowserSessionBinding struct {
+	AccountID string
+	SessionID string
 }
 
 type IntegrationCleanupContext struct {

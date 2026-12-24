@@ -120,7 +120,8 @@ func CreateIntegration(
 	}
 
 	newIntegration := models.NewIntegration(integrationID, org, integrationName, name, configuration)
-	if !requiresVerifiedAPIKey(integrationName) {
+	// Publish a new Linear connection together with its first browser action.
+	if integrationName != "linear" && !requiresVerifiedAPIKey(integrationName) {
 		newIntegration, err = models.CreateIntegration(integrationID, org, integrationName, name, configuration)
 		if err != nil {
 			integrationLogger.WithError(err).Error("failed to create integration")
@@ -190,7 +191,7 @@ func setupIntegration(ctx context.Context, registry *registry.Registry, setupPro
 		return nil, grpcerrors.Internal(err, "failed to setup integration next setup step")
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, newIntegration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -224,15 +225,16 @@ func syncIntegration(
 
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
 	syncErr := integrationImpl.Sync(core.SyncContext{
-		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            registry.HTTPContext().ForRequest(ctx),
-		Integration:     integrationCtx,
-		Configuration:   newIntegration.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     actorUserID,
-		OIDC:            oidcProvider,
+		Logger:             logging.ForIntegration(*newIntegration),
+		HTTP:               registry.HTTPContext().ForRequest(ctx),
+		Integration:        integrationCtx,
+		Configuration:      newIntegration.Configuration.Data(),
+		BaseURL:            baseURL,
+		WebhooksBaseURL:    webhooksBaseURL,
+		OrganizationID:     orgID,
+		ActorUserID:        actorUserID,
+		LinearOAuthSession: linearOAuthWriter(ctx, newIntegration),
+		OIDC:               oidcProvider,
 	})
 	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
 		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
@@ -252,7 +254,7 @@ func syncIntegration(
 		}
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, newIntegration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -262,7 +264,7 @@ func syncIntegration(
 	}, nil
 }
 
-func serializeIntegration(registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
+func serializeIntegration(ctx context.Context, registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
 		return nil, err
@@ -277,6 +279,15 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	}
 
 	metadataMap := instance.Metadata.Data()
+	if instance.AppName == "linear" {
+		metadataMap = maps.Clone(metadataMap)
+		delete(metadataMap, "state")
+		delete(metadataMap, "linearOAuthState")
+		delete(metadataMap, "oauthAccountId")
+		delete(metadataMap, "oauthSessionId")
+		delete(metadataMap, "linearOAuthClaim")
+		delete(metadataMap, "setupReturnPath")
+	}
 	if metadataMap == nil {
 		metadataMap = map[string]any{}
 	}
@@ -305,7 +316,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		},
 	}
 
-	if instance.BrowserAction != nil {
+	if instance.BrowserAction != nil && canShareBrowserAction(ctx, instance) {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
 			OpenInNewTab: browserAction.OpenInNewTab,
