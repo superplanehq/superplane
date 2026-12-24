@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it } from "bun:test";
 
+import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 
 import { factoryRouteSegment, factorySettingsWorkspaceGeneralPath } from "../lib/factoryPagePaths";
@@ -141,6 +142,31 @@ describe("FactoriesHarness tasks", () => {
     expect(await screen.findByRole("link", { name: "Board", current: "page" })).toBeVisible();
     expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+  });
+
+  it("hides Metrics and denies direct access to workspace members without task read permission", async () => {
+    const withoutTaskRead = async (response: Response, request: Request) => {
+      if (new URL(request.url).pathname !== "/api/v1/me") return response;
+      const { user }: MeMeResponse = await response.json();
+      const permissions = user?.permissions?.filter(
+        ({ resource, action }) => resource !== "work_orders" || action !== "read",
+      );
+      return Response.json({ user: { ...user, permissions } });
+    };
+    client.interceptors.response.use(withoutTaskRead);
+    try {
+      render(
+        <FactoriesHarness
+          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
+          experimentalFeatures={["factory_metrics"]}
+        />,
+      );
+      expect(await screen.findByTestId("permission-denied-page")).toHaveTextContent("work_orders.read");
+      expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
+      expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+    } finally {
+      client.interceptors.response.eject(withoutTaskRead);
+    }
   });
 
   it("shows the Tasks board when Tasks opens from the factory sidebar", async () => {

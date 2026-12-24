@@ -18,6 +18,15 @@ import { factorySettingsPath, factoryVelocityPath } from "../lib/factoryPagePath
 import { MobileBottomBar } from "./MobileBottomBar";
 
 let metricsEnabled = false;
+let canReadTasks = true;
+vi.mock("@/contexts/usePermissions", () => ({
+  usePermissions: () => ({
+    isLoading: false,
+    hasPermission: (resource: string, action: string) =>
+      resource !== "work_orders" || action !== "read" || canReadTasks,
+  }),
+}));
+
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({ has: (id: string) => metricsEnabled && id === "factory_metrics" }),
 }));
@@ -74,6 +83,7 @@ function renderBar(initialPath: string) {
 describe("MobileBottomBar", () => {
   beforeEach(() => {
     metricsEnabled = false;
+    canReadTasks = true;
     window.localStorage.clear();
   });
 
@@ -87,6 +97,14 @@ describe("MobileBottomBar", () => {
       `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/metrics`,
     );
     expect(metrics).toHaveAttribute("aria-current", "page");
+  });
+
+  it("hides Metrics when the member cannot read tasks", () => {
+    metricsEnabled = true;
+    canReadTasks = false;
+    renderBar(factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
+    expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
   });
 
   it("keeps the current line when Board is opened again", async () => {

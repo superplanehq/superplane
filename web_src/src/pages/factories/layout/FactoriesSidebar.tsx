@@ -36,6 +36,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
   const { canAct, hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { data: organization } = useOrganization(organizationId);
   const { has } = useExperimentalFeature(organizationId);
+  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const billing = useOrganizationBilling(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
@@ -64,7 +65,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
       <FactoriesSidebarNav
         organizationId={organizationId}
         factoryKey={factoryKey}
-        showMetrics={has(FEATURE_FACTORY_METRICS)}
+        showMetrics={showMetrics}
         showAgent={isWorkspaceAgentNavVisible({
           permissionsLoading,
           canReadFactories: hasPermission("factories", "read"),

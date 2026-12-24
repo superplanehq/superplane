@@ -1,3 +1,4 @@
+import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,8 @@ function isActivePath(pathname: string, target: string): boolean {
 export function MobileBottomBar() {
   const { organizationId, routeSegment } = useFactoriesLayout();
   const { has } = useExperimentalFeature(organizationId);
+  const { hasPermission, isLoading: permissionsLoading } = usePermissions();
+  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
   const { pathname } = useLocation();
 
   const boardHref = factoryHomePath(organizationId, routeSegment);
@@ -53,7 +56,7 @@ export function MobileBottomBar() {
       >
         <Gauge className="size-5" aria-hidden />
       </BottomTab>
-      {has(FEATURE_FACTORY_METRICS) ? (
+      {showMetrics ? (
         <BottomTab
           href={metricsHref}
           label={MOBILE_BOTTOM_BAR_COPY.metrics}
