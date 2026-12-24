@@ -95,13 +95,12 @@ func TestOpenTaskPullRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	fake := &fakeTaskPullRequestGitHub{defaultBranch: "trunk", open: map[string][]*github.PullRequest{}}
-	original := newTaskPullRequestGitHubAPI
-	newTaskPullRequestGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (taskPullRequestGitHubAPI, error) {
+	publisher := NewTaskPullRequestPublisher()
+	publisher.GitHub = func(*gorm.DB, IntakeDependencies, *models.Factory) (TaskPullRequestGitHubAPI, error) {
 		return fake, nil
 	}
-	t.Cleanup(func() { newTaskPullRequestGitHubAPI = original })
 	open := func(input TaskPullRequestInput) (*models.FactoryPullRequest, error) {
-		return OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, input)
+		return publisher.OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, input)
 	}
 
 	t.Run("opens the pull request on the task branch with the task footer", func(t *testing.T) {
@@ -165,7 +164,7 @@ func TestOpenTaskPullRequest(t *testing.T) {
 	t.Run("does not edit the pull request of another task", func(t *testing.T) {
 		other, err := factory.CreateWorkOrder(db, "Other", "", &r.User, nil, nil)
 		require.NoError(t, err)
-		_, err = OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, other, TaskPullRequestInput{
+		_, err = publisher.OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, other, TaskPullRequestInput{
 			Repository: "acme/api", Head: "other-feature", Title: "Other task change",
 		})
 		require.NoError(t, err)
@@ -180,7 +179,7 @@ func TestOpenTaskPullRequest(t *testing.T) {
 	t.Run("stops waiting for GitHub after the deadline", func(t *testing.T) {
 		timeout := taskPullRequestHostTimeout
 		taskPullRequestHostTimeout = 20 * time.Millisecond
-		newTaskPullRequestGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (taskPullRequestGitHubAPI, error) {
+		publisher.GitHub = func(*gorm.DB, IntakeDependencies, *models.Factory) (TaskPullRequestGitHubAPI, error) {
 			return stalledTaskPullRequestGitHub{fake}, nil
 		}
 		t.Cleanup(func() { taskPullRequestHostTimeout = timeout })
@@ -299,7 +298,7 @@ func TestOpenTaskPullRequestInBitbucket(t *testing.T) {
 	fake := &fakeTaskPullRequestBitbucket{mainBranch: "trunk", open: map[string][]map[string]any{}}
 	installTaskPullRequestBitbucket(t, fake)
 	open := func(input TaskPullRequestInput) (*models.FactoryPullRequest, error) {
-		return OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, input)
+		return NewTaskPullRequestPublisher().OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, input)
 	}
 
 	t.Run("opens the pull request on the task branch with the task footer", func(t *testing.T) {
@@ -356,7 +355,7 @@ func TestOpenTaskPullRequestInBitbucket(t *testing.T) {
 	t.Run("does not update the pull request of another task", func(t *testing.T) {
 		other, err := factory.CreateWorkOrder(db, "Other", "", &r.User, nil, nil)
 		require.NoError(t, err)
-		_, err = OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, other, TaskPullRequestInput{
+		_, err = NewTaskPullRequestPublisher().OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, other, TaskPullRequestInput{
 			Repository: "acme/api", Head: "other-feature", Title: "Other task change",
 		})
 		require.NoError(t, err)
@@ -393,7 +392,7 @@ func TestOpenTaskPullRequestInBitbucketByDefault(t *testing.T) {
 	fake := &fakeTaskPullRequestBitbucket{mainBranch: "trunk", open: map[string][]map[string]any{}}
 	installTaskPullRequestBitbucket(t, fake)
 
-	pullRequest, err := OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, TaskPullRequestInput{
+	pullRequest, err := NewTaskPullRequestPublisher().OpenTaskPullRequest(context.Background(), IntakeDependencies{}, "http://app.test", factory, order, TaskPullRequestInput{
 		Repository: "acme/web", Head: "feature", Title: "Change the web app",
 	})
 

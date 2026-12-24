@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -143,13 +144,17 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 	}
 	deliveryKey := linear.DeliveryKey(body)
 	if event.ResourceType == linear.AttachmentResourceType {
-		r = s.prepareLinearAppAttachment(r, integration, event, ready, deliveryKey)
+		webhookIDs := make([]uuid.UUID, 0, len(ready))
+		for _, subscription := range ready {
+			webhookIDs = append(webhookIDs, subscription.webhook.ID)
+		}
+		r = s.prepareLinearAttachment(r, integration, event, webhookIDs, deliveryKey)
 	}
 
 	status := http.StatusOK
 	for i := range ready {
 		webhook := ready[i].webhook
-		code, err := s.admitLinearAppDelivery(r, integration, &webhook, body, deliveryKey)
+		code, err := s.admitLinearDelivery(r, integration, &webhook, body, deliveryKey)
 		if err != nil {
 			log.WithError(err).WithField("webhook_id", webhook.ID.String()).Error("failed to admit Linear webhook delivery")
 		}
@@ -165,14 +170,14 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 	return status
 }
 
-func (s *Server) prepareLinearAppAttachment(r *http.Request, integration *models.Integration, event linear.AppEvent, subscriptions []linearAppSubscription, deliveryKey string) *http.Request {
+func (s *Server) prepareLinearAttachment(r *http.Request, integration *models.Integration, event linear.AppEvent, webhookIDs []uuid.UUID, deliveryKey string) *http.Request {
 	if !event.NeedsAttachmentIssue() || event.Action == "" || r.Header.Get(linear.EventHeader) != linear.AttachmentResourceType {
 		return r.WithContext(event.AttachmentContext(r.Context()))
 	}
 
 	db := database.DB(r.Context())
 	// The precheck only controls enrichment. Admission still checks duplicates under the lock.
-	needed, err := linearAttachmentEnrichmentNeeded(db, subscriptions, deliveryKey, event.Action)
+	needed, err := linearAttachmentEnrichmentNeeded(db, webhookIDs, deliveryKey, event.Action)
 	if err == nil && needed {
 		integrationContext := contexts.NewIntegrationContext(db, nil, integration, s.encryptor, s.registry, nil)
 		event, err = event.ResolveAttachmentIssue(s.registry.HTTPContext(), integrationContext)
@@ -183,10 +188,9 @@ func (s *Server) prepareLinearAppAttachment(r *http.Request, integration *models
 	return r.WithContext(event.AttachmentContext(r.Context()))
 }
 
-func linearAttachmentEnrichmentNeeded(db *gorm.DB, subscriptions []linearAppSubscription, deliveryKey, action string) (bool, error) {
+func linearAttachmentEnrichmentNeeded(db *gorm.DB, webhookIDs []uuid.UUID, deliveryKey, action string) (bool, error) {
 	attachmentTriggerName := (&linear.OnIssueAttachment{}).Name()
-	for _, subscription := range subscriptions {
-		webhookID := subscription.webhook.ID
+	for _, webhookID := range webhookIDs {
 		processed, err := models.LinearWebhookDeliveryProcessed(db, webhookID, deliveryKey)
 		if err != nil {
 			return false, fmt.Errorf("check Linear delivery for webhook %s: %w", webhookID, err)
@@ -220,9 +224,10 @@ func linearAttachmentEnrichmentNeeded(db *gorm.DB, subscriptions []linearAppSubs
 	return false, nil
 }
 
-func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Integration, webhook *models.Webhook, body []byte, deliveryKey string) (int, error) {
+func (s *Server) admitLinearDelivery(r *http.Request, integration *models.Integration, webhook *models.Webhook, body []byte, deliveryKey string) (int, error) {
 	receipt := newLinearWebhookReceipt(integration, webhook, r.Header, body, deliveryKey)
-	status := http.StatusInternalServerError
+	failureStatus := http.StatusInternalServerError
+	status := http.StatusOK
 	var newEvents []models.CanvasEvent
 	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := models.LockLinearWebhookDelivery(tx, webhook.ID, deliveryKey); err != nil {
@@ -242,7 +247,6 @@ func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Int
 			return fmt.Errorf("find active subscription nodes: %w", err)
 		}
 		receipt.SubscriptionCount = len(nodes)
-		track := &linearWebhookTrack{id: receiptID}
 		onNewEvents := func(events []models.CanvasEvent) {
 			newEvents = append(newEvents, events...)
 		}
@@ -250,28 +254,28 @@ func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Int
 			if node.Type != models.NodeTypeTrigger {
 				return fmt.Errorf("Linear subscription node %s is not a trigger", node.NodeID)
 			}
-			code, _, _, err := s.executeTriggerNode(tx, r, body, node, track, onNewEvents)
+			code, _, _, err := s.executeTriggerNode(tx, r, body, node, receiptID, onNewEvents)
 			if err != nil {
-				if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
-					status = code
+				if code >= http.StatusBadRequest {
+					failureStatus = code
 				}
-				storeWebhookServerError(r, webhook, node, status, err, integration.OrganizationID.String())
+				storeWebhookServerError(r, webhook, node, failureStatus, err, integration.OrganizationID.String())
 				return fmt.Errorf("run Linear trigger %s: %w", node.NodeID, err)
 			}
 		}
 		if len(nodes) == 0 {
-			return models.UpdateLinearWebhookReceiptResult(tx, receiptID, http.StatusNotFound, models.LinearWebhookOutcomeNoSubscription, 0)
+			status = http.StatusNotFound
 		}
-		return models.UpdateLinearWebhookReceiptResult(tx, receiptID, http.StatusOK, linearWebhookOutcome(http.StatusOK, len(newEvents)), len(nodes))
+		return models.UpdateLinearWebhookReceiptResult(tx, receiptID, status, linearWebhookOutcome(status, len(newEvents)), len(nodes))
 	})
 	if err != nil {
 		// The admission rolled back. Store diagnostics without claiming the delivery.
-		receipt.HTTPStatus = status
-		receipt.Outcome = linearWebhookOutcome(status, 0)
+		receipt.HTTPStatus = failureStatus
+		receipt.Outcome = linearWebhookOutcome(failureStatus, 0)
 		if _, receiptErr := models.CreateLinearWebhookReceipt(database.DB(context.WithoutCancel(r.Context())), receipt); receiptErr != nil {
 			log.WithError(receiptErr).WithField("webhook_id", webhook.ID.String()).Error("failed to store Linear webhook failure receipt")
 		}
-		return status, err
+		return failureStatus, err
 	}
 
 	for i := range newEvents {
@@ -279,5 +283,5 @@ func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Int
 			log.WithError(err).WithField("event_id", newEvents[i].ID).Warn("Linear webhook notification failed; the event router will poll it")
 		}
 	}
-	return http.StatusOK, nil
+	return status, nil
 }

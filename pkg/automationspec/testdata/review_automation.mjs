@@ -11,14 +11,12 @@ const dir = process.argv[2];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
-const checks = [], reviews = [], threads = [];
+const checkAdds = [], reviews = [], threads = [];
 const taskChecks = new Map();
 let deniedStatuses = 0;
 globalThis.sdk = { checks: {
-  add: result => {
-    checks.push(result);
-    for (const check of result.checks) taskChecks.set(check.key, check);
-  },
+  add: ({ checks }) => checkAdds.push(...checks),
+  remove: async ({ keys }) => ({ removed: keys.filter(key => taskChecks.delete(key)) }),
   list: () => ({ checks: [...taskChecks.values()] }),
 } };
 const repo = { id: 7, full_name: "example/test" };
@@ -57,7 +55,7 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "20m" : "10m"]);
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "40m" : "10m"]);
     const flag = name => args[args.indexOf(name) + 1];
     assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
@@ -66,6 +64,10 @@ function execute(bin, args, opts) {
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"]) assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
     if (mode === "advance") pr.head.sha = "d".repeat(40);
+    if (mode === "concurrent") {
+      reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: pr.head.sha },
+        body: `<!-- superplane-reviewer:v1 verification=${pr.head.sha} -->\n<!-- superplane-reviewer:v1 base=${pr.base.sha} -->` });
+    }
     if (mode === "malformed") return "No result";
     if (mode === "timeout") {
       const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
@@ -127,13 +129,6 @@ exports.ensureOpenCodeModelCatalog = () => "bundled";
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
 }
 
-function openFindings() {
-  return Object.fromEntries([...taskChecks.values()].flatMap(check => {
-    const match = check.reason.match(/Open findings: (\d+)\./);
-    return match ? [[check.key, Number(match[1])]] : [];
-  }));
-}
-
 pr.draft = true;
 await review();
 assert.equal(invocations, 0);
@@ -141,7 +136,7 @@ pr.draft = false;
 
 mode = "advance";
 await review();
-assert.equal(reviews.length + checks.length, 0);
+assert.equal(reviews.length, 0);
 pr.head.sha = head;
 mode = "lost";
 await assert.rejects(review());
@@ -156,9 +151,6 @@ mode = undefined;
 await review();
 assert.equal(reviews.length, 1);
 assert.equal(invocations, 2);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 3, "code-review-performance": 0,
-}, "a retry preserves finding categories");
 
 // Re-anchor a confirmed outdated finding. Keep a live finding without duplicating it.
 threads[0].isOutdated = true;
@@ -172,11 +164,10 @@ assert.equal(reviews.length, 2);
 assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 verification=/);
 assert.deepEqual(reviews[1].comments.map(c => c.line).sort(), [2, 6], "only the outdated and new findings get a comment");
 mode = undefined;
+const afterSecondSubmission = invocations;
 await review();
 assert.equal(reviews.length, 2);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 2, "code-review-performance": 1,
-}, "a retry includes the retained live finding and excludes the resolved finding");
+assert.equal(invocations, afterSecondSubmission);
 
 // Invalid inline positions fall back to the review body. Forks never autofix.
 pr.head.sha = "e".repeat(40);
@@ -191,9 +182,6 @@ await review();
 assert.equal(reviews.length, 3);
 assert.match(reviews[2].body, /^<!-- superplane-reviewer:v1 verification=/);
 assert.match(reviews[2].body, /finding=[a-z0-9-]+ priority=P1/);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 1, "code-review-correctness": 1, "code-review-security": 0, "code-review-performance": 0,
-}, "a retry also recovers findings published in the review body");
 
 pr.head.sha = "f".repeat(40);
 mode = "malformed";
@@ -213,13 +201,22 @@ assert.equal(reviews.at(-1).body.split("\n").slice(2).join("\n"),
   "**SuperPlane Review · RoboRev**\n\nNo actionable findings.");
 assert.equal(reviews.at(-1).comments, undefined);
 mode = undefined;
+// An earlier automation version could have left scores on this task.
+for (const key of ["code-review-confidence", "code-review-correctness", "code-review-security", "code-review-performance"]) {
+  taskChecks.set(key, { key, level: "critical" });
+}
+const unrelatedCheck = { key: "code-review-coverage", level: "positive" };
+taskChecks.set(unrelatedCheck.key, unrelatedCheck);
 await review();
 assert.equal(invocations, afterCleanSubmission, "a clean review is recovered after GitHub accepts it");
 assert.equal(reviews.length, 4);
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a retry removes only the legacy review checks");
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
+taskChecks.set("code-review-confidence", { key: "code-review-confidence", level: "critical" });
 await review();
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a new comparison also removes legacy review checks");
 const afterFirstCleanReview = invocations;
 await review();
 assert.equal(invocations, afterFirstCleanReview, "a clean review is reused with a read-only commit status token");
@@ -248,9 +245,9 @@ assert.equal(deniedStatuses, 0, "review completion does not need to update GitHu
 
 pr.head.sha = "5".repeat(40);
 mode = "timeout";
-const beforeTimeout = checks.length;
-await assert.rejects(review(), /RoboRev timed out after 20 minutes using opencode/);
-assert.equal(checks.length, beforeTimeout, "an incomplete review does not record a completed check");
+const beforeTimeout = reviews.length;
+await assert.rejects(review(), { message: "RoboRev timed out after 40 minutes using opencode." });
+assert.equal(reviews.length, beforeTimeout, "an incomplete review does not publish a GitHub review");
 mode = undefined;
 await review();
 assert.equal(invocations, afterRetarget + 2, "retry runs again after timeout");
@@ -282,35 +279,37 @@ mode = undefined;
 await review();
 assert.equal(invocations, before + 1, "the previous review does not cover the new base");
 assert.equal(reviews.length, beforeRetargetedFindings + 1);
-assert.equal(openFindings()["code-review-confidence"], 1, "recovery excludes findings from the old comparison");
+assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [2], "only the new comparison's finding gets a comment");
 
 // A second pull request can share both revisions and still needs its own result.
 number = "124";
 await review();
 assert.equal(reviews.length, beforeRetargetedFindings + 2);
 assert.equal(reviews.at(-1).number, "124");
-assert.match(taskChecks.get("code-review-confidence").reason, /PR #124 /);
+assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [2]);
 await review();
 number = "123";
 await review();
 assert.equal(invocations, before + 2, "a completed comparison for this pull request is reused");
 
-// A comparison with only existing threads must still restore its scores after a clean review.
+// A new comparison can confirm a finding without duplicating its existing thread.
 const reusedBase = "6".repeat(40);
 pr.base.sha = reusedBase;
 const beforeExistingThreads = threads.length;
 await review();
 assert.equal(threads.length, beforeExistingThreads, "existing threads are not duplicated");
-assert.equal(taskChecks.get("code-review-security").score, 1);
-pr.base.sha = "7".repeat(40);
-findings = [];
-await review();
-assert.equal(taskChecks.get("code-review-security").score, 5);
-
-pr.base.sha = reusedBase;
+assert.match(reviews.at(-1).body, /All actionable findings appear in earlier reviews\./);
+assert.match(reviews.at(-1).body, /result=[a-z0-9-]+ priority=P0 area=security/);
 const beforeReuse = { invocations, reviews: reviews.length };
 await review();
-assert.equal(invocations, beforeReuse.invocations, "returning to a completed comparison skips the model");
-assert.equal(reviews.length, beforeReuse.reviews, "returning to a completed comparison skips publication");
-assert.equal(taskChecks.get("code-review-security").score, 1, "the reused comparison restores its score");
-assert.equal(openFindings()["code-review-confidence"], 1);
+assert.equal(invocations, beforeReuse.invocations, "a completed comparison skips the model");
+assert.equal(reviews.length, beforeReuse.reviews, "a completed comparison skips publication");
+
+pr.base.sha = "7".repeat(40);
+findings = [];
+mode = "concurrent";
+await review();
+assert.equal(invocations, beforeReuse.invocations + 1);
+assert.equal(reviews.length, beforeReuse.reviews + 1, "only the concurrent run publishes a review");
+
+assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");

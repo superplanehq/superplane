@@ -114,9 +114,16 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 			assert.Empty(t, receipt.TaskIDs)
 			assert.Zero(t, receipt.SubscriptionCount)
 		}
+		receiptCount := len(linearReceipts(t, webhookID))
+		staleBody := linearIssueWebhookBody(t, time.Now().Add(-9*time.Hour).UnixMilli())
+		response = postLinearWebhook(server, webhookID, bytes.NewReader(staleBody), linearSignature(staleBody, linearReceiptTestSecret))
+		require.Equal(t, http.StatusForbidden, response.Code)
+		assert.Len(t, linearReceipts(t, webhookID), receiptCount)
 		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 0)
 		support.VerifyCanvasNodeEventsCount(t, otherCanvas, otherNode, 0)
 
+		response = postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
+		require.Equal(t, http.StatusOK, response.Code)
 		response = postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
 		require.Equal(t, http.StatusOK, response.Code)
 
@@ -154,6 +161,34 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 		assert.Equal(t, models.LinearWebhookOutcomeIgnored, receipt.Outcome)
 		assert.Equal(t, "ENG-142", receipt.IssueIdentifier)
 		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 0)
+	})
+
+	t.Run("rolls back a failed delivery and admits the retry", func(t *testing.T) {
+		webhookID, canvasID, nodeID := linearReceiptFixture(t, r, integration.ID, "create")
+		integration := r.Registry.Integrations["linear"]
+		r.Registry.Integrations["linear"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+			Triggers: []core.Trigger{impl.NewDummyTrigger(impl.DummyTriggerOptions{
+				Name: "linear.onIssue",
+				HandleWebhookFunc: func(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+					code, response, err := (&linear.OnIssue{}).HandleWebhook(ctx)
+					if err != nil {
+						return code, response, err
+					}
+					return http.StatusInternalServerError, nil, errors.New("admission failed after event emission")
+				},
+			})},
+		})
+		t.Cleanup(func() { r.Registry.Integrations["linear"] = integration })
+
+		response := postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
+		require.Equal(t, http.StatusInternalServerError, response.Code)
+		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 0)
+		assert.Equal(t, models.LinearWebhookOutcomeFailed, requireLinearReceipt(t, webhookID).Outcome)
+
+		r.Registry.Integrations["linear"] = integration
+		response = postLinearWebhook(server, webhookID, bytes.NewReader(body), signature)
+		require.Equal(t, http.StatusOK, response.Code)
+		support.VerifyCanvasNodeEventsCount(t, canvasID, nodeID, 1)
 	})
 
 	t.Run("leaves other integrations unchanged", func(t *testing.T) {

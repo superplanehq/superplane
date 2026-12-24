@@ -13,6 +13,10 @@ Manager. Fleet Manager must launch the instance with an SSM-capable IAM
 instance profile; the agent cannot register without one. With that profile,
 no SSH key is required.
 
+EC2 task isolation requires `bubblewrap` and `setpriv` from `util-linux`.
+Use an AMI from this template revision for the isolated runner release.
+See the [rollout handoff](../../../../pkg/fleets/ec2-task-egress-handoff.md).
+
 ## System logs
 
 Set `aws.cloudWatch.logGroupName` and allow the VM instance profile to write

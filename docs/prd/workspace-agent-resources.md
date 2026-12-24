@@ -194,8 +194,35 @@ headless and cannot open a login window.
 6. At task build, refresh the access token and inject
    `Authorization: Bearer`.
 
-Send RFC 8707 `resource=<canonical MCP URL>` on authorize and token
-requests.
+SuperPlane checks the protected resource before it discovers the authorization
+server. It sends the advertised resource unchanged in authorization, code
+exchange, and refresh requests (RFC 8707). If the metadata omits the resource,
+SuperPlane uses the configured MCP URL, including its query.
+
+The resource must use the same HTTPS origin as the MCP URL. SuperPlane compares
+escaped paths with case sensitivity and ignores a trailing slash. It rejects
+dot segments and percent-encoded slashes or dots. If the resource includes a
+query, it must match the MCP URL query exactly.
+
+SuperPlane allows a same-origin ancestor path for compatibility beyond RFC 9728's
+identical-resource rule. The origin itself can also match. A host shared by
+several tenants can advertise a common ancestor. Sibling paths and other origins
+cannot match.
+
+SuperPlane checks the binding again before code exchange, token reuse, and
+refresh. A grant with a missing or mismatched resource requires a new sign-in.
+Server-side OAuth POST requests follow only redirects that keep the method and
+stay on the original HTTPS origin. Tool requests must also stay within the
+advertised resource path and query.
+
+If the resource, token endpoint, or client ID changes at sign-in, SuperPlane
+deletes the old tokens. After it saves the new sign-in attempt, it tries to
+revoke the old refresh token through the previous HTTPS revocation endpoint.
+
+Deploy the SuperPlane application to API and execution-worker replicas. Old
+replicas use the previous behavior until they drain. No fleet runner release or
+configuration change is required. Agent runs keep tokens they already received
+until the tokens expire.
 
 If the vendor allowlists only Claude, Cursor, or Codex, fail Connect with
 a clear error. Keep header auth for vendors that also ship an API key.

@@ -1020,16 +1020,16 @@ func (b *NodeConfigurationBuilder) resolveAppPayload() (any, error) {
 		return nil, fmt.Errorf("app() could not resolve the current app: %w", err)
 	}
 
+	appURL, err := b.buildCanvasURL(canvas)
+	if err != nil {
+		return nil, fmt.Errorf("app() could not build the app URL: %w", err)
+	}
+
 	return map[string]any{
 		"id":          canvas.ID.String(),
 		"name":        canvas.Name,
 		"description": canvas.Description,
-		"url": fmt.Sprintf(
-			"%s/%s/apps/%s",
-			uiBaseURL(),
-			canvas.OrganizationID.String(),
-			canvas.ID.String(),
-		),
+		"url":         appURL,
 	}, nil
 }
 
@@ -1512,13 +1512,30 @@ func (b *NodeConfigurationBuilder) buildRunURL(run *models.CanvasRun) (string, e
 		return "", fmt.Errorf("run() could not resolve the organization for the run: %w", err)
 	}
 
-	return fmt.Sprintf(
-		"%s/%s/apps/%s?run=%s",
-		uiBaseURL(),
-		canvas.OrganizationID.String(),
-		b.workflowID.String(),
-		run.ID.String(),
-	), nil
+	appURL, err := b.buildCanvasURL(canvas)
+	if err != nil {
+		return "", fmt.Errorf("run() could not build the run URL: %w", err)
+	}
+
+	return appURL + "?run=" + run.ID.String(), nil
+}
+
+func (b *NodeConfigurationBuilder) buildCanvasURL(canvas *models.Canvas) (string, error) {
+	organizationURL := fmt.Sprintf("%s/%s", uiBaseURL(), canvas.OrganizationID)
+	if canvas.FactoryID == nil {
+		return fmt.Sprintf("%s/apps/%s", organizationURL, canvas.ID), nil
+	}
+
+	workspace, err := models.FindFactory(b.tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve workspace %s for app %s: %w", *canvas.FactoryID, canvas.ID, err)
+	}
+	segment := workspace.RouteSegment()
+	if segment == "" {
+		return "", fmt.Errorf("workspace %s for app %s has no route segment", workspace.ID, canvas.ID)
+	}
+
+	return fmt.Sprintf("%s/workspaces/%s/automations/%s", organizationURL, segment, canvas.ID), nil
 }
 
 func workOrderPermalink(order *models.FactoryWorkOrder, routeSegment string) string {

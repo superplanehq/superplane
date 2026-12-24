@@ -308,7 +308,8 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
+				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding &&
+					!factoryConfigurationReviewSourceChanged(current, automation) && !factoryConfigurationFeedbackCheckAvailabilityChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err

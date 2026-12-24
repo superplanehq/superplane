@@ -301,7 +301,7 @@ func (s *lifecycleSteps) compactLogs(id uuid.UUID, text string) {
 	require.NoError(s.t, err)
 	installationID, err := models.GetInstallationID(database.DB(s.t.Context()))
 	require.NoError(s.t, err)
-	compactor := workers.NewRunnerTaskLogCompactor(provider, s.store, installationID, time.Second, 0)
+	compactor := workers.NewRunnerTaskLogCompactor(provider, s.store, s.resource.Encryptor, installationID, time.Second, 0)
 	require.NoError(s.t, compactor.Process(s.t.Context()))
 	lifecycle, err := (&models.RunnerTask{ID: id}).FindLifecycle(database.DB(s.t.Context()))
 	require.NoError(s.t, err)
