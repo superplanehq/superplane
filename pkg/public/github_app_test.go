@@ -555,6 +555,27 @@ func TestApplyGitHubCatalogWebhook(t *testing.T) {
 	}
 }
 
+func TestGitHubCatalogReconcilesReusedRepositoryNames(t *testing.T) {
+	support.Setup(t)
+	db := database.DB(t.Context())
+	installation := &gh.Installation{ID: gh.Ptr(int64(101)), Account: &gh.User{ID: gh.Ptr(int64(301)), Login: gh.Ptr("acme")}}
+	add := func(id int64, name string) error {
+		return applyGitHubCatalogWebhook(db, &gh.InstallationRepositoriesEvent{
+			Installation: installation, Action: gh.Ptr("added"),
+			RepositoriesAdded: []*gh.Repository{{ID: gh.Ptr(id), FullName: gh.Ptr(name)}},
+		}, installation.GetID())
+	}
+	require.NoError(t, add(201, "acme/api"))
+	require.NoError(t, add(202, "acme/API"))
+	job, err := models.ClaimVCSProviderReconciliation(db, models.ProviderGitHub, time.Now().Add(time.Minute), time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	_, err = models.FindVCSProviderRepository(db, models.ProviderGitHub, 201)
+	require.NoError(t, err)
+	_, err = models.FindVCSProviderRepository(db, models.ProviderGitHub, 202)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
 func TestApplyGitHubCatalogWebhookRefreshesDefaultBranch(t *testing.T) {
 	support.Setup(t)
 	db := database.DB(t.Context())
