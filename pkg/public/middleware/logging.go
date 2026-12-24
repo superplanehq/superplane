@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
+	"github.com/superplanehq/superplane/pkg/utils"
 )
 
 const (
@@ -171,11 +172,7 @@ func durationMilliseconds(duration time.Duration) float64 {
 // ClientIP records the connection peer. Forwarding headers are caller-controlled
 // unless a deployment verifies the proxy; they are logged separately as hints.
 func ClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return utils.ConnectionPeerIP(r)
 }
 
 func untrustedForwardedIP(r *http.Request) string {
@@ -219,7 +216,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(sanitizeSentryRequest(requestForSentry(r)))
+		setSentryRequest(scope, r, false)
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -243,12 +240,7 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := requestForSentry(r)
-		if noted.OmitRequestBody {
-			request = requestWithoutBody(request)
-			scope.SetRequestBody(nil)
-		}
-		scope.SetRequest(sanitizeSentryRequest(request))
+		request := setSentryRequest(scope, r, noted.OmitRequestBody)
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
@@ -261,6 +253,20 @@ func captureHTTPError(r *http.Request, status int) {
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func setSentryRequest(scope *sentry.Scope, r *http.Request, omitRequestBody bool) *http.Request {
+	request := requestForSentry(r)
+	if omitRequestBody || isPasswordLogin(r) {
+		request = requestWithoutBody(request)
+		scope.SetRequestBody(nil)
+	}
+	scope.SetRequest(sanitizeSentryRequest(request))
+	return request
+}
+
+func isPasswordLogin(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/login"
 }
 
 func sanitizeSentryRequest(r *http.Request) *http.Request {
@@ -286,7 +292,7 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
-	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
+	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
 	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
@@ -301,7 +307,7 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.RawPath = ""
 	}
 	if redactQuery {
-		// These callback queries carry one-time codes.
+		// Login redirects can carry invitation tokens. Callbacks can carry one-time codes.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 	}

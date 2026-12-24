@@ -31,6 +31,15 @@ If an OAuth callback still includes `:8000`, paste the updated Compose file and
 restart `app`. Then set the provider callback to `https://your-domain` with no
 port.
 
+### Trusted proxy
+
+In the Coolify **Environment Variables** for SuperPlane, set `TRUSTED_PROXIES` to
+the ingress proxy IP address as seen by `app`. If more than one proxy forwards
+requests, use a comma-separated list of addresses or dedicated proxy-only CIDRs.
+Do not trust a range that also contains client or application containers.
+Redeploy `app` after you set the variable. If it is empty, clients behind the
+same proxy share one password sign-in limit per email address.
+
 ## Encryption key
 
 Coolify generates `SERVICE_REALBASE64_32_ENCRYPTION` (32 random bytes, Base64).
