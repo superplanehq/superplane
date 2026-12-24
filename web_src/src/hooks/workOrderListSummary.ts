@@ -82,6 +82,33 @@ export function isNewerTimestamp(current?: string, incoming?: string): boolean {
   return fraction(current) > fraction(incoming);
 }
 
+function workOrderComesBefore(order: FactoriesWorkOrderSummary, other: FactoriesWorkOrderSummary): boolean {
+  if (isNewerTimestamp(order.updatedAt, other.updatedAt)) return true;
+  if (isNewerTimestamp(other.updatedAt, order.updatedAt)) return false;
+  return (order.id ?? "") > (other.id ?? "");
+}
+
+export function insertIntoLabelFilteredPages(
+  pages: WorkOrdersPage[],
+  order: FactoriesWorkOrderSummary,
+  complete: boolean,
+): WorkOrdersPage[] {
+  for (const [index, page] of pages.entries()) {
+    const position = page.orders.findIndex((row) => workOrderComesBefore(order, row));
+    if (position !== -1) {
+      const orders = page.orders.slice();
+      orders.splice(position, 0, order);
+      const next = pages.slice();
+      next[index] = { ...page, orders };
+      return next;
+    }
+  }
+  // Inserting past the loaded tail can skip unseen rows by advancing the cursor.
+  // Partial boards already refetch when membership is unknown.
+  const last = pages.at(-1);
+  return complete && last ? [...pages.slice(0, -1), { ...last, orders: [...last.orders, order] }] : pages;
+}
+
 export function newerSnapshot(
   current: FactoriesWorkOrderSummary | undefined,
   candidate: FactoriesWorkOrderSummary | undefined,

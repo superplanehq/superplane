@@ -39,6 +39,7 @@ import {
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
 import {
+  insertIntoLabelFilteredPages,
   newerSnapshot,
   newestPageSnapshot,
   patchCachedWorkOrderList,
@@ -105,26 +106,22 @@ export function patchCachedWorkOrderPages(
   }
 
   const [first, ...rest] = data.pages;
+  const row = patchedWorkOrder({ id: latest.id ?? orderId }, latest);
   if (!first) {
     return {
       ...data,
-      pages: [{ orders: [patchedWorkOrder({ id: described.id ?? orderId }, described)], hasNextPage: false }],
+      pages: [{ orders: [row], hasNextPage: false }],
     };
   }
 
-  const totalDelta = loadedWorkOrderPagesAreComplete(data.pages) ? 1 : 0;
+  const complete = loadedWorkOrderPagesAreComplete(data.pages);
+  const pages = query.labelIds?.length
+    ? insertIntoLabelFilteredPages(data.pages, row, complete)
+    : [{ ...first, orders: [row, ...first.orders] }, ...rest];
+  if (pages === data.pages) return data;
   return {
     ...data,
-    pages: shiftPagesTotalCount(
-      [
-        {
-          ...first,
-          orders: [patchedWorkOrder({ id: described.id ?? orderId }, described), ...first.orders],
-        },
-        ...rest,
-      ],
-      totalDelta,
-    ),
+    pages: shiftPagesTotalCount(pages, complete ? 1 : 0),
   };
 }
 
