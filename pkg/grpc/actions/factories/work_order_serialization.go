@@ -106,6 +106,10 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	singleLine, err := loadWorkOrderBookendLine(db, factory, *order)
+	if err != nil {
+		return nil, err
+	}
 
 	// Recorded aliases use a fixed versioned id. Today's selectable list must
 	// not change the model shown for a past dispatch or usage row.
@@ -128,6 +132,7 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	if err != nil {
 		return nil, err
 	}
+	serialized.CurrentStage = order.CurrentStageLabel(dispatches, singleLine)
 	if start != nil {
 		serialized.AutoStarted = start.Automatic
 		serialized.StartedAt = timestamppb.New(start.StartedAt)
@@ -148,6 +153,9 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	}
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
+	if serialized.PlanningSession != nil && order.State != models.FactoryWorkOrderStateDraft {
+		serialized.PlanningSession.Survey = nil
+	}
 	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
 	for _, record := range refinements {
 		attempt := serializeWorkOrderExecution(record, nil)
@@ -273,6 +281,10 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	singleLine, err := loadWorkOrderBookendLine(db, factory, orders...)
+	if err != nil {
+		return nil, err
+	}
 
 	result := make([]*pb.WorkOrderSummary, len(orders))
 	for i := range orders {
@@ -286,13 +298,30 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		if err != nil {
 			return nil, err
 		}
+		serialized.CurrentStage = orders[i].CurrentStageLabel(dispatchesByOrderID[orders[i].ID], singleLine)
 		serialized.PullRequests = pullRequestsByOrder[orders[i].ID]
 		serialized.CheckScores = serializeCheckScores(checksByOrder[orders[i].ID])
 		serialized.PlanningSession = planningByOrder[orders[i].ID]
+		if serialized.PlanningSession != nil && orders[i].State != models.FactoryWorkOrderStateDraft {
+			serialized.PlanningSession.Survey = nil
+		}
 		result[i] = serialized
 	}
 
 	return result, nil
+}
+
+func loadWorkOrderBookendLine(db *gorm.DB, factory *models.Factory, orders ...models.FactoryWorkOrder) (*models.FactoryLine, error) {
+	if !slices.ContainsFunc(orders, func(order models.FactoryWorkOrder) bool {
+		return order.State == models.FactoryWorkOrderStateDraft || (order.State == models.FactoryWorkOrderStateClosed && !order.IsArchived())
+	}) {
+		return nil, nil
+	}
+	lines, err := factory.ListLines(db)
+	if err != nil || len(lines) != 1 {
+		return nil, err
+	}
+	return &lines[0], nil
 }
 
 func planningSessionSummariesByWorkOrder(db *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]*pb.PlanningSessionSummary, error) {
