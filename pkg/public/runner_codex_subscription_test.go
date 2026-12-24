@@ -30,6 +30,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
@@ -442,6 +443,7 @@ func TestCodexRefreshIsSingleFlightAndHidesTheRefreshToken(t *testing.T) {
 	require.NoError(t, err)
 	otherTask := *previousTask
 	otherTask.ID = uuid.New()
+	otherTask.PayloadCiphertext = legacyCodexPayload(t, r, otherTask.ID)
 	require.NoError(t, db.Create(&otherTask).Error)
 	runID := support.CreateCodexOwnedRunInWorkspace(t, db, connection, otherWorkspace.ID, otherTask.ID)
 	_, err = models.ReserveFactoryCodexConnection(db, r.Organization.ID, otherWorkspace.ID, runID, otherTask.ID, time.Now(), r.Encryptor)
@@ -569,7 +571,13 @@ func TestCodexCredentialsRefreshBeforeRestoreAndReuseRotatedToken(t *testing.T) 
 	assert.Equal(t, int32(2), exchanges.Load())
 }
 
-func TestCodexRefinementRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing.T) {
+func TestCodexRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing.T) {
+	t.Run("standard", func(t *testing.T) { testCodexIssuedCredentialRedaction(t, false) })
+	t.Run("refinement", func(t *testing.T) { testCodexIssuedCredentialRedaction(t, true) })
+}
+
+func testCodexIssuedCredentialRedaction(t *testing.T, refinement bool) {
+	t.Helper()
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	connection, factory, secret := readyCodexRun(t, r)
@@ -581,18 +589,21 @@ func TestCodexRefinementRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing
 	signer := jwt.NewSigner("test-refinement-credentials")
 	token, err := runneraction.MintCodexSubscriptionToken(signer, runneraction.CodexSubscriptionScope{
 		OrganizationID: connection.OrganizationID, FactoryID: factory.ID, ConnectionID: connection.ID,
-		TaskID: lease.TaskID, Generation: lease.Generation, Refinement: true,
+		TaskID: lease.TaskID, Generation: lease.Generation, Refinement: refinement,
 	}, time.Hour)
 	require.NoError(t, err)
 	payload, err := json.Marshal(api.TaskPayload{
-		ID: task.ID.String(), IsolateRefinementEnv: true,
+		ID: task.ID.String(), IsolateRefinementEnv: refinement,
 		Environment: []api.EnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: token}},
 	})
 	require.NoError(t, err)
 	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
 	require.NoError(t, err)
 	require.NoError(t, db.Model(task).Updates(map[string]any{
-		"payload_ciphertext": ciphertext, "state": models.RunnerTaskStateRunning, "started_at": time.Now(),
+		"payload_ciphertext": ciphertext, "state": models.RunnerTaskStateRunning, "started_at": time.Now(), "log_contains_secrets": true,
+	}).Error)
+	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
+		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
 	}).Error)
 
 	var exchanges atomic.Int32
@@ -616,7 +627,11 @@ func TestCodexRefinementRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing
 		Bundle map[string]string
 	}
 	require.NoError(t, json.Unmarshal(restore.Body.Bytes(), &restored))
-	assert.Equal(t, token, restored.Bundle["refresh_token"])
+	expectedRefresh := secret
+	if refinement {
+		expectedRefresh = token
+	}
+	assert.Equal(t, expectedRefresh, restored.Bundle["refresh_token"])
 	assert.NotContains(t, restore.Body.String(), "provider-refresh-1")
 
 	body, err := json.Marshal(map[string]string{
@@ -628,7 +643,24 @@ func TestCodexRefinementRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing
 	require.Equal(t, http.StatusOK, refresh.Code, refresh.Body.String())
 	assert.Contains(t, refresh.Body.String(), "opaque-identity-2")
 	assert.NotContains(t, refresh.Body.String(), "provider-refresh-2")
+	var refreshed map[string]string
+	require.NoError(t, json.Unmarshal(refresh.Body.Bytes(), &refreshed))
+	lifecycle, err := task.FindLifecycle(db)
+	require.NoError(t, err)
+	logRedactor, err := runnerlogs.OpenRedaction(t.Context(), r.Encryptor, task.ID, lifecycle.RedactionCiphertext)
+	require.NoError(t, err)
+	record, err := json.Marshal(map[string]string{"type": "line", "text": strings.Join([]string{
+		restored.Bundle["access_token"], restored.Bundle["id_token"], restored.Bundle["refresh_token"], refreshed["access_token"], refreshed["id_token"],
+	}, " ")})
+	require.NoError(t, err)
+	var masked bytes.Buffer
+	_, err = logRedactor.WriteNDJSON(&masked, bytes.NewReader(record))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, masked.String())
 
+	if !refinement {
+		return
+	}
 	saved, err := models.FindRunnerTask(db, task.ID)
 	require.NoError(t, err)
 	plain, err := r.Encryptor.Decrypt(t.Context(), saved.PayloadCiphertext, []byte(task.ID.String()))
@@ -856,6 +888,32 @@ func readyCodexRun(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCo
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	connection, fleet := readyCodexConnection(t, r)
+	runTask := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: time.Now()}
+	runTask.PayloadCiphertext = legacyCodexPayload(t, r, runTask.ID)
+	require.NoError(t, db.Create(runTask).Error)
+	reserved, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, support.CreateCodexOwnedRun(t, db, connection, runTask.ID), runTask.ID, time.Now(), r.Encryptor)
+	require.NoError(t, err)
+	var lease models.FactoryCodexLease
+	require.NoError(t, db.Where("connection_id = ? AND purpose = ?", reserved.ID, models.CodexLeasePurposeRun).First(&lease).Error)
+	secret, err := r.Encryptor.Decrypt(t.Context(), lease.SecretCiphertext, []byte(reserved.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, db.First(reserved, "id = ?", reserved.ID).Error)
+	return reserved, factory, string(secret)
+}
+
+func legacyCodexPayload(t *testing.T, r *support.ResourceRegistry, id uuid.UUID) []byte {
+	t.Helper()
+	payload, err := json.Marshal(api.TaskPayload{ID: id.String(), Environment: []api.EnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: "legacy-task-token"}}})
+	require.NoError(t, err)
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(id.String()))
+	require.NoError(t, err)
+	return ciphertext
+}
+
+func readyCodexConnection(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCodexConnection, *models.RunnerFleet) {
+	t.Helper()
+	db := database.DB(t.Context())
 	now := time.Now()
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, now)
 	require.NoError(t, err)
@@ -872,16 +930,7 @@ func readyCodexRun(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCo
 	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)
 	fleet := models.RunnerFleet{ID: uuid.New(), Slug: support.RandomName("fleet"), ScopeType: models.RunnerFleetScopeInstallation, Enabled: true, RunnerVersion: "test"}
 	require.NoError(t, fleet.Create(db))
-	runTask := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: now, PayloadCiphertext: []byte("payload")}
-	require.NoError(t, db.Create(runTask).Error)
-	reserved, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, support.CreateCodexOwnedRun(t, db, connection, runTask.ID), runTask.ID, now, r.Encryptor)
-	require.NoError(t, err)
-	var lease models.FactoryCodexLease
-	require.NoError(t, db.Where("connection_id = ? AND purpose = ?", reserved.ID, models.CodexLeasePurposeRun).First(&lease).Error)
-	secret, err := r.Encryptor.Decrypt(t.Context(), lease.SecretCiphertext, []byte(reserved.ID.String()))
-	require.NoError(t, err)
-	require.NoError(t, db.First(reserved, "id = ?", reserved.ID).Error)
-	return reserved, factory, string(secret)
+	return connection, &fleet
 }
 
 func codexTestAccessToken(exp time.Time) string {

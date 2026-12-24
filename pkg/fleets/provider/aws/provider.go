@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 	"github.com/superplanehq/superplane/pkg/fleets/provider"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 )
 
 const (
@@ -71,6 +72,7 @@ type Config struct {
 	ResourceTags         map[string]string
 	CloudWatchRegion     string
 	CloudWatchLogGroup   string
+	TaskEgress           egress.Config
 }
 
 type Provider struct {
@@ -212,7 +214,7 @@ func (p *Provider) List(ctx context.Context, fleetID string) ([]provider.Resourc
 }
 
 func (p *Provider) BuildBootstrap(request provider.RunnerBootstrap) ([]byte, error) {
-	return buildUserData(request, p.config.CloudWatchRegion, p.config.CloudWatchLogGroup)
+	return buildUserData(request, p.config.CloudWatchRegion, p.config.CloudWatchLogGroup, p.config.TaskEgress)
 }
 
 func (p *Provider) Create(

@@ -553,6 +553,10 @@ func ensureCustomProviderIntegration(
 		return nil, grpcerrors.InvalidArgument(nil, "Enter a public http or https URL.")
 	}
 	if err := llm.ValidateBaseURL(url); err != nil {
+		var denial core.NetworkDenial
+		if errors.As(err, &denial) {
+			core.NoteNetworkDenial(ctx)
+		}
 		return nil, grpcerrors.InvalidArgument(err, "Enter a public http or https URL.")
 	}
 	normalizedType, err := customllm.NormalizeAPIType(parsedType)

@@ -55,12 +55,12 @@ func (s *Server) handleRunnerOpenPullRequest(w http.ResponseWriter, r *http.Requ
 	if err := decodeRunnerJSON(w, r, &request, runnerPullRequestBodyMaxBytes); err != nil {
 		return
 	}
-	redact, ok := s.pullRequestRedactor(w, r, scope)
+	redact, ok := s.pullRequestRedactor(w, r, scope, openPullRequestPublication)
 	if !ok {
 		return
 	}
 
-	pullRequest, err := factoryactions.OpenTaskPullRequest(r.Context(), s.ownerDeps(), s.BaseURL, target.factory, target.order, factoryactions.TaskPullRequestInput{
+	pullRequest, err := s.pullRequestPublisher.OpenTaskPullRequest(r.Context(), s.ownerDeps(), s.BaseURL, target.factory, target.order, factoryactions.TaskPullRequestInput{
 		Repository: request.Repository,
 		Head:       request.Head,
 		Base:       request.Base,
@@ -145,7 +145,7 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 			return
 		}
 		if comment, ok := any(&input).(*runnerCommentRequest); ok {
-			redact, allowed := s.pullRequestRedactor(w, r, scope)
+			redact, allowed := s.pullRequestRedactor(w, r, scope, commentPublication)
 			if !allowed {
 				return
 			}
