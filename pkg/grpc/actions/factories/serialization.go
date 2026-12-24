@@ -567,6 +567,8 @@ func serializeWorkOrder(
 	byModel, byMachineType := serializeWorkOrderUsageBreakdown(usage.ByModel, usage.ByMachineType, totalCostCents)
 
 	return &pb.WorkOrder{
+		Labels:               serializeTaskLabels(order.Labels),
+		LabelsRevision:       order.LabelsRevision,
 		Id:                   order.ID.String(),
 		Title:                order.Title,
 		Description:          order.Description,
@@ -612,6 +614,8 @@ func serializeWorkOrderSummary(
 	}
 
 	return &pb.WorkOrderSummary{
+		Labels:               serializeTaskLabels(order.Labels),
+		LabelsRevision:       order.LabelsRevision,
 		Id:                   order.ID.String(),
 		Title:                order.Title,
 		Description:          order.Description,
