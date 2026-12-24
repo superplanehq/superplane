@@ -1,0 +1,194 @@
+package models
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/models/factory"
+)
+
+func TestFactoryLoadSpend(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "spend")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
+	other, err := CreateFactory(db, org.ID, "Another workspace", "", "")
+	require.NoError(t, err)
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	until := from.AddDate(0, 0, 1)
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	_, err = f.CreateIntake(db, canvas.ID, FactoryIntakeSourceGitHubIssues)
+	require.NoError(t, err)
+	finishRun := func(at time.Time, result string) uuid.UUID {
+		t.Helper()
+		run := CanvasRun{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+			State: CanvasRunStateFinished, Result: result, FinishedAt: &at,
+		}
+		require.NoError(t, db.Create(&run).Error)
+		return run.ID
+	}
+	paid := finishRun(from, CanvasRunResultPassed)
+	ledgerOnly := finishRun(from.Add(time.Hour), CanvasRunResultPassed)
+	cancelled := finishRun(from.Add(2*time.Hour), CanvasRunResultCancelled)
+	free := finishRun(until.Add(-time.Second), CanvasRunResultFailed)
+	finishRun(until, CanvasRunResultFailed)
+	// The child runs on a shared canvas. Its charge belongs to the parent.
+	shared, sharedNode := createPlanningCanvas(t, org.ID, f.ID, user)
+	require.NoError(t, db.Model(shared).UpdateColumn("factory_id", nil).Error)
+	child := CanvasRun{
+		ID: uuid.New(), WorkflowID: shared.ID, NodeID: sharedNode, VersionID: *shared.LiveVersionID,
+		State: CanvasRunStateStarted, ParentRunID: &paid, ParentWorkflowID: &canvas.ID,
+	}
+	require.NoError(t, db.Create(&child).Error)
+
+	owner := createOrgUser(t, org.ID, "owner")
+	task, err := f.CreateWorkOrderWithOrigin(db, "Patch dependency", "", nil, []uuid.UUID{owner.ID, user}, &paid,
+		WorkOrderOrigin{URL: "https://github.com/example/repo/security/dependabot/42"})
+	require.NoError(t, err)
+	_, err = task.UpdateLabels(db, []string{"Tests", "Security"}, nil, TaskLabelActor{UserID: user})
+	require.NoError(t, err)
+	withoutSpend, err := f.CreateWorkOrder(db, "No charges", "", &user, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, withoutSpend.RecordRefinementRun(db, free))
+	attached := finishRun(from.Add(2*time.Hour), CanvasRunResultPassed)
+	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: task.ID, StageKey: "test", CreatedAt: from}).Error)
+	// A second attachment must not duplicate charges or take precedence over the first.
+	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: withoutSpend.ID, StageKey: "test", CreatedAt: from.Add(time.Minute)}).Error)
+	_, err = other.CreateWorkOrder(db, "Unrelated", "", &user, nil, nil)
+	require.NoError(t, err)
+	originalName := canvas.Name
+	require.NoError(t, db.Model(canvas).UpdateColumns(map[string]any{
+		"deleted_at": time.Now(), "name": originalName + " (deleted-1234567890)",
+	}).Error)
+
+	charge := func(workspace, run uuid.UUID, order *uuid.UUID, at time.Time, kind string, cost int64) {
+		t.Helper()
+		event := WorkspaceUsageEvent{
+			ID: uuid.New(), OrganizationID: org.ID, FactoryID: &workspace, WorkOrderID: order,
+			CanvasRunID: run, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+			UsageKind: kind, CostMicros: cost, OccurredAt: at, Model: "gpt-5",
+		}
+		if kind == UsageKindCompute {
+			event.MachineType = "e1-large-amd64"
+			event.Model = ""
+		}
+		require.NoError(t, db.Create(&event).Error)
+	}
+	charge(f.ID, paid, &task.ID, from.Add(-time.Second), UsageKindModel, 345)
+	charge(f.ID, paid, &task.ID, from, UsageKindModel, 120)
+	charge(f.ID, ledgerOnly, &task.ID, from.Add(time.Hour), UsageKindModel, 1)
+	charge(f.ID, paid, &task.ID, from, UsageKindCompute, 13)
+	charge(f.ID, child.ID, &task.ID, from, UsageKindCompute, 4)
+	charge(f.ID, attached, nil, from.Add(-time.Minute), UsageKindModel, 10)
+	charge(f.ID, attached, nil, from.Add(time.Hour), UsageKindModel, 20)
+	charge(f.ID, attached, &withoutSpend.ID, from.Add(-time.Minute), UsageKindModel, 30)
+	// A cancelled run can incur charges without a pass or fail result.
+	charge(f.ID, cancelled, &task.ID, from.Add(time.Hour), UsageKindCompute, 8)
+	charge(f.ID, uuid.New(), nil, until.Add(-time.Second), UsageKindCompute, 5)
+	charge(f.ID, paid, &task.ID, until, UsageKindModel, 99)
+	charge(other.ID, uuid.New(), nil, from, UsageKindModel, 100)
+
+	report, err := f.LoadSpend(db, from, until, true)
+	require.NoError(t, err)
+	require.Equal(t, originalName+" (deleted)", report.Automations[canvas.ID])
+	require.Len(t, report.Runs, 4)
+	require.Equal(t, free, report.Runs[0].ID)
+	require.True(t, report.Runs[0].Failed)
+	require.Equal(t, &withoutSpend.ID, report.Runs[0].TaskID)
+	require.Equal(t, attached, report.Runs[1].ID)
+	require.Equal(t, &task.ID, report.Runs[1].TaskID)
+	require.Equal(t, ledgerOnly, report.Runs[2].ID)
+	require.Equal(t, &task.ID, report.Runs[2].TaskID)
+	require.Equal(t, paid, report.Runs[3].ID)
+	require.Equal(t, &task.ID, report.Runs[3].TaskID)
+	day := from.Format(time.DateOnly)
+	require.ElementsMatch(t, []FactorySpendUsage{
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 141},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
+		{Date: day, ComputeMicros: 5},
+	}, report.Usage)
+	require.Len(t, report.Tasks, 2)
+	for _, row := range report.Tasks {
+		if row.ID == withoutSpend.ID {
+			require.Equal(t, "Created manually", row.Source)
+			require.Nil(t, row.OwnerID)
+			require.EqualValues(t, 30, row.OpeningMicros)
+			continue
+		}
+		require.Equal(t, task.ID, row.ID)
+		require.Equal(t, &owner.ID, row.OwnerID)
+		require.Equal(t, owner.Name, row.OwnerName)
+		require.Equal(t, "Dependabot alerts", row.Source)
+		require.Equal(t, []string{"Security", "Tests"}, row.Labels)
+		require.EqualValues(t, 355, row.OpeningMicros)
+	}
+
+	hidden, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	for _, row := range hidden.Tasks {
+		require.Empty(t, row.Labels)
+	}
+}
+
+func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "spend-window")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
+	task, err := f.CreateWorkOrder(db, "Archived", "", &user, []uuid.UUID{user}, nil)
+	require.NoError(t, err)
+	_, err = task.UpdateLabels(db, []string{"Security"}, nil, TaskLabelActor{UserID: user})
+	require.NoError(t, err)
+	_, err = task.Close(db, FactoryWorkOrderResultArchived, &user)
+	require.NoError(t, err)
+	var closed FactoryWorkOrderEvent
+	require.NoError(t, db.Where("work_order_id = ? AND type = ? AND data->>'toState' = ?",
+		task.ID, factory.EventTypeOrderStatusUpdated, FactoryWorkOrderStateClosed).First(&closed).Error)
+	from := closed.CreatedAt.Add(time.Hour)
+	until := from.Add(time.Hour)
+	require.NoError(t, db.Model(task).UpdateColumn("updated_at", from).Error)
+
+	after, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	require.Empty(t, after.Tasks)
+	during, err := f.LoadSpend(db, closed.CreatedAt, until, false)
+	require.NoError(t, err)
+	require.Len(t, during.Tasks, 1)
+	require.Equal(t, &closed.CreatedAt, during.Tasks[0].ClosedAt)
+
+	// A free run can finish after closure. Filters still need its owner and labels.
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	run := CanvasRun{
+		ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+		State: CanvasRunStateFinished, Result: CanvasRunResultPassed, FinishedAt: &from,
+	}
+	require.NoError(t, db.Create(&run).Error)
+	require.NoError(t, task.RecordRefinementRun(db, run.ID))
+	late, err := f.LoadSpend(db, from, until, true)
+	require.NoError(t, err)
+	require.Len(t, late.Runs, 1)
+	require.Equal(t, &task.ID, late.Runs[0].TaskID)
+	require.Len(t, late.Tasks, 1)
+	require.Equal(t, &user, late.Tasks[0].OwnerID)
+	require.Equal(t, []string{"Security"}, late.Tasks[0].Labels)
+	require.Equal(t, &closed.CreatedAt, late.Tasks[0].ClosedAt)
+
+	_, err = task.UpdateStatus(db, FactoryWorkOrderStatusUpdate{ToState: FactoryWorkOrderStateOpen, Actor: &user})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&FactoryWorkOrderEvent{}).
+		Where("work_order_id = ? AND type = ? AND data->>'fromState' = ?", task.ID, factory.EventTypeOrderStatusUpdated, FactoryWorkOrderStateClosed).
+		UpdateColumn("created_at", from).Error)
+	reopened, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	require.Len(t, reopened.Tasks, 1)
+	require.Nil(t, reopened.Tasks[0].ClosedAt)
+	require.Len(t, reopened.Tasks[0].ClosedGaps, 1)
+	gap := reopened.Tasks[0].ClosedGaps[0]
+	require.True(t, gap.ClosedAt.Equal(closed.CreatedAt))
+	require.True(t, gap.ReopenedAt.Equal(from))
+}

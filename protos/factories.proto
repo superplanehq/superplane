@@ -866,6 +866,39 @@ service Factories {
     };
   }
 
+  rpc DescribeFactoryMetricVelocity(DescribeFactoryMetricVelocityRequest) returns (DescribeFactoryMetricVelocityResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/metrics/velocity"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe workspace delivery metrics";
+      description: "Returns task throughput, cycle times and pull request activity for the selected workspace.";
+      tags: "Factory";
+    };
+  }
+
+  rpc DescribeFactoryHealth(DescribeFactoryHealthRequest) returns (DescribeFactoryHealthResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/metrics/health"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe workspace health";
+      description: "Returns automation results, failure costs, task timing and open tasks for the selected workspace.";
+      tags: "Factory";
+    };
+  }
+
+  rpc DescribeFactorySpend(DescribeFactorySpendRequest) returns (DescribeFactorySpendResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/metrics/spend"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Describe workspace spend";
+      description: "Returns daily model and sandbox costs, task costs and breakdowns for two consecutive periods.";
+      tags: "Factory";
+    };
+  }
+
   rpc DescribeFactoryVelocity(DescribeFactoryVelocityRequest) returns (DescribeFactoryVelocityResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/velocity"
@@ -3129,6 +3162,230 @@ message FactoryWorkOrderUpdatedMessage {
 message FactoryVelocitySyncRequestedMessage {
   string factory_id = 1;
   google.protobuf.Timestamp timestamp = 2;
+}
+
+// Task delivery metrics use the same filters and inclusive UTC dates as Spend and Health.
+message DescribeFactoryMetricVelocityRequest {
+  string factory_id = 1;
+  string from = 2;
+  string to = 3;
+  repeated string labels = 4;
+  repeated string automation_ids = 5;
+  repeated string owner_ids = 6;
+}
+
+message DescribeFactoryMetricVelocityResponse {
+  FactoryMetricVelocityPeriod current = 1;
+  FactoryMetricVelocityPeriod previous = 2;
+  repeated FactorySpendOption owners = 3;
+  repeated FactorySpendOption labels = 4;
+  repeated FactorySpendOption automations = 5;
+}
+
+message FactoryMetricVelocityPeriod {
+  FactoryMetricVelocityTotals totals = 1;
+  repeated FactoryMetricVelocityDay days = 2;
+  bool has_task_activity = 3;
+  // Only the current period includes breakdowns and pull request activity.
+  repeated FactoryMetricVelocityRow sources = 4;
+  repeated FactoryMetricVelocityRow labels = 5;
+  repeated FactoryMetricVelocityRow people = 6;
+  bool overlapping_labels = 7;
+  FactoryMetricVelocityPRs workspace = 8;
+  FactoryMetricVelocityPRs imported = 9;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 10;
+}
+
+message FactoryMetricVelocityDay {
+  string date = 1;
+  FactoryMetricVelocityTotals totals = 2;
+}
+
+message FactoryMetricVelocityTotals {
+  int32 started = 1;
+  int32 completed = 2;
+  int32 rejected = 3;
+  int32 failed_tasks = 4;
+  int32 archived = 5;
+  int32 rejected_after_start = 6;
+  int32 reopened = 7;
+  // Only completed tasks with a recorded first start contribute to cycle time.
+  int32 timed_tasks = 8;
+  double median_cycle_minutes = 9;
+  int32 finished_runs = 10;
+  int32 failed_runs = 11;
+}
+
+message FactoryMetricVelocityRow {
+  string id = 1;
+  string name = 2;
+  string avatar_url = 3;
+  FactoryMetricVelocityTotals totals = 4;
+}
+
+message FactoryMetricVelocityPRs {
+  int32 linked = 1;
+  int32 merged = 2;
+  int32 closed_unmerged = 3;
+}
+
+// Health and Spend use the same inclusive UTC dates and filter semantics.
+message DescribeFactoryHealthRequest {
+  string factory_id = 1;
+  string from = 2;
+  string to = 3;
+  repeated string labels = 4;
+  repeated string automation_ids = 5;
+  repeated string owner_ids = 6;
+}
+
+message DescribeFactoryHealthResponse {
+  FactoryHealthPeriod current = 1;
+  FactoryHealthPeriod previous = 2;
+  repeated FactorySpendOption owners = 3;
+  repeated FactorySpendOption labels = 4;
+  repeated FactorySpendOption automations = 5;
+}
+
+message FactoryHealthPeriod {
+  FactoryHealthTotals totals = 1;
+  repeated FactoryHealthDay days = 2;
+  bool has_task_activity = 3;
+  // Only the current period includes individual automations, failures and tasks.
+  repeated FactoryHealthAutomation automations = 4;
+  repeated FactoryHealthFailure failures = 5;
+  // One row per task with a passed or failed run in the selected period.
+  repeated FactoryHealthTaskActivity tasks = 6;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 7;
+  // Individual run details require organization-wide canvas read access.
+  bool run_details_hidden = 8;
+}
+
+// Runs count only passed and failed results.
+message FactoryHealthTotals {
+  int32 finished_runs = 1;
+  int32 failed_runs = 2;
+  int64 failed_cost_micros = 3;
+  int32 affected_tasks = 4;
+  // A task counts once, on the day an automation first fails twice on it.
+  int32 repeated_failure_tasks = 5;
+}
+
+message FactoryHealthDay {
+  string date = 1;
+  FactoryHealthTotals totals = 2;
+}
+
+message FactoryHealthAutomation {
+  string id = 1;
+  string name = 2;
+  int32 finished_runs = 3;
+  int32 failed_runs = 4;
+  int64 failed_cost_micros = 5;
+  string latest_failure = 6;
+  // Each series follows the calendar order of the period.
+  repeated int32 daily_finished = 7;
+  repeated int32 daily_failed = 8;
+  string latest_success_run_id = 9;
+  google.protobuf.Timestamp latest_success_at = 10;
+  FactoryHealthStreak ongoing_streak = 11;
+  FactoryHealthStreak longest_recovered_streak = 12;
+}
+
+message FactoryHealthStreak {
+  int32 count = 1;
+  google.protobuf.Timestamp first_failure_at = 2;
+  google.protobuf.Timestamp last_failure_at = 3;
+  google.protobuf.Timestamp recovered_at = 4;
+}
+
+message FactoryHealthTaskActivity {
+  string key = 1;
+  string title = 2;
+  WorkOrder.State state = 3;
+  WorkOrder.Result result = 4;
+  int32 finished_runs = 5;
+  int32 failed_runs = 6;
+  int64 cost_micros = 7;
+  // Current availability of the task. The state and result are historical.
+  bool archived = 8;
+}
+
+message FactoryHealthFailure {
+  string id = 1;
+  string automation_id = 2;
+  string automation_name = 3;
+  google.protobuf.Timestamp finished_at = 4;
+  int64 cost_micros = 5;
+  string reason = 6;
+  string task_key = 7;
+}
+
+// Both dates are inclusive UTC calendar dates in YYYY-MM-DD format.
+// Multiple values in a filter match any value. Different filters apply together.
+message DescribeFactorySpendRequest {
+  string factory_id = 1;
+  string from = 2;
+  string to = 3;
+  repeated string labels = 4;
+  repeated string automation_ids = 5;
+  // Use "unassigned" to include tasks without an owner.
+  repeated string owner_ids = 6;
+}
+
+message DescribeFactorySpendResponse {
+  FactorySpendPeriod current = 1;
+  FactorySpendPeriod previous = 2;
+  repeated FactorySpendOption owners = 3;
+  repeated FactorySpendOption labels = 4;
+  repeated FactorySpendOption automations = 5;
+}
+
+message FactorySpendOption {
+  string id = 1;
+  string name = 2;
+}
+
+// Amounts use millionths of a US dollar. Model and compute amounts count usage
+// recorded in the period. Task costs include earlier usage through the cutoff.
+message FactorySpendPeriod {
+  int64 model_micros = 1;
+  int64 compute_micros = 2;
+  int64 task_cost_micros = 3;
+  int32 task_count = 4;
+  repeated FactorySpendDay days = 5;
+  repeated FactorySpendRow models = 6;
+  repeated FactorySpendRow people = 7;
+  repeated FactorySpendRow sources = 8;
+  repeated FactorySpendRow labels = 9;
+  repeated FactorySpendRow automations = 10;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 11;
+}
+
+message FactorySpendDay {
+  string date = 1;
+  int64 model_micros = 2;
+  int64 compute_micros = 3;
+  int64 task_cost_micros = 4;
+  int32 task_count = 5;
+}
+
+message FactorySpendRow {
+  string id = 1;
+  string name = 2;
+  string avatar_url = 3;
+  int64 spend_micros = 4;
+  int64 task_cost_micros = 5;
+  int32 task_count = 6;
+  int32 finished_runs = 7;
+  int32 failed_runs = 8;
+  // Daily spend for automations, people and sources in the same order as days.
+  repeated int64 daily_micros = 9;
+  // The last 24 finished runs of an automation, oldest first.
+  repeated bool recent_failures = 10;
 }
 
 // Velocity
