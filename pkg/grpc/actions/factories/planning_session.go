@@ -263,37 +263,25 @@ func publishDraftAssigneesUpdated(session *models.FactoryPlanningSession) {
 	}
 }
 
-// lockAnalysisSessionAndDraft locks the session and its draft for update and
-// returns the draft, so the caller can change it in the same transaction.
+// lockAnalysisSessionAndDraft takes the draft lock first, as task transitions do.
 func lockAnalysisSessionAndDraft(tx *gorm.DB, session *models.FactoryPlanningSession) (*models.FactoryWorkOrder, error) {
-	var locked models.FactoryPlanningSession
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(&locked).Error; err != nil {
-		return nil, err
-	}
-	*session = locked
-	if err := requireAnalysisPlanningSession(session); err != nil {
-		return nil, err
-	}
 	if session.DraftWorkOrderID == nil {
 		return nil, models.ErrFactoryPlanningSessionInvalid
 	}
-	var order models.FactoryWorkOrder
-	if err := tx.
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where(
-			"id = ? AND organization_id = ? AND factory_id = ?",
-			*session.DraftWorkOrderID,
-			session.OrganizationID,
-			session.FactoryID,
-		).
-		First(&order).
-		Error; err != nil {
+	order, err := models.FindPlanningWorkOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+	if err != nil {
 		return nil, err
 	}
-	if order.State != models.FactoryWorkOrderStateDraft {
+	if err := session.LockForUpdate(tx); err != nil {
+		return nil, err
+	}
+	if err := requireAnalysisPlanningSession(session); err != nil {
+		return nil, err
+	}
+	if order.State != models.FactoryWorkOrderStateDraft || session.DraftWorkOrderID == nil || *session.DraftWorkOrderID != order.ID {
 		return nil, models.ErrFactoryPlanningSessionInvalid
 	}
-	return &order, nil
+	return order, nil
 }
 
 func restartAnalysisCanvasRun(tx *gorm.DB, factoryModel *models.Factory, session *models.FactoryPlanningSession) ([]models.CanvasEvent, error) {

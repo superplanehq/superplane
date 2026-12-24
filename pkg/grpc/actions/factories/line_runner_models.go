@@ -175,6 +175,9 @@ func loadRunnerModelCatalogForSteps(tx *gorm.DB, factory *models.Factory, steps 
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
 		for _, node := range spec.Nodes {
+			if models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+				continue
+			}
 			if node.ComponentName() == models.CursorRunnerComponent {
 				if selection == nil {
 					// A Grok Build line offers models for its Grok Build runners.

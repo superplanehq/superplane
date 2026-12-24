@@ -439,9 +439,13 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	require.Len(t, after, len(before)+1)
 	assert.Equal(t, after[0].RunID.String(), sent.Session.CanvasRunId)
 
-	// A rejected root event can finish before the router attaches the run.
+	// The filter can finish before the router blocks the planning agent.
 	restart, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, after[0].RunID)
 	require.NoError(t, err)
+	filter := support.CreateCanvasNodeExecution(t, *session.CanvasID, backlogRefinementFilterNodeID, after[0].ID, after[0].ID)
+	require.NoError(t, db.Model(filter).Updates(map[string]any{
+		"run_id": restart.ID, "state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
+	}).Error)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		if err := finishCanvasRun(tx, restart, models.CanvasRunResultFailed); err != nil {
 			return err
@@ -471,11 +475,19 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	})
 	require.NoError(t, err)
 	assert.Equal(t, sent.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
-	require.NoError(t, resumed.BeginWait(db))
-	next, err := resumed.ConsumeWait(db)
+	// A turn with a recorded reply must not go back into the queue.
+	resumedRun, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, events[0].RunID)
 	require.NoError(t, err)
-	require.NotNil(t, next.MessageID)
-	assert.Equal(t, retried.MessageId, next.MessageID.String())
+	require.NoError(t, finishCanvasRun(db, resumedRun, models.CanvasRunResultPassed))
+	require.NoError(t, models.EndPlanningSessionForFinishedRun(db, resumedRun.ID, models.CanvasRunResultPassed))
+	_, err = SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Check the result.",
+	})
+	require.NoError(t, err)
+	next, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	require.NotNil(t, next.TurnMessageID)
+	assert.Equal(t, retried.MessageId, next.TurnMessageID.String())
 }
 
 func TestPlanningSessionReportsPlanPublicationForThePublishingTurn(t *testing.T) {
@@ -506,6 +518,7 @@ func TestPlanningSessionReportsPlanPublicationForThePublishingTurn(t *testing.T)
 
 func Test__SendPlanningSessionMessage__DoesNotRestartAfterTaskStarts(t *testing.T) {
 	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -526,6 +539,7 @@ func Test__SendPlanningSessionMessage__DoesNotRestartAfterTaskStarts(t *testing.
 	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{
 		Questions: []models.PlanningSessionSurveyQuestion{{Prompt: "Which form?", Options: []string{"Current", "New"}}},
 	}))
+	surveyID := session.SurveyID.String()
 	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
 	view, err := FindPlanningSessionByWorkOrder(ctx, r.Organization.ID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
 		FactoryId: session.FactoryID.String(), WorkOrderId: order.ID.String(),
@@ -544,6 +558,20 @@ func Test__SendPlanningSessionMessage__DoesNotRestartAfterTaskStarts(t *testing.
 	reloaded, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.PlanningSessionStateEnded, reloaded.State)
+
+	_, err = order.Close(db, models.FactoryWorkOrderResultCompleted, &r.User)
+	require.NoError(t, err)
+	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateDraft})
+	require.NoError(t, err)
+	view, err = FindPlanningSessionByWorkOrder(ctx, r.Organization.ID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+		FactoryId: session.FactoryID.String(), WorkOrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Nil(t, view.Session.GetSurvey())
+	_, err = AnswerPlanningSessionSurvey(ctx, r.Organization.ID.String(), &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Current", SurveyId: &surveyID,
+	})
+	require.ErrorContains(t, err, "survey is no longer open")
 }
 
 func Test__SendPlanningSessionMessage__StoresSenderUserID(t *testing.T) {

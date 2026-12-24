@@ -1231,7 +1231,7 @@ type FactoryWorkOrderLineDispatchRecord struct {
 	FactoryWorkOrderLineDispatch
 	Executions []FactoryWorkOrderExecutionRecord
 	QueueItem  *FactoryWorkOrderQueueItemRecord
-	legacyLine *FactoryLine
+	liveLine   *FactoryLine
 }
 
 // ListWorkOrderLineDispatchesByWorkOrderIDs bulk-loads line dispatches (with
@@ -1260,22 +1260,20 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 	}
 
 	dispatchIDs := make([]uuid.UUID, len(dispatches))
-	legacyLineIDs := map[uuid.UUID]struct{}{}
+	lineIDs := map[uuid.UUID]struct{}{}
 	for i := range dispatches {
 		dispatchIDs[i] = dispatches[i].ID
-		if dispatches[i].CurrentStageKey == "" {
-			legacyLineIDs[dispatches[i].LineID] = struct{}{}
-		}
+		lineIDs[dispatches[i].LineID] = struct{}{}
 	}
 
-	legacyLines := map[uuid.UUID]*FactoryLine{}
-	if len(legacyLineIDs) > 0 {
+	liveLines := map[uuid.UUID]*FactoryLine{}
+	if len(lineIDs) > 0 {
 		var lines []FactoryLine
-		if err := tx.Select("id", "steps", "stages").Where("id IN ?", slices.Collect(maps.Keys(legacyLineIDs))).Find(&lines).Error; err != nil {
+		if err := tx.Select("id", "steps", "stages").Where("id IN ?", slices.Collect(maps.Keys(lineIDs))).Find(&lines).Error; err != nil {
 			return nil, err
 		}
 		for i := range lines {
-			legacyLines[lines[i].ID] = &lines[i]
+			liveLines[lines[i].ID] = &lines[i]
 		}
 	}
 
@@ -1294,7 +1292,7 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 		record := FactoryWorkOrderLineDispatchRecord{
 			FactoryWorkOrderLineDispatch: dispatch,
 			Executions:                   executionsByDispatchID[dispatch.ID],
-			legacyLine:                   legacyLines[dispatch.LineID],
+			liveLine:                     liveLines[dispatch.LineID],
 		}
 		if queueItem, ok := queueItemsByDispatchID[dispatch.ID]; ok {
 			record.QueueItem = &queueItem
@@ -1307,7 +1305,7 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 
 // WorkOrderIsWaitingAfterPassedStage reports the backend invariant used by the
 // Verify board: an open task whose latest line traversal has no active step and
-// whose furthest step passed.
+// whose latest attempt reached Verify.
 func WorkOrderIsWaitingAfterPassedStage(tx *gorm.DB, workOrderID uuid.UUID) (bool, error) {
 	var order FactoryWorkOrder
 	if err := tx.Where("id = ?", workOrderID).First(&order).Error; err != nil {
@@ -1331,24 +1329,30 @@ func (o *FactoryWorkOrder) IsWaitingAfterPassedStage(tx *gorm.DB) (bool, error) 
 	return dispatches[len(dispatches)-1].isWaitingAfterPassedStage(), nil
 }
 
-func (current FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bool {
+func (current *FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bool {
 	if current.CurrentStageKey != "" && current.CurrentStageKey != CanvasColumnKeyVerify {
 		return false
 	}
 	if current.QueueItem != nil {
 		return false
 	}
-	executions := current.Executions
-	if len(executions) == 0 {
+	if len(current.Executions) == 0 {
 		return current.CurrentStageKey == CanvasColumnKeyVerify &&
 			current.State == FactoryWorkOrderLineDispatchStateFinished &&
 			current.Result == CanvasRunResultPassed
 	}
-	furthest := executions[0].FactoryWorkOrderExecution
-	for i := range executions {
-		execution := executions[i].FactoryWorkOrderExecution
-		if execution.Status == FactoryWorkOrderExecutionStatusPending ||
-			execution.Status == FactoryWorkOrderExecutionStatusRunning {
+	if current.CurrentStageKey == "" {
+		// A legacy traversal can stop after a passed step without reaching Verify.
+		latest := current.stageExecution()
+		return current.State == FactoryWorkOrderLineDispatchStateFinished &&
+			current.Result == CanvasRunResultPassed &&
+			latest.Status == FactoryWorkOrderExecutionStatusFinished && latest.Result == CanvasRunResultPassed
+	}
+
+	// Keyed traversals keep the Verify stage policy for parallel steps.
+	furthest := current.Executions[0]
+	for _, execution := range current.Executions {
+		if isActiveStageExecution(execution) {
 			return false
 		}
 		if execution.StepIndex > furthest.StepIndex ||
@@ -1356,8 +1360,7 @@ func (current FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bo
 			furthest = execution
 		}
 	}
-	return furthest.Status == FactoryWorkOrderExecutionStatusFinished &&
-		furthest.Result == CanvasRunResultPassed
+	return furthest.Status == FactoryWorkOrderExecutionStatusFinished && furthest.Result == CanvasRunResultPassed
 }
 
 // CurrentStageLabel prefers the active traversal, then the most recently updated one.
@@ -1408,6 +1411,13 @@ func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stageLabelForKey(key string) string {
+	if current.liveLine != nil {
+		for _, stage := range current.liveLine.Stages {
+			if stage.Key == key && stage.Name != "" {
+				return stage.Name
+			}
+		}
+	}
 	if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
 		return stage.Name
 	}
@@ -1425,7 +1435,7 @@ func (current *FactoryWorkOrderLineDispatchRecord) stepStageLabel(index int, ste
 	if key := current.StepStageKey(index); key != "" {
 		return current.stageLabelForKey(key)
 	}
-	line := current.legacyLine
+	line := current.liveLine
 	// A line edit can replace the app at this index. Use the recorded step name in that case.
 	if line != nil && index >= 0 && index < len(current.Steps) && index < len(line.Steps) &&
 		current.Steps[index].AppID == line.Steps[index].AppID {
@@ -1442,22 +1452,24 @@ func (current *FactoryWorkOrderLineDispatchRecord) stepStageLabel(index int, ste
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) stageExecution() *FactoryWorkOrderExecutionRecord {
-	var active, historical *FactoryWorkOrderExecutionRecord
+	var active *FactoryWorkOrderExecutionRecord
 	for i := range current.Executions {
 		execution := &current.Executions[i]
-		if execution.Status == FactoryWorkOrderExecutionStatusPending || execution.Status == FactoryWorkOrderExecutionStatusRunning {
+		if isActiveStageExecution(*execution) {
 			if active == nil || execution.StepIndex >= active.StepIndex {
 				active = execution
 			}
 		}
-		if historical == nil || execution.StepIndex >= historical.StepIndex {
-			historical = execution
-		}
 	}
-	if active != nil {
+	if active != nil || len(current.Executions) == 0 {
 		return active
 	}
-	return historical
+	// Executions are loaded in attempt order. A retry can go back a step.
+	return &current.Executions[len(current.Executions)-1]
+}
+
+func isActiveStageExecution(execution FactoryWorkOrderExecutionRecord) bool {
+	return execution.Status == FactoryWorkOrderExecutionStatusPending || execution.Status == FactoryWorkOrderExecutionStatusRunning
 }
 
 // WorkOrderBoardColumn is the board column that currently shows this task.

@@ -327,10 +327,21 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
 	}, time.Now()))
 	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "sonnet[1m]")
-	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	const hostedModel = "hosted::openrouter::claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6")
+	script := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	require.NoError(t, script.SetColumnKey(db, stage.Key))
+	version := resetTestLiveVersion(t, script)
+	configuration := findIntakeNode(version.Nodes, "agent").Configuration
+	configuration["steps"] = []any{map[string]any{"type": "bash", "script": "true"}}
+	require.NoError(t, db.Model(version).UpdateColumn("nodes", version.Nodes).Error)
 
 	draft, err := factory.CreateWorkOrder(db, "Unassigned Claude draft", "", &r.User, []uuid.UUID{}, nil)
 	require.NoError(t, err)
@@ -343,6 +354,8 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 		names[model.GetId()] = model.GetName()
 	}
 	assert.Equal(t, "Claude Sonnet 5 (1M context)", names["sonnet[1m]"])
+	assert.NotContains(t, names, hostedModel)
+	assert.False(t, response.GetUsesHostedFunding())
 	assert.Equal(t, []string{"low", "high"}, response.GetDefaultThinking().GetSupportedEffortLevels())
 	assert.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, response.GetThinkingByModel()["opus"].GetSupportedEffortLevels())
 	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
@@ -351,6 +364,15 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	assignees, err := draft.ListAssignees(db)
 	require.NoError(t, err)
 	assert.Empty(t, assignees)
+
+	configuration[models.EnableReviewerField] = true
+	require.NoError(t, db.Model(version).UpdateColumn("nodes", version.Nodes).Error)
+	response, err = ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: "ship", OrderId: draft.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, codexLineModelIDs(response.Models), hostedModel)
+	assert.True(t, response.GetUsesHostedFunding())
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {
