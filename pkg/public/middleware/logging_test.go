@@ -348,6 +348,90 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 	}
 }
 
+func TestLoggingMiddleware_RedactsIntegrationOAuthQueries(t *testing.T) {
+	const callbackQuery = "code=synthetic-oauth-code&state=synthetic-oauth-state&grant=synthetic-oauth-grant"
+	const safeQuery = "source=test"
+	const panicValue = "callback handler panic"
+	const integrationPath = "/custom/api/v1/integrations/a2c704af-35d6-4074-b4d5-f10c5e1956fd"
+	const integrationMount = "/custom/api/v1/integrations/{integrationID}"
+
+	for _, tc := range []struct {
+		path      string
+		routeName string
+		mount     string
+		wantQuery string
+		panics    bool
+	}{
+		{path: "/api/v1/sentry/app/setup", routeName: SentryAppSetupRoute},
+		{path: "/api/v1/jira/oauth/callback", routeName: JiraOAuthCallbackRoute},
+		{path: "/custom/api/v1/linear/oauth/callback", routeName: LinearOAuthCallbackRoute},
+		{path: integrationPath + "/setup", routeName: IntegrationRequestRoute, mount: integrationMount},
+		{path: integrationPath + "/redirect", routeName: IntegrationRequestRoute, mount: integrationMount},
+		{path: integrationPath + "/callback", routeName: IntegrationRequestRoute, mount: integrationMount},
+		{path: integrationPath + "/callback", routeName: IntegrationRequestRoute, mount: integrationMount, panics: true},
+		{path: integrationPath + "/install", routeName: IntegrationRequestRoute, mount: integrationMount, wantQuery: safeQuery},
+		{path: "/api/v1/sentry/app/install", wantQuery: safeQuery},
+		{path: "/unrelated/callback", wantQuery: safeQuery},
+	} {
+		name := strings.TrimPrefix(tc.path, "/")
+		if tc.panics {
+			name += "/panic"
+		}
+		t.Run(name, func(t *testing.T) {
+			capture := sentrytest.BindHub(t)
+			logger, _ := newJSONLogger()
+			router := mux.NewRouter()
+			router.Use(LoggingMiddleware(logger))
+			query := callbackQuery
+			if tc.wantQuery != "" {
+				query = tc.wantQuery
+			}
+			target := tc.path + "?" + query
+			assertOriginal := func(r *http.Request) {
+				assert.Equal(t, query, r.URL.RawQuery)
+				assert.Equal(t, target, r.RequestURI)
+			}
+			var handledRequest *http.Request
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				handledRequest = r
+				assertOriginal(r)
+				if tc.panics {
+					panic(panicValue)
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			if tc.mount != "" {
+				router.PathPrefix(tc.mount).HandlerFunc(handler).Methods(http.MethodGet, http.MethodPost).Name(tc.routeName)
+			} else {
+				router.HandleFunc(tc.path, handler).Methods(http.MethodGet).Name(tc.routeName)
+			}
+
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			recorder := httptest.NewRecorder()
+			if tc.panics {
+				require.PanicsWithValue(t, panicValue, func() { router.ServeHTTP(recorder, request) })
+			} else {
+				router.ServeHTTP(recorder, request)
+				require.Equal(t, http.StatusInternalServerError, recorder.Code)
+			}
+			require.NotNil(t, handledRequest)
+			assertOriginal(handledRequest)
+			assertOriginal(request)
+
+			events := capture.Events()
+			require.Len(t, events, 1)
+			event := events[0]
+			require.NotNil(t, event.Request)
+			assert.Equal(t, "http://example.com"+tc.path, event.Request.URL)
+			assert.Equal(t, "500", event.Tags["status"])
+			assert.Equal(t, tc.wantQuery, event.Request.QueryString)
+			payload, err := json.Marshal(event)
+			require.NoError(t, err)
+			assert.False(t, bytes.Contains(payload, []byte("synthetic-oauth-")), "Sentry event contains a callback credential")
+		})
+	}
+}
+
 func TestLoggingMiddleware_RedactsGitHubAppCreationPanic(t *testing.T) {
 	const path = "/custom/api/v1/github/app/created"
 	const query = "code=dummy-setup-code&state=dummy-signed-state"
