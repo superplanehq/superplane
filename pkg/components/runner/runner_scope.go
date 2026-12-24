@@ -103,6 +103,13 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, executionStates []stri
 		}
 		return nil
 	case RunnerFlowTask:
+		if !slices.Contains(executionStates, execution.State) {
+			return fmt.Errorf("task execution is inactive")
+		}
+		run, err := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
+		if err != nil || run.State != models.CanvasRunStateStarted {
+			return fmt.Errorf("task run is inactive")
+		}
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
 			return fmt.Errorf("runner canvas does not match")
 		}
