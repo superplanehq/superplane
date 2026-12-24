@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
 )
 
 func TestCreateAPIKeyStoresExpirationAndCanvasScope(t *testing.T) {
@@ -60,6 +62,47 @@ func TestCreateAPIKeyRejectsDuplicateName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	require.Equal(t, "ci-bot", keys[0].Name)
+}
+
+func TestCreateAPIKeyReusesDeletedName(t *testing.T) {
+	r := support.Setup(t)
+	ctx := apiKeyContext(r)
+
+	original, err := CreateAPIKey(ctx, &pb.CreateAPIKeyRequest{
+		Name: "ci-bot",
+		Role: models.RoleOrgOperator,
+	}, r.AuthService)
+	require.NoError(t, err)
+	originalHash := crypto.HashToken(original.Token)
+	originalUser, err := models.FindActiveUserByTokenHash(originalHash)
+	require.NoError(t, err)
+	require.Equal(t, original.ApiKey.Id, originalUser.ID.String())
+
+	_, err = DeleteAPIKey(ctx, &pb.DeleteAPIKeyRequest{Id: original.ApiKey.Id}, r.AuthService)
+	require.NoError(t, err)
+
+	replacement, err := CreateAPIKey(ctx, &pb.CreateAPIKeyRequest{
+		Name: "  ci-bot  ",
+		Role: models.RoleOrgOperator,
+	}, r.AuthService)
+	require.NoError(t, err)
+	require.Equal(t, "ci-bot", replacement.ApiKey.Name)
+	require.NotEqual(t, original.ApiKey.Id, replacement.ApiKey.Id)
+	require.NotEmpty(t, replacement.Token)
+	require.NotEqual(t, originalHash, crypto.HashToken(replacement.Token))
+
+	var deleted models.User
+	require.NoError(t, database.DB(ctx).Unscoped().First(&deleted, "id = ?", original.ApiKey.Id).Error)
+	require.True(t, deleted.DeletedAt.Valid)
+	require.Equal(t, "ci-bot", deleted.Name)
+	require.Empty(t, deleted.TokenHash)
+	_, err = models.FindActiveUserByTokenHash(originalHash)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	list, err := ListAPIKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, list.ApiKeys, 1)
+	require.Equal(t, replacement.ApiKey.Id, list.ApiKeys[0].Id)
 }
 
 func TestCreateAPIKeyRejectsInvalidCanvasScope(t *testing.T) {
