@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/billing/entitlements"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -227,7 +226,6 @@ func TestCursorAndAccountDeletionRace_DeletionWins(t *testing.T) {
 			db := database.DB(t.Context())
 			user, err := models.FindActiveHumanUserByAccountAndOrganization(db, a.r.Organization.ID, a.invitee.ID)
 			require.NoError(t, err)
-			require.NoError(t, models.EnableExperimentalFeature(a.r.Organization.ID, features.FeatureCursor))
 			now := time.Now()
 			var connection *models.CursorConnection
 			if operation == "complete" {

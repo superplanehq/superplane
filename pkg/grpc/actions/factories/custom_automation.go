@@ -473,9 +473,6 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
-	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
-		return nil, err
-	}
 	provider := factory.SubscriptionProvider()
 	if provider == "" {
 		// The legacy form supports saving a Codex agent before switching the workspace to subscriptions.

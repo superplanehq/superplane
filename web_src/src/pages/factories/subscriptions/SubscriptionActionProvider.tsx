@@ -10,14 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
-import { MODEL_SOURCE_UNAVAILABLE, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
-import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
-import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
-import {
-  CursorSubscriptionAccessContext,
-  SubscriptionActionContext,
-  type SubscriptionAccess,
-} from "./subscriptionActionContext";
+import { subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import { SubscriptionActionContext } from "./subscriptionActionContext";
 
 type PendingConnection = {
   organizationId: string;
@@ -28,8 +22,6 @@ type PendingConnection = {
 };
 
 export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
-  const layout = useOptionalFactoriesLayout();
-  const cursor = useCursorSubscriptionAccess(layout?.organizationId);
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
   const requestConnection = useCallback(
@@ -58,81 +50,63 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(undefined), []);
 
-  const requiredAccess = pending?.provider === "cursor" ? cursor : undefined;
-  const blocked = requiredAccess && requiredAccess.enabled !== true;
   return (
-    <CursorSubscriptionAccessContext.Provider value={cursor}>
-      <SubscriptionActionContext.Provider value={requestConnection}>
-        {children}
-        <Dialog
-          open={blocked || pending?.stage === "prompt"}
+    <SubscriptionActionContext.Provider value={requestConnection}>
+      {children}
+      <Dialog
+        open={pending?.stage === "prompt"}
+        onOpenChange={(open) => {
+          if (!open) finish(false);
+        }}
+      >
+        <SubscriptionPrompt
+          provider={pending?.provider ?? "codex"}
+          onCancel={() => finish(false)}
+          onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
+        />
+      </Dialog>
+      {pending ? (
+        <SubscriptionConnectionSetupDialog
+          provider={pending.provider}
+          organizationId={pending.organizationId}
+          factoryId={pending.factoryId}
+          open={pending.stage === "setup"}
           onOpenChange={(open) => {
             if (!open) finish(false);
           }}
-        >
-          <SubscriptionPrompt
-            provider={pending?.provider ?? "codex"}
-            accessBlock={blocked ? requiredAccess : undefined}
-            onCancel={() => finish(false)}
-            onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
-          />
-        </Dialog>
-        {pending && !blocked ? (
-          <SubscriptionConnectionSetupDialog
-            provider={pending.provider}
-            organizationId={pending.organizationId}
-            factoryId={pending.factoryId}
-            open={pending.stage === "setup"}
-            onOpenChange={(open) => {
-              if (!open) finish(false);
-            }}
-            onConnected={() => finish(true)}
-          />
-        ) : null}
-      </SubscriptionActionContext.Provider>
-    </CursorSubscriptionAccessContext.Provider>
+          onConnected={() => finish(true)}
+        />
+      ) : null}
+    </SubscriptionActionContext.Provider>
   );
 }
 
 function SubscriptionPrompt({
   provider,
-  accessBlock,
   onCancel,
   onConnect,
 }: {
   provider: SubscriptionProvider;
-  accessBlock?: SubscriptionAccess;
   onCancel: () => void;
   onConnect: () => void;
 }) {
   const name = subscriptionAgent[provider];
-  const revoked = accessBlock?.enabled === false;
-  const accessMessage = revoked ? MODEL_SOURCE_UNAVAILABLE : accessBlock?.message;
-  const retry = accessBlock?.retry;
   return (
     <DialogContent className="sm:max-w-md">
       <IntegrationIcon integrationName={provider === "codex" ? "openai" : provider} className="size-9" size={36} />
       <DialogHeader>
-        <DialogTitle>{accessBlock ? `${name} subscription access` : `Connect ${name} to continue`}</DialogTitle>
+        <DialogTitle>Connect {name} to continue</DialogTitle>
         <DialogDescription>
-          {accessMessage ??
-            `This workspace uses ${name} subscriptions. Connect your ${name} account to take ownership of this task.`}
+          This workspace uses {name} subscriptions. Connect your {name} account to take ownership of this task.
         </DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel}>
-          {revoked ? "Close" : "Cancel"}
+          Cancel
         </Button>
-        {retry ? (
-          <Button type="button" onClick={retry}>
-            Try again
-          </Button>
-        ) : null}
-        {!accessBlock ? (
-          <Button type="button" onClick={onConnect}>
-            Connect {name}
-          </Button>
-        ) : null}
+        <Button type="button" onClick={onConnect}>
+          Connect {name}
+        </Button>
       </DialogFooter>
     </DialogContent>
   );

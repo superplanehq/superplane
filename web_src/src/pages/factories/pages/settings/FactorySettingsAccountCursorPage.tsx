@@ -10,11 +10,9 @@ import {
   newCursorAttemptId,
   useCursorConnection,
 } from "@/hooks/useCursorConnection";
-import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { SUPPORT_SESSION_READ_ONLY_MESSAGE } from "@/lib/supportSession";
 
-import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { CursorSignInDialog } from "./CursorSignInDialog";
 import { CursorUsageCard } from "./CursorUsageCard";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
@@ -27,20 +25,7 @@ const statusLabels = new Map([
   ["reconnect_required", "Reconnect required"],
 ]);
 
-export function CursorAccountRoute() {
-  const { organizationId } = useFactorySettingsLayout();
-  const access = useCursorSubscriptionAccess(organizationId);
-  if (access.message) {
-    return (
-      <FactorySettingsPageFrame title="Grok Build">
-        <ClaudeSubscriptionAccessNotice {...access} />
-      </FactorySettingsPageFrame>
-    );
-  }
-  return <FactorySettingsAccountCursorPage enabled={access.enabled === true} />;
-}
-
-export function FactorySettingsAccountCursorPage({ enabled = true }: { enabled?: boolean } = {}) {
+export function FactorySettingsAccountCursorPage() {
   const { organizationId } = useFactorySettingsLayout();
   const { currentUserId, isLoading } = usePermissions();
   const supportSession = useIsSupportSession();
@@ -52,7 +37,6 @@ export function FactorySettingsAccountCursorPage({ enabled = true }: { enabled?:
           key={`${organizationId}:${currentUserId}`}
           organizationId={organizationId}
           memberId={currentUserId}
-          enabled={enabled}
         />
       ) : (
         <CursorConnectionCard>
@@ -80,8 +64,8 @@ function CursorConnectionCard({ children }: { children: ReactNode }) {
   );
 }
 
-function canStartSignIn(enabled: boolean, query: ReturnType<typeof useCursorConnection>["query"]) {
-  return enabled && query.data?.available === true && !query.isError;
+function canStartSignIn(query: ReturnType<typeof useCursorConnection>["query"]) {
+  return query.data?.available === true && !query.isError;
 }
 
 function showConnectionUsage(connection?: MeCursorConnection): connection is MeCursorConnection {
@@ -92,24 +76,15 @@ function signInAttemptKey(connection?: MeCursorConnection) {
   return connection?.attemptId ?? connection?.attemptExpiresAt ?? "";
 }
 
-function CursorSettings({
-  organizationId,
-  memberId,
-  enabled,
-}: {
-  organizationId: string;
-  memberId: string;
-  enabled: boolean;
-}) {
+function CursorSettings({ organizationId, memberId }: { organizationId: string; memberId: string }) {
   // A pending request can finish after the member leaves this account.
   const signInAllowed = useRef(false);
   useLayoutEffect(() => {
-    signInAllowed.current = enabled;
+    signInAllowed.current = true;
     return () => {
       signInAllowed.current = false;
     };
-  }, [enabled]);
-  // Keep status available so members can disconnect after access is disabled.
+  }, []);
   const { query, change, refresh, busyAction } = useCursorConnection(
     organizationId,
     memberId,
@@ -150,7 +125,7 @@ function CursorSettings({
             connection={connection}
             refresh={refresh}
             busyAction={busyAction}
-            canStart={canStartSignIn(enabled, query)}
+            canStart={canStartSignIn(query)}
             onStart={start}
             onView={() => setViewedAttempt(attempt)}
             onDisconnect={() => {
@@ -162,7 +137,7 @@ function CursorSettings({
         {pending ? (
           <CursorSignInDialog
             open={showSignIn}
-            available={enabled && connection.available === true}
+            available={connection.available === true}
             loginUrl={cursorLoginUrl(connection.loginUrl)}
             canceling={change.isPending}
             error={error}
@@ -176,7 +151,7 @@ function CursorSettings({
         ) : null}
         <CursorConnectionErrors query={query} error={showSignIn ? undefined : error} />
       </CursorConnectionCard>
-      {enabled && showConnectionUsage(connection) ? (
+      {showConnectionUsage(connection) ? (
         <CursorUsageCard organizationId={organizationId} memberId={memberId} connection={connection} />
       ) : null}
     </>

@@ -32,7 +32,7 @@ export type CustomProviderConnection = {
 };
 
 export type LLMModelsSwitchTarget = "hosted" | LLMModelsSwitchProvider;
-export type LLMModelsSwitchSource = LLMModelsSwitchTarget | SubscriptionSwitchTarget | "unavailable";
+export type LLMModelsSwitchSource = LLMModelsSwitchTarget | SubscriptionSwitchTarget;
 
 export type LLMModelsSwitchDialog = {
   target: LLMModelsSwitchTarget;

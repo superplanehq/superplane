@@ -28,7 +28,7 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	caller := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	owner := support.CreateUser(t, r, orgID)
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
@@ -143,18 +143,12 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	assert.Empty(t, list(request).Models)
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
 	assert.Empty(t, list(request).EffectiveDefaultModelId)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
-	assert.Equal(t, "unavailable", list(request).CatalogStatus)
-	_, err = resolve("caller-only")
-	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
 }
 
 func TestSharedCursorCatalogRequiresItsOwnerToRefresh(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	owner := support.CreateUser(t, r, orgID)
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)

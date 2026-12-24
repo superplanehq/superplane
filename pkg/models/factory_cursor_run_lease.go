@@ -241,7 +241,7 @@ func cursorRunOwner(tx *gorm.DB, orgID, factoryID, runID uuid.UUID, expected *Fa
 			return nil, ErrSubscriptionOwnerRequired
 		}
 	}
-	connection, err := cursorRunConnection(tx, orgID, lease.OwnerUserID, admission)
+	connection, err := cursorRunConnectionWithLock(tx, orgID, lease.OwnerUserID, cursorOwnerLock(admission))
 	if err != nil {
 		return nil, err
 	}
@@ -321,17 +321,16 @@ func validateCursorTaskRun(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUI
 	return nil
 }
 
-func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID, admission bool) (*CursorConnection, error) {
-	if _, err := activeCursorMember(tx, orgID, owner, cursorOwnerLock(admission)); err != nil {
+func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID) (*CursorConnection, error) {
+	return cursorRunConnectionWithLock(tx, orgID, owner, "UPDATE")
+}
+
+func cursorRunConnectionWithLock(tx *gorm.DB, orgID, owner uuid.UUID, memberLock string) (*CursorConnection, error) {
+	if _, err := activeCursorMember(tx, orgID, owner, memberLock); err != nil {
 		if errors.Is(err, ErrCursorMemberIneligible) {
 			return nil, ErrCursorRunConnection
 		}
 		return nil, err
-	}
-	if admission {
-		if err := RequireCursorAdmission(tx, orgID); err != nil {
-			return nil, err
-		}
 	}
 	connection, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "SHARE"}), orgID, owner)
 	if err != nil {

@@ -77,9 +77,10 @@ it.each<{ scenario: string; props: EditorProps; agent?: FactoriesFactoryAppTempl
     ready: true,
   },
   {
-    scenario: "a Cursor subscription workspace after access is removed",
+    scenario: "a new automation with Cursor subscription onboarding",
     props: { onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } },
-    ready: false,
+    agent: { component: "runnerCursor", credentialSource: "subscription" },
+    ready: true,
   },
   {
     scenario: "a new hosted automation without an integration ID",

@@ -12,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -21,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -43,7 +43,6 @@ func TestCursorRoundRobinRequiresAnEligibleWorkspaceMember(t *testing.T) {
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	other := support.CreateUser(t, r, orgID)
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "allowed", Default: true})
 	connectCursorForTest(t, db, orgID, other.ID, cursor.Model{ID: "excluded", Default: true})
@@ -86,9 +85,9 @@ func TestCursorRoundRobinRequiresAnEligibleWorkspaceMember(t *testing.T) {
 
 func TestCursorSwitchPreviewIncludesGitHubIssueIntake(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	factory, intakeID := createGitHubIssuesIntake(t, r, r.Organization.ID, r.User)
 	intake := canvasByID(t, r.Organization.ID, intakeID)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 
 	preview, err := ListFactoryOwnerEligibility(onboardingContext(r), r.Organization.ID.String(), &pb.ListFactoryOwnerEligibilityRequest{
 		FactoryId: factory.ID.String(), ProspectiveSubscription: true, ProspectiveSubscriptionProvider: "cursor",
@@ -97,14 +96,60 @@ func TestCursorSwitchPreviewIncludesGitHubIssueIntake(t *testing.T) {
 	require.Contains(t, preview.AffectedAutomations, intake.Name)
 }
 
+func TestCursorSwitchRejectsIncompatibleFleetsAtomically(t *testing.T) {
+	r, factory := setupAutomationFleetAccess(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, support.SetRunnerAccess(db, orgID, true))
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "default", Default: true})
+
+	setFleet := func(version *models.CanvasVersion, fleet string) {
+		findIntakeNode(version.Nodes, "agent").Configuration["machineType"] = fleet
+		require.NoError(t, db.Model(version).UpdateColumn("nodes", version.Nodes).Error)
+	}
+	shared := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	setFleet(resetTestLiveVersion(t, shared), "shared-builds")
+	owned := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	setFleet(resetTestLiveVersion(t, owned), "own-builds")
+	disabled := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	setFleet(resetTestLiveVersion(t, disabled), "disabled-builds")
+
+	req := &pb.SwitchFactoryModelSourceRequest{
+		Id: factory.ID.String(), Source: "cursor-subscription", DefaultOwnerId: r.User.String(),
+	}
+	_, err := SwitchFactoryModelSource(ctx, r.Registry, orgID.String(), req)
+	requireStatusCode(t, err, codes.InvalidArgument)
+	require.ErrorContains(t, err, owned.Name)
+	require.ErrorContains(t, err, disabled.Name)
+	require.NotContains(t, err.Error(), shared.Name)
+	for _, app := range []*models.Canvas{shared, owned, disabled} {
+		require.Equal(t, *app.LiveVersionID, resetTestLiveVersion(t, app).ID)
+	}
+	saved, err := models.FindFactory(db, orgID, factory.ID)
+	require.NoError(t, err)
+	require.Empty(t, saved.SubscriptionProvider())
+
+	setFleet(resetTestLiveVersion(t, owned), "shared-builds")
+	setFleet(resetTestLiveVersion(t, disabled), "shared-builds")
+	_, err = SwitchFactoryModelSource(ctx, r.Registry, orgID.String(), req)
+	require.NoError(t, err)
+	for _, app := range []*models.Canvas{shared, owned, disabled} {
+		agent := findIntakeNode(resetTestLiveVersion(t, app).Nodes, "agent")
+		require.Equal(t, models.CursorRunnerComponent, agent.ComponentName())
+		require.Equal(t, "shared-builds", agent.Configuration["machineType"])
+	}
+}
+
 func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
 	support.SetHostedDefaultModel(t, "")
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	owner := support.CreateUser(t, r, orgID)
-	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	app := createHostedAppForCursorSwitch(t, r, factory.ID)
 	original := *app.LiveVersionID
 	other, err := models.CreateFactory(db, orgID, support.RandomName("other"), "", "")
 	require.NoError(t, err)
@@ -213,9 +258,12 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	require.NoError(t, err)
 	checkHostedModel(hostedRunID)
 
-	support.SetHostedDefaultModel(t, "hosted-model")
+	hostedProvider, hostedModel := models.UsageProviderOpenRouter, "openai/gpt-5"
+	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
+		DefaultHostedProvider: &hostedProvider, DefaultHostedModel: &hostedModel,
+	})
+	require.NoError(t, err)
 	require.NoError(t, change(uuid.Nil, "hosted"))
-	require.ErrorIs(t, change(owner.ID, "cursor-subscription"), models.ErrCursorFeatureDisabled)
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
 	require.NoError(t, err)
 	require.Equal(t, []string{"chosen"}, history.Order.LineDispatches[0].Steps[0].RequestedModels)
@@ -223,12 +271,12 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 
 func TestCursorModelsForCustomStage(t *testing.T) {
 	r, factory := resetTestFactory(t)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "composer"})
-	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	app := createHostedAppForCursorSwitch(t, r, factory.ID)
 	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
 	require.NoError(t, err)
 	line, err := factory.CreateLine(db, "QA", nil)
@@ -260,10 +308,9 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	chosen := cursor.Model{ID: "chosen", Variants: []cursor.Variant{{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}}}
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "old", Default: true}, chosen)
-	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	app := createHostedAppForCursorSwitch(t, r, factory.ID)
 	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
 	require.NoError(t, err)
 	factory, err = models.FindFactory(db, orgID, factory.ID)
@@ -371,7 +418,6 @@ func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	const variant = "thinking=high"
 	chosen := cursor.Model{ID: "chosen", Default: true, Variants: []cursor.Variant{
 		{Name: "Low", Default: true, Params: []cursor.Parameter{{ID: "thinking", Value: "low"}}},
@@ -471,11 +517,10 @@ func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "default", Default: true}, cursor.Model{
 		ID: "chosen", Variants: []cursor.Variant{{Name: "High", Default: true, Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}},
 	})
-	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	app := createHostedAppForCursorSwitch(t, r, factory.ID)
 	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
 	require.NoError(t, err)
 	factory, err = models.FindFactory(db, orgID, factory.ID)
@@ -509,11 +554,21 @@ func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {
 	require.Empty(t, history.Order.RefinementRuns[0].ExecutedModels)
 }
 
+func createHostedAppForCursorSwitch(t *testing.T, r *support.ResourceRegistry, factoryID uuid.UUID) *models.Canvas {
+	t.Helper()
+	const fleet = "e1-large-amd64"
+	seedAutomationTestFleets(t, fleet)
+	app := createLineAppWithRunner(t, r, factoryID, models.SuperPlaneRunnerComponent, "hosted", "")
+	live := resetTestLiveVersion(t, app)
+	findIntakeNode(live.Nodes, "agent").Configuration["machineType"] = fleet
+	require.NoError(t, database.DB(t.Context()).Model(live).UpdateColumn("nodes", live.Nodes).Error)
+	return app
+}
+
 func TestCursorPlanningDescendantsKeepRestrictedRunnerPermissions(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	db := database.DB(onboardingContext(r))
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "chosen", Default: true})
 	_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
 	require.NoError(t, err)
@@ -607,7 +662,6 @@ func TestCursorOnboardingKeepsSelectedOwnerWhenSetupResumes(t *testing.T) {
 	orgID := r.Organization.ID
 	support.AssignOpenSystemTrial(t, orgID)
 	support.SetHostedDefaultModel(t, "sonnet")
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("new"), "", "")
 	require.NoError(t, err)
 	owner := support.CreateUser(t, r, orgID)
