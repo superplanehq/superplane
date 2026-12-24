@@ -571,6 +571,26 @@ func TestCustomStageWebhookRunsWithoutTask(t *testing.T) {
 	assert.NotEqual(t, run.NodeID, received[0].NodeID)
 	assert.Contains(t, version.Edges, models.Edge{SourceID: received[0].NodeID, TargetID: customStageWebhookRunnerID, Channel: "default"})
 	require.Contains(t, customAutomationAgentForRunner(version.Nodes, customStageWebhookRunnerID).Configuration["environment"], saved)
+
+	// Keep only the PR-updated branch of the custom stage.
+	for i, trigger := range document.Triggers {
+		if trigger.Uses == automationspec.PullRequestUpdated {
+			document.Triggers = document.Triggers[i : i+1]
+			break
+		}
+	}
+	require.Len(t, document.Triggers, 1)
+	onlyUpdated, err := automationspec.Encode(document.Definition)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, canvasID, r.User, onlyUpdated, nil)
+	require.NoError(t, err)
+	described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: canvasID.String(),
+	})
+	require.NoError(t, err)
+	restored := described.GetCustomAutomation().GetSettings()
+	assert.Equal(t, pb.FactoryCustomAutomation_START_MODE_PR_UPDATED, restored.GetStartMode())
+	assert.Contains(t, restored.Steps[0].Prompt, "Review the changes.")
 }
 
 func requireStatusCode(t *testing.T, err error, expected codes.Code) {
