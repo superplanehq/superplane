@@ -417,6 +417,7 @@ func (s *OrganizationService) UpdateIntegration(ctx context.Context, req *pb.Upd
 	return organizations.UpdateIntegration(
 		ctx,
 		s.registry,
+		s.authorizationService,
 		s.oidcProvider,
 		s.baseURL,
 		s.webhooksBaseURL,

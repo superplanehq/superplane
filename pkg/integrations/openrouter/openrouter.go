@@ -95,34 +95,40 @@ func (o *OpenRouter) Cleanup(ctx core.IntegrationCleanupContext) error {
 }
 
 func (o *OpenRouter) Sync(ctx core.SyncContext) error {
+	hasKey, err := SyncConnection(ctx)
+	if err != nil || hasKey || ctx.ActorUserID == "" {
+		return err
+	}
+
+	consent, err := ReadConsent(ctx.Integration.GetMetadata())
+	if err != nil {
+		return fmt.Errorf("failed to read OpenRouter consent")
+	}
+	if consent.Pending() {
+		return nil
+	}
+
+	return StartConsent(ctx)
+}
+
+// SyncConnection verifies an existing connection without writing secrets.
+// It returns false and no error when consent is required.
+func SyncConnection(ctx core.SyncContext) (bool, error) {
 	config := Configuration{}
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
-	}
-
-	//
-	// Without a key, send the user through OpenRouter's OAuth consent screen.
-	// The key is issued there rather than pasted in.
-	//
-	// A read failure must not be treated as "not connected": that would restart
-	// the flow and disconnect a working integration over a transient error.
-	//
-	apiKey, err := findSecret(ctx.Integration, SecretAPIKey)
-	if err != nil {
-		return fmt.Errorf("failed to read integration secrets: %v", err)
-	}
-
-	if apiKey == "" {
-		return requestAuthorization(ctx)
+		return false, fmt.Errorf("failed to decode configuration: %v", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("failed to read integration secrets: %w", err)
+	}
+	if client.APIKey == "" {
+		return false, nil
 	}
 
 	if err := client.Verify(); err != nil {
-		return err
+		return true, err
 	}
 
 	// The provisioning key is only used by Get Credits, so a failed verification
@@ -135,25 +141,12 @@ func (o *OpenRouter) Sync(ctx core.SyncContext) error {
 
 	ctx.Integration.RemoveBrowserAction()
 	ctx.Integration.Ready()
-	return nil
+	return true, nil
 }
 
-// requestAuthorization starts the PKCE flow: it mints a verifier, stores it, and
-// points the user at OpenRouter's consent screen.
-func requestAuthorization(ctx core.SyncContext) error {
-	if ctx.ActorUserID == "" {
-		return nil
-	}
-
-	consent, err := ReadConsent(ctx.Integration.GetMetadata())
-	if err != nil {
-		return fmt.Errorf("failed to read OpenRouter consent")
-	}
-
-	if consent.Pending() {
-		return nil
-	}
-
+// StartConsent replaces the verifier and consent for the authorized actor.
+// The caller must persist both in the same transaction.
+func StartConsent(ctx core.SyncContext) error {
 	verifier, err := newCodeVerifier()
 	if err != nil {
 		return fmt.Errorf("failed to generate code verifier: %w", err)

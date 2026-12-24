@@ -42,7 +42,15 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	signer := jwt.NewSigner("test-openrouter-session")
 	keys := openRouterTestKeys{crypto.DataKey{ID: uuid.New(), Material: bytes.Repeat([]byte{1}, 32)}}
 	encryptor := crypto.NewVersionedEncryptor(keys)
-	integrations, err := registry.NewRegistry(encryptor, registry.HTTPOptions{})
+	var observeVerification func()
+	integrations, err := registry.NewRegistry(encryptor, registry.HTTPOptions{
+		PolicyResolver: func() (registry.HTTPPolicy, error) {
+			if observeVerification != nil {
+				observeVerification()
+			}
+			return registry.HTTPPolicy{BlockedHosts: []string{"openrouter.ai"}}, nil
+		},
+	})
 	require.NoError(t, err)
 	oidc := support.NewOIDCProvider()
 	server, err := NewServer(encryptor, integrations, signer, oidc, "/api/v1", baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
@@ -295,6 +303,26 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	require.Equal(t, issuedKey, string(key))
 	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
 
+	t.Run("connected edit verifies keys without an idle transaction", func(t *testing.T) {
+		var checked, idleTransaction bool
+		observeVerification = func() {
+			checked = true
+			err := db.Raw(`SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE datname = current_database() AND state = 'idle in transaction'
+			)`).Scan(&idleTransaction).Error
+			require.NoError(t, err)
+		}
+		defer func() { observeVerification = nil }()
+		updated := request(http.MethodPatch, settingsPath, otherToken, `{"name":"renamed-openrouter"}`)
+		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+		require.True(t, checked, "the edit must verify the existing key")
+		require.False(t, idleTransaction, "provider verification must not hold a database transaction open")
+		reloaded, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+		require.NoError(t, err)
+		require.Equal(t, "renamed-openrouter", reloaded.InstallationName)
+	})
+
 	removed := createConnection("openrouter-removed-during-exchange")
 	id = uuid.MustParse(removed.GetMetadata().GetId())
 	callbackPath = "/api/v1/integrations/" + id.String() + "/callback"
@@ -311,6 +339,29 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	secrets, err = models.ListIntegrationSecretsInTransaction(db, id)
 	require.NoError(t, err)
 	require.Empty(t, secrets)
+	require.EqualValues(t, 4, exchanges.Load())
+
+	const updaterRole = "integration-updater"
+	require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
+		Name: updaterRole, DomainType: models.DomainTypeOrganization,
+		Permissions: []*authorization.Permission{{Resource: "integrations", Action: "update", DomainType: models.DomainTypeOrganization}},
+	}))
+	updater, _ := newMember("updater", updaterRole)
+	updaterToken := token(updater)
+	abandoned := createConnection("openrouter-abandoned")
+	id = uuid.MustParse(abandoned.GetMetadata().GetId())
+	callbackPath = "/api/v1/integrations/" + id.String() + "/callback"
+	startPath = "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
+	oldConsent := startConsent()
+	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+	updated = request(http.MethodPatch, orgPath+"/"+id.String(), updaterToken, `{}`)
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	started := request(http.MethodGet, startPath, updaterToken, "")
+	require.Equal(t, http.StatusSeeOther, started.Code, started.Body.String())
+	fresh, err := url.Parse(started.Header().Get("Location"))
+	require.NoError(t, err)
+	require.NotEqual(t, oldConsent.Get("code_challenge"), fresh.Query().Get("code_challenge"))
+	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, callback(oldConsent.Get("state")), updaterToken, "").Code)
 	require.EqualValues(t, 4, exchanges.Load())
 }
 
