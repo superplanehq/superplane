@@ -39,7 +39,20 @@ function LastSuccessLink({ automation }: { automation: HealthAutomation }) {
 function TaskLink({ task }: { task: HealthTask }) {
   const { organizationId, routeSegment } = useFactoriesLayout();
   const number = task.key.match(/-(\d+)$/)?.[1];
-  if (!number) return <span className="truncate">{task.title}</span>;
+  const meta = (
+    <span className="mt-1 block truncate text-xs text-muted-foreground">
+      {task.key}
+      {task.outcome && " · " + task.outcome}
+    </span>
+  );
+  if (!number || task.archived) {
+    return (
+      <span className="min-w-0 text-left">
+        <span className="block truncate font-medium">{task.title}</span>
+        {meta}
+      </span>
+    );
+  }
   return (
     <Link
       href={workOrderDetailPath(organizationId, routeSegment, number)}
@@ -52,10 +65,7 @@ function TaskLink({ task }: { task: HealthTask }) {
         </span>
         <ArrowUpRight aria-hidden className="size-3 shrink-0" />
       </span>
-      <span className="mt-1 block truncate text-xs text-muted-foreground">
-        {task.key}
-        {task.outcome && " · " + task.outcome}
-      </span>
+      {meta}
     </Link>
   );
 }

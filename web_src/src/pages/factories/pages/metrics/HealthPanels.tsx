@@ -73,7 +73,7 @@ function TaskLink({ taskKey }: { taskKey: string }) {
   );
 }
 
-function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
+function FailureRow({ run, tasks }: { run: FactoriesFactoryHealthFailure; tasks: HealthReport["tasks"] }) {
   const { organizationId, routeSegment } = useFactoriesLayout();
   const name = run.automationName || "Unknown automation";
   const href =
@@ -98,7 +98,8 @@ function FailureRow({ run }: { run: FactoriesFactoryHealthFailure }) {
             {dateLabel(run.finishedAt)} · {run.finishedAt.slice(11, 16)} UTC
           </time>
         )}
-        {run.taskKey && <TaskLink taskKey={run.taskKey} />}
+        {run.taskKey &&
+          (tasks.get(run.taskKey)?.archived ? <span>{run.taskKey}</span> : <TaskLink taskKey={run.taskKey} />)}
         {run.id && <span title={run.id}>Run {run.id.slice(0, 8)}</span>}
       </div>
       {run.reason && <p className="wrap-anywhere text-rose-600 dark:text-rose-400">{run.reason}</p>}
@@ -115,15 +116,21 @@ export function HealthPanels({
 }) {
   const [showFailures, setShowFailures] = useState(false);
   const report = healthPeriod(current);
-  const cards = healthCards(report, previous && healthTotals(previous.totals));
+  const comparable = previous && !current.runHistoryIncomplete && !previous.runHistoryIncomplete;
+  const cards = healthCards(report, comparable ? healthTotals(previous.totals) : undefined);
   return (
     <>
       <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
       <div className={report.runsOnly ? "min-w-0" : "grid min-w-0 items-start gap-4 lg:grid-cols-2"}>
-        <RecurringFailures report={report} />
+        {!current.runDetailsHidden && <RecurringFailures report={report} />}
         {!report.runsOnly && <TaskOutliers report={report} />}
       </div>
-      {report.runs > 0 && <AutomationReliability report={report} onViewAll={() => setShowFailures(true)} />}
+      {report.runs > 0 && (
+        <AutomationReliability
+          report={report}
+          onViewAll={current.runDetailsHidden ? undefined : () => setShowFailures(true)}
+        />
+      )}
       <Dialog open={showFailures} onOpenChange={setShowFailures}>
         <DialogContent className="max-h-[85vh] gap-3 overflow-hidden bg-card sm:max-w-xl">
           <DialogTitle className="pr-6 leading-snug">Failed runs</DialogTitle>
@@ -132,7 +139,7 @@ export function HealthPanels({
           </DialogDescription>
           <div className="min-h-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
             {report.failures.map((run) => (
-              <FailureRow key={run.id} run={run} />
+              <FailureRow key={run.id} run={run} tasks={report.tasks} />
             ))}
           </div>
         </DialogContent>

@@ -3193,6 +3193,8 @@ message FactoryMetricVelocityPeriod {
   bool overlapping_labels = 7;
   FactoryMetricVelocityPRs workspace = 8;
   FactoryMetricVelocityPRs imported = 9;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 10;
 }
 
 message FactoryMetricVelocityDay {
@@ -3255,6 +3257,10 @@ message FactoryHealthPeriod {
   repeated FactoryHealthFailure failures = 5;
   // One row per task with a passed or failed run in the selected period.
   repeated FactoryHealthTaskActivity tasks = 6;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 7;
+  // Individual run details require organization-wide canvas read access.
+  bool run_details_hidden = 8;
 }
 
 // Runs count only passed and failed results.
@@ -3303,6 +3309,8 @@ message FactoryHealthTaskActivity {
   int32 finished_runs = 5;
   int32 failed_runs = 6;
   int64 cost_micros = 7;
+  // Current availability of the task. The state and result are historical.
+  bool archived = 8;
 }
 
 message FactoryHealthFailure {
@@ -3353,6 +3361,8 @@ message FactorySpendPeriod {
   repeated FactorySpendRow sources = 8;
   repeated FactorySpendRow labels = 9;
   repeated FactorySpendRow automations = 10;
+  // This period includes time outside the organization's run retention window.
+  bool run_history_incomplete = 11;
 }
 
 message FactorySpendDay {

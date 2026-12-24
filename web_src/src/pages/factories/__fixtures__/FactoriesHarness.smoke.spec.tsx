@@ -79,6 +79,7 @@ describe("FactoriesHarness tasks", () => {
     const totals = { finishedRuns: 4, failedRuns: 1, failedCostMicros: "250000" };
     const health = {
       ...report,
+      previous: { totals: { finishedRuns: 4, failedRuns: 3 }, runHistoryIncomplete: true },
       current: {
         totals,
         days: [{ date: today, totals }],
@@ -119,7 +120,10 @@ describe("FactoriesHarness tasks", () => {
       expect(await screen.findByRole("button", { name: "Group spend by people" })).toBeVisible();
       expect(requests.some((url) => url.pathname.endsWith("/metrics/health"))).toBe(false);
       await user.click(screen.getByRole("button", { name: "Health" }));
-      expect(await screen.findByRole("article", { name: "Run success rate" })).toHaveTextContent("75%");
+      const successRate = await screen.findByRole("article", { name: "Run success rate" });
+      expect(successRate).toHaveTextContent("75%");
+      expect(successRate).toHaveTextContent("No comparison");
+      expect(screen.getByRole("status")).toHaveTextContent(/run history is incomplete for the comparison period/i);
       expect(screen.getByRole("article", { name: "Spend on failed runs" })).toHaveTextContent("$0.25");
       expect(screen.queryByRole("article", { name: "Total spend" })).toBeNull();
       expect(requests.at(-1)?.pathname).toBe(`/api/v1/factories/${PRIMARY_FACTORY_ID}/metrics/health`);

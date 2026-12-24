@@ -203,14 +203,14 @@ func (b *velocityBucket) closeTask(event models.FactoryMetricVelocityEvent, star
 		if !started.IsZero() && !event.At.Before(started) {
 			b.cycles = append(b.cycles, event.At.Sub(started).Minutes())
 		}
-	case models.FactoryWorkOrderResultRejected, models.FactoryWorkOrderResultManualRejected, models.FactoryWorkOrderResultPRClosed:
+	case models.FactoryWorkOrderResultManualRejected, models.FactoryWorkOrderResultPRClosed:
 		b.totals.Rejected++
 		if !started.IsZero() {
 			b.totals.RejectedAfterStart++
 		}
 	case models.FactoryWorkOrderResultFailed:
 		b.totals.FailedTasks++
-	case models.FactoryWorkOrderResultArchived:
+	case models.FactoryWorkOrderResultArchived, models.FactoryWorkOrderResultRejected:
 		b.totals.Archived++
 	}
 }

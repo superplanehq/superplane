@@ -52,6 +52,9 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
 	}
+	if err := f.linkMetricRunTasks(tx, data.Runs); err != nil {
+		return nil, fmt.Errorf("link workspace velocity runs to tasks: %w", err)
+	}
 	if err := tx.Raw(metricVelocityPullRequestsSQL, args).Scan(&data.PullRequests).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity pull requests: %w", err)
 	}

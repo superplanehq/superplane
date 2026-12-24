@@ -96,13 +96,15 @@ export function SpendPanels({
   current,
   previous,
   labelsEnabled,
+  compareTaskAverage = true,
 }: {
   current: FactoriesFactorySpendPeriod;
   previous?: FactoriesFactorySpendPeriod;
   labelsEnabled: boolean;
+  compareTaskAverage?: boolean;
 }) {
   const [group, setGroup] = useState<SpendGroup>("Automation");
-  return (
-    <SpendBody {...spendPeriod(current, previous, group)} labelsEnabled={labelsEnabled} onGroupChange={setGroup} />
-  );
+  const period = spendPeriod(current, previous, group);
+  if (period.previous && !compareTaskAverage) period.previous.averageTaskCost = null;
+  return <SpendBody {...period} labelsEnabled={labelsEnabled} onGroupChange={setGroup} />;
 }

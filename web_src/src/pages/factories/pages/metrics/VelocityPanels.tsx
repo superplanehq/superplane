@@ -104,10 +104,12 @@ export function VelocityPanels({
   previous?: FactoriesFactoryMetricVelocityPeriod;
   labelsEnabled: boolean;
 }) {
+  const report = velocityPeriod(current);
+  const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   return (
     <VelocityBody
-      report={velocityPeriod(current)}
-      previous={previous && velocityTotals(previous.totals)}
+      report={report}
+      previous={previous && !runComparisonIncomplete ? velocityTotals(previous.totals) : undefined}
       labelsEnabled={labelsEnabled}
     >
       <RecordedVelocityDelivery current={current} />

@@ -50,6 +50,7 @@ type FactorySpendUsage struct {
 
 type FactorySpendRun struct {
 	ID           uuid.UUID
+	ParentRunID  *uuid.UUID
 	FinishedAt   time.Time
 	AutomationID uuid.UUID
 	TaskID       *uuid.UUID
@@ -68,6 +69,9 @@ func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bo
 	const runs = factoryMetricRunsSQL + " ORDER BY r.finished_at DESC, r.id DESC"
 	if err := tx.Raw(runs, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace runs: %w", err)
+	}
+	if err := f.linkMetricRunTasks(tx, data.Runs); err != nil {
+		return nil, fmt.Errorf("link workspace runs to tasks: %w", err)
 	}
 	args["linked"] = pq.Array(data.linkedTaskIDs())
 	tasks, err := f.spendTasks(tx, args)
@@ -133,6 +137,7 @@ func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time) (map[uuid.UUID]
 // and assignees. A missing run must not remove a charge from the total.
 // Only unmatched children need the nearest workspace ancestor, as in resolveUsageScope.
 const factorySpendUsageSQL = `
+WITH attached_tasks AS (` + metricAttachedTasksSQL + `)
 SELECT to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
 	COALESCE(w.id, (
 		WITH RECURSIVE ancestors AS (
@@ -146,7 +151,7 @@ SELECT to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
 		SELECT parent.id FROM ancestors a JOIN workflows parent ON parent.id = a.workflow_id
 		WHERE parent.organization_id = @organization AND parent.factory_id = @workspace
 		ORDER BY a.depth LIMIT 1
-	)) AS automation_id, e.work_order_id AS task_id,
+	)) AS automation_id, COALESCE(e.work_order_id, attached.work_order_id) AS task_id,
 	CASE WHEN e.usage_kind = @model THEN e.model ELSE '' END AS model,
 	SUM(CASE WHEN e.usage_kind = @model THEN e.cost_micros ELSE 0 END) AS model_micros,
 	SUM(CASE WHEN e.usage_kind = @compute THEN e.cost_micros ELSE 0 END) AS compute_micros
@@ -154,9 +159,18 @@ FROM workspace_usage_events e
 LEFT JOIN workflow_runs r ON r.id = e.canvas_run_id
 LEFT JOIN workflows w ON w.id = r.workflow_id
 	AND w.organization_id = e.organization_id AND w.factory_id = e.factory_id
+LEFT JOIN attached_tasks attached ON attached.run_id = e.canvas_run_id AND e.work_order_id IS NULL
 WHERE e.organization_id = @organization AND e.factory_id = @workspace
 	AND e.occurred_at >= @start AND e.occurred_at < @end
 GROUP BY 1, 2, 3, 4
+`
+
+// Use the same deterministic attachment for run counts and ledger charges.
+const metricAttachedTasksSQL = `
+	SELECT DISTINCT ON (a.run_id) a.run_id, a.work_order_id FROM factory_work_order_attached_runs a
+	JOIN factory_work_orders o ON o.id = a.work_order_id
+	WHERE o.organization_id = @organization AND o.factory_id = @workspace
+	ORDER BY a.run_id, a.created_at, a.work_order_id
 `
 
 // All three reports count only passed and failed runs. Spend reads charges
@@ -164,7 +178,7 @@ GROUP BY 1, 2, 3, 4
 // once to its initiating task, or the first task it created or attached to.
 const factoryMetricRunsSQL = `
 WITH finished AS (
-	SELECT r.id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
+	SELECT r.id, r.parent_run_id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
 	FROM workflows w
 	JOIN workflow_runs r ON r.workflow_id = w.id
 	WHERE w.organization_id = @organization AND w.factory_id = @workspace
@@ -183,25 +197,74 @@ WITH finished AS (
 	WHERE e.organization_id = @organization AND e.factory_id = @workspace AND e.work_order_id IS NOT NULL
 		AND e.occurred_at >= @start AND e.occurred_at < @end
 	ORDER BY e.canvas_run_id, e.occurred_at, e.id
-)
-SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed AS failed,
+), pull_request_tasks AS (
+	SELECT DISTINCT ON (p.run_id) p.run_id, pr.work_order_id
+	FROM factory_pull_request_runs p
+	JOIN finished r ON r.id = p.run_id
+	JOIN factory_pull_requests pr ON pr.id = p.pull_request_id
+	WHERE pr.organization_id = @organization AND pr.factory_id = @workspace
+	ORDER BY p.run_id, p.created_at, p.pull_request_id
+), attached_tasks AS (` + metricAttachedTasksSQL + `)
+SELECT r.id, r.parent_run_id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed AS failed,
 	r.created_at AS started_at, r.result, x.failure_reason,
 	COALESCE(
 		x.work_order_id, c.work_order_id, NULLIF(r.task, '')::uuid, pr.work_order_id, ref.work_order_id,
 		(SELECT o.id FROM factory_work_orders o
 		 WHERE o.source_run_id = r.id AND o.factory_id = @workspace AND o.organization_id = @organization
 		 ORDER BY o.created_at, o.id LIMIT 1),
-		(SELECT a.work_order_id FROM factory_work_order_attached_runs a
-		 WHERE a.run_id = r.id ORDER BY a.created_at, a.work_order_id LIMIT 1)
+		attached.work_order_id
 	) AS task_id
 FROM finished r
 LEFT JOIN executions x ON x.run_id = r.id
 LEFT JOIN charged c ON c.canvas_run_id = r.id
-LEFT JOIN factory_pull_request_runs p ON p.run_id = r.id
-LEFT JOIN factory_pull_requests pr ON pr.id = p.pull_request_id
-	AND pr.organization_id = @organization AND pr.factory_id = @workspace
+LEFT JOIN pull_request_tasks pr ON pr.run_id = r.id
 LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
+LEFT JOIN attached_tasks attached ON attached.run_id = r.id
 `
+
+// Keep direct attribution and use the inspector's ancestor precedence only
+// for child runs that have no task of their own.
+func (f *Factory) linkMetricRunTasks(tx *gorm.DB, runs []FactorySpendRun) error {
+	var children []CanvasRun
+	for _, run := range runs {
+		if run.TaskID == nil && run.ParentRunID != nil {
+			children = append(children, CanvasRun{ID: run.ID, ParentRunID: run.ParentRunID})
+		}
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	chains, err := loadRunAncestorChains(tx, children)
+	if err != nil {
+		return err
+	}
+	for id, chain := range chains {
+		chains[id] = chain[1:]
+	}
+	links, err := matchRunTaskOrderIDs(tx, &Canvas{FactoryID: &f.ID}, chains)
+	if err != nil {
+		return err
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	var inWorkspace []uuid.UUID
+	if err := tx.Model(&FactoryWorkOrder{}).Where("organization_id = ? AND factory_id = ? AND id IN ?",
+		f.OrganizationID, f.ID, uniqueRunTaskOrderIDs(links)).Pluck("id", &inWorkspace).Error; err != nil {
+		return err
+	}
+	tasks := make(map[uuid.UUID]bool, len(inWorkspace))
+	for _, id := range inWorkspace {
+		tasks[id] = true
+	}
+	for i := range runs {
+		run := &runs[i]
+		if id := links[run.ID]; tasks[id] {
+			run.TaskID = &id
+		}
+	}
+	return nil
+}
 
 type metricTaskSource struct {
 	OriginURL     string
@@ -271,7 +334,7 @@ LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace 
 // Read the last transition as of the cutoff. A later edit of a closed
 // task must not extend its lifetime.
 const factorySpendTasksSQL = `
-WITH tasks AS (
+WITH attached_tasks AS (` + metricAttachedTasksSQL + `), tasks AS (
 	SELECT o.id, o.created_at, o.source_run_id, o.origin_url, o.mcp_client_name, o.labels_revision,
 		linked.id IS NOT NULL AS linked,
 		CASE WHEN status.events = 0 AND o.state = @closed AND o.updated_at < @end THEN o.updated_at
@@ -299,8 +362,16 @@ SELECT ` + metricTaskFieldsSQL + `, t.closed_at, t.closed_gaps,
 		SELECT SUM(e.cost_micros) FROM workspace_usage_events e
 		WHERE e.work_order_id = t.id AND e.organization_id = @organization
 			AND e.factory_id = @workspace AND e.occurred_at < @start
-	), 0) AS opening_micros
+	), 0) + COALESCE(attached_cost.cost_micros, 0) AS opening_micros
 FROM tasks t
+LEFT JOIN (
+	SELECT attached.work_order_id, SUM(e.cost_micros) AS cost_micros
+	FROM workspace_usage_events e
+	JOIN attached_tasks attached ON attached.run_id = e.canvas_run_id
+	WHERE e.organization_id = @organization AND e.factory_id = @workspace
+		AND e.occurred_at < @start AND e.work_order_id IS NULL
+	GROUP BY attached.work_order_id
+) attached_cost ON attached_cost.work_order_id = t.id
 ` + metricTaskJoinsSQL + `
 WHERE t.linked OR (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
 `

@@ -33,6 +33,17 @@ it("keeps the direction of small changes in counts and percentage points", () =>
   expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("No change");
 });
 
+it("keeps Health aggregates without offering run details to task-only readers", () => {
+  renderHealth({
+    totals: { finishedRuns: 4, failedRuns: 1 },
+    automations: [{ id: "scan", name: "Scan", finishedRuns: 4, failedRuns: 1 }],
+    runDetailsHidden: true,
+  });
+  expect(screen.getByRole("article", { name: "Run success rate" })).toHaveTextContent("75%");
+  expect(screen.getByRole("row", { name: /Scan/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "View all failed runs" })).toBeNull();
+});
+
 it("keeps identical errors from different automations separate and links the matching successful run and tasks", async () => {
   const user = userEvent.setup();
   const now = new Date().toISOString();
@@ -62,12 +73,12 @@ it("keeps identical errors from different automations separate and links the mat
     failures: [
       { ...failure, id: "run-1", costMicros: "1255000" },
       { ...failure, id: "run-2" },
-      { ...failure, id: "run-3", taskKey: undefined },
+      { ...failure, id: "run-3", taskKey: "SP-13" },
       { ...failure, id: "run-4", automationId: "other", taskKey: "SP-13" },
     ],
     tasks: [
       { key: "SP-12", title: "Fix timeout", state: "STATE_OPEN", finishedRuns: 3, failedRuns: 2 },
-      { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", finishedRuns: 1, failedRuns: 1 },
+      { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", archived: true, finishedRuns: 2, failedRuns: 2 },
     ],
   });
   expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("1");
@@ -80,6 +91,7 @@ it("keeps identical errors from different automations separate and links the mat
   const tasks = within(await screen.findByRole("dialog", { name: "Build timeout" }));
   expect(tasks.getAllByRole("link")).toHaveLength(1);
   expect(tasks.getByRole("link", { name: /Fix timeout/ })).toHaveAttribute("href", "/org/workspaces/sp-abcd/task/12");
+  expect(tasks.getByText("Fix tests")).toBeVisible();
   expect(tasks.getByText("2 failures")).toBeVisible();
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "View all failed runs" }));
@@ -89,6 +101,12 @@ it("keeps identical errors from different automations separate and links the mat
     "/org/workspaces/sp-abcd/automations/scan?run=run-1",
   );
   expect(failures.getByText("$1.26")).toBeVisible();
+  expect(failures.getAllByRole("link", { name: "SP-12" })[0]).toHaveAttribute(
+    "href",
+    "/org/workspaces/sp-abcd/task/12",
+  );
+  expect(failures.getAllByText("SP-13")).toHaveLength(2);
+  expect(failures.queryByRole("link", { name: "SP-13" })).toBeNull();
 });
 
 it("renders reliability when the gateway sends null for missing streaks", () => {
@@ -132,6 +150,7 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
     key: "SP-" + (i + 1),
     title: "Task " + (i + 1),
     state: i === 1 ? ("STATE_CLOSED" as const) : ("STATE_OPEN" as const),
+    archived: i === 1,
     finishedRuns: i === 0 ? 24 : 3,
     failedRuns: i === 0 ? 2 : 0,
     costMicros: i === 1 ? "10000000" : "1000000",
@@ -143,5 +162,7 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
   expect(screen.queryByText(/Spend outlier/)).toBeNull();
   await user.click(screen.getByRole("checkbox", { name: "Open only" }));
   expect(screen.getByText(/Spend outlier/)).toHaveTextContent("5.3×");
+  expect(screen.getByText("Task 2")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Task 2\b/ })).toBeNull();
   expect(screen.getByText(/Runs outlier/)).toHaveTextContent("4.7×");
 });

@@ -26,6 +26,7 @@ type FactoryHealthTask struct {
 	OwnerName string
 	Labels    []string `gorm:"serializer:json"`
 	CreatedAt time.Time
+	Archived  bool
 	Events    []FactoryHealthEvent `gorm:"serializer:json"`
 }
 
@@ -37,6 +38,7 @@ type FactoryHealthEvent struct {
 
 type FactoryHealthRun struct {
 	ID           uuid.UUID
+	ParentRunID  *uuid.UUID
 	FinishedAt   time.Time
 	AutomationID uuid.UUID
 	TaskID       *uuid.UUID
@@ -54,14 +56,33 @@ func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels b
 	if err := tx.Raw(factoryHealthRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace health runs: %w", err)
 	}
+	var children []FactorySpendRun
+	for _, run := range data.Runs {
+		if run.TaskID == nil && run.ParentRunID != nil {
+			children = append(children, FactorySpendRun{ID: run.ID, ParentRunID: run.ParentRunID})
+		}
+	}
+	if err := f.linkMetricRunTasks(tx, children); err != nil {
+		return nil, fmt.Errorf("link workspace health runs to tasks: %w", err)
+	}
+	inherited := make(map[uuid.UUID]*uuid.UUID, len(children))
+	for _, run := range children {
+		inherited[run.ID] = run.TaskID
+	}
 	// Runs can finish after their task closed. Keep its filter metadata.
 	linked := make(map[uuid.UUID]struct{})
-	for _, run := range data.Runs {
+	for i := range data.Runs {
+		run := &data.Runs[i]
+		if run.TaskID == nil {
+			run.TaskID = inherited[run.ID]
+		}
 		if run.TaskID != nil {
 			linked[*run.TaskID] = struct{}{}
 		}
 	}
 	args["linked"] = pq.Array(slices.Collect(maps.Keys(linked)))
+	args["archived"] = FactoryWorkOrderResultArchived
+	args["legacyArchive"] = FactoryWorkOrderResultRejected
 	if err := tx.Raw(factoryHealthTasksSQL, args).Scan(&data.Tasks).Error; err != nil {
 		return nil, fmt.Errorf("read workspace health tasks: %w", err)
 	}
@@ -121,7 +142,7 @@ charged_runs AS (
 		AND e.occurred_at >= (SELECT LEAST(@start, MIN(started_at) AT TIME ZONE 'UTC') FROM runs)
 	GROUP BY r.root_id
 )
-SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,
+SELECT r.id, r.parent_run_id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,
 	CASE WHEN r.failed THEN COALESCE(
 		CASE r.failure_reason
 			WHEN 'no_hosted_credit' THEN 'No hosted credits'
@@ -145,6 +166,7 @@ ORDER BY r.finished_at DESC, r.id DESC
 // Keep later transitions so each cutoff can resolve its own state and result.
 const factoryHealthTasksSQL = `
 SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
+	t.state = @closed AND t.result IN (@archived, @legacyArchive) AS archived,
 	` + metricTaskLabelsSQL + `,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)

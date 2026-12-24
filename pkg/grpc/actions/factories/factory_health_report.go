@@ -196,6 +196,7 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 		if p.details && runs != nil {
 			activity := &runs.activity
 			activity.Key, activity.Title = task.Key, task.Title
+			activity.Archived = task.Archived
 			activity.State = serializeWorkOrderState(latest.State)
 			activity.Result = serializeWorkOrderResult(latest.Result)
 			p.report.Tasks = append(p.report.Tasks, activity)

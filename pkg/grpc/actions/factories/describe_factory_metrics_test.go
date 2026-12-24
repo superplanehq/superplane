@@ -81,6 +81,12 @@ func TestDescribeFactoryHealth(t *testing.T) {
 		require.NoError(t, err)
 		run := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultPassed, time.Now().UTC().Add(-time.Minute), time.Minute)
 		require.NoError(t, task.RecordRefinementRun(db, run.ID))
+		if label == "Security" {
+			// Set the current result independently of the historical status events.
+			require.NoError(t, db.Model(task).Updates(map[string]any{
+				"state": models.FactoryWorkOrderStateClosed, "result": models.FactoryWorkOrderResultRejected,
+			}).Error)
+		}
 	}
 
 	req.Labels = []string{"Security"}
@@ -90,6 +96,7 @@ func TestDescribeFactoryHealth(t *testing.T) {
 	require.Len(t, report.Current.Tasks, 1)
 	require.Equal(t, "Security issue", report.Current.Tasks[0].Title)
 	require.Equal(t, pb.WorkOrder_STATE_OPEN, report.Current.Tasks[0].State)
+	require.True(t, report.Current.Tasks[0].Archived)
 	require.False(t, report.Previous.HasTaskActivity)
 
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
@@ -100,6 +107,32 @@ func TestDescribeFactoryHealth(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Labels)
 	require.Len(t, report.Current.Tasks, 2)
+}
+
+func TestDescribeMetricsMarksPeriodsOutsideRunRetention(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	require.NoError(t, db.Model(r.Organization).UpdateColumn("usage_retention_window_days", 30).Error)
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }
+	// The selected period fits retention, but part of its comparison period does not.
+	report, err := DescribeFactoryHealth(t.Context(), org.String(), &pb.DescribeFactoryHealthRequest{
+		FactoryId: factory.ID.String(), From: day(-20), To: day(-1),
+	})
+	require.NoError(t, err)
+	require.False(t, report.Current.RunHistoryIncomplete)
+	require.True(t, report.Previous.RunHistoryIncomplete)
+	// A range spanning the boundary still returns its surviving data.
+	report, err = DescribeFactoryHealth(t.Context(), org.String(), &pb.DescribeFactoryHealthRequest{
+		FactoryId: factory.ID.String(), From: day(-31), To: day(-28),
+	})
+	require.NoError(t, err)
+	require.True(t, report.Current.RunHistoryIncomplete)
+	require.Len(t, report.Current.Days, 4)
 }
 
 func TestDescribeFactoryMetricVelocity(t *testing.T) {

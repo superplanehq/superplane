@@ -19,6 +19,7 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 		return nil, err
 	}
 	report := buildFactoryMetricVelocityReport(window.data, window.from, window.until, window.now, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
 	if !window.labelsEnabled {
 		report.Labels = nil
 		report.Current.Labels = nil
@@ -32,7 +33,9 @@ func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.D
 	if err != nil {
 		return nil, err
 	}
-	return buildFactoryHealthReport(window.data, window.from, window.until, window.now, req), nil
+	report := buildFactoryHealthReport(window.data, window.from, window.until, window.now, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
+	return report, nil
 }
 
 func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
@@ -41,6 +44,7 @@ func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.De
 		return nil, err
 	}
 	report := buildFactorySpendReport(window.data, window.from, window.until, req)
+	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
 	if !window.labelsEnabled {
 		report.Labels = nil
 		report.Current.Labels = nil
@@ -59,10 +63,15 @@ type factoryMetricsRequest interface {
 }
 
 type factoryMetricsWindow[T any] struct {
-	data          *T
-	from, until   time.Time
-	now           time.Time
-	labelsEnabled bool
+	data            *T
+	from, until     time.Time
+	now             time.Time
+	labelsEnabled   bool
+	runHistorySince time.Time
+}
+
+func (w *factoryMetricsWindow[T]) incompleteRunHistory() (current, previous bool) {
+	return w.from.Before(w.runHistorySince), w.from.Add(-w.until.Sub(w.from)).Before(w.runHistorySince)
 }
 
 func loadFactoryMetrics[T any](
@@ -111,7 +120,11 @@ func loadFactoryMetrics[T any](
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	return &factoryMetricsWindow[T]{data: data, from: from, until: until, now: now, labelsEnabled: labelsEnabled}, nil
+	window := &factoryMetricsWindow[T]{data: data, from: from, until: until, now: now, labelsEnabled: labelsEnabled}
+	if days := org.UsageRetentionWindowDays; days != nil && *days > 0 {
+		window.runHistorySince = now.AddDate(0, 0, -int(*days))
+	}
+	return window, nil
 }
 
 // Convert inclusive UTC dates to a half-open time window for ledger queries.

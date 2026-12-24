@@ -55,6 +55,10 @@ func TestFactoryLoadSpend(t *testing.T) {
 	withoutSpend, err := f.CreateWorkOrder(db, "No charges", "", &user, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, withoutSpend.RecordRefinementRun(db, free))
+	attached := finishRun(from.Add(2*time.Hour), CanvasRunResultPassed)
+	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: task.ID, StageKey: "test", CreatedAt: from}).Error)
+	// A second attachment must not duplicate charges or take precedence over the first.
+	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: withoutSpend.ID, StageKey: "test", CreatedAt: from.Add(time.Minute)}).Error)
 	_, err = other.CreateWorkOrder(db, "Unrelated", "", &user, nil, nil)
 	require.NoError(t, err)
 	originalName := canvas.Name
@@ -80,6 +84,9 @@ func TestFactoryLoadSpend(t *testing.T) {
 	charge(f.ID, ledgerOnly, &task.ID, from.Add(time.Hour), UsageKindModel, 1)
 	charge(f.ID, paid, &task.ID, from, UsageKindCompute, 13)
 	charge(f.ID, child.ID, &task.ID, from, UsageKindCompute, 4)
+	charge(f.ID, attached, nil, from.Add(-time.Minute), UsageKindModel, 10)
+	charge(f.ID, attached, nil, from.Add(time.Hour), UsageKindModel, 20)
+	charge(f.ID, attached, &withoutSpend.ID, from.Add(-time.Minute), UsageKindModel, 30)
 	// A cancelled run can incur charges without a pass or fail result.
 	charge(f.ID, cancelled, &task.ID, from.Add(time.Hour), UsageKindCompute, 8)
 	charge(f.ID, uuid.New(), nil, until.Add(-time.Second), UsageKindCompute, 5)
@@ -89,17 +96,19 @@ func TestFactoryLoadSpend(t *testing.T) {
 	report, err := f.LoadSpend(db, from, until, true)
 	require.NoError(t, err)
 	require.Equal(t, originalName+" (deleted)", report.Automations[canvas.ID])
-	require.Len(t, report.Runs, 3)
+	require.Len(t, report.Runs, 4)
 	require.Equal(t, free, report.Runs[0].ID)
 	require.True(t, report.Runs[0].Failed)
 	require.Equal(t, &withoutSpend.ID, report.Runs[0].TaskID)
-	require.Equal(t, ledgerOnly, report.Runs[1].ID)
+	require.Equal(t, attached, report.Runs[1].ID)
 	require.Equal(t, &task.ID, report.Runs[1].TaskID)
-	require.Equal(t, paid, report.Runs[2].ID)
+	require.Equal(t, ledgerOnly, report.Runs[2].ID)
 	require.Equal(t, &task.ID, report.Runs[2].TaskID)
+	require.Equal(t, paid, report.Runs[3].ID)
+	require.Equal(t, &task.ID, report.Runs[3].TaskID)
 	day := from.Format(time.DateOnly)
 	require.ElementsMatch(t, []FactorySpendUsage{
-		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 121},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 141},
 		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
 		{Date: day, ComputeMicros: 5},
 	}, report.Usage)
@@ -108,6 +117,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 		if row.ID == withoutSpend.ID {
 			require.Equal(t, "Created manually", row.Source)
 			require.Nil(t, row.OwnerID)
+			require.EqualValues(t, 30, row.OpeningMicros)
 			continue
 		}
 		require.Equal(t, task.ID, row.ID)
@@ -115,7 +125,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 		require.Equal(t, owner.Name, row.OwnerName)
 		require.Equal(t, "Dependabot alerts", row.Source)
 		require.Equal(t, []string{"Security", "Tests"}, row.Labels)
-		require.EqualValues(t, 345, row.OpeningMicros)
+		require.EqualValues(t, 355, row.OpeningMicros)
 	}
 
 	hidden, err := f.LoadSpend(db, from, until, false)
