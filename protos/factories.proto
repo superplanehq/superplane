@@ -4294,6 +4294,10 @@ message ListFactoryStageRunsRequest {
   uint32 limit = 7;
   string cursor = 8;
   string work_order_id = 9;
+  // Include all recorded task links and accept a task key, number, or ID.
+  bool task_history = 10;
+  google.protobuf.Timestamp since = 11;
+  google.protobuf.Timestamp before = 12;
 }
 message ListFactoryStageRunsResponse {
   repeated FactoryStageRun runs = 1;
@@ -4306,11 +4310,31 @@ message DescribeFactoryStageRunRequest {
   string run_id = 2;
   // Accept a queue item ID before the run exists.
   bool include_queued = 3;
+  // Include correlation IDs and recorded attempt facts.
+  bool include_trace = 4;
 }
 message DescribeFactoryStageRunResponse {
   FactoryStageRun run = 1;
   // Set instead of run while the item waits for admission.
   string queued_automation_id = 2;
+  FactoryStageRunTrace trace = 3;
+}
+
+message FactoryStageRunTrace {
+  string organization_id = 1;
+  string workspace_id = 2;
+  repeated string task_ids = 3;
+  string queue_item_id = 4;
+  google.protobuf.Timestamp queued_at = 5;
+  repeated FactoryStageRunAttempt attempts = 6;
+}
+
+message FactoryStageRunAttempt {
+  string execution_id = 1;
+  string runner_task_id = 2;
+  string runner_id = 3;
+  string fleet_id = 4;
+  google.protobuf.Timestamp cancelled_at = 5;
 }
 
 message FactoryStageRunAutomation {

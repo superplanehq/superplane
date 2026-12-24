@@ -10,12 +10,9 @@ import (
 
 func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) string {
 	config := ctx.API.GetConfig()
-	base, err := config.ServerURL(0, nil)
-	if err != nil || base == "" {
-		return ""
-	}
 	org := config.DefaultHeader["x-organization-id"]
 	if org == "" {
+		var err error
 		org, err = core.ResolveOrganizationID(ctx)
 		if err != nil {
 			return ""
@@ -28,11 +25,19 @@ func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFa
 	if segment == "" {
 		segment = workspace.GetId()
 	}
-	// JoinPath normalizes dot segments even after PathEscape.
-	if org == "." || org == ".." || segment == "" || segment == "." || segment == ".." {
+	return WorkspaceLinkForOrganization(ctx, org, segment)
+}
+
+func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string) string {
+	base, err := ctx.API.GetConfig().ServerURL(0, nil)
+	if err != nil || base == "" {
 		return ""
 	}
-	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(segment))
+	// JoinPath normalizes dot segments even after PathEscape.
+	if org == "" || org == "." || org == ".." || workspace == "" || workspace == "." || workspace == ".." {
+		return ""
+	}
+	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(workspace))
 	return link
 }
 
