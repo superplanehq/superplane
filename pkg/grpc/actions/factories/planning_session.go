@@ -109,7 +109,7 @@ func EndPlanningSession(ctx context.Context, organizationID string, req *pb.EndP
 }
 
 func SendPlanningSessionMessage(ctx context.Context, organizationID string, req *pb.SendPlanningSessionMessageRequest) (*pb.SendPlanningSessionMessageResponse, error) {
-	return sendPlanningSessionMessage(ctx, organizationID, req, "message")
+	return sendPlanningSessionMessage(ctx, organizationID, req, "message", nil)
 }
 
 func sendPlanningSessionMessage(
@@ -117,6 +117,7 @@ func sendPlanningSessionMessage(
 	organizationID string,
 	req *pb.SendPlanningSessionMessageRequest,
 	interaction string,
+	surveyID *string,
 ) (*pb.SendPlanningSessionMessageResponse, error) {
 	session, factoryModel, userID, err := loadPlanningSession(ctx, organizationID, req.GetFactoryId(), req.GetSessionId())
 	if err != nil {
@@ -141,21 +142,25 @@ func sendPlanningSessionMessage(
 	assigned := false
 	firstRefinement := false
 	var newEvents []models.CanvasEvent
+	var messageID uuid.UUID
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		draft, err := lockAnalysisSessionAndDraft(tx, session)
 		if err != nil {
 			return err
 		}
+		if surveyID != nil && (session.SurveyID == nil || session.SurveyID.String() != *surveyID) {
+			return grpcerrors.FailedPrecondition(nil, "The survey is no longer open. Read the planning session for current questions.")
+		}
 		restartAnalysis := session.NeedsAnalysisRestart(tx)
 		if restartAnalysis {
-			if err := session.Reopen(tx); err != nil {
-				return err
-			}
 			if err := session.DetachAgentRun(tx); err != nil {
 				return err
 			}
+			if err := session.Reopen(tx); err != nil {
+				return err
+			}
 		}
-		if err := session.SendUserMessage(tx, req.GetText(), userID); err != nil {
+		if messageID, err = session.StoreUserMessage(tx, req.GetText(), userID); err != nil {
 			return err
 		}
 		firstRefinement = isFirstPlanningUserMessage(tx, session.ID)
@@ -166,11 +171,14 @@ func sendPlanningSessionMessage(
 		if !restartAnalysis {
 			return nil
 		}
-		if err := session.MarkUserMessagesDelivered(tx); err != nil {
+		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
+		if err != nil {
 			return err
 		}
-		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
-		return err
+		if len(newEvents) == 0 {
+			return grpcerrors.FailedPrecondition(nil, "SuperPlane could not restart planning. Check the task owner and Backlog automation, then try again.")
+		}
+		return session.StartAnalysisRewind(tx, newEvents[0].RunID)
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}
@@ -191,7 +199,7 @@ func sendPlanningSessionMessage(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}
-	return &pb.SendPlanningSessionMessageResponse{Session: serialized}, nil
+	return &pb.SendPlanningSessionMessageResponse{Session: serialized, MessageId: messageID.String()}, nil
 }
 
 func isFirstPlanningUserMessage(tx *gorm.DB, sessionID uuid.UUID) bool {
@@ -234,7 +242,7 @@ func AnswerPlanningSessionSurvey(ctx context.Context, organizationID string, req
 		FactoryId: req.GetFactoryId(),
 		SessionId: req.GetSessionId(),
 		Text:      req.GetText(),
-	}, "survey_answer")
+	}, "survey_answer", req.SurveyId)
 	if err != nil {
 		return nil, err
 	}
@@ -255,35 +263,25 @@ func publishDraftAssigneesUpdated(session *models.FactoryPlanningSession) {
 	}
 }
 
-// lockAnalysisSessionAndDraft locks the session and its draft for update and
-// returns the draft, so the caller can change it in the same transaction.
+// lockAnalysisSessionAndDraft takes the draft lock first, as task transitions do.
 func lockAnalysisSessionAndDraft(tx *gorm.DB, session *models.FactoryPlanningSession) (*models.FactoryWorkOrder, error) {
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(session).Error; err != nil {
+	if session.DraftWorkOrderID == nil {
+		return nil, models.ErrFactoryPlanningSessionInvalid
+	}
+	order, err := models.FindPlanningWorkOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if err := session.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 	if err := requireAnalysisPlanningSession(session); err != nil {
 		return nil, err
 	}
-	if session.DraftWorkOrderID == nil {
+	if order.State != models.FactoryWorkOrderStateDraft || session.DraftWorkOrderID == nil || *session.DraftWorkOrderID != order.ID {
 		return nil, models.ErrFactoryPlanningSessionInvalid
 	}
-	var order models.FactoryWorkOrder
-	if err := tx.
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where(
-			"id = ? AND organization_id = ? AND factory_id = ?",
-			*session.DraftWorkOrderID,
-			session.OrganizationID,
-			session.FactoryID,
-		).
-		First(&order).
-		Error; err != nil {
-		return nil, err
-	}
-	if order.State != models.FactoryWorkOrderStateDraft {
-		return nil, models.ErrFactoryPlanningSessionInvalid
-	}
-	return &order, nil
+	return order, nil
 }
 
 func restartAnalysisCanvasRun(tx *gorm.DB, factoryModel *models.Factory, session *models.FactoryPlanningSession) ([]models.CanvasEvent, error) {
@@ -456,11 +454,17 @@ func serializePlanningSession(tx *gorm.DB, factoryModel *models.Factory, session
 			WorkOrderId: draft.WorkOrderID,
 		}
 	}
-	if survey := session.CurrentSurvey(); session.SurveyID != nil && len(survey.Questions) > 0 {
-		out.Survey = &pb.PlanningSessionSurvey{
-			Id:        session.SurveyID.String(),
-			Questions: planningSessionSurveyQuestions(survey),
+	if survey := serializePlanningSurvey(session); survey != nil {
+		if session.IsAnalysisSession() && session.DraftWorkOrderID != nil {
+			order, err := models.FindPlanningWorkOrder(tx, session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+				return nil, err
+			}
+			if order == nil || order.State != models.FactoryWorkOrderStateDraft {
+				return out, nil
+			}
 		}
+		out.Survey = survey
 	}
 	return out, nil
 }
@@ -477,11 +481,21 @@ func serializePlanningSessionSummary(session *models.FactoryPlanningSession, run
 		RunnerState:               runtime.runnerState,
 		BlockedByParallelismLimit: runtime.blockedByParallelismLimit,
 	}
-	if survey := session.CurrentSurvey(); session.SurveyID != nil && len(survey.Questions) > 0 {
-		out.Survey = &pb.PlanningSessionSurvey{
-			Id:        session.SurveyID.String(),
-			Questions: planningSessionSurveyQuestions(survey),
-		}
+	out.Survey = serializePlanningSurvey(session)
+	return out
+}
+
+func serializePlanningSurvey(session *models.FactoryPlanningSession) *pb.PlanningSessionSurvey {
+	survey := session.CurrentSurvey()
+	if session.SurveyID == nil || len(survey.Questions) == 0 {
+		return nil
+	}
+	out := &pb.PlanningSessionSurvey{
+		Id:        session.SurveyID.String(),
+		Questions: planningSessionSurveyQuestions(survey),
+	}
+	if survey.InReplyToMessageID != nil {
+		out.InReplyToMessageId = survey.InReplyToMessageID.String()
 	}
 	return out
 }
@@ -498,6 +512,9 @@ func serializePlanningSessionMessage(message models.PlanningSessionMessage) *pb.
 	}
 	if message.ActivityID != nil {
 		out.ActivityId = message.ActivityID.String()
+	}
+	if message.InReplyToMessageID != nil {
+		out.InReplyToMessageId = message.InReplyToMessageID.String()
 	}
 	return out
 }
