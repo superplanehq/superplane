@@ -102,7 +102,7 @@ function AgentStepRow({ step, detailed, defaultOpen }: { step: AgentStep; detail
           aria-hidden
         />
       ) : (
-        <StepIcon step={step} />
+        <StepIcon step={step} className="mt-1" />
       )}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
@@ -203,17 +203,11 @@ function AgentStepMarker({
   const row = (
     <Marker className={cn("group/step min-w-0 py-1", running && "bg-muted")}>
       <MarkerIcon className="text-muted-foreground">
-        {expandable ? (
-          <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
-        ) : step.type === "node" ? (
-          <NodeIcon iconSlug={step.iconSlug} />
-        ) : (
-          <ToolKindIcon type={step.type} />
-        )}
+        <StepMarkerLeadingIcon step={step} expandable={expandable} open={open} />
       </MarkerIcon>
       <MarkerContent className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] leading-5 text-foreground">
         <span className="max-w-[50%] shrink-0 truncate">{step.title}</span>
-        {step.type === "node" ? <NodeIcon iconSlug={step.iconSlug} /> : <ToolKindIcon type={step.type} />}
+        <StepIcon step={step} />
         <StepStatusBadge status={step.status} />
         {reason ? (
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{reason}</span>
@@ -321,11 +315,18 @@ function StepDuration({ duration }: { duration?: string }) {
   );
 }
 
-function StepIcon({ step }: { step: AgentStep }) {
-  if (step.type === "node") {
-    return <NodeIcon iconSlug={step.iconSlug} className="mt-1" />;
+function StepMarkerLeadingIcon({ step, expandable, open }: { step: AgentStep; expandable: boolean; open: boolean }) {
+  if (!expandable) {
+    return <StepIcon step={step} />;
   }
-  return <ToolKindIcon type={step.type} className="mt-1" />;
+  return <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />;
+}
+
+function StepIcon({ step, className }: { step: AgentStep; className?: string }) {
+  if (step.type === "node") {
+    return <NodeIcon iconSlug={step.iconSlug} className={className} />;
+  }
+  return <ToolKindIcon type={step.type} className={className} />;
 }
 
 function stepReason(step: AgentStep): string {
