@@ -9,9 +9,11 @@ import (
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -25,6 +27,7 @@ import (
 func UpdateIntegration(
 	ctx context.Context,
 	registry *registry.Registry,
+	auth authorization.Authorization,
 	oidcProvider oidc.Provider,
 	baseURL string,
 	webhooksBaseURL string,
@@ -50,6 +53,9 @@ func UpdateIntegration(
 
 	if !instance.IsLegacy() {
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+	}
+	if instance.AppName == openrouter.Name && authentication.IsSupportSessionFromMetadata(ctx) {
+		return nil, grpcerrors.PermissionDenied(nil, "Support sessions cannot update OpenRouter")
 	}
 
 	if name != "" && name != instance.InstallationName {
@@ -84,22 +90,13 @@ func UpdateIntegration(
 	maps.Copy(existingConfig, configuration)
 	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
-	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
-		nil,
-		instance,
-		registry.Encryptor,
-		registry,
-		nil,
-	)
-
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
 	previousAction := instance.BrowserAction
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
 	network := registry.HTTPContext()
-	syncErr := integration.Sync(core.SyncContext{
+	syncCtx := core.SyncContext{
 		Context:         ctx,
 		Logger:          logging.ForIntegration(*instance),
 		HTTP:            network.ForRequest(ctx),
@@ -109,23 +106,63 @@ func UpdateIntegration(
 		WebhooksBaseURL: webhooksBaseURL,
 		OrganizationID:  orgID,
 		ActorUserID:     userID,
-		Integration:     integrationCtx,
 		OIDC:            oidcProvider,
-	})
+	}
 
-	if syncErr != nil {
-		instance.State = models.IntegrationStateError
-		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
-		if instance.BrowserAction != nil && instance.BrowserAction != previousAction {
-			instance.State = models.IntegrationStatePending
-		} else {
-			instance.StateDescription = previousDescription
+	applySyncResult := func(syncErr error) {
+		if syncErr != nil {
+			instance.State = models.IntegrationStateError
+			instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
+		} else if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
+			if instance.BrowserAction != nil && instance.BrowserAction != previousAction {
+				instance.State = models.IntegrationStatePending
+			} else {
+				instance.StateDescription = previousDescription
+			}
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	db := database.DB(ctx)
+	syncCtx.Integration = contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil)
+	syncOpenRouter := func() error {
+		hasKey, syncErr := openrouter.SyncConnection(syncCtx)
+		if hasKey || syncErr != nil {
+			applySyncResult(syncErr)
+			return saveOpenRouterUpdate(db, instance)
+		}
+		actor, err := openRouterRestartActor(db, auth, instance, syncCtx.ActorUserID)
+		if err != nil {
+			return err
+		}
+		if actor == "" {
+			applySyncResult(nil)
+			return saveOpenRouterUpdate(db, instance)
+		}
+		return db.Transaction(func(tx *gorm.DB) error {
+			// A callback also locks the integration before it changes secrets.
+			if err := instance.LockInTransaction(tx); err != nil {
+				return err
+			}
+			syncCtx.ActorUserID = actor
+			syncCtx.Integration = contexts.NewIntegrationContext(tx, nil, instance, registry.Encryptor, registry, nil)
+			if err := openrouter.StartConsent(syncCtx); err != nil {
+				return err
+			}
+			applySyncResult(nil)
+			return saveOpenRouterUpdate(tx, instance)
+		})
+	}
+
+	if instance.AppName == openrouter.Name {
+		err = syncOpenRouter()
+	} else {
+		applySyncResult(integration.Sync(syncCtx))
+		err = db.Save(instance).Error
+	}
 	if err != nil {
+		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+			return nil, err
+		}
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")
 	}
@@ -139,4 +176,41 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func saveOpenRouterUpdate(db *gorm.DB, instance *models.Integration) error {
+	updated, err := instance.SaveSyncIfCurrent(db)
+	if err == nil && !updated {
+		return grpcerrors.Conflict(nil, "The integration changed. Try again.")
+	}
+	return err
+}
+
+func openRouterRestartActor(db *gorm.DB, auth authorization.Authorization, instance *models.Integration, userID string) (string, error) {
+	actor, err := openRouterSyncActor(db, instance.OrganizationID, userID)
+	if err != nil || actor == "" {
+		return "", err
+	}
+	consent, err := openrouter.ReadConsent(instance.Metadata.Data())
+	if err != nil {
+		return "", err
+	}
+	if !consent.Pending() {
+		return actor, nil
+	}
+	if consent.StartedBy == actor {
+		return "", nil
+	}
+	initiator, err := openRouterSyncActor(db, instance.OrganizationID, consent.StartedBy)
+	if err != nil {
+		return "", err
+	}
+	if initiator == "" {
+		return actor, nil
+	}
+	allowed, err := auth.CheckOrganizationPermission(db.Statement.Context, initiator, instance.OrganizationID.String(), "integrations", "update")
+	if err != nil || allowed {
+		return "", err
+	}
+	return actor, nil
 }

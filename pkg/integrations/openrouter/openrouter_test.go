@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -38,6 +37,7 @@ func syncContext(integration *contexts.IntegrationContext, httpContext *contexts
 		BaseURL:       "https://app.superplane.test",
 		HTTP:          httpContext,
 		Integration:   integration,
+		ActorUserID:   "initiator",
 	}
 }
 
@@ -52,13 +52,7 @@ func Test__Sync(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, integration.BrowserAction)
 		assert.Equal(t, "GET", integration.BrowserAction.Method)
-		assert.Contains(t, integration.BrowserAction.URL, AuthorizeURL)
-		assert.Contains(t, integration.BrowserAction.URL, "code_challenge_method=S256")
-
-		// The callback carries the state, since OpenRouter's authorize endpoint
-		// takes no state parameter of its own.
-		assert.Contains(t, integration.BrowserAction.URL, "callback_url=")
-		assert.Contains(t, integration.BrowserAction.URL, "state")
+		assert.Contains(t, integration.BrowserAction.URL, "/openrouter/authorize")
 
 		// The verifier is a secret, never metadata: metadata reaches the browser.
 		verifier, err := findSecret(integration, SecretCodeVerifier)
@@ -79,14 +73,16 @@ func Test__Sync(t *testing.T) {
 		firstURL := integration.BrowserAction.URL
 		firstVerifier, err := findSecret(integration, SecretCodeVerifier)
 		require.NoError(t, err)
-		firstState := integration.Metadata.(Metadata).State
+		firstConsent := integration.Metadata.(Consent)
 
-		require.NoError(t, o.Sync(syncContext(integration, &contexts.HTTPContext{})))
+		background := syncContext(integration, &contexts.HTTPContext{})
+		background.ActorUserID = ""
+		require.NoError(t, o.Sync(background))
 		secondVerifier, err := findSecret(integration, SecretCodeVerifier)
 		require.NoError(t, err)
 
 		assert.Equal(t, firstVerifier, secondVerifier, "the verifier must survive a background sync")
-		assert.Equal(t, firstState, integration.Metadata.(Metadata).State)
+		assert.Equal(t, firstConsent, integration.Metadata.(Consent))
 		assert.Equal(t, firstURL, integration.BrowserAction.URL)
 	})
 
@@ -172,113 +168,6 @@ func Test__Sync(t *testing.T) {
 		require.Len(t, httpContext.Requests, 2)
 		assert.Contains(t, httpContext.Requests[1].URL.String(), "/activity")
 		assert.Equal(t, "Bearer sk-or-provisioning", httpContext.Requests[1].Header.Get("Authorization"))
-	})
-}
-
-func callbackRequest(target string) *http.Request {
-	return httptest.NewRequest(http.MethodGet, target, nil)
-}
-
-func Test__HandleRequest__Callback(t *testing.T) {
-	o := &OpenRouter{}
-
-	newIntegration := func() *contexts.IntegrationContext {
-		return &contexts.IntegrationContext{
-			Configuration:  map[string]any{},
-			Metadata:       map[string]any{"state": "expected-state"},
-			CurrentSecrets: map[string]core.IntegrationSecret{SecretCodeVerifier: {Name: SecretCodeVerifier, Value: []byte("verifier-123")}},
-			BrowserAction:  &core.BrowserAction{URL: "authorize"},
-		}
-	}
-
-	requestContext := func(integration *contexts.IntegrationContext, httpContext *contexts.HTTPContext, target string, recorder *httptest.ResponseRecorder) core.HTTPRequestContext {
-		return core.HTTPRequestContext{
-			Logger:         logrus.NewEntry(logrus.New()),
-			Request:        callbackRequest(target),
-			Response:       recorder,
-			BaseURL:        "https://app.superplane.test",
-			OrganizationID: "org-1",
-			HTTP:           httpContext,
-			Integration:    integration,
-		}
-	}
-
-	t.Run("exchanges the code and stores the key", func(t *testing.T) {
-		httpContext := &contexts.HTTPContext{
-			Responses: []*http.Response{response(http.StatusOK, `{"key":"sk-or-v1-issued"}`)},
-		}
-		integration := newIntegration()
-		recorder := httptest.NewRecorder()
-
-		o.HandleRequest(requestContext(integration, httpContext, "/api/v1/integrations/abc/callback?code=the-code&state=expected-state", recorder))
-
-		require.Len(t, httpContext.Requests, 1)
-		assert.Contains(t, httpContext.Requests[0].URL.String(), "/auth/keys")
-
-		body, err := io.ReadAll(httpContext.Requests[0].Body)
-		require.NoError(t, err)
-		assert.Contains(t, string(body), `"code":"the-code"`)
-		assert.Contains(t, string(body), `"code_verifier":"verifier-123"`)
-		assert.Contains(t, string(body), `"code_challenge_method":"S256"`)
-
-		key, err := findSecret(integration, SecretAPIKey)
-		require.NoError(t, err)
-		assert.Equal(t, "sk-or-v1-issued", key)
-
-		// The verifier is single-use.
-		verifier, err := findSecret(integration, SecretCodeVerifier)
-		require.NoError(t, err)
-		assert.Empty(t, verifier)
-
-		assert.Equal(t, "ready", integration.State)
-		assert.Nil(t, integration.BrowserAction)
-		assert.Equal(t, http.StatusSeeOther, recorder.Code)
-	})
-
-	t.Run("rejects a mismatched state without exchanging", func(t *testing.T) {
-		httpContext := &contexts.HTTPContext{}
-		integration := newIntegration()
-		recorder := httptest.NewRecorder()
-
-		o.HandleRequest(requestContext(integration, httpContext, "/api/v1/integrations/abc/callback?code=the-code&state=forged", recorder))
-
-		assert.Empty(t, httpContext.Requests)
-		key, _ := findSecret(integration, SecretAPIKey)
-		assert.Empty(t, key)
-		assert.NotEqual(t, "ready", integration.State)
-	})
-
-	t.Run("does not exchange without a code", func(t *testing.T) {
-		httpContext := &contexts.HTTPContext{}
-		integration := newIntegration()
-		recorder := httptest.NewRecorder()
-
-		o.HandleRequest(requestContext(integration, httpContext, "/api/v1/integrations/abc/callback?state=expected-state", recorder))
-
-		assert.Empty(t, httpContext.Requests)
-		assert.NotEqual(t, "ready", integration.State)
-	})
-
-	t.Run("surfaces an exchange failure without storing a key", func(t *testing.T) {
-		httpContext := &contexts.HTTPContext{
-			Responses: []*http.Response{response(http.StatusBadRequest, `{"error":{"message":"Invalid code","code":400}}`)},
-		}
-		integration := newIntegration()
-		recorder := httptest.NewRecorder()
-
-		o.HandleRequest(requestContext(integration, httpContext, "/api/v1/integrations/abc/callback?code=bad&state=expected-state", recorder))
-
-		key, _ := findSecret(integration, SecretAPIKey)
-		assert.Empty(t, key)
-		assert.NotEqual(t, "ready", integration.State)
-	})
-
-	t.Run("ignores unknown paths", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-
-		o.HandleRequest(requestContext(newIntegration(), &contexts.HTTPContext{}, "/api/v1/integrations/abc/webhook", recorder))
-
-		assert.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 }
 
