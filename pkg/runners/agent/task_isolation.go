@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/runners/egress"
+	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 )
 
 const taskUID = 65534
@@ -39,6 +40,15 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 	if err != nil {
 		return nil, err
 	}
+	if config.Mode == egress.ModePublic {
+		address, err := hosttags.EC2PublicIPv4(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if err := policy.SetRunnerPublicIP(address); err != nil {
+			return nil, err
+		}
+	}
 	isolation := &TaskIsolation{policy: policy, binary: binary, images: append([]string(nil), config.Images...)}
 	for _, path := range []string{binary, "/usr/bin/bwrap", "/usr/bin/setpriv"} {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
@@ -51,7 +61,7 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 func (i *TaskIsolation) Prepare() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	ctx, cleanupNetwork, err := i.network(ctx, nil)
+	ctx, cleanupNetwork, err := i.network(ctx, "preflight", nil)
 	if err != nil {
 		return err
 	}
@@ -101,7 +111,7 @@ type taskNetwork struct {
 
 type taskNetworkKey struct{}
 
-func (i *TaskIsolation) network(ctx context.Context, subscription http.Handler) (context.Context, func(), error) {
+func (i *TaskIsolation) network(ctx context.Context, taskID string, subscription http.Handler) (context.Context, func(), error) {
 	if i.policy == nil {
 		return ctx, nil, errors.New("missing EC2 task egress policy")
 	}
@@ -125,7 +135,7 @@ func (i *TaskIsolation) network(ctx context.Context, subscription http.Handler) 
 	for _, service := range []struct {
 		name    string
 		handler http.Handler
-	}{{"egress", i.policy.Handler()}, {"subscription", subscription}} {
+	}{{"egress", i.policy.Handler(ctx, taskID)}, {"subscription", subscription}} {
 		if service.handler == nil || (service.name == "egress" && !i.policy.Online()) {
 			continue
 		}

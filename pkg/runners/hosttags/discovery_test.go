@@ -62,3 +62,31 @@ func TestFromGCPReadsInstanceTags(t *testing.T) {
 	assert.Equal(t, "project-a", tags["gcp_project_id"])
 	assert.Equal(t, "us-central1-b", tags["gcp_zone"])
 }
+
+func TestEC2PublicIPv4RequiresAuthenticatedMetadata(t *testing.T) {
+	for _, body := range []string{"93.184.216.4", "invalid", "", "::1"} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/latest/api/token":
+					w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "60")
+					_, _ = w.Write([]byte("token"))
+				case "/latest/meta-data/public-ipv4":
+					assert.Equal(t, "token", r.Header.Get("X-aws-ec2-metadata-token"))
+					_, _ = w.Write([]byte(body))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", server.URL)
+			address, err := EC2PublicIPv4(t.Context())
+			if body != "93.184.216.4" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, body, address.String())
+		})
+	}
+}

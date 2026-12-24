@@ -71,5 +71,7 @@ fleets:
       securityGroupIds:
         - <SECURITY_GROUP_ID>
       iamInstanceProfile: <INSTANCE_PROFILE>
-      taskEgress: {} # Offline workloads. Set destinations and immutable images when needed.
+      # Empty means offline. Use mode: allowlist with destinations, or mode: public
+      # for web access on EC2 instances with a public IPv4 address.
+      taskEgress: {}
       volumeSizeGb: 30

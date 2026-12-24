@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, and Git.
+# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, OpenSSL, and Git.
 # Use Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.
 # Pass the static Linux runner and agent test binaries built from this checkout.
 set -euo pipefail
@@ -33,38 +33,58 @@ ip addr add 169.254.169.254/32 dev lo
 ip addr add fd00:ec2::254/128 dev lo nodad
 ip addr add 10.19.0.1/32 dev lo
 ip link add sp-fixture type veth peer name sp-peer
-ip addr add 192.0.2.1/24 dev sp-fixture
+# Use routable-looking stand-ins because the proxy blocks documentation ranges.
+ip addr add 93.184.216.1/24 dev sp-fixture
 ip link set sp-fixture up
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=allowed.example \
+  -addext "subjectAltName=DNS:allowed.example,DNS:unapproved.example" \
+  -keyout "$work/key.pem" -out "$work/ca.pem" 2>/dev/null
 unshare --net bash -c 'while [ ! -f "$1" ]; do sleep .02; done
-ip addr add 192.0.2.2/24 dev sp-peer
-ip addr add 192.0.2.3/24 dev sp-peer
+ip addr add 93.184.216.2/24 dev sp-peer
+ip addr add 93.184.216.3/24 dev sp-peer
+ip addr add 93.184.216.4/24 dev sp-peer
 ip link set sp-peer up
 exec python3 -u -c '\''from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+import ssl, sys
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "https://unapproved.example/")
+            self.end_headers()
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"fixture-response")
-HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()'\''' _ "$work/start" &
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(sys.argv[1], sys.argv[2])
+https = HTTPServer(("0.0.0.0", 443), Handler)
+https.socket = tls.wrap_socket(https.socket, server_side=True)
+Thread(target=https.serve_forever, daemon=True).start()
+HTTPServer(("0.0.0.0", 80), Handler).serve_forever()'\'' "$2/ca.pem" "$2/key.pem"' _ "$work/start" "$work" &
 peer=$!
 while [ "$(readlink /proc/"$peer"/ns/net)" = "$(readlink /proc/self/ns/net)" ]; do sleep .02; done
 ip link set sp-peer netns "$peer"
 touch "$work/start"
 for _ in {1..30}; do
-  if curl --noproxy '*' --max-time 1 -fsS http://192.0.2.2:8080/ >/dev/null 2>&1; then break; fi
+  if curl --noproxy '*' --max-time 1 -fsS http://93.184.216.2:80/ >/dev/null 2>&1; then break; fi
   sleep .05
 done
-curl --noproxy '*' -fsS --max-time 1 http://192.0.2.3:8080/ >/dev/null
+curl --noproxy '*' -fsS --max-time 1 http://93.184.216.3:80/ >/dev/null
 cat > "$work/hosts" <<'HOSTS'
 127.0.0.1 localhost
-192.0.2.2 allowed.example
-192.0.2.3 unapproved.example
+93.184.216.2 allowed.example
+93.184.216.3 unapproved.example
+93.184.216.2 mixed.example
+10.19.0.1 mixed.example
+93.184.216.4 runner.example
 169.254.169.254 metadata-fixture.example
 fd00:ec2::254 metadata-v6.example
 10.19.0.1 private.example
 HOSTS
 mount --bind "$work/hosts" /etc/hosts
 env -i PATH="$4" HOME=/root \
-  SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$1" SUPERPLANE_TEST_IMAGE="$3" \
-  "$2" -test.run '^TestEC2TaskIsolationRuntime$' -test.v -test.timeout=35s
+  SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$1" SUPERPLANE_TEST_IMAGE="$3" SUPERPLANE_FIXTURE_CA="$work/ca.pem" \
+  "$2" -test.run '^TestEC2TaskIsolationRuntime$' -test.v -test.timeout=180s
 FIXTURE
