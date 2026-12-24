@@ -79,6 +79,7 @@ func TestCLIDeviceApprovalCanOnlyBeRedeemedOnce(t *testing.T) {
 		var grant cliauth.TokenGrant
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &grant))
 		require.NotEmpty(t, grant.AccessToken)
+		require.Empty(t, grant.RefreshToken)
 		require.Equal(t, account.ID, grant.AccountID)
 		require.Equal(t, account.Email, grant.Email)
 		require.Nil(t, grant.OrganizationID)
