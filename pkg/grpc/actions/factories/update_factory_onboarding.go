@@ -100,6 +100,11 @@ func UpdateFactoryOnboarding(
 			return err
 		}
 		if !wasComplete {
+			if config.SubscriptionProvider() == models.SubscriptionProviderCursor {
+				if err := validateWorkspaceCursorFleets(tx, factory); err != nil {
+					return err
+				}
+			}
 			if err := synchronizeOnboardingSubscriptionApps(ctx, tx, deps, factory, config); err != nil {
 				return err
 			}

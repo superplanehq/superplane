@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -763,6 +764,11 @@ func switchFactoryModelSource(
 		modelOwnerID = uuid.MustParse(defaultOwnerID)
 	}
 	rewrite.ModelOwnerID = modelOwnerID
+	if provider == models.SubscriptionProviderCursor && provider != factory.SubscriptionProvider() {
+		if err := validateWorkspaceCursorFleets(tx, factory); err != nil {
+			return nil, "", err
+		}
+	}
 	if err := validateWorkspaceAutomationRewrite(tx, factory, modelOwnerID, rewrite); err != nil {
 		return nil, "", err
 	}
@@ -834,8 +840,6 @@ func validateWorkspaceAutomationRewrite(tx *gorm.DB, factory *models.Factory, ow
 		}
 	}
 	var incompatible []string
-	var incompatibleFleets []string
-	cursorFleetSupport := map[string]bool{}
 	for _, canvas := range canvases {
 		if canvas.LiveVersionID == nil {
 			continue
@@ -845,22 +849,9 @@ func validateWorkspaceAutomationRewrite(tx *gorm.DB, factory *models.Factory, ow
 			return err
 		}
 		seen := map[string]bool{}
-		unsupportedFleet := false
 		for _, node := range version.Nodes {
 			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 				continue
-			}
-			if rewrite.Component == models.CursorRunnerComponent {
-				slug := strings.TrimSpace(configString(node.Configuration, "machineType"))
-				supported, checked := cursorFleetSupport[slug]
-				if !checked {
-					supported, err = workspaceFleetSupportsCursor(tx, factory.OrganizationID, slug)
-					if err != nil {
-						return err
-					}
-					cursorFleetSupport[slug] = supported
-				}
-				unsupportedFleet = unsupportedFleet || !supported
 			}
 			if !preserveWorkspaceModel(node, version.Nodes, rewrite) {
 				continue
@@ -896,16 +887,58 @@ func validateWorkspaceAutomationRewrite(tx *gorm.DB, factory *models.Factory, ow
 				incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
 			}
 		}
-		if unsupportedFleet {
-			incompatibleFleets = append(incompatibleFleets, canvas.Name)
-		}
-	}
-	if len(incompatibleFleets) > 0 {
-		slices.Sort(incompatibleFleets)
-		return invalidArgument("Select an enabled installation fleet for these automations before you switch to Grok Build: " + strings.Join(incompatibleFleets, "; "))
 	}
 	if len(incompatible) > 0 {
 		return invalidArgument("The model source does not support these automation models: " + strings.Join(incompatible, "; "))
+	}
+	return nil
+}
+
+func validateWorkspaceCursorFleets(tx *gorm.DB, factory *models.Factory) error {
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return err
+	}
+	versions, err := models.FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return err
+	}
+	var incompatible []string
+	fleetSupport := map[string]bool{}
+	for _, canvas := range canvases {
+		if canvas.LiveVersionID == nil {
+			continue
+		}
+		version := versions[canvas.ID]
+		if version == nil {
+			return gorm.ErrRecordNotFound
+		}
+		for _, node := range version.Nodes {
+			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+				continue
+			}
+			slug := strings.TrimSpace(configString(node.Configuration, "machineType"))
+			// Runner admission validates the resolved value of a fleet expression.
+			if configuration.ExpressionPlaceholderRegex.MatchString(slug) {
+				continue
+			}
+			supported, checked := fleetSupport[slug]
+			if !checked {
+				supported, err = workspaceFleetSupportsCursor(tx, factory.OrganizationID, slug)
+				if err != nil {
+					return err
+				}
+				fleetSupport[slug] = supported
+			}
+			if !supported {
+				incompatible = append(incompatible, canvas.Name)
+				break
+			}
+		}
+	}
+	if len(incompatible) > 0 {
+		slices.Sort(incompatible)
+		return invalidArgument("To use Grok Build, select an enabled installation fleet for these automations: " + strings.Join(incompatible, "; "))
 	}
 	return nil
 }
