@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -52,9 +53,12 @@ type FactoryStageRunFilters struct {
 	Search       string
 	Cursor       string
 	Limit        int
-	// WorkOrderID lists automation runs for one task. Line steps and planning
-	// sessions are excluded because the task already shows them as agent runs.
-	WorkOrderID uuid.UUID
+	// By default the task timeline excludes line steps and planning sessions.
+	WorkOrderID      uuid.UUID
+	TaskHistory      bool
+	WorkspaceHistory bool
+	Since            time.Time
+	Before           time.Time
 }
 
 type FactoryStageActiveRun struct {
@@ -291,10 +295,24 @@ func ListFactoryStageActiveRuns(tx *gorm.DB, factoryID uuid.UUID, lineID string)
 	return runs, err
 }
 
-func FindFactoryStageRun(tx *gorm.DB, factoryID uuid.UUID, runID uuid.UUID) (*CanvasRun, error) {
+// FindFactoryStageRunForTrace also accepts runs that predate placement snapshots.
+func FindFactoryStageRunForTrace(tx *gorm.DB, factory *Factory, runID uuid.UUID) (*CanvasRun, error) {
 	var run CanvasRun
-	err := factoryStageRunQuery(tx, FactoryStageRunFilters{FactoryID: factoryID}).Where("id = ?", runID).First(&run).Error
+	err := factoryRunScope(tx, factory.ID, true).
+		Where("id = ? AND workflow_id IN (SELECT id FROM workflows WHERE organization_id = ?)", runID, factory.OrganizationID).
+		First(&run).Error
 	return &run, err
+}
+
+func ListFactoryStageRunTaskIDs(tx *gorm.DB, factoryID, runID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	links := factoryStageRunTaskLinks(tx, factoryID, uuid.Nil, runID)
+	// Join in the workspace before returning a recorded task ID.
+	err := tx.Model(&FactoryWorkOrder{}).Where("factory_id = ?", factoryID).
+		Where(`id IN (SELECT work_order_id FROM (?) links) OR id::text = (
+			SELECT factory_context->>'workOrderId' FROM workflow_runs WHERE id = ?
+		)`, links, runID).Order("id").Pluck("id", &ids).Error
+	return ids, err
 }
 
 func ListFactoryStageRunTasks(tx *gorm.DB, factoryID uuid.UUID, runs []CanvasRun) ([]FactoryStageRunTask, error) {
@@ -371,7 +389,7 @@ func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRun
 }
 
 func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
-	query := tx.Model(&CanvasRun{}).Where("factory_context->>'factoryId' = ?", filters.FactoryID.String())
+	query := factoryRunScope(tx, filters.FactoryID, filters.WorkspaceHistory || filters.TaskHistory)
 	if filters.LineID != "" {
 		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
 	}
@@ -382,10 +400,20 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 		query = query.Where("workflow_id = ?", filters.AutomationID)
 	}
 	if filters.WorkOrderID != uuid.Nil {
-		query = query.
-			Where("(factory_context->>'workOrderId' = ? OR EXISTS (SELECT 1 FROM factory_work_order_attached_runs a WHERE a.run_id = workflow_runs.id AND a.work_order_id = ?))", filters.WorkOrderID.String(), filters.WorkOrderID).
-			Where("NOT EXISTS (SELECT 1 FROM factory_work_order_executions e WHERE e.run_id = workflow_runs.id)").
-			Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)")
+		if filters.TaskHistory {
+			query = query.Where("id IN (?)", factoryStageTaskRunTree(tx, filters.FactoryID, filters.WorkOrderID))
+		} else {
+			query = query.
+				Where("(factory_context->>'workOrderId' = ? OR EXISTS (SELECT 1 FROM factory_work_order_attached_runs a WHERE a.run_id = workflow_runs.id AND a.work_order_id = ?))", filters.WorkOrderID.String(), filters.WorkOrderID).
+				Where("NOT EXISTS (SELECT 1 FROM factory_work_order_executions e WHERE e.run_id = workflow_runs.id)").
+				Where("NOT EXISTS (SELECT 1 FROM factory_planning_sessions s WHERE s.canvas_run_id = workflow_runs.id)")
+		}
+	}
+	if !filters.Since.IsZero() {
+		query = query.Where("created_at >= ?", filters.Since)
+	}
+	if !filters.Before.IsZero() {
+		query = query.Where("created_at < ?", filters.Before)
 	}
 	if filters.Search != "" {
 		term := "%" + strings.ToLower(filters.Search) + "%"
@@ -405,4 +433,61 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
 	}
 	return query
+}
+
+func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
+	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context")
+	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID, uuid.Nil)
+	// Traverse before applying display filters. UNION deduplicates both direct
+	// links and descendants, including rows that qualify in both ways.
+	return tx.Raw(`
+		WITH RECURSIVE scoped_runs AS NOT MATERIALIZED (?), task_runs AS (
+			SELECT id FROM scoped_runs
+			WHERE factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links)
+			UNION
+			SELECT child.id FROM scoped_runs child
+			JOIN task_runs parent ON child.parent_run_id = parent.id
+		)
+		SELECT id FROM task_runs`, scope, workOrderID.String(), links)
+}
+
+func factoryRunScope(tx *gorm.DB, factoryID uuid.UUID, includeHistorical bool) *gorm.DB {
+	query := tx.Model(&CanvasRun{})
+	if !includeHistorical {
+		return query.Where("factory_context->>'factoryId' = ?", factoryID.String())
+	}
+	return query.Where(`factory_context->>'factoryId' = ? OR (
+		COALESCE(factory_context->>'factoryId', '') = '' AND EXISTS (
+			SELECT 1 FROM workflows w WHERE w.id = workflow_runs.workflow_id AND w.factory_id = ?
+		)
+	)`, factoryID.String(), factoryID)
+}
+
+// Look up the same persisted links in either direction. IN keeps duplicates out
+// of the run count and cursor even if several links refer to the same run.
+func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID, runID uuid.UUID) *gorm.DB {
+	return tx.Raw(`
+		SELECT source_run_id AS run_id, id AS work_order_id FROM factory_work_orders
+		WHERE factory_id = @factory AND (@task = @nil OR id = @task) AND (@run = @nil OR source_run_id = @run)
+		UNION ALL
+		SELECT run_id, work_order_id FROM factory_work_order_executions
+		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		UNION ALL
+		SELECT run_id, work_order_id FROM factory_work_order_attached_runs
+		WHERE (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		UNION ALL
+		SELECT r.run_id, p.work_order_id FROM factory_pull_request_runs r
+		JOIN factory_pull_requests p ON p.id = r.pull_request_id
+		WHERE p.factory_id = @factory AND (@task = @nil OR p.work_order_id = @task) AND (@run = @nil OR r.run_id = @run)
+		UNION ALL
+		SELECT run_id, work_order_id FROM factory_work_order_refinement_runs
+		WHERE (@task = @nil OR work_order_id = @task) AND (@run = @nil OR run_id = @run)
+		UNION ALL
+		SELECT s.canvas_run_id, link.work_order_id FROM factory_planning_sessions s
+		JOIN factory_planning_session_work_orders link ON link.session_id = s.id
+		WHERE s.factory_id = @factory AND (@task = @nil OR link.work_order_id = @task) AND (@run = @nil OR s.canvas_run_id = @run)
+		UNION ALL
+		SELECT canvas_run_id, draft_work_order_id FROM factory_planning_sessions
+		WHERE factory_id = @factory AND (@task = @nil OR draft_work_order_id = @task) AND (@run = @nil OR canvas_run_id = @run)
+	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("run", runID), sql.Named("nil", uuid.Nil))
 }
