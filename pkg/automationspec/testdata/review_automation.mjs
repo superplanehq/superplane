@@ -34,6 +34,7 @@ let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
 let mode, fixHistory = [], rejectInline = false;
 let summary = "Review complete.";
 const resolutions = [];
+let reviewerEnv;
 
 function execute(bin, args, opts) {
   if (bin === "git") {
@@ -61,6 +62,7 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
+    reviewerEnv = opts.env;
     assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "40m" : "10m"]);
     const flag = name => args[args.indexOf(name) + 1];
     assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
@@ -140,7 +142,10 @@ exports.buildOpenCodeConfig = () => ({});
 exports.openRouterModelId = model => "openrouter/" + model;
 exports.reportSubscriptionUsage = async () => {};
 exports.readSessionUsage = () => ({ input_tokens: 20, output_tokens: 8 });
-exports.ensureOpenCodeModelCatalog = () => "bundled";
+exports.ensureOpenCodeModelCatalog = (_, model, env) => {
+  globalThis.catalogEnv = env;
+  return "bundled";
+};
 `);
   fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
@@ -230,8 +235,18 @@ assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a retry removes on
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
+const proxy = "http://127.0.0.1:3128";
+const proxyEnv = {
+  HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost",
+  http_proxy: proxy, https_proxy: proxy, no_proxy: "127.0.0.1,localhost", NODE_USE_ENV_PROXY: "1",
+};
+Object.assign(process.env, proxyEnv);
 taskChecks.set("code-review-confidence", { key: "code-review-confidence", level: "critical" });
 await review();
+for (const [key, value] of Object.entries(proxyEnv)) {
+  assert.equal(globalThis.catalogEnv[key], value, "OpenCode catalog needs " + key);
+  assert.equal(reviewerEnv[key], value, "RoboRev needs " + key);
+}
 assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a new comparison also removes legacy review checks");
 const afterFirstCleanReview = invocations;
 await review();
