@@ -190,14 +190,19 @@ func (o *FactoryWorkOrder) ReportAgentChecks(
 ) ([]FactoryWorkOrderCheck, error) {
 	checks := make([]FactoryWorkOrderCheck, 0, len(params))
 	err := db.Transaction(func(tx *gorm.DB) error {
+		planningScores := isPlanningScoreBatch(params) && o.planningAutomationRun(tx, params)
 		for _, param := range params {
-			if IsReservedWorkOrderCheckKey(param.Key) {
-				return fmt.Errorf("%w: %s", ErrFactoryWorkOrderCheckOwned, strings.TrimSpace(param.Key))
+			if planningScores {
+				param.Source = FactoryWorkOrderCheckSourceAutomation
+			} else {
+				if IsReservedWorkOrderCheckKey(param.Key) {
+					return fmt.Errorf("%w: %s", ErrFactoryWorkOrderCheckOwned, strings.TrimSpace(param.Key))
+				}
+				if isPlanningScoreCheckName(param.Name) {
+					return fmt.Errorf("%w: name %q belongs to SuperPlane; use another name", ErrFactoryWorkOrderCheckInvalid, strings.TrimSpace(param.Name))
+				}
+				param.Source = FactoryWorkOrderCheckSourceAgent
 			}
-			if isPlanningScoreCheckName(param.Name) {
-				return fmt.Errorf("%w: name %q belongs to SuperPlane; use another name", ErrFactoryWorkOrderCheckInvalid, strings.TrimSpace(param.Name))
-			}
-			param.Source = FactoryWorkOrderCheckSourceAgent
 			check, err := o.ReportCheck(tx, param)
 			if err != nil {
 				return err
@@ -296,6 +301,37 @@ func IsValidWorkOrderCheckFormat(format string) bool {
 		return true
 	}
 	return false
+}
+
+func (o *FactoryWorkOrder) planningAutomationRun(tx *gorm.DB, params []FactoryWorkOrderCheckParams) bool {
+	if len(params) == 0 || params[0].Run == nil || params[0].Run.ID == uuid.Nil {
+		return false
+	}
+	runID := params[0].Run.ID
+	for _, param := range params {
+		if param.Run == nil || param.Run.ID != runID {
+			return false
+		}
+	}
+	planning, err := IsTaskPlanningRun(tx, o.ID, runID)
+	return err == nil && planning
+}
+
+func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {
+	if len(params) != 3 {
+		return false
+	}
+	wanted := map[string]bool{
+		PlanningClarityCheckKey: true, PlanningComplexityCheckKey: true, PlanningVerifiabilityCheckKey: true,
+	}
+	for _, param := range params {
+		key := strings.TrimSpace(param.Key)
+		if !wanted[key] || param.Score < 1 || param.Score > float64(PlanningReviewScoreMax) {
+			return false
+		}
+		delete(wanted, key)
+	}
+	return len(wanted) == 0
 }
 
 func (o *FactoryWorkOrder) reportCheck(

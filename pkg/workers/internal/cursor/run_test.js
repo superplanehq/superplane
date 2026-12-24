@@ -23,30 +23,11 @@ const noDefault = scenario === "no-default" || scenario === "parameters-only";
 const expected = scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false }
   : scenario === "parameters-only" ? { id: "native-model", params: [{id: "effort", value: "high"}], maxMode: false }
   : scenario === "variant" || noDefault ? custom : standard;
-if (planning) {
+if (planning || planningDescendant) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
-  let finalSaveFailed = false;
-  global.fetch = async (url, options) => {
-    if (url.includes("/activities/")) {
-      const status = JSON.parse(options.body).status;
-      if (!finalSaveFailed && status === "failed") {
-        if (scenario === "plan-reject") {
-          finalSaveFailed = true;
-          return {ok: false, status: 503};
-        }
-        if (scenario === "plan-stuck") {
-          finalSaveFailed = true;
-          return new Promise((_, reject) => {
-            options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
-          });
-        }
-      }
-      fs.writeFileSync("snapshot", options.body);
-      return {ok: true};
-    }
-    assert.equal(url, "http://localhost/api/v1/runner/planning-sessions/agent-messages");
-    fs.writeFileSync("published", options.body);
-    return { ok: true, text: async () => "{}" };
+  global.fetch = async () => {
+    fs.writeFileSync("published", "unexpected request");
+    throw new Error("Planning runs must not post to a planning session");
   };
 }
 class FileNotFoundError extends Error {}
@@ -251,7 +232,7 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   fs.writeFileSync(path.join(task, "task_cwd"), checkout);
   for (const name of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, name), path.join(task, name));
   const runnerAssets = path.join(__dirname, "../../../components/runner");
-  for (const name of ["activity_stream.js", "runner_credentials.js", "analysis_protocol.js", "agent_message.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
+  for (const name of ["activity_stream.js", "runner_credentials.js", "analysis_protocol.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
   fs.writeFileSync(path.join(task, "fixture.js"), fixture);
   fs.writeFileSync(path.join(task, "analysis_protocol_review.md"), "Managed protocol");
   fs.writeFileSync(path.join(task, "analysis_continuation.md"), "Continuation notes");
@@ -432,9 +413,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     assert.equal(exit, 0, JSON.stringify(result));
     const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
-    const file = path.join(checkout, "published");
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {text: "Done [REDACTED]"});
-    fs.unlinkSync(file);
+    assert.equal(result.result, "Done [REDACTED]");
+    assert.equal(fs.existsSync(path.join(checkout, "published")), false);
     assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "initial");
   }
   reset();
@@ -444,7 +424,6 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
 
   for (const scenario of ["plan-reject", "plan-stuck", "plan-handle", "plan-cancel"]) {
     reset();
-    fs.rmSync(path.join(checkout, "snapshot"), { force: true });
     const {exit, result, stdout, stderr} = await prompt("Read the checkout", scenario);
     assert.equal(exit, 1, scenario);
     const canceled = scenario === "plan-cancel";
@@ -452,25 +431,25 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     assert.ok(Buffer.byteLength(result.error) <= 2048);
     assert.deepEqual(result.usage, {input_tokens: 8});
     assert.equal(result.usage_partial, true);
-    const saved = fs.readFileSync(path.join(checkout, "snapshot"), "utf8");
-    assert.doesNotMatch(stdout + stderr + saved + JSON.stringify(result), /fixture-cursor-proxy-token|local-token|fixture-task-access|omit-this-|secondary disposal error/);
-    const snapshot = JSON.parse(saved);
-    assert.equal(snapshot.status, canceled ? "cancelled" : "failed");
-    assert.ok(snapshot.items.some((item) => item.type === "notice" && item.text === result.error));
-    const tools = Object.fromEntries(snapshot.items.filter((item) => item.type === "tool").map((item) => [item.id, item]));
-    assert.equal(tools.pending.status, canceled ? "cancelled" : "interrupted");
-    assert.match(tools.pending.input, /a \[REDACTED\]/);
-    assert.equal(tools.unknown.status, tools.pending.status);
-    assert.equal(tools.unknown.provider_status, "future_status");
-    assert.equal(tools.passed.status, "passed");
-    assert.match(tools.passed.input, /file\.txt/);
-    assert.match(tools.passed.output, /some \[REDACTED\]/);
-    assert.equal(tools.failed.status, "failed");
-    assert.equal(tools.failed.truncated, true);
-    assert.equal(tools.failed.output_streams[0].stream, "stderr");
-    assert.match(tools.failed.output_streams[0].text, /Cannot read \[REDACTED\]/);
+    assert.equal(fs.existsSync(path.join(checkout, "published")), false);
+    assert.doesNotMatch(stdout + stderr + JSON.stringify(result), /fixture-cursor-proxy-token|local-token|fixture-task-access|omit-this-|secondary disposal error/);
     const records = stdout.trim().split("\n").map((line) => JSON.parse(line));
-    assert.ok(records.some((event) => event.id === "unknown" && event.status === tools.unknown.status && event.provider_status === "future_status"));
+    assert.equal(records.find((event) => event.type === "activity_end").status, canceled ? "cancelled" : "failed");
+    assert.ok(records.some((event) => event.type === "activity_notice" && event.message === result.error));
+    const ended = Object.fromEntries(records.filter((event) => event.type === "activity_tool_end").map((event) => [event.id, event]));
+    const input = (id) => JSON.stringify(records.filter((event) => event.type === "tool_input_delta" && event.id === id));
+    const output = (id) => records.filter((event) => event.type === "line" && event.tool_id === id);
+    assert.equal(ended.pending.status, canceled ? "cancelled" : "interrupted");
+    assert.match(input("pending"), /a \[REDACTED\]/);
+    assert.equal(ended.unknown.status, ended.pending.status);
+    assert.equal(ended.unknown.provider_status, "future_status");
+    assert.equal(ended.passed.status, "passed");
+    assert.match(input("passed"), /file\.txt/);
+    assert.match(output("passed").map((event) => event.text).join(""), /some \[REDACTED\]/);
+    assert.equal(ended.failed.status, "failed");
+    assert.equal(ended.failed.truncated, true);
+    assert.equal(output("failed")[0].output_stream, "stderr");
+    assert.match(output("failed")[0].text, /Cannot read \[REDACTED\]/);
   }
 });
 

@@ -33,7 +33,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 			return withheldTaskCompletion(complete)
 		}
 	}
-	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
+	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil && !(spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)) {
 		return complete.Result, complete.Error
 	}
 	redact := spec.OutputRedactor()

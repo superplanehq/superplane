@@ -454,7 +454,13 @@ export function PhaseLogCard({
   useScrollSelectedStreamNode(streamNodeId);
 
   return (
-    <div ref={rootRef} className="min-w-0" data-testid={`split-run-phase-${phase.id}`} aria-current={layout.current}>
+    <div
+      ref={rootRef}
+      className="min-w-0 scroll-mt-4"
+      data-testid={`split-run-phase-${phase.id}`}
+      data-run-id={phase.runId || undefined}
+      aria-current={layout.current}
+    >
       <PhaseAgentUsageProvider>
         <PhaseCollapsedUsageCollectors
           groups={groups}

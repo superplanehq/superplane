@@ -21,7 +21,7 @@ func AttachRunnerEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVar
 	for _, name := range ctx.RunnerEnvironmentRemove {
 		environment = withoutEnvironmentName(environment, name)
 	}
-	if ctx.RunnerEnvironment != nil && !HasPlanningSessionToken(environment) {
+	if ctx.RunnerEnvironment != nil && !HasPlanningSessionToken(environment) && !HasTaskChatToken(environment) {
 		names := make([]string, 0, len(ctx.RunnerEnvironment))
 		for name := range ctx.RunnerEnvironment {
 			names = append(names, name)
@@ -101,6 +101,8 @@ func resolveRunnerScope(
 	switch {
 	case HasPlanningSessionToken(environment):
 		err = resolvePlanningRunnerScope(db, scope)
+	case HasTaskChatToken(environment):
+		err = resolveAssistantRunnerScope(db, scope)
 	case prepared != nil:
 		if prepared.OrganizationID != scope.OrganizationID || prepared.CanvasID != scope.CanvasID || prepared.CanvasRunID != scope.CanvasRunID || prepared.NodeExecutionID != scope.NodeExecutionID || prepared.NodeID != scope.NodeID {
 			return nil, nil, fmt.Errorf("runner scope does not match the execution")
@@ -119,16 +121,30 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
-	if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
+	restrictedTask := false
+	if scope.Flow == RunnerFlowTask {
+		restrictedTask, err = models.IsAnalysisSessionRun(db, scope.OrganizationID, scope.CanvasRunID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if restrictedTask {
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead,
+			ScopeChecksRead, ScopeChecksWrite, ScopeArtifactsRead, ScopeArtifactsWrite, ScopeChatAsk}
+		if !UsesCodexSubscription(environment) {
+			// The Codex lease already has an owner. Chat posts can fall back to generic redaction.
+			scope.Scopes = append(scope.Scopes, ScopeOwnerWrite, ScopeChatPost)
+		}
+	} else if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
 		// Keep writes on the publication endpoints that redact subscription credentials.
-		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
 	} else {
 		scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
 	}
 	if len(scope.IntegrationBindings) > 0 {
 		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
 	}
-	if scope.Flow == RunnerFlowTask {
+	if scope.Flow == RunnerFlowTask && !restrictedTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)
 		scope.Scopes = append(scope.Scopes, publishedGitHubPullRequestScopes(db, scope)...)
@@ -138,6 +154,13 @@ func resolveRunnerScope(
 	}
 	if scope.Flow == RunnerFlowPlanning || scope.Flow == RunnerFlowSchedule {
 		return scope, nil, nil
+	}
+	if scope.Flow == RunnerFlowAssistant {
+		order, err := findAssistantTask(db, scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		return scope, order, nil
 	}
 	order, err := findOpenTask(db, scope)
 	if err != nil {
@@ -190,6 +213,25 @@ func resolveTaskRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 	scope.FactoryID = linked.FactoryID
 	scope.WorkOrderID = linked.WorkOrderID
 	return nil
+}
+
+func resolveAssistantRunnerScope(db *gorm.DB, scope *RunnerScope) error {
+	chat, err := models.FindTaskChatByRun(db, scope.CanvasRunID)
+	if err != nil {
+		return err
+	}
+	scope.Flow = RunnerFlowAssistant
+	scope.FactoryID = chat.FactoryID
+	scope.WorkOrderID = chat.WorkOrderID
+	return nil
+}
+
+func findAssistantTask(db *gorm.DB, scope *RunnerScope) (*models.FactoryWorkOrder, error) {
+	factory, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
+	if err != nil {
+		return nil, err
+	}
+	return factory.FindWorkOrder(db, scope.WorkOrderID)
 }
 
 func findOpenTask(db *gorm.DB, scope *RunnerScope) (*models.FactoryWorkOrder, error) {

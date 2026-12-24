@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,44 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 		WorkOrderID: o.ID,
 		CreatedAt:   time.Now(),
 	}).Error
+}
+
+// FindRefinementWorkOrder returns the task linked to a planning run.
+func FindRefinementWorkOrder(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOrder, error) {
+	var link FactoryWorkOrderRefinementRun
+	err := tx.Where("run_id = ?", runID).First(&link).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var order FactoryWorkOrder
+	err = tx.Where("id = ?", link.WorkOrderID).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrFactoryWorkOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
+// IsTaskPlanningRun distinguishes Planning from other linked column runs.
+func IsTaskPlanningRun(tx *gorm.DB, workOrderID, runID uuid.UUID) (bool, error) {
+	order, err := FindRefinementWorkOrder(tx, runID)
+	if errors.Is(err, ErrFactoryWorkOrderNotFound) {
+		return false, nil
+	}
+	if err != nil || order.ID != workOrderID {
+		return false, err
+	}
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if err != nil || run.NodeID != FactoryAppBacklogTriggerID {
+		return false, err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
+	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges), err
 }
 
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older
