@@ -206,6 +206,36 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "502", events[0].Tags["status"])
 }
 
+func TestLoggingMiddleware_RedactsPasswordLoginCredentials(t *testing.T) {
+	const redirect = "/invitations/test-invitation-token"
+	const form = "email=login-test%40example.com&password=test-login-password"
+	capture := sentrytest.BindHub(t)
+	sentry.CurrentHub().PushScope().SetRequestBody([]byte(form))
+	t.Cleanup(func() { sentry.CurrentHub().PopScope() })
+
+	logger, _ := newJSONLogger()
+	var handled *http.Request
+	handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handled = r
+		require.NoError(t, r.ParseForm())
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/login?redirect="+url.QueryEscape(redirect), strings.NewReader(form))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Equal(t, redirect, handled.URL.Query().Get("redirect"))
+	assert.Equal(t, "test-login-password", handled.PostForm.Get("password"))
+	events := capture.Events()
+	require.Len(t, events, 1)
+	require.NotNil(t, events[0].Request)
+	assert.Equal(t, "http://example.com/login", events[0].Request.URL)
+	assert.Empty(t, events[0].Request.QueryString)
+	assert.Empty(t, events[0].Request.Data)
+}
+
 func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 	credential := uuid.NewString()
 	const panicValue = "middleware test panic"

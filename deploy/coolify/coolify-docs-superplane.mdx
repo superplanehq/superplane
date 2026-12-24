@@ -34,6 +34,11 @@ Fleet Manager, and one Docker runner.
 3. Complete owner setup.
 4. Wait until Fleet Manager starts. You do not paste an admin token.
 
+Set `TRUSTED_PROXIES` in the Coolify environment to the ingress proxy IP address
+as seen by `app`, or to a dedicated proxy-only CIDR. Redeploy `app` after you
+set it. If it is empty, clients behind the same proxy share one password sign-in
+limit per email address.
+
 `SUPERPLANE_VERSION` defaults to `v1.0.0`. Set a newer published
 GHCR tag when you upgrade.
 

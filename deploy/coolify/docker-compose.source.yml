@@ -172,6 +172,7 @@ services:
       APP_ENV: production
       OWNER_SETUP_ENABLED: "yes"
       ENABLE_PASSWORD_LOGIN: "yes"
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       BLOCK_SIGNUP: "yes"
       REDIRECT_HTTP_REQUESTS: "yes"
       SUPERPLANE_VERSION: ${SUPERPLANE_VERSION:-v1.0.0}
