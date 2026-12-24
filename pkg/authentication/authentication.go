@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
@@ -438,6 +439,21 @@ func (a *Handler) completeProviderAuth(w http.ResponseWriter, r *http.Request, g
 		log.Errorf("Error saving connected identity for %s: %v", gothUser.Email, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
+	}
+
+	if !wasCreated && strings.EqualFold(gothUser.Provider, models.ProviderGitHub) {
+		name, err := githubAccountName(gothUser)
+		if err != nil {
+			a.handleProviderAuthError(w, r, gothUser, err)
+			return
+		}
+		err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+			return account.FillMissingNames(tx, name)
+		})
+		if err != nil {
+			a.handleProviderAuthError(w, r, gothUser, err)
+			return
+		}
 	}
 
 	a.handleSuccessfulAuth(w, r, account, wasCreated)
@@ -1292,12 +1308,29 @@ func (a *Handler) findOrCreateAccountForProvider(ctx context.Context, gothUser g
 		return nil, false, errSignupDisabled
 	}
 
-	account, err = models.CreateAccount(gothUser.Name, gothUser.Email)
+	name := gothUser.Name
+	if strings.EqualFold(gothUser.Provider, models.ProviderGitHub) {
+		name, err = githubAccountName(gothUser)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	account, err = models.CreateAccount(name, gothUser.Email)
 	if err != nil {
 		return nil, false, err
 	}
 
 	return account, true, nil
+}
+
+func githubAccountName(user goth.User) (string, error) {
+	for _, candidate := range []string{user.Name, user.NickName} {
+		name := strings.TrimSpace(candidate)
+		if name != "" && utf8.RuneCountInString(name) <= models.MaxAccountNameLength {
+			return name, nil
+		}
+	}
+	return "", errors.New("GitHub returned no usable account name")
 }
 
 func (a *Handler) canCreateAccountFromRequest(r *http.Request, email string) bool {

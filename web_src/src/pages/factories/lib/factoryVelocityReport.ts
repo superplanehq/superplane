@@ -3,6 +3,7 @@ import type {
   FactoriesDescribeFactoryVelocityResponse,
   FactoriesDescribeFactoryVelocityTotals,
 } from "@/api-client";
+import { memberDisplayName } from "@/lib/orgUserDisplay";
 
 import { VELOCITY_ORIGIN_COLORS, VELOCITY_OUTCOME_COLORS, velocityIntakeColor } from "./velocitySeriesColors";
 import { parseWorkOrderMetric } from "./workOrderUsage";
@@ -331,8 +332,8 @@ export function toVelocityReport(response: FactoriesDescribeFactoryVelocityRespo
 
   const people: VelocityPerson[] = (response.people ?? []).map((person) => ({
     id: person.id ?? "",
-    name: person.name || person.email || "Unknown member",
-    email: person.email ?? "",
+    name: memberDisplayName(person.name, person.email),
+    email: person.email?.trim() ?? "",
     avatarUrl: person.avatarUrl || undefined,
     authoredMerged: person.authoredMerged ?? 0,
     factoryMerged: person.factoryMerged ?? 0,

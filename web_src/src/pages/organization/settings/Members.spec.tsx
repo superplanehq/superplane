@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
+import { memberIdentityCases, organizationOwner } from "./membersIdentity.spec.cases";
 import { memberSeatCapacityCases, capacityNotice } from "./membersSeatCapacity.spec.cases";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import type { OrganizationsListInvitationsResponse } from "@/api-client";
@@ -28,7 +29,6 @@ vi.mock("@/contexts/usePermissions", () => ({
   }),
 }));
 
-const LONG_EMAIL = "very.long.email.address.that.should.not.truncate@example.com";
 const acceptanceUrl = "https://example.com/invitations/recipient-token";
 const originalConfig = client.getConfig();
 const writeText = vi.fn(async (_text: string) => {});
@@ -39,6 +39,7 @@ interface ApiFailure {
 }
 
 let seatLimit: number | undefined;
+let member = organizationOwner();
 let listError = false;
 let sendFailure: ApiFailure | undefined;
 let resendFailure: ApiFailure | undefined;
@@ -49,6 +50,7 @@ let invitationList: OrganizationsListInvitationsResponse;
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  member = organizationOwner();
   manage = true;
   assignRoles = true;
   manageBilling = true;
@@ -76,16 +78,7 @@ const apiFetch: typeof fetch = async (input, init) => {
   const request = input instanceof Request ? input : new Request(input, init);
   const path = new URL(request.url).pathname;
   if (path === "/api/v1/users") {
-    return Response.json({
-      users: [
-        {
-          metadata: { id: "user-1", email: LONG_EMAIL },
-          spec: { displayName: "Ada Lovelace" },
-          status: { isOwner: true, roles: [{ roleName: "org_admin", roleDisplayName: "Admin" }] },
-        },
-      ],
-      seatLimit,
-    });
+    return Response.json({ users: [member], seatLimit });
   }
   if (path === "/api/v1/roles") {
     return Response.json({
@@ -158,6 +151,12 @@ function renderMembers() {
     </QueryClientProvider>,
   );
 }
+
+memberIdentityCases((owner, canAssignRoles) => {
+  member = owner;
+  assignRoles = canAssignRoles;
+  renderMembers();
+});
 
 async function enterRecipient() {
   if (!screen.queryByLabelText("Email address")) {
@@ -270,7 +269,7 @@ it("allows inviters without role-update permission to invite only Operators", as
 
 it("keeps full member emails readable in the member row", async () => {
   renderMembers();
-  const email = await screen.findByText(LONG_EMAIL);
+  const email = await screen.findByText(member.metadata.email);
   const row = email.closest("tr")!;
   expect(within(row).getByText("Ada Lovelace")).toBeInTheDocument();
 });
