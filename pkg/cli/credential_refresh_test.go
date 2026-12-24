@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/zalando/go-keyring"
 )
 
 func TestDeviceClientRecoversInterruptedRefreshBeforeSendingAPIRequest(t *testing.T) {
@@ -118,4 +119,48 @@ func TestDeviceRefreshDoesNotFollowRedirectsOrUseAnotherInstallation(t *testing.
 	require.ErrorContains(t, err, "invalid for this installation")
 	require.EqualValues(t, 1, refreshes.Load())
 	require.Zero(t, redirected.Load())
+}
+
+func TestDeviceClientRenewsOnLaterRequestWithKeychain(t *testing.T) {
+	setupViper(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
+	initial := cliauth.NewSecret(cliauth.CredentialPrefix)
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == cliauth.RefreshPath {
+			refreshes.Add(1)
+			var exchange cliauth.RefreshExchange
+			if err := json.NewDecoder(r.Body).Decode(&exchange); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cliauth.TokenGrant{AccessToken: exchange.NextAccessToken, RefreshToken: exchange.NextRefreshToken, ExpiresIn: 28800, RefreshExpiresIn: 15552000})
+			return
+		}
+		if usedInitial := r.Header.Get("Authorization") == "Bearer "+initial; usedInitial != (refreshes.Load() == 0) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"user":{"email":"cli@example.com"}}`))
+	}))
+	t.Cleanup(server.Close)
+	selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialKind: deviceCredential}
+	record := deviceCredentialRecord{
+		Installation: server.URL, AccessToken: initial, RefreshToken: cliauth.NewSecret(cliauth.RefreshPrefix),
+		AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour),
+	}
+	require.NoError(t, selected.saveCredentialRecord(record))
+	client := NewAPIClient(&ClientConfig{BaseURL: server.URL, credential: &selected})
+	_, _, err := client.MeAPI.MeMe(t.Context()).Execute()
+	require.NoError(t, err)
+	require.Zero(t, refreshes.Load())
+
+	// Age the stored deadline between requests of the same client.
+	record.AccessExpiresAt = time.Now().Add(-time.Second)
+	require.NoError(t, selected.saveCredentialRecord(record))
+	_, _, err = client.MeAPI.MeMe(t.Context()).Execute()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, refreshes.Load())
 }
