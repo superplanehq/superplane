@@ -228,8 +228,9 @@ func (w *NodeRequestCleanupWorker) deleteExpiredDatadogWebhookReceipts() {
 }
 
 func (w *NodeRequestCleanupWorker) deleteUnusedSSOIdentitySessions() {
-	cutoff := time.Now().Add(-authentication.AccountSessionMaxAge())
-	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, expiredRecordCleanupBatch)
+	now := time.Now()
+	cutoff := now.Add(-authentication.AccountSessionMaxAge())
+	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, now, expiredRecordCleanupBatch)
 	if err != nil {
 		w.logger.Errorf("Error cleaning SSO identity sessions: %v", err)
 		return

@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	cliAccessTTL  = 8 * time.Hour
-	cliRefreshTTL = 180 * 24 * time.Hour
-	cliRetryTTL   = 10 * time.Minute
+	cliAccessTTL        = 8 * time.Hour
+	cliRefreshTTL       = 180 * 24 * time.Hour
+	cliRetryTTL         = 10 * time.Minute
+	cliRotationInterval = time.Hour
 )
 
 func issueCLITokens(tx *gorm.DB, session *models.CLIDeviceSession, grant *cliauth.TokenGrant, now time.Time) error {
@@ -60,7 +61,7 @@ func (s *Server) refreshCLISession(w http.ResponseWriter, r *http.Request) {
 		err = invalidCLIRefresh()
 	}
 	if err != nil {
-		writeCLIError(w, err)
+		writeCLIError(w, cliRefreshLookupError(err))
 		return
 	}
 	writeCLIJSON(w, http.StatusOK, grant)
@@ -94,6 +95,10 @@ func rotateCLITokens(tx *gorm.DB, session *models.CLIDeviceSession, token *model
 		request.NextAccessToken[len(cliauth.CredentialPrefix):] == request.NextRefreshToken[len(cliauth.RefreshPrefix):] {
 		return nil, cliError(http.StatusBadRequest, "invalid_successor")
 	}
+	issuedAt := session.SessionExpiresAt.Add(-cliAccessTTL)
+	if now.Before(issuedAt.Add(cliRotationInterval)) {
+		return nil, cliError(http.StatusTooManyRequests, "rate_limited")
+	}
 	if err := issueCLITokens(tx, session, grant, now); err != nil {
 		return nil, err
 	}
@@ -108,31 +113,60 @@ func (s *Server) revokeCLIRefresh(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+	db := database.DB(r.Context())
+	err := db.Transaction(func(tx *gorm.DB) error {
 		session, token, err := lockCLIRefresh(tx, request.RefreshToken)
 		if err != nil {
 			return err
 		}
-		if !time.Now().Before(*session.RefreshTokenExpiresAt) ||
-			(*session.RefreshTokenHash != token.Hash && !(matchesCLIExchange(token, request) && currentCLISuccessor(session, token))) {
+		if *session.RefreshTokenHash != token.Hash && !(matchesCLIExchange(token, request) && currentCLISuccessor(session, token)) {
 			return invalidCLIRefresh()
 		}
-		session.State = models.CLIDeviceRevoked
-		return session.Save(tx)
+		return revokeLiveCLIRefresh(tx, session)
 	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// The consumed reservation may have expired. Check both successor
+		// secrets under the same locks in a fresh transaction.
+		err = db.Transaction(func(tx *gorm.DB) error {
+			return revokePendingCLISuccessor(tx, request)
+		})
+	}
 	if err != nil {
-		writeCLIError(w, err)
+		writeCLIError(w, cliRefreshLookupError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func revokePendingCLISuccessor(tx *gorm.DB, request cliauth.RefreshExchange) error {
+	if !cliauth.ValidSecret(request.NextAccessToken, cliauth.CredentialPrefix) || !cliauth.ValidSecret(request.NextRefreshToken, cliauth.RefreshPrefix) {
+		return invalidCLIRefresh()
+	}
+	session, token, err := lockCLIRefresh(tx, request.NextRefreshToken)
+	if err != nil {
+		return err
+	}
+	if *session.RefreshTokenHash != token.Hash ||
+		subtle.ConstantTimeCompare([]byte(*session.TokenHash), []byte(crypto.HashToken(request.NextAccessToken))) != 1 {
+		return invalidCLIRefresh()
+	}
+	return revokeLiveCLIRefresh(tx, session)
+}
+
+func revokeLiveCLIRefresh(tx *gorm.DB, session *models.CLIDeviceSession) error {
+	if !time.Now().Before(*session.RefreshTokenExpiresAt) {
+		return invalidCLIRefresh()
+	}
+	session.State = models.CLIDeviceRevoked
+	return session.Save(tx)
+}
+
 func lockCLIRefresh(tx *gorm.DB, secret string) (*models.CLIDeviceSession, *models.CLIRefreshToken, error) {
 	hash := crypto.HashToken(secret)
 	token, err := models.FindCLIRefreshToken(tx, hash)
 	if err != nil {
-		return nil, nil, cliRefreshLookupError(err)
+		return nil, nil, err
 	}
 	session, err := models.FindCLIDeviceSession(tx, token.SessionID)
 	if err != nil {
@@ -157,7 +191,7 @@ func lockCLIRefresh(tx *gorm.DB, secret string) (*models.CLIDeviceSession, *mode
 	// The token might have been consumed while we waited for the locks.
 	token, err = models.FindCLIRefreshToken(tx, hash)
 	if err != nil {
-		return nil, nil, cliRefreshLookupError(err)
+		return nil, nil, err
 	}
 	if token.SessionID != session.ID {
 		return nil, nil, invalidCLIRefresh()

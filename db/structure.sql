@@ -6276,7 +6276,7 @@ CREATE UNIQUE INDEX sso_identities_subject ON public.sso_identities USING btree 
 -- Name: sso_identity_sessions_active_session; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id) WHERE (revoked_at IS NULL);
+CREATE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id, created_at DESC) WHERE (revoked_at IS NULL);
 
 
 --
@@ -8322,7 +8322,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224101037	f
+20261224103447	f
 \.
 
 

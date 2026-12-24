@@ -364,6 +364,42 @@ func TestBackchannelLogoutFindsAnEarlierBrowserSession(t *testing.T) {
 	require.True(t, final.SessionsRevokedAt.Equal(revokedAt))
 }
 
+func TestBackchannelLogoutFindsRenewableCLIProofAfterBrowserExpiry(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	db := database.DB(t.Context())
+	now := time.Now()
+	cutoff := now.Add(-authentication.AccountSessionMaxAge())
+	authAt := cutoff.Add(-2 * time.Hour)
+	fake.extraClaims = map[string]any{"sid": "cli-sid"}
+	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
+	providerSessions := db.Model(&models.SSOIdentitySession{}).Where("connection_id = ? AND idp_session_id = ?", conn.ID, "cli-sid")
+	require.NoError(t, providerSessions.Update("created_at", authAt).Error)
+	// A later sign-in can reuse the same provider session ID.
+	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
+	require.NoError(t, providerSessions.Where("created_at >= ?", cutoff).Update("created_at", authAt.Add(time.Hour)).Error)
+
+	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, authentication.MergeSSOSession("", conn.ID, authAt.Unix()))
+	hash, err := middleware.BearerCLISessionHash(cliRequest)
+	require.NoError(t, err)
+	device, err := models.FindCLIDeviceSessionByToken(db, hash)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(device).Updates(map[string]any{
+		"renewable": true, "session_started_at": authAt,
+		"refresh_token_hash": crypto.HashToken(cliauth.NewSecret(cliauth.RefreshPrefix)), "refresh_token_expires_at": now.Add(24 * time.Hour),
+	}).Error)
+	requireCLIMembership(t, f, cliRequest)
+
+	_, err = models.DeleteUnusedSSOIdentitySessions(db, cutoff, now, 100)
+	require.NoError(t, err)
+	logout := signLogoutToken(t, fake, jwtLib.MapClaims{
+		"sub": nil, "sid": "cli-sid",
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+	})
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
+	_, required := middleware.IsCLISSORequired(resolveCLIMembership(f, cliRequest))
+	require.True(t, required)
+}
+
 func TestBackchannelLogoutRevokesBeforeTheConnectionRulesChange(t *testing.T) {
 	f, fake, conn := activeOIDCConnection(t)
 	conn.Enforcement = models.SSOEnforcementRequired
@@ -496,7 +532,8 @@ func TestUnusedSSOIdentitySessionsAreRemoved(t *testing.T) {
 	require.NoError(t, database.Conn().Model(&keep).Update("created_at", time.Now().Add(-48*time.Hour)).Error)
 	require.NoError(t, database.Conn().Model(&ancient).Update("created_at", time.Now().Add(-authentication.AccountSessionMaxAge()-time.Hour)).Error)
 
-	_, err = models.DeleteUnusedSSOIdentitySessions(database.Conn(), time.Now().Add(-authentication.AccountSessionMaxAge()), 100)
+	now := time.Now()
+	_, err = models.DeleteUnusedSSOIdentitySessions(database.Conn(), now.Add(-authentication.AccountSessionMaxAge()), now, 100)
 	require.NoError(t, err)
 
 	var kept models.SSOIdentitySession

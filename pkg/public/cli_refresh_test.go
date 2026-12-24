@@ -63,9 +63,6 @@ func TestCLIRenewalSurvivesExpiredAccessAndDetectsReuse(t *testing.T) {
 	require.Equal(t, before.SessionExpiresAt, after.SessionExpiresAt)
 	require.Equal(t, before.RefreshTokenExpiresAt, after.RefreshTokenExpiresAt)
 
-	repeatedSuccessor := exchange
-	repeatedSuccessor.RefreshToken = rotated.RefreshToken
-	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, repeatedSuccessor), http.StatusBadRequest, "invalid_successor")
 	require.NoError(t, db.Model(&models.CLIRefreshToken{}).Where("hash = ?", crypto.HashToken(initial.RefreshToken)).Update("retry_until", now.Add(-time.Minute)).Error)
 	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange), http.StatusUnauthorized, cliauth.InvalidGrant)
 	require.Equal(t, http.StatusOK, access(rotated.AccessToken))
@@ -80,8 +77,25 @@ func TestCLIRenewalSurvivesExpiredAccessAndDetectsReuse(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
+func TestCLIRenewalLimitsNewRotations(t *testing.T) {
+	server, account, cookie := setupTestServer(support.Setup(t), t)
+	id, initial := renewableCLISignIn(t, server, account.ID, cookie)
+	db := database.DB(t.Context())
+	exchange := cliExchange(initial.RefreshToken)
+	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange), http.StatusTooManyRequests, "rate_limited")
+
+	require.NoError(t, db.Model(&models.CLIDeviceSession{ID: id}).Update("session_expires_at", time.Now().Add(6*time.Hour)).Error)
+	repeatedPair := cliauth.RefreshExchange{RefreshToken: initial.RefreshToken, NextAccessToken: initial.AccessToken, NextRefreshToken: initial.RefreshToken}
+	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, repeatedPair), http.StatusBadRequest, "invalid_successor")
+	rotated := cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange))
+	requireCLICode(t, postCLIRefresh(t, server, cliauth.RefreshPath, cliExchange(rotated.RefreshToken)), http.StatusTooManyRequests, "rate_limited")
+	retry := cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange))
+	require.Equal(t, rotated.RefreshToken, retry.RefreshToken)
+	require.Equal(t, http.StatusNoContent, postCLIRefresh(t, server, cliauth.RevokePath, exchange).Code)
+}
+
 func TestCLIRenewalRejectsInvalidatedSessions(t *testing.T) {
-	for _, reason := range []string{"expired", "remote logout", "pending logout", "password change", "blocked"} {
+	for _, reason := range []string{"expired", "remote logout", "pending logout before commit", "pending logout", "pending logout after cleanup", "password change", "blocked"} {
 		t.Run(reason, func(t *testing.T) {
 			server, account, cookie := setupTestServer(support.Setup(t), t)
 			id, grant := renewableCLISignIn(t, server, account.ID, cookie)
@@ -95,10 +109,23 @@ func TestCLIRenewalRejectsInvalidatedSessions(t *testing.T) {
 			case "remote logout":
 				require.NoError(t, db.Model(session).Update("session_expires_at", now).Error)
 				require.Equal(t, http.StatusNoContent, cliAuthRequest(server, http.MethodDelete, cliauth.SessionPath, "", grant.AccessToken, nil).Code)
-			case "pending logout":
+			case "pending logout before commit":
+				require.Equal(t, http.StatusNoContent, postCLIRefresh(t, server, cliauth.RevokePath, cliExchange(grant.RefreshToken)).Code)
+			case "pending logout", "pending logout after cleanup":
 				exchange := cliExchange(grant.RefreshToken)
+				require.NoError(t, db.Model(session).Update("session_expires_at", now).Error)
 				grant = cliTokenGrant(t, postCLIRefresh(t, server, cliauth.RefreshPath, exchange))
-				require.Equal(t, http.StatusNoContent, postCLIRefresh(t, server, cliauth.RevokePath, exchange).Code)
+				if reason == "pending logout after cleanup" {
+					require.NoError(t, db.Model(&models.CLIRefreshToken{}).Where("hash = ?", crypto.HashToken(exchange.RefreshToken)).
+						Updates(map[string]any{"retain_until": now, "retry_until": now}).Error)
+					require.NoError(t, models.DeleteExpiredCLIRefreshTokens(db, now, 100))
+					wrongProof := exchange
+					wrongProof.NextAccessToken = cliauth.NewSecret(cliauth.CredentialPrefix)
+					requireCLICode(t, postCLIRefresh(t, server, cliauth.RevokePath, wrongProof), http.StatusUnauthorized, cliauth.InvalidGrant)
+				}
+				revoked := postCLIRefresh(t, server, cliauth.RevokePath, exchange)
+				require.Equal(t, http.StatusNoContent, revoked.Code)
+				require.Empty(t, revoked.Body.String())
 			case "password change":
 				require.NoError(t, account.MarkPasswordChangedInTransaction(db, now))
 			case "blocked":

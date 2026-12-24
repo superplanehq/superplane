@@ -420,6 +420,7 @@ func findLogoutIdentity(tx *gorm.DB, conn *models.SSOConnection, subject, sessio
 		conn.ID,
 		sessionID,
 		now.Add(-authentication.AccountSessionMaxAge()),
+		now,
 	)
 	if err != nil {
 		return nil, err
