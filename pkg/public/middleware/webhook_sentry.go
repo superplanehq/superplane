@@ -59,7 +59,7 @@ func WebhookSentryRoute(r *http.Request) string {
 		// Providers dispatch by the final path segment. Retain only known suffixes.
 		segment := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		switch segment {
-		case "events", "cloud-build-events", "artifact-push-events", "artifact-analysis-events", "pubsub-events", "webhook", "interactions":
+		case "events", "cloud-build-events", "artifact-push-events", "artifact-analysis-events", "pubsub-events", "webhook", "interactions", "messages":
 			return template + "/" + segment
 		}
 		return ""

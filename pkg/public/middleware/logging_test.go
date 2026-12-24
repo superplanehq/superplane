@@ -289,6 +289,7 @@ func TestLoggingMiddleware_RedactsWebhookCredentials(t *testing.T) {
 		{integrationPath + "/pubsub-events", mount, IntegrationRequestRoute, false},
 		{integrationPath + "/webhook", mount, IntegrationRequestRoute, true},
 		{integrationPath + "/interactions", mount, IntegrationRequestRoute, false},
+		{integrationPath + "/messages", mount, IntegrationRequestRoute, false},
 		{base + "/bitbucket/forge/lifecycle", "", "", false},
 		{base + "/bitbucket/forge/events", "", "", true},
 		{base + "/bitbucket/forge/scheduled", "", "", false},
