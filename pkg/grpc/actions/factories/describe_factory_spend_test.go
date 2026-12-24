@@ -1,0 +1,75 @@
+package factories
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
+)
+
+func TestDescribeFactorySpend(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(database.DB(ctx), org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	req := &pb.DescribeFactorySpendRequest{FactoryId: factory.ID.String()}
+	_, err = DescribeFactorySpend(ctx, org.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	other, err := models.CreateOrganization(support.RandomName("org"), "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(other.ID, features.FeatureFactoryMetrics))
+	_, err = DescribeFactorySpend(ctx, other.ID.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	for _, label := range []string{"Security", "Tests"} {
+		_, err := CreateWorkOrder(ctx, org.String(), &pb.CreateWorkOrderRequest{
+			FactoryId: req.FactoryId, Title: label, Labels: []string{label},
+		})
+		require.NoError(t, err)
+	}
+	req.Labels = []string{"Security"}
+	report, err := DescribeFactorySpend(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Current.Days, 30)
+	require.Len(t, report.Previous.Days, 30)
+	require.EqualValues(t, 1, report.Current.TaskCount)
+	require.Len(t, report.Labels, 2)
+
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	_, err = DescribeFactorySpend(ctx, org.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	req.Labels = nil
+	report, err = DescribeFactorySpend(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, report.Current.TaskCount)
+	require.Empty(t, report.Labels)
+	require.Empty(t, report.Current.Labels)
+	require.Empty(t, report.Previous.Labels)
+}
+
+func TestFactorySpendDates(t *testing.T) {
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }
+	for _, dates := range [][2]string{
+		{"", day(0)}, {day(-1), ""}, {"invalid", day(0)}, {day(0), day(-1)}, {day(-90), day(0)}, {day(0), day(1)},
+	} {
+		_, _, err := factorySpendDates(dates[0], dates[1], today)
+		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err), dates)
+	}
+	from, until, err := factorySpendDates(day(-100), day(-11), today)
+	require.NoError(t, err)
+	require.Equal(t, day(-100), from.Format(time.DateOnly))
+	require.Equal(t, day(-10), until.Format(time.DateOnly))
+}

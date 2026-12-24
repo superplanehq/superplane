@@ -17,6 +17,11 @@ import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { factorySettingsPath, factoryVelocityPath } from "../lib/factoryPagePaths";
 import { MobileBottomBar } from "./MobileBottomBar";
 
+let metricsEnabled = false;
+vi.mock("@/hooks/useExperimentalFeature", () => ({
+  useExperimentalFeature: () => ({ has: (id: string) => metricsEnabled && id === "factory_metrics" }),
+}));
+
 vi.mock("@/contexts/useAccount", () => ({
   useAccount: () => ({ account: { id: "account-1", name: "Ada" } }),
 }));
@@ -68,13 +73,27 @@ function renderBar(initialPath: string) {
 
 describe("MobileBottomBar", () => {
   beforeEach(() => {
+    metricsEnabled = false;
     window.localStorage.clear();
+  });
+
+  it("opens Metrics in the current workspace when enabled", async () => {
+    metricsEnabled = true;
+    const user = userEvent.setup();
+    renderBar(factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
+    const metrics = screen.getByRole("link", { name: "Metrics" });
+    await user.click(metrics);
+    expect(screen.getByTestId("mobile-test-location")).toHaveTextContent(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/metrics`,
+    );
+    expect(metrics).toHaveAttribute("aria-current", "page");
   });
 
   it("keeps the current line when Board is opened again", async () => {
     const user = userEvent.setup();
     const hotfixBoard = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`;
     renderBar(hotfixBoard);
+    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
 
     expect(screen.getByTestId("mobile-tab-board")).toHaveAttribute("href", hotfixBoard);
 
