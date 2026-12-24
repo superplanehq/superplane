@@ -42,6 +42,8 @@ class SuperPlane {
     this.members = { list: () => call("list_members") };
     this.tasks = {
       list: (input) => call("list_tasks", input),
+      listLabels: (input) => call("list_task_labels", input),
+      updateLabels: (input) => call("update_task_labels", input),
       get: (input) => call("get_task", input),
       getCurrent: async () => {
         const task = process.env.SUPERPLANE_TASK_ID?.trim();
