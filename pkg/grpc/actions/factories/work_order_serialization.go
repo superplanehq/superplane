@@ -148,6 +148,9 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	}
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
+	if serialized.PlanningSession != nil && order.State != models.FactoryWorkOrderStateDraft {
+		serialized.PlanningSession.Survey = nil
+	}
 	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
 	for _, record := range refinements {
 		attempt := serializeWorkOrderExecution(record, nil)
@@ -289,6 +292,9 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		serialized.PullRequests = pullRequestsByOrder[orders[i].ID]
 		serialized.CheckScores = serializeCheckScores(checksByOrder[orders[i].ID])
 		serialized.PlanningSession = planningByOrder[orders[i].ID]
+		if serialized.PlanningSession != nil && orders[i].State != models.FactoryWorkOrderStateDraft {
+			serialized.PlanningSession.Survey = nil
+		}
 		result[i] = serialized
 	}
 

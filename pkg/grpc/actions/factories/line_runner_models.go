@@ -45,7 +45,9 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
 		owners.cursor = ownerID
 	}
-	if req.GetOrderId() != "" {
+	// When no eligible owner was resolved, a saved Grok Build owner may
+	// still have a catalog refresh status to show.
+	if req.GetOrderId() != "" && owners.cursor == uuid.Nil {
 		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
 			owners.cursor = subscriptionOrderOwnerID(db, order)
 		}
@@ -70,15 +72,10 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
 		return response, nil
 	}
-	steps, err := catalog.line.ExecutionPlan(db)
-	var stageErr *models.FactoryLineStageAutomationError
-	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+	if len(catalog.steps) == 0 {
 		return response, nil
 	}
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
-	}
-	runners, err := loadLineThinkingRunners(db, steps)
+	runners, err := loadLineThinkingRunners(db, catalog.steps)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load line thinking options")
 	}
@@ -119,12 +116,19 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 }
 
 type lineRunnerModelCatalog struct {
-	line              *models.FactoryLine
+	steps             []models.FactoryLineStep
+	runners           []lineModelRunner
 	names             map[string]string
 	usesHostedFunding bool
 	cursorDefault     string
 	cursorStatus      string
 	variants          map[string][]cursor.Variant
+}
+
+type lineModelRunner struct {
+	node     models.Node
+	ids      []string
+	portable bool
 }
 
 func (c lineRunnerModelCatalog) ids() []string {
@@ -147,19 +151,29 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		return lineRunnerModelCatalog{}, err
 	}
 
-	catalog := lineRunnerModelCatalog{line: line, names: map[string]string{}}
-	steps := []models.FactoryLineStep(line.Steps)
-	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
-		// Custom stages add agents to the plan even when the line has no saved steps.
-		steps, err = line.ExecutionPlan(tx)
-		var stageErr *models.FactoryLineStageAutomationError
-		if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
-			return catalog, nil
-		}
-		if err != nil {
+	steps, err := line.ExecutionPlan(tx)
+	var stageErr *models.FactoryLineStageAutomationError
+	if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+		return lineRunnerModelCatalog{}, nil
+	}
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, owners)
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	if catalog.cursorStatus == "" {
+		if err := catalog.keepDispatchableModels(tx, factory, owners.subscription); err != nil {
 			return lineRunnerModelCatalog{}, err
 		}
 	}
+	return catalog, nil
+}
+
+// Verify handoffs use the combined catalog because they do not run any steps.
+func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		if step.AppID != uuid.Nil {
@@ -177,8 +191,17 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		if !ok {
 			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
+		managed := models.FactoryAppTemplateID(spec.Nodes) != ""
 		for _, node := range spec.Nodes {
-			if node.ComponentName() == models.CursorRunnerComponent {
+			component := node.ComponentName()
+			if !models.IsAgentRunnerComponent(component) || models.IsScriptOnlyRunner(component, node.Configuration) {
+				continue
+			}
+			credentials, _ := node.Configuration["credentials"].(map[string]any)
+			if component == runnerClaudeCode && credentials["source"] == models.UsageFundingSourceSubscription && models.ClaudeRunsOnlyScriptSteps(node.Configuration) {
+				continue
+			}
+			if component == models.CursorRunnerComponent {
 				if selection == nil {
 					// A Grok Build line offers models for its Grok Build runners.
 					clear(catalog.names)
@@ -222,6 +245,8 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}
+			_, portable := node.Configuration[models.AutomationRequestedModelKey]
+			catalog.runners = append(catalog.runners, lineModelRunner{node: node, ids: ids, portable: managed || portable})
 			for _, id := range ids {
 				if catalog.names[id] == "" {
 					catalog.names[id] = names[id]
@@ -233,6 +258,33 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		catalog.cursorDefault = cursorDefaults[0]
 	}
 	return catalog, nil
+}
+
+// Dispatch applies the same override to every non-Cursor model runner.
+func (c *lineRunnerModelCatalog) keepDispatchableModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID) error {
+	for _, runner := range c.runners {
+		for id := range c.names {
+			allowed, err := runner.acceptsModel(tx, factory, ownerID, id)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				delete(c.names, id)
+			}
+		}
+	}
+	return nil
+}
+
+func (r lineModelRunner) acceptsModel(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, model string) (bool, error) {
+	if !r.portable {
+		return slices.Contains(r.ids, model), nil
+	}
+	_, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, r.node.ComponentName(), r.node.Configuration, model)
+	if errors.Is(err, models.ErrAutomationModelUnavailable) || errors.Is(err, models.ErrAutomationModelAmbiguous) || errors.Is(err, models.ErrSelectableLLMModelIncomplete) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // lineRunnerNodeUsesHostedFunding reports whether a runner node spends
