@@ -1,4 +1,4 @@
-package public
+package utils
 
 import (
 	"net/http/httptest"
