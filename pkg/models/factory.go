@@ -1198,6 +1198,7 @@ type ListFactoryWorkOrdersFilters struct {
 	Results    []string
 	Unassigned *bool
 	UserID     *uuid.UUID
+	AssigneeID *uuid.UUID
 	// Limit pages the result. Zero uses DefaultFactoryWorkOrderListLimit.
 	Limit int
 	// BeforeID is a keyset cursor. The query returns rows older than that
@@ -1331,7 +1332,16 @@ func (f *Factory) workOrdersQuery(tx *gorm.DB, filters ListFactoryWorkOrdersFilt
 	return query
 }
 
+const workOrderAssigneeExists = `EXISTS (
+	SELECT 1 FROM factory_work_order_assignees
+	WHERE factory_work_order_assignees.work_order_id = factory_work_orders.id
+	AND factory_work_order_assignees.user_id = ?
+)`
+
 func applyWorkOrderUserFilters(query *gorm.DB, filters ListFactoryWorkOrdersFilters) *gorm.DB {
+	if filters.AssigneeID != nil {
+		query = query.Where(workOrderAssigneeExists, *filters.AssigneeID)
+	}
 	unassigned := filters.Unassigned != nil && *filters.Unassigned
 	if filters.UserID == nil && !unassigned {
 		return query
@@ -1361,15 +1371,7 @@ func applyWorkOrderUserFilters(query *gorm.DB, filters ListFactoryWorkOrdersFilt
 			)`)
 	}
 
-	return query.Where(`
-		(
-			EXISTS (
-				SELECT 1 FROM factory_work_order_assignees
-				WHERE factory_work_order_assignees.work_order_id = factory_work_orders.id
-				AND factory_work_order_assignees.user_id = ?
-			)
-			OR factory_work_orders.created_by_id = ?
-		)`, *filters.UserID, *filters.UserID)
+	return query.Where("("+workOrderAssigneeExists+" OR factory_work_orders.created_by_id = ?)", *filters.UserID, *filters.UserID)
 }
 
 func applyPublicBoardFilter(query *gorm.DB, lineID *uuid.UUID) *gorm.DB {

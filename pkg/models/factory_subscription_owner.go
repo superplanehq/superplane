@@ -326,6 +326,16 @@ func RequireSubscriptionRunOwnerFor(tx *gorm.DB, provider SubscriptionProvider, 
 
 // ResolveSubscriptionCatalogOwner returns the member whose catalog applies.
 func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, false)
+}
+
+// ResolveLineSubscriptionCatalogOwner also previews the caller's Codex models
+// for an unassigned draft that the caller could start.
+func (f *Factory) ResolveLineSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.resolveSubscriptionCatalogOwner(tx, callerID, taskRef, f.SubscriptionProvider() == SubscriptionProviderCodex)
+}
+
+func (f *Factory) resolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string, previewStarter bool) (uuid.UUID, error) {
 	if f.SubscriptionProvider() == SubscriptionProviderCursor {
 		if err := CheckCursorMemberForRead(tx, f.OrganizationID, callerID); err != nil {
 			return uuid.Nil, err
@@ -333,7 +343,7 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	} else if _, err := ActiveCodexMember(tx, f.OrganizationID, callerID); err != nil {
 		return uuid.Nil, err
 	}
-	ownerID, err := f.savedSubscriptionCatalogOwner(tx, callerID, taskRef)
+	ownerID, err := f.subscriptionCatalogOwner(tx, callerID, taskRef, previewStarter)
 	if err != nil || ownerID == uuid.Nil || taskRef == "" {
 		return ownerID, err
 	}
@@ -417,6 +427,10 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 }
 
 func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
+	return f.subscriptionCatalogOwner(tx, callerID, taskRef, false)
+}
+
+func (f *Factory) subscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string, previewStarter bool) (uuid.UUID, error) {
 	if taskRef == "" {
 		return callerID, nil
 	}
@@ -427,6 +441,13 @@ func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID,
 	owners, err := order.ListAssignees(tx)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if previewStarter && len(owners) == 0 && order.State == FactoryWorkOrderStateDraft {
+		blocked, err := order.SubscriptionOwnershipBlockedForStart(tx)
+		if err != nil || blocked {
+			return uuid.Nil, err
+		}
+		return callerID, nil
 	}
 	if len(owners) != 1 {
 		return uuid.Nil, nil

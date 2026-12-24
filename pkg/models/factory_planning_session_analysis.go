@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -477,6 +478,13 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 			return "", err
 		}
 		messages = loaded
+	}
+	if session.TurnMessageID != nil {
+		// A queued follow-up belongs to a later turn, even if it is already
+		// visible in the transcript.
+		messages = slices.DeleteFunc(slices.Clone(messages), func(message PlanningSessionMessage) bool {
+			return message.Role == PlanningSessionMessageRoleUser && !message.Delivered
+		})
 	}
 	artifacts, err := analysisContinuationArtifacts(tx, session)
 	if err != nil {
