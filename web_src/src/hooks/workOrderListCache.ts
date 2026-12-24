@@ -38,25 +38,22 @@ import {
   type WorkOrdersPage,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { boardOrderIsNewer, newerSnapshot, patchedWorkOrder, preserveNewerRows } from "./workOrderListSummary";
+import {
+  insertIntoLabelFilteredPages,
+  newerSnapshot,
+  newestPageSnapshot,
+  patchCachedWorkOrderList,
+  patchedWorkOrder,
+  preserveNewerRows,
+  preserveTaskLabels,
+} from "./workOrderListSummary";
 
 function workOrdersListKey(organizationId: string, factoryId: string) {
   return ["factories", organizationId, factoryId, "work-orders"] as const;
 }
 
-export function patchCachedWorkOrderList(
-  orders: FactoriesWorkOrderSummary[] | undefined,
-  orderId: string,
-  described: FactoriesWorkOrder,
-): FactoriesWorkOrderSummary[] | undefined {
-  if (!orders) {
-    return orders;
-  }
-  const index = orders.findIndex((order) => order.id === orderId);
-  if (index < 0) {
-    return [patchedWorkOrder({ id: described.id ?? orderId }, described), ...orders];
-  }
-  return orders.map((order) => (order.id === orderId ? patchedWorkOrder(order, described) : order));
+export function historicalWorkOrdersKey(organizationId: string, factoryId: string) {
+  return [...workOrdersListKey(organizationId, factoryId), "including-archived"] as const;
 }
 
 function orderIsOnLoadedPages(pages: readonly WorkOrdersPage[] | undefined, orderId: string): boolean {
@@ -80,13 +77,13 @@ export function patchCachedWorkOrderPages(
   if (!data) {
     return data;
   }
-  if (boardOrderIsNewer(data, orderId, described.updatedAt)) return data;
-
-  const belongs = describedOrderBelongsOnPage(described, states, query);
-  const exists = orderIsOnLoadedPages(data.pages, orderId);
+  const existing = newestPageSnapshot(data.pages, orderId);
+  const latest = newerSnapshot(described, existing) ?? described;
+  if (latest === existing) return data;
+  const belongs = describedOrderBelongsOnPage(latest, states, query);
 
   if (!belongs) {
-    if (!exists) {
+    if (!existing) {
       return data;
     }
     return {
@@ -98,37 +95,33 @@ export function patchCachedWorkOrderPages(
     };
   }
 
-  if (exists) {
+  if (existing) {
     return {
       ...data,
       pages: data.pages.map((page) => ({
         ...page,
-        orders: page.orders.map((order) => (order.id === orderId ? patchedWorkOrder(order, described) : order)),
+        orders: page.orders.map((order) => (order.id === orderId ? patchedWorkOrder(order, latest) : order)),
       })),
     };
   }
 
   const [first, ...rest] = data.pages;
+  const row = patchedWorkOrder({ id: latest.id ?? orderId }, latest);
   if (!first) {
     return {
       ...data,
-      pages: [{ orders: [patchedWorkOrder({ id: described.id ?? orderId }, described)], hasNextPage: false }],
+      pages: [{ orders: [row], hasNextPage: false }],
     };
   }
 
-  const totalDelta = loadedWorkOrderPagesAreComplete(data.pages) ? 1 : 0;
+  const complete = loadedWorkOrderPagesAreComplete(data.pages);
+  const pages = query.labelIds?.length
+    ? insertIntoLabelFilteredPages(data.pages, row, complete)
+    : [{ ...first, orders: [row, ...first.orders] }, ...rest];
+  if (pages === data.pages) return data;
   return {
     ...data,
-    pages: shiftPagesTotalCount(
-      [
-        {
-          ...first,
-          orders: [patchedWorkOrder({ id: described.id ?? orderId }, described), ...first.orders],
-        },
-        ...rest,
-      ],
-      totalDelta,
-    ),
+    pages: shiftPagesTotalCount(pages, complete ? 1 : 0),
   };
 }
 
@@ -139,6 +132,9 @@ export function pageKeysWithUnknownWorkOrderMembership(
   orderId: string,
   described?: FactoriesWorkOrder,
 ): ReadonlyArray<readonly unknown[]> {
+  const key = workOrdersListKey(organizationId, factoryId);
+  const cached = queryClient.getQueryData<FactoriesWorkOrder | null>([...key, orderId]);
+  const labelsChanged = described?.labelsRevision !== cached?.labelsRevision;
   const keys: Array<readonly unknown[]> = [];
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
@@ -150,14 +146,10 @@ export function pageKeysWithUnknownWorkOrderMembership(
     if (loadedWorkOrderPagesAreComplete(data.pages) || orderIsOnLoadedPages(data.pages, orderId)) {
       continue;
     }
-    if (
-      described &&
-      !describedOrderBelongsOnPage(
-        described,
-        workOrdersPageStatesFromKey(query.queryKey),
-        workOrdersPageQueryFromKey(query.queryKey),
-      )
-    ) {
+    const filters = workOrdersPageQueryFromKey(query.queryKey);
+    // A task on an unloaded page can leave the selection when its last matching label is removed.
+    if (labelsChanged) filters.labelIds = undefined;
+    if (described && !describedOrderBelongsOnPage(described, workOrdersPageStatesFromKey(query.queryKey), filters)) {
       continue;
     }
     keys.push(query.queryKey);
@@ -172,7 +164,31 @@ export function applyWorkOrderToListCaches(
   orderId: string,
   described: FactoriesWorkOrder,
 ) {
-  return syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described);
+  return syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described)?.source;
+}
+
+export function applyWorkOrderToCaches(
+  client: QueryClient,
+  organizationId: string,
+  factoryId: string,
+  orderId: string,
+  described: FactoriesWorkOrder,
+) {
+  const key = workOrdersListKey(organizationId, factoryId);
+  const unknown = pageKeysWithUnknownWorkOrderMembership(client, organizationId, factoryId, orderId, described);
+  const result = syncWorkOrderListCaches(client, key, orderId, described);
+  if (!result) return;
+  const detail = preserveTaskLabels(described, result.order);
+  const update = (current?: FactoriesWorkOrder | null) => (current === null ? null : newerSnapshot(detail, current));
+  client.setQueryData<FactoriesWorkOrder | null>([...key, orderId], update);
+  // Mobile and direct links read by task number. Keep the popup mounted if the task leaves the board.
+  if (detail.number && detail.number !== orderId) {
+    client.setQueryData<FactoriesWorkOrder | null>([...key, detail.number], update);
+  }
+  client.setQueryData<FactoriesWorkOrderSummary[]>(historicalWorkOrdersKey(organizationId, factoryId), (orders) =>
+    patchCachedWorkOrderList(orders, orderId, result.order),
+  );
+  for (const queryKey of unknown) void client.invalidateQueries({ queryKey });
 }
 
 function syncWorkOrderListCaches(
@@ -201,7 +217,8 @@ function syncWorkOrderListCaches(
   for (const query of boards) {
     patchBoardQuery(queryClient, query, orderId, { order, previous, move });
   }
-  return order === described ? "incoming" : order === detail ? "detail" : "summary";
+  const source = order === described ? "incoming" : order === detail ? "detail" : "summary";
+  return { order, source };
 }
 
 function patchBoardQuery(
@@ -263,12 +280,8 @@ function reconcilePatchedBoardCount(
 function newestBoardSnapshot(boards: Query[], orderId: string, newest: FactoriesWorkOrderSummary | undefined) {
   for (const query of boards) {
     newest = newerSnapshot(newest, activeBoardFetch(query)?.updates.get(orderId));
-    for (const page of (query.state.data as BoardPages | undefined)?.pages ?? []) {
-      newest = newerSnapshot(
-        newest,
-        page.orders.find(({ id }) => id === orderId),
-      );
-    }
+    const pages = (query.state.data as BoardPages | undefined)?.pages;
+    newest = newerSnapshot(newest, newestPageSnapshot(pages, orderId));
   }
   return newest;
 }
