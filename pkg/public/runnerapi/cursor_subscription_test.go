@@ -44,6 +44,7 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
@@ -224,7 +225,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
-	_, secondTask := newTask(second.ID)
+	secondOrder, secondTask := newTask(second.ID)
 	secondRunner, secondToken := start(secondTask)
 	order, stale := newTask(r.User)
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
@@ -273,7 +274,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		tx := db.Begin()
 		require.NoError(t, tx.Error)
 		t.Cleanup(func() { _ = tx.Rollback().Error })
-		require.NoError(t, tx.Model(order).UpdateColumn("updated_at", time.Now()).Error)
+		require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&models.FactoryWorkOrder{}, "id = ?", order.ID).Error)
 		return tx
 	}
 	streamOrder, streamTask := newTaskWithTimeout(r.User, 25)
@@ -313,19 +314,17 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		duplicate := httptest.NewRecorder()
 		server.Handler().ServeHTTP(duplicate, cursorTestStreamRequest(t.Context(), t, "", grant.CursorSubscriptionToken, uuid.New()))
 		require.Equal(t, http.StatusForbidden, duplicate.Code, "a live stream must keep its reservation")
-		// Hold the lease through response close to block both authorization and cleanup.
-		tx := db.Begin()
-		require.NoError(t, tx.Error)
-		defer tx.Rollback()
+		// Hold the work order to block authorization and the lease to block cleanup.
+		tx := lockOrder(t, secondOrder)
 		require.NoError(t, tx.Model(&models.FactoryCursorRunLease{TaskID: secondTask.ID}).UpdateColumn("upstream_id", stream.upstream).Error)
 		require.Greater(t, time.Until(grant.ExpiresAt), 3*time.Second)
 		stream.requireCanceled(t, time.Now())
 		require.NoError(t, tx.Commit().Error)
-		renewed := readCursorGrant(t, request(secondTask.ID, secondToken))
 		require.Eventually(t, func() bool {
 			lease, err := models.FindCursorRunLease(db, secondTask.ID)
 			return err == nil && lease != nil && lease.StreamID == nil
 		}, 5*time.Second, 50*time.Millisecond, "the canceled reservation was not released after the database recovered")
+		renewed := readCursorGrant(t, request(secondTask.ID, secondToken))
 		replacement := openCursorTestStream(t, server, renewed.CursorSubscriptionToken, uuid.New())
 		require.NotEqual(t, stream.upstream, replacement.upstream)
 	})
