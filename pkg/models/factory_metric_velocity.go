@@ -48,6 +48,7 @@ type FactoryMetricVelocityPR struct {
 // history needed to measure cycle times and identify reopened tasks.
 func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
 	args := f.metricArgs(from, until, includeLabels)
+	args["open"] = FactoryWorkOrderStateOpen
 	data := &FactoryMetricVelocityData{}
 	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
@@ -107,12 +108,19 @@ func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]Facto
 	return tasks, nil
 }
 
+// The first start anchors cycle time. The last status before the comparison
+// period identifies a reopen at its boundary. UNION keeps a single event
+// when the first start is also the last status.
 const metricVelocityTasksSQL = `
 SELECT ` + metricTaskFieldsSQL + `,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
-	 FROM factory_work_order_events e
-	 WHERE e.work_order_id = t.id AND e.type = @status AND e.created_at < @end) AS events
+	 FROM (
+		(SELECT id, created_at, data FROM factory_work_order_events
+		 WHERE work_order_id = t.id AND type = @status AND created_at < @start AND data->>'toState' = @open
+		 ORDER BY created_at, id LIMIT 1)
+		UNION ` + metricStatusWindowSQL + `
+	 ) e) AS events
 FROM factory_work_orders t
 ` + metricTaskJoinsSQL + `
 WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.created_at < @end

@@ -84,3 +84,44 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 		require.Nil(t, pr.ClosedAt)
 	}
 }
+
+func TestFactoryLoadMetricVelocityRetainsCycleContext(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	_, user, workspace := setupFactoryWithUser(t, "velocity-history")
+	task, err := workspace.CreateWorkOrder(db, "Retry delivery", "", &user, []uuid.UUID{user}, nil)
+	require.NoError(t, err)
+	open := func() {
+		t.Helper()
+		_, err := task.UpdateStatus(db, FactoryWorkOrderStatusUpdate{ToState: FactoryWorkOrderStateOpen, Actor: &user})
+		require.NoError(t, err)
+	}
+
+	open()
+	start, err := task.StartAttribution(db)
+	require.NoError(t, err)
+	require.NotNil(t, start)
+	_, err = task.Close(db, FactoryWorkOrderResultFailed, &user)
+	require.NoError(t, err)
+	open()
+	_, err = task.Close(db, FactoryWorkOrderResultCompleted, &user)
+	require.NoError(t, err)
+
+	from := time.Now().UTC().Truncate(time.Microsecond)
+	open()
+	until := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = task.Close(db, FactoryWorkOrderResultCompleted, &user)
+	require.NoError(t, err)
+
+	// The retry does not reset the cycle. The preceding completion is needed
+	// to count the reopen, and the later close belongs to the next period.
+	data, err := workspace.LoadMetricVelocity(db, from, until, false)
+	require.NoError(t, err)
+	require.Len(t, data.Tasks, 1)
+	events := data.Tasks[0].Events
+	require.Len(t, events, 3)
+	require.True(t, events[0].At.Equal(start.StartedAt))
+	require.Equal(t, FactoryWorkOrderResultCompleted, events[1].Result)
+	require.Equal(t, FactoryWorkOrderStateOpen, events[2].State)
+	require.False(t, events[2].At.Before(from))
+}
