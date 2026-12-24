@@ -21,6 +21,7 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 	const runID = "33333333-3333-3333-3333-333333333333"
 	for _, test := range []struct {
 		name, response, nextResponse, runDetails, outcome, errorText string
+		status                                                       int
 		cancel                                                       bool
 	}{
 		{name: "confirmed zero", response: `"status":"completed","taskOutcome":"no-task"`, outcome: "no-task"},
@@ -28,7 +29,8 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 		{name: "finished during poll", response: `"status":"running"`, nextResponse: `"status":"completed","taskOutcome":"no-task"`, runDetails: `,"state":"STATE_FINISHED","result":"RESULT_PASSED"`, outcome: "no-task"},
 		{name: "unknown result", response: `"status":"unknown"`, runDetails: `,"state":"STATE_FINISHED","result":"RESULT_UNKNOWN"`, outcome: "unknown", errorText: "run finished with an unknown result"},
 		{name: "cancelled remotely", response: `"status":"cancelled"`, outcome: "unknown", errorText: "run cancelled"},
-		{name: "denied", outcome: "unknown", errorText: "could not read run"},
+		{name: "denied", status: http.StatusForbidden, outcome: "unknown", errorText: "could not read run"},
+		{name: "signed out", response: `"message":"Run superplane auth login again"`, status: http.StatusUnauthorized, outcome: "unknown", errorText: "Run superplane auth login again"},
 		{name: "detached", outcome: "unknown", cancel: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -47,8 +49,9 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 					http.NotFound(w, r)
 				case test.cancel:
 					cancel()
-				case response == "":
-					w.WriteHeader(http.StatusForbidden)
+				case test.status != 0:
+					w.WriteHeader(test.status)
+					fmt.Fprintf(w, `{%s}`, response)
 				default:
 					fmt.Fprintf(w, `{"run":{%s,"run":{"id":%q,"canvasId":"canvas"%s}}}`, response, runID, test.runDetails)
 				}

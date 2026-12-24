@@ -101,12 +101,9 @@ type ExistingSession struct {
 	SSO          string
 }
 
-func sessionClaim(existing *ExistingSession, accountID, connectionID uuid.UUID, authUnix int64) (string, time.Time) {
+func sessionClaim(existing *ExistingSession, accountID uuid.UUID, proof authentication.SSOSession) (string, time.Time) {
 	if existing != nil && existing.AccountID == accountID {
-		return authentication.MergeSSOSession(existing.SSO, connectionID, authUnix), existing.SessionStart
+		return authentication.MergeSSOSession(existing.SSO, proof), existing.SessionStart
 	}
-	return authentication.FormatSSOSessions([]authentication.SSOSession{{
-		ConnectionID: connectionID,
-		AuthUnix:     authUnix,
-	}}), time.Unix(authUnix, 0)
+	return authentication.FormatSSOSessions([]authentication.SSOSession{proof}), time.Unix(proof.AuthUnix, 0)
 }

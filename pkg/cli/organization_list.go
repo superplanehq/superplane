@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/superplanehq/superplane/pkg/cli/commands/organizations"
@@ -31,15 +30,11 @@ func listOrganizations(ctx context.Context) ([]organizations.ListItem, error) {
 }
 
 func listDeviceOrganizations(ctx context.Context, selected ConfigContext) ([]organizations.ListItem, error) {
-	client, err := newCLIAuthClient(selected.URL)
+	client, err := newDeviceAuthClient(selected)
 	if err != nil {
 		return nil, err
 	}
-	token, err := selected.loadCredential()
-	if err != nil {
-		return nil, fmt.Errorf("could not read the local CLI credential: %w", err)
-	}
-	memberships, err := client.listOrganizations(ctx, token)
+	memberships, err := client.listOrganizations(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +48,8 @@ func listDeviceOrganizations(ctx context.Context, selected ConfigContext) ([]org
 	return items, nil
 }
 
-func (client *cliAuthClient) listOrganizations(ctx context.Context, token string) ([]cliauth.Organization, error) {
+func (client *cliAuthClient) listOrganizations(ctx context.Context) ([]cliauth.Organization, error) {
 	var memberships []cliauth.Organization
-	err := client.request(ctx, http.MethodGet, cliauth.OrganizationsPath, token, nil, &memberships)
+	err := client.request(ctx, http.MethodGet, cliauth.OrganizationsPath, "", nil, &memberships)
 	return memberships, err
 }

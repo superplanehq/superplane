@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,7 +26,9 @@ func (identity *SSOIdentity) RememberIDPSession(tx *gorm.DB, sessionID string, s
 	if sessionID == "" {
 		return nil
 	}
-	err := tx.Where("connection_id = ? AND idp_session_id = ? AND revoked_at IS NULL", identity.ConnectionID, sessionID).
+	// Keep each sign-in time so a CLI proof stays linked when the provider
+	// returns the same session ID on a later sign-in.
+	err := tx.Where("connection_id = ? AND idp_session_id = ? AND revoked_at IS NULL AND identity_id <> ?", identity.ConnectionID, sessionID, identity.ID).
 		Delete(&SSOIdentitySession{}).Error
 	if err != nil {
 		return err
@@ -40,17 +43,24 @@ func (identity *SSOIdentity) RememberIDPSession(tx *gorm.DB, sessionID string, s
 	}).Error
 }
 
-// FindUnrevokedSSOIdentitySession loads a provider session that logout can
-// still match. signedInAfter is the oldest sign-in whose account cookie can
-// remain. The caller applies the connection's current session rules.
-func FindUnrevokedSSOIdentitySession(tx *gorm.DB, connectionID uuid.UUID, sessionID string, signedInAfter time.Time) (*SSOIdentitySession, error) {
+// HasUnrevokedProviderSession matches a proof's Unix second to its logout mapping.
+func (identity *SSOIdentity) HasUnrevokedProviderSession(tx *gorm.DB, signedInAt time.Time) (bool, error) {
 	var session SSOIdentitySession
-	err := tx.Where(
-		"connection_id = ? AND idp_session_id = ? AND revoked_at IS NULL AND created_at >= ?",
-		connectionID,
-		sessionID,
-		signedInAfter,
-	).First(&session).Error
+	err := tx.Where("identity_id = ? AND connection_id = ? AND revoked_at IS NULL", identity.ID, identity.ConnectionID).
+		Where("created_at >= ? AND created_at < ?", signedInAt, signedInAt.Add(time.Second)).Take(&session).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// FindUnrevokedSSOIdentitySession loads a provider session that logout can
+// still match through a browser cookie or a renewable CLI session.
+func FindUnrevokedSSOIdentitySession(tx *gorm.DB, connectionID uuid.UUID, sessionID string, signedInAfter, now time.Time) (*SSOIdentitySession, error) {
+	var session SSOIdentitySession
+	err := tx.Where("connection_id = ? AND idp_session_id = ? AND revoked_at IS NULL", connectionID, sessionID).
+		Where("created_at >= ? OR EXISTS (?)", signedInAfter, ssoSessionCLIDependencies(tx, now)).
+		Order("created_at DESC").First(&session).Error
 	if err != nil {
 		return nil, err
 	}
@@ -58,11 +68,21 @@ func FindUnrevokedSSOIdentitySession(tx *gorm.DB, connectionID uuid.UUID, sessio
 }
 
 // DeleteUnusedSSOIdentitySessions removes rows that can no longer end access.
-// A revoked row is finished. A sign-in older than unusedBefore belongs to an
-// account cookie that can no longer exist. The delete is limited.
-func DeleteUnusedSSOIdentitySessions(tx *gorm.DB, unusedBefore time.Time, limit int) (int64, error) {
-	// PostgreSQL can combine the revoked_at and created_at indexes with BitmapOr.
-	return deleteRowsLimited(tx, &SSOIdentitySession{}, limit, "revoked_at IS NOT NULL OR created_at < ?", unusedBefore)
+// An old sign-in can still end access if a renewable CLI session uses it.
+func DeleteUnusedSSOIdentitySessions(tx *gorm.DB, unusedBefore, now time.Time, limit int) (int64, error) {
+	return deleteRowsLimited(tx, &SSOIdentitySession{}, limit,
+		"revoked_at IS NOT NULL OR (created_at < ? AND NOT EXISTS (?))", unusedBefore, ssoSessionCLIDependencies(tx, now))
+}
+
+func ssoSessionCLIDependencies(tx *gorm.DB, now time.Time) *gorm.DB {
+	// SSO proofs store comma-separated connection UUIDs and Unix seconds.
+	return tx.Table("sso_identities AS identity").Select("1").
+		Joins("JOIN cli_device_sessions AS cli ON cli.account_id = identity.account_id").
+		Where("identity.id = sso_identity_sessions.identity_id AND cli.renewable").
+		Where("(cli.state = ? AND cli.expires_at > ?) OR (cli.state = ? AND cli.refresh_token_expires_at > ?)",
+			CLIDeviceApproved, now, CLIDeviceRedeemed, now).
+		Where(`strpos(',' || cli.sso || ',', ',' || sso_identity_sessions.connection_id::text || ':' ||
+			floor(extract(epoch FROM sso_identity_sessions.created_at))::bigint::text || ',') > 0`)
 }
 
 func (identity *SSOIdentity) RevokeIDPSessions(tx *gorm.DB, at time.Time) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/google/uuid"
@@ -42,6 +43,30 @@ func TestFileCredentialRoundTrip(t *testing.T) {
 	_, err = ctx.loadCredential()
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, ctx.deleteCredential())
+}
+
+func TestSaveCredentialFileWithoutConfigDirectoryReadPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory permissions")
+	}
+	setupViper(t)
+	parent := filepath.Dir(viper.ConfigFileUsed())
+	t.Cleanup(func() { require.NoError(t, os.Chmod(parent, 0o700)) })
+	require.NoError(t, os.Chmod(parent, 0o300))
+	_, err := os.ReadDir(parent)
+	if err == nil {
+		t.Skip("directory read permission is not enforced for this process")
+	}
+	require.ErrorIs(t, err, os.ErrPermission)
+
+	id := uuid.NewString()
+	require.NoError(t, writeCredentialFile(id, "initial"))
+	require.NoError(t, saveCredentialFile(id, "renewed", true))
+
+	selected := ConfigContext{CredentialID: id, CredentialInFile: true}
+	token, err := selected.loadCredential()
+	require.NoError(t, err)
+	require.Equal(t, "renewed", token)
 }
 
 func TestLoadCredentialWithoutReferenceReturnsAPIToken(t *testing.T) {

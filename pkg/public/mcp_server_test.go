@@ -1670,7 +1670,7 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 			now := time.Now()
 			claims := map[string]string{}
 			if tc.connectionID != uuid.Nil {
-				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", tc.connectionID, now.Unix())
+				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: tc.connectionID, AuthUnix: now.Unix()})
 			}
 			token, err := authentication.GenerateAccountToken(server.jwt, member.AccountID.String(), now, time.Hour, claims)
 			require.NoError(t, err)
