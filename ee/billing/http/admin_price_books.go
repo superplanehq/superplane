@@ -47,6 +47,7 @@ type adminPriceBooksResponse struct {
 	Version        string                    `json:"version"`
 	EffectiveAt    string                    `json:"effective_at"`
 	CreatedAt      string                    `json:"created_at"`
+	StoredOnly     bool                      `json:"stored_only,omitempty"`
 	Versions       []adminPriceBookVersion   `json:"versions"`
 	Models         []adminPriceBookModelRate `json:"models"`
 	VMs            []adminPriceBookVMRate    `json:"vms"`
@@ -69,11 +70,25 @@ type adminPriceBookSyncResponse struct {
 	SkippedProviders []string `json:"skipped_providers"`
 }
 
+type adminPriceBookSelection struct {
+	version    string
+	storedOnly bool
+}
+
 func (s *Server) adminGetPriceBooks(w http.ResponseWriter, r *http.Request) {
-	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), strings.TrimSpace(r.URL.Query().Get("version")))
+	query := r.URL.Query()
+	selection := adminPriceBookSelection{
+		version:    strings.TrimSpace(query.Get("version")),
+		storedOnly: query.Get("stored_only") == "true",
+	}
+	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), selection)
 	if status != http.StatusOK {
 		http.Error(w, message, status)
 		return
+	}
+	if selection.storedOnly {
+		payload.StoredOnly = true
+		payload.Models = filterStoredModelRates(payload.Models, query.Get("provider"), query.Get("model"))
 	}
 	respondJSON(w, payload)
 }
@@ -135,7 +150,7 @@ func (s *Server) adminSavePriceBooks(w http.ResponseWriter, r *http.Request) {
 	}
 	reloadCurrentPriceBook(r.Context())
 
-	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), published.Version)
+	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), adminPriceBookSelection{version: published.Version})
 	if status != http.StatusOK {
 		log.Errorf("admin: failed to load published price book %s: %s", published.Version, message)
 		http.Error(w, "Failed to load price books", http.StatusInternalServerError)
@@ -169,7 +184,7 @@ func (s *Server) adminActivatePriceBook(w http.ResponseWriter, r *http.Request) 
 	}
 	reloadCurrentPriceBook(r.Context())
 
-	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), strings.TrimSpace(req.Version))
+	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), adminPriceBookSelection{version: strings.TrimSpace(req.Version)})
 	if status != http.StatusOK {
 		http.Error(w, message, status)
 		return
@@ -205,7 +220,7 @@ func (s *Server) adminDeletePriceBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), "")
+	payload, status, message := loadAdminPriceBooks(database.DB(r.Context()), adminPriceBookSelection{})
 	if status != http.StatusOK {
 		http.Error(w, message, status)
 		return
@@ -243,7 +258,7 @@ func (s *Server) adminSyncPriceBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payload, status, message := loadAdminPriceBooks(database.DB(ctx), result.Book.Version)
+	payload, status, message := loadAdminPriceBooks(database.DB(ctx), adminPriceBookSelection{version: result.Book.Version})
 	if status != http.StatusOK {
 		log.Errorf("admin: failed to load synced price book %s: %s", result.Book.Version, message)
 		http.Error(w, "Failed to load price books", http.StatusInternalServerError)
@@ -286,7 +301,7 @@ func writePublishPriceBookError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
 
-func loadAdminPriceBooks(tx *gorm.DB, requestedVersion string) (adminPriceBooksResponse, int, string) {
+func loadAdminPriceBooks(tx *gorm.DB, selection adminPriceBookSelection) (adminPriceBooksResponse, int, string) {
 	books, err := billingmodels.ListUsagePriceBooks(tx)
 	if err != nil {
 		log.Errorf("admin: failed to list price books: %v", err)
@@ -294,7 +309,7 @@ func loadAdminPriceBooks(tx *gorm.DB, requestedVersion string) (adminPriceBooksR
 	}
 
 	if len(books) == 0 {
-		if requestedVersion != "" {
+		if selection.version != "" {
 			return adminPriceBooksResponse{}, http.StatusNotFound, "Price book not found"
 		}
 		return emptyAdminPriceBooksResponse(), http.StatusOK, ""
@@ -310,13 +325,13 @@ func loadAdminPriceBooks(tx *gorm.DB, requestedVersion string) (adminPriceBooksR
 	}
 
 	selected := *current
-	if requestedVersion != "" {
-		found, findErr := billingmodels.FindUsagePriceBook(tx, requestedVersion)
+	if selection.version != "" {
+		found, findErr := billingmodels.FindUsagePriceBook(tx, selection.version)
 		if findErr != nil {
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				return adminPriceBooksResponse{}, http.StatusNotFound, "Price book not found"
 			}
-			log.Errorf("admin: failed to load price book %s: %v", requestedVersion, findErr)
+			log.Errorf("admin: failed to load price book %s: %v", selection.version, findErr)
 			return adminPriceBooksResponse{}, http.StatusInternalServerError, "Failed to load price books"
 		}
 		selected = *found
@@ -328,13 +343,17 @@ func loadAdminPriceBooks(tx *gorm.DB, requestedVersion string) (adminPriceBooksR
 		return adminPriceBooksResponse{}, http.StatusInternalServerError, "Failed to load price books"
 	}
 
-	providers, err := models.ListHostedLLMProviders(tx)
-	if err != nil {
-		log.Errorf("admin: failed to list providers: %v", err)
-		return adminPriceBooksResponse{}, http.StatusInternalServerError, "Failed to load providers"
+	var allowlist map[hostedAllowlistKey]bool
+	if !selection.storedOnly {
+		providers, err := models.ListHostedLLMProviders(tx)
+		if err != nil {
+			log.Errorf("admin: failed to list providers: %v", err)
+			return adminPriceBooksResponse{}, http.StatusInternalServerError, "Failed to load providers"
+		}
+		allowlist = hostedModelAllowlist(providers)
 	}
 
-	return buildAdminPriceBooksResponse(current.Version, selected, books, rows, providers), http.StatusOK, ""
+	return buildAdminPriceBooksResponse(current.Version, selected, books, rows, allowlist), http.StatusOK, ""
 }
 
 func emptyAdminPriceBooksResponse() adminPriceBooksResponse {
@@ -350,7 +369,7 @@ func buildAdminPriceBooksResponse(
 	selected billingmodels.UsagePriceBook,
 	books []billingmodels.UsagePriceBook,
 	rows []billingmodels.UsagePriceBookRate,
-	providers []models.HostedLLMProvider,
+	allowlist map[hostedAllowlistKey]bool,
 ) adminPriceBooksResponse {
 	versions := make([]adminPriceBookVersion, 0, len(books))
 	for _, book := range books {
@@ -360,8 +379,6 @@ func buildAdminPriceBooksResponse(
 			CreatedAt:   book.CreatedAt.Format(time.RFC3339),
 		})
 	}
-
-	allowlist := hostedModelAllowlist(providers)
 
 	modelRates := make([]adminPriceBookModelRate, 0)
 	vmRates := make([]adminPriceBookVMRate, 0)
@@ -388,7 +405,7 @@ func buildAdminPriceBooksResponse(
 		}
 	}
 
-	if selected.Version == currentVersion {
+	if allowlist != nil && selected.Version == currentVersion {
 		modelRates = appendAllowlistedModelRates(modelRates, allowlist)
 	}
 
@@ -401,6 +418,37 @@ func buildAdminPriceBooksResponse(
 		Models:         modelRates,
 		VMs:            vmRates,
 	}
+}
+
+func filterStoredModelRates(rates []adminPriceBookModelRate, provider, model string) []adminPriceBookModelRate {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	filtered := make([]adminPriceBookModelRate, 0, len(rates))
+	for _, rate := range rates {
+		rate.Provider = strings.ToLower(strings.TrimSpace(rate.Provider))
+		if provider == "" || rate.Provider == provider {
+			filtered = append(filtered, rate)
+		}
+	}
+	if strings.TrimSpace(model) == "" {
+		return filtered
+	}
+
+	byProvider := make(map[string][]adminPriceBookModelRate)
+	for _, rate := range filtered {
+		byProvider[rate.Provider] = append(byProvider[rate.Provider], rate)
+	}
+	matches := filtered[:0]
+	for _, providerRates := range byProvider {
+		rules := make([]pricebook.ModelMatch, 0, len(providerRates))
+		for _, rate := range providerRates {
+			rules = append(rules, pricebook.ModelMatch{Key: rate.MatchKey, Mode: rate.MatchMode})
+		}
+		if i, ok := pricebook.MatchModel(model, rules); ok {
+			matches = append(matches, providerRates[i])
+		}
+	}
+	slices.SortFunc(matches, compareAdminModelRates)
+	return matches
 }
 
 type hostedAllowlistKey struct {

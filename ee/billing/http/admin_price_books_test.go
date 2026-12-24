@@ -11,10 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestAdminGetPriceBooks(t *testing.T) {
@@ -108,6 +110,80 @@ func TestAdminGetPriceBooks(t *testing.T) {
 		})
 		assert.Equal(t, http.StatusNotFound, response.Code)
 	})
+}
+
+func TestAdminGetPriceBooks_StoredOnly(t *testing.T) {
+	server, resources, cookie := setupAdminTestServer(t)
+	db := database.DB(t.Context())
+	current, err := billingmodels.FindCurrentUsagePriceBook(db)
+	require.NoError(t, err)
+	rates := []billingmodels.UsagePriceBookRate{
+		{UsageKind: models.UsageKindModel, Provider: "openrouter", MatchMode: "exact", MatchKey: "openai/gpt-4o-mini"},
+		{UsageKind: models.UsageKindModel, Provider: "openrouter", MatchMode: "prefix", MatchKey: "gpt-4o-mini", InputCentsPerMillion: 15},
+		{UsageKind: models.UsageKindModel, Provider: "openrouter", MatchMode: "prefix", MatchKey: "gpt-4o", InputCentsPerMillion: 250},
+		{UsageKind: models.UsageKindModel, Provider: "openrouter", MatchMode: "family", MatchKey: "mini", InputCentsPerMillion: 40},
+		{UsageKind: models.UsageKindModel, Provider: "openai", MatchMode: "exact", MatchKey: "openai/gpt-4o-mini", InputCentsPerMillion: 12},
+	}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := billingmodels.PublishUsagePriceBook(tx, rates, current.Version)
+		return err
+	}))
+	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider:      "openrouter",
+		APIKey:        []byte("encrypted"),
+		AllowedModels: datatypes.NewJSONSlice([]string{"openai/gpt-4o-mini", "unknown-lab-model"}),
+	})
+	require.NoError(t, err)
+
+	response := execRequest(server, requestParams{method: "GET", path: "/admin/api/price-books", authCookie: cookie})
+	require.Equal(t, http.StatusOK, response.Code)
+	var admin adminPriceBooksResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admin))
+	assert.Contains(t, admin.Models, adminPriceBookModelRate{Provider: "openrouter", MatchKey: "unknown-lab-model", MatchMode: "exact", Selected: true})
+
+	token, err := crypto.Base64String(32)
+	require.NoError(t, err)
+	require.NoError(t, models.CreateUserAPIToken(db, models.NewUserAPIToken(resources.User, "Read model rates", crypto.HashToken(token))))
+	zeroRate := adminPriceBookModelRate{Provider: "openrouter", MatchKey: "openai/gpt-4o-mini", MatchMode: "exact"}
+	for _, tc := range []struct {
+		name, filters string
+		want          []adminPriceBookModelRate
+	}{
+		{"all stored rows", "", []adminPriceBookModelRate{
+			zeroRate,
+			{Provider: "openai", MatchKey: "openai/gpt-4o-mini", MatchMode: "exact", InputCentsPerMillion: 12},
+			{Provider: "openrouter", MatchKey: "gpt-4o-mini", MatchMode: "prefix", InputCentsPerMillion: 15},
+			{Provider: "openrouter", MatchKey: "gpt-4o", MatchMode: "prefix", InputCentsPerMillion: 250},
+			{Provider: "openrouter", MatchKey: "mini", MatchMode: "family", InputCentsPerMillion: 40},
+		}},
+		{"exact wins per provider", "&model=OpenRouter/OpenAI/GPT-4o-mini", []adminPriceBookModelRate{
+			zeroRate,
+			{Provider: "openai", MatchKey: "openai/gpt-4o-mini", MatchMode: "exact", InputCentsPerMillion: 12},
+		}},
+		{"isolate provider", "&provider=%20OPENROUTER%20&model=openai/gpt-4o-mini", []adminPriceBookModelRate{zeroRate}},
+		{"longest prefix wins", "&model=openai/gpt-4o-mini-preview", []adminPriceBookModelRate{
+			{Provider: "openrouter", MatchKey: "gpt-4o-mini", MatchMode: "prefix", InputCentsPerMillion: 15},
+		}},
+		{"family token fallback", "&model=other-mini-preview", []adminPriceBookModelRate{
+			{Provider: "openrouter", MatchKey: "mini", MatchMode: "family", InputCentsPerMillion: 40},
+		}},
+		{"no synthetic match", "&model=unknown-lab-model", []adminPriceBookModelRate{}},
+		{"no compiled-in match", "&model=anthropic/claude-opus-99", []adminPriceBookModelRate{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:    "GET",
+				path:      "/admin/api/price-books?stored_only=true" + tc.filters,
+				authToken: token,
+			})
+			require.Equal(t, http.StatusOK, response.Code)
+			var stored adminPriceBooksResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &stored))
+			assert.Equal(t, admin.Version, stored.Version)
+			assert.Equal(t, admin.EffectiveAt, stored.EffectiveAt)
+			assert.ElementsMatch(t, tc.want, stored.Models)
+		})
+	}
 }
 
 func TestAdminSaveAndActivatePriceBooks(t *testing.T) {

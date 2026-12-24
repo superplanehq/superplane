@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/commands/runners"
 	runs "github.com/superplanehq/superplane/pkg/cli/commands/runs"
 	secrets "github.com/superplanehq/superplane/pkg/cli/commands/secrets"
+	"github.com/superplanehq/superplane/pkg/cli/commands/spending"
 	tasks "github.com/superplanehq/superplane/pkg/cli/commands/tasks"
 	workspaces "github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
@@ -80,6 +81,7 @@ func init() {
 	RootCmd.AddCommand(oidc.NewCommand(options))
 	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
 	RootCmd.AddCommand(secrets.NewCommand(options))
+	RootCmd.AddCommand(spending.NewCommand(identityBindOptions()))
 	RootCmd.AddCommand(tasks.NewCommand(options))
 	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))
 }

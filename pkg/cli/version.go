@@ -74,6 +74,10 @@ func ShouldStartUpdateCheck(args []string) bool {
 	if isWorkspaceValidation(cmd) {
 		return false
 	}
+	// A price book lookup only contacts the configured installation.
+	if cmd != nil && cmd.CommandPath() == "superplane spending list-rates" {
+		return false
+	}
 
 	skipValue := false
 	for _, arg := range args {

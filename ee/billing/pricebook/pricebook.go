@@ -204,7 +204,7 @@ func Replace(book Book) {
 	}
 	for _, item := range book.ExactRates {
 		provider := strings.ToLower(strings.TrimSpace(item.Provider))
-		model := strings.ToLower(strings.TrimSpace(CatalogModelID(item.ModelID)))
+		model := exactModelID(item.ModelID)
 		if provider == "" || model == "" {
 			continue
 		}
@@ -356,7 +356,7 @@ func lookupCompiledIn(provider, normalized string) (Rate, bool) {
 func lookupExact(provider, model string) (Rate, bool) {
 	key := exactKey{
 		provider: strings.ToLower(strings.TrimSpace(provider)),
-		model:    strings.ToLower(strings.TrimSpace(CatalogModelID(model))),
+		model:    exactModelID(model),
 	}
 	if key.provider == "" || key.model == "" {
 		return Rate{}, false
@@ -367,8 +367,12 @@ func lookupExact(provider, model string) (Rate, bool) {
 	return rate, ok
 }
 
+func exactModelID(model string) string {
+	return strings.ToLower(strings.TrimSpace(CatalogModelID(model)))
+}
+
 func normalizeModelID(model string) string {
-	normalized := strings.ToLower(strings.TrimSpace(CatalogModelID(model)))
+	normalized := exactModelID(model)
 	provider, rest, found := strings.Cut(normalized, "/")
 	if found && provider != "" && rest != "" && !strings.Contains(rest, "/") {
 		return rest

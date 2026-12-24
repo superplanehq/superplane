@@ -1,6 +1,7 @@
 package pricebook
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/llm/modelid"
@@ -20,46 +21,41 @@ func NormalizeModelID(model string) string {
 	return normalizeModelID(model)
 }
 
-// MatchModel finds the longest prefix, then a family token, for a model id.
-func MatchModel(model string, prefixes []PrefixRate, families []FamilyRate) (ModelMatch, bool) {
+// MatchModel returns the index of the best rule for a model within one provider.
+func MatchModel(model string, rules []ModelMatch) (int, bool) {
+	catalogID := exactModelID(model)
+	for i, rule := range rules {
+		if rule.Mode == "exact" && catalogID != "" && exactModelID(rule.Key) == catalogID {
+			return i, true
+		}
+	}
 	normalized := normalizeModelID(model)
-	if key, ok := longestPrefixKey(normalized, prefixes); ok {
-		return ModelMatch{Key: key, Mode: "prefix"}, true
+	if index := longestPrefixMatch(normalized, rules); index >= 0 {
+		return index, true
 	}
-	if key, ok := firstFamilyKey(normalized, families); ok {
-		return ModelMatch{Key: key, Mode: "family"}, true
-	}
-	return ModelMatch{}, false
-}
-
-func longestPrefixKey(normalized string, prefixes []PrefixRate) (string, bool) {
-	bestPrefix := ""
-	found := false
-	for _, item := range prefixes {
-		prefix := strings.ToLower(strings.TrimSpace(item.Prefix))
-		if prefix == "" || !strings.HasPrefix(normalized, prefix) {
-			continue
-		}
-		if !found || len(prefix) > len(bestPrefix) {
-			bestPrefix = prefix
-			found = true
-		}
-	}
-	return bestPrefix, found
-}
-
-func firstFamilyKey(normalized string, families []FamilyRate) (string, bool) {
 	parts := strings.Split(normalized, "-")
-	for _, family := range families {
-		token := strings.ToLower(strings.TrimSpace(family.Token))
-		if token == "" {
+	for i, rule := range rules {
+		if rule.Mode != "family" {
 			continue
 		}
-		for _, part := range parts {
-			if part == token {
-				return token, true
-			}
+		token := strings.ToLower(strings.TrimSpace(rule.Key))
+		if token != "" && slices.Contains(parts, token) {
+			return i, true
 		}
 	}
-	return "", false
+	return 0, false
+}
+
+func longestPrefixMatch(normalized string, rules []ModelMatch) int {
+	index, length := -1, 0
+	for i, rule := range rules {
+		if rule.Mode != "prefix" {
+			continue
+		}
+		prefix := strings.ToLower(strings.TrimSpace(rule.Key))
+		if len(prefix) > length && strings.HasPrefix(normalized, prefix) {
+			index, length = i, len(prefix)
+		}
+	}
+	return index
 }
