@@ -5873,6 +5873,13 @@ CREATE INDEX idx_workspace_usage_events_factory_occurred ON public.workspace_usa
 
 
 --
+-- Name: idx_workspace_usage_events_model_occurred; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_workspace_usage_events_model_occurred ON public.workspace_usage_events USING btree (occurred_at DESC, id DESC) WHERE (usage_kind = 'model'::text);
+
+
+--
 -- Name: idx_workspace_usage_events_org_occurred; Type: INDEX; Schema: public; Owner: -
 --
 
