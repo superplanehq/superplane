@@ -1,4 +1,4 @@
-package public
+package utils
 
 import (
 	"net"
@@ -6,13 +6,25 @@ import (
 	"net/netip"
 	"os"
 	"strings"
-
-	"github.com/superplanehq/superplane/pkg/public/middleware"
 )
 
 // TrustedProxiesEnv lists the IPs or CIDRs (comma separated) of proxies whose
 // X-Forwarded-For header may be used to resolve the client IP.
 const TrustedProxiesEnv = "TRUSTED_PROXIES"
+
+// ConnectionPeerIP returns the peer address without using forwarding headers.
+func ConnectionPeerIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// TrustedClientIP resolves the client address using the configured proxy list.
+func TrustedClientIP(r *http.Request) string {
+	return resolveClientIP(r, parseTrustedProxies(os.Getenv(TrustedProxiesEnv)))
+}
 
 func parseTrustedProxies(raw string) []netip.Prefix {
 	var prefixes []netip.Prefix
@@ -47,7 +59,7 @@ func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
 // trusted proxy. In that case trusted proxies are skipped from the right of the
 // X-Forwarded-For chain and the first address outside the list is returned.
 func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
-	peer := middleware.ClientIP(r)
+	peer := ConnectionPeerIP(r)
 	peerAddr, err := netip.ParseAddr(peer)
 	if err != nil || !isTrustedProxy(peerAddr, trusted) {
 		return peer
@@ -69,8 +81,4 @@ func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 		return net.IP(addr.Unmap().AsSlice()).String()
 	}
 	return peer
-}
-
-func trustedClientIP(r *http.Request) string {
-	return resolveClientIP(r, parseTrustedProxies(os.Getenv(TrustedProxiesEnv)))
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
+	"github.com/superplanehq/superplane/pkg/utils"
 )
 
 const (
@@ -171,11 +172,7 @@ func durationMilliseconds(duration time.Duration) float64 {
 // ClientIP records the connection peer. Forwarding headers are caller-controlled
 // unless a deployment verifies the proxy; they are logged separately as hints.
 func ClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return utils.ConnectionPeerIP(r)
 }
 
 func untrustedForwardedIP(r *http.Request) string {

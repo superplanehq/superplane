@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/utils"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -117,7 +118,7 @@ func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) st
 func TestCLIDeviceStartUsesTrustedClientRateLimitBuckets(t *testing.T) {
 	r := support.Setup(t)
 	server, _, _ := setupTestServer(r, t)
-	t.Setenv(TrustedProxiesEnv, "192.0.2.10, 192.0.2.11")
+	t.Setenv(utils.TrustedProxiesEnv, "192.0.2.10, 192.0.2.11")
 
 	start := func(forwarded string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, cliauth.DevicePath, nil)

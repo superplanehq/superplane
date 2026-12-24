@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"github.com/superplanehq/superplane/pkg/utils"
 	"gorm.io/gorm"
 )
 
@@ -66,7 +67,7 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceHash:  crypto.HashToken(proof),
 		UserCode:    cliUserCode(),
 		State:       models.CLIDevicePending,
-		StartedFrom: trustedClientIP(r),
+		StartedFrom: utils.TrustedClientIP(r),
 	}
 	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
-	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"golang.org/x/crypto/bcrypt"
@@ -47,13 +46,14 @@ func TestPasswordLoginAttemptLimit(t *testing.T) {
 
 	db := database.DB(t.Context())
 	var window models.PasswordLoginAttempt
-	require.NoError(t, db.First(&window, "id = ?", crypto.HashToken(email)).Error)
+	require.NoError(t, db.Take(&window).Error)
 	var passwordQueries int
 	observePasswordLoginQueries(t, func() { passwordQueries++ })
 	throttled := postPasswordLogin(secondRouter, "  "+strings.ToUpper(email)+"  ", "incorrect")
 	requirePasswordLoginThrottled(t, throttled)
 	requirePasswordLoginThrottled(t, postPasswordLogin(router, email, fixtureLoginPassword))
 	require.Zero(t, passwordQueries)
+	assertSuccess(postPasswordLoginFrom(secondRouter, "198.51.100.2:1234", email, fixtureLoginPassword))
 	var afterRejections models.PasswordLoginAttempt
 	require.NoError(t, db.First(&afterRejections, "id = ?", window.ID).Error)
 	require.Equal(t, window.ExpiresAt, afterRejections.ExpiresAt)
@@ -218,9 +218,14 @@ func passwordLoginRouter(handler *Handler) *mux.Router {
 }
 
 func postPasswordLogin(router http.Handler, email, password string) *httptest.ResponseRecorder {
+	return postPasswordLoginFrom(router, "198.51.100.1:1234", email, password)
+}
+
+func postPasswordLoginFrom(router http.Handler, remoteAddr, email, password string) *httptest.ResponseRecorder {
 	form := url.Values{"email": {email}, "password": {password}}
 	request := httptest.NewRequest(http.MethodPost, "/login?redirect=/settings", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.RemoteAddr = remoteAddr
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	return response
