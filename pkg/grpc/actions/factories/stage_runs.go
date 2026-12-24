@@ -31,7 +31,7 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 			return nil, factoryErrorToStatus(invalidArgument("invalid automation id"), "failed to list stage runs")
 		}
 	}
-	workOrderID, err := stageRunWorkOrder(db, factory, req.WorkOrderId)
+	workOrderID, err := stageRunWorkOrder(db, factory, req)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list stage runs")
 	}
@@ -39,7 +39,19 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 	if limit <= 0 {
 		limit = 50
 	}
-	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit, WorkOrderID: workOrderID}
+	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit, WorkOrderID: workOrderID, TaskHistory: req.TaskHistory, WorkspaceHistory: req.WorkspaceHistory}
+	if req.Since != nil {
+		if err := req.Since.CheckValid(); err != nil {
+			return nil, factoryErrorToStatus(invalidArgument("invalid since timestamp"), "failed to list stage runs")
+		}
+		filters.Since = req.Since.AsTime().UTC()
+	}
+	if req.Before != nil {
+		if err := req.Before.CheckValid(); err != nil {
+			return nil, factoryErrorToStatus(invalidArgument("invalid before timestamp"), "failed to list stage runs")
+		}
+		filters.Before = req.Before.AsTime().UTC()
+	}
 	runs, count, cursor, err := models.ListFactoryStageRuns(db, filters)
 	if err != nil {
 		if errors.Is(err, models.ErrFactoryStageRunCursor) {
@@ -48,7 +60,7 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 		return nil, factoryErrorToStatus(err, "failed to list stage runs")
 	}
 	var serialized []*pb.FactoryStageRun
-	if workOrderID == uuid.Nil {
+	if workOrderID == uuid.Nil || req.TaskHistory {
 		serialized, err = serializeStageRuns(db, factory, runs)
 	} else {
 		serialized, err = serializeTaskStageRuns(db, factory, runs)
@@ -60,7 +72,7 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage automations")
 	}
-	response := &pb.ListFactoryStageRunsResponse{Runs: serialized, TotalCount: uint32(count), NextCursor: cursor}
+	response := &pb.ListFactoryStageRunsResponse{Runs: serialized, TotalCount: uint32(count), NextCursor: cursor, WorkspaceId: factory.ID.String()}
 	for _, automation := range automations {
 		response.Automations = append(response.Automations, &pb.FactoryStageRunAutomation{Id: automation.ID.String(), Name: automation.Name})
 	}
@@ -98,7 +110,7 @@ func ListFactoryStageRunSummaries(ctx context.Context, organizationID string, re
 	return response, nil
 }
 
-func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb.DescribeFactoryStageRunRequest) (*pb.DescribeFactoryStageRunResponse, error) {
+func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb.DescribeFactoryStageRunRequest, access StageRunReadAccess) (*pb.DescribeFactoryStageRunResponse, error) {
 	db, factory, err := stageRunFactory(ctx, organizationID, req.FactoryId, "")
 	if err != nil {
 		return nil, err
@@ -111,51 +123,68 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 		// Read the queue first: admission deletes the item and creates the run in one transaction.
 		item, err := models.FindFactoryWorkOrderQueueItem(db, factory.ID, id)
 		if err == nil {
-			return &pb.DescribeFactoryStageRunResponse{QueuedAutomationId: item.AppID.String()}, nil
+			if item.OrganizationID != factory.OrganizationID {
+				return nil, factoryErrorToStatus(gorm.ErrRecordNotFound, "failed to load queued automation")
+			}
+			response, err := describeQueuedStageRun(db, factory, item, req.IncludeTrace, access)
+			if err != nil {
+				return nil, factoryErrorToStatus(err, "failed to load queued automation")
+			}
+			return response, nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, factoryErrorToStatus(err, "failed to load queued automation")
 		}
 	}
-	run, err := models.FindFactoryStageRun(db, factory.ID, id)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		run, err = models.FactoryRunForNotification(db, id)
-		if err == nil && run == nil {
-			run, err = models.FindUnscopedCanvasRun(db, id)
-			if err == nil {
-				canvas, findErr := models.FindCanvasInTransaction(db.Unscoped(), factory.OrganizationID, run.WorkflowID)
-				if findErr != nil {
-					err = findErr
-				} else if canvas.FactoryID == nil || *canvas.FactoryID != factory.ID {
-					err = gorm.ErrRecordNotFound
-				} else {
-					// A direct historical link can show facts without inventing a stage for the history index.
-					snapshot := datatypes.NewJSONType(models.FactoryRunContext{FactoryID: factory.ID.String(), AutomationName: canvas.Name, Trigger: "Unknown"})
-					run.FactoryContext = &snapshot
-				}
-			}
-		}
-		if err == nil && (run == nil || run.FactoryContext.Data().FactoryID != factory.ID.String()) {
-			err = gorm.ErrRecordNotFound
-		}
-	}
+	run, err := findStageRun(db, factory, id, req.IncludeTrace || req.ExactRun)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage run")
-	}
-	serialized, err := serializeStageRuns(db, factory, []models.CanvasRun{*run})
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to load stage run results")
 	}
 	canvas, err := models.FindCanvasInTransaction(db.Unscoped(), factory.OrganizationID, run.WorkflowID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load run automation")
 	}
-	detail, err := canvases.DescribeRun(ctx, db, canvas, run.ID.String(), true)
+	if run.FactoryContext == nil {
+		// The automation ID is recorded even when there is no stage snapshot.
+		snapshot := datatypes.NewJSONType(models.FactoryRunContext{FactoryID: factory.ID.String(), AutomationName: canvas.Name, Trigger: "Unknown"})
+		run.FactoryContext = &snapshot
+	}
+	detail, err := canvases.DescribeRun(ctx, db, canvas, run.ID.String(), access.Tasks)
 	if err != nil {
 		return nil, err
 	}
+	serialized, err := serializeStageRuns(db, factory, []models.CanvasRun{*run})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load stage run results")
+	}
 	serialized[0].Run = detail.Run
-	return &pb.DescribeFactoryStageRunResponse{Run: serialized[0]}, nil
+	response := &pb.DescribeFactoryStageRunResponse{Run: serialized[0]}
+	if !access.Tasks {
+		HideStageRunTasks(response.Run)
+	}
+	if req.IncludeTrace {
+		response.Trace, err = traceStageRun(db, factory, run, response.Run, access)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load run trace")
+		}
+	}
+	return response, nil
+}
+
+func findStageRun(db *gorm.DB, factory *models.Factory, id uuid.UUID, exact bool) (*models.CanvasRun, error) {
+	if !exact {
+		run, err := models.FactoryRunForNotification(db, id)
+		if err != nil {
+			return nil, err
+		}
+		if run != nil {
+			if run.FactoryContext.Data().FactoryID != factory.ID.String() {
+				return nil, gorm.ErrRecordNotFound
+			}
+			return run, nil
+		}
+	}
+	return models.FindFactoryStageRunForTrace(db, factory, id)
 }
 
 func stageRunFactory(ctx context.Context, organizationID, factoryID, lineID string) (*gorm.DB, *models.Factory, error) {
@@ -180,9 +209,17 @@ func stageRunFactory(ctx context.Context, organizationID, factoryID, lineID stri
 	return db, factory, nil
 }
 
-func stageRunWorkOrder(db *gorm.DB, factory *models.Factory, workOrderID string) (uuid.UUID, error) {
+func stageRunWorkOrder(db *gorm.DB, factory *models.Factory, req *pb.ListFactoryStageRunsRequest) (uuid.UUID, error) {
+	workOrderID := req.WorkOrderId
 	if workOrderID == "" {
 		return uuid.Nil, nil
+	}
+	if req.TaskHistory {
+		order, err := factory.FindWorkOrderByRef(db, workOrderID)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return order.ID, nil
 	}
 	id, err := uuid.Parse(workOrderID)
 	if err != nil {
@@ -257,7 +294,10 @@ func serializeStageRunsWithEvents(db *gorm.DB, factory *models.Factory, runs []m
 	}
 	result := make([]*pb.FactoryStageRun, 0, len(runs))
 	for _, run := range runs {
-		context := run.FactoryContext.Data()
+		var context models.FactoryRunContext
+		if run.FactoryContext != nil {
+			context = run.FactoryContext.Data()
+		}
 		serialized := byID[run.ID.String()]
 		outcome, summary := stageRunTaskOutcome(serialized, context.TemplateID, tasksByRun[serialized.Id])
 		result = append(result, &pb.FactoryStageRun{Run: serialized, AutomationName: context.AutomationName, StageKey: context.StageKey, StageName: context.StageName, Trigger: context.Trigger, InitiatorId: context.InitiatorID, InitiatorName: context.InitiatorName, CreatedTasks: tasksByRun[serialized.Id], TaskOutcome: outcome, OutcomeSummary: summary, Status: stageRunStatus(serialized), TemplateId: context.TemplateID, WorkOrderId: context.WorkOrderID})

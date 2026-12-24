@@ -10,12 +10,9 @@ import (
 
 func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) string {
 	config := ctx.API.GetConfig()
-	base, err := config.ServerURL(0, nil)
-	if err != nil || base == "" {
-		return ""
-	}
 	org := config.DefaultHeader["x-organization-id"]
 	if org == "" {
+		var err error
 		org, err = core.ResolveOrganizationID(ctx)
 		if err != nil {
 			return ""
@@ -28,11 +25,19 @@ func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFa
 	if segment == "" {
 		segment = workspace.GetId()
 	}
-	// JoinPath normalizes dot segments even after PathEscape.
-	if org == "." || org == ".." || segment == "" || segment == "." || segment == ".." {
+	return WorkspaceLinkForOrganization(ctx, org, segment)
+}
+
+func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string) string {
+	base, err := ctx.API.GetConfig().ServerURL(0, nil)
+	if err != nil || base == "" {
 		return ""
 	}
-	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(segment))
+	// JoinPath normalizes dot segments even after PathEscape.
+	if org == "" || org == "." || org == ".." || workspace == "" || workspace == "." || workspace == ".." {
+		return ""
+	}
+	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(workspace))
 	return link
 }
 
@@ -44,8 +49,16 @@ func TaskLink(workspaceLink, number string) string {
 }
 
 func StageRunLink(workspaceLink, runID string) string {
+	return stageRunLink(workspaceLink, runID, "stageRun")
+}
+
+func ExactStageRunLink(workspaceLink, runID string) string {
+	return stageRunLink(workspaceLink, runID, "stageRunExact")
+}
+
+func stageRunLink(workspaceLink, runID, param string) string {
 	if workspaceLink == "" || runID == "" {
 		return ""
 	}
-	return workspaceLink + "?" + url.Values{"stageRun": {runID}}.Encode()
+	return workspaceLink + "?" + url.Values{param: {runID}}.Encode()
 }

@@ -9,14 +9,37 @@ import (
 )
 
 func DescribeStageRun(ctx core.CommandContext, workspaceID, runID string) (openapi_client.FactoriesFactoryStageRun, *http.Response, error) {
-	response, httpResponse, err := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID).Execute()
+	response, httpResponse, err := describeStageRun(ctx, workspaceID, runID, false)
 	if err != nil {
 		return openapi_client.FactoriesFactoryStageRun{}, httpResponse, err
 	}
+	return response.GetRun(), httpResponse, nil
+}
+
+func TraceStageRun(ctx core.CommandContext, workspaceID, runID string) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, error) {
+	response, _, err := describeStageRun(ctx, workspaceID, runID, true)
+	return response, err
+}
+
+func describeStageRun(ctx core.CommandContext, workspaceID, runID string, trace bool) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, *http.Response, error) {
+	request := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID)
+	if trace {
+		request = request.IncludeQueued(true).IncludeTrace(true)
+	} else {
+		request = request.ExactRun(true)
+	}
+	response, httpResponse, err := request.Execute()
+	if err != nil {
+		return nil, httpResponse, err
+	}
 	stage := response.GetRun()
 	run := stage.GetRun()
-	if run.GetId() != runID || run.GetCanvasId() == "" {
-		return stage, httpResponse, fmt.Errorf("server did not return the requested workspace run")
+	if run.GetId() == runID && run.GetCanvasId() != "" {
+		return response, httpResponse, nil
 	}
-	return stage, httpResponse, nil
+	correlation := response.GetTrace()
+	if trace && response.GetQueuedAutomationId() != "" && correlation.GetQueueItemId() == runID {
+		return response, httpResponse, nil
+	}
+	return nil, httpResponse, fmt.Errorf("server did not return the requested workspace run")
 }

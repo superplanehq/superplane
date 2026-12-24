@@ -2,9 +2,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, mock } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
+import { client as apiClient } from "@/api-client/client.gen";
 import { factoryStageRunsKey } from "@/hooks/useFactoryStageRuns";
 import { columnAutomationRowsSubheader } from "../columnAutomationRowsSubheader";
 import { StageRunSections } from "./StageRunSections";
+import { StageRunDialogs } from "./StageRunDialogs";
 import { StageRunResults } from "./StageRunSummary";
 import { StageRunsProvider } from "./StageRunsProvider";
 import { StageRunsContext, type StageRunsContextValue } from "./stageRunsContext";
@@ -34,6 +36,37 @@ function context(): StageRunsContextValue {
 }
 
 describe("stage execution navigation", () => {
+  it.each([
+    ["stageRunExact", "Child automation"],
+    ["stageRun", "Parent automation"],
+  ])("opens the expected run from a %s link", async (param, automationName) => {
+    const config = apiClient.getConfig();
+    apiClient.setConfig({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        const exact =
+          new URL(request instanceof Request ? request.url : request).searchParams.get("exactRun") === "true";
+        return Response.json({ run: { automationName: exact ? "Child automation" : "Parent automation" } });
+      },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`/?${param}=child`]}>
+            <StageRunsContext.Provider value={context()}>
+              <StageRunDialogs />
+            </StageRunsContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByRole("heading", { name: automationName })).toBeVisible();
+    } finally {
+      apiClient.setConfig(config);
+      client.clear();
+    }
+  });
+
   it("keeps run, created-task, and full-history actions separate", () => {
     const board = context();
     const task = { id: "task", title: "Fix imports", number: "42" };
@@ -80,18 +113,17 @@ describe("stage execution navigation", () => {
   it("retains every created task when the execution subsequently fails", () => {
     const board = context();
     render(
-      <StageRunsContext.Provider value={board}>
-        <StageRunResults
-          run={{
-            status: "failed",
-            run: { state: "STATE_FINISHED", errors: ["Checkout timed out"] },
-            createdTasks: [
-              { id: "one", title: "First task" },
-              { id: "two", title: "Second task" },
-            ],
-          }}
-        />
-      </StageRunsContext.Provider>,
+      <StageRunResults
+        context={board}
+        run={{
+          status: "failed",
+          run: { state: "STATE_FINISHED", errors: ["Checkout timed out"] },
+          createdTasks: [
+            { id: "one", title: "First task" },
+            { id: "two", title: "Second task" },
+          ],
+        }}
+      />,
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Checkout timed out");
     const links = screen.getAllByRole("button", { name: "Open task →" });
@@ -101,11 +133,11 @@ describe("stage execution navigation", () => {
   });
 
   it("does not present an unknown terminal outcome as no task created", () => {
-    const board = context();
     render(
-      <StageRunsContext.Provider value={board}>
-        <StageRunResults run={{ status: "completed", taskOutcome: "unknown", run: { state: "STATE_FINISHED" } }} />
-      </StageRunsContext.Provider>,
+      <StageRunResults
+        context={context()}
+        run={{ status: "completed", taskOutcome: "unknown", run: { state: "STATE_FINISHED" } }}
+      />,
     );
     expect(screen.queryByText("No task created")).not.toBeInTheDocument();
     expect(screen.getByText("Task outcome unavailable")).toBeVisible();

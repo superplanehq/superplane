@@ -186,7 +186,7 @@ steps:
 	second, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
 	require.NoError(t, err)
 	require.NotEqual(t, run.RunId, second.RunId)
-	status, err := DescribeFactoryStageRun(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: f.factory.Key, RunId: run.RunId})
+	status, err := DescribeFactoryStageRun(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: f.factory.Key, RunId: run.RunId}, StageRunReadAccess{Tasks: true})
 	require.NoError(t, err)
 	require.Equal(t, run.RunId, status.GetRun().GetRun().GetId())
 }
