@@ -38,7 +38,7 @@ func (s *Server) taskChatDeps() factoryactions.IntakeDependencies {
 // server cannot read the task payload, it still removes the runner token and
 // common credential forms. A chat reply must not fail on this check.
 func (s *Server) taskChatRedactor(r *http.Request, scope *runneraction.RunnerScope) func(string) string {
-	if redact := s.loadRunnerRedactor(r, scope); redact != nil {
+	if redact := s.loadRunnerRedactor(r, scope, runnerPublication); redact != nil {
 		return redact
 	}
 	return runneraction.NewOutputRedactor(api.TaskPayload{}, bearerToken(r.Header.Get("Authorization")))

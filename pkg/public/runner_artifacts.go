@@ -89,7 +89,7 @@ func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, 
 	}
 	redact := s.loadRunnerRedactor(r, &runneraction.RunnerScope{
 		RunnerTaskID: taskID, OrganizationID: target.OrganizationID,
-	})
+	}, runnerPublication)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
 		return nil, false
