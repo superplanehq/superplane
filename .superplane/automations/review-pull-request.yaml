@@ -205,7 +205,8 @@ steps:
         function copy(source, keys) {
           for (const key of keys) if (source[key]) env[key] = source[key];
         }
-        copy(process.env, ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "NO_PROXY"]);
+        copy(process.env, ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+          "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY"]);
 
         const settings = [
           "allow_unsafe_agents = false",
@@ -252,7 +253,7 @@ steps:
         } else if (route.harness === "claude-code") {
           agent = "claude-code";
           const run = taskModule("./run.js");
-          copy(run.claudeChildEnv(dir), ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "NO_PROXY"]);
+          copy(run.claudeChildEnv(dir), ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "NO_PROXY", "no_proxy"]);
           env.CLAUDE_CONFIG_DIR = home;
           if (!env.ANTHROPIC_API_KEY && !env.CLAUDE_CODE_OAUTH_TOKEN) throw new Error("Factory did not supply Claude credentials.");
           wrapper("claude", `
