@@ -100,6 +100,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 		},
 		"user": {"accountId": "acct-1", "displayName": "Alice"}
 	}`)
+	headers := jiraWebhookHeaders(t, testCustomerWebhookSecret)
+	checkIssueWebhookAuthentication(t, trigger, body, meta())
 
 	t.Run("emits a created event for a configured project and action", func(t *testing.T) {
 		events := &contexts.EventContext{}
@@ -108,7 +110,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -148,7 +151,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -165,9 +169,9 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
 			Logger:        log.NewEntry(log.New()),
-			Integration:   newAuthorizedIntegration(),
+			Integration:   customerWebhookIntegration(Metadata{SiteURL: testSiteURL}),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, code)
@@ -184,7 +188,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      metadata,
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -199,7 +204,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"updated"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -214,7 +220,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created", "updated", "deleted"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -234,7 +241,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -253,7 +261,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      metadata,
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -274,7 +283,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -305,10 +315,10 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
 			Logger:        log.NewEntry(log.New()),
 			HTTP:          httpCtx,
-			Integration:   newAuthorizedIntegration(),
+			Integration:   customerWebhookIntegration(Metadata{SiteURL: testSiteURL}),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, code)
@@ -333,7 +343,8 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created", "updated", "deleted"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   customerWebhookIntegration(Metadata{}),
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -359,10 +370,10 @@ func Test__OnIssue__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"deleted"}},
-			Headers:       http.Header{},
+			Headers:       headers,
 			Logger:        log.NewEntry(log.New()),
 			HTTP:          httpCtx,
-			Integration:   newAuthorizedIntegration(),
+			Integration:   customerWebhookIntegration(Metadata{SiteURL: testSiteURL}),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, code)
