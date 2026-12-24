@@ -3,7 +3,11 @@ package organizations
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -12,17 +16,75 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+type jiraWithTestHTTP struct{ jira.Jira }
+
+func (j jiraWithTestHTTP) Sync(ctx core.SyncContext) error {
+	ctx.HTTP = &testcontexts.HTTPContext{Responses: []*http.Response{
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"accountId":"test-account"}`))},
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[]`))},
+	}}
+	return j.Jira.Sync(ctx)
+}
+
 func Test__UpdateIntegration(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	baseURL := "http://localhost"
+
+	t.Run("connected Jira keeps its OAuth app and allows secret rotation", func(t *testing.T) {
+		r.Registry.Integrations["jira"] = &jiraWithTestHTTP{}
+		orgID := r.Organization.ID.String()
+		config, err := structpb.NewStruct(map[string]any{"clientId": "app-a", "clientSecret": "secret-a"})
+		require.NoError(t, err)
+		created, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "jira", support.RandomName("jira"), config)
+		require.NoError(t, err)
+		id := uuid.MustParse(created.GetIntegration().GetMetadata().GetId())
+		load := func() *models.Integration {
+			instance, err := models.FindIntegration(r.Organization.ID, id)
+			require.NoError(t, err)
+			return instance
+		}
+		db := database.DB(ctx)
+		instance := load()
+		integration := contexts.NewIntegrationContext(db, nil, instance, r.Encryptor, r.Registry, nil)
+		webhookID := int64(123)
+		integration.SetMetadata(jira.Metadata{
+			CloudID: "site-a", WebhookID: &webhookID, IssueWebhookScopesRequested: true,
+			AccessTokenExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339),
+		})
+		require.NoError(t, integration.SetSecret(jira.SecretOAuthAccessToken, []byte("access-token-a")))
+		integration.RemoveBrowserAction()
+		integration.Ready()
+		require.NoError(t, db.Save(instance).Error)
+
+		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+			"clientId": "app-b", "clientSecret": "secret-b",
+		}, "")
+		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+		unchanged := load()
+		assert.Equal(t, instance.Configuration.Data(), unchanged.Configuration.Data())
+		assert.Equal(t, models.IntegrationStateReady, unchanged.State)
+
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+			"clientSecret": "rotated-secret-a",
+		}, "")
+		require.NoError(t, err)
+		assert.Equal(t, models.IntegrationStateReady, updated.GetIntegration().GetStatus().GetState())
+		rotated := contexts.NewIntegrationContext(db, nil, load(), r.Encryptor, r.Registry, nil)
+		secret, err := rotated.GetConfig("clientSecret")
+		require.NoError(t, err)
+		assert.Equal(t, "rotated-secret-a", string(secret))
+	})
 
 	t.Run("update configuration with successful sync -> integration updated", func(t *testing.T) {
 		//
