@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/ee/githubenterprise"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -27,6 +29,8 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/licensing"
+	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -85,6 +89,7 @@ type creationHTTPFixture struct {
 	status     int
 	entered    chan struct{}
 	release    chan struct{}
+	onConvert  func()
 }
 
 func (f *creationHTTPFixture) Do(r *http.Request) (*http.Response, error) {
@@ -101,6 +106,9 @@ func (f *creationHTTPFixture) Do(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
 	}
 	f.calls.Add(1)
+	if f.onConvert != nil {
+		f.onConvert()
+	}
 	if f.entered != nil {
 		f.entered <- struct{}{}
 		<-f.release
@@ -118,6 +126,71 @@ func (f *creationHTTPFixture) Do(r *http.Request) (*http.Response, error) {
 
 func fixtureJSONResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"application/json"}}}
+}
+
+func TestGitHubAppCreationPersistsAfterBrowserDisconnect(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, provider := creationTestServer(t)
+	i := seedGitHubCreation(t, r.Organization.ID, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	provider.onConvert = cancel
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/integrations/"+i.ID.String()+"/redirect?code=dummy-code&state=expected-state", nil)
+	server.dispatchIntegrationRequest(httptest.NewRecorder(), request, i)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	secrets, err := models.ListIntegrationSecrets(i.ID)
+	require.NoError(t, err)
+	require.Len(t, secrets, 3)
+	fresh, err := models.FindUnscopedIntegration(i.ID)
+	require.NoError(t, err)
+	require.Equal(t, github.SetupStepInstallApp, fresh.SetupState.Data().CurrentStep.Name)
+}
+
+func TestGitHubAppCreationResumesInstallForAppSavedBeforeUpgrade(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	t.Cleanup(github.WithGitHubEnterpriseForTest(githubenterprise.NewService(licensingtest.EnterpriseService(licensing.FeatureGitHubEnterprise))))
+	server, provider := creationTestServer(t)
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			i := seedGitHubCreation(t, r.Organization.ID, legacy)
+			installURL := "https://acme.ghe.com/apps/dummy-owner/saved-app/installations/new?state=expected-state"
+			if legacy {
+				i.Metadata.Data()["githubApp"] = map[string]any{"id": 123, "slug": "saved-app", "clientId": "saved-client"}
+				installURL = "https://github.com/apps/saved-app/installations/new?state=expected-state"
+			} else {
+				for name, value := range map[string]string{"appID": "123", "appSlug": "saved-app", "host": "acme.ghe.com"} {
+					i.Properties = append(i.Properties, core.IntegrationPropertyDefinition{Name: name, Value: value, Type: core.IntegrationPropertyTypeString})
+				}
+			}
+			require.NoError(t, database.Conn().Save(i).Error)
+			described, err := organizations.DescribeIntegration(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+			require.NoError(t, err)
+			status := described.Integration.Status
+			if legacy {
+				action := status.GetBrowserAction()
+				assert.Equal(t, "GET", action.GetMethod())
+				assert.Equal(t, installURL, action.GetUrl())
+				assert.Empty(t, action.GetFormFields())
+			} else {
+				setup := status.GetSetupState()
+				step := setup.GetCurrentStep()
+				assert.Equal(t, github.SetupStepInstallApp, step.GetName())
+				assert.Equal(t, "GET", step.GetRedirectPrompt().GetMethod())
+				assert.Equal(t, installURL, step.GetRedirectPrompt().GetUrl())
+				assert.Empty(t, step.GetRedirectPrompt().GetFormFields())
+				assert.Empty(t, setup.GetPreviousSteps())
+				_, err := organizations.PreviousIntegrationSetupStep(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+				code, _, _ := grpcerrors.HandlerStatus(err)
+				assert.Equal(t, codes.InvalidArgument, code)
+			}
+			response := execRequest(server, requestParams{method: "GET", path: "/api/v1/integrations/" + i.ID.String() + "/redirect?code=dummy-code&state=expected-state"})
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+		})
+	}
+	assert.Zero(t, provider.calls.Load())
 }
 
 func TestGitHubAppCreationClaimsOnce(t *testing.T) {

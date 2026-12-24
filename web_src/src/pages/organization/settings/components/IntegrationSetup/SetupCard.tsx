@@ -30,6 +30,7 @@ interface SetupCardProps {
   onCreate: () => void;
   onStepInputChange: (fieldName: string, value: unknown) => void;
   onSubmitCurrentStep: () => void;
+  onOpenRedirect: () => void;
   onSetupStepBack: () => void;
 }
 
@@ -54,6 +55,7 @@ export function SetupCard({
   onCreate,
   onStepInputChange,
   onSubmitCurrentStep,
+  onOpenRedirect,
   onSetupStepBack,
 }: SetupCardProps) {
   return (
@@ -80,6 +82,7 @@ export function SetupCard({
           values={stepInputs}
           onChange={onStepInputChange}
           onSubmit={onSubmitCurrentStep}
+          onOpenRedirect={onOpenRedirect}
           onBack={canRevertCurrentStep ? onSetupStepBack : undefined}
           isSubmitting={isSubmitting}
           isReverting={isReverting}

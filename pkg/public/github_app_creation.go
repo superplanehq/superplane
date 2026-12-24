@@ -34,8 +34,11 @@ func (s *Server) gitHubAppCreationCallbacks(r *http.Request, w http.ResponseWrit
 			return ctx, nil
 		},
 		Finalize: func(write func(core.HTTPRequestContext)) error {
+			// GitHub can finish conversion after the browser disconnects.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
 			buffer := httptest.NewRecorder()
-			err := db.Transaction(func(tx *gorm.DB) error {
+			err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 				fresh, err := integration.LockClaimedGitHubAppCreation(tx, claim)
 				if err != nil {
 					return err
@@ -50,12 +53,7 @@ func (s *Server) gitHubAppCreationCallbacks(r *http.Request, w http.ResponseWrit
 				}
 				if !fresh.IsLegacy() {
 					// The App now exists in GitHub, so earlier setup steps are no longer valid.
-					updated := datatypes.NewJSONType(models.SetupState{CurrentStep: &core.SetupStep{
-						Type:           core.SetupStepTypeRedirectPrompt,
-						Name:           github.SetupStepInstallApp,
-						Label:          "Install the GitHub app",
-						RedirectPrompt: &core.RedirectPrompt{URL: buffer.Header().Get("Location"), Method: "GET"},
-					}})
+					updated := datatypes.NewJSONType(models.SetupState{CurrentStep: github.AppInstallStep(buffer.Header().Get("Location"))})
 					fresh.SetupState = &updated
 				}
 				fresh.ClearGitHubAppCreationClaim()
@@ -64,7 +62,10 @@ func (s *Server) gitHubAppCreationCallbacks(r *http.Request, w http.ResponseWrit
 			if err != nil {
 				return err
 			}
-			return writeIntegrationResponse(w, buffer)
+			if err := writeIntegrationResponse(w, buffer); err != nil {
+				claimedCtx.Logger.WithError(err).Debug("could not deliver GitHub App installation redirect")
+			}
+			return nil
 		},
 		Restart: func() error {
 			state, err := crypto.Base64String(32)

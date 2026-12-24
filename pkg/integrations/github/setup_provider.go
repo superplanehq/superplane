@@ -692,6 +692,15 @@ func (g *SetupProvider) generateNextStepForApp(ctx core.SetupStepContext, state 
 	}, nil
 }
 
+func AppInstallStep(installURL string) *core.SetupStep {
+	return &core.SetupStep{
+		Type:           core.SetupStepTypeRedirectPrompt,
+		Name:           SetupStepInstallApp,
+		Label:          "Install the GitHub app",
+		RedirectPrompt: &core.RedirectPrompt{URL: installURL, Method: "GET"},
+	}
+}
+
 func (g *SetupProvider) createAppURL(ownerType string, owner string, host common.Host) string {
 	return host.CreateAppURL(ownerType, owner)
 }

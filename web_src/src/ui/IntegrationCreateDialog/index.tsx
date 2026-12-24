@@ -27,7 +27,8 @@ import {
 import { createWithGeneratedName, useGeneratedIntegrationName } from "./generatedName";
 import { IntegrationCreateDialogFooter } from "./IntegrationCreateDialogFooter";
 import { IntegrationNameField } from "./IntegrationNameField";
-import { navigateSetupTab, openSetupTab, useBrowserActionSetup } from "./useBrowserActionSetup";
+import { openSetupTab } from "@/lib/integrations";
+import { navigateSetupTab, useBrowserActionSetup } from "./useBrowserActionSetup";
 import type {
   ConfigurationField,
   IntegrationsIntegrationDefinition,

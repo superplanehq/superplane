@@ -48,6 +48,13 @@ export function usesPrivateGitHubAppWizard(definition?: IntegrationsIntegrationD
   return offersPrivateGitHubAppSetup(definition) && isCapabilityBasedIntegrationDefinition(definition ?? {});
 }
 
+export function openSetupTab(): Window | null {
+  // Reserve the tab during the click, before the server returns the redirect URL.
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  return tab;
+}
+
 export function openRedirectPrompt(step: IntegrationSetupStepDefinition | null, tab?: Window | null) {
   const redirectPrompt = step?.redirectPrompt;
   if (!redirectPrompt?.url) {

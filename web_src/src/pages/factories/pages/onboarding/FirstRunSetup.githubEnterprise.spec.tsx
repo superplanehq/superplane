@@ -23,7 +23,7 @@ const gheApp = vi.hoisted(() => ({
   currentStepName: "",
   connect: vi.fn().mockResolvedValue(true),
   submitOwner: vi.fn().mockResolvedValue(true),
-  resume: vi.fn().mockReturnValue(true),
+  resume: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("./useFirstRunGitHubEnterprise", () => ({
