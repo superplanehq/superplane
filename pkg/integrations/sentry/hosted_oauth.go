@@ -2,6 +2,7 @@ package sentry
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
 )
+
+var errInvalidInstallCode = errors.New("invalid Sentry app authorization code")
 
 const integrationSetupReturnCookie = "sp_integration_setup_return"
 const sentryAppSetupStateCookie = "sentry_app_setup_state"
@@ -76,6 +79,10 @@ func (s *Sentry) afterHostedAppSetup(ctx core.HTTPRequestContext) {
 			return
 		}
 		if err := s.completeHostedAppInstall(ctx, app, metadata, installationUUID, orgSlug, code); err != nil {
+			if errors.Is(err, errInvalidInstallCode) {
+				http.Error(ctx.Response, "Start the Sentry connection again.", http.StatusBadRequest)
+				return
+			}
 			ctx.Logger.Errorf("failed to complete Sentry app install: %v", err)
 			http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
 			return
@@ -318,7 +325,7 @@ func hostedAppTokensFromSentry(
 		}
 		minted, mintErr := mintSentryAppToken(httpCtx, app, installationUUID)
 		if mintErr != nil {
-			return nil, fmt.Errorf("exchange Sentry app code: %w", err)
+			return nil, fmt.Errorf("mint Sentry app token: %w", mintErr)
 		}
 		return minted, nil
 	}
@@ -326,7 +333,7 @@ func hostedAppTokensFromSentry(
 	if alreadyBound {
 		return mintSentryAppToken(httpCtx, app, installationUUID)
 	}
-	return nil, fmt.Errorf("Sentry app authorization code is required")
+	return nil, errInvalidInstallCode
 }
 
 // RememberHostedInstallGrant stores a webhook grant until the authenticated
@@ -411,6 +418,9 @@ func postSentryAppAuthorization(
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, err
+	}
+	if request.GrantType == "authorization_code" && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusNotFound) {
+		return nil, errInvalidInstallCode
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("Sentry app authorization failed: status %d", response.StatusCode)

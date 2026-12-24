@@ -1027,7 +1027,7 @@ func FindSecret(ctx core.IntegrationContext, secretName string) (string, error) 
 		}
 	}
 
-	return "", fmt.Errorf("secret %s not found", secretName)
+	return "", fmt.Errorf("secret %s not found: %w", secretName, core.ErrSecretKeyNotFound)
 }
 
 // GitHubClient shares the integration's authenticated transport with the workspace configuration loader.
