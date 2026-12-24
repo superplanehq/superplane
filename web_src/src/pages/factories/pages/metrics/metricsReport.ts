@@ -28,11 +28,12 @@ export interface MetricsTask {
   labels: string[];
   createdAt: string;
   startedAt?: string;
-  // Total execution time recorded at final completion, including earlier attempts.
+  // Total execution time from creation through closure, including earlier attempts.
   runningMinutes?: number;
   completedAt?: string;
   rejectedAt?: string;
   failedAt?: string;
+  archivedAt?: string;
   previousCompletion?: { completedAt: string; reopenedAt: string };
   firstReview?: { at: string; decision: "accepted" | "changes_requested" };
   waitingFor?: string;
@@ -85,8 +86,12 @@ export function dateLabel(day: string, year = false) {
 }
 
 export function elapsedMinutes(task: MetricsTask, end = task.completedAt) {
-  if (!task.startedAt || !end) return null;
-  const minutes = (Date.parse(end) - Date.parse(task.startedAt)) / 60_000;
+  return minutesBetween(task.startedAt, end);
+}
+
+function minutesBetween(start?: string, end?: string) {
+  if (!start || !end) return null;
+  const minutes = (Date.parse(end) - Date.parse(start)) / 60_000;
   return minutes >= 0 ? Math.round(minutes) : null;
 }
 
@@ -109,12 +114,17 @@ function runHealth(runs: MetricsRun[], failed: MetricsRun[]) {
   };
 }
 
-// Use the same elapsed-time limit as Velocity when executions overlap.
-function taskTime(completed: MetricsTask[]) {
+function deliveryTiming(completed: MetricsTask[]) {
+  const times = completed.map((task) => elapsedMinutes(task)).filter((time) => time !== null);
+  return { medianMinutes: median(times), timedCount: times.length };
+}
+
+// Health includes work in Draft, even when a task never opened.
+function healthTiming(closed: MetricsTask[]) {
   const running: number[] = [];
   const waiting: number[] = [];
-  for (const task of completed) {
-    const elapsed = elapsedMinutes(task);
+  for (const task of closed) {
+    const elapsed = minutesBetween(task.createdAt, closedAt(task));
     if (elapsed === null || task.runningMinutes === undefined || task.runningMinutes < 0) continue;
     const active = Math.min(task.runningMinutes, elapsed);
     running.push(active);
@@ -124,7 +134,7 @@ function taskTime(completed: MetricsTask[]) {
 }
 
 function closedAt(task: MetricsTask) {
-  return task.completedAt ?? task.rejectedAt ?? task.failedAt;
+  return task.completedAt ?? task.rejectedAt ?? task.failedAt ?? task.archivedAt;
 }
 
 // Only the last closure that still applies at the cutoff counts as an outcome.
@@ -143,6 +153,7 @@ function taskAtCutoff(task: MetricsTask, afterEnd: string, current: boolean): Me
     visible.runningMinutes = undefined;
     visible.rejectedAt = undefined;
     visible.failedAt = undefined;
+    visible.archivedAt = undefined;
     visible.evidence = undefined;
   }
   const prior = task.previousCompletion;
@@ -209,6 +220,7 @@ export function reportForPeriod(
     }));
   const created = visibleTasks.filter((task) => inPeriod(task.createdAt));
   const started = visibleTasks.filter((task) => inPeriod(task.startedAt));
+  const closed = visibleTasks.filter((task) => inPeriod(closedAt(task)));
   const rejected = visibleTasks.filter((task) => inPeriod(task.rejectedAt));
   const failedTasks = visibleTasks.filter((task) => inPeriod(task.failedAt));
   const completed = visibleTasks
@@ -223,7 +235,6 @@ export function reportForPeriod(
     .sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
   const failed = runs.filter((run) => run.failure);
   const taskCosts = costsForTasks(visibleTasks, snapshot.runs, start, afterEnd);
-  const times = completed.map((task) => elapsedMinutes(task)).filter((time) => time !== null);
   const days = Array.from({ length }, (_, i) => {
     const date = offsetDay(start, i);
     const finished = completed.filter((task) => task.completedAt?.startsWith(date));
@@ -231,7 +242,7 @@ export function reportForPeriod(
     const dailyFailed = dailyRuns.filter((run) => run.failure);
     return {
       date,
-      ...taskTime(finished),
+      ...healthTiming(closed.filter((task) => closedAt(task)?.startsWith(date))),
       ...runHealth(dailyRuns, dailyFailed),
       created: created.filter((task) => task.createdAt.startsWith(date)).length,
       started: started.filter((task) => task.startedAt?.startsWith(date)).length,
@@ -242,7 +253,7 @@ export function reportForPeriod(
       averageTaskCost: costsForTasks(visibleTasks, snapshot.runs, date, offsetDay(date, 1)).average,
       model: dailyRuns.reduce((sum, run) => sum + run.modelCents, 0),
       compute: dailyRuns.reduce((sum, run) => sum + run.computeCents, 0),
-      elapsed: median(finished.map((task) => elapsedMinutes(task)).filter((time) => time !== null)),
+      elapsed: deliveryTiming(finished).medianMinutes,
       runs: dailyRuns.length,
       failed: dailyFailed.length,
     };
@@ -252,12 +263,13 @@ export function reportForPeriod(
     return { name, runs: group, spend: spendOf(group), failed: group.filter((run) => run.failure) };
   }).sort((a, b) => b.spend - a.spend);
   const hasTaskActivity =
-    [created, started, open, completed, rejected, failedTasks].some((list) => list.length > 0) ||
+    [created, started, open, closed].some((list) => list.length > 0) ||
     Boolean(outcomes?.some((outcome) => outcome.records.length > 0));
   return {
     start,
     end,
-    ...taskTime(completed),
+    ...healthTiming(closed),
+    ...deliveryTiming(completed),
     ...runHealth(runs, failed),
     days,
     hasTaskActivity,
@@ -275,8 +287,6 @@ export function reportForPeriod(
     runs,
     failed,
     automations,
-    medianMinutes: median(times),
-    timedCount: times.length,
     spend: spendOf(runs),
     modelSpend: runs.reduce((sum, run) => sum + run.modelCents, 0),
     unlinkedSpend: spendOf(runs.filter((run) => !run.taskId)),

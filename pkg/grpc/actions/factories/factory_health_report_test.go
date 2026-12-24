@@ -71,35 +71,48 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 func TestFactoryHealthReportTiming(t *testing.T) {
 	until := time.Now().UTC().Truncate(24 * time.Hour)
 	from := until.AddDate(0, 0, -2)
-	completed := func(at time.Time, intervals ...models.FactoryHealthInterval) models.FactoryHealthTask {
+	closed := func(at time.Time, intervals ...models.FactoryHealthInterval) models.FactoryHealthTask {
 		return models.FactoryHealthTask{
 			ID: uuid.New(), CreatedAt: at.Add(-3 * time.Hour),
 			Events: []models.FactoryHealthEvent{
 				{At: at.Add(-2 * time.Hour), State: models.FactoryWorkOrderStateOpen},
-				{At: at, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultCompleted},
+				{At: at, State: models.FactoryWorkOrderStateClosed},
 			},
 			Executions: intervals,
 		}
 	}
 	data := &models.FactoryHealthData{Tasks: []models.FactoryHealthTask{
-		completed(from,
-			models.FactoryHealthInterval{StartedAt: from.Add(-3 * time.Hour), FinishedAt: from.Add(-110 * time.Minute)},
+		closed(from,
+			models.FactoryHealthInterval{StartedAt: from.Add(-4 * time.Hour), FinishedAt: from.Add(-110 * time.Minute)},
 			models.FactoryHealthInterval{StartedAt: from.Add(-115 * time.Minute), FinishedAt: from.Add(-90 * time.Minute)},
 			models.FactoryHealthInterval{StartedAt: from.Add(-15 * time.Minute), FinishedAt: from.Add(5 * time.Minute)},
 		),
-		completed(from.Add(time.Hour)),
-		completed(until.Add(-time.Hour), models.FactoryHealthInterval{StartedAt: until.Add(-3 * time.Hour), FinishedAt: until.Add(-time.Hour)}),
+		closed(from.Add(time.Hour)),
+		closed(until.Add(-time.Hour), models.FactoryHealthInterval{StartedAt: until.Add(-3 * time.Hour), FinishedAt: until.Add(-time.Hour)}),
+		// Work in Draft counts even when the task never entered Open.
+		{
+			ID: uuid.New(), CreatedAt: from.Add(-2 * time.Hour),
+			Events: []models.FactoryHealthEvent{
+				{At: from.Add(-2 * time.Hour), State: models.FactoryWorkOrderStateDraft},
+				{At: from.Add(-time.Hour), State: models.FactoryWorkOrderStateClosed},
+			},
+			Executions: []models.FactoryHealthInterval{
+				{StartedAt: from.Add(-90 * time.Minute), FinishedAt: from.Add(-70 * time.Minute)},
+			},
+		},
 	}}
 	report := buildFactoryHealthReport(data, from, until, until, &pb.DescribeFactoryHealthRequest{})
 	require.Len(t, report.Current.Days, 2)
 	assert.True(t, report.Current.HasTaskActivity)
 	assert.EqualValues(t, 2, report.Current.Totals.TimedTasks)
-	assert.Equal(t, 82.5, report.Current.Totals.MedianRunMinutes)
-	assert.Equal(t, 37.5, report.Current.Totals.MedianWaitMinutes)
+	assert.Equal(t, 112.5, report.Current.Totals.MedianRunMinutes)
+	assert.Equal(t, 67.5, report.Current.Totals.MedianWaitMinutes)
 	assert.Equal(t, 75.0, report.Current.Days[0].Totals.MedianWaitMinutes)
 	assert.EqualValues(t, 1, report.Current.Days[1].Totals.TimedTasks)
-	assert.Zero(t, report.Current.Days[1].Totals.MedianWaitMinutes)
-	assert.Zero(t, report.Previous.Totals.TimedTasks)
+	assert.Equal(t, 60.0, report.Current.Days[1].Totals.MedianWaitMinutes)
+	assert.EqualValues(t, 1, report.Previous.Totals.TimedTasks)
+	assert.Equal(t, 20.0, report.Previous.Totals.MedianRunMinutes)
+	assert.Equal(t, 40.0, report.Previous.Days[1].Totals.MedianWaitMinutes)
 }
 
 func TestFactoryHealthReportAtCutoff(t *testing.T) {
@@ -108,9 +121,10 @@ func TestFactoryHealthReportAtCutoff(t *testing.T) {
 	now := from.Add(2 * time.Hour)
 	task := models.FactoryHealthTask{
 		ID: uuid.New(), CreatedAt: start, WaitingFor: "Waiting for review",
+		Executions: []models.FactoryHealthInterval{{StartedAt: start, FinishedAt: from}},
 		Events: []models.FactoryHealthEvent{
 			{At: start, State: models.FactoryWorkOrderStateOpen},
-			{At: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected},
+			{At: from, State: models.FactoryWorkOrderStateClosed},
 			{At: from.Add(time.Hour), State: models.FactoryWorkOrderStateOpen},
 		},
 	}

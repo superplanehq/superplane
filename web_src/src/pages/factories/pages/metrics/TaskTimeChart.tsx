@@ -36,13 +36,13 @@ export function TaskTimeChart({ report }: { report: HealthReport }) {
       </div>
       {median === null ? (
         <p className="my-auto py-8 text-sm text-muted-foreground">
-          No completed tasks have timing data. Try another date range.
+          No tasks closed during this period with recorded run times.
         </p>
       ) : (
         <>
           <p className="mt-2 text-xs tabular-nums text-muted-foreground">
             {label} <strong className="font-medium text-foreground">{duration(median)}</strong> · {formatCount(count)}{" "}
-            completed {count === 1 ? "task" : "tasks"}
+            closed {count === 1 ? "task" : "tasks"}
           </p>
           <ChartContainer config={series} className="mt-3 h-36 w-full aspect-auto">
             <BarChart data={report.days} margin={{ top: 6, left: 0, bottom: 0, right: 8 }}>
@@ -82,7 +82,8 @@ export function TaskTimeChart({ report }: { report: HealthReport }) {
             </BarChart>
           </ChartContainer>
           <p className="mt-auto border-t border-border pt-3 text-xs text-muted-foreground">
-            Wait time equals the time from start to completion minus recorded run time.
+            Running counts time when at least one linked automation ran. Waiting covers the rest of the time from
+            creation to closure, including time in the backlog.
           </p>
         </>
       )}

@@ -97,7 +97,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Equal(t, []string{"Tests"}, row.Labels)
 	require.Equal(t, "Waiting for review", row.WaitingFor)
 	require.GreaterOrEqual(t, len(row.Events), 2)
-	require.Equal(t, FactoryWorkOrderResultArchived, row.Events[len(row.Events)-2].Result)
+	require.Equal(t, FactoryWorkOrderStateClosed, row.Events[len(row.Events)-2].State)
 	require.Equal(t, FactoryWorkOrderStateOpen, row.Events[len(row.Events)-1].State)
 	require.Len(t, row.Executions, 2)
 	require.True(t, row.Executions[0].StartedAt.Equal(start))

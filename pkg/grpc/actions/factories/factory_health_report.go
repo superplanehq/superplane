@@ -161,9 +161,6 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 		if !task.CreatedAt.Before(p.from) || !latest.At.Before(p.from) || latest.State == models.FactoryWorkOrderStateOpen {
 			p.report.HasTaskActivity = true
 		}
-		if started.IsZero() {
-			continue
-		}
 		if latest.State == models.FactoryWorkOrderStateOpen && p.details {
 			open := &pb.FactoryHealthOpenTask{
 				Id: id.String(), Key: task.Key, Title: task.Title, OwnerName: task.OwnerName,
@@ -175,14 +172,15 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 			}
 			p.report.OpenTasks = append(p.report.OpenTasks, open)
 		}
-		if latest.State != models.FactoryWorkOrderStateClosed || latest.Result != models.FactoryWorkOrderResultCompleted || latest.At.Before(p.from) {
+		// Automations can run in Draft, even on tasks that close without opening.
+		if latest.State != models.FactoryWorkOrderStateClosed || latest.At.Before(p.from) {
 			continue
 		}
-		running, ok := healthRunTime(task.Executions, started, latest.At)
+		running, ok := healthRunTime(task.Executions, task.CreatedAt, latest.At)
 		if !ok {
 			continue
 		}
-		waiting := latest.At.Sub(started) - running
+		waiting := latest.At.Sub(task.CreatedAt) - running
 		p.total.addTiming(running, waiting)
 		p.daily[int(latest.At.Sub(p.from)/(24*time.Hour))].addTiming(running, waiting)
 	}

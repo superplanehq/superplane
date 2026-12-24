@@ -281,6 +281,7 @@ function startTask(task: MetricsTask, source: Source, record: RecordRun, { index
       if (index % 2 === 0 && at(created + 70).slice(0, 10) <= asOf) {
         task.startedAt = undefined;
         task.rejectedAt = at(created + 70);
+        task.runningMinutes = 5;
         return;
       }
       task.waitingFor = "Waiting for plan approval";
@@ -294,6 +295,8 @@ function startTask(task: MetricsTask, source: Source, record: RecordRun, { index
 function closeTask(task: MetricsTask, source: Source, index: number, day: number, end: number) {
   const at = (minute: number) => timestamp(day, minute);
   const outcome = (index * 23) % 100;
+  // Approximate the workspace's ten-minute median active time independently of PR wait time.
+  task.runningMinutes = 4 + ((index * 7 + day) % 13);
   if (outcome < 3) {
     task.failedAt = at(end);
     return;
@@ -304,8 +307,6 @@ function closeTask(task: MetricsTask, source: Source, index: number, day: number
     return;
   }
   task.completedAt = at(end);
-  // Approximate the workspace's ten-minute median active time independently of PR wait time.
-  task.runningMinutes = 4 + ((index * 7 + day) % 13);
   task.evidence = `PR #${3900 + index} merged`;
   if (index % 31 === 0) {
     task.previousCompletion = { completedAt: at(end - 65), reopenedAt: at(end - 45) };

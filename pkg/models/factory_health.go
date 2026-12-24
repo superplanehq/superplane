@@ -30,9 +30,8 @@ type FactoryHealthTask struct {
 }
 
 type FactoryHealthEvent struct {
-	At     time.Time
-	State  string
-	Result string
+	At    time.Time
+	State string
 }
 
 type FactoryHealthInterval struct {
@@ -164,8 +163,7 @@ WITH tasks AS (
 )
 SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
 	` + metricTaskLabelsSQL + `,
-	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
-		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
+	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState') ORDER BY e.created_at, e.id)
 	 FROM factory_work_order_events e
 	 WHERE e.work_order_id = t.id AND e.type = @status AND e.created_at < @end) AS events,
 	(SELECT note->>'headline'

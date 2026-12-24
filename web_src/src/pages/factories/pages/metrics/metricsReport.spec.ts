@@ -57,21 +57,31 @@ describe("workspace metrics", () => {
     expect(scoped.successRate).toBeCloseTo(1 / 3);
   });
 
-  it("calculates waiting per completed task, caps execution at elapsed time and skips missing timing", () => {
+  it("times every closed outcome from creation and keeps delivery timing separate", () => {
     const task = snapshot.tasks[0];
+    const unfinished = { ...task, completedAt: undefined };
     const data = {
       ...snapshot,
       tasks: [
         { ...task, runningMinutes: 10 },
-        { ...task, id: "overlap", runningMinutes: 160 },
+        { ...unfinished, id: "rejected", rejectedAt: task.completedAt, runningMinutes: 20 },
+        { ...unfinished, id: "failed", failedAt: task.completedAt, runningMinutes: 30 },
+        {
+          ...unfinished,
+          id: "archived",
+          startedAt: undefined,
+          archivedAt: "2026-11-25T01:00:00Z",
+          runningMinutes: 2100,
+        },
         { ...task, id: "unknown" },
-        { ...task, id: "open", completedAt: undefined, runningMinutes: 5 },
+        { ...unfinished, id: "open", runningMinutes: 5 },
       ],
     };
     const report = reportForPeriod(data, 7);
-    expect(report).toMatchObject({ healthSampleSize: 2, waiting: 55, running: 65 });
-    expect(report.days[0]).toMatchObject({ waiting: 55, running: 65 });
-    expect(report.days[1].waiting).toBeNull();
+    expect(report).toMatchObject({ healthSampleSize: 4, waiting: 515, running: 25, medianMinutes: 120 });
+    expect(report.days[0]).toMatchObject({ waiting: 520, running: 20, completed: 2 });
+    expect(report.days[1]).toMatchObject({ waiting: 0, running: 1980, completed: 0 });
+    expect(report.days[2].waiting).toBeNull();
   });
 
   it("uses dated review and reopen evidence, and separates imported PRs from workspace output", () => {
