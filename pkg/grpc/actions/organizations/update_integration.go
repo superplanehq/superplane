@@ -98,9 +98,12 @@ func UpdateIntegration(
 	previousAction := instance.BrowserAction
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
+	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:         ctx,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            registry.HTTPContext().ForRequest(ctx),
+		HTTP:            network.ForRequest(ctx),
+		DialTCP:         network.DialTCP,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         baseURL,
 		WebhooksBaseURL: webhooksBaseURL,
