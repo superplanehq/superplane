@@ -15,6 +15,7 @@ export const hooks = vi.hoisted(() => ({
   run: vi.fn(),
   runtime: vi.fn(),
 }));
+vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({ data: [] }) }));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
   useFactoryCustomAutomation: (...args: unknown[]) => hooks.describe(...args) ?? {},

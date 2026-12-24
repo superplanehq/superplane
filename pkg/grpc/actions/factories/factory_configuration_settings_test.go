@@ -219,3 +219,27 @@ func TestFactoryConfigurationRestoresLegacyPublicationSetting(t *testing.T) {
 	live := resetTestLiveVersion(t, restored)
 	require.Equal(t, false, findIntakeNode(live.Nodes, "publish-merge-confidence").Configuration["enabled"])
 }
+
+func TestSuperPlaneReviewFixesRequireDiscussionOptIn(t *testing.T) {
+	discussion := models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion
+	section := map[string]any{"fix_superplane_reviews": true, "allowed_bots": []any{"greptile-apps"}}
+	settings, err := parseFactoryConfigurationPRFeedbackSettings(discussion, section)
+	require.NoError(t, err)
+	exported := exportFactoryConfigurationPRFeedbackSettings(discussion, settings)
+	require.Equal(t, true, exported["fix_superplane_reviews"])
+	require.Equal(t, section["allowed_bots"], exported["allowed_bots"])
+	_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, map[string]any{"fix_superplane_reviews": true})
+	require.Error(t, err)
+}
+
+func TestFeedbackCheckSettingRoundTripsOnlyForDiscussion(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		section := map[string]any{"publish_check": enabled}
+		discussion := models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion
+		settings, err := parseFactoryConfigurationPRFeedbackSettings(discussion, section)
+		require.NoError(t, err)
+		require.Equal(t, enabled, exportFactoryConfigurationPRFeedbackSettings(discussion, settings)["publish_check"])
+		_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, section)
+		require.Error(t, err)
+	}
+}

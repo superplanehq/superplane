@@ -58,14 +58,6 @@ vi.mock("@monaco-editor/react", () => ({
   default: ({ value }: { value?: string }) => <pre data-testid="monaco-stub">{value}</pre>,
 }));
 
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({
-    has: () => true,
-    enabledExperimentalFeatures: [],
-    isLoading: false,
-  }),
-}));
-
 function renderPopup(props: ComponentProps<typeof WorkOrderSplitRunPopup>) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

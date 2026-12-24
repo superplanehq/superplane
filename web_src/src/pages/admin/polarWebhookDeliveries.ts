@@ -20,6 +20,7 @@ export const POLAR_WEBHOOK_REDELIVER_TIMEOUT_MS = 2 * 60 * 1000;
 export const POLAR_WEBHOOK_EVENT_TYPES = [
   "order.paid",
   "order.refunded",
+  "product.updated",
   "subscription.created",
   "subscription.updated",
   "subscription.active",

@@ -32,6 +32,7 @@ helm template superplane "${CHART_DIR}" \
 grep -q 'name: test-email' "${email_manifest}"
 grep -A1 'name: EMAIL_FROM_NAME' "${email_manifest}" | grep -q 'value: "Invitation Sender"'
 grep -A1 'name: EMAIL_FROM_ADDRESS' "${email_manifest}" | grep -q 'value: "invites@example.com"'
+grep -A1 'name: SUPERPLANE_SELF_HOSTED' "${email_manifest}" | grep -q 'value: "yes"'
 
 helm template superplane "${CHART_DIR}" \
   "${common_args[@]}" \

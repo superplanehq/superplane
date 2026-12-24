@@ -3,6 +3,7 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { SuperPlaneError } = require("../errors");
 
 const LEFTOVER_COMMIT_MESSAGE = "fix: implement task via SuperPlane";
 const MAX_TITLE_LENGTH = 256;
@@ -56,9 +57,9 @@ function git(directory, args, env, timeoutMs) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
     const timer = setTimeout(() => {
       killProcessGroup(child);
-      settle(reject, new Error(`git ${args[0]} did not finish in ${timeoutMs / 1000}s and was stopped`));
+      settle(reject, new SuperPlaneError("timeout", `git ${args[0]} did not finish in ${timeoutMs / 1000}s and was stopped`));
     }, timeoutMs);
-    child.on("error", (error) => settle(reject, new Error(`git ${args[0]} failed: ${error.message}`)));
+    child.on("error", (error) => settle(reject, new SuperPlaneError("provider_error", `git ${args[0]} failed: ${error.message}`, { cause: error })));
     child.on("close", (status) => settle(resolve, { status, stdout: stdout.trim(), stderr: stderr.trim() }));
   });
 }
@@ -82,11 +83,11 @@ async function gitOutput(directory, args, env, timeoutMs) {
   const result = await git(directory, args, env, timeoutMs);
   if (result.status === 0) return result.stdout;
   if (AUTHENTICATION_FAILURE.test(result.stderr)) {
-    throw new Error(
+    throw new SuperPlaneError("provider_error",
       `git ${args[0]} could not authenticate to the remote. No usable credential is available to the SuperPlane tool. ${NO_RETRY}`,
     );
   }
-  throw new Error(`git ${args.join(" ")} failed: ${result.stderr || `exit ${result.status}`}`);
+  throw new SuperPlaneError("provider_error", `git ${args.join(" ")} failed: ${result.stderr || `exit ${result.status}`}`);
 }
 
 // A rejected request does not change on retry. Server errors and timeouts can.
@@ -226,14 +227,55 @@ const OPEN_PULL_REQUEST = {
 const LIST_PULL_REQUESTS = {
   definition: {
     name: "list_pull_requests",
-    description: "List the pull requests on this run's task. Each pull request has repository, number, url, title, and state.",
+    description: "List the pull requests on this run's task. Use the returned id as pull_request_id when a tool needs a linked pull request.",
     inputSchema: { type: "object", properties: {} },
   },
   handler: listPullRequests,
 };
 
+function linkedPullRequestTool(name, route, description, properties = {}, required = []) {
+  return {
+    definition: {
+      name,
+      description,
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          pull_request_id: { type: "string", description: "Linked pull request ID. Omit if the run already has a pull request or the task has only one GitHub pull request." },
+          ...properties,
+        },
+        required,
+      },
+    },
+    handler: (input, client) => client.request("POST", `/api/v1/runner/task/pull-requests/${route}`, input),
+  };
+}
+
+const expectedHead = { type: "string", description: "The expected current head commit SHA." };
+const githubTools = [
+  linkedPullRequestTool("list_pull_request_review_candidates", "review-candidates", "List eligible human reviewers and the current head SHA."),
+  linkedPullRequestTool("ensure_pull_request_reviewers", "reviewers", "Request reviews from eligible users who have no pending request or current-head approval.", {
+    reviewers: {
+      type: "array", minItems: 1, items: {
+        type: "object", additionalProperties: false,
+        properties: { id: { type: "integer" }, login: { type: "string" } }, required: ["id", "login"],
+      },
+    },
+    expected_head_sha: expectedHead,
+  }, ["reviewers"]),
+  linkedPullRequestTool("add_pull_request_comment", "comments", "Add one conversation comment. If the result is unclear, check GitHub before you retry.", {
+    body: { type: "string", description: "The comment in Markdown." },
+  }, ["body"]),
+  linkedPullRequestTool("close_pull_request", "close", "Close the linked pull request without merging it."),
+  linkedPullRequestTool("merge_pull_request", "merge", "Merge the linked pull request if Factory checks and GitHub rules permit it.", {
+    method: { enum: ["merge", "squash", "rebase"] },
+    expected_head_sha: expectedHead,
+  }, ["method", "expected_head_sha"]),
+];
+
 module.exports = {
-  tools: [OPEN_PULL_REQUEST, LIST_PULL_REQUESTS],
+  tools: [OPEN_PULL_REQUEST, LIST_PULL_REQUESTS, ...githubTools],
   openPullRequest,
   stop: stopGitCommands,
 };

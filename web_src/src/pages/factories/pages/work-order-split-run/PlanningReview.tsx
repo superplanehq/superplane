@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 
-import { ChevronDown, ChevronRight, FileText } from "lucide-react";
+import { ChevronRight, FileText } from "lucide-react";
 
 import { Link } from "@/components/Link/link";
 import { Frame, FramePanel } from "@/components/reui/frame";
@@ -17,12 +17,8 @@ import type { PlanChipStatus } from "./planChipStatus";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { CheckLevelIcon } from "./redesign/CheckLevelIcon";
 import { STAGE_PLAN_CARD, STAGE_SCORE_TONE } from "./redesign/stageChatStyle";
-import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 
 export type ComposerScore = ScoreEvidenceValue;
-
-const CLASSIC_PLAN_LOOK = { frame: "", body: "px-3.5 py-2.5", bandTone: undefined };
-const STAGE_PLAN_LOOK = { frame: STAGE_PLAN_CARD, body: "px-3.5 py-3", bandTone: STAGE_SCORE_TONE };
 
 const SCORE_TEST_IDS = {
   clarity: "split-run-intent-composer-score",
@@ -61,25 +57,22 @@ export function PlanningReview({
 }) {
   const analyzing = isAnalyzing && !creditVerdict;
   const metrics = reviewMetrics?.length ? reviewMetrics : undefined;
-  const stageBoard = useStageBoardLayout();
   const checks = useConfidenceChecks({
     confidence,
     metrics,
     showConfidence,
     analyzing,
-    openByDefault: !stageBoard && !questionsPending,
   });
-  const look = stageBoard ? STAGE_PLAN_LOOK : CLASSIC_PLAN_LOOK;
   return (
     <Frame
       dense
-      className={cn("relative my-3 w-full min-w-0", look.frame)}
+      className={cn("relative my-3 w-full min-w-0", STAGE_PLAN_CARD)}
       role="region"
       aria-label={canTogglePlan ? "Plan" : "Planning assessment"}
       data-testid="split-run-intent-status-card"
     >
       <FramePanel fit className="overflow-hidden p-0" data-testid="split-run-intent-plan-updated">
-        <div className={look.body} data-testid="split-run-intent-composer-chips">
+        <div className="px-3.5 py-3" data-testid="split-run-intent-composer-chips">
           <PlanningReviewHeading
             open={open}
             title={title}
@@ -97,23 +90,15 @@ export function PlanningReview({
             showConfidence={showConfidence}
             isAnalyzing={analyzing}
             confidenceDetails={checks}
-            bandTone={look.bandTone}
+            bandTone={STAGE_SCORE_TONE}
             testIds={SCORE_TEST_IDS}
-            className={scoreRowClassName(stageBoard, canTogglePlan)}
+            className="-ml-1.5 mt-1"
           />
         </div>
-        {checks?.open && metrics ? (
-          <ReviewMetricsSection id={checks.controlsId} metrics={metrics} stageBoard={stageBoard} />
-        ) : null}
+        {checks?.open && metrics ? <ReviewMetricsSection id={checks.controlsId} metrics={metrics} /> : null}
       </FramePanel>
     </Frame>
   );
-}
-
-/** The stage card lines the scores up with the plan icon; the classic card indents them under the title. */
-function scoreRowClassName(stageBoard: boolean, canTogglePlan: boolean) {
-  if (stageBoard) return "-ml-1.5 mt-1";
-  return cn(canTogglePlan && "pl-6");
 }
 
 function PlanningReviewHeading({
@@ -157,21 +142,17 @@ function useConfidenceChecks({
   metrics,
   showConfidence,
   analyzing,
-  openByDefault,
 }: {
   confidence?: ComposerScore;
   metrics?: WorkOrderCheckPresentation[];
   showConfidence: boolean;
   analyzing: boolean;
-  /** The stage board chat keeps the checks collapsed until the user opens them. */
-  openByDefault: boolean;
 }): ScoreEvidenceDetails | undefined {
   const controlsId = useId();
   const maxScore = confidence?.maxScore ?? 3;
   const scoreKey = `${confidence?.score}/${maxScore}:${metrics?.map((metric) => `${metric.key ?? metric.id}:${metric.score}`).join("|")}`;
   const [userChoice, setUserChoice] = useState<{ scoreKey: string; open: boolean }>();
-  const open =
-    userChoice?.scoreKey === scoreKey ? userChoice.open : openByDefault && (confidence?.score ?? maxScore) < maxScore;
+  const open = userChoice?.scoreKey === scoreKey && userChoice.open;
   if (!metrics || !showConfidence || analyzing || confidence?.score == null) {
     return undefined;
   }
@@ -179,25 +160,14 @@ function useConfidenceChecks({
 }
 
 /** The checks use the full width of the plan card when review is needed. */
-function ReviewMetricsSection({
-  id,
-  metrics,
-  stageBoard,
-}: {
-  id: string;
-  metrics: WorkOrderCheckPresentation[];
-  stageBoard: boolean;
-}) {
+function ReviewMetricsSection({ id, metrics }: { id: string; metrics: WorkOrderCheckPresentation[] }) {
   const attentionSummary = reviewAttentionSummary(metrics);
   return (
     <section
       id={id}
       aria-label="Confidence checks"
       data-testid="split-run-intent-review-metrics"
-      className={cn(
-        "border-t px-4",
-        stageBoard ? "border-border/70 px-3.5 dark:border-[#2C3032]" : "border-border/70 bg-muted/20",
-      )}
+      className="border-t border-border/70 px-3.5 dark:border-[#2C3032]"
     >
       {attentionSummary ? (
         <p className="border-b border-border/60 py-2.5 text-sm font-semibold text-foreground">{attentionSummary}</p>
@@ -304,8 +274,6 @@ function PlanToggle({
   planStatus?: PlanChipStatus;
   onToggle?: () => void;
 }) {
-  const stageBoard = useStageBoardLayout();
-  const Chevron = stageBoard ? ChevronRight : ChevronDown;
   return (
     <Button
       type="button"
@@ -315,11 +283,7 @@ function PlanToggle({
       aria-pressed={onToggle ? open : undefined}
       aria-label={open ? "Hide plan" : "Open plan"}
       onClick={onToggle}
-      className={cn(
-        "group h-auto min-h-8 max-w-full justify-start gap-2 px-2 py-1 text-left hover:bg-muted/70",
-        stageBoard &&
-          "-mx-1.5 w-[calc(100%+0.75rem)] justify-between px-1.5 hover:bg-transparent dark:hover:bg-transparent",
-      )}
+      className="group -mx-1.5 h-auto min-h-8 w-[calc(100%+0.75rem)] max-w-full justify-between gap-2 px-1.5 py-1 text-left hover:bg-transparent dark:hover:bg-transparent"
     >
       <span className="flex min-w-0 items-center gap-2.5">
         {isAnalyzing ? (
@@ -330,28 +294,15 @@ function PlanToggle({
             className="shrink-0"
           />
         ) : (
-          <FileText
-            aria-hidden
-            className={cn("size-4 shrink-0", stageBoard ? "text-muted-foreground" : "text-foreground/65")}
-          />
+          <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span
-          className={cn(
-            "min-w-0 break-words whitespace-normal font-semibold text-foreground",
-            stageBoard ? "text-[15px] leading-5" : "text-[14px] leading-5",
-          )}
-        >
+        <span className="min-w-0 break-words whitespace-normal text-[15px] leading-5 font-semibold text-foreground">
           {title || "Plan"}
         </span>
       </span>
-      <span
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1 font-medium group-hover:text-foreground",
-          stageBoard ? "text-[13px] font-normal text-muted-foreground" : "text-xs text-foreground/70",
-        )}
-      >
+      <span className="inline-flex shrink-0 items-center gap-1 text-[13px] font-normal text-muted-foreground group-hover:text-foreground">
         {open ? "Hide plan" : "Open plan"}
-        <Chevron aria-hidden className={cn("size-3.5 transition-transform", open && !stageBoard && "rotate-180")} />
+        <ChevronRight aria-hidden className="size-3.5" />
         <PlanStatusMark isAnalyzing={isAnalyzing} planStatus={planStatus} />
       </span>
     </Button>

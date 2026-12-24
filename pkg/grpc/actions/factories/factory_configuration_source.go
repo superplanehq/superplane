@@ -10,14 +10,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/encryption"
-	"github.com/superplanehq/superplane/pkg/githubapp"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func DescribeFactoryConfigurationSource(ctx context.Context, organizationID string, req *pb.DescribeFactoryConfigurationSourceRequest) (*pb.DescribeFactoryConfigurationSourceResponse, error) {
@@ -34,7 +32,7 @@ func DescribeFactoryConfigurationSource(ctx context.Context, organizationID stri
 }
 
 func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ConfigureFactoryConfigurationSourceRequest) (*pb.ConfigureFactoryConfigurationSourceResponse, error) {
-	if req.GetRepositoryId() <= 0 || req.GetBranch() == "" || strings.TrimSpace(req.GetBranch()) != req.GetBranch() || strings.ContainsAny(req.GetBranch(), "\x00\r\n") {
+	if req.GetBranch() == "" || strings.TrimSpace(req.GetBranch()) != req.GetBranch() || strings.ContainsAny(req.GetBranch(), "\x00\r\n") {
 		return nil, grpcerrors.InvalidArgument(nil, "Select a repository and an exact branch name.")
 	}
 	manifestPath := req.GetManifestPath()
@@ -60,14 +58,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
 	}
-	app, err := githubapp.Resolve(ctx, db, deps.Encryptor)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
-	}
-	if !app.Enabled() {
-		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub App is not configured.")
-	}
-	repository, err := findGitHubCatalogRepository(ctx, db, organizationID, req.GetRepositoryId())
+	selection, err := selectConfigurationSourceRepository(ctx, db, deps, organizationID, req)
 	if err != nil {
 		return nil, factoryErrorToStatus(configurationSourceRepositoryError(err), "Failed to configure the configuration source.")
 	}
@@ -87,29 +78,7 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		if err != nil {
 			return err
 		}
-		currentApp, err := githubapp.Resolve(ctx, tx, deps.Encryptor)
-		if err != nil {
-			return err
-		}
-		if !currentApp.Enabled() || currentApp.ID != app.ID {
-			return grpcerrors.FailedPrecondition(nil, "The GitHub App changed. Try again.")
-		}
-		installation, err := models.FindVCSProviderInstallation(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.InstallationID)
-		if err != nil {
-			return configurationSourceRepositoryError(err)
-		}
-		// Keep installation and repository membership stable until the source is saved.
-		currentRepository, err := models.FindVCSProviderRepository(tx.Clauses(clause.Locking{Strength: "SHARE"}), models.ProviderGitHub, repository.RepositoryID)
-		if err != nil {
-			return configurationSourceRepositoryError(err)
-		}
-		if _, err := findGitHubCatalogRepository(ctx, tx, organizationID, currentRepository.RepositoryID); err != nil {
-			return configurationSourceRepositoryError(err)
-		}
-		if currentRepository.InstallationID != repository.InstallationID {
-			return grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Try again.")
-		}
-		integration, err := models.FindOrCreateVCSProviderBinding(tx, factory.OrganizationID, models.ProviderGitHub, repository.InstallationID, installation.AccountLogin)
+		integration, currentRepository, err := bindConfigurationSourceRepository(ctx, tx, deps, factory.OrganizationID, selection)
 		if err != nil {
 			return err
 		}
@@ -132,9 +101,12 @@ func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDepende
 		}
 		source.LineID = target.line.ID
 		source.IntegrationID = integration.ID
-		source.InstallationID = repository.InstallationID
-		source.RepositoryID = repository.RepositoryID
-		source.Repository = currentRepository.FullName
+		source.Provider = currentRepository.ProviderName()
+		source.InstallationExternalID = currentRepository.InstallationExternalID
+		source.RepositoryExternalID = currentRepository.RepositoryExternalID
+		source.InstallationID = currentRepository.InstallationID
+		source.RepositoryID = currentRepository.RepositoryID
+		source.Repository = currentRepository.Repository
 		source.Branch = req.GetBranch()
 		source.ManifestPath = manifestPath
 		source.InitiatingUserID = &actor
@@ -278,12 +250,13 @@ func reconcileConfigurationSourceBindings(tx *gorm.DB, previous, current uuid.UU
 		if err := models.RetireUnusedFactoryConfigurationSyncWebhooks(tx, id); err != nil {
 			return err
 		}
-		if _, err := models.FindVCSProviderIntegrationBinding(tx, id); errors.Is(err, gorm.ErrRecordNotFound) {
+		binding, err := models.FindVCSProviderIntegrationBinding(tx, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			continue // A removed installation must not prevent disable.
 		} else if err != nil {
 			return err
 		}
-		if err := models.SyncVCSProviderBindingRepositories(tx, id, models.ProviderGitHub); err != nil {
+		if err := models.SyncVCSProviderBindingRepositories(tx, id, binding.Provider); err != nil {
 			return err
 		}
 	}
@@ -338,7 +311,7 @@ func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfi
 		Enabled: source.Enabled, Status: source.Status, Generation: source.Generation,
 		Source: &pb.FactoryConfigurationSourceSnapshot{
 			LineId: source.LineID.String(), IntegrationId: source.IntegrationID.String(), InstallationId: source.InstallationID,
-			RepositoryId: source.RepositoryID, Repository: source.Repository, Branch: source.Branch,
+			Provider: source.ProviderName(), RepositoryExternalId: source.RepositoryExternalID, InstallationExternalId: source.InstallationExternalID, RepositoryId: source.RepositoryID, Repository: source.Repository, Branch: source.Branch,
 			ManifestPath: source.ManifestPath, ConfiguredByUserId: serializeOptionalID(source.ConfiguredByUserID),
 		},
 		ServiceActorId: source.ServiceActorID.String(), LatestAttemptId: serializeOptionalID(source.LatestAttemptID),

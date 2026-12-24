@@ -516,7 +516,7 @@ func (w *NodeQueueWorker) queueItemProcessorForNode(node *models.CanvasNode) cor
 		return nil
 	}
 
-	action, err := w.registry.GetAction(ref.Component.Name)
+	action, err := workerAction(w.registry, ref.Component.Name)
 	if err != nil {
 		return nil
 	}
@@ -546,7 +546,7 @@ func (w *NodeQueueWorker) configurationFieldsForNode(node *models.CanvasNode) ([
 			return nil, fmt.Errorf("node %s has no component reference", node.NodeID)
 		}
 
-		action, err := w.registry.GetAction(ref.Component.Name)
+		action, err := workerAction(w.registry, ref.Component.Name)
 		if err != nil {
 			return nil, fmt.Errorf("action %s not found: %w", ref.Component.Name, err)
 		}
@@ -564,7 +564,7 @@ func (w *NodeQueueWorker) processComponentNode(ctx *core.ProcessQueueContext, no
 		return fmt.Errorf("node %s has no component reference", node.NodeID)
 	}
 
-	action, err := w.registry.GetAction(ref.Component.Name)
+	action, err := workerAction(w.registry, ref.Component.Name)
 	if err != nil {
 		return fmt.Errorf("action %s not found: %w", ref.Component.Name, err)
 	}

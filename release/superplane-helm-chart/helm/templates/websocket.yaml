@@ -102,6 +102,10 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            {{- if .Values.accountAbuse.enabled }}
+            - name: ACCOUNT_ABUSE_RULES
+              value: {{ .Values.accountAbuse.rules | toJson | quote }}
+            {{- end }}
             - name: START_PUBLIC_API
               value: "yes"
             - name: START_GRPC_GATEWAY

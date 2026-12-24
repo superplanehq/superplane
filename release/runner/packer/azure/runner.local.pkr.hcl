@@ -69,7 +69,7 @@ variable "trusted_launch" {
 variable "claude_code_version" {
   type        = string
   description = "Claude Code version installed in the images."
-  default     = "2.1.282"
+  default     = "2.1.341"
 }
 
 variable "opencode_version" {
@@ -81,7 +81,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the images."
-  default     = "0.171.0"
+  default     = "0.177.1"
 }
 
 variable "playwright_version" {
@@ -170,6 +170,24 @@ build {
   }
 
   provisioner "shell" {
+    inline = ["mkdir -m 0700 /tmp/superplane-cursor-sdk"]
+  }
+
+  provisioner "file" {
+    sources = [
+      "${path.root}/../../../cursor-login/package.json",
+      "${path.root}/../../../cursor-login/package-lock.json",
+      "${path.root}/../../../../scripts/check-cursor-sdk.cjs",
+    ]
+    destination = "/tmp/superplane-cursor-sdk/"
+  }
+
+  provisioner "shell" {
+    script          = "${path.root}/../aws/scripts/install-cursor-sdk.sh"
+    execute_command = "sudo bash '{{ .Path }}'"
+  }
+
+  provisioner "shell" {
     script          = "${path.root}/../aws/scripts/install-media-tools.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
   }
@@ -177,6 +195,17 @@ build {
   provisioner "shell" {
     script          = "${path.root}/../aws/scripts/install-yt-dlp.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
+    inline = [
+      "sudo apt-get update -qy && sudo apt-get install -qy --no-install-recommends rsyslog logrotate",
+      "sudo install -d -m 0755 /etc/systemd/journald.conf.d",
+      "printf '[Journal]\\nForwardToSyslog=yes\\n' | sudo tee /etc/systemd/journald.conf.d/20-superplane-logging.conf >/dev/null",
+      "sudo logrotate --debug /etc/logrotate.conf",
+      "sudo systemctl enable rsyslog.service logrotate.timer && sudo rsyslogd -N1",
+      "sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*",
+    ]
   }
 
   provisioner "shell" {

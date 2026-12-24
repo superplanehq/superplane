@@ -1,3 +1,4 @@
+import { useTeamUpgradePlan } from "@/hooks/useTeamUpgradePlan";
 import { useState } from "react";
 import type {
   OrganizationsCreateInvitationResponse,
@@ -15,9 +16,10 @@ import { getApiErrorMessage, getApiErrorReason } from "@/lib/errors";
 import { showSuccessToast } from "@/lib/toast";
 
 export type InvitationCapacity =
+  | { state: "memberLimit"; seatsForInvitation: number }
   | { state: "overCapacity"; members: number; paidSeats: number }
   | {
-      state: "paymentBlocked" | "planMaximum" | "purchaseRequired" | "memberLimit" | "available" | "unlimited";
+      state: "paymentBlocked" | "planMaximum" | "purchaseRequired" | "available" | "unlimited";
     };
 
 const SEAT_LIMIT_REASONS = [
@@ -49,8 +51,7 @@ export function useOrganizationInvitationManager(organizationId: string) {
   const seats = invitations.data?.seats;
   const capacity = describeInvitationCapacity(seats);
   const sendingBlocked = !invitations.isSuccess || invitations.isFetching || blocksInvitations(capacity);
-  const canPurchaseSeats =
-    !!seats?.perSeat && (seats.purchasable == null || Number(seats.purchasable) > 0) && canManageBilling;
+  const canUpgradeToTeam = useInvitationTeamUpgrade(organizationId, canInvite, capacity);
   const visibleLink = currentInvitationLink(link, invitations.data?.invitations);
 
   const reportActionFailure = (error: unknown, fallback: string) => {
@@ -146,7 +147,9 @@ export function useOrganizationInvitationManager(organizationId: string) {
     canAssignRoles,
     busy,
     capacity,
-    canPurchaseSeats,
+    canPurchaseSeats:
+      !!seats?.perSeat && (seats.purchasable == null || Number(seats.purchasable) > 0) && canManageBilling,
+    canUpgradeToTeam,
     canManageBilling,
     sendingBlocked,
     canResend,
@@ -162,6 +165,20 @@ export function useOrganizationInvitationManager(organizationId: string) {
 }
 
 export type InvitationManager = ReturnType<typeof useOrganizationInvitationManager>;
+
+function useInvitationTeamUpgrade(
+  organizationId: string,
+  canInvite: boolean,
+  capacity: InvitationCapacity | undefined,
+) {
+  const limited = canInvite && capacity?.state === "memberLimit";
+  const { plan } = useTeamUpgradePlan(
+    limited ? organizationId : undefined,
+    "members",
+    limited ? capacity.seatsForInvitation : undefined,
+  );
+  return Boolean(plan);
+}
 
 function invitationLinkFromResponse(response: OrganizationsCreateInvitationResponse | undefined): InvitationLink {
   if (!response?.invitation?.id || !response.invitation.email || !response.acceptanceUrl) {
@@ -183,7 +200,8 @@ function describeInvitationCapacity(
   const occupied = Number(seats.occupied);
   if (!seats.perSeat) {
     if (seats.memberLimit == null) return { state: "unlimited" };
-    return { state: occupied >= Number(seats.memberLimit) ? "memberLimit" : "available" };
+    if (occupied < Number(seats.memberLimit)) return { state: "available" };
+    return { state: "memberLimit", seatsForInvitation: occupied + Number(seats.pendingInvitations ?? 0) + 1 };
   }
   if (seats.purchased != null && occupied > Number(seats.purchased)) {
     return { state: "overCapacity", members: occupied, paidSeats: Number(seats.purchased) };

@@ -112,11 +112,13 @@ export const useConnectedIntegrations = (
 export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await organizationsDescribeIntegration(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId },
+          signal,
+          throwOnError: true,
         }),
       );
       return response.data?.integration || null;
@@ -213,6 +215,7 @@ export const integrationResourcesQueryOptions = (
           organizationId,
           path: { id: organizationId, integrationId },
           query,
+          throwOnError: true,
         }),
       );
       return response.data?.resources || [];

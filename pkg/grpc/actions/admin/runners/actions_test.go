@@ -215,19 +215,19 @@ func TestCreateFleetCreatesInstallationFleet(t *testing.T) {
 	}
 
 	response, err := service.CreateFleet(t.Context(), &pb.CreateFleetRequest{
-		FleetId:       " aws-large-amd64 ",
+		FleetId:       " g2-large-amd64 ",
 		Spec:          spec,
 		RunnerVersion: "v0.0.1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "aws-large-amd64", response.Fleet.Id)
+	assert.Equal(t, "g2-large-amd64", response.Fleet.Id)
 	assert.Equal(t, "v0.0.1", response.Fleet.RunnerVersion)
 	assert.True(t, response.Fleet.Enabled)
 	assert.Equal(t, spec, response.Fleet.Spec)
 
 	reloaded, err := models.FindInstallationRunnerFleet(
 		database.DB(t.Context()),
-		"aws-large-amd64",
+		"g2-large-amd64",
 	)
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerFleetScopeInstallation, reloaded.ScopeType)

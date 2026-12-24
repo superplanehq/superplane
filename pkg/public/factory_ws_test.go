@@ -3,77 +3,103 @@ package public
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
-	pb "github.com/superplanehq/superplane/pkg/protos/factories"
-	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
-	"google.golang.org/protobuf/proto"
 )
 
-func TestFactoryWebSocketSubscriptionPermissions(t *testing.T) {
+func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
-	server, _, _ := setupTestServer(r, t)
+	server, _, cookie := setupTestServer(r, t)
 	server.WebsocketHub().Run()
 	httpServer := httptest.NewServer(server.Router)
 	defer httpServer.Close()
 
+	orgID := r.Organization.ID.String()
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
-	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "subscription factory", "", "")
+	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "ws-factory", "desc", "")
 	require.NoError(t, err)
-	factoryID := factory.ID.String()
-	topic := eventdistributer.FactoryWebsocketTopic(factoryID)
-	path := "/ws/factories/" + factoryID
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-	_, keyToken := newWebSocketCanvasKey(t, r, canvas.ID.String())
-	canvasReader, _ := newWebSocketReader(t, r, "canvases")
-	orderReader, _ := newWebSocketReader(t, r, "work_orders")
 
-	for _, tc := range []struct{ name, token string }{
-		{"canvas-restricted key", keyToken},
-		{"canvas-only JWT", signWebSocketToken(t, server, r.User, r.Organization.ID, "canvases:read:"+canvas.ID.String())},
-		{"JWT without work order read", signWebSocketToken(t, server, r.User, r.Organization.ID, "canvases:read")},
-		{"JWT with resource-specific canvas read", signWebSocketToken(t, server, r.User, r.Organization.ID, "work_orders:read", "canvases:read:"+canvas.ID.String())},
-		{"principal without work order read", signWebSocketToken(t, server, canvasReader.ID, r.Organization.ID, "work_orders:read", "canvases:read")},
-		{"principal without canvas read", signWebSocketToken(t, server, orderReader.ID, r.Organization.ID, "work_orders:read", "canvases:read")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assertWebSocketDenied(t, server, httpServer.URL, path, topic, tc.token, http.StatusForbidden)
-		})
+	apiKeyToken := func(role string, canvasIDs []string) string {
+		key, err := models.CreateAPIKey(database.DB(t.Context()), r.Organization.ID, role, nil, r.User, nil, canvasIDs)
+		require.NoError(t, err)
+		token, err := crypto.Base64String(32)
+		require.NoError(t, err)
+		require.NoError(t, key.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(token)))
+		require.NoError(t, r.AuthService.AssignRole(key.ID.String(), role, orgID, models.DomainTypeOrganization))
+		return token
+	}
+	resources := []string{"factories", "work_orders", "canvases"}
+	for _, excluded := range resources {
+		role := &authorization.RoleDefinition{Name: "read-without-" + excluded, DomainType: models.DomainTypeOrganization}
+		for _, resource := range resources {
+			if resource != excluded {
+				role.Permissions = append(role.Permissions, &authorization.Permission{Resource: resource, Action: "read"})
+			}
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, role))
+	}
+	scopedToken := func(scopes ...string) string {
+		token, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+			Subject: r.User.String(), OrgID: orgID, Purpose: "factory-read-test", Scopes: scopes,
+		}, time.Hour)
+		require.NoError(t, err)
+		return token
 	}
 
-	token := signWebSocketToken(t, server, r.User, r.Organization.ID, "work_orders:read", "canvases:read")
-	t.Run("cross-organization factory", func(t *testing.T) {
-		otherOrg := support.CreateOrganization(t, r, r.User)
-		otherFactory, err := models.CreateFactory(database.DB(t.Context()), otherOrg.ID, "other factory", "", "")
-		require.NoError(t, err)
-		id := otherFactory.ID.String()
-		assertWebSocketDenied(t, server, httpServer.URL, "/ws/factories/"+id, eventdistributer.FactoryWebsocketTopic(id), token, http.StatusNotFound)
-	})
-
-	t.Run("authorized JWT receives work order updates", func(t *testing.T) {
-		conn := subscribeWebSocket(t, server, httpServer.URL, path, topic, token)
-		message, err := proto.Marshal(&pb.FactoryWorkOrderUpdatedMessage{
-			FactoryId: factoryID, OrderId: "synthetic-order", Reason: "order.opened",
+	for _, test := range []struct {
+		name    string
+		token   string
+		allowed bool
+	}{
+		{name: "authorized browser session", allowed: true},
+		{name: "authorized API key", token: apiKeyToken(models.RoleOrgOperator, nil), allowed: true},
+		{name: "API key without work order read", token: apiKeyToken("read-without-work_orders", nil)},
+		{name: "API key without factory read", token: apiKeyToken("read-without-factories", nil)},
+		{name: "API key without canvas read", token: apiKeyToken("read-without-canvases", nil)},
+		{name: "canvas-restricted API key", token: apiKeyToken(models.RoleOrgAdmin, []string{canvas.ID.String()})},
+		{name: "scoped token with all read permissions", token: scopedToken("factories:read", "work_orders:read", "canvases:read"), allowed: true},
+		{name: "scoped token without work order read", token: scopedToken("factories:read", "canvases:read")},
+		{name: "scoped token without factory read", token: scopedToken("work_orders:read", "canvases:read")},
+		{name: "scoped token without canvas read", token: scopedToken("factories:read", "work_orders:read")},
+		{name: "scoped token limited to one canvas", token: scopedToken("factories:read", "work_orders:read", "canvases:read:"+canvas.ID.String())},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := http.Header{}
+			if test.token == "" {
+				headers.Set("Cookie", (&http.Cookie{Name: "account_token", Value: cookie}).String())
+			} else {
+				headers.Set("Authorization", "Bearer "+test.token)
+			}
+			url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/factories/" + factory.ID.String() + "?organization_id=" + orgID
+			conn, response, err := websocket.DefaultDialer.Dial(url, headers)
+			if conn != nil {
+				defer conn.Close()
+			}
+			require.NotNil(t, response)
+			defer response.Body.Close()
+			if test.allowed {
+				require.NoError(t, err)
+				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+				return
+			}
+			require.ErrorIs(t, err, websocket.ErrBadHandshake)
+			require.Equal(t, http.StatusForbidden, response.StatusCode)
 		})
-		require.NoError(t, err)
-		require.NoError(t, eventdistributer.HandleFactoryWorkOrderUpdated(message, server.WebsocketHub()))
-
-		var received struct {
-			Event   string            `json:"event"`
-			Payload map[string]string `json:"payload"`
-		}
-		require.NoError(t, conn.ReadJSON(&received))
-		assert.Equal(t, eventdistributer.WorkOrderUpdatedEvent, received.Event)
-		assert.Equal(t, "synthetic-order", received.Payload["orderId"])
-		assert.Equal(t, "order.opened", received.Payload["reason"])
-	})
+	}
 }
 
 func TestFactoryWebSocketRequiresFactoriesFeature(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -19,6 +20,7 @@ const (
 	defaultAccountSessionTTL    = 24 * time.Hour
 	defaultAccountSessionMaxAge = 7 * 24 * time.Hour
 	sessionStartClaim           = "ses"
+	sessionIDClaim              = "sid"
 )
 
 var (
@@ -106,6 +108,13 @@ func GenerateAccountToken(jwtSigner *jwt.Signer, accountID string, sessionStart 
 			claims[key] = value
 		}
 	}
+	if claims[sessionIDClaim] == "" {
+		sessionID, err := uuid.NewRandom()
+		if err != nil {
+			return "", err
+		}
+		claims[sessionIDClaim] = sessionID.String()
+	}
 	return jwtSigner.GenerateWithClaims(ttl, claims)
 }
 
@@ -171,16 +180,15 @@ func MaybeRefreshAccountSession(w http.ResponseWriter, r *http.Request, jwtSigne
 		return
 	}
 
-	extra := map[string]string{}
+	sessionID, _ := claims[sessionIDClaim].(string)
+	extra := map[string]string{sessionIDClaim: sessionID}
 	if sso, ok := claims[SSOSessionClaim].(string); ok && sso != "" {
 		extra[SSOSessionClaim] = sso
 	}
 	_ = issueAccountSession(w, r, jwtSigner, account.ID.String(), sessionStart, extra)
 }
 
-// AccountSessionFromRequest reads the account cookie claims used by SSO.
-// It does not load the account. Callers that already validated the session
-// can use it to read the sso claim.
+// AccountSessionFromRequest reads signed session claims without loading the account.
 func AccountSessionFromRequest(r *http.Request, jwtSigner *jwt.Signer) (AccountSession, error) {
 	cookie, err := r.Cookie("account_token")
 	if err != nil {
@@ -199,9 +207,11 @@ func AccountSessionFromRequest(r *http.Request, jwtSigner *jwt.Signer) (AccountS
 	}
 	iat, _ := claims["iat"].(float64)
 	sso, _ := claims[SSOSessionClaim].(string)
+	sessionID, _ := claims[sessionIDClaim].(string)
 	sessionStart, _ := SessionStartFromClaims(claims)
 	return AccountSession{
 		AccountID:    accountID,
+		ID:           sessionID,
 		IssuedAt:     int64(iat),
 		SessionStart: sessionStart,
 		SSO:          sso,

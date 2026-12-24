@@ -119,7 +119,21 @@ func (c *CreateAlert) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to create sentry client: %w", err)
 	}
 
-	request, err := buildCreateAlertRequest(
+	request, err := createAlertRequest(config)
+	if err != nil {
+		return fmt.Errorf("failed to build sentry alert request: %w", err)
+	}
+
+	alertRule, err := client.CreateAlertRule(request)
+	if err != nil {
+		return fmt.Errorf("failed to create sentry alert: %w", err)
+	}
+
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.alertRule", []any{alertRule})
+}
+
+func createAlertRequest(config CreateAlertConfiguration) (CreateOrUpdateMetricAlertRuleRequest, error) {
+	return buildCreateAlertRequest(
 		config.Project,
 		config.Name,
 		config.Aggregate,
@@ -131,16 +145,6 @@ func (c *CreateAlert) Execute(ctx core.ExecutionContext) error {
 		config.Critical,
 		config.Warning,
 	)
-	if err != nil {
-		return fmt.Errorf("failed to build sentry alert request: %w", err)
-	}
-
-	alertRule, err := client.CreateAlertRule(request)
-	if err != nil {
-		return fmt.Errorf("failed to create sentry alert: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.alertRule", []any{alertRule})
 }
 
 func (c *CreateAlert) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

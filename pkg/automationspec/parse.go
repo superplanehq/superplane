@@ -111,6 +111,9 @@ func parse(source string, stored bool) (*Document, string, error) {
 	if err := document.rejectReplacedFields(); err != nil {
 		return nil, source, err
 	}
+	if err := document.validateInputNames(); err != nil {
+		return nil, source, err
+	}
 	if err := document.validateSchema(value); err != nil {
 		return nil, source, err
 	}

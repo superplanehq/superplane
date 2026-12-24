@@ -3,6 +3,7 @@ package factories
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 
@@ -84,10 +85,19 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
+		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || factoryConfigurationFeedbackCheckAvailabilityChanged(current, desired)
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
-	return err != nil || changed
+	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
+}
+
+func factoryConfigurationFeedbackCheckAvailabilityChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
+	return current.templateID == prFeedbackDiscussionTemplateID && desired.prepared != nil &&
+		prFeedbackCheckSkipReason(current.version.Nodes) != prFeedbackCheckSkipReason(desired.prepared.Nodes)
+}
+
+func factoryConfigurationSuppliedInputsChanged(current *factoryConfigurationAutomationTarget, supplied map[string]any) bool {
+	return !maps.EqualFunc(current.suppliedInputs, supplied, equalCanvasJSON)
 }
 
 func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) []*pb.FactoryConfigurationChange {
@@ -107,6 +117,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		changes = append(changes, configurationChange("stages", "stages", previousOrder, requestedOrder))
 	}
 	seen := map[string]bool{}
+	explicitDisplay := map[uuid.UUID]bool{}
 	for i, stage := range manifest.Stages {
 		live := byKey[stage.Key]
 		stagePath := fmt.Sprintf("stages[%d]", i)
@@ -127,6 +138,12 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			if current == nil {
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d]", stagePath, j), nil, automation))
 				continue
+			}
+			if automation.displayKey != nil {
+				explicitDisplay[current.canvas.ID] = true
+				if current.canvas.DisplayColumnKey != *automation.displayKey {
+					changes = append(changes, configurationChange("automations."+current.id, "display_stage", current.canvas.DisplayColumnKey, *automation.displayKey))
+				}
 			}
 			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
 				continue
@@ -150,15 +167,22 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 					requested := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].with.template.merge_confidence", stagePath, j), previous.Configuration["app"], requested.Configuration["app"]))
 				}
+				if factoryConfigurationFeedbackCheckAvailabilityChanged(current, automation) && equalCanvasJSON(current.settings["pr_feedback"], automation.With["pr_feedback"]) {
+					changes = append(changes, configurationChange(resource, fmt.Sprintf("stages[%d].automations[%d].feedback_check_available", i, j), prFeedbackCheckSkipReason(current.version.Nodes) == "", prFeedbackCheckSkipReason(automation.prepared.Nodes) == ""))
+				}
 				changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.settings, automation.With)...)
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
+			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
+				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
+			}
+			changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.suppliedInputs, automation.With)...)
 			for _, override := range current.stepDirectories {
 				field := fmt.Sprintf("%s:steps[%d].working_directory", filePath, override.step)
 				changes = append(changes, configurationChange(resource, field, override.directory, nil))
 			}
-			if len(current.stepDirectories) == 0 || current.source != manifest.Sources[filePath] {
+			if current.source != manifest.Sources[filePath] {
 				changes = append(changes, configurationChange(resource, filePath, current.source, manifest.Sources[filePath]))
 			}
 		}
@@ -194,7 +218,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		publicIDs[owner.CanvasID] = owner.ManifestID
 	}
 	for _, canvas := range target.reads.canvases {
-		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] {
+		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] && !explicitDisplay[canvas.ID] {
 			changes = append(changes, configurationChange("automations."+publicIDs[canvas.ID], "display_stage", canvas.DisplayColumnKey, ""))
 		}
 	}

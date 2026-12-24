@@ -28,7 +28,7 @@ export function ssoTestFailureMessage(reason: string | null) {
     case "issuer":
       return "SuperPlane could not read the identity provider configuration. Check the issuer URL.";
     default:
-      return "The sign-in test failed.";
+      return "The login test failed.";
   }
 }
 

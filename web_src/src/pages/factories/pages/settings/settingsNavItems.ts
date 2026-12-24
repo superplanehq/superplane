@@ -1,4 +1,5 @@
-import type { LucideIcon } from "lucide-react";
+import type { ComponentType } from "react";
+import type { LucideProps } from "lucide-react";
 import {
   Activity,
   BarChart3,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 
 import type { FactorySettingsScope } from "../../lib/factoryPagePaths";
+import { ClaudeSettingsIcon, CodexSettingsIcon, CursorSettingsIcon } from "./settingsServiceIcons";
 
 export type FactorySettingsSection =
   | "general"
@@ -25,6 +27,8 @@ export type FactorySettingsSection =
   | "security"
   | "notifications"
   | "codex-usage"
+  | "claude-code"
+  | "cursor"
   | "repository"
   | "superplane-mcp-server"
   | "mcp"
@@ -45,7 +49,7 @@ export type FactorySettingsSection =
 export interface FactorySettingsNavItem {
   id: string;
   label: string;
-  Icon: LucideIcon;
+  Icon: ComponentType<LucideProps>;
   scope: FactorySettingsScope;
   section: FactorySettingsSection;
   /**
@@ -60,8 +64,10 @@ export interface FactorySettingsNavItem {
   permission?: { resource: string; action: string };
 }
 
+export type FactorySettingsNavGroupId = FactorySettingsScope | "subscriptions";
+
 export interface FactorySettingsNavGroup {
-  id: FactorySettingsScope;
+  id: FactorySettingsNavGroupId;
   label: string;
   items: FactorySettingsNavItem[];
 }
@@ -98,8 +104,8 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "token",
           "access",
           "github",
-          "sign in methods",
-          "personal tokens",
+          "login methods",
+          "api tokens",
           "cli",
           "api",
         ],
@@ -126,13 +132,35 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "selected workspaces",
         ],
       },
+    ],
+  },
+  {
+    id: "subscriptions",
+    label: "Subscriptions",
+    items: [
       {
         id: "account-codex-usage",
         label: "Codex",
-        Icon: BarChart3,
+        Icon: CodexSettingsIcon,
         scope: "account",
         section: "codex-usage",
         keywords: ["chatgpt", "subscription", "quota", "remaining", "limits"],
+      },
+      {
+        id: "account-claude-code",
+        label: "Claude Code",
+        Icon: ClaudeSettingsIcon,
+        scope: "account",
+        section: "claude-code",
+        keywords: ["claude", "anthropic", "subscription", "setup-token", "oauth", "token"],
+      },
+      {
+        id: "account-cursor",
+        label: "Grok Build",
+        Icon: CursorSettingsIcon,
+        scope: "account",
+        section: "cursor",
+        keywords: ["personal connection", "subscription", "sign-in"],
       },
     ],
   },
@@ -196,6 +224,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "superplane mcp",
           "mcp server",
           "mcp client",
+          "grok build",
           "cursor",
           "claude code",
           "vscode",

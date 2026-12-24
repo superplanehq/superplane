@@ -70,26 +70,31 @@ func LoadGitHubConfiguration(ctx context.Context, client *gh.Client, repository,
 		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the commit has no Git tree")}
 	}
 	loader := gitConfigurationLoader{client: client, owner: owner, name: name, root: gitCommit.GetTree().GetSHA(), trees: map[string]*gh.Tree{}, remainingBytes: maxConfigurationBundleBytes}
-	manifest, err := loader.read(ctx, manifestPath)
+	bundle, err := loadConfigurationBundle(ctx, manifestPath, loader.read)
+	return commit, bundle, err
+}
+
+func loadConfigurationBundle(ctx context.Context, manifestPath string, read func(context.Context, string) (string, error)) (*Bundle, error) {
+	manifest, err := read(ctx, manifestPath)
 	if err != nil {
-		return commit, nil, err
+		return nil, err
 	}
 	references, err := ManifestReferences(manifest, manifestPath)
 	if err != nil {
-		return commit, nil, manifestLoadError(manifestPath, err)
+		return nil, manifestLoadError(manifestPath, err)
 	}
 	if len(references) > maxConfigurationReferences {
-		return commit, nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the manifest references more than %d automation files", maxConfigurationReferences)}
+		return nil, &LoadError{Path: manifestPath, Cause: fmt.Errorf("the manifest references more than %d automation files", maxConfigurationReferences)}
 	}
 	bundle := &Bundle{ManifestPath: manifestPath, Files: []File{{Path: manifestPath, Content: manifest}}}
 	for _, reference := range references {
-		content, err := loader.read(ctx, reference)
+		content, err := read(ctx, reference)
 		if err != nil {
-			return commit, nil, err
+			return nil, err
 		}
 		bundle.Files = append(bundle.Files, File{Path: reference, Content: content})
 	}
-	return commit, bundle, nil
+	return bundle, nil
 }
 
 type gitConfigurationLoader struct {
@@ -105,27 +110,13 @@ func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (str
 	treeID := l.root
 	parts := strings.Split(filePath, "/")
 	for index, part := range parts {
-		tree, exists := l.trees[treeID]
-		if !exists {
-			var err error
-			tree, _, err = l.client.Git.GetTree(ctx, l.owner, l.name, treeID, false)
-			if err != nil {
-				return "", err
-			}
-			if tree.GetTruncated() {
-				return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the Git tree is incomplete")}
-			}
-			l.trees[treeID] = tree
+		tree, err := l.readTree(ctx, treeID, filePath)
+		if err != nil {
+			return "", err
 		}
-		var entry *gh.TreeEntry
-		for _, candidate := range tree.Entries {
-			if candidate.GetPath() == part {
-				entry = candidate
-				break
-			}
-		}
+		entry := findGitTreeEntry(tree, part)
 		if entry == nil {
-			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the configured file is missing from the commit")}
+			return "", &LoadError{Path: filePath, Cause: ErrFileMissing}
 		}
 		if index != len(parts)-1 {
 			if entry.GetMode() != "040000" || entry.GetType() != "tree" {
@@ -179,6 +170,30 @@ func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (str
 		return string(content), nil
 	}
 	return "", &LoadError{Path: filePath, Cause: fmt.Errorf("select a regular YAML file")}
+}
+
+func (l *gitConfigurationLoader) readTree(ctx context.Context, treeID, filePath string) (*gh.Tree, error) {
+	if tree, exists := l.trees[treeID]; exists {
+		return tree, nil
+	}
+	tree, _, err := l.client.Git.GetTree(ctx, l.owner, l.name, treeID, false)
+	if err != nil {
+		return nil, err
+	}
+	if tree.GetTruncated() {
+		return nil, &LoadError{Path: filePath, Cause: fmt.Errorf("the Git tree is incomplete")}
+	}
+	l.trees[treeID] = tree
+	return tree, nil
+}
+
+func findGitTreeEntry(tree *gh.Tree, name string) *gh.TreeEntry {
+	for _, entry := range tree.Entries {
+		if entry.GetPath() == name {
+			return entry
+		}
+	}
+	return nil
 }
 
 func (l *gitConfigurationLoader) readBlob(ctx context.Context, filePath, sha string, declaredBytes int64) (*gh.Blob, error) {

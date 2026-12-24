@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,21 +39,35 @@ func (t *configurationTarget) bind(cmd *cobra.Command) {
 
 type configurationInput struct {
 	configurationTarget
+	configurationFiles
+	diff bool
+}
+
+type configurationFiles struct {
 	file string
 	root string
 }
 
 func (c *configurationInput) bind(cmd *cobra.Command) {
 	c.configurationTarget.bind(cmd)
+	c.configurationFiles.bind(cmd)
+	cmd.Flags().BoolVar(&c.diff, "diff", false, "show all change details in the text plan")
+}
+
+func (c *configurationFiles) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&c.file, "file", "f", configurationManifestPath, "Factory manifest file (- for stdin)")
 	cmd.Flags().StringVar(&c.root, "root", "", "bundle root for the manifest and automation files")
 }
 
 func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.FactoriesFactoryConfigurationBundle, error) {
-	bundle := openapi_client.NewFactoriesFactoryConfigurationBundle()
 	if err := c.validate(); err != nil {
-		return *bundle, err
+		return openapi_client.FactoriesFactoryConfigurationBundle{}, err
 	}
+	return c.configurationFiles.readBundle(ctx)
+}
+
+func (c configurationFiles) readBundle(ctx core.CommandContext) (openapi_client.FactoriesFactoryConfigurationBundle, error) {
+	bundle := openapi_client.NewFactoriesFactoryConfigurationBundle()
 	if strings.TrimSpace(c.file) == "" {
 		return *bundle, fmt.Errorf("pass -f with a Factory manifest file")
 	}
@@ -101,10 +116,10 @@ func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.
 	}
 	references, err := workspaceconfig.ManifestReferences(content, manifestPath)
 	if err != nil {
-		return *bundle, fmt.Errorf("%s: %w", manifestPath, err)
+		return *bundle, configurationFileError{file: c.file, field: "$", cause: err}
 	}
 	if c.file == "-" && len(references) != 0 {
-		return *bundle, fmt.Errorf("custom automation references require -f with a manifest file path")
+		return *bundle, configurationFileError{file: c.file, field: "stages.automations.uses", cause: fmt.Errorf("custom automation references require -f with a manifest file path")}
 	}
 	file := openapi_client.NewFactoriesFactoryConfigurationFile()
 	file.SetPath(manifestPath)
@@ -114,10 +129,10 @@ func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.
 	for _, reference := range references {
 		content, err := readConfigurationReference(directory, reference)
 		if err != nil {
-			return *bundle, fmt.Errorf("read custom automation %q: %w", reference, err)
+			return *bundle, configurationFileError{file: reference, field: "stages.automations.uses", cause: fmt.Errorf("read custom automation: %w", err)}
 		}
 		if _, err := automationspec.Parse(content); err != nil {
-			return *bundle, fmt.Errorf("%s: %w", reference, err)
+			return *bundle, configurationFileError{file: reference, field: "$", cause: err}
 		}
 		file := openapi_client.NewFactoriesFactoryConfigurationFile()
 		file.SetPath(reference)
@@ -163,11 +178,12 @@ func previewFactoryConfiguration(ctx core.CommandContext, input configurationInp
 	if plan == nil || plan.GetCoverage() != configurationCoverage {
 		return nil, fmt.Errorf("invalid plan response: expected %s", configurationCoverage)
 	}
-	if err := renderConfigurationPlan(ctx, plan); err != nil {
+	if err := renderConfigurationPlan(ctx, input, bundle, plan); err != nil {
 		return nil, err
 	}
 	if len(plan.GetDiagnostics()) != 0 {
-		return nil, fmt.Errorf("Factory manifest has diagnostics; correct the listed fields and plan again")
+		ctx.Cmd.SilenceUsage, ctx.Cmd.SilenceErrors = true, true
+		return nil, &core.ReportedError{Err: errors.New("workspace manifest has errors")}
 	}
 	if len(plan.GetChanges()) != 0 && strings.TrimSpace(plan.GetBaseStateToken()) == "" {
 		return nil, fmt.Errorf("invalid plan response: missing base-state token")
@@ -175,29 +191,20 @@ func previewFactoryConfiguration(ctx core.CommandContext, input configurationInp
 	return plan, nil
 }
 
-func renderConfigurationPlan(ctx core.CommandContext, plan *openapi_client.FactoriesPlanFactoryConfigurationResponse) error {
+func renderConfigurationPlan(ctx core.CommandContext, input configurationInput, bundle openapi_client.FactoriesFactoryConfigurationBundle, plan *openapi_client.FactoriesPlanFactoryConfigurationResponse) error {
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(plan)
 	}
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		if _, err := fmt.Fprintf(stdout, "Coverage: %s (partial workspace configuration).\n", plan.GetCoverage()); err != nil {
-			return err
+		manifest := bundle.GetFiles()[0].GetContent()
+		preview := newConfigurationPreview(manifest, plan.GetChanges())
+		output := configurationPlanText{
+			color: terminalStylesEnabled(stdout), diff: input.diff,
+			manifestPath: bundle.GetManifestPath(), inputPath: input.file,
 		}
-		for _, diagnostic := range plan.GetDiagnostics() {
-			if _, err := fmt.Fprintf(stdout, "%s: %s: %s\n", diagnostic.GetPath(), diagnostic.GetField(), diagnostic.GetMessage()); err != nil {
-				return err
-			}
-		}
-		for _, change := range plan.GetChanges() {
-			if _, err := fmt.Fprintf(stdout, "%s %s\n  Previous: %q\n  Requested: %q\n", change.GetResource(), change.GetFieldPath(), change.GetPreviousValue(), change.GetRequestedValue()); err != nil {
-				return err
-			}
-		}
-		if len(plan.GetChanges()) == 0 && len(plan.GetDiagnostics()) == 0 {
-			_, err := fmt.Fprintln(stdout, "No changes.")
-			return err
-		}
-		return nil
+		output.render(strings.TrimSpace(input.workspace), preview, plan.GetDiagnostics())
+		_, err := io.WriteString(stdout, output.String())
+		return err
 	})
 }
 
@@ -273,7 +280,7 @@ func confirmFactoryConfiguration(ctx core.CommandContext) error {
 	if !ctx.IsInteractive() || !ctx.Renderer.IsText() {
 		return fmt.Errorf("confirmation requires an interactive terminal with text output; pass --yes for noninteractive use")
 	}
-	if _, err := fmt.Fprint(ctx.Cmd.OutOrStdout(), "Apply these changes? [y/N]: "); err != nil {
+	if _, err := fmt.Fprint(ctx.Cmd.OutOrStdout(), "\nApply these changes? [y/N]: "); err != nil {
 		return err
 	}
 	answer, err := bufio.NewReader(ctx.Cmd.InOrStdin()).ReadString('\n')

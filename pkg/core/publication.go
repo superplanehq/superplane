@@ -71,6 +71,14 @@ type PublicationExecution struct {
 	Output        any
 }
 
+// PublicationStepResult is the persisted outcome of a step in the admitted run.
+type PublicationStepResult struct {
+	Result  string
+	Message string
+	Channel string
+	Output  any
+}
+
 type PublicationOwnerStatus struct {
 	Available bool
 	Removed   bool
@@ -95,6 +103,7 @@ type PublicationStore interface {
 	// AttemptEnded ignores recorded failures while the run still executes.
 	// Later steps in the same attempt can still publish a final result.
 	AttemptEnded(rootEventID uuid.UUID) (bool, error)
+	AttemptStepResult(rootEventID uuid.UUID, nodeID string) (PublicationStepResult, error)
 	OwnerStatus(canvasID uuid.UUID, nodeID string) (PublicationOwnerStatus, error)
 }
 
@@ -114,4 +123,17 @@ type IndependentPublicationContext interface {
 // use it from hooks without keeping component executions open for monitoring.
 type PublicationIntegration interface {
 	Publications() PublicationStore
+}
+
+// PublicationPullRequestActivity updates the existing activity for the owning
+// attempt, only while the publication revision is current.
+type PublicationPullRequestActivity interface {
+	SyncPullRequestActivity(key string, revision int64, verification PullRequestVerification) error
+}
+
+type PullRequestVerification struct {
+	Repository string
+	Number     int64
+	Result     string
+	Reason     string
 }

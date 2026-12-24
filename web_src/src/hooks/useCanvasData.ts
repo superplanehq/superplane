@@ -740,6 +740,18 @@ export const useDescribeRun = (canvasId: string, runId: string | null, enabled =
   });
 };
 
+function buildCanvasRunsQuery(limit: number, filters: CanvasRunsFilters, pageParam: string | undefined) {
+  return {
+    limit,
+    ...(filters.states?.length ? { states: filters.states } : {}),
+    ...(filters.results?.length ? { results: filters.results } : {}),
+    ...(filters.includeTask ? { includeTask: true } : {}),
+    ...(filters.search ? { search: filters.search } : {}),
+    ...(filters.triggerIds?.length ? { triggerIds: filters.triggerIds } : {}),
+    ...(pageParam ? { before: pageParam } : {}),
+  };
+}
+
 export const useInfiniteCanvasRuns = (canvasId: string, filters: CanvasRunsFilters = {}, enabled = true) => {
   const limit = 25;
   const queryClient = useQueryClient();
@@ -775,15 +787,7 @@ export const useInfiniteCanvasRuns = (canvasId: string, filters: CanvasRunsFilte
         withOrganizationHeader({
           path: { canvasId },
           signal,
-          query: {
-            limit,
-            ...(filters.states?.length ? { states: filters.states } : {}),
-            ...(filters.results?.length ? { results: filters.results } : {}),
-            ...(filters.includeTask ? { includeTask: true } : {}),
-            ...(filters.search ? { search: filters.search } : {}),
-            ...(filters.triggerIds?.length ? { triggerIds: filters.triggerIds } : {}),
-            ...(pageParam ? { before: pageParam } : {}),
-          },
+          query: buildCanvasRunsQuery(limit, filters, pageParam),
         }),
       );
       if (pageParam == null) {

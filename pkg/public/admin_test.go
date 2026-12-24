@@ -1983,6 +1983,7 @@ func TestAdminListInstallationAdmins(t *testing.T) {
 		{"all accounts", "search=Filter%20Admin", 3, []string{first.ID.String(), second.ID.String()}},
 		{"admins only", "search=Filter%20Admin&installation_admin=true", 2, []string{first.ID.String(), second.ID.String()}},
 		{"filtered pagination", "search=Filter%20Admin&installation_admin=true&limit=1&offset=1", 2, []string{second.ID.String()}},
+		{"account link", "search=" + first.ID.String(), 1, []string{first.ID.String()}},
 		{"email search", "search=filter-b%40example.com&installation_admin=true", 1, []string{second.ID.String()}},
 		{"no matches", "search=filter-regular%40example.com&installation_admin=true", 0, nil},
 	} {

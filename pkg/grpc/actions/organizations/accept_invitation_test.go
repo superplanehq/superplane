@@ -44,7 +44,7 @@ func TestAcceptInvitationAfterPasswordSignupWithoutSMTP(t *testing.T) {
 	require.NoError(t, err)
 	token := strings.TrimPrefix(created.AcceptanceUrl, "https://example.com/invitations/")
 	signer := jwt.NewSigner("test-secret")
-	handler := authentication.NewHandler(signer, r.Encryptor, r.AuthService, "test", "/templates", true, true, false)
+	handler := authentication.NewHandler(signer, r.AuthService, "test", "/templates", true, true, false)
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)
 	form := url.Values{"name": {"Invitee"}, "email": {"INVITEE@example.com"}, "password": {"password123"}, "invite_token": {token}}

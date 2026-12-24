@@ -70,6 +70,7 @@ type factoryConfigurationAutomationTarget struct {
 	id              string
 	uses            string
 	settings        map[string]any
+	suppliedInputs  map[string]any
 	defaults        *models.CanvasVersion
 	defaultSettings map[string]any
 	source          string
@@ -101,6 +102,9 @@ func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	lines, err := factory.ListLines(tx)
 	if err != nil {
 		return nil, err
+	}
+	if factory.IsAwaitingFirstApply() {
+		return loadFirstApplyConfigurationTarget(tx, factory, lines, lineRef)
 	}
 	lineID, err := resolveConfigurationLineID(factory, lines, lineRef)
 	if err != nil {
@@ -171,6 +175,12 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	lines, err := factory.ListLines(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
 	if err != nil {
 		return nil, err
+	}
+	if factory.IsAwaitingFirstApply() {
+		if _, err := factory.ListContextRepos(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
+			return nil, err
+		}
+		return loadFirstApplyConfigurationTarget(tx, factory, lines, lineRef)
 	}
 	lineID, err := resolveConfigurationLineID(factory, lines, lineRef)
 	if err != nil {
@@ -436,6 +446,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 				}
 			}
 			automation.id = owner.ManifestID
+			automation.suppliedInputs = storedAutomationInputs(owner)
 		}
 	}
 	for _, stage := range target.stages {
@@ -545,6 +556,9 @@ func factoryConfigurationToken(target *factoryConfigurationTarget, manifest *fac
 	dependencies := []any{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
+			if len(automation.integrationBindings) > 0 {
+				dependencies = append(dependencies, automation.integrationBindings)
+			}
 			if automation.prepared != nil {
 				console := ""
 				if template, exists := lookupFactoryAppTemplate(automation.prepared.TemplateID, factoryVCSProviderOrDefault(target.factory)); exists {

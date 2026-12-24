@@ -93,31 +93,31 @@ func (c *GetIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetIssue) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, IssuePayloadType, c.Call)
+}
+
+func (c *GetIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := GetIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid issue input")
 	}
 
 	issueID := strings.TrimSpace(spec.Issue)
 	if issueID == "" {
-		return fmt.Errorf("issue is required")
+		return nil, inputError("issue is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	issue, err := client.GetIssue(issueID)
 	if err != nil {
-		return fmt.Errorf("failed to get issue: %v", err)
+		return nil, fmt.Errorf("failed to get issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		IssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *GetIssue) Cancel(ctx core.ExecutionContext) error {

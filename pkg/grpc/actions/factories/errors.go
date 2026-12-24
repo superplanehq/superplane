@@ -51,6 +51,10 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
 		return grpcerrors.FailedPreconditionWithReason("Connect your Codex account to take ownership of this task.", "CODEX_CONNECTION_REQUIRED")
+	case errors.Is(err, errCursorConnectionRequired):
+		return grpcerrors.FailedPreconditionWithReason("Connect Grok Build and refresh your models to take ownership of this task.", "CURSOR_CONNECTION_REQUIRED")
+	case errors.Is(err, errClaudeConnectionRequired):
+		return grpcerrors.FailedPreconditionWithReason("Connect your Claude subscription to take ownership of this task.", "CLAUDE_CONNECTION_REQUIRED")
 	case errors.Is(err, billing.ErrPaymentMethodRequired):
 		return grpcerrors.FailedPrecondition(err, "Add a payment method before you complete workspace setup.")
 	case errors.Is(err, billing.ErrHostedCreditEmpty):
@@ -58,6 +62,8 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 	case errors.Is(err, billing.ErrHostedSubscriptionRequired), errors.Is(err, billing.ErrHostedPaymentPastDue), errors.Is(err, billing.ErrHostedSubscriptionPaused):
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerReadinessMessage(err))
 	case errors.Is(err, models.ErrSubscriptionModelUnavailable), errors.Is(err, models.ErrSubscriptionOwnerRequired), errors.Is(err, models.ErrSubscriptionOwnerInvalid), errors.Is(err, models.ErrSubscriptionOwnerBusy), errors.Is(err, models.ErrSubscriptionTaskAssociation):
+		return grpcerrors.FailedPrecondition(err, err.Error())
+	case errors.Is(err, models.ErrCursorMemberIneligible), errors.Is(err, models.ErrCursorFeatureDisabled), errors.Is(err, models.ErrCursorRunIneligible), errors.Is(err, models.ErrCursorRunConnection), errors.Is(err, models.ErrCursorCatalogRefreshRequired), errors.Is(err, models.ErrCursorModelChoiceRequired):
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrBYOKAccessDenied):
 		return grpcerrors.PermissionDenied(err, err.Error())
@@ -308,6 +314,21 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 
 var errInvalidArgument = errors.New("invalid argument")
 var errCodexConnectionRequired = errors.New("connect your Codex account to continue")
+var errClaudeConnectionRequired = errors.New("connect your Claude subscription to continue")
+var errCursorConnectionRequired = errors.New("connect Grok Build and refresh your models to continue")
+
+// subscriptionConnectionRequired asks the caller to connect the workspace
+// subscription provider.
+func subscriptionConnectionRequired(provider models.SubscriptionProvider) error {
+	if provider == models.SubscriptionProviderCursor {
+		return errCursorConnectionRequired
+	}
+	if provider == models.SubscriptionProviderClaude {
+		return errClaudeConnectionRequired
+	}
+	return errCodexConnectionRequired
+}
+
 var errFactoryAutomationReserved = errors.New("factory automation is reserved")
 var errFactoryAgentResourceNotConnected = errors.New("connect this MCP server first")
 var errListMCPTools = errors.New("could not list MCP tools")

@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -17,7 +18,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 )
 
-// handleFactoryWebSocket authorizes access to factory work-order and run updates.
 func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetUserFromContext(r.Context())
 	if !ok {
@@ -56,6 +56,22 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	allowed, err := s.canSubscribeToFactory(r.Context(), user)
+	if err != nil || !allowed {
+		telemetry.RecordWebSocketConnectionOutcome(
+			r.Context(),
+			ws.KindFactory,
+			telemetry.WebSocketConnectionOutcomeAuthError,
+		)
+		if err != nil {
+			middleware.SetServerError(r.Context(), err, nil)
+			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+			return
+		}
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
 	if _, err := models.FindFactory(database.DB(r.Context()), user.OrganizationID, factoryID); err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -63,15 +79,6 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 			telemetry.WebSocketConnectionOutcomeAuthError,
 		)
 		http.Error(w, "factory not found", http.StatusNotFound)
-		return
-	}
-
-	// Factory updates can include work orders and runs from across the factory.
-	// Require organization-wide read scopes rather than individual resource IDs.
-	if !s.authorizeWebSocketSubscription(r.Context(), w, user, ws.KindFactory, nil,
-		authorization.AuthorizationRule{Resource: "work_orders", Action: "read"},
-		authorization.AuthorizationRule{Resource: "canvases", Action: "read"},
-	) {
 		return
 	}
 
@@ -89,5 +96,25 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
-	<-client.Done
+	s.waitForSession(r, conn, client)
+}
+
+func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
+	if user.HasAPIKeyCanvasScope() {
+		return false, nil
+	}
+
+	claims, scoped := middleware.GetScopedTokenClaimsFromContext(ctx)
+	// The factory-wide topic also carries stage-run updates for canvases.
+	for _, resource := range []string{"factories", "work_orders", "canvases"} {
+		rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
+		if scoped && !authorization.HasRequiredScopedTokenPermission(claims.Scopes, nil, rule) {
+			return false, nil
+		}
+		allowed, err := s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), rule.Resource, rule.Action)
+		if err != nil || !allowed {
+			return false, err
+		}
+	}
+	return true, nil
 }

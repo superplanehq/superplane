@@ -158,6 +158,11 @@ func StartVCSProviderInstallation(ctx context.Context, provider string) (*pb.Sta
 	if provider == models.ProviderBitbucket {
 		return startBitbucketInstallation(ctx)
 	}
+	return StartGitHubInstallation(ctx, uuid.Nil)
+}
+
+func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.StartVCSProviderInstallationResponse, error) {
+	const provider = models.ProviderGitHub
 	cfg, err := githubapp.ResolveProcess(ctx)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to load public GitHub App")
@@ -179,7 +184,7 @@ func StartVCSProviderInstallation(ctx context.Context, provider string) (*pb.Sta
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid organization id")
 	}
-	state, err := githubcommon.SignHostedAppInstallState(cfg.WebhookSecret, organizationUUID)
+	state, err := githubcommon.SignWorkspaceInstallState(cfg.WebhookSecret, organizationUUID, onboardingID)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create GitHub App setup state")
 	}

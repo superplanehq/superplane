@@ -100,10 +100,29 @@ type repositoryRecord struct {
 	Mainbranch *Branch `json:"mainbranch"`
 }
 
-// RepositoriesVisibleTo lists repositories the account can push to.
+// RepositoriesVisibleTo requires a complete repository listing for authorization.
+// CatalogVisibleTo permits partial results for discovery screens.
 func (d Directory) RepositoriesVisibleTo(ctx context.Context, accountUUID string, installations []InstallationRef, tokenFor func(string) (string, error)) ([]VisibleRepository, error) {
-	catalog, err := d.CatalogVisibleTo(ctx, accountUUID, installations, tokenFor)
-	return catalog.Repositories, err
+	var repositories []VisibleRepository
+	for _, installation := range installations {
+		workspace := strings.TrimSpace(installation.WorkspaceSlug)
+		if workspace == "" {
+			workspace = strings.TrimSpace(installation.WorkspaceUUID)
+		}
+		token, err := tokenFor(installation.ID)
+		if err != nil {
+			return nil, err
+		}
+		catalog, err := d.visibleWorkspace(ctx, token, workspace, accountUUID)
+		if err != nil {
+			return nil, err
+		}
+		for _, repository := range catalog.Repositories {
+			repository.InstallationID = installation.ID
+			repositories = append(repositories, repository)
+		}
+	}
+	return repositories, nil
 }
 
 // CatalogVisibleTo checks workspace access independently from repository access.
@@ -318,7 +337,7 @@ func (d Directory) listRepositories(ctx context.Context, token, workspace string
 			return nil, err
 		}
 		if status != http.StatusOK {
-			return nil, fmt.Errorf("bitbucket returned status %d", status)
+			return nil, &APIError{StatusCode: status, Message: "repository listing failed"}
 		}
 		records = append(records, page.Values...)
 		nextURL = d.allowedNext(page.Next)
@@ -349,7 +368,7 @@ func (d Directory) getJSON(ctx context.Context, token, rawURL string, dest any) 
 		return response.StatusCode, nil
 	}
 	if response.StatusCode != http.StatusOK {
-		return response.StatusCode, fmt.Errorf("bitbucket returned status %d", response.StatusCode)
+		return response.StatusCode, &APIError{StatusCode: response.StatusCode, Message: "repository directory request failed"}
 	}
 	if dest != nil {
 		if err := json.Unmarshal(body, dest); err != nil {

@@ -40,9 +40,6 @@ interface ColumnLaneMenuProps {
   onDeleteStage?: () => void;
 }
 
-/**
- * Column header menu: Edit (optional) and a single row of colour circles.
- */
 export function ColumnLaneMenu({
   title,
   testId,
@@ -217,7 +214,7 @@ function ColumnLaneColorPicker({
               data-testid={`${testId}-color-${color.id}`}
               onClick={() => onColorChange(color.id)}
               className={cn(
-                "relative flex size-5 shrink-0 items-center justify-center rounded-full ring-1 ring-inset ring-black/10 transition-transform hover:z-10 hover:scale-125 hover:ring-2 hover:ring-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:ring-white/15",
+                "relative flex size-5 shrink-0 items-center justify-center rounded-[6px] ring-1 ring-inset ring-black/10 transition-transform hover:z-10 hover:scale-125 hover:ring-2 hover:ring-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:ring-white/15",
                 color.className,
                 selected && "ring-2 ring-foreground",
               )}

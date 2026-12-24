@@ -1,23 +1,20 @@
 import { render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
+import automationIcon from "@/assets/icons/automation.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 
 import type { SplitRunSource } from "./splitRunSource";
 import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 
-const stageRunDesign = { current: true };
-vi.mock("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => stageRunDesign.current }));
-beforeEach(() => {
-  stageRunDesign.current = true;
-});
+beforeEach(() => {});
 
 const AUTOMATION_SOURCE: SplitRunSource = {
   kind: "automation",
   name: "ESLint AutoFix",
-  iconSrc: "/superplane.svg",
-  iconAlt: "SuperPlane",
+  iconSrc: automationIcon,
+  iconAlt: "Automation",
   run: { appId: "canvas-eslint", runId: "run-eslint-1" },
 };
 
@@ -114,11 +111,19 @@ describe("WorkOrderSplitRunSource", () => {
     expect(screen.getByRole("img", { name: "Sentry" })).toHaveClass("dark:brightness-0", "dark:invert");
   });
 
-  it("names an automation source with its name and the SuperPlane mark", () => {
-    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
+  it.each([false, true])("preserves an automation's origin link with compact=%s", (compact) => {
+    renderInFactory(
+      {
+        ...AUTOMATION_SOURCE,
+        run: undefined,
+        ticket: { label: "SDK demo", href: "https://example.com/sdk-demo" },
+      },
+      compact,
+    );
 
     expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "SuperPlane" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Automation" })).toHaveClass("dark:invert");
+    expect(screen.getByRole("link", { name: "SDK demo" }).getAttribute("href")).toBe("https://example.com/sdk-demo");
   });
 
   it("links the task to the run that created it", () => {
@@ -128,16 +133,6 @@ describe("WorkOrderSplitRunSource", () => {
     expect(row).toHaveTextContent("Source run");
     const link = within(row).getByRole("link", { name: "View run" });
     expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
-  });
-
-  it("keeps the inline run link to the automation page when stage runs are off", () => {
-    stageRunDesign.current = false;
-    renderInFactory(AUTOMATION_SOURCE);
-
-    expect(screen.queryByTestId("split-run-source-run-row")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
-      "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
-    );
   });
 
   it("leaves the run link out of the compact source header", () => {

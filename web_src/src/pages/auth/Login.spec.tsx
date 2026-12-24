@@ -109,9 +109,9 @@ describe("Login automatic magic-code signup", () => {
 
     expect(await screen.findByText("Check your email")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Enter 6-digit code")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
     expect(screen.queryByText("No account found")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign up" })).not.toBeInTheDocument();
     expect(screen.queryByText(/By creating an account, you agree to the/)).not.toBeInTheDocument();
   });
 
@@ -210,10 +210,10 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Continue with email" }));
     await screen.findByPlaceholderText("Enter 6-digit code");
     await user.type(screen.getByPlaceholderText("Enter 6-digit code"), "123456");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Sign up" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to login" })).toBeEnabled();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
 
@@ -246,8 +246,8 @@ describe("Login automatic magic-code signup", () => {
     await user.click(screen.getByRole("button", { name: "Continue with email" }));
 
     expect(await screen.findByText("Signups are closed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to login" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Sign up" })).not.toBeInTheDocument();
     expect(screen.queryByText('{"error":"signup_disabled"}')).not.toBeInTheDocument();
   });
 });
@@ -287,7 +287,7 @@ describe("Login signup-disabled return", () => {
 
     await screen.findByRole("heading", { name: "Signups are closed" });
 
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/logout");
+    expect(screen.getByRole("button", { name: "Back to login" })).toBeEnabled();
     expect(screen.queryByRole("link", { name: "Continue with Google" })).not.toBeInTheDocument();
   });
 
@@ -320,12 +320,12 @@ describe("Login signup-disabled return", () => {
     await user.type(screen.getByPlaceholderText("Email"), "invited@example.com");
     await user.type(screen.getByPlaceholderText("Password"), "password123");
     await user.type(screen.getByPlaceholderText("Repeat password"), "password123");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-    expect(await screen.findByLabelText("Email code")).toBeInTheDocument();
-    expect(screen.getByText("Enter the code sent to this email address.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Email code"), "654321");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByLabelText("Verification code")).toBeInTheDocument();
+    expect(screen.getByText("Enter the verification code sent to this email address.")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Verification code"), "654321");
+    await user.click(screen.getByRole("button", { name: "Sign up" }));
 
     expect(requests[0]).not.toContain("email_code=");
     expect(requests[1]).toContain("email_code=654321");
@@ -355,13 +355,13 @@ describe("Login signup-disabled return", () => {
       await user.type(screen.getByPlaceholderText("Email"), "invited@example.com");
       await user.type(screen.getByPlaceholderText("Password"), "password123");
       await user.type(screen.getByPlaceholderText("Repeat password"), "password123");
-      await user.click(screen.getByRole("button", { name: "Create account" }));
-      expect(screen.getByRole("button", { name: "Creating account..." })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Sign up" }));
+      expect(screen.getByRole("button", { name: "Signing up..." })).toBeDisabled();
       const response = new Response(null, { status: 200 });
       Object.defineProperty(response, "url", { value: `${window.location.origin}/invitations/email-token` });
       completeSignup(response);
       await waitFor(() => expect(window.location.pathname).toBe("/invitations/email-token"));
-      expect(screen.queryByLabelText("Email code")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Verification code")).not.toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledWith(
         "/signup?redirect=%2Finvitations%2Femail-token",
         expect.objectContaining({ body: expect.stringContaining("invite_token=email-token") }),
@@ -395,7 +395,7 @@ describe("Login signup-disabled return", () => {
     await user.click(screen.getByRole("button", { name: "Continue with email" }));
     await screen.findByPlaceholderText("Enter 6-digit code");
     await user.type(screen.getByPlaceholderText("Enter 6-digit code"), "123456");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Sign up" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/auth/magic-code/verify?redirect=%2Finvitations%2Femail-token",
@@ -423,7 +423,7 @@ describe("Login signup-disabled return", () => {
     await screen.findByRole("heading", { name: "SuperPlane Cloud" });
 
     expect(screen.getByRole("button", { name: "Notify me" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to login" })).toBeEnabled();
   });
 });
 
@@ -512,7 +512,7 @@ describe("Login Single Sign-On", () => {
     renderLogin();
     await user.type(await screen.findByPlaceholderText("Email"), "ada@example.com");
     await user.type(screen.getByPlaceholderText("Password"), "secret");
-    await user.click(screen.getByRole("button", { name: "Login" }));
+    await user.click(screen.getByRole("button", { name: "Log in" }));
     expect(await screen.findByText("Your organization requires SSO.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use another method" })).toBeInTheDocument();
   });
