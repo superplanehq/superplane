@@ -193,6 +193,30 @@ func Test__SendPlanningSessionMessage__RestartsEndedAnalysis(t *testing.T) {
 	payload, ok := events[0].Data.Data().(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, factory.OnWorkOrderPayloadType, payload["type"])
+	queued, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: factoryModel.ID.String(), SessionId: session.ID.String(), Text: "Also add a regression test.",
+	})
+	require.NoError(t, err)
+	after, err := models.ListCanvasEvents(db, canvas.ID, "start", 10, nil)
+	require.NoError(t, err)
+	assert.Len(t, after, len(events), "a queued restart must not schedule another run")
+	nextRun, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	restarted, err := factoryModel.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+		CanvasID: canvas.ID, CanvasRunID: nextRun.ID, WorkOrderID: order.ID,
+	})
+	require.NoError(t, err)
+	require.NoError(t, restarted.RecordAgentMessage(db, "I kept the retry helper."))
+	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, sent.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
+	require.NoError(t, restarted.BeginWait(db))
+	turn, err := restarted.ConsumeWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, turn.MessageID)
+	assert.Equal(t, queued.MessageId, turn.MessageID.String())
 }
 
 func Test__SendPlanningSessionMessage__RestartsCancelledAnalysisRun(t *testing.T) {
@@ -294,6 +318,34 @@ func Test__SendPlanningSessionMessage__DeliversMessageDuringIdleWaitOnTheCurrent
 	assert.Equal(t, models.PlanningSessionStateRunning, sent.Session.State)
 	assert.Equal(t, session.CanvasRunID.String(), sent.Session.CanvasRunId)
 	assert.Equal(t, models.PlanningWaitResolved, sent.Session.WaitState)
+	queued, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Also add a regression test.",
+	})
+	require.NoError(t, err)
+	_, err = session.ConsumeWait(db)
+	require.NoError(t, err)
+	continuation, err := models.AnalysisContinuationText(db, session)
+	require.NoError(t, err)
+	assert.NotContains(t, continuation, "Also add a regression test.")
+	require.NoError(t, session.RecordAgentMessage(db, "I kept the retry helper."))
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{
+		Questions: []models.PlanningSessionSurveyQuestion{{Prompt: "Which form?", Options: []string{"Current", "New"}}},
+	}))
+	request := &pb.DescribePlanningSessionRequest{FactoryId: session.FactoryID.String(), SessionId: session.ID.String()}
+	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	require.Len(t, view.Session.Messages, 3)
+	assert.Equal(t, queued.MessageId, view.Session.Messages[1].Id)
+	assert.Equal(t, sent.MessageId, view.Session.Messages[2].GetInReplyToMessageId())
+	assert.Equal(t, sent.MessageId, view.Session.GetSurvey().GetInReplyToMessageId())
+	require.NoError(t, session.BeginWait(db))
+	_, err = session.ConsumeWait(db)
+	require.NoError(t, err)
+	require.NoError(t, session.RecordAgentMessage(db, "I added the test."))
+	view, err = DescribePlanningSession(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	require.Len(t, view.Session.Messages, 4)
+	assert.Equal(t, queued.MessageId, view.Session.Messages[3].GetInReplyToMessageId())
 
 	after, err := models.ListCanvasEvents(db, *session.CanvasID, "start", 10, nil)
 	require.NoError(t, err)
@@ -320,6 +372,11 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	ended, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.PlanningSessionStateEnded, ended.State)
+	view, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, view.Session.Survey, "an ended runner does not close the draft survey")
 	before, err := models.ListCanvasEvents(db, *session.CanvasID, "start", 10, nil)
 	require.NoError(t, err)
 
@@ -360,7 +417,17 @@ func Test__SendPlanningSessionMessage__DoesNotRestartAfterTaskStarts(t *testing.
 		WorkOrderID: order.ID,
 	})
 	require.NoError(t, err)
+	require.NoError(t, session.RecordAgentMessage(db, "Which retry form should the task use?"))
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{
+		Questions: []models.PlanningSessionSurveyQuestion{{Prompt: "Which form?", Options: []string{"Current", "New"}}},
+	}))
 	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	view, err := FindPlanningSessionByWorkOrder(ctx, r.Organization.ID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+		FactoryId: session.FactoryID.String(), WorkOrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Nil(t, view.Session.Survey)
+	require.Len(t, view.Session.Messages, 1)
 
 	_, err = SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
 		FactoryId: factoryModel.ID.String(),

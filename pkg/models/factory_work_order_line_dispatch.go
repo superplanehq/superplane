@@ -1342,38 +1342,70 @@ func (current FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bo
 		furthest.Result == CanvasRunResultPassed
 }
 
-// CurrentStageLabel uses the latest dispatch snapshot from the oldest-first list.
+// CurrentStageLabel prefers the active traversal from the oldest-first list.
 func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDispatchRecord) string {
 	switch o.State {
 	case FactoryWorkOrderStateDraft:
 		return "Backlog"
 	case FactoryWorkOrderStateClosed:
-		if o.Result != FactoryWorkOrderResultArchived {
+		if !o.IsArchived() {
 			return "Done"
 		}
 	case FactoryWorkOrderStateOpen:
+		for i := len(dispatches) - 1; i >= 0; i-- {
+			if dispatches[i].IsActive() {
+				return dispatches[i].stageLabel()
+			}
+		}
 		if len(dispatches) > 0 {
-			current := dispatches[len(dispatches)-1]
-			if key := current.CurrentStageKey; key != "" {
-				if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
-					return stage.Name
-				}
-				switch key {
-				case CanvasColumnKeyImplement:
-					return "Implement"
-				case CanvasColumnKeyVerify:
-					return "Verify"
-				default:
-					return key
-				}
-			}
-			if current.isWaitingAfterPassedStage() {
-				return "Verify"
-			}
+			return dispatches[len(dispatches)-1].stageLabel()
 		}
 		return "Implement"
 	}
 	return ""
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) stageLabel() string {
+	key := current.CurrentStageKey
+	if key == "" {
+		key = current.inferStageKey()
+	}
+	if stage, ok := current.StageByKey(key); ok && stage.Name != "" {
+		return stage.Name
+	}
+	switch key {
+	case "", CanvasColumnKeyImplement:
+		return "Implement"
+	case CanvasColumnKeyVerify:
+		return "Verify"
+	default:
+		return key
+	}
+}
+
+func (current *FactoryWorkOrderLineDispatchRecord) inferStageKey() string {
+	if current.QueueItem != nil {
+		if current.QueueItem.StageKey != "" {
+			return current.QueueItem.StageKey
+		}
+		if key := current.StepStageKey(current.QueueItem.StepIndex); key != "" {
+			return key
+		}
+	}
+	if current.isWaitingAfterPassedStage() {
+		return CanvasColumnKeyVerify
+	}
+	active, historical := -1, -1
+	for _, execution := range current.Executions {
+		if execution.Status == FactoryWorkOrderExecutionStatusPending || execution.Status == FactoryWorkOrderExecutionStatusRunning {
+			active = max(active, execution.StepIndex)
+		}
+		historical = max(historical, execution.StepIndex)
+	}
+	if active >= 0 {
+		return current.StepStageKey(active)
+	}
+	return current.StepStageKey(historical)
 }
 
 // WorkOrderBoardColumn is the board column that currently shows this task.

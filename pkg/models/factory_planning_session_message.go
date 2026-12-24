@@ -13,14 +13,15 @@ import (
 )
 
 type PlanningSessionMessage struct {
-	ID         uuid.UUID
-	SessionID  uuid.UUID
-	Role       string
-	Text       string
-	Delivered  bool
-	UserID     *uuid.UUID
-	ActivityID *uuid.UUID
-	CreatedAt  time.Time
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Role               string
+	Text               string
+	Delivered          bool
+	UserID             *uuid.UUID
+	ActivityID         *uuid.UUID
+	InReplyToMessageID *uuid.UUID
+	CreatedAt          time.Time
 }
 
 func (PlanningSessionMessage) TableName() string {
@@ -50,7 +51,7 @@ func ListPlanningSessionMessages(tx *gorm.DB, sessionID uuid.UUID) ([]PlanningSe
 }
 
 func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessionSurvey) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -60,6 +61,7 @@ func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessi
 		}
 		id := uuid.New()
 		s.SurveyID = &id
+		normalized.InReplyToMessageID = s.TurnMessageID
 		s.Survey = datatypes.NewJSONType(normalized)
 		return s.saveSurvey(inner)
 	})
@@ -100,7 +102,7 @@ func (s *FactoryPlanningSession) StoreUserMessage(tx *gorm.DB, text string, user
 		}
 		if s.WaitState == PlanningWaitPending {
 			message.Delivered = true
-			s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(inner, s, body, refined)})
+			s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(inner, s, body, refined), MessageID: &message.ID})
 		}
 		if err := inner.Create(&message).Error; err != nil {
 			return err
@@ -118,7 +120,7 @@ func (s *FactoryPlanningSession) RecordAgentMessage(tx *gorm.DB, text string) er
 }
 
 func (s *FactoryPlanningSession) RecordAgentMessageForActivity(tx *gorm.DB, text string, activityID uuid.UUID) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -127,12 +129,13 @@ func (s *FactoryPlanningSession) RecordAgentMessageForActivity(tx *gorm.DB, text
 			return fmt.Errorf("%w: message is required", ErrFactoryPlanningSessionInvalid)
 		}
 		message := PlanningSessionMessage{
-			ID:        uuid.New(),
-			SessionID: s.ID,
-			Role:      PlanningSessionMessageRoleAgent,
-			Text:      body,
-			Delivered: true,
-			CreatedAt: time.Now(),
+			ID:                 uuid.New(),
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRoleAgent,
+			InReplyToMessageID: s.TurnMessageID,
+			Text:               body,
+			Delivered:          true,
+			CreatedAt:          time.Now(),
 		}
 		if activityID != uuid.Nil {
 			var activity PlanningSessionActivity
@@ -163,10 +166,16 @@ func (s *FactoryPlanningSession) reloadMessages(tx *gorm.DB) error {
 	return nil
 }
 
-func (s *FactoryPlanningSession) MarkUserMessagesDelivered(tx *gorm.DB) error {
+// StartAnalysisRewind marks the transcript included in the restarted runner's
+// initial prompt and links its first turn to the message that caused the restart.
+func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, messageID uuid.UUID) error {
 	if err := tx.Model(&PlanningSessionMessage{}).
 		Where("session_id = ? AND role = ? AND delivered = ?", s.ID, PlanningSessionMessageRoleUser, false).
 		Update("delivered", true).Error; err != nil {
+		return err
+	}
+	s.TurnMessageID = &messageID
+	if err := tx.Model(s).UpdateColumn("turn_message_id", s.TurnMessageID).Error; err != nil {
 		return err
 	}
 	return s.reloadMessages(tx)
@@ -191,7 +200,7 @@ func (s *FactoryPlanningSession) deliverUserMessage(tx *gorm.DB, message Plannin
 	if err := tx.Model(&message).Select("Delivered").Updates(PlanningSessionMessage{Delivered: true}).Error; err != nil {
 		return err
 	}
-	s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(tx, s, message.Text, refined)})
+	s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(tx, s, message.Text, refined), MessageID: &message.ID})
 	return nil
 }
 

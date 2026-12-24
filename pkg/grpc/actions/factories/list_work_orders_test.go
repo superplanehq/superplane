@@ -75,6 +75,9 @@ func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *tes
 		require.Len(t, page.Orders, 2)
 		assert.ElementsMatch(t, []pb.WorkOrder_Result{pb.WorkOrder_RESULT_REJECTED, pb.WorkOrder_RESULT_PR_CLOSED},
 			[]pb.WorkOrder_Result{page.Orders[0].Result, page.Orders[1].Result})
+		for _, order := range page.Orders {
+			assert.Equal(t, "Done", order.GetCurrentStage())
+		}
 	}
 
 	history, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{
@@ -86,10 +89,13 @@ func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *tes
 	for _, order := range history.Orders {
 		assert.NotEmpty(t, order.Key)
 		assert.NotEmpty(t, order.Title)
+		if order.Id == legacy.ID.String() || order.Result == pb.WorkOrder_RESULT_ARCHIVED {
+			assert.Empty(t, order.GetCurrentStage())
+		}
 	}
 }
 
-func TestWorkOrderAPIsReportTheLatestDispatchStage(t *testing.T) {
+func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	r := support.Setup(t)
 	ctx := t.Context()
 	db := database.DB(ctx)
@@ -130,6 +136,36 @@ func TestWorkOrderAPIsReportTheLatestDispatchStage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
+
+	// A retry can reactivate an older traversal whose stage comes from its step.
+	require.NoError(t, db.Model(newer).Update("state", models.FactoryWorkOrderLineDispatchStateFinished).Error)
+	steps := datatypes.NewJSONSlice([]models.FactoryLineStep{{StageKey: "implement"}, {StageKey: "test"}})
+	require.NoError(t, db.Model(older).Updates(map[string]any{
+		"state": models.FactoryWorkOrderLineDispatchStateActive, "current_stage_key": "", "steps": steps,
+		"stages": datatypes.NewJSONSlice([]models.FactoryLineStage{{Key: "test", Name: "Run tests"}}),
+	}).Error)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: open.ID,
+		LineID: line.ID, LineDispatchID: older.ID, StepIndex: 1, StepName: "Tests", Status: models.FactoryWorkOrderExecutionStatusRunning,
+	}).Error)
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
+
+	app := createOnWorkOrderCanvas(t, r, workspace.ID)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderQueueItem{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: open.ID,
+		LineID: line.ID, LineDispatchID: older.ID, StepIndex: 2, StepName: "Review", AppID: app.ID, StageKey: "review",
+	}).Error)
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", older.ID).
+		Update("status", models.FactoryWorkOrderExecutionStatusFinished).Error)
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "review", detail.Order.GetCurrentStage())
 }
 
 func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {

@@ -171,11 +171,11 @@ func sendPlanningSessionMessage(
 		if !restartAnalysis {
 			return nil
 		}
-		if err := session.MarkUserMessagesDelivered(tx); err != nil {
+		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
+		if err != nil || len(newEvents) == 0 {
 			return err
 		}
-		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
-		return err
+		return session.StartAnalysisRewind(tx, messageID)
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send planning session message")
 	}
@@ -463,11 +463,17 @@ func serializePlanningSession(tx *gorm.DB, factoryModel *models.Factory, session
 			WorkOrderId: draft.WorkOrderID,
 		}
 	}
-	if survey := session.CurrentSurvey(); session.SurveyID != nil && len(survey.Questions) > 0 {
-		out.Survey = &pb.PlanningSessionSurvey{
-			Id:        session.SurveyID.String(),
-			Questions: planningSessionSurveyQuestions(survey),
+	if survey := serializePlanningSurvey(session); survey != nil {
+		if session.IsAnalysisSession() && session.DraftWorkOrderID != nil {
+			order, err := models.FindPlanningWorkOrder(tx, session.OrganizationID, session.FactoryID, *session.DraftWorkOrderID)
+			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+				return nil, err
+			}
+			if order == nil || order.State != models.FactoryWorkOrderStateDraft {
+				return out, nil
+			}
 		}
+		out.Survey = survey
 	}
 	return out, nil
 }
@@ -484,11 +490,21 @@ func serializePlanningSessionSummary(session *models.FactoryPlanningSession, run
 		RunnerState:               runtime.runnerState,
 		BlockedByParallelismLimit: runtime.blockedByParallelismLimit,
 	}
-	if survey := session.CurrentSurvey(); session.SurveyID != nil && len(survey.Questions) > 0 {
-		out.Survey = &pb.PlanningSessionSurvey{
-			Id:        session.SurveyID.String(),
-			Questions: planningSessionSurveyQuestions(survey),
-		}
+	out.Survey = serializePlanningSurvey(session)
+	return out
+}
+
+func serializePlanningSurvey(session *models.FactoryPlanningSession) *pb.PlanningSessionSurvey {
+	survey := session.CurrentSurvey()
+	if session.SurveyID == nil || len(survey.Questions) == 0 {
+		return nil
+	}
+	out := &pb.PlanningSessionSurvey{
+		Id:        session.SurveyID.String(),
+		Questions: planningSessionSurveyQuestions(survey),
+	}
+	if survey.InReplyToMessageID != nil {
+		out.InReplyToMessageId = survey.InReplyToMessageID.String()
 	}
 	return out
 }
@@ -505,6 +521,9 @@ func serializePlanningSessionMessage(message models.PlanningSessionMessage) *pb.
 	}
 	if message.ActivityID != nil {
 		out.ActivityId = message.ActivityID.String()
+	}
+	if message.InReplyToMessageID != nil {
+		out.InReplyToMessageId = message.InReplyToMessageID.String()
 	}
 	return out
 }

@@ -3640,6 +3640,7 @@ message PlanningSessionMessage {
   google.protobuf.Timestamp created_at = 4;
   string user_id = 5;
   string activity_id = 6;
+  string in_reply_to_message_id = 7;
 }
 
 message PlanningSessionActivityOutput {
@@ -3688,6 +3689,7 @@ message PlanningSessionSurveyQuestion {
 message PlanningSessionSurvey {
   string id = 1;
   repeated PlanningSessionSurveyQuestion questions = 2;
+  string in_reply_to_message_id = 3;
 }
 
 // PlanningSessionSummary is the lines-board view of an analysis session.

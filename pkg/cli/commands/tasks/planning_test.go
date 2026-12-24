@@ -23,7 +23,7 @@ const (
 	taskTestSession = taskTestPath + "/planning-sessions/session-1"
 	staleAgent      = `{"id":"old","role":"agent","text":"Old reply"}`
 	acceptedUser    = `{"id":"posted","role":"user","text":"Write the plan"}`
-	newAgent        = `{"id":"new","role":"agent","text":"A new question"}`
+	earlierReply    = `{"id":"earlier-reply","role":"agent","text":"An earlier turn's reply","inReplyToMessageId":"earlier"}`
 	oldSurvey       = `{"id":"old-survey","questions":[{"prompt":"Old question?","options":["Yes"]}]}`
 	newSurvey       = `{"id":"new-survey","questions":[{"prompt":"Which option?","options":["A","B"],"recommendedOption":"B"},{"prompt":"Any extras?","options":["No"]}]}`
 )
@@ -50,10 +50,11 @@ func TestTaskPlanningMessageWaitsForNewOutput(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"messageId":"posted","session":{"id":"session-1","messages":[%s,%s]}}`, staleAgent, acceptedUser)
 		case "GET " + taskTestSession:
 			if polls.Add(1) == 1 {
-				_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","waitState":"pending","messages":[%s,%s],"survey":%s}}`, staleAgent, acceptedUser, oldSurvey)
+				_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","messages":[%s,%s,%s],"survey":{"id":"earlier-survey","inReplyToMessageId":"earlier"}}}`, staleAgent, acceptedUser, earlierReply)
 				return
 			}
-			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","messages":[%s,%s,%s],"survey":%s}}`, staleAgent, acceptedUser, newAgent, newSurvey)
+			linkedSurvey := strings.Replace(newSurvey, `"id":`, `"inReplyToMessageId":"posted","id":`, 1)
+			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","messages":[%s,%s,%s],"survey":%s}}`, staleAgent, acceptedUser, earlierReply, linkedSurvey)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusBadRequest)
@@ -71,7 +72,7 @@ func TestTaskPlanningMessageWaitsForNewOutput(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(output, &session))
 	require.Len(t, session.Messages, 3)
-	assert.Equal(t, []string{"old", "posted", "new"}, []string{session.Messages[0].GetId(), session.Messages[1].GetId(), session.Messages[2].GetId()})
+	assert.Equal(t, []string{"old", "posted", "earlier-reply"}, []string{session.Messages[0].GetId(), session.Messages[1].GetId(), session.Messages[2].GetId()})
 	assert.Equal(t, "new-survey", session.Survey.GetId())
 	assert.Equal(t, "B", session.Survey.GetQuestions()[0].GetRecommendedOption())
 }

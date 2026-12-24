@@ -171,8 +171,7 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 	}
 	session, err := requirePlanningSession(response.GetSession())
 	if err == nil && c.wait {
-		oldSurvey := before.GetSurvey()
-		session, err = task.waitForReply(ctx, session, response.GetMessageId(), oldSurvey.GetId())
+		session, err = task.waitForReply(ctx, session, response.GetMessageId())
 	}
 	if err != nil {
 		return fmt.Errorf("message accepted; inspect it with superplane tasks session --workspace %q --task %q: %w",
@@ -196,7 +195,7 @@ func (t planningTask) waitForSession(ctx core.CommandContext) (openapi_client.Fa
 	}
 }
 
-func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_client.FactoriesPlanningSession, messageID, previousSurveyID string) (openapi_client.FactoriesPlanningSession, error) {
+func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_client.FactoriesPlanningSession, messageID string) (openapi_client.FactoriesPlanningSession, error) {
 	if messageID == "" {
 		return session, fmt.Errorf("the server did not return the accepted message ID")
 	}
@@ -205,13 +204,11 @@ func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_clie
 	defer cancel()
 	ctx.Context = replyCtx
 	for {
-		if accepted, hasReply := planningReplyStatus(session, messageID, previousSurveyID); accepted {
-			if hasReply {
-				return session, nil
-			}
-			if err := t.checkPlanningRun(ctx, session); err != nil {
-				return session, err
-			}
+		if hasPlanningReply(session, messageID) {
+			return session, nil
+		}
+		if err := t.checkPlanningRun(ctx, session); err != nil {
+			return session, err
 		}
 		if err := waitForPlanningPoll(replyCtx); err != nil {
 			return session, fmt.Errorf("waiting for a new planning reply or survey: %w", err)
@@ -227,17 +224,14 @@ func (t planningTask) waitForReply(ctx core.CommandContext, session openapi_clie
 	}
 }
 
-func planningReplyStatus(session openapi_client.FactoriesPlanningSession, messageID, previousSurveyID string) (accepted, hasReply bool) {
+func hasPlanningReply(session openapi_client.FactoriesPlanningSession, messageID string) bool {
 	for _, message := range session.GetMessages() {
-		if accepted && message.GetRole() == "agent" && message.GetId() != "" {
-			return true, true
-		}
-		if message.GetId() == messageID {
-			accepted = true
+		if message.GetRole() == "agent" && message.GetInReplyToMessageId() == messageID {
+			return true
 		}
 	}
 	survey := session.GetSurvey()
-	return accepted, accepted && survey.GetId() != "" && survey.GetId() != previousSurveyID
+	return survey.GetId() != "" && survey.GetInReplyToMessageId() == messageID
 }
 
 func (t planningTask) checkPlanningRun(ctx core.CommandContext, session openapi_client.FactoriesPlanningSession) error {
