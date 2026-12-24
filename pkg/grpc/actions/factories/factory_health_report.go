@@ -12,6 +12,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+const minHealthStreak = 3
+
 func buildFactoryHealthReport(data *models.FactoryHealthData, from, until, now time.Time, req *pb.DescribeFactoryHealthRequest) *pb.DescribeFactoryHealthResponse {
 	options := newMetricChoices(data.Automations)
 	for _, run := range data.Runs {
@@ -88,16 +90,22 @@ type healthPeriod struct {
 	daily               []healthBucket
 	total               healthBucket
 	rows                map[uuid.UUID]*pb.FactoryHealthAutomation
-	linked              map[uuid.UUID]bool
+	taskRuns            map[uuid.UUID]*healthTaskRuns
 	report              *pb.FactoryHealthPeriod
+}
+
+type healthTaskRuns struct {
+	activity pb.FactoryHealthTaskActivity
+	failedBy map[uuid.UUID]bool
+	repeated bool
 }
 
 func (scope healthScope) period(from, until time.Time, details bool) *pb.FactoryHealthPeriod {
 	p := healthPeriod{
 		from: from, until: until, cutoff: until, details: details,
-		daily:  make([]healthBucket, int(until.Sub(from)/(24*time.Hour))),
-		linked: make(map[uuid.UUID]bool),
-		report: &pb.FactoryHealthPeriod{},
+		daily:    make([]healthBucket, int(until.Sub(from)/(24*time.Hour))),
+		taskRuns: make(map[uuid.UUID]*healthTaskRuns),
+		report:   &pb.FactoryHealthPeriod{},
 	}
 	if scope.now.Before(until) {
 		p.cutoff = scope.now
@@ -118,12 +126,17 @@ func (scope healthScope) period(from, until time.Time, details bool) *pb.Factory
 	slices.SortFunc(p.report.OpenTasks, func(a, b *pb.FactoryHealthOpenTask) int {
 		return cmp.Or(cmp.Compare(b.AgeMinutes, a.AgeMinutes), cmp.Compare(a.Key, b.Key))
 	})
+	slices.SortFunc(p.report.TaskActivity, func(a, b *pb.FactoryHealthTaskActivity) int {
+		return cmp.Compare(a.Key, b.Key)
+	})
 	return p.report
 }
 
 func (p *healthPeriod) addRuns(scope healthScope) {
 	requiresTask := len(scope.request.OwnerIds) > 0 || len(scope.request.Labels) > 0
-	for i := range scope.runs {
+	// LoadHealth returns newest first. Process runs chronologically to find
+	// the first repeat on each task and the run that ended each streak.
+	for i := range slices.Backward(scope.runs) {
 		run := &scope.runs[i]
 		if run.FinishedAt.Before(p.from) || !run.FinishedAt.Before(p.cutoff) || !metricAutomationMatches(scope.request, run.AutomationID) {
 			continue
@@ -131,7 +144,6 @@ func (p *healthPeriod) addRuns(scope healthScope) {
 		var task *models.FactoryHealthTask
 		if run.TaskID != nil {
 			task = scope.tasks[*run.TaskID]
-			p.linked[*run.TaskID] = true
 		}
 		if requiresTask && task == nil {
 			continue
@@ -139,6 +151,9 @@ func (p *healthPeriod) addRuns(scope healthScope) {
 		day := int(run.FinishedAt.Sub(p.from) / (24 * time.Hour))
 		p.total.addRun(run)
 		p.daily[day].addRun(run)
+		if task != nil && task.CreatedAt.Before(p.cutoff) {
+			p.addTaskRun(task.ID, day, run)
+		}
 		if p.details {
 			id := run.AutomationID
 			if p.rows[id] == nil {
@@ -150,14 +165,55 @@ func (p *healthPeriod) addRuns(scope healthScope) {
 			addHealthRunDetail(p.report, p.rows[id], day, run, task)
 		}
 	}
+	slices.Reverse(p.report.Failures)
+	for _, row := range p.rows {
+		if row.OngoingStreak.GetCount() < minHealthStreak {
+			row.OngoingStreak = nil
+		}
+	}
+}
+
+func (p *healthPeriod) addTaskRun(id uuid.UUID, day int, run *models.FactoryHealthRun) {
+	runs := p.taskRuns[id]
+	if runs == nil {
+		runs = &healthTaskRuns{}
+		p.taskRuns[id] = runs
+	}
+	runs.activity.FinishedRuns++
+	runs.activity.CostMicros += run.CostMicros
+	if !run.Failed {
+		return
+	}
+	runs.activity.FailedRuns++
+	if runs.repeated {
+		return
+	}
+	if runs.failedBy == nil {
+		runs.failedBy = make(map[uuid.UUID]bool)
+	}
+	if !runs.failedBy[run.AutomationID] {
+		runs.failedBy[run.AutomationID] = true
+		return
+	}
+	runs.repeated = true
+	p.total.totals.RepeatedFailureTasks++
+	p.daily[day].totals.RepeatedFailureTasks++
 }
 
 func (p *healthPeriod) addTasks(scope healthScope) {
 	for id, task := range scope.tasks {
-		if !task.CreatedAt.Before(p.cutoff) || (len(scope.request.AutomationIds) > 0 && !p.linked[id]) {
+		runs := p.taskRuns[id]
+		if !task.CreatedAt.Before(p.cutoff) || (len(scope.request.AutomationIds) > 0 && runs == nil) {
 			continue
 		}
 		started, latest := healthTaskAt(task, p.cutoff)
+		if p.details && runs != nil {
+			activity := &runs.activity
+			activity.Key, activity.Title = task.Key, task.Title
+			activity.State = serializeWorkOrderState(latest.State)
+			activity.Result = serializeWorkOrderResult(latest.Result)
+			p.report.TaskActivity = append(p.report.TaskActivity, activity)
+		}
 		if !task.CreatedAt.Before(p.from) || !latest.At.Before(p.from) || latest.State == models.FactoryWorkOrderStateOpen {
 			p.report.HasTaskActivity = true
 		}
@@ -189,19 +245,30 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 func addHealthRunDetail(report *pb.FactoryHealthPeriod, row *pb.FactoryHealthAutomation, day int, run *models.FactoryHealthRun, task *models.FactoryHealthTask) {
 	row.FinishedRuns++
 	row.DailyFinished[day]++
+	at := timestamppb.New(run.FinishedAt)
 	if !run.Failed {
+		row.LatestSuccessRunId = run.ID.String()
+		row.LatestSuccessAt = at
+		streak := row.OngoingStreak
+		if streak.GetCount() >= minHealthStreak && streak.Count >= row.LongestRecoveredStreak.GetCount() {
+			streak.RecoveredAt = at
+			row.LongestRecoveredStreak = streak
+		}
+		row.OngoingStreak = nil
 		return
 	}
-	// LoadHealth orders runs by finish time, newest first.
-	if row.FailedRuns == 0 {
-		row.LatestFailure = run.Failure
+	if row.OngoingStreak == nil {
+		row.OngoingStreak = &pb.FactoryHealthStreak{FirstFailureAt: at}
 	}
+	row.OngoingStreak.Count++
+	row.OngoingStreak.LastFailureAt = at
+	row.LatestFailure = run.Failure
 	row.FailedRuns++
 	row.DailyFailed[day]++
 	row.FailedCostMicros += run.CostMicros
 	failure := &pb.FactoryHealthFailure{
 		Id: run.ID.String(), AutomationId: row.Id, AutomationName: row.Name,
-		FinishedAt: timestamppb.New(run.FinishedAt), CostMicros: run.CostMicros, Reason: run.Failure,
+		FinishedAt: at, CostMicros: run.CostMicros, Reason: run.Failure,
 	}
 	if task != nil {
 		failure.TaskKey = task.Key

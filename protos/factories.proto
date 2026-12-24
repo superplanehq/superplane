@@ -3254,6 +3254,8 @@ message FactoryHealthPeriod {
   repeated FactoryHealthAutomation automations = 4;
   repeated FactoryHealthFailure failures = 5;
   repeated FactoryHealthOpenTask open_tasks = 6;
+  // One row per task with a passed or failed run in the selected period.
+  repeated FactoryHealthTaskActivity task_activity = 7;
 }
 
 // Runs count only passed and failed results. A zero sample size means the
@@ -3266,6 +3268,8 @@ message FactoryHealthTotals {
   int32 timed_tasks = 5;
   double median_wait_minutes = 6;
   double median_run_minutes = 7;
+  // A task counts once, on the day an automation first fails twice on it.
+  int32 repeated_failure_tasks = 8;
 }
 
 message FactoryHealthDay {
@@ -3283,6 +3287,27 @@ message FactoryHealthAutomation {
   // Each series follows the calendar order of the period.
   repeated int32 daily_finished = 7;
   repeated int32 daily_failed = 8;
+  string latest_success_run_id = 9;
+  google.protobuf.Timestamp latest_success_at = 10;
+  FactoryHealthStreak ongoing_streak = 11;
+  FactoryHealthStreak longest_recovered_streak = 12;
+}
+
+message FactoryHealthStreak {
+  int32 count = 1;
+  google.protobuf.Timestamp first_failure_at = 2;
+  google.protobuf.Timestamp last_failure_at = 3;
+  google.protobuf.Timestamp recovered_at = 4;
+}
+
+message FactoryHealthTaskActivity {
+  string key = 1;
+  string title = 2;
+  WorkOrder.State state = 3;
+  WorkOrder.Result result = 4;
+  int32 finished_runs = 5;
+  int32 failed_runs = 6;
+  int64 cost_micros = 7;
 }
 
 message FactoryHealthFailure {

@@ -20,8 +20,8 @@ import {
 
 import type { MetricView } from "./useMetricsNavigation";
 import { ActivityChart, SpendChart } from "./MetricsCharts";
-import { HealthBody } from "./HealthPanels";
-import { previewHealth } from "./healthReport";
+import { HealthPanels } from "./HealthPanels";
+import { previewHealth, previewHealthTotals } from "./previewHealth";
 import { VelocityBody } from "./VelocityPanels";
 import { VelocityDelivery } from "./VelocityDelivery";
 import { previewVelocity, previewVelocityTotals } from "./velocityReport";
@@ -198,24 +198,7 @@ export function MetricsWork({
   const [group, setGroup] = useState<SpendGroup>("Automation");
   if (view === "health") {
     return (
-      <HealthBody
-        report={previewHealth(report)}
-        previous={previous && { ...previous, runs: previous.runs.length, failed: previous.failed.length }}
-        showFailures={() =>
-          inspect({
-            title: "Failed runs",
-            description: "Runs that failed in this period, most recent first.",
-            runs: report.failed,
-          })
-        }
-        showTasks={() =>
-          inspect({
-            title: "Open tasks",
-            description: "Tasks still open at the end of the period, sorted by first start.",
-            tasks: report.open,
-          })
-        }
-      />
+      <HealthPanels current={previewHealth(report)} previous={previous && { totals: previewHealthTotals(previous) }} />
     );
   }
   if (view === "velocity") {

@@ -53,6 +53,7 @@ export interface MetricsPullRequest {
 
 export interface MetricsRun {
   id: string;
+  automationId?: string;
   automation: string;
   finishedAt: string;
   taskId?: string;

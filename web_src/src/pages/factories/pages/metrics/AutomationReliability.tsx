@@ -1,11 +1,13 @@
 import { useState } from "react";
+import { Badge } from "@/components/reui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { dateLabel, formatCount, formatRate, formatSpend } from "./metricsReport";
-import type { HealthReport } from "./healthReport";
+import type { HealthReport, HealthAutomation } from "./healthReport";
 
 const scopes = [
   { id: "failed", label: "With failures", tooltip: "Show automations with at least one failed run" },
@@ -39,6 +41,33 @@ function DailyResults({ days }: { days: HealthReport["automations"][number]["dai
           </span>
         );
       })}
+    </div>
+  );
+}
+
+function runTime(at: string) {
+  return dateLabel(at) + ", " + at.slice(11, 16) + " UTC";
+}
+
+function FailureStreaks({ automation }: { automation: HealthAutomation }) {
+  const streaks = [automation.ongoingStreak, automation.longestRecoveredStreak].filter((streak) => streak != null);
+  if (!streaks.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {streaks.map(({ count, firstFailureAt, lastFailureAt, recoveredAt }) => (
+        <Tooltip key={firstFailureAt}>
+          <TooltipTrigger asChild>
+            <Badge variant={recoveredAt ? "secondary" : "destructive-light"} tabIndex={0}>
+              {formatCount(count ?? 0)} consecutive failures · {recoveredAt ? "Recovered" : "Ongoing"}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>
+            {firstFailureAt && <div>First failure · {runTime(firstFailureAt)}</div>}
+            {lastFailureAt && <div>Last failure · {runTime(lastFailureAt)}</div>}
+            {recoveredAt && <div>Next successful run · {runTime(recoveredAt)}</div>}
+          </TooltipContent>
+        </Tooltip>
+      ))}
     </div>
   );
 }
@@ -88,31 +117,35 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
-            {rows.map(({ id, name, runs, failed, latestFailure, spend, daily }) => (
-              <tr key={id} className="[&>td]:px-3 [&>td]:py-3">
-                <th scope="row" className="sticky left-0 w-1/4 bg-card py-2.5 pr-2 pl-5 text-left font-medium">
-                  <span className="block w-36 wrap-anywhere sm:w-60">{name}</span>
-                  {latestFailure && (
-                    <span
-                      className="mt-0.5 block w-36 truncate text-xs font-normal text-muted-foreground sm:w-60"
-                      title={latestFailure}
-                    >
-                      <span className="sr-only">Latest error · </span>
-                      {latestFailure}
-                    </span>
-                  )}
-                </th>
-                <td style={{ minWidth: Math.max(128, days.length * 8 + 24) }}>
-                  <DailyResults days={daily} />
-                </td>
-                <td>{formatCount(runs)}</td>
-                <td className={failed ? "font-medium text-rose-600 dark:text-rose-400" : "text-muted-foreground"}>
-                  {formatCount(failed)}
-                </td>
-                <td>{runs ? formatRate((runs - failed) / runs) : "—"}</td>
-                <td className="whitespace-nowrap last:pr-5">{formatSpend(spend)}</td>
-              </tr>
-            ))}
+            {rows.map((automation) => {
+              const { id, name, runs, failed, latestFailure, spend, daily } = automation;
+              return (
+                <tr key={id} className="[&>td]:px-3 [&>td]:py-3">
+                  <th scope="row" className="sticky left-0 w-1/4 bg-card py-2.5 pr-2 pl-5 text-left font-medium">
+                    <span className="block w-36 wrap-anywhere sm:w-60">{name}</span>
+                    {latestFailure && (
+                      <span
+                        className="mt-0.5 block w-36 truncate text-xs font-normal text-muted-foreground sm:w-60"
+                        title={latestFailure}
+                      >
+                        <span className="sr-only">Latest error · </span>
+                        {latestFailure}
+                      </span>
+                    )}
+                  </th>
+                  <td style={{ minWidth: Math.max(128, days.length * 8 + 24) }}>
+                    <DailyResults days={daily} />
+                    <FailureStreaks automation={automation} />
+                  </td>
+                  <td>{formatCount(runs)}</td>
+                  <td className={failed ? "font-medium text-rose-600 dark:text-rose-400" : "text-muted-foreground"}>
+                    {formatCount(failed)}
+                  </td>
+                  <td>{runs ? formatRate((runs - failed) / runs) : "—"}</td>
+                  <td className="whitespace-nowrap last:pr-5">{formatSpend(spend)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

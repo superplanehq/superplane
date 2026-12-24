@@ -124,8 +124,7 @@ it("scopes Health to failed automations and keeps the period when showing all au
   await user.click(screen.getByRole("button", { name: "All" }));
   expect(table).toHaveTextContent("Check");
   expect(table).not.toHaveTextContent("Deploy");
-  await user.click(screen.getByRole("button", { name: "Running" }));
-  expect(screen.getByText(/Median run time/)).toHaveTextContent("12m");
+  expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("0");
 });
 
 it("groups thousands in run counts and dollar amounts while keeping cents", async () => {

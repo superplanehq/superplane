@@ -88,7 +88,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.NotContains(t, report.Runs[1].Failure, "Private provider error")
 	require.Equal(t, independent, report.Runs[2].ID)
 	require.False(t, report.Runs[2].Failed)
-	require.Zero(t, report.Runs[2].CostMicros)
+	require.EqualValues(t, 650, report.Runs[2].CostMicros)
 
 	require.Len(t, report.Tasks, 1)
 	row := report.Tasks[0]
@@ -98,7 +98,9 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Equal(t, "Waiting for review", row.WaitingFor)
 	require.GreaterOrEqual(t, len(row.Events), 2)
 	require.Equal(t, FactoryWorkOrderStateClosed, row.Events[len(row.Events)-2].State)
+	require.Equal(t, FactoryWorkOrderResultArchived, row.Events[len(row.Events)-2].Result)
 	require.Equal(t, FactoryWorkOrderStateOpen, row.Events[len(row.Events)-1].State)
+	require.Empty(t, row.Events[len(row.Events)-1].Result)
 	require.Len(t, row.Executions, 2)
 	require.True(t, row.Executions[0].StartedAt.Equal(start))
 	require.True(t, row.Executions[0].FinishedAt.Equal(from.Add(time.Minute)))
@@ -111,4 +113,62 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Equal(t, canvas.Name, next.Automations[canvas.ID])
 	require.Len(t, next.Tasks, 1)
 	require.Empty(t, next.Tasks[0].Labels)
+}
+
+func TestFactoryLoadHealthFailureReasons(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "health")
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	now := time.Now().UTC().Truncate(time.Second)
+	failedRun := func(channel, eventType string, data map[string]any) uuid.UUID {
+		t.Helper()
+		run := CanvasRun{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+			State: CanvasRunStateFinished, Result: CanvasRunResultFailed, CreatedAt: &now, FinishedAt: &now,
+		}
+		require.NoError(t, db.Create(&run).Error)
+		root := CanvasEvent{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, RunID: run.ID, Channel: "default",
+			State: CanvasEventStateRouted, Data: NewJSONValue(map[string]any{}), CreatedAt: &now,
+		}
+		require.NoError(t, db.Create(&root).Error)
+		// A component can finish successfully and still emit a failure.
+		execution := CanvasNodeExecution{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, RunID: run.ID, RootEventID: root.ID, EventID: root.ID,
+			State: CanvasNodeExecutionStateFinished, Result: CanvasNodeExecutionResultPassed,
+		}
+		require.NoError(t, db.Create(&execution).Error)
+		require.NoError(t, db.Create(&CanvasEvent{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, RunID: run.ID, ExecutionID: &execution.ID,
+			Channel: channel, State: CanvasEventStateRouted, CreatedAt: &now,
+			Data: NewJSONValue(map[string]any{"type": eventType, "data": data}),
+		}).Error)
+		return run.ID
+	}
+
+	want := make(map[uuid.UUID]string)
+	want[failedRun("failed", "runnerSuperPlane.finished", map[string]any{
+		"exit_code": 1, "error": "private command",
+	})] = "Runner exited with code 1"
+	want[failedRun("failed", "runner.finished", map[string]any{
+		"exit_code": "private value",
+	})] = "Run failed"
+	pending := map[string]any{"key": "status:build", "name": "build", "status": "pending"}
+	missing := map[string]any{"key": "", "name": "deploy", "status": "pending"}
+	want[failedRun("timedOut", "github.pullRequestChecks", map[string]any{
+		"checks": []any{pending}, "selectedChecks": []any{pending, missing},
+	})] = "Expected CI check missing"
+	want[failedRun("timedOut", "github.pullRequestChecks", map[string]any{
+		"checks": []any{pending}, "selectedChecks": []any{pending},
+	})] = "CI check still pending"
+	want[failedRun("limitReached", "pullRequest.activityAdded", nil)] = "Automatic fixes reached the attempt limit"
+
+	report, err := f.LoadHealth(db, now.Add(-time.Minute), now.Add(time.Minute), false)
+	require.NoError(t, err)
+	got := make(map[uuid.UUID]string)
+	for _, run := range report.Runs {
+		got[run.ID] = run.Failure
+	}
+	require.Equal(t, want, got)
 }
