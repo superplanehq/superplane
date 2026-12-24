@@ -307,9 +307,7 @@ function PlanNumbers({
   const polarManagedPrice = usesPolarSeatPrice(plan);
   return (
     <>
-      {section === "Pricing" && polarManagedPrice && (
-        <PolarSeatPrice price={savedPolarPrice} locked={isPolarLocked(plan, assigned)} />
-      )}
+      {section === "Pricing" && polarManagedPrice && <PolarSeatPrice price={savedPolarPrice} />}
       {numberFields
         .filter((field) => field.section === section && !(field.key === "price_cents" && polarManagedPrice))
         .map(({ key, label, help, nullable, locked, placeholder, unit }) => (
@@ -357,7 +355,7 @@ function PlanNumbers({
     </>
   );
 }
-function PolarSeatPrice({ price, locked }: { price?: number; locked: boolean }) {
+function PolarSeatPrice({ price }: { price?: number }) {
   if (price === undefined) {
     return (
       <div className="space-y-2">
@@ -372,11 +370,7 @@ function PolarSeatPrice({ price, locked }: { price?: number; locked: boolean }) 
         <Label htmlFor="plan-polar-price">Price (USD)</Label>
         <BillingHelp
           label="Price (USD)"
-          text={
-            locked
-              ? "Pricing is locked because this plan is linked to a Polar product."
-              : "Change the price in Polar. SuperPlane updates it automatically."
-          }
+          text="Change the price in Polar. Existing subscriptions keep their current rate."
         />
       </div>
       <Input id="plan-polar-price" type="number" value={centsToDollarInput(price)} disabled />

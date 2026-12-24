@@ -86,6 +86,8 @@ export function billingUsagePercentUsed(remainingCents: number, allowanceCents: 
 
 export const BILLING_UPDATE_PAYMENT_METHOD_LABEL = "Update payment method";
 export const BILLING_PAYMENT_BLOCKED_SEATS_COPY = "No one can join until the payment is updated.";
+export const BILLING_CHECKOUT_PENDING_COPY =
+  "A checkout is pending. Wait for it to finish or expire before starting another checkout.";
 
 /** True while Polar retries a failed renewal payment. */
 export function billingIsPastDue(status?: string): boolean {

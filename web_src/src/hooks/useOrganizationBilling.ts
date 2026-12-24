@@ -70,6 +70,7 @@ export function useOrganizationBilling(organizationId: string | undefined) {
     },
     enabled: Boolean(organizationId),
     staleTime: 30 * 1000,
+    refetchInterval: (query) => (query.state.data?.subscriptionCheckoutPending ? 15000 : false),
   });
 }
 

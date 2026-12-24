@@ -14,7 +14,7 @@ import { BillingCurrentPlan } from "./BillingCurrentPlan";
 import { BillingChangePlanDialog } from "./BillingChangePlanDialog";
 import { billingIsPastDue, billingPaymentBlocked } from "../../lib/billingPlans";
 
-type BillingAction = { planKey?: string; seats?: number; paymentMethod?: boolean };
+type BillingAction = { planKey?: string; seats?: number; expectedPriceCents?: string; paymentMethod?: boolean };
 
 type BillingPaymentSettingsProps = {
   organizationId: string;
@@ -82,7 +82,7 @@ export function BillingPaymentSettings({
             }
             payment.submit(plan.key);
           }}
-          onSubscribeWithSeats={payment.submit}
+          onSubscribeWithSeats={(plan, seats) => payment.submit(plan.key, seats, plan.priceCents)}
           onManageSubscription={() => payment.submit()}
           feedback={feedback}
         />
@@ -98,7 +98,7 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
   const submitting = useRef(false);
   const action = useMutation({
     retry: false,
-    mutationFn: async ({ planKey, seats, paymentMethod }: BillingAction) => {
+    mutationFn: async ({ planKey, seats, expectedPriceCents, paymentMethod }: BillingAction) => {
       setError("");
       if (paymentMethod) {
         const response = await organizationsCreatePaymentMethodSession(
@@ -120,12 +120,17 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId },
-          body: { planKey, ...(seats == null ? {} : { seats }) },
+          body: { planKey, ...(seats == null ? {} : { seats, expectedPriceCents }) },
         }),
       );
       if (response.data?.checkoutUrl) {
         window.location.assign(response.data.checkoutUrl);
         return;
+      }
+      if (response.data?.checkoutPending) {
+        queryClient.setQueryData(organizationBillingQueryKey(organizationId), (current: object | undefined) =>
+          current ? { ...current, subscriptionCheckoutPending: true } : current,
+        );
       }
       await queryClient.invalidateQueries({ queryKey: organizationBillingQueryKey(organizationId) });
       onComplete();
@@ -148,7 +153,8 @@ function useBillingPaymentAction(organizationId: string, onComplete: () => void)
   return {
     error,
     pending: action.isPending,
-    submit: (planKey?: string, seats?: number) => run({ planKey, seats }),
+    submit: (planKey?: string, seats?: number, expectedPriceCents?: string) =>
+      run({ planKey, seats, expectedPriceCents }),
     updatePaymentMethod: () => run({ paymentMethod: true }),
   };
 }

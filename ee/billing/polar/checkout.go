@@ -146,7 +146,15 @@ func (s CheckoutStatus) IntentState() (string, bool) {
 }
 
 func (c checkoutJSON) toSession() *CheckoutSession {
+	var seatPrice *SeatPrice
+	if price, err := fixedSeatPrice(c.Prices[c.ProductID]); err == nil && c.Currency == "usd" &&
+		c.Seats != nil && *c.Seats > 0 && *c.Seats <= 10000 &&
+		(price.MaxSeats == nil || *c.Seats <= *price.MaxSeats) &&
+		c.Amount != nil && *c.Amount == price.Cents*int64(*c.Seats) {
+		seatPrice = &price
+	}
 	return &CheckoutSession{
+		SeatPrice:  seatPrice,
 		ID:         strings.TrimSpace(c.ID),
 		URL:        c.URL,
 		CustomerID: c.CustomerID,

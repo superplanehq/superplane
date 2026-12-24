@@ -29,6 +29,7 @@ vi.mock("@/hooks/useOrganizationBilling", () => ({
           availablePlans: [team],
         }
       : undefined,
+    refetch: async () => undefined,
   }),
 }));
 vi.mock("@/hooks/useOrganizationInvitations", () => ({
@@ -70,10 +71,11 @@ it("includes a seat for the eleventh member and returns checkout to the invitati
   expect(await checkout.mock.calls[0]![0].json()).toEqual({
     planKey: "team",
     seats: 11,
+    expectedPriceCents: "2000",
     returnPath: "/org-1/organization/members?tab=members&team_action=members",
   });
   expect(await screen.findByRole("alert")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Continue to checkout" })).toBeEnabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue to checkout" })).toBeEnabled());
 });
 
 it("uses the catalog price for the unit price and the monthly subtotal", () => {
