@@ -51,6 +51,16 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 		}}),
 	}
 	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
+	// Renewed access can outlive the approving browser session, while the
+	// original SSO proof must still be checked by the organization.
+	db := database.DB(t.Context())
+	hash, err := middleware.BearerCLISessionHash(cliRequest)
+	require.NoError(t, err)
+	device, err := models.FindCLIDeviceSessionByToken(db, hash)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(device).Updates(map[string]any{
+		"renewable": true, "session_started_at": time.Now().Add(-authentication.AccountSessionMaxAge() - time.Hour),
+	}).Error)
 	requireCLIMembership(t, f, cliRequest)
 
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
