@@ -44,7 +44,7 @@ type LinearWebhookReceipt struct {
 	// TaskIDs lists SuperPlane tasks this webhook created. IDs are comma-separated.
 	TaskIDs string
 	// DeliveryKey identifies the Linear payload. A later retry of the same
-	// payload uses this key to skip a subscription that already accepted it.
+	// payload uses this key to skip a subscription that already processed it.
 	DeliveryKey string
 }
 
@@ -78,6 +78,12 @@ func CreateLinearWebhookReceipt(tx *gorm.DB, receipt LinearWebhookReceipt) (uuid
 	return receipt.ID, nil
 }
 
+// LockLinearWebhookDelivery serializes admission of one signed delivery per subscription.
+func LockLinearWebhookDelivery(tx *gorm.DB, webhookID uuid.UUID, deliveryKey string) error {
+	lockKey := "linear-webhook:" + webhookID.String() + ":" + deliveryKey
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error
+}
+
 // StoreRejectedLinearWebhookReceipt stores a diagnostic receipt if the
 // integration has fewer than ten in the past hour.
 func (i *Integration) StoreRejectedLinearWebhookReceipt(tx *gorm.DB, webhookID uuid.UUID) error {
@@ -107,9 +113,9 @@ func (i *Integration) StoreRejectedLinearWebhookReceipt(tx *gorm.DB, webhookID u
 	})
 }
 
-// LinearWebhookDeliveryAccepted reports whether this subscription already
-// accepted the same Linear payload.
-func LinearWebhookDeliveryAccepted(tx *gorm.DB, webhookID uuid.UUID, deliveryKey string) (bool, error) {
+// LinearWebhookDeliveryProcessed reports whether this subscription already
+// processed the same payload, even if its filters prevented an event.
+func LinearWebhookDeliveryProcessed(tx *gorm.DB, webhookID uuid.UUID, deliveryKey string) (bool, error) {
 	deliveryKey = strings.TrimSpace(deliveryKey)
 	if tx == nil || webhookID == uuid.Nil || deliveryKey == "" {
 		return false, nil
@@ -117,7 +123,8 @@ func LinearWebhookDeliveryAccepted(tx *gorm.DB, webhookID uuid.UUID, deliveryKey
 
 	var count int64
 	err := tx.Model(&LinearWebhookReceipt{}).
-		Where("webhook_id = ? AND delivery_key = ? AND outcome = ?", webhookID, deliveryKey, LinearWebhookOutcomeAccepted).
+		Where("webhook_id = ? AND delivery_key = ? AND delivery_key <> ''", webhookID, deliveryKey).
+		Where("outcome IN ('accepted', 'ignored')").
 		Limit(1).
 		Count(&count).Error
 	if err != nil {
@@ -136,11 +143,18 @@ func UpdateLinearWebhookReceiptResult(tx *gorm.DB, id uuid.UUID, status int, out
 	if id == uuid.Nil {
 		return nil
 	}
-	return tx.Model(&LinearWebhookReceipt{}).Where("id = ?", id).Updates(map[string]any{
+	result := tx.Model(&LinearWebhookReceipt{}).Where("id = ?", id).Updates(map[string]any{
 		"http_status":        status,
 		"outcome":            clipWebhookField(outcome),
 		"subscription_count": subscriptionCount,
-	}).Error
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // AppendLinearWebhookTask records a SuperPlane task created from this webhook.
