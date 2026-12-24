@@ -92,6 +92,59 @@ func TestDeviceClientRecoversInterruptedRefreshBeforeSendingAPIRequest(t *testin
 	require.EqualValues(t, 2, requests.Load())
 }
 
+func TestDeviceRefreshRecoversAfterReplayWindow(t *testing.T) {
+	setupViper(t)
+	pending := cliauth.RefreshExchange{
+		RefreshToken:     cliauth.NewSecret(cliauth.RefreshPrefix),
+		NextAccessToken:  cliauth.NewSecret(cliauth.CredentialPrefix),
+		NextRefreshToken: cliauth.NewSecret(cliauth.RefreshPrefix),
+	}
+	selected := ConfigContext{CredentialID: uuid.NewString(), CredentialInFile: true, CredentialKind: deviceCredential}
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var exchange cliauth.RefreshExchange
+		if r.URL.Path != cliauth.RefreshPath || json.NewDecoder(r.Body).Decode(&exchange) != nil {
+			t.Error("expected a refresh exchange")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch refreshes.Add(1) {
+		case 1:
+			if exchange != pending {
+				t.Error("the predecessor must be replayed with its original successor secrets")
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.InvalidGrant})
+		case 2:
+			if exchange.RefreshToken != pending.NextRefreshToken || exchange.NextRefreshToken == pending.NextRefreshToken || exchange.NextAccessToken == pending.NextAccessToken {
+				t.Error("recovery must rotate the saved successor to a fresh pair")
+			}
+			stored, err := selected.loadCredentialRecord()
+			if err != nil || stored.Pending == nil || *stored.Pending != exchange {
+				t.Error("the recovery exchange must be saved before it is sent")
+			}
+			_ = json.NewEncoder(w).Encode(cliauth.TokenGrant{AccessToken: exchange.NextAccessToken, RefreshToken: exchange.NextRefreshToken, ExpiresIn: 28800, RefreshExpiresIn: 15552000})
+		default:
+			t.Error("unexpected refresh request")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	selected.URL = server.URL
+	require.NoError(t, selected.saveCredentialRecord(deviceCredentialRecord{
+		Installation: server.URL, RefreshToken: pending.RefreshToken, RefreshExpiresAt: time.Now().Add(-time.Hour), Pending: &pending,
+	}))
+
+	access, err := selected.resolveCredential(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, refreshes.Load())
+	require.True(t, cliauth.ValidSecret(access, cliauth.CredentialPrefix))
+	stored, err := selected.loadCredentialRecord()
+	require.NoError(t, err)
+	require.Nil(t, stored.Pending)
+	require.True(t, stored.AccessToken == access, "the renewed access token must be saved")
+}
+
 func TestDeviceRefreshDoesNotFollowRedirectsOrUseAnotherInstallation(t *testing.T) {
 	setupViper(t)
 	var redirected, refreshes atomic.Int32
