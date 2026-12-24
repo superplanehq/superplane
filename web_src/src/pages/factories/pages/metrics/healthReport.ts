@@ -72,7 +72,7 @@ export function healthPeriod(period: FactoriesFactoryHealthPeriod) {
     })),
   }));
   const tasks = new Map<string, HealthTask>();
-  for (const task of period.taskActivity ?? []) {
+  for (const task of period.tasks ?? []) {
     if (task.key && task.finishedRuns) tasks.set(task.key, taskActivity(task, task.key));
   }
   return {

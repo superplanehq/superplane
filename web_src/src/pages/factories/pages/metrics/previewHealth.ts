@@ -138,7 +138,7 @@ export function previewHealth(report: MetricsReport): FactoriesFactoryHealthPeri
       finishedAt: run.finishedAt,
       costMicros: micros(spendOf([run])),
     })),
-    taskActivity: [...groupRuns(report.runs, (run) => run.taskId)].flatMap(([key, runs]) => {
+    tasks: [...groupRuns(report.runs, (run) => run.taskId)].flatMap(([key, runs]) => {
       const task = report.byId.get(key);
       if (!task) return [];
       const result = previewTaskResult(task);

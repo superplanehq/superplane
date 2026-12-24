@@ -55,8 +55,8 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 	assert.EqualValues(t, 1, current.Totals.RepeatedFailureTasks)
 	assert.Zero(t, current.Days[0].Totals.RepeatedFailureTasks)
 	assert.EqualValues(t, 1, current.Days[1].Totals.RepeatedFailureTasks)
-	require.Len(t, current.TaskActivity, 2)
-	activity := current.TaskActivity[0]
+	require.Len(t, current.Tasks, 2)
+	activity := current.Tasks[0]
 	assert.Equal(t, "SP-2", activity.Key)
 	assert.Equal(t, "Patch the build", activity.Title)
 	assert.Equal(t, pb.WorkOrder_STATE_CLOSED, activity.State)
@@ -74,17 +74,17 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 	assert.Empty(t, current.Failures[2].TaskKey)
 	assert.EqualValues(t, 32, report.Previous.Totals.FailedCostMicros)
 	assert.Empty(t, report.Previous.Failures)
-	assert.Empty(t, report.Previous.TaskActivity)
+	assert.Empty(t, report.Previous.Tasks)
 
 	req = &pb.DescribeFactoryHealthRequest{OwnerIds: []string{owner.String()}, Labels: []string{"bug", "cleanup"}, AutomationIds: []string{a.String()}}
 	report = buildFactoryHealthReport(data, from, until, until, req)
 	assert.EqualValues(t, 3, report.Current.Totals.FinishedRuns)
 	assert.EqualValues(t, 18, report.Current.Totals.FailedCostMicros)
 	assert.EqualValues(t, 1, report.Current.Totals.AffectedTasks)
-	require.Len(t, report.Current.TaskActivity, 1)
-	assert.EqualValues(t, 118, report.Current.TaskActivity[0].CostMicros)
-	assert.EqualValues(t, 3, report.Current.TaskActivity[0].FinishedRuns)
-	assert.EqualValues(t, 2, report.Current.TaskActivity[0].FailedRuns)
+	require.Len(t, report.Current.Tasks, 1)
+	assert.EqualValues(t, 118, report.Current.Tasks[0].CostMicros)
+	assert.EqualValues(t, 3, report.Current.Tasks[0].FinishedRuns)
+	assert.EqualValues(t, 2, report.Current.Tasks[0].FailedRuns)
 	assert.Nil(t, report.Current.Automations[0].LongestRecoveredStreak)
 	assert.Len(t, report.Current.Failures, 2)
 	assert.Len(t, report.Automations, 2)

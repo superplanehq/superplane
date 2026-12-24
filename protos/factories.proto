@@ -3255,7 +3255,7 @@ message FactoryHealthPeriod {
   repeated FactoryHealthFailure failures = 5;
   repeated FactoryHealthOpenTask open_tasks = 6;
   // One row per task with a passed or failed run in the selected period.
-  repeated FactoryHealthTaskActivity task_activity = 7;
+  repeated FactoryHealthTaskActivity tasks = 7;
 }
 
 // Runs count only passed and failed results. A zero sample size means the

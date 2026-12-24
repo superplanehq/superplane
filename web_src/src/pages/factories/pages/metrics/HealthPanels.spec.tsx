@@ -57,7 +57,7 @@ it("keeps identical errors from different automations separate and links the mat
       { ...failure, id: "run-3", taskKey: undefined },
       { ...failure, id: "run-4", automationId: "other", taskKey: "SP-13" },
     ],
-    taskActivity: [
+    tasks: [
       { key: "SP-12", title: "Fix timeout", state: "STATE_OPEN", finishedRuns: 3, failedRuns: 2 },
       { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", finishedRuns: 1, failedRuns: 1 },
     ],
@@ -120,7 +120,7 @@ it("does not offer a run inspector link without a pass in scope or for a deleted
 
 it("flags only the anomalous values and keeps the baseline when closed tasks are hidden", async () => {
   const user = userEvent.setup();
-  const taskActivity = Array.from({ length: 10 }, (_, i) => ({
+  const tasks = Array.from({ length: 10 }, (_, i) => ({
     key: "SP-" + (i + 1),
     title: "Task " + (i + 1),
     state: i === 1 ? ("STATE_CLOSED" as const) : ("STATE_OPEN" as const),
@@ -128,7 +128,7 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
     failedRuns: i === 0 ? 2 : 0,
     costMicros: i === 1 ? "10000000" : "1000000",
   }));
-  renderHealth({ hasTaskActivity: true, totals: { finishedRuns: 51, failedRuns: 2 }, taskActivity });
+  renderHealth({ hasTaskActivity: true, totals: { finishedRuns: 51, failedRuns: 2 }, tasks });
   expect(screen.getByRole("link", { name: /Task 1\b/ })).toHaveAttribute("href", "/org/workspaces/sp-abcd/task/1");
   expect(screen.getByText(/Runs outlier/)).toHaveTextContent("4.7×");
   expect(screen.queryByText(/Failures outlier/)).toBeNull();

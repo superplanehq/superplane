@@ -126,7 +126,7 @@ func (scope healthScope) period(from, until time.Time, details bool) *pb.Factory
 	slices.SortFunc(p.report.OpenTasks, func(a, b *pb.FactoryHealthOpenTask) int {
 		return cmp.Or(cmp.Compare(b.AgeMinutes, a.AgeMinutes), cmp.Compare(a.Key, b.Key))
 	})
-	slices.SortFunc(p.report.TaskActivity, func(a, b *pb.FactoryHealthTaskActivity) int {
+	slices.SortFunc(p.report.Tasks, func(a, b *pb.FactoryHealthTaskActivity) int {
 		return cmp.Compare(a.Key, b.Key)
 	})
 	return p.report
@@ -212,7 +212,7 @@ func (p *healthPeriod) addTasks(scope healthScope) {
 			activity.Key, activity.Title = task.Key, task.Title
 			activity.State = serializeWorkOrderState(latest.State)
 			activity.Result = serializeWorkOrderResult(latest.Result)
-			p.report.TaskActivity = append(p.report.TaskActivity, activity)
+			p.report.Tasks = append(p.report.Tasks, activity)
 		}
 		if !task.CreatedAt.Before(p.from) || !latest.At.Before(p.from) || latest.State == models.FactoryWorkOrderStateOpen {
 			p.report.HasTaskActivity = true
