@@ -30,6 +30,7 @@ import (
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
@@ -186,6 +187,9 @@ const task = await superplane.tasks.create({title: ` + "`Review #${process.env.P
 assert.equal(task.created, true);
 assert.equal((await superplane.tasks.create({title: "Existing", origin: "https://example.com/sdk"})).created, false);
 assert.equal((await superplane.tasks.get({task: task.key})).key, task.key);
+const change = await superplane.tasks.updateLabels({add: ["SDK test"]});
+assert.deepEqual((await superplane.tasks.listLabels({search: "SDK"})).labels, change.labels);
+assert.deepEqual((await superplane.tasks.updateLabels({remove: ["SDK test"]})).removed, change.added);
 await superplane.checks.add({checks: [{key: "sdk-check", name: "SDK", score: 1, max_score: 1, level: "positive", reason: "Passed."}]});
 assert.equal((await superplane.checks.list()).checks[0].key, "sdk-check");
 assert.deepEqual(await superplane.checks.remove({keys: ["sdk-check"]}), {removed: ["sdk-check"]});

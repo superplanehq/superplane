@@ -3,6 +3,7 @@ package tasks
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -13,6 +14,7 @@ import (
 )
 
 type taskListCommand struct {
+	labels     []string
 	workspace  *string
 	user       *string
 	states     *[]string
@@ -28,6 +30,7 @@ type taskListResult struct {
 }
 
 type workOrderListQuery struct {
+	labels      []string
 	workspaceID string
 	userID      string
 	states      []string
@@ -64,9 +67,15 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 	}
 
 	writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+	showLabels := full && slices.ContainsFunc(result.tasks, func(task openapi_client.FactoriesWorkOrderSummary) bool {
+		return len(task.GetLabels()) > 0
+	})
 	header := "KEY\tTITLE"
 	if full {
 		header = "NUMBER\tTITLE\tSTATE\tRESULT\tASSIGNEES\tEXECUTIONS\tCREATED"
+	}
+	if showLabels {
+		header += "\tLABELS"
 	}
 	_, _ = fmt.Fprintln(writer, header)
 	for _, task := range result.tasks {
@@ -76,7 +85,7 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 		}
 		_, _ = fmt.Fprintf(
 			writer,
-			"%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			"%s\t%s\t%s\t%s\t%s\t%d\t%s",
 			taskDisplayID(&task),
 			task.GetTitle(),
 			formatTaskState(task.GetState()),
@@ -85,6 +94,10 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 			countStepExecutions(task.GetLineDispatches()),
 			formatRelativeTime(task.GetCreatedAt()),
 		)
+		if showLabels {
+			_, _ = fmt.Fprintf(writer, "\t%s", formatTaskLabels(task.GetLabels()))
+		}
+		_, _ = fmt.Fprintln(writer)
 	}
 	if err := writer.Flush(); err != nil {
 		return err
@@ -141,6 +154,7 @@ func (c *taskListCommand) newWorkOrderListQuery(
 	}
 
 	return workOrderListQuery{
+		labels:      c.labels,
 		workspaceID: workspaceID,
 		userID:      userID,
 		states:      states,
@@ -182,6 +196,9 @@ func (q workOrderListQuery) fetchPage(
 	beforeID string,
 ) ([]openapi_client.FactoriesWorkOrderSummary, bool, error) {
 	request := ctx.API.FactoryAPI.FactoriesListWorkOrders(ctx.Context, q.workspaceID).Limit(taskListPageSize)
+	if len(q.labels) > 0 {
+		request = request.LabelNames(q.labels)
+	}
 	if q.userID != "" {
 		request = request.UserId(q.userID)
 	}

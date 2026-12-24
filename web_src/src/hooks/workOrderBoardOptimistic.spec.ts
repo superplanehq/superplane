@@ -32,6 +32,18 @@ function pendingDispatch(client = new QueryClient()) {
 }
 
 describe("dispatch overlays", () => {
+  it("updates label membership while dispatch is pending and after confirmation", () => {
+    const { moves, observe } = pendingDispatch();
+    const selected = () =>
+      overlayBoardMoves([], moves(), (task) => !!task.labels?.some(({ id }) => id === "fix")).orders;
+    observe({ ...previous, labelsRevision: "1", labels: [{ id: "fix" }] });
+    expect(selected()).toHaveLength(1);
+    observe(confirmed);
+    expect(selected()[0]?.lineDispatches).toEqual([dispatch]);
+    observe({ ...confirmed, labelsRevision: "2" });
+    expect(selected()).toEqual([]);
+  });
+
   it("keeps the unloaded Backlog adjustment after confirmation until Backlog gets a fresh count", () => {
     const client = new QueryClient();
     const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_DRAFT"]);

@@ -92,7 +92,7 @@ func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, 
 	case "ping":
 		return rpcResult(message.ID, map[string]any{})
 	case "tools/list":
-		return rpcResult(message.ID, map[string]any{"tools": Tools()})
+		return rpcResult(message.ID, map[string]any{"tools": Tools(claims != nil && TaskLabelsEnabled(claims.OrgID))})
 	case "tools/call":
 		return callTool(ctx, runtime, claims, message)
 	case "resources/list":

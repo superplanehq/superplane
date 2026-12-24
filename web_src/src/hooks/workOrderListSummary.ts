@@ -10,6 +10,8 @@ const SUMMARY_FIELDS = [
   "result",
   "createdAt",
   "updatedAt",
+  "labels",
+  "labelsRevision",
   "assignees",
   "createdBy",
   "totalTokens",
@@ -26,6 +28,21 @@ const SUMMARY_FIELDS = [
   "refinementModel",
 ] as const;
 
+export function patchCachedWorkOrderList(
+  orders: FactoriesWorkOrderSummary[] | undefined,
+  orderId: string,
+  described: FactoriesWorkOrder,
+): FactoriesWorkOrderSummary[] | undefined {
+  if (!orders) {
+    return orders;
+  }
+  const index = orders.findIndex((order) => order.id === orderId);
+  if (index < 0) {
+    return [patchedWorkOrder({ id: described.id ?? orderId }, described), ...orders];
+  }
+  return orders.map((order) => (order.id === orderId ? patchedWorkOrder(order, described) : order));
+}
+
 export function patchedWorkOrder(
   order: FactoriesWorkOrderSummary,
   described: FactoriesWorkOrder & Pick<FactoriesWorkOrderSummary, "checkScores">,
@@ -35,7 +52,25 @@ export function patchedWorkOrder(
   for (const field of SUMMARY_FIELDS) {
     if (described[field] !== undefined) summary[field] = described[field] as never;
   }
-  return { ...order, ...summary, planningSession: described.planningSession, pendingHandoff: described.pendingHandoff };
+  // An empty repeated field can be absent after the final label is removed.
+  if (described.labelsRevision !== undefined) summary.labels = described.labels ?? [];
+  return preserveTaskLabels(
+    { ...order, ...summary, planningSession: described.planningSession, pendingHandoff: described.pendingHandoff },
+    order,
+  );
+}
+
+// Label changes do not advance updatedAt, including corrections to completed tasks.
+export function hasNewerTaskLabels(current: FactoriesWorkOrderSummary, other: FactoriesWorkOrderSummary) {
+  return BigInt(current.labelsRevision ?? 0) > BigInt(other.labelsRevision ?? 0);
+}
+
+export function preserveTaskLabels<T extends FactoriesWorkOrderSummary>(
+  incoming: T,
+  cached?: FactoriesWorkOrderSummary | null,
+): T {
+  if (!cached || !hasNewerTaskLabels(cached, incoming)) return incoming;
+  return { ...incoming, labels: cached.labels ?? [], labelsRevision: cached.labelsRevision };
 }
 
 export function isNewerTimestamp(current?: string, incoming?: string): boolean {
@@ -47,17 +82,52 @@ export function isNewerTimestamp(current?: string, incoming?: string): boolean {
   return fraction(current) > fraction(incoming);
 }
 
-export function boardOrderIsNewer(data: { pages: WorkOrdersPage[] } | undefined, orderId: string, updatedAt?: string) {
-  return data?.pages.some((page) =>
-    page.orders.some((order) => order.id === orderId && isNewerTimestamp(order.updatedAt, updatedAt)),
-  );
+function workOrderComesBefore(order: FactoriesWorkOrderSummary, other: FactoriesWorkOrderSummary): boolean {
+  if (isNewerTimestamp(order.updatedAt, other.updatedAt)) return true;
+  if (isNewerTimestamp(other.updatedAt, order.updatedAt)) return false;
+  return (order.id ?? "") > (other.id ?? "");
+}
+
+export function insertIntoLabelFilteredPages(
+  pages: WorkOrdersPage[],
+  order: FactoriesWorkOrderSummary,
+  complete: boolean,
+): WorkOrdersPage[] {
+  for (const [index, page] of pages.entries()) {
+    const position = page.orders.findIndex((row) => workOrderComesBefore(order, row));
+    if (position !== -1) {
+      const orders = page.orders.slice();
+      orders.splice(position, 0, order);
+      const next = pages.slice();
+      next[index] = { ...page, orders };
+      return next;
+    }
+  }
+  // Inserting past the loaded tail can skip unseen rows by advancing the cursor.
+  // Partial boards already refetch when membership is unknown.
+  const last = pages.at(-1);
+  return complete && last ? [...pages.slice(0, -1), { ...last, orders: [...last.orders, order] }] : pages;
 }
 
 export function newerSnapshot(
   current: FactoriesWorkOrderSummary | undefined,
   candidate: FactoriesWorkOrderSummary | undefined,
 ): FactoriesWorkOrderSummary | undefined {
-  return candidate && (!current || isNewerTimestamp(candidate.updatedAt, current.updatedAt)) ? candidate : current;
+  if (!candidate || !current) return current ?? candidate;
+  return isNewerTimestamp(candidate.updatedAt, current.updatedAt)
+    ? preserveTaskLabels(candidate, current)
+    : preserveTaskLabels(current, candidate);
+}
+
+export function newestPageSnapshot(pages: readonly WorkOrdersPage[] | undefined, orderId: string) {
+  let newest: FactoriesWorkOrderSummary | undefined;
+  for (const page of pages ?? []) {
+    newest = newerSnapshot(
+      newest,
+      page.orders.find(({ id }) => id === orderId),
+    );
+  }
+  return newest;
 }
 
 export function preserveNewerRows<T>(
@@ -80,8 +150,8 @@ export function preserveNewerRows<T>(
 function preserveNewerPage(page: WorkOrdersPage, live: Map<string, FactoriesWorkOrderSummary>): WorkOrdersPage {
   let orders: FactoriesWorkOrderSummary[] | undefined;
   for (const [index, row] of page.orders.entries()) {
-    const newer = row.id && live.get(row.id);
-    if (!newer || !isNewerTimestamp(newer.updatedAt, row.updatedAt)) continue;
+    const newer = row.id && newerSnapshot(row, live.get(row.id));
+    if (!newer || newer === row) continue;
     orders ??= page.orders.slice();
     orders[index] = newer;
   }

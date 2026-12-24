@@ -9,12 +9,13 @@ import {
 } from "@/pages/factories/lib/workOrderListPagination";
 
 import {
+  applyWorkOrderToCaches,
   applyWorkOrderToListCaches,
-  patchCachedWorkOrderList,
   patchCachedWorkOrderPages,
   reconcileWorkOrderPageFetch,
   removeWorkOrderFromListCaches,
 } from "./workOrderListCache";
+import { patchCachedWorkOrderList } from "./workOrderListSummary";
 
 function pages(
   orders: Array<{
@@ -91,6 +92,43 @@ describe("patchCachedWorkOrderList", () => {
     });
     expect(next?.[0]?.checkScores).toEqual([]);
   });
+});
+
+it("moves a task across label filters and keeps its final removal through an older label snapshot", () => {
+  const client = new QueryClient();
+  const all = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const selected = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"], { labelIds: ["security", "fix"] });
+  const detail = ["factories", "org", "factory", "work-orders", "task"];
+  const task: FactoriesWorkOrder = {
+    id: "task",
+    state: "STATE_OPEN",
+    title: "Fix",
+    updatedAt: new Date().toISOString(),
+  };
+  const labeled = { ...task, labels: [{ id: "fix" }, { id: "security" }], labelsRevision: "9" };
+  const removed = { ...task, labelsRevision: "10" };
+  client.setQueryData(detail, task);
+  client.setQueryData(all, { pageParams: [undefined], pages: [{ orders: [task], totalCount: 1, hasNextPage: false }] });
+  client.setQueryData(selected, {
+    pageParams: [undefined],
+    pages: [{ orders: [], totalCount: 0, hasNextPage: false }],
+  });
+  const page = (key: readonly unknown[]) => client.getQueryData<InfiniteData<WorkOrdersPage>>(key)?.pages[0];
+  applyWorkOrderToCaches(client, "org", "factory", "task", labeled);
+  expect(page(selected)).toMatchObject({ totalCount: 1, orders: [labeled] });
+  applyWorkOrderToCaches(client, "org", "factory", "task", removed);
+  applyWorkOrderToCaches(client, "org", "factory", "task", labeled);
+  expect(client.getQueryData<FactoriesWorkOrder>(detail)?.labels ?? []).toEqual([]);
+  expect(page(selected)).toMatchObject({ totalCount: 0, orders: [] });
+  const renamed = {
+    ...labeled,
+    updatedAt: new Date(Date.parse(task.updatedAt!) + 1000).toISOString(),
+    title: "Renamed",
+  };
+  applyWorkOrderToListCaches(client, "org", "factory", "task", renamed);
+  expect(page(all)?.orders[0]).toMatchObject({ title: "Renamed", labelsRevision: "10" });
+  expect(page(all)?.orders[0]?.labels ?? []).toEqual([]);
+  expect(page(selected)?.orders).toEqual([]);
 });
 
 it("does not reinsert an older task version into a filter it already left", () => {
