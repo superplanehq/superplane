@@ -11,7 +11,6 @@ export
 
 DB_NAME=superplane
 DB_PASSWORD=the-cake-is-a-lie
-BASE_URL?=https://app.superplane.com
 LOCAL_RUNNER_NETWORK?=superplane_default
 
 # Quiet BuildKit and Compose progress in CI. Use DEBUG=1 for full logs.
@@ -759,7 +758,7 @@ image.build:
 	  --build-context ci-go-mod=tmp/go \
 	  --build-context ci-go-build=tmp/go-build \
 	  --cache-from $(DEV_BASE_IMAGE) \
-	  --build-arg BASE_URL=$(BASE_URL) \
+	  $(if $(BASE_URL),--build-arg BASE_URL=$(BASE_URL)) \
 	  --build-arg VITE_ASSET_BASE_URL=$(VITE_ASSET_BASE_URL) \
 	  --build-arg FRONTEND_PREBUILT=$(FRONTEND_PREBUILT) \
 	  --build-arg GO_BUILD_TAGS=$(GO_BUILD_TAGS) \
