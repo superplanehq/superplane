@@ -14,9 +14,15 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
+
+type linearOAuthProvider interface {
+	HandleOAuthCallback(core.HTTPRequestContext) bool
+	LoadWorkspaceMetadata(core.HTTPContext, core.IntegrationContext) error
+}
 
 func (s *Server) HandleLinearOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -76,38 +82,19 @@ func (s *Server) completeLinearOAuth(w http.ResponseWriter, r *http.Request, int
 }
 
 func (s *Server) finishClaimedLinearOAuth(w http.ResponseWriter, r *http.Request, db *gorm.DB, integration *models.Integration, state, claim string) {
-	provider, err := s.registry.GetIntegration("linear")
+	integrationProvider, err := s.registry.GetIntegration("linear")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	provider, ok := registry.UnwrapIntegration(integrationProvider).(linearOAuthProvider)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
 	response := httptest.NewRecorder()
-	// Bound the time that provider I/O can hold the integration lock.
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := models.LockActiveIntegration(tx, integration.OrganizationID, integration.ID)
-		if err != nil {
-			return err
-		}
-		if current.LinearOAuthClaim() != claim {
-			return gorm.ErrRecordNotFound
-		}
-		// Keep the expected state available to Linear only until this request returns.
-		current.Metadata.Data()["linearOAuthState"] = state
-		provider.HandleRequest(core.HTTPRequestContext{
-			Logger: logging.ForIntegration(*current), Request: r, Response: response,
-			BaseURL: s.BaseURL, OrganizationID: current.OrganizationID.String(),
-			HTTP:        integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContextInTransaction(tx)},
-			Integration: contexts.NewIntegrationContext(tx, nil, current, s.encryptor, s.registry, nil),
-		})
-		if response.Code >= http.StatusInternalServerError {
-			return errors.New("Linear OAuth callback failed")
-		}
-		current.ClearLinearOAuthAttempt()
-		_, err = current.UpdateCallbackState(tx)
-		return err
-	})
+	authorized, err := s.commitLinearOAuth(r, db, integration, state, claim, provider, response)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			http.NotFound(w, r)
@@ -117,6 +104,9 @@ func (s *Server) finishClaimedLinearOAuth(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Could not complete Linear authorization", http.StatusInternalServerError)
 		return
 	}
+	if authorized != nil {
+		s.loadLinearWorkspace(r.Context(), db, authorized, provider)
+	}
 	for name, values := range response.Header() {
 		for _, value := range values {
 			w.Header().Add(name, value)
@@ -124,4 +114,75 @@ func (s *Server) finishClaimedLinearOAuth(w http.ResponseWriter, r *http.Request
 	}
 	w.WriteHeader(response.Code)
 	_, _ = w.Write(response.Body.Bytes())
+}
+
+func (s *Server) commitLinearOAuth(r *http.Request, db *gorm.DB, integration *models.Integration, state, claim string, provider linearOAuthProvider, response *httptest.ResponseRecorder) (*models.Integration, error) {
+	// Bound the time that provider I/O can hold the integration lock.
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	var authorized *models.Integration
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := models.LockActiveIntegration(tx, integration.OrganizationID, integration.ID)
+		if err != nil {
+			return err
+		}
+		if current.LinearOAuthClaim() != claim {
+			return gorm.ErrRecordNotFound
+		}
+		// Keep the expected state available to Linear only until this request returns.
+		current.Metadata.Data()["linearOAuthState"] = state
+		exchanged := provider.HandleOAuthCallback(core.HTTPRequestContext{
+			Logger: logging.ForIntegration(*current), Request: r, Response: response,
+			BaseURL: s.BaseURL, OrganizationID: current.OrganizationID.String(),
+			HTTP:        integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContextInTransaction(tx)},
+			Integration: contexts.NewIntegrationContext(tx, nil, current, s.encryptor, s.registry, nil),
+		})
+		if response.Code >= http.StatusInternalServerError {
+			return errors.New("Linear OAuth callback failed")
+		}
+		current.ClearLinearOAuthAttempt()
+		if _, err := current.UpdateCallbackState(tx); err != nil || !exchanged {
+			return err
+		}
+		// Capture the committed version so a restart or sync can supersede this lookup.
+		authorized, err = models.FindIntegrationInTransaction(tx, current.OrganizationID, current.ID)
+		return err
+	})
+	return authorized, err
+}
+
+func (s *Server) loadLinearWorkspace(ctx context.Context, db *gorm.DB, authorized *models.Integration, provider linearOAuthProvider) {
+	lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	lookupDB := db.WithContext(lookupCtx)
+	workspace := contexts.NewIntegrationContext(lookupDB, nil, authorized, s.encryptor, s.registry, nil)
+	httpClient := integrationCallHTTP{ctx: lookupCtx, underlying: s.registry.HTTPContext()}
+	lookupErr := provider.LoadWorkspaceMetadata(httpClient, workspace)
+	logger := logging.ForIntegration(*authorized)
+	if lookupErr != nil {
+		logger.WithError(lookupErr).Warn("failed to load Linear workspace data after authorization")
+	}
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, err := models.LockActiveIntegration(tx, authorized.OrganizationID, authorized.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !current.UpdatedAt.Equal(*authorized.UpdatedAt) {
+			return nil
+		}
+		if lookupErr != nil {
+			workspace.Error("connected, but failed to load workspace data: " + lookupErr.Error())
+		} else {
+			workspace.Ready()
+		}
+		_, err = authorized.UpdateCallbackState(tx)
+		return err
+	})
+	if err != nil {
+		logger.WithError(err).Warn("failed to save Linear workspace data after authorization")
+	}
 }

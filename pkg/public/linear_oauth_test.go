@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -198,6 +199,22 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 
 			// The replay check runs while the first callback holds the row lock.
 			pool.SetMaxOpenConns(maxConnections)
+			provider.beforeWorkspaceLookup = func() error {
+				secrets, err := models.ListIntegrationSecrets(id)
+				if err != nil {
+					return err
+				}
+				if len(secrets) != 2 {
+					return fmt.Errorf("workspace lookup began before the token pair was committed")
+				}
+				if _, err := models.FindPendingRequestForIntegration(db, id); err != nil {
+					return fmt.Errorf("workspace lookup began before the resync was committed: %w", err)
+				}
+				if mode == "hosted" {
+					return context.DeadlineExceeded
+				}
+				return nil
+			}
 			result := make(chan *httptest.ResponseRecorder, 1)
 			go func() { result <- finish(callback, restarted, writerCookie) }()
 			t.Cleanup(func() { close(provider.release) })
@@ -217,10 +234,17 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			case <-time.After(5 * time.Second):
 				t.Fatal("callback did not finish")
 			}
-			require.Equal(t, int32(3), provider.calls.Load())
+			callbackCalls := int32(3)
 			completed := load()
-			require.Equal(t, models.IntegrationStateReady, completed.State)
-			require.Equal(t, "dummy-workspace", completed.Metadata.Data()["organizationId"])
+			if mode == "hosted" {
+				callbackCalls = 2
+				require.Equal(t, models.IntegrationStateError, completed.State)
+				require.Contains(t, completed.StateDescription, context.DeadlineExceeded.Error())
+			} else {
+				require.Equal(t, models.IntegrationStateReady, completed.State)
+				require.Equal(t, "dummy-workspace", completed.Metadata.Data()["organizationId"])
+			}
+			require.Equal(t, callbackCalls, provider.calls.Load())
 			require.Equal(t, http.StatusNotFound, finish(callback, restarted, writerCookie).Code)
 			secrets, err = models.ListIntegrationSecrets(id)
 			require.NoError(t, err)
@@ -244,10 +268,12 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			require.NoError(t, db.Create(&webhook).Error)
 			resync, err = models.FindPendingRequestForIntegration(db, id)
 			require.NoError(t, err)
+			require.WithinDuration(t, time.Now(), resync.RunAt, 2*time.Minute)
 			require.NoError(t, db.Model(resync).Update("run_at", due).Error)
 			require.NoError(t, worker.LockAndProcessRequest(*resync))
-			require.Equal(t, int32(5), provider.calls.Load())
+			require.Equal(t, callbackCalls+2, provider.calls.Load())
 			require.Equal(t, models.IntegrationStateReady, load().State)
+			require.Equal(t, "dummy-workspace", load().Metadata.Data()["organizationId"])
 			updatedWebhook, err := models.FindWebhookInTransaction(db, webhook.ID)
 			require.NoError(t, err)
 			require.Equal(t, models.WebhookStatePending, updatedWebhook.State)
@@ -262,9 +288,10 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 
 type offlineLinearOAuth struct {
 	linear.Linear
-	calls      atomic.Int32
-	exchanging chan struct{}
-	release    chan struct{}
+	calls                 atomic.Int32
+	exchanging            chan struct{}
+	release               chan struct{}
+	beforeWorkspaceLookup func() error
 }
 
 func (l *offlineLinearOAuth) Sync(ctx core.SyncContext) error {
@@ -275,6 +302,15 @@ func (l *offlineLinearOAuth) Sync(ctx core.SyncContext) error {
 func (l *offlineLinearOAuth) HandleRequest(ctx core.HTTPRequestContext) {
 	ctx.HTTP = l
 	l.Linear.HandleRequest(ctx)
+}
+
+func (l *offlineLinearOAuth) HandleOAuthCallback(ctx core.HTTPRequestContext) bool {
+	ctx.HTTP = l
+	return l.Linear.HandleOAuthCallback(ctx)
+}
+
+func (l *offlineLinearOAuth) LoadWorkspaceMetadata(_ core.HTTPContext, integration core.IntegrationContext) error {
+	return l.Linear.LoadWorkspaceMetadata(l, integration)
 }
 
 func (l *offlineLinearOAuth) Do(req *http.Request) (*http.Response, error) {
@@ -293,6 +329,12 @@ func (l *offlineLinearOAuth) Do(req *http.Request) (*http.Response, error) {
 		}
 		body = `{"access_token":"dummy-access","refresh_token":"dummy-refresh","token_type":"Bearer","expires_in":86399}`
 	case linear.APIURL:
+		if check := l.beforeWorkspaceLookup; check != nil {
+			l.beforeWorkspaceLookup = nil
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
 		query, err := io.ReadAll(req.Body)
 		if err != nil {
 			return nil, err
