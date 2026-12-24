@@ -9,15 +9,19 @@ export function StageRunDialogs() {
   const returnFocus = useRef<HTMLElement | null>(null);
   const board = useStageRuns();
   const [params, setParams] = useSearchParams();
-  const runId = params.get("stageRun");
+  const exactRunId = params.get("stageRunExact");
+  const runId = exactRunId || params.get("stageRun");
   const stageKey = params.get("stageHistory");
   if (!board) return null;
   const close = () =>
     setParams((current) => {
       const next = new URLSearchParams(current);
-      if (runId) next.delete("stageRun");
-      else
+      if (runId) {
+        next.delete("stageRunExact");
+        next.delete("stageRun");
+      } else {
         for (const key of ["stageHistory", "stageRunStatus", "stageRunAutomation", "stageRunSearch"]) next.delete(key);
+      }
       return next;
     });
   return (
@@ -44,7 +48,7 @@ export function StageRunDialogs() {
       >
         <DialogTitle className="sr-only">{runId ? "Automation run" : "Run history"}</DialogTitle>
         {runId ? (
-          <StageRunSummary key={runId} runId={runId} />
+          <StageRunSummary key={runId} runId={runId} exactRun={Boolean(exactRunId)} />
         ) : stageKey ? (
           <StageRunHistory key={stageKey} stageKey={stageKey} />
         ) : null}

@@ -62,16 +62,14 @@ func TestWorkspaceRunList(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
-				case "/api/v1/factories/DEMO":
-					fmt.Fprintf(w, `{"factory":{"id":%q}}`, fixtureWorkspace)
-				case "/api/v1/factories/" + fixtureWorkspace + "/stage-runs":
+				case "/api/v1/factories/DEMO/stage-runs":
 					query := r.URL.Query()
 					queries <- query
 					id, next := "newer", "next-page"
 					if query.Get("cursor") == "next-page" {
 						id, next = "older", ""
 					}
-					fmt.Fprintf(w, `{"runs":[{"stageKey":"backlog","status":"failed","run":{"id":%q,"canvasId":"automation-1","createdAt":"2026-01-15T10:00:00Z"}}],"totalCount":2,"nextCursor":%q}`, id, next)
+					fmt.Fprintf(w, `{"workspaceId":%q,"runs":[{"stageKey":"backlog","status":"failed","run":{"id":%q,"canvasId":"automation-1","createdAt":"2026-01-15T10:00:00Z"}}],"totalCount":2,"nextCursor":%q}`, fixtureWorkspace, id, next)
 				default:
 					t.Errorf("unexpected request: %s", r.URL)
 					http.NotFound(w, r)
@@ -98,6 +96,7 @@ func TestWorkspaceRunList(t *testing.T) {
 			require.Contains(t, stdout, "2026-01-15T10:00:00Z")
 			require.Len(t, queries, 1)
 			query := <-queries
+			require.Equal(t, "true", query.Get("workspaceHistory"))
 			require.Equal(t, "backlog", query.Get("stageKey"))
 			require.Equal(t, "failed", query.Get("status"))
 			require.Equal(t, "1", query.Get("limit"))
@@ -105,7 +104,9 @@ func TestWorkspaceRunList(t *testing.T) {
 			require.NoError(t, err)
 			require.WithinDuration(t, started.Add(-2*time.Hour), since, 2*time.Second)
 			if format == "json" {
-				require.True(t, json.Valid([]byte(stdout)))
+				var result struct{ WorkspaceID string }
+				require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+				require.Equal(t, fixtureWorkspace, result.WorkspaceID)
 			}
 		})
 	}
@@ -113,20 +114,22 @@ func TestWorkspaceRunList(t *testing.T) {
 
 func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/factories/"+fixtureWorkspace+"/stage-runs/"+fixtureRun, r.URL.Path)
+		assert.Equal(t, "/api/v1/factories/DEMO/stage-runs/"+fixtureRun, r.URL.Path)
 		assert.Equal(t, "true", r.URL.Query().Get("includeTrace"))
 		assert.Equal(t, "true", r.URL.Query().Get("includeQueued"))
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
 			"run":{"status":"failed","stageKey":"verify","run":{"id":%q,"canvasId":"automation-1",
 			"createdAt":"2026-01-15T10:00:00Z","rootEvent":{"id":"root-event","data":{"input":"payload"}},"queueItems":[{"id":"waiting-step"}],
-			"executions":[{"id":"e2","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-15T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_PASSED","outputChannels":["failed"],"resultReason":"RESULT_REASON_ERROR","resultMessage":"Tests failed"},
+			"executions":[{"id":"e2","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_PASSED","outputChannels":["failed"]},
 			{"id":"early","nodeId":"setup","createdAt":"2026-01-15T10:00:01Z"},
-			{"id":"e1","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","result":"RESULT_PASSED"}]}},
-			"trace":{"organizationId":"org-1","workspaceId":%q,"taskIds":["task-1"],"attempts":[{"executionId":"e2","runnerTaskId":"runner-task-1","runnerId":"runner-1","fleetId":"fleet-1"}]}}`, fixtureRun, fixtureWorkspace)
+			{"id":"e1","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_FAILED","resultMessage":"Native error"}]}},
+			"trace":{"organizationId":"org-1","workspaceId":%q,"taskIds":["task-1"],"attempts":[{"executionId":"e2","runnerTaskId":"runner-task-1","runnerId":"runner-1","fleetId":"fleet-1","finishedAt":"2026-01-15T10:00:05Z","failureMessage":"Tests failed"}]}}`, fixtureRun, fixtureWorkspace)
 	}))
 	defer server.Close()
-	target := savedRunTarget{testing: t, workspace: fixtureWorkspace, automation: "canvas-001"}
+	target := savedRunTarget{testing: t, workspace: "DEMO", automation: "canvas-001"}
+	_, err := executeRuns(t, server, target, "describe", fixtureRun, "--attempts", "--automation", "different-automation")
+	require.ErrorContains(t, err, "does not belong to automation")
 	for _, command := range []struct {
 		name string
 		args []string
@@ -146,8 +149,11 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			var result workspaceRunDetail
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
 			require.Len(t, result.Attempts, 3)
+			require.Equal(t, fixtureWorkspace, result.WorkspaceID)
 			require.Equal(t, "early", result.Attempts[0].ExecutionID)
 			require.Equal(t, "e1", result.Attempts[1].ExecutionID)
+			require.Equal(t, "Native error", result.Attempts[1].FailureMessage)
+			require.Empty(t, result.Attempts[1].Duration)
 			failed := result.Attempts[2]
 			require.Equal(t, "e2", failed.ExecutionID)
 			require.Equal(t, 2, failed.Attempt)
@@ -162,7 +168,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 				require.NotContains(t, stdout, "payload")
 			}
 			if command.name == "trace" {
-				require.Contains(t, result.Link, "?stageRun="+fixtureRun)
+				require.Contains(t, result.Link, "/workspaces/"+fixtureWorkspace+"?stageRunExact="+fixtureRun)
 			}
 		})
 	}

@@ -19,9 +19,9 @@ import {
 } from "../../lib/stageRunPresentation";
 import type { FactoriesFactoryStageRun, SuperplaneComponentsNode } from "@/api-client";
 
-export function StageRunSummary({ runId }: { runId: string }) {
+export function StageRunSummary({ runId, exactRun }: { runId: string; exactRun: boolean }) {
   const board = useStageRuns()!;
-  const query = useFactoryStageRun(board.organizationId, board.factoryId, runId);
+  const query = useFactoryStageRun(board.organizationId, board.factoryId, runId, exactRun);
   const run = query.data;
   const version = useCanvasVersion(board.organizationId, run?.run?.canvasId ?? "", run?.run?.versionId ?? "");
   if (query.isPending)

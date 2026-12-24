@@ -49,8 +49,16 @@ func TaskLink(workspaceLink, number string) string {
 }
 
 func StageRunLink(workspaceLink, runID string) string {
+	return stageRunLink(workspaceLink, runID, "stageRun")
+}
+
+func ExactStageRunLink(workspaceLink, runID string) string {
+	return stageRunLink(workspaceLink, runID, "stageRunExact")
+}
+
+func stageRunLink(workspaceLink, runID, param string) string {
 	if workspaceLink == "" || runID == "" {
 		return ""
 	}
-	return workspaceLink + "?" + url.Values{"stageRun": {runID}}.Encode()
+	return workspaceLink + "?" + url.Values{param: {runID}}.Encode()
 }

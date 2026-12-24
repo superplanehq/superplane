@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"cmp"
 	"errors"
 
 	"github.com/google/uuid"
@@ -70,18 +71,37 @@ func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, 
 	for _, ref := range refs {
 		components[ref.Id] = ref.ComponentName
 	}
+	runnerExecutions := make([]uuid.UUID, 0, len(executions))
+	attemptsByID := make(map[uuid.UUID]*pb.FactoryStageRunAttempt, len(executions))
 	for _, execution := range executions {
 		attempt := &pb.FactoryStageRunAttempt{ExecutionId: execution.ID.String()}
 		if execution.CancelledAt != nil {
 			attempt.CancelledAt = timestamppb.New(*execution.CancelledAt)
 		}
-		component := components[attempt.ExecutionId]
-		if access.Fleets && (component == "" || runner.IsRunnerComponent(component)) {
-			if err := attachAttemptRunnerIDs(db, factory.OrganizationID, execution, attempt); err != nil {
-				return nil, err
+		component := cmp.Or(execution.FrozenComponentName(), components[attempt.ExecutionId])
+		if component == "" || runner.IsRunnerComponent(component) {
+			if execution.State == models.CanvasNodeExecutionStateFinished {
+				runnerExecutions = append(runnerExecutions, execution.ID)
+				attemptsByID[execution.ID] = attempt
+			}
+			if access.Fleets {
+				if err := attachAttemptRunnerIDs(db, factory.OrganizationID, execution, attempt); err != nil {
+					return nil, err
+				}
 			}
 		}
 		trace.Attempts = append(trace.Attempts, attempt)
+	}
+	outputs, err := models.ListRunnerCompletionOutputs(db, run.WorkflowID, runnerExecutions)
+	if err != nil {
+		return nil, err
+	}
+	for _, output := range outputs {
+		attempt := attemptsByID[output.ExecutionID]
+		attempt.FailureMessage = output.FailureMessage
+		if output.CreatedAt != nil {
+			attempt.FinishedAt = timestamppb.New(*output.CreatedAt)
+		}
 	}
 	return trace, nil
 }
@@ -122,7 +142,7 @@ func attachAttemptRunnerIDs(db *gorm.DB, organizationID uuid.UUID, execution mod
 	}
 	// The organization runner endpoints only expose runners in its managed fleets.
 	if fleet.ScopeType == models.RunnerFleetScopeOrganization && fleet.ScopeID != nil && *fleet.ScopeID == organizationID {
-		attempt.FleetId = task.FleetID.String()
+		attempt.FleetId = fleet.Slug
 		if task.RunnerID != nil {
 			attempt.RunnerId = task.RunnerID.String()
 		}

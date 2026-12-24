@@ -72,17 +72,18 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 	if err != nil {
 		return fmt.Errorf("run or queue item ID must be a UUID")
 	}
-	workspaceID, err := workspaces.FindWorkspaceID(ctx, ref)
+	response, err := workspaces.TraceStageRun(ctx, ref, id.String())
 	if err != nil {
 		return err
 	}
-	response, err := workspaces.TraceStageRun(ctx, workspaceID, id.String())
-	if err != nil {
-		return err
+	detail := projectWorkspaceRun(ref, response)
+	if c.AppID != nil {
+		if automationID := strings.TrimSpace(*c.AppID); automationID != "" && !strings.EqualFold(automationID, detail.AutomationID) {
+			return fmt.Errorf("run or queue item %q does not belong to automation %q", id, automationID)
+		}
 	}
-	detail := projectWorkspaceRun(workspaceID, response)
 	if c.trace && detail.ID != "" && detail.OrganizationID != "" {
-		detail.Link = workspaces.StageRunLink(workspaces.WorkspaceLinkForOrganization(ctx, detail.OrganizationID, workspaceID), detail.ID)
+		detail.Link = workspaces.ExactStageRunLink(workspaces.WorkspaceLinkForOrganization(ctx, detail.OrganizationID, detail.WorkspaceID), detail.ID)
 	}
 	if c.full && detail.ID != "" {
 		stage := response.GetRun()
@@ -149,15 +150,16 @@ func projectRunAttempts(executions []openapi_client.CanvasesCanvasNodeExecutionR
 			State: formatExecutionState(execution.GetState()), Result: result,
 			CreatedAt: formatTimestamp(created), UpdatedAt: formatTimestamp(updated), CancelledAt: formatTimestamp(cancelled),
 		}
-		if attempt.State == "Finished" && !created.IsZero() && !updated.Before(created) {
-			attempt.Duration = updated.Sub(created).String()
+		finished := correlation.GetFinishedAt()
+		if attempt.State == "Finished" && !created.IsZero() && !finished.IsZero() && !finished.Before(created) {
+			attempt.Duration = finished.Sub(created).String()
 		}
 		if result == "Failed" {
 			reason := strings.TrimPrefix(string(execution.GetResultReason()), "RESULT_REASON_")
 			if reason != "OK" {
 				attempt.FailureReason = strings.ToLower(reason)
 			}
-			attempt.FailureMessage = execution.GetResultMessage()
+			attempt.FailureMessage = cmp.Or(execution.GetResultMessage(), correlation.GetFailureMessage())
 		}
 		for _, child := range execution.GetRuns() {
 			attempt.ChildRunIDs = append(attempt.ChildRunIDs, child.GetId())

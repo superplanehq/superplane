@@ -39,7 +39,7 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 	if limit <= 0 {
 		limit = 50
 	}
-	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit, WorkOrderID: workOrderID, TaskHistory: req.TaskHistory}
+	filters := models.FactoryStageRunFilters{FactoryID: factory.ID, LineID: req.LineId, StageKey: req.StageKey, AutomationID: req.AutomationId, Status: req.Status, Search: strings.TrimSpace(req.Search), Cursor: req.Cursor, Limit: limit, WorkOrderID: workOrderID, TaskHistory: req.TaskHistory, WorkspaceHistory: req.WorkspaceHistory}
 	if req.Since != nil {
 		if err := req.Since.CheckValid(); err != nil {
 			return nil, factoryErrorToStatus(invalidArgument("invalid since timestamp"), "failed to list stage runs")
@@ -72,7 +72,7 @@ func ListFactoryStageRuns(ctx context.Context, organizationID string, req *pb.Li
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage automations")
 	}
-	response := &pb.ListFactoryStageRunsResponse{Runs: serialized, TotalCount: uint32(count), NextCursor: cursor}
+	response := &pb.ListFactoryStageRunsResponse{Runs: serialized, TotalCount: uint32(count), NextCursor: cursor, WorkspaceId: factory.ID.String()}
 	for _, automation := range automations {
 		response.Automations = append(response.Automations, &pb.FactoryStageRunAutomation{Id: automation.ID.String(), Name: automation.Name})
 	}
@@ -136,7 +136,7 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 			return nil, factoryErrorToStatus(err, "failed to load queued automation")
 		}
 	}
-	run, err := findStageRun(db, factory, id, req.IncludeTrace)
+	run, err := findStageRun(db, factory, id, req.IncludeTrace || req.ExactRun)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage run")
 	}

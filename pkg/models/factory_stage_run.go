@@ -54,10 +54,11 @@ type FactoryStageRunFilters struct {
 	Cursor       string
 	Limit        int
 	// By default the task timeline excludes line steps and planning sessions.
-	WorkOrderID uuid.UUID
-	TaskHistory bool
-	Since       time.Time
-	Before      time.Time
+	WorkOrderID      uuid.UUID
+	TaskHistory      bool
+	WorkspaceHistory bool
+	Since            time.Time
+	Before           time.Time
 }
 
 type FactoryStageActiveRun struct {
@@ -388,7 +389,7 @@ func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRun
 }
 
 func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
-	query := factoryRunScope(tx, filters.FactoryID, filters.TaskHistory)
+	query := factoryRunScope(tx, filters.FactoryID, filters.WorkspaceHistory || filters.TaskHistory)
 	if filters.LineID != "" {
 		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
 	}
@@ -400,8 +401,7 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 	}
 	if filters.WorkOrderID != uuid.Nil {
 		if filters.TaskHistory {
-			links := factoryStageRunTaskLinks(tx, filters.FactoryID, filters.WorkOrderID, uuid.Nil)
-			query = query.Where("factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links)", filters.WorkOrderID.String(), links)
+			query = query.Where("id IN (?)", factoryStageTaskRunTree(tx, filters.FactoryID, filters.WorkOrderID))
 		} else {
 			query = query.
 				Where("(factory_context->>'workOrderId' = ? OR EXISTS (SELECT 1 FROM factory_work_order_attached_runs a WHERE a.run_id = workflow_runs.id AND a.work_order_id = ?))", filters.WorkOrderID.String(), filters.WorkOrderID).
@@ -433,6 +433,22 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
 	}
 	return query
+}
+
+func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
+	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context")
+	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID, uuid.Nil)
+	// Traverse before applying display filters. UNION deduplicates both direct
+	// links and descendants, including rows that qualify in both ways.
+	return tx.Raw(`
+		WITH RECURSIVE scoped_runs AS NOT MATERIALIZED (?), task_runs AS (
+			SELECT id FROM scoped_runs
+			WHERE factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links)
+			UNION
+			SELECT child.id FROM scoped_runs child
+			JOIN task_runs parent ON child.parent_run_id = parent.id
+		)
+		SELECT id FROM task_runs`, scope, workOrderID.String(), links)
 }
 
 func factoryRunScope(tx *gorm.DB, factoryID uuid.UUID, includeHistorical bool) *gorm.DB {

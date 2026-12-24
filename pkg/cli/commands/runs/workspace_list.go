@@ -39,11 +39,8 @@ func (c *ListRunsCommand) listWorkspace(ctx core.CommandContext) error {
 	if c.Limit != nil && *c.Limit <= 0 {
 		return fmt.Errorf("--limit must be positive")
 	}
-	workspaceID, err := workspaces.FindWorkspaceID(ctx, ref)
-	if err != nil {
-		return err
-	}
-	request := ctx.API.FactoriesAPI.FactoriesListFactoryStageRuns(ctx.Context, workspaceID)
+	workspaceID := ref
+	request := ctx.API.FactoriesAPI.FactoriesListFactoryStageRuns(ctx.Context, ref).WorkspaceHistory(true)
 	if c.task != "" {
 		request = request.WorkOrderId(c.task).TaskHistory(true)
 	}
@@ -80,6 +77,9 @@ func (c *ListRunsCommand) listWorkspace(ctx core.CommandContext) error {
 			return err
 		}
 		rows = append(rows, response.GetRuns()...)
+		if id := response.GetWorkspaceId(); id != "" {
+			workspaceID = id
+		}
 		totalCount = response.GetTotalCount()
 		cursor = response.GetNextCursor()
 		if !c.all || cursor == "" {
