@@ -50,7 +50,7 @@ func ensureTaskChatCanvas(ctx context.Context, deps IntakeDependencies, tx *gorm
 		}
 	}
 	agent := assistantAgent(tx, factoryModel)
-	doc := buildTaskChatCanvas(agent, factoryModel.AssistantConfig().Instructions, resolveVCSInstallationName(tx, factoryModel))
+	doc := buildTaskChatCanvas(agent, factoryModel.AssistantConfig(), resolveVCSInstallationName(tx, factoryModel))
 	nodes, edges, err := doc.Parse(deps.Registry, factoryModel.OrganizationID.String())
 	if err != nil {
 		return uuid.Nil, err
@@ -102,9 +102,6 @@ func assistantAgent(tx *gorm.DB, factoryModel *models.Factory) *intakeAgent {
 		base = fillCustomProviderModel(tx, factoryModel, intakeAgentFromInstallations(tx, factoryModel))
 		if base == nil {
 			base = &intakeAgent{Component: models.SuperPlaneRunnerComponent}
-		}
-		if component == "" {
-			return base
 		}
 	}
 	if component == "" {
@@ -170,16 +167,17 @@ func assistantComponent(agent string) string {
 
 const automationspecHarnessClaude = "claude-code"
 
-func buildTaskChatCanvas(agent *intakeAgent, instructions, vcsName string) *yaml.Canvas {
+func buildTaskChatCanvas(agent *intakeAgent, assistant models.FactoryAssistantConfig, vcsName string) *yaml.Canvas {
 	prompt := "You are the assistant for this task. Explain results and direct work across the workspace automations. " +
 		"Nothing on the task should surprise the user. When the next action is evident, do it and show it. When it is not, explain it and ask. " +
 		"Use the task chat tools. Do not change artifacts, checks, or pull requests yourself. Automations do that work. " +
 		"Your final reply is posted to the task chat for you. Use post_message only for a short progress note while you work. Do not post your final reply with post_message. " +
 		"Start or offer only automations with can_run true. To change code on the task's open pull request, start Implement with the new context in instructions and the pull request in revision."
-	if extra := strings.TrimSpace(instructions); extra != "" {
+	if extra := strings.TrimSpace(assistant.Instructions); extra != "" {
 		prompt += "\n\nWorkspace instructions:\n" + extra
 	}
 	configuration := intakeRunnerConfiguration(agent, vcsName)
+	configuration[models.AutomationRequestedModelKey] = strings.TrimSpace(assistant.Model)
 	configuration["steps"] = []any{
 		map[string]any{
 			"name":   "Assist",
@@ -215,7 +213,7 @@ func buildTaskChatCanvas(agent *intakeAgent, instructions, vcsName string) *yaml
 // A saved canvas is not left on the configuration from the first run.
 func refreshTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, canvas *models.Canvas) error {
 	agent := assistantAgent(tx, factoryModel)
-	doc := buildTaskChatCanvas(agent, factoryModel.AssistantConfig().Instructions, resolveVCSInstallationName(tx, factoryModel))
+	doc := buildTaskChatCanvas(agent, factoryModel.AssistantConfig(), resolveVCSInstallationName(tx, factoryModel))
 	desired := agentSettingsNode(agent, doc.Spec.Nodes[1].Configuration)
 	node := &models.CanvasNode{}
 	err := tx.Where("workflow_id = ? AND node_id = ?", canvas.ID, taskChatAgentNodeID).First(node).Error
@@ -254,6 +252,7 @@ func assistantNodeCurrent(node *models.CanvasNode, desired yaml.Node) bool {
 	current := node.Configuration.Data()
 	return assistantPrompt(current) == assistantPrompt(desired.Configuration) &&
 		assistantConfigString(current, "model") == assistantConfigString(desired.Configuration, "model") &&
+		assistantConfigJSON(current, models.AutomationRequestedModelKey) == assistantConfigJSON(desired.Configuration, models.AutomationRequestedModelKey) &&
 		assistantConfigJSON(current, "credentials") == assistantConfigJSON(desired.Configuration, "credentials") &&
 		assistantConfigJSON(current, "environmentFrom") == assistantConfigJSON(desired.Configuration, "environmentFrom") &&
 		assistantConfigString(current, "llmProvider") == assistantConfigString(desired.Configuration, "llmProvider")

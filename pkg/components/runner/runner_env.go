@@ -129,8 +129,12 @@ func resolveRunnerScope(
 		}
 	}
 	if restrictedTask {
-		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeOwnerWrite, ScopeTasksRead,
-			ScopeChecksRead, ScopeChecksWrite, ScopeArtifactsRead, ScopeArtifactsWrite, ScopeChatAsk, ScopeChatPost}
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead,
+			ScopeChecksRead, ScopeChecksWrite, ScopeArtifactsRead, ScopeArtifactsWrite, ScopeChatAsk}
+		if !UsesCodexSubscription(environment) {
+			// The Codex lease already has an owner. Chat posts can fall back to generic redaction.
+			scope.Scopes = append(scope.Scopes, ScopeOwnerWrite, ScopeChatPost)
+		}
 	} else if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
 		// Keep writes on the publication endpoints that redact subscription credentials.
 		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}

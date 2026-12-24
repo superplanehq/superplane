@@ -73,7 +73,7 @@ type runnerArtifactTarget struct {
 	load            func(db *gorm.DB) (*runnerArtifactContext, error)
 }
 
-func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, target *runnerArtifactTarget) (func(string) string, bool) {
+func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, target *runnerArtifactTarget, kind publicationKind) (func(string) string, bool) {
 	taskID := target.RunnerTaskID
 	if taskID == uuid.Nil {
 		// Legacy tokens identify the execution, not its runner task.
@@ -89,7 +89,7 @@ func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, 
 	}
 	redact := s.loadRunnerRedactor(r, &runneraction.RunnerScope{
 		RunnerTaskID: taskID, OrganizationID: target.OrganizationID,
-	}, runnerPublication)
+	}, kind)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
 		return nil, false
@@ -138,7 +138,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
 		return
 	}
-	redact, ok := s.runnerArtifactRedactor(w, r, scope)
+	redact, ok := s.runnerArtifactRedactor(w, r, scope, binaryArtifactPublication)
 	if !ok {
 		return
 	}
@@ -441,7 +441,7 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Invalid link", http.StatusBadRequest)
 		return
 	}
-	redact, ok := s.runnerArtifactRedactor(w, r, scope)
+	redact, ok := s.runnerArtifactRedactor(w, r, scope, runnerPublication)
 	if !ok {
 		return
 	}
@@ -546,7 +546,7 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		http.Error(w, "Invalid markdown", http.StatusBadRequest)
 		return
 	}
-	redact, ok := s.runnerArtifactRedactor(w, r, scope)
+	redact, ok := s.runnerArtifactRedactor(w, r, scope, runnerPublication)
 	if !ok {
 		return
 	}
@@ -617,7 +617,7 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	if err := messages.PublishFactoryWorkOrderUpdated(scope.FactoryID.String(), scope.WorkOrderID.String(), reason); err != nil {
 		log.WithError(err).Warn("failed to publish runner markdown artifact update")
 	}
-	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() && specWriteNotifies(db, artifactContext.Order, storedKey, scope.CanvasRunID, created) {
+	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() && specWriteNotifies(db, artifact, scope.CanvasRunID, created) {
 		messages.PublishTaskChatPlanReady(db, artifactContext.Order, scope.CanvasRunID)
 	}
 	logger.WithField("artifact_id", artifact.ID).Info("stored runner markdown artifact")
@@ -678,15 +678,22 @@ func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey
 		if err := models.LockFactoryWorkOrder(tx, order.ID); err != nil {
 			return err
 		}
+		if storedKey == models.PlanningSpecArtifactKey+":"+order.ID.String() {
+			existing, err := order.FindPlanningSpecArtifact(tx)
+			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
+				return err
+			}
+			if existing != nil {
+				storedKey = *existing.Key
+				params.Key = storedKey
+			}
+			params = params.AsPublishedPlan()
+		}
 		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
 		if checkErr != nil {
 			conflict = found
 			version = current
 			return checkErr
-		}
-		if storedKey == models.PlanningSpecArtifactKey+":"+order.ID.String() {
-			// The runner redactor already cleaned the plan, so readers can show it.
-			params = params.AsPublishedPlan()
 		}
 		var upsertErr error
 		artifact, created, upsertErr = order.UpsertArtifact(tx, params)
@@ -710,13 +717,9 @@ func writeArtifactVersionConflict(w http.ResponseWriter, artifact *models.Factor
 
 // specWriteNotifies is true for the first plan and for a plan written by
 // another run. A second write in the same run does not notify again.
-func specWriteNotifies(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, runID uuid.UUID, created bool) bool {
-	if created || order == nil {
-		return created
-	}
-	artifact, err := order.FindArtifactByKey(tx, storedKey)
-	if err != nil {
-		return false
+func specWriteNotifies(tx *gorm.DB, artifact *models.FactoryWorkOrderArtifact, runID uuid.UUID, created bool) bool {
+	if created {
+		return true
 	}
 	var versions []models.FactoryWorkOrderArtifactVersion
 	if err := tx.Where("artifact_id = ?", artifact.ID).Order("version DESC").Limit(2).Find(&versions).Error; err != nil || len(versions) < 2 {

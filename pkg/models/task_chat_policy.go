@@ -34,6 +34,7 @@ type TaskChatSideEffects struct {
 	ToStage                  string   `json:"to_stage,omitempty"`
 	ToStageName              string   `json:"to_stage_name,omitempty"`
 	CancelsRunIDs            []string `json:"cancels_run_ids,omitempty"`
+	CancelsQueueItemIDs      []string `json:"cancels_queue_item_ids,omitempty"`
 	EntryAutomationIDs       []string `json:"entry_automation_ids,omitempty"`
 	LeaveAutomationIDs       []string `json:"leave_automation_ids,omitempty"`
 	AutoAdvanceStage         string   `json:"auto_advance_stage,omitempty"`
@@ -42,6 +43,10 @@ type TaskChatSideEffects struct {
 	AutoAdvanceCloses        bool     `json:"auto_advance_closes,omitempty"`
 	PullRequest              string   `json:"pull_request,omitempty"`
 	Branch                   string   `json:"branch,omitempty"`
+}
+
+func (effects TaskChatSideEffects) CancelsWork() bool {
+	return len(effects.CancelsRunIDs) > 0 || len(effects.CancelsQueueItemIDs) > 0
 }
 
 // TaskChatActionProposal is the structured input to classification.
@@ -109,7 +114,7 @@ func normalizeTaskChatConfirm(value string) string {
 }
 
 func taskChatImmediateExtraEffects(effects TaskChatSideEffects) bool {
-	return len(effects.CancelsRunIDs) > 0 || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0 ||
+	return effects.CancelsWork() || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0 ||
 		len(effects.AutoAdvanceAutomationIDs) > 0 || effects.AutoAdvanceStage != ""
 }
 

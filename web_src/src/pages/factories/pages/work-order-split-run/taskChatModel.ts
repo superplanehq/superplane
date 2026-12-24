@@ -48,6 +48,7 @@ export function mergeNewestTaskChatPage(
   const fresh = newest.messages ?? [];
   if (!current?.messages?.length || fresh.length === 0) return newest;
   const freshIds = new Set(fresh.map((message) => message.id).filter(Boolean));
+  const refreshed = new Map(newest.refreshedMessages?.map((message) => [message.id, message]));
   const oldestFresh = fresh.reduce((oldest, message) => {
     const sequence = Number(message.sequence ?? 0);
     return sequence > 0 && sequence < oldest ? sequence : oldest;
@@ -56,7 +57,12 @@ export function mergeNewestTaskChatPage(
     const sequence = Number(message.sequence ?? 0);
     return Boolean(message.id) && !freshIds.has(message.id) && sequence > 0 && sequence < oldestFresh;
   });
-  return { ...newest, messages: [...kept, ...fresh] };
+  return { ...newest, messages: [...kept, ...fresh].map((message) => refreshed.get(message.id) ?? message) };
+}
+
+export function taskChatCardCanChange(message: FactoriesTaskChatMessage): boolean {
+  const action = taskChatActionCard(message);
+  return taskChatMessagePending(message) !== null || action?.state === "queued" || action?.state === "running";
 }
 
 export function parseTaskChatData(dataJson?: string): Record<string, unknown> {
@@ -309,6 +315,8 @@ function sideEffectMoveLines(effects: Record<string, unknown>): string[] {
   if (from && to && from !== to) lines.push(`Move from ${from} to ${to}`);
   const cancels = stringList(effects.cancels_run_ids);
   if (cancels.length > 0) lines.push(`Stop ${cancels.length} open run${cancels.length === 1 ? "" : "s"}`);
+  const queued = stringList(effects.cancels_queue_item_ids);
+  if (queued.length > 0) lines.push(`Cancel ${queued.length} queued automation${queued.length === 1 ? "" : "s"}`);
   const entry = namedOrCount(effects, "entry_automation_names", "entry_automation_ids");
   if (entry) lines.push(`Start ${entry} when the task enters the stage`);
   const leave = namedOrCount(effects, "leave_automation_names", "leave_automation_ids");

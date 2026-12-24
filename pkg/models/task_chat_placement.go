@@ -75,11 +75,9 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 	from := placementCurrentStage(o, dispatch, stages)
 	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key, ToStageName: stage.Name}
 	if from != stage.Key {
-		cancels, err := openRunIDs(tx, dispatch)
-		if err != nil {
+		if err := previewPlacementCancellation(tx, dispatch, &effects); err != nil {
 			return nil, err
 		}
-		effects.CancelsRunIDs = cancels
 		for _, step := range steps {
 			if step.StageKey == stage.Key && step.StartMode != "manual" {
 				effects.EntryAutomationIDs = append(effects.EntryAutomationIDs, step.AppID.String())
@@ -320,11 +318,12 @@ func (o *FactoryWorkOrder) planTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*tas
 		plan.StartCanvas = stage.Kind != FactoryLineStageDone
 	}
 	plan.From = placementCurrentStage(o, dispatch, stages)
-	cancels, err := openRunIDs(tx, dispatch)
-	if err != nil {
-		return nil, err
+	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps)
+	if plan.Stage.Key != "" && plan.From != plan.Stage.Key {
+		if err := previewPlacementCancellation(tx, dispatch, &plan.Effects); err != nil {
+			return nil, err
+		}
 	}
-	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps, cancels)
 	return plan, nil
 }
 
@@ -405,35 +404,30 @@ func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLi
 	return ""
 }
 
-func openRunIDs(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]string, error) {
+func previewPlacementCancellation(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, effects *TaskChatSideEffects) error {
 	if dispatch == nil {
-		return nil, nil
+		return nil
 	}
 	var executions []FactoryWorkOrderExecution
 	if err := tx.Where("line_dispatch_id = ? AND status IN ?", dispatch.ID, []string{FactoryWorkOrderExecutionStatusPending, FactoryWorkOrderExecutionStatusRunning}).
-		Order("run_id ASC").
 		Find(&executions).Error; err != nil {
-		return nil, err
+		return err
 	}
-	ids := make([]string, 0, len(executions))
 	for _, execution := range executions {
 		if execution.RunID != nil {
-			ids = append(ids, execution.RunID.String())
+			effects.CancelsRunIDs = append(effects.CancelsRunIDs, execution.RunID.String())
 		}
 	}
-	slices.Sort(ids)
-	return ids, nil
+	slices.Sort(effects.CancelsRunIDs)
+	return dispatch.queuedSteps(tx, 0, len(dispatch.Steps)).Order("id").Pluck("id", &effects.CancelsQueueItemIDs).Error
 }
 
-func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep, cancels []string) TaskChatSideEffects {
+func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLineStage, steps []FactoryLineStep) TaskChatSideEffects {
 	effects := TaskChatSideEffects{
 		FromStage:     from,
 		FromStageName: stageNameByKey(stages, from),
 		ToStage:       stage.Key,
 		ToStageName:   stage.Name,
-	}
-	if from != "" && from != stage.Key {
-		effects.CancelsRunIDs = cancels
 	}
 	landed, ids, closes := walkAutoAdvance(stages, steps, stage)
 	if landed.Key == "" || landed.Key == stage.Key {

@@ -104,7 +104,7 @@ func TestInjectSubscriptionCredentialsPreservesPlanningEnvironment(t *testing.T)
 		{Name: runner.EnvSuperplaneRunToken, Value: "planning-token"},
 		{Name: envOpenAIAPIKey, Value: "api-key"},
 		{Name: envOpenAIBaseURL, Value: "https://api.example.com"},
-	}, uuid.New(), 60, "gpt-5.4")
+	}, uuid.New(), 60, "gpt-5.4", true)
 	require.NoError(t, err)
 
 	values := map[string]string{}

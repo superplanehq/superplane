@@ -4399,12 +4399,16 @@ message TaskChat {
   // streams the assistant activity from them. Empty when the assistant is idle.
   string assistant_canvas_id = 10;
   string assistant_execution_id = 11;
+  // Updated cards outside the message page. Merge these into loaded history by ID.
+  repeated TaskChatMessage refreshed_messages = 12;
 }
 
 message GetTaskChatRequest {
   string factory_id = 1;
   string work_order_id = 2;
   int64 before_sequence = 3;
+  // IDs of loaded cards that can still change.
+  repeated string refresh_message_ids = 4;
 }
 
 message GetTaskChatResponse { TaskChat chat = 1; }

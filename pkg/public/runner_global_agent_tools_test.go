@@ -19,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 )
@@ -163,6 +164,48 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, artifacts, 1)
 	assert.Equal(t, models.FactoryWorkOrderArtifactTypeMarkdown, artifacts[0].Type)
+}
+
+func TestRunnerRevisesTheSamePlanItRead(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{})
+	db := database.DB(t.Context())
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	legacy, err := order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: order.ID.String() + ":" + key,
+		Data: map[string]any{"body": "# Legacy plan"}, CreatedBy: &r.User,
+	})
+	require.NoError(t, err)
+	read := func() runnerArtifactView {
+		t.Helper()
+		rec := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifact?key="+key, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var view runnerArtifactView
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &view))
+		return view
+	}
+	before := read()
+	require.Equal(t, legacy.ID.String(), before.ID)
+	require.Equal(t, "# Legacy plan", before.Body)
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown",
+		fmt.Sprintf(`{"key":%q,"body":"# Updated plan","base_version":%d}`, key, before.Version))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	after := read()
+	assert.Equal(t, before.ID, after.ID)
+	assert.Equal(t, before.Version+1, after.Version)
+	assert.Equal(t, "# Updated plan", after.Body)
+
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: key,
+		Data: map[string]any{"body": "# Canonical plan"}, CreatedBy: &r.User,
+	})
+	require.NoError(t, err)
+	canonical := read()
+	assert.NotEqual(t, legacy.ID.String(), canonical.ID)
+	assert.Equal(t, "# Canonical plan", canonical.Body)
 }
 
 func TestClosedTaskListsArtifactsUntilItIsArchived(t *testing.T) {

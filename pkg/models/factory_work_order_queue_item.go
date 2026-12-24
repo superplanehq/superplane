@@ -36,7 +36,7 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 // Keep an attempt without a run when a queued Cursor step is canceled. A retry
 // can reuse this dispatch, so its final status cannot represent the old attempt.
 func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int, notified map[uuid.UUID]bool) error {
-	items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end))
+	items, err := deleteQueuedItems(l.queuedSteps(tx, start, end))
 	if err != nil {
 		return err
 	}
@@ -44,6 +44,10 @@ func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end
 		return err
 	}
 	return recordCancelledQueueAttempts(tx, l.cancelledQueueAttempts(items))
+}
+
+func (l *FactoryWorkOrderLineDispatch) queuedSteps(tx *gorm.DB, start, end int) *gorm.DB {
+	return tx.Model(&FactoryWorkOrderQueueItem{}).Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end)
 }
 
 func deleteQueuedItems(query *gorm.DB) ([]FactoryWorkOrderQueueItem, error) {

@@ -697,6 +697,15 @@ func (c *TaskChat) ListMessagesByKind(tx *gorm.DB, kind string) ([]TaskChatMessa
 	return messages, err
 }
 
+func (c *TaskChat) ListCardsByID(tx *gorm.DB, ids []uuid.UUID) ([]TaskChatMessage, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var messages []TaskChatMessage
+	err := tx.Where("chat_id = ? AND id IN ? AND kind IN ?", c.ID, ids, []string{TaskChatMessageAction, TaskChatMessageQuestion}).Find(&messages).Error
+	return messages, err
+}
+
 // ActingUserForOrigin is the author of the user message this assistant turn
 // received. An older message, or a message the assistant wrote, is refused.
 func (c *TaskChat) ActingUserForOrigin(message *TaskChatMessage) (uuid.UUID, error) {

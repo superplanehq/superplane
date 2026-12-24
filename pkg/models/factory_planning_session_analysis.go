@@ -386,14 +386,26 @@ func upsertPlanningSpecArtifact(tx *gorm.DB, order *FactoryWorkOrder, body strin
 	if runID != nil && *runID != uuid.Nil {
 		data[PlanningSpecArtifactCanvasRunID] = runID.String()
 	}
-	_, _, err := order.UpsertArtifact(tx, FactoryWorkOrderArtifactParams{
-		Type:          FactoryWorkOrderArtifactTypeMarkdown,
-		Key:           key,
-		Data:          data,
-		CreatedBy:     author,
-		publishedPlan: author == nil,
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := LockFactoryWorkOrder(tx, order.ID); err != nil {
+			return err
+		}
+		existing, err := order.FindPlanningSpecArtifact(tx)
+		if err != nil && !errors.Is(err, ErrFactoryWorkOrderArtifactNotFound) {
+			return err
+		}
+		if existing != nil {
+			key = *existing.Key
+		}
+		_, _, err = order.UpsertArtifact(tx, FactoryWorkOrderArtifactParams{
+			Type:          FactoryWorkOrderArtifactTypeMarkdown,
+			Key:           key,
+			Data:          data,
+			CreatedBy:     author,
+			publishedPlan: author == nil,
+		})
+		return err
 	})
-	return err
 }
 
 // Review scores band at 3/2/1. The legacy 1 through 5 scores band at 4-5/3/1-2.

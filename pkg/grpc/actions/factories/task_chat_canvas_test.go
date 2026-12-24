@@ -79,6 +79,28 @@ func TestAssistantCanvasRefreshesWhenTheIntegrationChanges(t *testing.T) {
 	assert.NotContains(t, string(raw), "old-provider")
 }
 
+func TestAssistantCanvasRepairsTheExplicitModelRequest(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	const model = "openai/gpt-5.4"
+	require.NoError(t, saveFactoryAssistant(db, factory, &factoryAssistantBlock{Agent: "superplane", Model: model}))
+	deps := taskChatDeps(r)
+	canvasID, err := ensureTaskChatCanvas(t.Context(), deps, db, factory)
+	require.NoError(t, err)
+	var node models.CanvasNode
+	require.NoError(t, db.First(&node, "workflow_id = ? AND node_id = ?", canvasID, taskChatAgentNodeID).Error)
+	assert.Equal(t, model, node.Configuration.Data()[models.AutomationRequestedModelKey])
+	legacy := node.Configuration.Data()
+	legacy[models.AutomationRequestedModelKey] = ""
+	require.NoError(t, db.Model(&node).Update("configuration", datatypes.NewJSONType(legacy)).Error)
+	_, err = ensureTaskChatCanvas(t.Context(), deps, db, factory)
+	require.NoError(t, err)
+	require.NoError(t, db.First(&node, "workflow_id = ? AND node_id = ?", canvasID, taskChatAgentNodeID).Error)
+	assert.Equal(t, model, node.Configuration.Data()[models.AutomationRequestedModelKey])
+}
+
 func TestCursorWorkspaceStartsChatWithASupportedAssistant(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

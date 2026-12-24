@@ -2,7 +2,12 @@ import { describe, expect, it } from "bun:test";
 
 import type { FactoriesTaskChatMessage } from "@/api-client";
 
-import { groupTaskChatMessages, mergeNewestTaskChatPage } from "./taskChatModel";
+import {
+  groupTaskChatMessages,
+  mergeNewestTaskChatPage,
+  taskChatMessagePending,
+  taskChatQuestionCard,
+} from "./taskChatModel";
 
 function run(id: string, state: string): FactoriesTaskChatMessage {
   return { id, kind: "run_event", text: state, dataJson: JSON.stringify({ state }) };
@@ -70,6 +75,25 @@ describe("groupTaskChatMessages", () => {
 });
 
 describe("mergeNewestTaskChatPage", () => {
+  it("updates an answered question in loaded history without adding unloaded cards", () => {
+    const open = { id: "q", sequence: "2", kind: "question", dataJson: '{"questions":[{"prompt":"Proceed?"}]}' };
+    const answered = {
+      ...open,
+      dataJson: '{"state":"answered","questions":[{"prompt":"Proceed?","answer":"Yes"}]}',
+    };
+    const merged = mergeNewestTaskChatPage(
+      { messages: [{ id: "old", sequence: "1" }, open] },
+      {
+        messages: [{ id: "new", sequence: "201" }],
+        refreshedMessages: [answered, { ...answered, id: "unloaded" }],
+      },
+    );
+    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "q", "new"]);
+    const card = merged!.messages![1]!;
+    expect(taskChatMessagePending(card)).toBeNull();
+    expect(taskChatQuestionCard(card)?.questions[0]?.answered).toBe("Yes");
+  });
+
   it("keeps older messages when a newer page arrives", () => {
     const merged = mergeNewestTaskChatPage(
       { messages: [{ id: "old", sequence: "1", text: "First" }] },

@@ -33,6 +33,7 @@ const (
 	runnerPublication publicationKind = iota
 	commentPublication
 	openPullRequestPublication
+	binaryArtifactPublication
 )
 
 func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope, kind publicationKind) (func(string) string, bool) {
@@ -64,6 +65,10 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, 
 	}
 	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
 	if spec == nil {
+		return nil
+	}
+	if kind == binaryArtifactPublication && spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+		// Binary content cannot be redacted before publication.
 		return nil
 	}
 	token := bearerToken(r.Header.Get("Authorization"))

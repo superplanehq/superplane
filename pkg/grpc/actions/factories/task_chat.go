@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
@@ -35,7 +36,15 @@ func GetTaskChat(ctx context.Context, organizationID string, req *pb.GetTaskChat
 	if err := expireStaleTaskChatCards(db, factoryModel, order, chat); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
-	body, err := taskChatResponse(db, factoryModel, order, chat, req.GetBeforeSequence())
+	refreshIDs := make([]uuid.UUID, 0, len(req.GetRefreshMessageIds()))
+	for _, raw := range req.GetRefreshMessageIds() {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "Invalid chat message ID.")
+		}
+		refreshIDs = append(refreshIDs, id)
+	}
+	body, err := taskChatResponse(db, factoryModel, order, chat, req.GetBeforeSequence(), refreshIDs...)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
@@ -403,10 +412,14 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		if err != nil {
 			return err
 		}
+		instructions, err := optionRunInstructions(selected.Action.Instructions, answers)
+		if err != nil {
+			return err
+		}
 		requestID := fmt.Sprintf("question:%s:%d:%s", message.ID, selected.Index, selected.Label)
 		card, startEffects, startErr := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 			Automation:   selected.Action.Automation,
-			Instructions: optionRunInstructions(selected.Action.Instructions, answers),
+			Instructions: instructions,
 			Revision:     selected.Action.Revision,
 			RequestID:    requestID,
 			Intent:       models.TaskChatActionIntentExplicit,
@@ -427,7 +440,7 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
 	PublishTaskChatEffects(factoryModel, order, effects)
-	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0, messageID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to answer task chat question")
 	}
@@ -586,7 +599,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 			}
 			choice = "start"
 		}
-		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start" || len(card.SideEffects.CancelsRunIDs) > 0
+		cancels := card.Type == models.TaskChatActionStopRun || choice == "stop_and_start" || card.SideEffects.CancelsWork()
 		if card.Type == models.TaskChatActionStopRun {
 			if err := order.TaskChatActionsAllowed(tx); err != nil {
 				return err
@@ -641,7 +654,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		return nil, factoryErrorToStatus(models.ErrTaskChatActionExpired, "failed to update task chat action")
 	}
 	PublishTaskChatEffects(factoryModel, order, started)
-	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0, parsedID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update task chat action")
 	}
@@ -966,7 +979,7 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), reason)
 }
 
-func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, beforeSequence int64) (*pb.TaskChat, error) {
+func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, beforeSequence int64, refreshIDs ...uuid.UUID) (*pb.TaskChat, error) {
 	// Run events are part of the task chat feature. Without it, the Backlog
 	// chat shows the conversation only.
 	showRuns := models.TaskChatFeatureEnabled(db, order.OrganizationID)
@@ -978,11 +991,18 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(messages)+len(questions))
+	refreshed, err := chat.ListCardsByID(db, refreshIDs)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(messages)+len(questions)+len(refreshed))
 	for _, message := range messages {
 		ids = append(ids, message.ID)
 	}
 	for _, message := range questions {
+		ids = append(ids, message.ID)
+	}
+	for _, message := range refreshed {
 		ids = append(ids, message.ID)
 	}
 	attachments, err := chat.AttachmentsForMessages(db, ids)
@@ -1024,6 +1044,9 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		if messageState(message) == models.TaskChatQuestionOpen {
 			body.OpenQuestions = append(body.OpenQuestions, taskChatMessageProto(message, byMessage[message.ID]))
 		}
+	}
+	for _, message := range refreshed {
+		body.RefreshedMessages = append(body.RefreshedMessages, taskChatMessageProto(message, byMessage[message.ID]))
 	}
 	_ = factoryModel
 	return body, nil
@@ -1081,17 +1104,27 @@ func messageState(message models.TaskChatMessage) string {
 
 // optionRunInstructions puts the option's own instructions before the
 // user's answers, so the run gets the context the assistant prepared.
-func optionRunInstructions(instructions, answers string) string {
+func optionRunInstructions(instructions, answers string) (string, error) {
+	if len(answers) > models.TaskChatInstructionLimit {
+		return "", grpcerrors.InvalidArgument(nil, "The collected answers are too long to start this automation.")
+	}
 	instructions = strings.TrimSpace(instructions)
+	if answers == "" {
+		return instructions, nil
+	}
+	const separator = "\n\n"
+	limit := models.TaskChatInstructionLimit - len(answers) - len(separator)
+	if limit <= 0 || instructions == "" {
+		return answers, nil
+	}
+	if len(instructions) > limit {
+		for limit > 0 && !utf8.RuneStart(instructions[limit]) {
+			limit--
+		}
+		instructions = strings.TrimSpace(instructions[:limit])
+	}
 	if instructions == "" {
-		return answers
+		return answers, nil
 	}
-	if strings.TrimSpace(answers) == "" {
-		return instructions
-	}
-	combined := instructions + "\n\n" + answers
-	if len(combined) > models.TaskChatInstructionLimit {
-		return instructions
-	}
-	return combined
+	return instructions + separator + answers, nil
 }

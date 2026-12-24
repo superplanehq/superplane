@@ -163,6 +163,37 @@ func TestPreviewTaskChatMoveOrdersOpenRuns(t *testing.T) {
 	assert.Equal(t, want, preview.SideEffects.CancelsRunIDs)
 }
 
+func TestPreviewTaskChatStartRequiresConfirmationToDropQueuedWork(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify", "verify")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry, MaxParallelism: new(1)},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	for _, title := range []string{"Running", "Waiting"} {
+		order, err := factory.CreateWorkOrder(db, title, "", &r.User, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			_, _, err := line.Dispatch(tx, order)
+			return err
+		}))
+		if title != "Waiting" {
+			continue
+		}
+		preview, err := order.PreviewTaskChatStart(db, second.ID)
+		require.NoError(t, err)
+		require.Empty(t, preview.SideEffects.CancelsRunIDs)
+		assert.False(t, models.TaskChatActionRunsImmediately(models.ClassifyTaskChatAction(models.TaskChatActionProposal{
+			Type: models.TaskChatActionStartAutomation, Intent: models.TaskChatActionIntentExplicit, SideEffects: preview.SideEffects,
+		})))
+	}
+}
+
 func TestEnsureTaskChatReturnsTheSameChat(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

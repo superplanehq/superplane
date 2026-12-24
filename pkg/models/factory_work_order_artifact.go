@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,10 @@ func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed boo
 // ReadableVersionData applies the ReadableData checks to the data of one
 // stored version of this artifact.
 func (a *FactoryWorkOrderArtifact) ReadableVersionData(data datatypes.JSON) datatypes.JSON {
+	if a.isPlanningSpec() && a.Key != nil && *a.Key != planningSpecArtifactKey(a.WorkOrderID) && !bytes.Equal(a.Data, data) {
+		// Updating a scoped plan verifies the replacement, not its old versions.
+		return nil
+	}
 	return a.readableStoredData(data, true)
 }
 
@@ -99,7 +104,11 @@ func (a *FactoryWorkOrderArtifact) readableStoredData(stored datatypes.JSON, all
 }
 
 func (a *FactoryWorkOrderArtifact) isPlanningSpec() bool {
-	return a.Key != nil && *a.Key == planningSpecArtifactKey(a.WorkOrderID)
+	if a.Key == nil {
+		return false
+	}
+	key := planningSpecArtifactKey(a.WorkOrderID)
+	return *a.Key == key || *a.Key == a.WorkOrderID.String()+":"+key
 }
 
 func (a *FactoryWorkOrderArtifact) PublishedPlanBody() string {
@@ -352,6 +361,9 @@ func (o *FactoryWorkOrder) FindArtifactByKey(tx *gorm.DB, key string) (*FactoryW
 // Runs store their artifact keys as "<task id>:<key>".
 func (o *FactoryWorkOrder) FindArtifactByDisplayKey(tx *gorm.DB, key string) (*FactoryWorkOrderArtifact, error) {
 	key = strings.TrimSpace(key)
+	if key == planningSpecArtifactKey(o.ID) {
+		return o.FindPlanningSpecArtifact(tx)
+	}
 	scoped := o.ID.String() + ":" + key
 	if key != "" && len(scoped) <= MaxFactoryWorkOrderArtifactKeyBytes {
 		artifact, err := o.FindArtifactByKey(tx, scoped)

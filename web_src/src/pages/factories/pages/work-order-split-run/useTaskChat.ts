@@ -16,7 +16,7 @@ import { invalidateFactoryWorkOrderQueries } from "@/hooks/useFactoryWebsocket";
 import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 
-import { mergeNewestTaskChatPage, parseTaskChatData } from "./taskChatModel";
+import { mergeNewestTaskChatPage, parseTaskChatData, taskChatCardCanChange } from "./taskChatModel";
 
 const TASK_CHAT_POLL_MS = 15_000;
 const pendingRetryAttempts = new Map<string, string>();
@@ -39,7 +39,7 @@ function useTaskChatMutations({
 }: {
   organizationId: string;
   path: { factoryId: string; workOrderId: string };
-  store: (chat?: FactoriesTaskChat) => void;
+  store: (chat?: FactoriesTaskChat) => Promise<void>;
 }) {
   const retryAttemptKey = (runId: string) => JSON.stringify([organizationId, path.factoryId, path.workOrderId, runId]);
   const send = useMutation({
@@ -54,7 +54,7 @@ function useTaskChatMutations({
         const key = retryAttemptKey(input.retryRunId);
         if (pendingRetryAttempts.get(key) === input.retryAttemptId) pendingRetryAttempts.delete(key);
       }
-      store(chat);
+      return store(chat);
     },
   });
   const answer = useMutation({
@@ -125,9 +125,18 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     staleTime: 0,
     retry: false,
     refetchInterval: TASK_CHAT_POLL_MS,
-    queryFn: async (): Promise<FactoriesTaskChat | null> => {
+    queryFn: async ({ signal }): Promise<FactoriesTaskChat | null> => {
+      const cached = queryClient.getQueryData<FactoriesTaskChat | null>(queryKey);
+      const refreshMessageIds = (cached?.messages ?? []).flatMap((message) =>
+        message.id && taskChatCardCanChange(message) ? [message.id] : [],
+      );
       const response = await factoriesGetTaskChat(
-        withOrganizationHeader({ organizationId, path: { factoryId, workOrderId } }),
+        withOrganizationHeader({
+          organizationId,
+          path: { factoryId, workOrderId },
+          query: { refreshMessageIds },
+          signal,
+        }),
       );
       const newest = response.data?.chat ?? null;
       const current = queryClient.getQueryData<FactoriesTaskChat | null>(queryKey);
@@ -135,8 +144,9 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     },
   });
 
-  const store = (chat?: FactoriesTaskChat) => {
+  const store = async (chat?: FactoriesTaskChat) => {
     if (!chat) return;
+    await queryClient.cancelQueries({ queryKey, exact: true });
     queryClient.setQueryData(queryKey, (current: FactoriesTaskChat | null | undefined) =>
       mergeNewestTaskChatPage(current, chat),
     );

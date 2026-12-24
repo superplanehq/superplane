@@ -381,6 +381,7 @@ func TestAnswerTaskChatActionPassesTheOptionContext(t *testing.T) {
 		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
 	}})
 	require.NoError(t, err)
+	const instructions = "Bump the 8 Expo packages that expo-doctor reports. "
 	message, err := AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{{
 		Prompt: "How should we fix CI?",
 		Options: []models.TaskChatQuestionOption{{
@@ -388,7 +389,7 @@ func TestAnswerTaskChatActionPassesTheOptionContext(t *testing.T) {
 			Action: &models.TaskChatOptionAction{
 				Type:         models.TaskChatActionStartAutomation,
 				Automation:   canvas.ID.String(),
-				Instructions: "Bump the 8 Expo packages that expo-doctor reports.",
+				Instructions: instructions + strings.Repeat("é", (models.TaskChatInstructionLimit-len(instructions))/2),
 				Revision:     datatypes.JSON(`{"branch":"feat/athlete"}`),
 			},
 		}, {Label: "Wait"}},
@@ -405,7 +406,85 @@ func TestAnswerTaskChatActionPassesTheOptionContext(t *testing.T) {
 	require.NoError(t, db.Where("automation_id = ?", canvas.ID.String()).First(&request).Error)
 	assert.True(t, strings.HasPrefix(request.Instructions, "Bump the 8 Expo packages"))
 	assert.Contains(t, request.Instructions, "Answer: Bump the packages on the open branch")
+	assert.LessOrEqual(t, len(request.Instructions), models.TaskChatInstructionLimit)
+	assert.NotContains(t, request.Instructions, "�")
 	assert.Contains(t, string(request.Revision), "feat/athlete")
+}
+
+func TestAnswerOldTaskChatQuestionReturnsTheUpdatedCard(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Refresh an old question")
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Planning", []models.TaskChatQuestionInput{{
+		Prompt: "Which copy?", Options: []models.TaskChatQuestionOption{{Label: "Short"}, {Label: "Long"}},
+	}})
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	for range 200 {
+		_, err := chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageNotice, Text: "Later", Delivered: true})
+		require.NoError(t, err)
+	}
+	ctx := taskChatUserContext(t, r)
+	answered, err := AnswerTaskChatQuestion(ctx, taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Short",
+	})
+	require.NoError(t, err)
+	polled, err := GetTaskChat(ctx, r.Organization.ID.String(), &pb.GetTaskChatRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RefreshMessageIds: []string{message.ID.String()},
+	})
+	require.NoError(t, err)
+	for _, body := range []*pb.TaskChat{answered.Chat, polled.Chat} {
+		require.NotEmpty(t, body.Messages)
+		assert.Greater(t, body.Messages[0].Sequence, message.Sequence)
+		assert.Empty(t, body.OpenQuestions)
+		require.Len(t, body.RefreshedMessages, 1)
+		assert.Equal(t, message.ID.String(), body.RefreshedMessages[0].Id)
+		var card struct {
+			State     string
+			Questions []struct{ Answer string }
+		}
+		require.NoError(t, json.Unmarshal([]byte(body.RefreshedMessages[0].DataJson), &card))
+		assert.Equal(t, models.TaskChatQuestionAnswered, card.State)
+		require.Len(t, card.Questions, 1)
+		assert.Equal(t, "Short", card.Questions[0].Answer)
+	}
+}
+
+func TestTaskChatKeepsTheQuestionOpenIfItsAnswersDoNotFit(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, order := taskChatFactoryOrder(t, r, "Keep the question open")
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	message, err := AskTaskChatUser(db, order, uuid.New(), "Assistant", []models.TaskChatQuestionInput{{
+		Prompt: "Start the work? " + strings.Repeat("context ", models.TaskChatInstructionLimit/len("context ")),
+		Options: []models.TaskChatQuestionOption{{Label: "Start", Action: &models.TaskChatOptionAction{
+			Type: models.TaskChatActionStartAutomation, Automation: canvas.ID.String(), Instructions: "Use this approach.",
+		}}},
+	}})
+	require.NoError(t, err)
+	_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: message.ID.String(), Option: "Start",
+	})
+	require.ErrorContains(t, err, "The collected answers are too long")
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	stored, err := chat.FindMessage(db, message.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatQuestionOpen, messageState(*stored))
+	var requests int64
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ?", chat.ID).Count(&requests).Error)
+	assert.Zero(t, requests)
 }
 
 func TestGetTaskChatExpiresAStaleProposal(t *testing.T) {

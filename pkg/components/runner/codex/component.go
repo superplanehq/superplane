@@ -148,26 +148,21 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
-	// Enable after the API and runner fleet can protect subscription planning output.
+	refinement := false
 	if spec.Credentials.Source == runner.CredentialsSourceSubscription && ctx.RunID != uuid.Nil {
-		orgID, err := uuid.Parse(ctx.OrganizationID)
+		refinement, err = codexSubscriptionPlanning(ctx)
 		if err != nil {
 			return err
 		}
-		planning, err := models.IsAnalysisSessionRun(database.DB(context.Background()), orgID, ctx.RunID)
+	}
+	if !refinement {
+		environment, err = runner.AttachTaskChatEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
 		if err != nil {
 			return err
 		}
-		if planning && !(runner.HasPlanningSessionToken(environment) && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") == "yes") {
-			return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
-		}
 	}
-	environment, err = runner.AttachTaskChatEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	if err != nil {
-		return err
-	}
-	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
-	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model)
+	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence && !refinement)
+	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model, refinement)
 	if err != nil {
 		return err
 	}
@@ -179,7 +174,14 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendVisualEvidenceProtocol(dispatched.Steps, runner.HasVisualEvidence(environment))
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
-	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
+	if refinement {
+		environment = runner.AttachScopedRunnerEnv(database.DB(context.Background()), ctx, environment, spec.ExecutionTimeoutSeconds, nil)
+		if !runner.HasRunnerToken(environment) {
+			return fmt.Errorf("could not authorize Codex Planning for this task")
+		}
+	} else {
+		environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
+	}
 	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasConversationWait(environment))
 	task = applyPlanningFollowUp(task, environment, spec)
 	if runner.HasPlanningSessionToken(environment) {
@@ -188,20 +190,25 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	task.Files = runner.AppendTaskArtifactMCP(environment, task.Files)
 	task.Files = runner.AppendGlobalMCP(environment, task.Files)
 	task.Files = runner.AppendPlanningSessionContinuation(ctx, environment, task.Files)
-	environment, task.Files = runner.AttachWorkspaceAgentResources(ctx, environment, task.Files)
+	if refinement {
+		environment, task.Files = runner.AttachWorkspaceCheckoutResources(ctx, environment, task.Files)
+	} else {
+		environment, task.Files = runner.AttachWorkspaceAgentResources(ctx, environment, task.Files)
+	}
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
 		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
 			Harness: "codex", Source: spec.Credentials.Source, Model: spec.Model, ThinkingLevel: spec.ThinkingLevel,
 		}),
-		TaskID:         taskID.String(),
-		MachineType:    spec.MachineType,
-		Commands:       task.Commands,
-		Files:          task.Files,
-		Environment:    environment,
-		ExecutionMode:  runner.ExecutionModeHost,
-		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
+		TaskID:               taskID.String(),
+		MachineType:          spec.MachineType,
+		Commands:             task.Commands,
+		Files:                task.Files,
+		Environment:          environment,
+		ExecutionMode:        runner.ExecutionModeHost,
+		TimeoutSeconds:       spec.ExecutionTimeoutSeconds,
+		IsolateRefinementEnv: refinement,
 	})
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
@@ -209,7 +216,35 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	return runner.AfterRunnerTaskCreated(ctx, createdTaskID)
 }
 
-func injectCodexCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, timeoutSeconds int, model string) ([]runner.TaskEnvironmentVariable, error) {
+func codexSubscriptionPlanning(ctx core.ExecutionContext) (bool, error) {
+	orgID, err := uuid.Parse(ctx.OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	db := database.DB(context.Background())
+	planning, err := models.IsAnalysisSessionRun(db, orgID, ctx.RunID)
+	if err != nil || !planning {
+		return false, err
+	}
+	denied := fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
+	if os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") != "yes" {
+		return false, denied
+	}
+	order, err := models.FindRefinementWorkOrder(db, ctx.RunID)
+	if err != nil {
+		return false, err
+	}
+	finite, err := models.IsTaskPlanningRun(db, order.ID, ctx.RunID)
+	if err != nil {
+		return false, err
+	}
+	if !finite || order.OrganizationID != orgID {
+		return false, denied
+	}
+	return true, nil
+}
+
+func injectCodexCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, timeoutSeconds int, model string, refinement bool) ([]runner.TaskEnvironmentVariable, error) {
 	switch credentials.Source {
 	case runner.CredentialsSourceSecret:
 		return runner.InjectSecretAPIKey(ctx, environment, envOpenAIAPIKey, credentials.Secret)
@@ -218,13 +253,13 @@ func injectCodexCredentials(ctx core.ExecutionContext, environment []runner.Task
 	case runner.CredentialsSourceHosted:
 		return nil, runner.RejectHostedCredentials(credentials)
 	case runner.CredentialsSourceSubscription:
-		return injectSubscriptionCredentials(ctx, environment, taskID, timeoutSeconds, model)
+		return injectSubscriptionCredentials(ctx, environment, taskID, timeoutSeconds, model, refinement)
 	default:
 		return nil, fmt.Errorf("invalid credentials source: %s", credentials.Source)
 	}
 }
 
-func injectSubscriptionCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, taskID uuid.UUID, timeoutSeconds int, model string) ([]runner.TaskEnvironmentVariable, error) {
+func injectSubscriptionCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, taskID uuid.UUID, timeoutSeconds int, model string, refinement bool) ([]runner.TaskEnvironmentVariable, error) {
 	if ctx.CodexSubscription == nil {
 		return nil, fmt.Errorf("connect ChatGPT before this task can run")
 	}
@@ -246,7 +281,7 @@ func injectSubscriptionCredentials(ctx core.ExecutionContext, environment []runn
 		ConnectionID:   lease.ConnectionID,
 		TaskID:         taskID,
 		Generation:     lease.Generation,
-		Refinement:     runner.HasPlanningSessionToken(environment),
+		Refinement:     refinement,
 	}, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
 		return nil, err
