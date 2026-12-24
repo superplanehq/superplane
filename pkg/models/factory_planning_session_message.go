@@ -66,7 +66,13 @@ func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessi
 }
 
 func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userID uuid.UUID) error {
-	return tx.Transaction(func(inner *gorm.DB) error {
+	_, err := s.StoreUserMessage(tx, text, userID)
+	return err
+}
+
+func (s *FactoryPlanningSession) StoreUserMessage(tx *gorm.DB, text string, userID uuid.UUID) (uuid.UUID, error) {
+	messageID := uuid.New()
+	err := tx.Transaction(func(inner *gorm.DB) error {
 		if err := s.lockAndReload(inner); err != nil {
 			return err
 		}
@@ -78,7 +84,7 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 			return fmt.Errorf("%w: message is required", ErrFactoryPlanningSessionInvalid)
 		}
 		message := PlanningSessionMessage{
-			ID:        uuid.New(),
+			ID:        messageID,
 			SessionID: s.ID,
 			Role:      PlanningSessionMessageRoleUser,
 			Text:      body,
@@ -104,6 +110,7 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 		}
 		return s.reloadMessages(inner)
 	})
+	return messageID, err
 }
 
 func (s *FactoryPlanningSession) RecordAgentMessage(tx *gorm.DB, text string) error {

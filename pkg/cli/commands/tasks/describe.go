@@ -85,6 +85,7 @@ func renderCompactTask(ctx core.CommandContext, task openapi_client.FactoriesWor
 		writeAlignedField(writer, "Key", taskDisplayID(&task))
 		writeAlignedField(writer, "Title", task.GetTitle())
 		writeAlignedField(writer, "State", formatTaskState(task.GetState()))
+		writeAlignedField(writer, "Stage", task.GetCurrentStage())
 		writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
 		if link := workspaces.TaskLink(workspaceLink, task.GetNumber()); link != "" {
 			writeAlignedField(writer, "Link", link)
@@ -148,6 +149,7 @@ func renderTaskDescribeText(
 	writeAlignedField(writer, "Key", task.GetKey())
 	writeAlignedField(writer, "Title", task.GetTitle())
 	writeAlignedField(writer, "State", formatTaskState(task.GetState()))
+	writeAlignedField(writer, "Stage", task.GetCurrentStage())
 	writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
 	writeAlignedField(writer, "Created", formatRelativeTime(task.GetCreatedAt()))
 	writeAlignedField(writer, "Updated", formatRelativeTime(task.GetUpdatedAt()))

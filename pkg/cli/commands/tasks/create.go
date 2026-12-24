@@ -117,17 +117,24 @@ func (c *taskCreateCommand) resolveAssignees(ctx core.CommandContext) ([]string,
 	}
 
 	if len(trimmed) == 0 {
-		response, _, err := ctx.API.MeAPI.MeMe(ctx.Context).Execute()
+		id, err := currentTaskUserID(ctx)
 		if err != nil {
 			return nil, err
-		}
-		user := response.GetUser()
-		id := user.GetId()
-		if id == "" {
-			return nil, fmt.Errorf("could not determine current user id")
 		}
 		return []string{id}, nil
 	}
 
 	return resolveAssigneeIDs(ctx, trimmed)
+}
+
+func currentTaskUserID(ctx core.CommandContext) (string, error) {
+	response, _, err := ctx.API.MeAPI.MeMe(ctx.Context).Execute()
+	if err != nil {
+		return "", err
+	}
+	user := response.GetUser()
+	if id := user.GetId(); id != "" {
+		return id, nil
+	}
+	return "", fmt.Errorf("could not determine current user id")
 }

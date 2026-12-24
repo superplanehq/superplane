@@ -2,10 +2,14 @@ package factories
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -13,11 +17,13 @@ import (
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	testconsumer "github.com/superplanehq/superplane/test/consumer"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -435,6 +441,129 @@ func Test__AnswerPlanningSessionSurvey__StoresSenderUserID(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, answered.Session.Messages, 1)
 	assert.Equal(t, r.User.String(), answered.Session.Messages[0].UserId)
+}
+
+func Test__AnswerPlanningSessionSurvey__RejectsReplacedSurvey(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	session := openAnalysisSession(t, r, db)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	survey := models.PlanningSessionSurvey{Questions: []models.PlanningSessionSurveyQuestion{{
+		Prompt: "What is the priority?", Options: []string{"High", "Low"},
+	}}}
+	require.NoError(t, session.ProposeSurvey(db, survey))
+	oldID := session.SurveyID.String()
+	require.NoError(t, session.ProposeSurvey(db, survey))
+	currentID := session.SurveyID.String()
+	req := &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(),
+		Text: "What is the priority? High", SurveyId: &oldID,
+	}
+	mux := runtime.NewServeMux()
+	require.NoError(t, pb.RegisterFactoriesHandlerServer(ctx, mux, planningSurveyGateway{organizationID: r.Organization.ID.String(), userID: r.User.String()}))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/factories/"+req.FactoryId+"/planning-sessions/"+req.SessionId+"/survey-answer",
+		strings.NewReader(`{"text":"What is the priority? High","surveyId":"`+oldID+`"}`)).WithContext(ctx)
+	request.Header.Set("Content-Type", "application/json")
+	rejected := httptest.NewRecorder()
+	mux.ServeHTTP(rejected, request)
+	require.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
+	assert.Contains(t, rejected.Body.String(), "survey is no longer open")
+	current, err := DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
+		FactoryId: req.FactoryId, SessionId: req.SessionId,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, currentID, current.Session.GetSurvey().GetId())
+	assert.Empty(t, current.Session.GetMessages())
+	req.SurveyId = &currentID
+	answered, err := AnswerPlanningSessionSurvey(ctx, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	assert.Nil(t, answered.Session.GetSurvey())
+	require.Len(t, answered.Session.GetMessages(), 1)
+	_, err = AnswerPlanningSessionSurvey(ctx, r.Organization.ID.String(), req)
+	require.ErrorContains(t, err, "survey is no longer open")
+}
+
+type planningSurveyGateway struct {
+	pb.UnimplementedFactoriesServer
+	organizationID string
+	userID         string
+}
+
+func (g planningSurveyGateway) AnswerPlanningSessionSurvey(ctx context.Context, req *pb.AnswerPlanningSessionSurveyRequest) (*pb.AnswerPlanningSessionSurveyResponse, error) {
+	response, err := AnswerPlanningSessionSurvey(authentication.SetUserIdInMetadata(ctx, g.userID), g.organizationID, req)
+	if code, message, ok := grpcerrors.HandlerStatus(err); ok {
+		return nil, status.Error(code, message)
+	}
+	return response, err
+}
+
+func TestPlanningDraftCanPublishAPlanAndStartWithCatalogModel(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	session := openAnalysisSession(t, r, db)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	orgID, factoryID, orderID := r.Organization.ID.String(), session.FactoryID.String(), session.DraftWorkOrderID.String()
+	artifactRequest := &pb.ListWorkOrderArtifactsRequest{FactoryId: factoryID, OrderId: orderID}
+	artifacts, err := ListWorkOrderArtifacts(ctx, orgID, artifactRequest, true)
+	require.NoError(t, err)
+	require.Empty(t, artifacts.Artifacts)
+
+	sent, err := SendPlanningSessionMessage(ctx, orgID, &pb.SendPlanningSessionMessageRequest{
+		FactoryId: factoryID, SessionId: session.ID.String(), Text: "Write and publish the plan.",
+	})
+	require.NoError(t, err)
+	require.Len(t, sent.Session.GetMessages(), 1)
+	assert.Equal(t, sent.Session.Messages[0].Id, sent.MessageId)
+	assert.NotEmpty(t, sent.MessageId)
+	require.NoError(t, session.RecordAgentMessage(db, "What is the priority?"))
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{Questions: []models.PlanningSessionSurveyQuestion{{
+		Prompt: "What is the priority?", Options: []string{"High", "Low"}, RecommendedOption: "High",
+	}}}))
+	read, err := FindPlanningSessionByWorkOrder(ctx, orgID, &pb.FindPlanningSessionByWorkOrderRequest{FactoryId: factoryID, WorkOrderId: orderID})
+	require.NoError(t, err)
+	require.Len(t, read.Session.GetMessages(), 2)
+	assert.Equal(t, "agent", read.Session.Messages[1].Role)
+	surveyID := read.Session.GetSurvey().GetId()
+	require.NotEmpty(t, surveyID)
+	answered, err := AnswerPlanningSessionSurvey(ctx, orgID, &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: factoryID, SessionId: session.ID.String(), Text: "What is the priority? High", SurveyId: &surveyID,
+	})
+	require.NoError(t, err)
+	require.Nil(t, answered.Session.GetSurvey())
+	const plan = "# Retry refunds\n\nPrevent duplicate charges."
+	require.NoError(t, session.PublishSpec(db, plan, func(text string) string { return text }))
+	artifacts, err = ListWorkOrderArtifacts(ctx, orgID, artifactRequest, true)
+	require.NoError(t, err)
+	require.Len(t, artifacts.Artifacts, 1)
+	assert.Equal(t, plan, artifacts.Artifacts[0].Data.AsMap()["body"])
+
+	const chosenModel = "claude-opus-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6", chosenModel)
+	workspace, err := models.FindFactory(db, r.Organization.ID, session.FactoryID)
+	require.NoError(t, err)
+	app := createLineAppWithRunner(t, r, workspace.ID, runnerOpenRouter, "hosted", "claude-sonnet-4-6")
+	line, err := workspace.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+	})
+	require.NoError(t, err)
+	var modelID string
+	for _, model := range catalog.Models {
+		if model.Id == chosenModel {
+			modelID = model.Id
+		}
+	}
+	require.NotEmpty(t, modelID)
+	started, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: modelID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, pb.WorkOrder_STATE_OPEN, started.Order.State)
+	require.Len(t, started.Order.LineDispatches, 1)
+	assert.Equal(t, modelID, started.Order.LineDispatches[0].Model)
 }
 
 func Test__SendPlanningSessionMessage__AssignsSenderAndKeepsOtherOwners(t *testing.T) {
