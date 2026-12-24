@@ -279,6 +279,11 @@ type BrowserAction struct {
 	FormFields   map[string]string
 }
 
+// IntegrationRequestPath is the public mount for integration HTTP requests.
+func IntegrationRequestPath(basePath, integrationID string) string {
+	return basePath + "/integrations/" + integrationID
+}
+
 type HTTPRequestContext struct {
 	Logger           *logrus.Entry
 	Request          *http.Request

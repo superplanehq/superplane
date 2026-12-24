@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -20,9 +21,9 @@ import (
 var errOpenRouterConsent = errors.New("OpenRouter consent is invalid or already used")
 
 func (s *Server) handleOpenRouterBrowserRequest(w http.ResponseWriter, r *http.Request, integration *models.Integration) {
-	basePath := s.BasePath + "/integrations/" + mux.Vars(r)["integrationID"]
-	callbackPath := basePath + "/callback"
-	start := r.URL.Path == basePath+"/openrouter/authorize"
+	integrationID := mux.Vars(r)["integrationID"]
+	callbackPath := core.IntegrationRequestPath(s.BasePath, integrationID) + "/callback"
+	start := r.URL.Path == openrouter.AuthorizePath(s.BasePath, integrationID)
 	if !start && r.URL.Path != callbackPath {
 		http.NotFound(w, r)
 		return

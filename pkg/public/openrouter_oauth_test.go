@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
@@ -32,6 +33,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestOpenRouterBrowserConsent(t *testing.T) {
@@ -39,6 +41,8 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID.String()
 	baseURL := "http://localhost"
+	const publicAPIPath = "/custom-api"
+	t.Setenv("PUBLIC_API_BASE_PATH", publicAPIPath)
 	signer := jwt.NewSigner("test-openrouter-session")
 	keys := openRouterTestKeys{crypto.DataKey{ID: uuid.New(), Material: bytes.Repeat([]byte{1}, 32)}}
 	encryptor := crypto.NewVersionedEncryptor(keys)
@@ -53,7 +57,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	})
 	require.NoError(t, err)
 	oidc := support.NewOIDCProvider()
-	server, err := NewServer(encryptor, integrations, signer, oidc, "/api/v1", baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
+	server, err := NewServer(encryptor, integrations, signer, oidc, publicAPIPath, baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, integrations, encryptor, oidc)
 
@@ -121,15 +125,15 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, deniedCreate.Code)
 	connection := createConnection("openrouter-test")
 	id := uuid.MustParse(connection.GetMetadata().GetId())
-	callbackPath := "/api/v1/integrations/" + id.String() + "/callback"
+	callbackPath := publicAPIPath + "/integrations/" + id.String() + "/callback"
 	settingsPath := orgPath + "/" + id.String()
-	startPath := "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
+	startPath := publicAPIPath + "/integrations/" + id.String() + "/openrouter/authorize"
 
 	described := request(http.MethodGet, settingsPath, readerToken, "")
 	require.Equal(t, http.StatusOK, described.Code, described.Body.String())
 	var description pb.DescribeIntegrationResponse
 	require.NoError(t, protojson.Unmarshal(described.Body.Bytes(), &description))
-	require.Equal(t, baseURL+startPath, description.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
+	assert.Equal(t, baseURL+startPath, description.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
 	require.Empty(t, description.GetIntegration().GetStatus().GetMetadata().GetFields())
 	require.Equal(t, http.StatusForbidden, request(http.MethodGet, startPath, readerToken, "").Code)
 	require.Equal(t, http.StatusNotFound, request(http.MethodPut, settingsPath+"/secrets", readerToken, `{"secretName":"apiKey","value":"dummy"}`).Code)
@@ -150,7 +154,18 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	callback := func(state string) string {
 		return callbackPath + "?" + url.Values{"state": {state}, "code": {"fixture-code"}}.Encode()
 	}
-	validReturn := callback(consent.Get("state"))
+	providerReturn := func(consent url.Values) string {
+		t.Helper()
+		// OpenRouter adds code and echoes state on the requested callback URL.
+		location, err := url.Parse(consent.Get("callback_url"))
+		require.NoError(t, err)
+		query := location.Query()
+		query.Set("code", "fixture-code")
+		query.Set("state", consent.Get("state"))
+		location.RawQuery = query.Encode()
+		return location.RequestURI()
+	}
+	validReturn := providerReturn(consent)
 	var exchanges atomic.Int32
 	server.openRouterOAuthHTTP = &http.Client{Transport: githubAppManifestTransport(func(*http.Request) (*http.Response, error) {
 		exchanges.Add(1)
@@ -223,6 +238,9 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 		t.Helper()
 		updated := request(http.MethodPatch, settingsPath, ownerToken, `{}`)
 		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+		var response pb.UpdateIntegrationResponse
+		require.NoError(t, protojson.Unmarshal(updated.Body.Bytes(), &response))
+		assert.Equal(t, baseURL+startPath, response.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
 		fresh := startConsent()
 		require.NotEqual(t, oldState, fresh.Get("state"))
 		require.Equal(t, http.StatusBadRequest, request(http.MethodGet, callback(oldState), ownerToken, "").Code)
@@ -236,7 +254,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 		exchanges.Add(1)
 		return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
 	})}
-	validReturn = callback(consent.Get("state"))
+	validReturn = providerReturn(consent)
 	require.Equal(t, http.StatusBadGateway, request(http.MethodGet, validReturn, ownerToken, "").Code)
 	backgroundSync()
 	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
@@ -261,7 +279,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 			<-release
 			return openRouterFixtureExchange(req, consent.Get("code_challenge"), issuedKey)
 		})}
-		returnPath := callback(consent.Get("state"))
+		returnPath := providerReturn(consent)
 		result := make(chan *httptest.ResponseRecorder, 1)
 		go func() { result <- request(http.MethodGet, returnPath, ownerToken, "") }()
 		select {
@@ -282,7 +300,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, secrets, 1)
 	require.Equal(t, openrouter.SecretCodeVerifier, secrets[0].Name)
-	validReturn = callback(replacement.Get("state"))
+	validReturn = providerReturn(replacement)
 	completed := redeem(replacement, func() {
 		require.Equal(t, http.StatusBadRequest, request(http.MethodGet, validReturn, ownerToken, "").Code)
 	})
@@ -325,8 +343,8 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 
 	removed := createConnection("openrouter-removed-during-exchange")
 	id = uuid.MustParse(removed.GetMetadata().GetId())
-	callbackPath = "/api/v1/integrations/" + id.String() + "/callback"
-	startPath = "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
+	callbackPath = publicAPIPath + "/integrations/" + id.String() + "/callback"
+	startPath = publicAPIPath + "/integrations/" + id.String() + "/openrouter/authorize"
 	deletionResult := redeem(startConsent(), func() {
 		pending, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
 		require.NoError(t, err)
@@ -348,21 +366,38 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	}))
 	updater, _ := newMember("updater", updaterRole)
 	updaterToken := token(updater)
-	abandoned := createConnection("openrouter-abandoned")
-	id = uuid.MustParse(abandoned.GetMetadata().GetId())
-	callbackPath = "/api/v1/integrations/" + id.String() + "/callback"
-	startPath = "/api/v1/integrations/" + id.String() + "/openrouter/authorize"
-	oldConsent := startConsent()
-	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
-	updated = request(http.MethodPatch, orgPath+"/"+id.String(), updaterToken, `{}`)
-	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
-	started := request(http.MethodGet, startPath, updaterToken, "")
-	require.Equal(t, http.StatusSeeOther, started.Code, started.Body.String())
-	fresh, err := url.Parse(started.Header().Get("Location"))
-	require.NoError(t, err)
-	require.NotEqual(t, oldConsent.Get("code_challenge"), fresh.Query().Get("code_challenge"))
-	require.Equal(t, http.StatusBadRequest, request(http.MethodGet, callback(oldConsent.Get("state")), updaterToken, "").Code)
-	require.EqualValues(t, 4, exchanges.Load())
+	for _, tc := range []struct {
+		name       string
+		disable    func() error
+		startError int
+	}{
+		{"role removed", func() error {
+			return r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization)
+		}, http.StatusForbidden},
+		{"account blocked", func() error {
+			return db.Transaction(func(tx *gorm.DB) error { return initiator.Block(tx, time.Now()) })
+		}, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+			abandoned := createConnection("openrouter-abandoned-" + tc.name)
+			id = uuid.MustParse(abandoned.GetMetadata().GetId())
+			callbackPath = publicAPIPath + "/integrations/" + id.String() + "/callback"
+			startPath = publicAPIPath + "/integrations/" + id.String() + "/openrouter/authorize"
+			oldConsent := startConsent()
+			require.NoError(t, tc.disable())
+			require.Equal(t, tc.startError, request(http.MethodGet, startPath, ownerToken, "").Code)
+			updated := request(http.MethodPatch, orgPath+"/"+id.String(), updaterToken, `{}`)
+			require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+			started := request(http.MethodGet, startPath, updaterToken, "")
+			require.Equal(t, http.StatusSeeOther, started.Code, started.Body.String())
+			fresh, err := url.Parse(started.Header().Get("Location"))
+			require.NoError(t, err)
+			require.NotEqual(t, oldConsent.Get("code_challenge"), fresh.Query().Get("code_challenge"))
+			require.Equal(t, http.StatusBadRequest, request(http.MethodGet, providerReturn(oldConsent), updaterToken, "").Code)
+			require.EqualValues(t, 4, exchanges.Load())
+		})
+	}
 }
 
 func openRouterFixtureExchange(req *http.Request, challenge, key string) (*http.Response, error) {

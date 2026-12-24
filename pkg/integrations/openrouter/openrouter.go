@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -158,11 +159,15 @@ func StartConsent(ctx core.SyncContext) error {
 	ctx.Integration.SetMetadata(Consent{AttemptID: uuid.NewString(), StartedBy: ctx.ActorUserID})
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
 		Description: connectDescription,
-		URL:         fmt.Sprintf("%s/api/v1/integrations/%s/openrouter/authorize", ctx.BaseURL, ctx.Integration.ID()),
+		URL:         ctx.BaseURL + AuthorizePath(config.PublicAPIBasePath(), ctx.Integration.ID().String()),
 		Method:      http.MethodGet,
 	})
 
 	return nil
+}
+
+func AuthorizePath(basePath, integrationID string) string {
+	return core.IntegrationRequestPath(basePath, integrationID) + "/openrouter/authorize"
 }
 
 func (o *OpenRouter) HandleRequest(ctx core.HTTPRequestContext) {

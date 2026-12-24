@@ -932,7 +932,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	// HTTP endpoints for app installations
 	// Match all paths under /integrations/{integrationID}/ including subpaths
 	//
-	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
+	r.PathPrefix(core.IntegrationRequestPath(s.BasePath, "{integrationID}")).HandlerFunc(s.HandleIntegrationRequest).
 		Methods("GET", "POST").Name(middleware.IntegrationRequestRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET").Name(middleware.GitHubAppCreatedRoute)

@@ -86,6 +86,8 @@ func MatchesState(state, verifier string) bool {
 	return state != "" && verifier != "" && subtle.ConstantTimeCompare([]byte(state), []byte(consentState(verifier))) == 1
 }
 
+// ConsentURL uses OpenRouter's documented state parameter, which the provider
+// echoes on the callback URL after approval.
 func ConsentURL(callbackURL, verifier string) string {
 	return AuthorizeURL + "?" + url.Values{
 		"callback_url":          {callbackURL},

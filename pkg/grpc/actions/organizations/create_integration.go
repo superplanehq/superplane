@@ -302,6 +302,16 @@ func openRouterSyncActor(db *gorm.DB, orgID uuid.UUID, actorID string) (string, 
 	if !actor.IsHuman() || actor.AccountID == nil {
 		return "", nil
 	}
+	account, err := models.FindActiveAccount(db, *actor.AccountID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if account.IsBlocked() {
+		return "", nil
+	}
 	return actor.ID.String(), nil
 }
 
