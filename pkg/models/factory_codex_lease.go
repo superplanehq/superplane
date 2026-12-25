@@ -123,6 +123,25 @@ func CountCodexLeases(tx *gorm.DB, connectionID uuid.UUID) (int64, error) {
 	return count, err
 }
 
+// FindBlockingLease returns the lease that blocks sign-in, with login leases first.
+func (c *FactoryCodexConnection) FindBlockingLease(tx *gorm.DB) (*FactoryCodexLease, error) {
+	login, err := FindCodexLoginLease(tx, c.ID)
+	if err != nil || login != nil {
+		return login, err
+	}
+	var run FactoryCodexLease
+	err = tx.Where("connection_id = ? AND purpose = ?", c.ID, CodexLeasePurposeRun).
+		Order("created_at, id").
+		First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
 func (c *FactoryCodexConnection) AttachLoginLease(tx *gorm.DB) error {
 	if c == nil {
 		return nil
@@ -349,24 +368,6 @@ func (c *FactoryCodexConnection) relock(tx *gorm.DB) error {
 		return ErrCodexConnectionNotReady
 	}
 	return nil
-}
-
-func (c *FactoryCodexConnection) busyLease(tx *gorm.DB) (*FactoryCodexLease, error) {
-	login, err := FindCodexLoginLease(tx, c.ID)
-	if err != nil || login != nil {
-		return login, err
-	}
-	var run FactoryCodexLease
-	err = tx.Where("connection_id = ? AND purpose = ?", c.ID, CodexLeasePurposeRun).
-		Order("created_at, id").
-		First(&run).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &run, nil
 }
 
 func newCodexLeaseSecret(encryptor crypto.Encryptor, connectionID uuid.UUID) (string, string, []byte, error) {

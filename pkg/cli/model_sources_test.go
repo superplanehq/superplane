@@ -20,13 +20,15 @@ func TestModelSourcesList(t *testing.T) {
 		`{"id":"cursor-subscription","displayName":"Grok Build","connectionStatus":"connected","workspaceCreation":"ineligible","reason":"Select a task owner in the browser."},` +
 		`{"id":"openai","displayName":"OpenAI","connectionStatus":"unknown","workspaceCreation":"unknown"}]}`
 	for _, tc := range []struct {
-		name, format, env, flag, workspace, wantOrg string
+		name, format, env, flag, workspace, wantOrg, wantError string
 	}{
 		{name: "saved", format: "text", wantOrg: "saved"},
 		{name: "environment", format: "json", env: "other", wantOrg: "other"},
 		{name: "explicit overrides environment", format: "json", env: "other", flag: "explicit", wantOrg: "explicit"},
 		{name: "explicit without saved organization", format: "json", flag: "explicit", wantOrg: "explicit"},
 		{name: "qualified workspace selects organization only", format: "json", workspace: "other/DEMO", wantOrg: "other"},
+		{name: "bare workspace key", format: "json", workspace: "DEMO", wantError: "Use --org"},
+		{name: "bare workspace ID", format: "json", workspace: uuid.NewString(), wantError: "Use --org"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupOrganizationCLI(t)
@@ -35,6 +37,11 @@ func TestModelSourcesList(t *testing.T) {
 			t.Setenv(envWorkspace, "unrelated/DEMO")
 			ids := map[string]uuid.UUID{"saved": uuid.New(), "other": uuid.New(), "explicit": uuid.New()}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.wantError != "" {
+					t.Errorf("unexpected request for an invalid workspace: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				assert.Equal(t, http.MethodGet, r.Method)
 				switch r.URL.Path {
@@ -68,6 +75,10 @@ func TestModelSourcesList(t *testing.T) {
 				args = append(args, "-W", tc.workspace)
 			}
 			output, err := executeOrganizationCLI(t, args...)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
 			require.NoError(t, err)
 			after, err := os.ReadFile(cfgFile)
 			require.NoError(t, err)
