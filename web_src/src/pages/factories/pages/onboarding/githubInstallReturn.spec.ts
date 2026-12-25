@@ -1,5 +1,5 @@
-import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   clearGitHubInstallStarted,
@@ -14,6 +14,9 @@ describe("useGitHubInstallReturn", () => {
   beforeEach(() => {
     localStorage.clear();
   });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it("does not check when the user did not go to GitHub", () => {
     const { result } = renderHook(() => useGitHubInstallReturn(scope, ["installation:101"], vi.fn()));
@@ -21,38 +24,69 @@ describe("useGitHubInstallReturn", () => {
     expect(result.current).toBe(false);
   });
 
-  it("checks after a return from GitHub until new access arrives", () => {
+  it("ends the wait after a signed return when new access arrives", () => {
     markGitHubInstallStarted(scope, ["installation:101"]);
-    const { result, rerender } = renderHook(({ keys }) => useGitHubInstallReturn(scope, keys, vi.fn()), {
-      initialProps: { keys: ["installation:101"] as string[] | undefined },
-    });
+    const refetch = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ keys, returned }) => useGitHubInstallReturn(scope, keys, refetch, returned),
+      { initialProps: { keys: ["installation:101"], returned: true } },
+    );
     expect(result.current).toBe(true);
 
-    rerender({ keys: ["installation:101", "request:7"] });
+    rerender({ keys: ["installation:101", "repository:201"], returned: false });
 
     expect(result.current).toBe(false);
-    const again = renderHook(() => useGitHubInstallReturn(scope, ["installation:101", "request:7"], vi.fn()));
+    const again = renderHook(() => useGitHubInstallReturn(scope, ["installation:101", "repository:201"], refetch));
     expect(again.result.current).toBe(false);
   });
 
-  it("checks only once for each trip to GitHub", () => {
+  it("stops the short check when there is no install return", () => {
+    vi.useFakeTimers();
     markGitHubInstallStarted(scope, ["installation:101"]);
-    const first = renderHook(() => useGitHubInstallReturn(scope, ["installation:101"], vi.fn()));
-    expect(first.result.current).toBe(true);
+    const refetch = vi.fn();
+    const first = renderHook(() => useGitHubInstallReturn(scope, ["installation:101"], refetch));
+    act(() => vi.advanceTimersByTime(6_001));
+    expect(first.result.current).toBe(false);
 
-    const later = renderHook(() => useGitHubInstallReturn(scope, ["installation:101"], vi.fn()));
+    const later = renderHook(() => useGitHubInstallReturn(scope, ["installation:101"], refetch));
 
     expect(later.result.current).toBe(false);
+  });
+
+  it("keeps waiting after a signed return and stops when the attempt expires", () => {
+    vi.useFakeTimers();
+    const refetch = vi.fn();
+    markGitHubInstallStarted(scope, []);
+    const original = renderHook(() => useGitHubInstallReturn(scope, [], refetch));
+    act(() => vi.advanceTimersByTime(7_000));
+    expect(original.result.current).toBe(false);
+    const returned = renderHook(() => useGitHubInstallReturn(scope, [], refetch, true));
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { storageArea: localStorage }));
+    });
+    act(() => vi.advanceTimersByTime(7_000));
+    expect(original.result.current).toBe(true);
+    expect(returned.result.current).toBe(true);
+    refetch.mockClear();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(refetch).toHaveBeenCalled();
+
+    returned.unmount();
+    const reloaded = renderHook(() => useGitHubInstallReturn(scope, [], refetch));
+    expect(reloaded.result.current).toBe(true);
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(original.result.current).toBe(false);
+    expect(reloaded.result.current).toBe(false);
   });
 
   it("does not check for another person or workspace", () => {
     markGitHubInstallStarted(scope, []);
 
     const otherPerson = renderHook(() =>
-      useGitHubInstallReturn({ accountId: "account-2", factoryId: "factory-1" }, [], vi.fn()),
+      useGitHubInstallReturn({ accountId: "account-2", factoryId: "factory-1" }, [], vi.fn(), true),
     );
     const otherWorkspace = renderHook(() =>
-      useGitHubInstallReturn({ accountId: "account-1", factoryId: "factory-2" }, [], vi.fn()),
+      useGitHubInstallReturn({ accountId: "account-1", factoryId: "factory-2" }, [], vi.fn(), true),
     );
 
     expect(otherPerson.result.current).toBe(false);

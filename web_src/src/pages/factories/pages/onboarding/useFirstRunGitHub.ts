@@ -2,8 +2,9 @@ import { useAccount } from "@/contexts/useAccount";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { useEffect, useRef } from "react";
+import { useSearchParams } from "react-router";
 
-import { githubAccessKeys, useGitHubInstallReturn } from "./githubInstallReturn";
+import { GITHUB_INSTALL_RETURN_PARAM, githubAccessKeys, useGitHubInstallReturn } from "./githubInstallReturn";
 import { useOnboardingGitHubConnect } from "./onboardingGitHubConnect";
 import { useGitHubOnboarding } from "./useGitHubOnboarding";
 
@@ -75,11 +76,20 @@ export function useFirstRunGitHub(args: {
   const accountId = account?.id ?? "";
   const githubConnect = useOnboardingGitHubConnect({ accountId, factoryId, connectedBefore });
   const installScope = { accountId, factoryId };
+  const [searchParams, setSearchParams] = useSearchParams();
+  const installReturned = searchParams.get(GITHUB_INSTALL_RETURN_PARAM) === "1";
   const checkingGitHub = useGitHubInstallReturn(
     installScope,
     githubAccessKeys(connection.onboarding.data),
     connection.onboarding.refetch,
+    installReturned,
   );
+  useEffect(() => {
+    if (!installReturned || !accountId || !factoryId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete(GITHUB_INSTALL_RETURN_PARAM);
+    setSearchParams(next, { replace: true });
+  }, [installReturned, accountId, factoryId, searchParams, setSearchParams]);
   return {
     connection,
     githubReady: connection.accountConnectionRequired ? Boolean(connection.identity) : connection.appConfigured,
