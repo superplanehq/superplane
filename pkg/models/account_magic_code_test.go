@@ -9,6 +9,30 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestMagicCodeExpiryWithNonUTCSession(t *testing.T) {
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SET LOCAL TIME ZONE 'Europe/Paris'").Error)
+
+	const email = "magic-code-time-zone@example.com"
+	const hash = "fresh-code"
+	issuedAt := time.Now().In(time.FixedZone("UTC-5", -5*60*60))
+	expiresAt := issuedAt.Add(10 * time.Minute)
+	code, err := CreateAccountMagicCode(tx, email, hash, expiresAt)
+	require.NoError(t, err)
+
+	numeric, err := FindValidNumericMagicCode(tx, email, hash, 3)
+	require.NoError(t, err)
+	require.WithinDuration(t, expiresAt, numeric.ExpiresAt, time.Microsecond)
+
+	link, err := FindMagicCodeForLink(tx, email, hash, code.ID, issuedAt)
+	require.NoError(t, err)
+	consumed, err := link.ConsumeLink(tx, expiresAt)
+	require.NoError(t, err)
+	require.True(t, consumed)
+}
+
 func TestNumericMagicCodeLockout(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())

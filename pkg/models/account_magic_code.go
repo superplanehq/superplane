@@ -26,7 +26,7 @@ func CreateAccountMagicCode(tx *gorm.DB, email, codeHash string, expiresAt time.
 	code := &AccountMagicCode{
 		Email:     email,
 		CodeHash:  codeHash,
-		ExpiresAt: expiresAt,
+		ExpiresAt: expiresAt.UTC(),
 	}
 	if err := tx.Create(code).Error; err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func RecordFailedNumericAttempt(db *gorm.DB, email string, maxVerifyAttempts int
 }
 
 func activeMagicCodes(tx *gorm.DB) *gorm.DB {
-	return tx.Model(&AccountMagicCode{}).Where("used_at IS NULL AND expires_at > clock_timestamp()")
+	return tx.Model(&AccountMagicCode{}).Where("used_at IS NULL AND expires_at > (clock_timestamp() AT TIME ZONE 'UTC')")
 }
 
 func (c *AccountMagicCode) consume(tx *gorm.DB) (bool, error) {
