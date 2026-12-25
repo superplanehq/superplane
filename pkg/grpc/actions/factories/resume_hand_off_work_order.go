@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -77,10 +76,11 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		}
 		switch intent.Column {
 		case HandOffColumnImplement:
-			implementIndex, err = resolveImplementationStageIndex(stages)
-			if err == nil {
-				startIndex, err = executionPlanIndexForLineStep(tx, line, implementIndex)
+			steps, planErr := line.ExecutionPlan(tx)
+			if planErr != nil {
+				return planErr
 			}
+			implementIndex, startIndex, err = resolveImplementationStart(line, stages, steps)
 		case HandOffColumnVerify:
 			startIndex, err = resolveVerifyStageIndex(stages)
 		default:
@@ -99,7 +99,7 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			}
 			return err
 		}
-		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
+		if err := validateVerifyHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
 		// Verify records a passed stage without running any line steps.
@@ -209,16 +209,27 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+func validateVerifyHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil
 	}
-	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
+	steps, err := line.ExecutionPlan(tx)
+	if err != nil {
+		var stageErr *models.FactoryLineStageAutomationError
+		if !errors.As(err, &stageErr) && !errors.Is(err, models.ErrFactoryLineHasNoSteps) {
+			return err
+		}
+		// Verify can record a saved step even when the line cannot run.
+		steps = line.Steps
+	}
+	ownerID := subscriptionOrderOwnerID(tx, order)
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, ownerID)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, ownerID, catalogs, "")
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(allowed, model) {
+	if _, ok := catalog.names[model]; !ok {
 		return invalidArgument("The selected model is unavailable for this task owner.")
 	}
 	return nil
