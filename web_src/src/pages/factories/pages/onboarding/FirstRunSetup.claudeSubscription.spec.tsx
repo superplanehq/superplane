@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 
-import { factoriesDescribeFactory, type MeClaudeConnection } from "@/api-client";
+import { factoriesDescribeFactory, type FactoriesWorkspaceModelSources, type MeClaudeConnection } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { ARNOLD_USER, STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
@@ -42,6 +42,28 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+function buildWorkspaceModelSources(
+  hosted: boolean,
+  providerKeys: boolean,
+  claudeConnection: MeClaudeConnection | undefined,
+): FactoriesWorkspaceModelSources {
+  const claudeSource = { id: "claude-subscription" };
+  if (hosted) {
+    const claudeReady = claudeConnection?.status === "ready";
+    return {
+      ...HOSTED_AND_KEYS,
+      ready: [...HOSTED_AND_KEYS.ready, ...(claudeReady ? [claudeSource] : [])],
+      connectable: [...(providerKeys ? HOSTED_AND_KEYS.connectable : []), ...(claudeReady ? [] : [claudeSource])],
+    };
+  }
+
+  const sources =
+    claudeConnection?.eligible === false
+      ? CONNECT_AGENT
+      : { showConnectAgent: true, ready: [claudeSource], connectable: [] };
+  return { ...sources, connectable: [...sources.connectable, { id: "cursor-subscription" }] };
+}
+
 function mountAgentStep({
   hosted = false,
   providerKeys = hosted,
@@ -60,27 +82,7 @@ function mountAgentStep({
   const fixture = factoriesFixtureWithSetupAnswers(answers, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
-  fixture.workspaceModelSources = hosted
-    ? {
-        ...HOSTED_AND_KEYS,
-        ready: [
-          ...(HOSTED_AND_KEYS.ready ?? []),
-          ...(claudeConnection?.status === "ready" ? [{ id: "claude-subscription" }] : []),
-        ],
-        connectable: [
-          ...(providerKeys ? HOSTED_AND_KEYS.connectable : []),
-          ...(claudeConnection?.status === "ready" ? [] : [{ id: "claude-subscription" }]),
-        ],
-      }
-    : claudeConnection?.eligible === false
-      ? CONNECT_AGENT
-      : { showConnectAgent: true, ready: [{ id: "claude-subscription" }] };
-  if (!hosted) {
-    fixture.workspaceModelSources = {
-      ...fixture.workspaceModelSources,
-      connectable: [...(fixture.workspaceModelSources.connectable ?? []), { id: "cursor-subscription" }],
-    };
-  }
+  fixture.workspaceModelSources = buildWorkspaceModelSources(hosted, providerKeys, claudeConnection);
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: providerKeys } };
   if (savedCursorOwnerId) fixture.cursorMembers = [{ userId: savedCursorOwnerId }];
   if (cursor)
