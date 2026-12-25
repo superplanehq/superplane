@@ -1501,7 +1501,7 @@ message FactoryOnboarding {
   bool initial = 11;
   int64 app_repository_id = 12;
   int64 backlog_repository_id = 13;
-  // Git host for this workspace. Empty means GitHub.
+  // Git provider for this workspace. Empty means GitHub.
   string vcs_provider = 14;
   // Bitbucket repository UUID. GitHub leaves this empty.
   string app_repository_external_id = 15;
@@ -1516,6 +1516,9 @@ message FactoryOnboarding {
   string subscription_provider = 20;
   // The organization identity was edited before transfer from CLI setup.
   bool preserve_organization_identity = 21;
+  // Canonical repository hostname from the VCS connection in workspace lists.
+  // Empty if the hostname cannot be determined.
+  string repository_host = 22;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
