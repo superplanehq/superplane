@@ -185,8 +185,9 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 			return commandTarget{}, errors.New("--org conflicts with the workspace organization")
 		}
 	}
-	if org != "" && environment.org != "" && !strings.EqualFold(org, environment.org) {
-		envOrg, err := resolveOrganization(ctx.Context, result.selected, environment.org)
+	workspaceOrg := firstTarget(environment.org, envOrganization)
+	if environment.ref != "" && org != "" && workspaceOrg != "" && !strings.EqualFold(org, workspaceOrg) {
+		envOrg, err := resolveOrganization(ctx.Context, result.selected, workspaceOrg)
 		if err != nil || envOrg.OrganizationID != result.selected.OrganizationID {
 			result.workspace = explicit.ref
 		}

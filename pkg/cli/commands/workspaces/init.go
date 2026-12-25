@@ -436,10 +436,7 @@ type workspaceSetupOutput struct {
 }
 
 func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult, target string) error {
-	targetArgs := " --workspace " + quoteShellArgument(target)
-	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
-		targetArgs += " --credential-id " + quoteShellArgument(strings.TrimSpace(id))
-	}
+	targetArgs := workspaceCommandArgs(ctx, target)
 	output := workspaceSetupOutput{
 		WorkspaceKey:     result.GetWorkspaceKey(),
 		WorkspaceURL:     result.GetWorkspaceUrl(),
@@ -460,10 +457,6 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 			terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
 		return err
 	})
-}
-
-func quoteShellArgument(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
 
 func normalizeWorkspaceRepository(repository, hostFlag string) (string, string, error) {
