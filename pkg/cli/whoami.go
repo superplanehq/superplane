@@ -16,8 +16,8 @@ import (
 type whoamiCommand struct{}
 
 func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
-	_, environment := GetEnvironmentContext()
-	if selected, ok := GetCurrentContext(); ok && !environment && selected.credentialType() == deviceCredential {
+	if config, ok := ctx.Config.(*CurrentContext); ok && config.context.credentialType() == deviceCredential {
+		selected := config.context
 		client, err := newDeviceAuthClient(selected)
 		if err != nil {
 			return err
