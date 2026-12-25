@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -52,23 +53,32 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		return nil, err
 	}
 	blocker := c.checkDiscoveryCreationAccess(ctx, db, deps, supportSession)
-	var blockedReason string
+	checkedBilling := blocker == nil
+	if checkedBilling {
+		blocker = checkWorkspaceSetupBilling(db, c.organization)
+	}
+	var accessState, accessReason string
 	switch grpcerrors.Code(blocker) {
 	case codes.OK:
 	case codes.FailedPrecondition, codes.PermissionDenied:
-		blockedReason = grpcerrors.StatusMessage(blocker)
+		accessState, accessReason = creationIneligible, grpcerrors.StatusMessage(blocker)
 	default:
-		return nil, blocker
+		if !checkedBilling {
+			return nil, blocker
+		}
+		log.WithError(blocker).Warnf("Could not verify billing for model source discovery in organization %s", c.organization.ID)
+		accessState, accessReason = sourceUnknown, "SuperPlane could not verify billing. Try again later."
 	}
 
 	connections, err := c.subscriptionConnections(db, personalStatusHidden)
 	if err != nil {
 		return nil, err
 	}
-	view := &pb.ListModelSourcesResponse{DefaultSource: setup.view.GetDefaultSource()}
+	view := &pb.ListModelSourcesResponse{}
+	defaultSource := setup.view.GetDefaultSource()
 	if personalStatusHidden && !hosted.IsSet() {
 		// A personal connection could change the default when hosted models are unavailable.
-		view.DefaultSource = ""
+		defaultSource = ""
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
@@ -78,8 +88,13 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		if _, ready := setup.ready[id]; ready {
 			state, reason = creationEligible, ""
 		}
-		if blockedReason != "" && state != creationIneligible {
-			state, reason = creationIneligible, blockedReason
+		switch {
+		case state == creationEligible && accessState != "",
+			state == sourceUnknown && accessState == creationIneligible:
+			state, reason = accessState, accessReason
+		}
+		if id == defaultSource && state == creationEligible {
+			view.DefaultSource = id
 		}
 		view.Sources = append(view.Sources, &pb.ModelSourceStatus{
 			Id: id, DisplayName: name, ConnectionStatus: connection, WorkspaceCreation: state, Reason: reason,
@@ -124,10 +139,7 @@ func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context,
 			}
 		}
 	}
-	if err := c.requireCreate(ctx, db, deps); err != nil {
-		return err
-	}
-	return checkWorkspaceSetupBilling(db, c.organization)
+	return c.requireCreate(ctx, db, deps)
 }
 
 func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
@@ -171,7 +183,10 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 	claude, err := models.FindClaudeConnection(db, org, member)
 	switch {
 	case err == nil:
-		connections.claude = subscriptionConnectionStatus(claude.Status, claude.HasUsableToken(now))
+		connections.claude, err = claudeDiscoveryConnectionStatus(db, claude, now)
+		if err != nil {
+			return connections, err
+		}
 	case !errors.Is(err, models.ErrClaudeConnectionNotFound):
 		return connections, err
 	}
@@ -182,6 +197,28 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 	status := cursor.Status(now)
 	connections.cursor = subscriptionConnectionStatus(status, status == "ready")
 	return connections, nil
+}
+
+func claudeDiscoveryConnectionStatus(db *gorm.DB, connection *models.FactoryClaudeConnection, now time.Time) (string, error) {
+	if connection.HasUsableToken(now) {
+		return sourceConnected, nil
+	}
+	if connection.Status != models.ClaudeConnectionStatusPending {
+		return subscriptionConnectionStatus(connection.Status, false), nil
+	}
+	if connection.LoginActive() && connection.LoginStartedAt != nil && !connection.LoginExpired(now) {
+		task, err := models.FindRunnerTask(db.Select("state"), *connection.LoginTaskID)
+		if err == nil && !task.IsTerminal() {
+			return sourcePending, nil
+		}
+		if err != nil && !errors.Is(err, models.ErrRunnerTaskNotFound) {
+			return "", err
+		}
+	}
+	if connection.ResumeStatus == models.ClaudeConnectionStatusReady || connection.ResumeStatus == models.ClaudeConnectionStatusReconnectRequired {
+		return sourceReconnect, nil
+	}
+	return sourceDisconnected, nil
 }
 
 func subscriptionConnectionStatus(status string, usable bool) string {
