@@ -45,14 +45,18 @@ func ListFactoryLineRunnerModels(
 	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
 		owners.cursor = ownerID
 	}
-	// When no eligible owner was resolved, a saved Grok Build owner may
-	// still have a catalog refresh status to show.
-	if req.GetOrderId() != "" && owners.cursor == uuid.Nil {
-		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
+	var order *models.FactoryWorkOrder
+	if req.GetOrderId() != "" {
+		order, err = findWorkOrder(db, factory, req.GetOrderId())
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load task")
+		}
+		// A saved Grok Build owner without an eligible connection can still have a refresh status.
+		if owners.cursor == uuid.Nil {
 			owners.cursor = subscriptionOrderOwnerID(db, order)
 		}
 	}
-	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), owners)
+	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), owners, order)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
@@ -127,7 +131,7 @@ type lineRunnerModelOwners struct {
 	cursor       uuid.UUID
 }
 
-func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, owners lineRunnerModelOwners, order *models.FactoryWorkOrder) (lineRunnerModelCatalog, error) {
 	lineName = strings.TrimSpace(lineName)
 	if lineName == "" {
 		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
@@ -146,17 +150,38 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
-	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
-	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, owners.cursor, catalogs, "")
+	firstStep, err := pendingImplementationStart(tx, factory, line, steps, order)
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, firstStep, owners.cursor, catalogs, "")
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	catalog.steps = steps[firstStep:]
 	if catalog.cursorStatus == "" {
 		if err := catalog.keepDispatchableModels(catalogs); err != nil {
 			return lineRunnerModelCatalog{}, err
 		}
 	}
 	return catalog, nil
+}
+
+func pendingImplementationStart(tx *gorm.DB, factory *models.Factory, line *models.FactoryLine, steps []models.FactoryLineStep, order *models.FactoryWorkOrder) (int, error) {
+	if order == nil || order.PendingHandOff == nil || !order.IsDispatchable() {
+		return 0, nil
+	}
+	intent := order.PendingHandOff.Data()
+	if intent.Column != HandOffColumnImplement || intent.LineID != line.ID {
+		return 0, nil
+	}
+	stages, err := classifyHandOffStages(tx, factory, line)
+	if err != nil {
+		return 0, err
+	}
+	_, startIndex, err := resolveImplementationStart(line, stages, steps)
+	return startIndex, err
 }
 
 func lineAcceptsRequestedModel(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, ownerID uuid.UUID, model string) (bool, error) {
@@ -176,7 +201,7 @@ func lineAcceptsRequestedModel(tx *gorm.DB, factory *models.Factory, steps []mod
 
 // Verify handoffs use the combined catalog because they do not run any steps.
 func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, cursorOwnerID uuid.UUID, catalogs *models.RunnerModelCatalogs, requested string) (lineRunnerModelCatalog, error) {
-	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
+	catalog := lineRunnerModelCatalog{names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		if step.AppID != uuid.Nil {

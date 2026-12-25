@@ -453,13 +453,23 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	require.Len(t, after, len(before)+1)
 	assert.Equal(t, after[0].RunID.String(), sent.Session.CanvasRunId)
 
-	// The filter can finish before the router blocks the planning agent.
+	// The runner starts, but checkout fails before it gives the turn to the agent.
 	restart, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, after[0].RunID)
 	require.NoError(t, err)
-	filter := support.CreateCanvasNodeExecution(t, *session.CanvasID, backlogRefinementFilterNodeID, after[0].ID, after[0].ID)
-	require.NoError(t, db.Model(filter).Updates(map[string]any{
-		"run_id": restart.ID, "state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
+	execution := support.CreateCanvasNodeExecution(t, *session.CanvasID, backlogRefinementNodeID, after[0].ID, after[0].ID)
+	require.NoError(t, db.Model(execution).Updates(map[string]any{
+		"run_id": restart.ID, "state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultFailed,
 	}).Error)
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("planning")
+	require.NoError(t, fleet.Create(db))
+	now := time.Now()
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+		State: models.RunnerTaskStateFailed, QueuedAt: now, StartedAt: &now, FinishedAt: &now,
+	}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, *session.CanvasID, execution.NodeID, execution.ID, "task_id", task.ID.String()))
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		if err := finishCanvasRun(tx, restart, models.CanvasRunResultFailed); err != nil {
 			return err

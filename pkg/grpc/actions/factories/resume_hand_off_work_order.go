@@ -76,10 +76,11 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		}
 		switch intent.Column {
 		case HandOffColumnImplement:
-			implementIndex, err = resolveImplementationStageIndex(stages)
-			if err == nil {
-				startIndex, err = executionPlanIndexForLineStep(tx, line, implementIndex)
+			steps, planErr := line.ExecutionPlan(tx)
+			if planErr != nil {
+				return planErr
 			}
+			implementIndex, startIndex, err = resolveImplementationStart(line, stages, steps)
 		case HandOffColumnVerify:
 			startIndex, err = resolveVerifyStageIndex(stages)
 		default:

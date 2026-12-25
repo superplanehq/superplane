@@ -182,6 +182,38 @@ func TestLineRunnerModelsFollowSelectedEntrypoint(t *testing.T) {
 	assert.Empty(t, catalog.Models, "every reachable branch must accept the override")
 }
 
+func TestLineRunnerModelsStartAtPendingImplementation(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	const model = "anthropic/claude-sonnet-4-6"
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, model)
+	seedLineBYOKModels(t, db, r.Organization.ID, models.UsageProviderOpenAI, "gpt-5")
+	plan := createLineAppWithRunner(t, r, factory.ID, runnerCodex, "integration", "gpt-5")
+	implement := createLineAppWithRunner(t, r, factory.ID, runnerOpenRouter, "hosted", model)
+	require.NoError(t, implement.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: plan.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: implement.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Ship changes", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	request := &pb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: line.Name, OrderId: order.ID.String()}
+	orgID := r.Organization.ID.String()
+	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Empty(t, catalog.GetModels())
+
+	require.NoError(t, order.SetPendingHandOff(db, models.NewPendingHandOff(line.ID, HandOffColumnImplement, nil)))
+	catalog, err = ListFactoryLineRunnerModels(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Equal(t, []string{model}, codexLineModelIDs(catalog.GetModels()))
+	assert.True(t, catalog.GetUsesHostedFunding())
+}
+
 func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -727,7 +759,7 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 	if len(ownerIDs) == 1 {
 		owners = lineRunnerModelOwners{subscription: ownerIDs[0], cursor: ownerIDs[0]}
 	}
-	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners)
+	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners, nil)
 	return catalog.ids(), catalog.usesHostedFunding, err
 }
 

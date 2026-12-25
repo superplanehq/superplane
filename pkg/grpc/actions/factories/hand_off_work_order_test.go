@@ -1256,7 +1256,9 @@ func TestExecutionPlanIndexForLineStepAccountsForCustomStages(t *testing.T) {
 	custom, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "QA", "start")
 	require.NoError(t, custom.SetColumnKey(db, stage.Key))
 
-	index, err := executionPlanIndexForLineStep(db, line, 0)
+	steps, err := line.ExecutionPlan(db)
+	require.NoError(t, err)
+	index, err := executionPlanIndexForLineStep(line, steps, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, index)
 }
