@@ -54,7 +54,7 @@ Examples:
   superplane tasks list --all`,
 		Args: cobra.NoArgs,
 	}
-	taskListCmd.Flags().StringVar(&taskListWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskListCmd, &taskListWorkspace)
 	taskListCmd.Flags().StringVar(&taskListUser, "user", "", "filter by user UUID or email (creator or assignee)")
 	taskListCmd.Flags().StringSliceVar(&taskListStates, "state", nil, "filter by task state (repeatable, e.g. open or STATE_OPEN); defaults to open when omitted; pass 'all' to include every state")
 	taskListCmd.Flags().StringSliceVar(&taskListResults, "result", nil, "filter by task result (repeatable, e.g. completed or RESULT_COMPLETED)")
@@ -90,7 +90,7 @@ Example:
   superplane tasks describe --workspace super --task 1823`,
 		Args: cobra.NoArgs,
 	}
-	taskDescribeCmd.Flags().StringVar(&taskDescribeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskDescribeCmd, &taskDescribeWorkspace)
 	bindTaskIDFlag(taskDescribeCmd, &taskDescribeTaskID)
 	describe := &taskDescribeCommand{
 		workspace: &taskDescribeWorkspace,
@@ -130,7 +130,7 @@ Examples:
     --assignee bob@example.com`,
 		Args: cobra.NoArgs,
 	}
-	taskCreateCmd.Flags().StringVar(&taskCreateWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskCreateCmd, &taskCreateWorkspace)
 	taskCreateCmd.Flags().StringVar(&taskCreateTitle, "title", "", "task title (required)")
 	taskCreateCmd.Flags().StringVar(&taskCreateDescription, "description", "", "task description (inline)")
 	taskCreateCmd.Flags().StringVarP(&taskCreateFile, "file", "f", "", "read description from file (or - for stdin)")
@@ -166,7 +166,7 @@ Example:
   superplane tasks dispatch --workspace super --task 1823 --line build`,
 		Args: cobra.NoArgs,
 	}
-	taskDispatchCmd.Flags().StringVar(&taskDispatchWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskDispatchCmd, &taskDispatchWorkspace)
 	bindTaskIDFlag(taskDispatchCmd, &taskDispatchTaskID)
 	taskDispatchCmd.Flags().StringVar(&taskDispatchLine, "line", "", "workspace line name (required)")
 	core.Bind(taskDispatchCmd, &taskDispatchCommand{
@@ -198,7 +198,7 @@ Example:
   superplane tasks assign --workspace super --task 1823 --assignee alice@example.com --assignee bob@example.com`,
 		Args: cobra.NoArgs,
 	}
-	taskAssignCmd.Flags().StringVar(&taskAssignWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskAssignCmd, &taskAssignWorkspace)
 	bindTaskIDFlag(taskAssignCmd, &taskAssignTaskID)
 	taskAssignCmd.Flags().StringArrayVar(&taskAssignAssignees, "assignee", nil, "assignee user UUID or email (repeatable, required); replaces the full assignee list")
 	core.Bind(taskAssignCmd, &taskAssignCommand{
@@ -230,7 +230,7 @@ Example:
   superplane tasks suggest-owners --workspace super --task 1823 --path pkg/payments`,
 		Args: cobra.NoArgs,
 	}
-	taskSuggestCmd.Flags().StringVar(&taskSuggestWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskSuggestCmd, &taskSuggestWorkspace)
 	bindTaskIDFlag(taskSuggestCmd, &taskSuggestTaskID)
 	taskSuggestCmd.Flags().StringArrayVar(&taskSuggestPaths, "path", nil, "repository path (repeatable, at most 10)")
 	core.Bind(taskSuggestCmd, &taskSuggestOwnersCommand{
@@ -261,7 +261,7 @@ Example:
   superplane tasks close --workspace super --task 1823 --result rejected`,
 		Args: cobra.NoArgs,
 	}
-	taskCloseCmd.Flags().StringVar(&taskCloseWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(taskCloseCmd, &taskCloseWorkspace)
 	bindTaskIDFlag(taskCloseCmd, &taskCloseTaskID)
 	taskCloseCmd.Flags().StringVar(&taskCloseResult, "result", "completed", "completed, rejected, or failed")
 	core.Bind(taskCloseCmd, &taskCloseCommand{
@@ -336,7 +336,7 @@ Examples:
     -f ./login.png`,
 		Args: cobra.NoArgs,
 	}
-	artifactAddCmd.Flags().StringVar(&artifactAddWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(artifactAddCmd, &artifactAddWorkspace)
 	bindTaskIDFlag(artifactAddCmd, &artifactAddTaskID)
 	artifactAddCmd.Flags().StringVar(&artifactAddTypeName, "type", "", "artifact type: markdown, branch, link, or file")
 	artifactAddCmd.Flags().StringVar(&artifactAddTitle, "title", "", "artifact title")
@@ -374,7 +374,7 @@ Example:
   superplane tasks artifacts list --workspace super --task 1823`,
 		Args: cobra.NoArgs,
 	}
-	artifactListCmd.Flags().StringVar(&artifactListWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(artifactListCmd, &artifactListWorkspace)
 	bindTaskIDFlag(artifactListCmd, &artifactListTaskID)
 	core.Bind(artifactListCmd, &artifactListCommand{
 		workspace: &artifactListWorkspace,
@@ -403,7 +403,7 @@ Example:
   superplane tasks artifacts remove --workspace super --task 1823 --title PLAN.md`,
 		Args: cobra.NoArgs,
 	}
-	artifactRemoveCmd.Flags().StringVar(&artifactRemoveWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(artifactRemoveCmd, &artifactRemoveWorkspace)
 	bindTaskIDFlag(artifactRemoveCmd, &artifactRemoveTaskID)
 	artifactRemoveCmd.Flags().StringVar(&artifactRemoveKey, "key", "", "artifact key")
 	artifactRemoveCmd.Flags().StringVar(&artifactRemoveTitle, "title", "", "artifact title, when the artifact has no key")
@@ -432,7 +432,7 @@ Example:
   superplane tasks artifacts get --task 1823 --key plan`,
 		Args: cobra.NoArgs,
 	}
-	artifactGetCmd.Flags().StringVar(&artifactGetWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(artifactGetCmd, &artifactGetWorkspace)
 	bindTaskIDFlag(artifactGetCmd, &artifactGetTaskID)
 	artifactGetCmd.Flags().StringVar(&artifactGetID, "id", "", "artifact id")
 	artifactGetCmd.Flags().StringVar(&artifactGetKey, "key", "", "artifact key")

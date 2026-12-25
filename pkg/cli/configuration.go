@@ -363,7 +363,7 @@ func saveCurrent(selected ConfigContext) (*ConfigContext, error) {
 		for _, current := range readContexts(config) {
 			if ContextSelector(current) == selector {
 				selected = current
-				config.Set(ConfigKeyCurrentContext, selector)
+				setActiveAccount(config, current, true)
 				return nil
 			}
 		}
@@ -398,7 +398,7 @@ func UpsertContext(selected ConfigContext) (ConfigContext, error) {
 		}
 
 		config.Set(ConfigKeyContexts, contexts)
-		config.Set(ConfigKeyCurrentContext, ContextSelector(selected))
+		setActiveAccount(config, selected, true)
 		return nil
 	})
 	if err != nil {
@@ -438,6 +438,7 @@ func findMatchingContextIndex(contexts []ConfigContext, context ConfigContext) i
  */
 type CurrentContext struct {
 	context  ConfigContext
+	saved    *ConfigContext
 	readOnly bool
 }
 
@@ -459,6 +460,9 @@ func (c *CurrentContext) SetActiveApp(appID string) error {
 	}
 
 	appID = strings.TrimSpace(appID)
+	if c.saved != nil {
+		return c.saveDefaults(func(saved *ConfigContext) { saved.App, saved.Canvas = &appID, nil })
+	}
 	c.context.App = &appID
 	c.context.Canvas = nil
 	_, err := UpsertContext(c.context)
@@ -483,9 +487,31 @@ func (c *CurrentContext) SetActiveWorkspace(workspaceID string) error {
 	}
 
 	workspaceID = strings.TrimSpace(workspaceID)
+	if c.saved != nil {
+		return c.saveDefaults(func(saved *ConfigContext) { saved.Workspace, saved.Factory = &workspaceID, nil })
+	}
 	c.context.Workspace = &workspaceID
 	_, err := UpsertContext(c.context)
 	return err
+}
+
+func (c *CurrentContext) saveDefaults(update func(*ConfigContext)) error {
+	return updateAuthConfig(context.Background(), func(config *viper.Viper) error {
+		contexts := readContexts(config)
+		for i := range contexts {
+			saved := &contexts[i]
+			if ContextSelector(*saved) != ContextSelector(*c.saved) || saved.OrganizationID != c.saved.OrganizationID {
+				continue
+			}
+			if saved.OrganizationID != c.context.OrganizationID {
+				return errors.New("set the default organization with superplane organizations set first")
+			}
+			update(saved)
+			config.Set(ConfigKeyContexts, contexts)
+			return nil
+		}
+		return errors.New("the saved CLI organization changed; run the command again")
+	})
 }
 
 func (c *CurrentContext) GetURL() string {

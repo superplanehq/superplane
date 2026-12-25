@@ -149,6 +149,19 @@ func executeOrganizationCLI(t *testing.T, args ...string) (string, error) {
 		require.NoError(t, RootCmd.PersistentFlags().Set("output", ""))
 	})
 	err := RootCmd.Execute()
+	for _, name := range []string{"output", "hostname", "org", "credential-id"} {
+		flag := RootCmd.PersistentFlags().Lookup(name)
+		require.NoError(t, flag.Value.Set(flag.DefValue))
+		flag.Changed = false
+	}
+	if cmd, _, findErr := RootCmd.Find(args); findErr == nil {
+		for _, name := range []string{"workspace", "user"} {
+			if flag := cmd.Flags().Lookup(name); flag != nil {
+				require.NoError(t, flag.Value.Set(flag.DefValue))
+				flag.Changed = false
+			}
+		}
+	}
 	return output.String(), err
 }
 
@@ -196,7 +209,7 @@ func setupOrganizationCLI(t *testing.T) {
 	previousConfigFile := cfgFile
 	cfgFile = viper.ConfigFileUsed()
 	t.Cleanup(func() { cfgFile = previousConfigFile })
-	for _, key := range []string{EnvURL, EnvToken} {
+	for _, key := range []string{EnvURL, EnvToken, envHost, envOrg, envWorkspace} {
 		t.Setenv(key, "")
 		require.NoError(t, os.Unsetenv(key))
 	}

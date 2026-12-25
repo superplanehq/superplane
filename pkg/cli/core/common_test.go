@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -8,6 +9,32 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/test/support/cli"
 )
+
+func TestNewCommandContextConfiguresWorkspaceTarget(t *testing.T) {
+	cmd := &cobra.Command{Use: "test"}
+	var workspace string
+	core.BindWorkspaceFlag(cmd, &workspace)
+	require.NoError(t, cmd.ParseFlags([]string{"-W", "acme/build"}))
+
+	ctx, err := core.NewCommandContext(cmd, nil, core.BindOptions{
+		Configure: func(ctx *core.CommandContext) error {
+			ctx.Workspace = workspace
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "acme/build", ctx.Workspace)
+}
+
+func TestNewCommandContextReturnsTargetError(t *testing.T) {
+	cmd := &cobra.Command{Use: "test"}
+	targetErr := errors.New("workspace target could not be resolved")
+
+	_, err := core.NewCommandContext(cmd, nil, core.BindOptions{
+		Configure: func(*core.CommandContext) error { return targetErr },
+	})
+	require.ErrorContains(t, err, targetErr.Error())
+}
 
 func TestResolveAppID(t *testing.T) {
 	cases := []struct {
