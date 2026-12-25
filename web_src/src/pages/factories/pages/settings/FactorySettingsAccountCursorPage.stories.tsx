@@ -21,7 +21,6 @@ function renderConnection(
   return (
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={["cursor"]}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/account/cursor`}
       factoriesFixture={{ ...defaultFactoriesFixture, cursorConnection, cursorConnectionReadError, cursorUsage }}
     />

@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -689,9 +690,6 @@ func switchFactoryModelSource(
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
 	provider := modelSourceSubscriptionProvider(source)
-	if err := requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider); err != nil {
-		return nil, "", err
-	}
 	subscription := provider != ""
 	if subscription {
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, versionOwnerID(ctx)); err != nil {
@@ -766,7 +764,12 @@ func switchFactoryModelSource(
 		modelOwnerID = uuid.MustParse(defaultOwnerID)
 	}
 	rewrite.ModelOwnerID = modelOwnerID
-	if err := validateWorkspaceAutomationModels(tx, factory, modelOwnerID, rewrite); err != nil {
+	if provider == models.SubscriptionProviderCursor && provider != factory.SubscriptionProvider() {
+		if err := validateWorkspaceCursorFleets(tx, factory); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := validateWorkspaceAutomationRewrite(tx, factory, modelOwnerID, rewrite); err != nil {
 		return nil, "", err
 	}
 
@@ -824,7 +827,7 @@ func preserveWorkspaceModel(node models.Node, nodes []models.Node, rewrite works
 	return marked || models.FactoryAppTemplateID(nodes) != ""
 }
 
-func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
+func validateWorkspaceAutomationRewrite(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
 		return err
@@ -889,6 +892,69 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 		return invalidArgument("The model source does not support these automation models: " + strings.Join(incompatible, "; "))
 	}
 	return nil
+}
+
+func validateWorkspaceCursorFleets(tx *gorm.DB, factory *models.Factory) error {
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return err
+	}
+	versions, err := models.FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return err
+	}
+	var incompatible []string
+	fleetSupport := map[string]bool{}
+	for _, canvas := range canvases {
+		if canvas.LiveVersionID == nil {
+			continue
+		}
+		version := versions[canvas.ID]
+		if version == nil {
+			return gorm.ErrRecordNotFound
+		}
+		for _, node := range version.Nodes {
+			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+				continue
+			}
+			slug := strings.TrimSpace(configString(node.Configuration, "machineType"))
+			// Runner admission validates the resolved value of a fleet expression.
+			if configuration.ExpressionPlaceholderRegex.MatchString(slug) {
+				continue
+			}
+			supported, checked := fleetSupport[slug]
+			if !checked {
+				supported, err = workspaceFleetSupportsCursor(tx, factory.OrganizationID, slug)
+				if err != nil {
+					return err
+				}
+				fleetSupport[slug] = supported
+			}
+			if !supported {
+				incompatible = append(incompatible, canvas.Name)
+				break
+			}
+		}
+	}
+	if len(incompatible) > 0 {
+		slices.Sort(incompatible)
+		return invalidArgument("To use Grok Build, select an enabled installation fleet for these automations: " + strings.Join(incompatible, "; "))
+	}
+	return nil
+}
+
+func workspaceFleetSupportsCursor(tx *gorm.DB, organizationID uuid.UUID, slug string) (bool, error) {
+	if slug == "" {
+		return false, nil
+	}
+	fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, organizationID, slug)
+	if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fleet.RequireCursorSupport() == nil, nil
 }
 
 func requestedWorkspaceAutomationModel(tx *gorm.DB, canvas *models.Canvas, version *models.CanvasVersion, node models.Node) (string, error) {

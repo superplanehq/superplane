@@ -1,30 +1,6 @@
-import type { FactoriesFactoryOnboarding } from "@/api-client";
-import {
-  configuredWorkspaceSubscription,
-  MODEL_SOURCE_UNAVAILABLE,
-  type SubscriptionProvider,
-} from "@/lib/subscriptionAssignment";
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { createContext, useContext } from "react";
 import { getApiErrorReason } from "@/lib/errors";
-
-export type SubscriptionAccess = { enabled?: boolean; message?: string; retry?: () => void };
-
-export const CursorSubscriptionAccessContext = createContext<SubscriptionAccess>({
-  enabled: false,
-});
-
-export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding): SubscriptionProvider | undefined {
-  const provider = configuredWorkspaceSubscription(onboarding);
-  const block = useSubscriptionAccessBlock(provider);
-  return block ? undefined : provider;
-}
-
-export function useSubscriptionAccessBlock(provider?: SubscriptionProvider) {
-  const access = useContext(CursorSubscriptionAccessContext);
-  if (provider !== "cursor" || access.enabled === true) return undefined;
-  if (access.enabled === false) return { message: MODEL_SOURCE_UNAVAILABLE };
-  return { message: access.message, retry: access.retry };
-}
 
 export class SubscriptionActionCancelled extends Error {
   constructor() {

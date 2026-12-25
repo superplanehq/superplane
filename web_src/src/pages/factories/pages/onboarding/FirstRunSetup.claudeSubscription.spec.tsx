@@ -98,7 +98,7 @@ function mountAgentStep({
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={[...(providerKeys ? ["organization_byok"] : []), ...(hosted ? ["cursor"] : [])]}
+      experimentalFeatures={providerKeys ? ["organization_byok"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}

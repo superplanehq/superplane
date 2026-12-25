@@ -10,11 +10,10 @@ make dev.server
 ```
 
 Open [SuperPlane](http://localhost:8000). Use a test organization with two
-members, two workspaces and a test repository. If the installation has a
-hosted default model, enable the `cursor` feature for the organization and
-select Grok Build in workspace settings. Workspace onboarding offers
-subscriptions when the installation has no hosted default model. Live
-prompts use the selected member's Grok Build account.
+members, two workspaces, and a test repository. Select Grok Build in workspace
+settings with or without a hosted default model. Browser onboarding offers
+Grok Build only when the installation has no hosted default model. Live prompts
+use the selected member's Grok Build account.
 
 ## Connect and activate
 
@@ -27,8 +26,8 @@ prompts use the selected member's Grok Build account.
    version changed.
 4. Confirm the same selection. Check the default intake owner and verify that
    the second workspace still uses its original source.
-5. In a new workspace, select Grok Build during onboarding. Resume setup after
-   leaving the page. Check the saved owner and complete setup.
+5. If there is no hosted default, select Grok Build during onboarding. Resume
+   setup after leaving the page. Check the saved owner and complete setup.
 
 ## Check personal usage
 
@@ -85,12 +84,10 @@ prompts use the selected member's Grok Build account.
    saved owner. The standalone pull request and webhook automations must use
    the confirmed workspace owner. Remove the owner before the runner claims
    the work and confirm that it cannot obtain a grant.
-2. On an installation with a hosted default model, disable the organization
-   feature while one task is queued and another has a runner grant.
-   The queued task must receive no grant. The admitted task can finish while
-   the original owner and connection remain valid.
-3. Check that sign-in and activation are unavailable. Disconnect the account,
-   switch back to the previous model source and inspect the earlier attempts.
+2. On an installation with a hosted default, refresh models and run one task
+   through hosted ingress on a compatible ephemeral installation runner.
+3. Before rollback, switch back to the previous model source and restore the
+   previous owners. Check that earlier attempts are still available.
 
 ## Run the automated checks without a Grok Build account
 

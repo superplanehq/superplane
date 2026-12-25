@@ -69,7 +69,7 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerReadinessMessage(err))
 	case errors.Is(err, models.ErrSubscriptionModelUnavailable), errors.Is(err, models.ErrSubscriptionOwnerRequired), errors.Is(err, models.ErrSubscriptionOwnerInvalid), errors.Is(err, models.ErrSubscriptionOwnerBusy), errors.Is(err, models.ErrSubscriptionTaskAssociation):
 		return grpcerrors.FailedPrecondition(err, err.Error())
-	case errors.Is(err, models.ErrCursorMemberIneligible), errors.Is(err, models.ErrCursorFeatureDisabled), errors.Is(err, models.ErrCursorRunIneligible), errors.Is(err, models.ErrCursorRunConnection), errors.Is(err, models.ErrCursorCatalogRefreshRequired), errors.Is(err, models.ErrCursorModelChoiceRequired):
+	case errors.Is(err, models.ErrCursorMemberIneligible), errors.Is(err, models.ErrCursorRunIneligible), errors.Is(err, models.ErrCursorRunConnection), errors.Is(err, models.ErrCursorCatalogRefreshRequired), errors.Is(err, models.ErrCursorModelChoiceRequired):
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrBYOKAccessDenied):
 		return grpcerrors.PermissionDenied(err, err.Error())

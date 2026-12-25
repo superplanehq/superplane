@@ -127,10 +127,6 @@ func (s *Server) adminUpdateInstallationLLMSettings(w http.ResponseWriter, r *ht
 		_, err = models.UpdateInstallationLLMSettings(tx, next)
 		return err
 	})
-	if errors.Is(err, models.ErrHostedDefaultWouldDisableCursor) {
-		http.Error(w, "Some workspaces would lose access to Grok Build subscriptions. Change their model source or enable Grok Build for their organizations before setting the hosted default.", http.StatusBadRequest)
-		return
-	}
 	if err != nil {
 		status := http.StatusBadRequest
 		if !isClientLLMSettingsError(err) {

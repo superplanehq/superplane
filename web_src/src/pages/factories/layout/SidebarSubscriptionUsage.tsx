@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useCursorStatus } from "@/hooks/useCursorConnection";
-import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
@@ -341,9 +340,8 @@ export function SubscriptionUsageIcons({
 
 function useSidebarCursorUsage(organizationId: string) {
   const { currentUserId = "" } = usePermissions();
-  const access = useCursorSubscriptionAccess(organizationId);
   const supportSession = useIsSupportSession();
-  const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
+  const enabled = !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
   const expired = useTimeHasPassed(status.data?.credentialExpiresAt);
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready" && !expired);
