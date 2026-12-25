@@ -21,8 +21,7 @@ type FactoryMetricVelocityData struct {
 type FactoryMetricVelocityTask struct {
 	ID             uuid.UUID
 	CreatedAt      time.Time
-	OwnerID        *uuid.UUID
-	OwnerName      string
+	Owners         []FactoryMetricOwner `gorm:"serializer:json"`
 	OwnerAvatarURL string
 	Source         string
 	Labels         []string                     `gorm:"serializer:json"`
@@ -89,8 +88,8 @@ func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]Facto
 	}
 	owners := make(map[uuid.UUID]struct{})
 	for _, row := range rows {
-		if row.OwnerID != nil {
-			owners[*row.OwnerID] = struct{}{}
+		if len(row.Owners) > 0 {
+			owners[row.Owners[0].ID] = struct{}{}
 		}
 	}
 	avatars, err := FindUserAvatarURLsInOrganization(tx, f.OrganizationID, slices.Collect(maps.Keys(owners)))
@@ -101,8 +100,8 @@ func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]Facto
 	for i, row := range rows {
 		tasks[i] = row.FactoryMetricVelocityTask
 		tasks[i].Source = row.Origin.sourceName()
-		if row.OwnerID != nil {
-			tasks[i].OwnerAvatarURL = avatars[*row.OwnerID]
+		if len(row.Owners) > 0 {
+			tasks[i].OwnerAvatarURL = avatars[row.Owners[0].ID]
 		}
 	}
 	return tasks, nil

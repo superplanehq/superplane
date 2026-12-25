@@ -139,13 +139,13 @@ function MetricsPanels({
     );
   }
 
-  const taskComparisonIncomplete =
+  const automationComparisonIncomplete =
     query.automationIds.length > 0 && (report.current.runHistoryIncomplete || report.previous?.runHistoryIncomplete);
   if (report.view === "velocity") {
     return (
       <VelocityPanels
         current={report.current}
-        previous={taskComparisonIncomplete ? undefined : report.previous}
+        previous={automationComparisonIncomplete ? undefined : report.previous}
         labelsEnabled={labelsEnabled}
       />
     );
@@ -153,9 +153,8 @@ function MetricsPanels({
   return (
     <SpendPanels
       current={report.current}
-      previous={report.previous}
+      previous={automationComparisonIncomplete ? undefined : report.previous}
       labelsEnabled={labelsEnabled}
-      compareTaskAverage={!taskComparisonIncomplete}
     />
   );
 }

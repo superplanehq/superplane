@@ -15,7 +15,8 @@ func TestFactoryLoadHealth(t *testing.T) {
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "health")
 	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
-	task, err := f.CreateWorkOrder(db, "Fix tests", "", &user, []uuid.UUID{user}, nil)
+	secondary := createOrgUser(t, org.ID, "secondary").ID
+	task, err := f.CreateWorkOrder(db, "Fix tests", "", &user, []uuid.UUID{user, secondary}, nil)
 	require.NoError(t, err)
 	_, err = task.UpdateLabels(db, []string{"Tests"}, nil, TaskLabelActor{UserID: user})
 	require.NoError(t, err)
@@ -104,7 +105,9 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.Len(t, report.Tasks, 1)
 	row := report.Tasks[0]
 	require.Equal(t, f.WorkOrderKey(task.Number), row.Key)
-	require.Equal(t, &user, row.OwnerID)
+	require.Len(t, row.Owners, 2)
+	require.Equal(t, user, row.Owners[0].ID)
+	require.Equal(t, secondary, row.Owners[1].ID)
 	require.Equal(t, []string{"Tests"}, row.Labels)
 	require.Len(t, row.Events, 2)
 	require.Equal(t, FactoryWorkOrderStateClosed, row.Events[0].State)
@@ -122,7 +125,10 @@ func TestFactoryLoadHealth(t *testing.T) {
 	t.Run("filter failed runs before taking a page", func(t *testing.T) {
 		unassigned, err := f.CreateWorkOrder(db, "Fix build", "", &user, nil, nil)
 		require.NoError(t, err)
-		inherited := run(CanvasRunResultFailed, active.Add(-time.Second), &failed, false)
+		parent := run(CanvasRunResultPassed, start, nil, false)
+		require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: parent, WorkOrderID: task.ID, StageKey: "test", CreatedAt: start}).Error)
+		require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: parent, WorkOrderID: unassigned.ID, StageKey: "test", CreatedAt: from}).Error)
+		inherited := run(CanvasRunResultFailed, active.Add(-time.Second), &parent, false)
 		unowned := run(CanvasRunResultFailed, active, nil, false)
 		require.NoError(t, unassigned.RecordRefinementRun(db, unowned))
 		taskless := run(CanvasRunResultFailed, done, nil, false)
@@ -144,7 +150,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Len(t, page, 1)
 		require.Equal(t, unowned, page[0].ID)
 
-		filters.OwnerIDs = []string{user.String()}
+		filters.OwnerIDs = []string{secondary.String()}
 		filters.AutomationIDs = []string{canvas.ID.String()}
 		filters.Labels = []string{"Other", "Tests"}
 		page, err = f.ListHealthFailures(db, from, until, filters)
@@ -152,6 +158,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Len(t, page, 1)
 		require.Equal(t, inherited, page[0].ID)
 		require.Equal(t, row.Key, page[0].TaskKey)
+		inheritedRun := page[0].FactoryHealthRun
 
 		filters.BeforeTime, filters.BeforeID = page[0].FinishedAt, page[0].ID
 		page, err = f.ListHealthFailures(db, from, until, filters)
@@ -160,6 +167,10 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Equal(t, report.Runs[1], page[0].FactoryHealthRun)
 		require.Equal(t, row.Key, page[0].TaskKey)
 		require.Equal(t, canvas.Name, page[0].AutomationName)
+
+		updated, err := f.LoadHealth(db, from, until, true)
+		require.NoError(t, err)
+		require.Contains(t, updated.Runs, inheritedRun)
 
 		filters.BeforeTime, filters.BeforeID = time.Time{}, uuid.Nil
 		filters.OwnerIDs = nil

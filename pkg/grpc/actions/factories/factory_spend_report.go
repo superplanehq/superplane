@@ -22,7 +22,7 @@ func buildFactorySpendReport(data *models.FactorySpendData, from, until time.Tim
 	}
 	for i := range data.Tasks {
 		task := &data.Tasks[i]
-		options.addTask(task.OwnerID, task.OwnerName, task.Labels)
+		options.addTask(task.Owners, task.Labels)
 	}
 
 	previous := from.Add(-until.Sub(from))
@@ -62,9 +62,10 @@ func (choices metricChoices) addAutomation(id uuid.UUID) {
 	}
 }
 
-func (choices metricChoices) addTask(owner *uuid.UUID, ownerName string, labels []string) {
-	id, name := metricOwner(owner, ownerName)
-	choices.owners[id] = name
+func (choices metricChoices) addTask(owners []models.FactoryMetricOwner, labels []string) {
+	for _, owner := range owners {
+		choices.owners[owner.ID.String()] = owner.Name
+	}
 	for _, label := range labels {
 		choices.labels[label] = label
 	}
@@ -81,11 +82,12 @@ func (options metricOptions) sorted() []*pb.FactorySpendOption {
 	return rows
 }
 
-func metricOwner(id *uuid.UUID, name string) (string, string) {
-	if id == nil {
+// Breakdowns credit the first assignee, even when another assignee matches the filter.
+func metricPrimaryOwner(owners []models.FactoryMetricOwner) (string, string) {
+	if len(owners) == 0 {
 		return "unassigned", "No Owner"
 	}
-	return id.String(), name
+	return owners[0].ID.String(), owners[0].Name
 }
 
 func metricAutomationMatches(req factoryMetricsRequest, id uuid.UUID) bool {
@@ -93,13 +95,24 @@ func metricAutomationMatches(req factoryMetricsRequest, id uuid.UUID) bool {
 	return len(ids) == 0 || slices.Contains(ids, id.String())
 }
 
-func metricTaskMatches(req factoryMetricsRequest, ownerID *uuid.UUID, labels []string) bool {
-	owner, _ := metricOwner(ownerID, "")
-	if ids := req.GetOwnerIds(); len(ids) > 0 && !slices.Contains(ids, owner) {
+func metricTaskMatches(req factoryMetricsRequest, owners []models.FactoryMetricOwner, labels []string) bool {
+	if !metricOwnersMatch(owners, req.GetOwnerIds()) {
 		return false
 	}
 	selected := req.GetLabels()
 	return len(selected) == 0 || slices.ContainsFunc(labels, func(label string) bool { return slices.Contains(selected, label) })
+}
+
+func metricOwnersMatch(owners []models.FactoryMetricOwner, selected []string) bool {
+	if len(selected) == 0 {
+		return true
+	}
+	if len(owners) == 0 {
+		return slices.Contains(selected, "unassigned")
+	}
+	return slices.ContainsFunc(owners, func(owner models.FactoryMetricOwner) bool {
+		return slices.Contains(selected, owner.ID.String())
+	})
 }
 
 type spendRows map[string]*pb.FactorySpendRow
@@ -258,7 +271,7 @@ func (p *spendPeriod) selectTasks(data *models.FactorySpendData, from, until tim
 		if linked != nil && !linked[task.ID] {
 			continue
 		}
-		if !metricTaskMatches(req, task.OwnerID, task.Labels) {
+		if !metricTaskMatches(req, task.Owners, task.Labels) {
 			continue
 		}
 
@@ -304,7 +317,7 @@ func (p *spendPeriod) addTaskCost(task *spendTask, day int, amount int64) {
 }
 
 func (p *spendPeriod) taskRows(task *models.FactorySpendTask) []*pb.FactorySpendRow {
-	id, name := metricOwner(task.OwnerID, task.OwnerName)
+	id, name := metricPrimaryOwner(task.Owners)
 	owner := p.people.get(id, name, len(p.Days))
 	owner.AvatarUrl = task.OwnerAvatarURL
 	source := cmp.Or(task.Source, "Unknown source")

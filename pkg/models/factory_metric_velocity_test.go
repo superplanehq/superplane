@@ -56,7 +56,8 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	row := data.Tasks[0]
 	require.Equal(t, task.ID, row.ID)
 	require.Equal(t, "GitHub pull requests", row.Source)
-	require.Equal(t, &user, row.OwnerID)
+	require.Len(t, row.Owners, 1)
+	require.Equal(t, user, row.Owners[0].ID)
 	require.Equal(t, []string{"Security"}, row.Labels)
 	require.GreaterOrEqual(t, len(row.Events), 2)
 	require.Equal(t, FactoryWorkOrderStateOpen, row.Events[len(row.Events)-2].State)

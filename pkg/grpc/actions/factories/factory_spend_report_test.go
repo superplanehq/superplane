@@ -20,7 +20,7 @@ func TestFactorySpendReportTaskCosts(t *testing.T) {
 	data := &models.FactorySpendData{
 		Tasks: []models.FactorySpendTask{
 			{ID: task, CreatedAt: from.AddDate(0, 0, -5), ClosedAt: &closed, OpeningMicros: 100,
-				OwnerID: &owner, OwnerName: "Lee", Source: "GitHub", Labels: []string{"security", "bug"}},
+				Owners: []models.FactoryMetricOwner{{ID: owner, Name: "Lee"}}, Source: "GitHub", Labels: []string{"security", "bug"}},
 			{ID: uuid.New(), CreatedAt: from.AddDate(0, 0, 1)},
 		},
 		Usage: []models.FactorySpendUsage{
@@ -80,9 +80,9 @@ func TestFactorySpendReportFilters(t *testing.T) {
 	data := &models.FactorySpendData{
 		Automations: map[uuid.UUID]string{selected: "Fix", ignored: "Check"},
 		Tasks: []models.FactorySpendTask{
-			{ID: first, CreatedAt: start, OwnerID: &owner, OwnerName: "Lee", Labels: []string{"bug"}},
+			{ID: first, CreatedAt: start, Owners: []models.FactoryMetricOwner{{ID: owner, Name: "Lee"}}, Labels: []string{"bug"}},
 			{ID: second, CreatedAt: start, Labels: []string{"security"}},
-			{ID: otherOwner, CreatedAt: start, OwnerID: &other, OwnerName: "Ana", Labels: []string{"bug"}},
+			{ID: otherOwner, CreatedAt: start, Owners: []models.FactoryMetricOwner{{ID: other, Name: "Ana"}}, Labels: []string{"bug"}},
 			{ID: otherLabel, CreatedAt: start, Labels: []string{"tests"}},
 		},
 		Usage: []models.FactorySpendUsage{

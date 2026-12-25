@@ -22,9 +22,8 @@ type FactoryHealthTask struct {
 	Number    int64
 	Key       string
 	Title     string
-	OwnerID   *uuid.UUID
-	OwnerName string
-	Labels    []string `gorm:"serializer:json"`
+	Owners    []FactoryMetricOwner `gorm:"serializer:json"`
+	Labels    []string             `gorm:"serializer:json"`
 	CreatedAt time.Time
 	Archived  bool
 	Events    []FactoryHealthEvent `gorm:"serializer:json"`
@@ -160,7 +159,10 @@ func (filters FactoryHealthFailureFilter) pageRunsSQL() string {
 		)`
 	}
 	if len(filters.OwnerIDs) > 0 {
-		query += metricTaskOwnerSQL + " WHERE COALESCE(owner.id::text, 'unassigned') = ANY(CAST(@owners AS text[]))"
+		query += ` WHERE (
+			SELECT COALESCE(bool_or(u.id::text = ANY(CAST(@owners AS text[]))), 'unassigned' = ANY(CAST(@owners AS text[])))
+			` + metricTaskAssigneesSQL + `
+		)`
 	}
 	return query + page
 }
@@ -244,14 +246,13 @@ const metricStatusWindowSQL = `
 		WHERE work_order_id = t.id AND type = @status AND created_at >= @start AND created_at < @end`
 
 const factoryHealthTasksSQL = `
-SELECT t.id, t.title, t.number, t.created_at, owner.id AS owner_id, owner.name AS owner_name,
+SELECT t.id, t.title, t.number, t.created_at, ` + metricTaskOwnersSQL + `,
 	t.state = @closed AND t.result IN (@archived, @legacyArchive) AS archived,
 	` + metricTaskLabelsSQL + `,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
 	 FROM (` + metricStatusWindowSQL + `) e) AS events
 FROM factory_work_orders t
-` + metricTaskOwnerSQL + `
 WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.created_at < @end
 	AND (t.state <> @closed OR t.updated_at >= @start OR t.id = ANY(CAST(@linked AS uuid[])))
 `

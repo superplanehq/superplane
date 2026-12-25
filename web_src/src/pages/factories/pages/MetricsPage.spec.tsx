@@ -140,6 +140,52 @@ describe("Workspace Metrics", () => {
     }
   });
 
+  it("compares Spend across incomplete run history only without an automation filter", async () => {
+    const user = userEvent.setup();
+    const report = {
+      current: {
+        modelMicros: "2000000",
+        computeMicros: "2000000",
+        taskCostMicros: "4000000",
+        taskCount: 1,
+        models: [{ id: "model", name: "Model", spendMicros: "2000000" }],
+      },
+      previous: {
+        modelMicros: "1000000",
+        computeMicros: "1000000",
+        taskCostMicros: "2000000",
+        taskCount: 1,
+        models: [{ id: "model", name: "Model", spendMicros: "1000000" }],
+        runHistoryIncomplete: true,
+      },
+      automations: [{ id: "scan", name: "Scan" }],
+    };
+    render(
+      <FactoriesHarness
+        mode="app"
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?automation=scan`}
+        experimentalFeatures={["factory_metrics"]}
+        factoriesFixture={{ ...defaultFactoriesFixture, spendByFactoryId: { [PRIMARY_FACTORY_ID]: report } }}
+      />,
+    );
+
+    const spend = await screen.findByRole("article", { name: "Total spend" }, { timeout: 8000 });
+    expect(spend).toHaveTextContent("$4.00");
+    expect(screen.getByRole("status")).toHaveTextContent(/run history is incomplete for the comparison period/i);
+    const comparisons = () => [
+      ...["Total spend", "Average per task", "Models", "Sandboxes"].map((name) =>
+        screen.getByRole("article", { name }),
+      ),
+      screen.getByRole("list", { name: "Models ranked by spend" }),
+    ];
+    for (const comparison of comparisons()) expect(comparison).toHaveTextContent("No comparison");
+
+    await user.click(screen.getByRole("button", { name: "Remove filter Automation · Scan" }));
+    await waitFor(() => {
+      for (const comparison of comparisons()) expect(comparison).toHaveTextContent("up 100%");
+    });
+  });
+
   it("keeps the board accessible and hides Metrics on a direct visit when disabled", async () => {
     render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`} />);
 

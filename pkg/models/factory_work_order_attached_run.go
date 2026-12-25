@@ -22,6 +22,28 @@ func (FactoryWorkOrderAttachedRun) TableName() string {
 	return "factory_work_order_attached_runs"
 }
 
+const workOrderAttachmentFromSQL = `
+	FROM factory_work_order_attached_runs a
+	JOIN factory_work_orders o ON o.id = a.work_order_id
+`
+
+const firstWorkOrderAttachmentSQL = "a.created_at, a.work_order_id"
+
+// Preserve task attribution before deleting the run cascades to its attachments.
+func preserveAttachedRunUsage(tx *gorm.DB, runID uuid.UUID) error {
+	return tx.Exec(`
+		UPDATE workspace_usage_events e SET work_order_id = attached.work_order_id
+		FROM (
+			SELECT DISTINCT ON (o.organization_id, o.factory_id) o.organization_id, o.factory_id, a.work_order_id
+			`+workOrderAttachmentFromSQL+`
+			WHERE a.run_id = @run
+			ORDER BY o.organization_id, o.factory_id, `+firstWorkOrderAttachmentSQL+`
+		) attached
+		WHERE e.canvas_run_id = @run AND e.work_order_id IS NULL
+			AND e.organization_id = attached.organization_id AND e.factory_id = attached.factory_id
+	`, map[string]any{"run": runID}).Error
+}
+
 // AttachWaitingRun links runID to the task. The task must wait in stageKey.
 // It is safe to call again for the same run.
 func (o *FactoryWorkOrder) AttachWaitingRun(tx *gorm.DB, runID uuid.UUID, stageKey string) error {

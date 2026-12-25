@@ -88,7 +88,7 @@ func TestFactoryMetricVelocityFilters(t *testing.T) {
 	match, other, automatic, owner := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	task := func(id uuid.UUID) models.FactoryMetricVelocityTask {
 		return models.FactoryMetricVelocityTask{
-			ID: id, OwnerID: &owner, OwnerName: "Alex", CreatedAt: prior, Labels: []string{"Tests", "Security"},
+			ID: id, Owners: []models.FactoryMetricOwner{{ID: owner, Name: "Alex"}}, CreatedAt: prior, Labels: []string{"Tests", "Security"},
 			Events: []models.FactoryMetricVelocityEvent{{At: from, State: models.FactoryWorkOrderStateOpen}},
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -57,6 +58,35 @@ func TestDescribeFactorySpend(t *testing.T) {
 	require.Empty(t, report.Labels)
 	require.Empty(t, report.Current.Labels)
 	require.Empty(t, report.Previous.Labels)
+}
+
+func TestDescribeFactorySpendFiltersByAnyAssignee(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	secondary := support.CreateUser(t, r, org)
+	task, err := factory.CreateWorkOrder(db, "Shared task", "", &r.User, []uuid.UUID{r.User, secondary.ID}, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&models.WorkspaceUsageEvent{
+		ID: uuid.New(), OrganizationID: org, FactoryID: &factory.ID, WorkOrderID: &task.ID,
+		CanvasRunID: uuid.New(), NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+		UsageKind: models.UsageKindModel, CostMicros: 100, OccurredAt: time.Now(), Model: "gpt-5",
+	}).Error)
+
+	req := &pb.DescribeFactorySpendRequest{FactoryId: factory.ID.String(), OwnerIds: []string{secondary.ID.String()}}
+	for _, owners := range [][]string{req.OwnerIds, {r.User.String(), secondary.ID.String()}} {
+		req.OwnerIds = owners
+		report, err := DescribeFactorySpend(t.Context(), org.String(), req)
+		require.NoError(t, err)
+		require.Len(t, report.Owners, 3) // Both assignees and No Owner.
+		require.EqualValues(t, 1, report.Current.TaskCount)
+		require.EqualValues(t, 100, report.Current.ModelMicros)
+		require.Len(t, report.Current.People, 1)
+		require.Equal(t, r.User.String(), report.Current.People[0].Id)
+	}
 }
 
 func TestDescribeFactoryHealth(t *testing.T) {

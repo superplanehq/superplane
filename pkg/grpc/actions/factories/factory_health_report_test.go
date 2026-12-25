@@ -22,7 +22,7 @@ func TestFactoryHealthReportRunAttribution(t *testing.T) {
 		Tasks: []models.FactoryHealthTask{
 			{
 				ID: task, Key: "SP-2", Title: "Patch the build", CreatedAt: from,
-				Labels: []string{"bug", "cleanup"}, OwnerID: &owner, OwnerName: "Ava",
+				Labels: []string{"bug", "cleanup"}, Owners: []models.FactoryMetricOwner{{ID: owner, Name: "Ava"}},
 				Events: []models.FactoryHealthEvent{
 					{At: from, State: models.FactoryWorkOrderStateOpen},
 					{At: until.Add(-time.Minute), State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived},

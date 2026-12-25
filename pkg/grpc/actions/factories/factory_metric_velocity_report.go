@@ -22,8 +22,8 @@ func buildFactoryMetricVelocityReport(data *models.FactoryMetricVelocityData, fr
 	}
 	for i := range data.Tasks {
 		task := &data.Tasks[i]
-		choices.addTask(task.OwnerID, task.OwnerName, task.Labels)
-		if metricTaskMatches(req, task.OwnerID, task.Labels) {
+		choices.addTask(task.Owners, task.Labels)
+		if metricTaskMatches(req, task.Owners, task.Labels) {
 			scope.tasks[task.ID] = task
 		}
 	}
@@ -240,7 +240,7 @@ func (p *velocityPeriod) taskBuckets(task *models.FactoryMetricVelocityTask) []*
 	if p.people == nil {
 		return buckets
 	}
-	person := p.people.get(metricOwner(task.OwnerID, task.OwnerName))
+	person := p.people.get(metricPrimaryOwner(task.Owners))
 	person.avatar = task.OwnerAvatarURL
 	source := cmp.Or(task.Source, "Unknown source")
 	origin := p.sources.get("source-"+source, source)

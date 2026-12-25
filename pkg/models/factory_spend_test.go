@@ -116,13 +116,14 @@ func TestFactoryLoadSpend(t *testing.T) {
 	for _, row := range report.Tasks {
 		if row.ID == withoutSpend.ID {
 			require.Equal(t, "Created manually", row.Source)
-			require.Nil(t, row.OwnerID)
+			require.Empty(t, row.Owners)
 			require.EqualValues(t, 30, row.OpeningMicros)
 			continue
 		}
 		require.Equal(t, task.ID, row.ID)
-		require.Equal(t, &owner.ID, row.OwnerID)
-		require.Equal(t, owner.Name, row.OwnerName)
+		require.Len(t, row.Owners, 2)
+		require.Equal(t, FactoryMetricOwner{ID: owner.ID, Name: owner.Name}, row.Owners[0])
+		require.Equal(t, user, row.Owners[1].ID)
 		require.Equal(t, "Dependabot alerts", row.Source)
 		require.Equal(t, []string{"Security", "Tests"}, row.Labels)
 		require.EqualValues(t, 355, row.OpeningMicros)
@@ -133,6 +134,22 @@ func TestFactoryLoadSpend(t *testing.T) {
 	for _, row := range hidden.Tasks {
 		require.Empty(t, row.Labels)
 	}
+
+	// Retention removes the run and its attachments, but keeps the ledger.
+	retired := CanvasRun{ID: attached}
+	_, err = retired.DeleteChain(db)
+	require.NoError(t, err)
+	retained, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	for _, row := range retained.Tasks {
+		if row.ID == task.ID {
+			require.EqualValues(t, 355, row.OpeningMicros)
+		} else {
+			require.EqualValues(t, 30, row.OpeningMicros)
+		}
+	}
+	require.Len(t, retained.Tasks, 2)
+	require.Contains(t, retained.Usage, FactorySpendUsage{Date: day, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 20})
 }
 
 func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
@@ -174,7 +191,8 @@ func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.Len(t, late.Runs, 1)
 	require.Equal(t, &task.ID, late.Runs[0].TaskID)
 	require.Len(t, late.Tasks, 1)
-	require.Equal(t, &user, late.Tasks[0].OwnerID)
+	require.Len(t, late.Tasks[0].Owners, 1)
+	require.Equal(t, user, late.Tasks[0].Owners[0].ID)
 	require.Equal(t, []string{"Security"}, late.Tasks[0].Labels)
 	require.Equal(t, &closed.CreatedAt, late.Tasks[0].ClosedAt)
 

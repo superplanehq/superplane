@@ -23,8 +23,8 @@ func buildFactoryHealthReport(data *models.FactoryHealthData, from, until, now t
 	tasks := make(map[uuid.UUID]*models.FactoryHealthTask)
 	for i := range data.Tasks {
 		task := &data.Tasks[i]
-		options.addTask(task.OwnerID, task.OwnerName, task.Labels)
-		if metricTaskMatches(req, task.OwnerID, task.Labels) {
+		options.addTask(task.Owners, task.Labels)
+		if metricTaskMatches(req, task.Owners, task.Labels) {
 			tasks[task.ID] = task
 		}
 	}

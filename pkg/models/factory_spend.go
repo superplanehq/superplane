@@ -27,11 +27,15 @@ type FactorySpendTask struct {
 	ClosedAt       *time.Time
 	ClosedGaps     []FactorySpendGap `gorm:"serializer:json"`
 	Source         string
-	OwnerID        *uuid.UUID
-	OwnerName      string
+	Owners         []FactoryMetricOwner `gorm:"serializer:json"`
 	OwnerAvatarURL string
 	Labels         []string `gorm:"serializer:json"`
 	OpeningMicros  int64
+}
+
+type FactoryMetricOwner struct {
+	ID   uuid.UUID
+	Name string
 }
 
 type FactorySpendGap struct {
@@ -167,12 +171,12 @@ GROUP BY 1, 2, 3, 4
 const metricAttachedTasksSQL = metricAttachmentCandidatesSQL + metricAttachmentOrderSQL
 
 const metricAttachmentCandidatesSQL = `
-	SELECT DISTINCT ON (a.run_id) a.run_id, a.work_order_id FROM factory_work_order_attached_runs a
-	JOIN factory_work_orders o ON o.id = a.work_order_id
+	SELECT DISTINCT ON (a.run_id) a.run_id, a.work_order_id
+	` + workOrderAttachmentFromSQL + `
 	WHERE o.organization_id = @organization AND o.factory_id = @workspace
 `
 
-const metricAttachmentOrderSQL = " ORDER BY a.run_id, a.created_at, a.work_order_id "
+const metricAttachmentOrderSQL = " ORDER BY a.run_id, " + firstWorkOrderAttachmentSQL + " "
 
 // All three reports count only passed and failed runs. Spend reads charges
 // separately because cancelled runs can also incur costs. Attribute each run
@@ -231,8 +235,8 @@ LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
 LEFT JOIN attached_tasks attached ON attached.run_id = r.id
 `
 
-// Resolve child runs before task filters and pagination. Match the inspector's
-// precedence in matchRunTaskOrderIDs, then prefer the nearest ancestor.
+// Resolve child runs before task filters and pagination. Keep the inspector's
+// task links ahead of waiting-run attachments, then prefer the nearest ancestor.
 const metricAncestorTaskSQL = `
 WITH RECURSIVE ancestors AS (
 	SELECT p.id, p.parent_run_id, 1 AS depth
@@ -243,22 +247,27 @@ WITH RECURSIVE ancestors AS (
 	WHERE a.depth < @maxDepth
 )
 SELECT o.id
-FROM ancestors a
+FROM ancestors ancestor
 JOIN LATERAL (
-	SELECT x.work_order_id, 1 AS priority FROM factory_work_order_executions x WHERE x.run_id = a.id
+	SELECT x.work_order_id, 1 AS priority FROM factory_work_order_executions x WHERE x.run_id = ancestor.id
 	UNION ALL
 	SELECT pr.work_order_id, 2 FROM factory_pull_request_runs p
-	JOIN factory_pull_requests pr ON pr.id = p.pull_request_id WHERE p.run_id = a.id
+	JOIN factory_pull_requests pr ON pr.id = p.pull_request_id WHERE p.run_id = ancestor.id
 	UNION ALL
-	SELECT t.id, 3 FROM factory_work_orders t WHERE t.source_run_id = a.id
+	SELECT t.id, 3 FROM factory_work_orders t WHERE t.source_run_id = ancestor.id
 	UNION ALL
-	SELECT ref.work_order_id, 4 FROM factory_work_order_refinement_runs ref WHERE ref.run_id = a.id
+	SELECT ref.work_order_id, 4 FROM factory_work_order_refinement_runs ref WHERE ref.run_id = ancestor.id
 	UNION ALL
-	SELECT s.draft_work_order_id, 4 FROM factory_planning_sessions s WHERE s.canvas_run_id = a.id
+	SELECT s.draft_work_order_id, 4 FROM factory_planning_sessions s WHERE s.canvas_run_id = ancestor.id
+	UNION ALL (
+		SELECT a.work_order_id, 5 ` + workOrderAttachmentFromSQL + `
+		WHERE a.run_id = ancestor.id AND o.organization_id = @organization AND o.factory_id = @workspace
+		ORDER BY ` + firstWorkOrderAttachmentSQL + ` LIMIT 1
+	)
 ) link ON TRUE
 JOIN factory_work_orders o ON o.id = link.work_order_id
 WHERE o.organization_id = @organization AND o.factory_id = @workspace
-ORDER BY link.priority, a.depth, o.created_at, o.id LIMIT 1
+ORDER BY link.priority, ancestor.depth, o.created_at, o.id LIMIT 1
 `
 
 type metricTaskSource struct {
@@ -278,8 +287,8 @@ func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTa
 	}
 	owners := make(map[uuid.UUID]struct{})
 	for _, row := range rows {
-		if row.OwnerID != nil {
-			owners[*row.OwnerID] = struct{}{}
+		if len(row.Owners) > 0 {
+			owners[row.Owners[0].ID] = struct{}{}
 		}
 	}
 	avatars, err := FindUserAvatarURLsInOrganization(tx, f.OrganizationID, slices.Collect(maps.Keys(owners)))
@@ -290,8 +299,8 @@ func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTa
 	for i, row := range rows {
 		tasks[i] = row.FactorySpendTask
 		tasks[i].Source = row.Origin.sourceName()
-		if row.OwnerID != nil {
-			tasks[i].OwnerAvatarURL = avatars[*row.OwnerID]
+		if len(row.Owners) > 0 {
+			tasks[i].OwnerAvatarURL = avatars[row.Owners[0].ID]
 		}
 	}
 	return tasks, nil
@@ -305,25 +314,28 @@ const metricTaskLabelsSQL = `
 		WHERE m.work_order_id = t.id AND m.factory_id = @workspace
 	) END AS labels`
 
-const metricTaskOwnerSQL = `
-LEFT JOIN LATERAL (
-	SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name
+const metricTaskAssigneesSQL = `
 	FROM factory_work_order_assignees a
 	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization AND u.deleted_at IS NULL
-	WHERE a.work_order_id = t.id ORDER BY a.created_at, a.user_id LIMIT 1
-) owner ON TRUE`
+	WHERE a.work_order_id = t.id`
+
+const metricTaskOwnersSQL = `(
+	SELECT json_agg(json_build_object('ID', u.id, 'Name', COALESCE(NULLIF(u.name, ''), u.email))
+		ORDER BY a.created_at, a.user_id)
+	` + metricTaskAssigneesSQL + `
+) AS owners`
 
 const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
 	` + metricAutomationNameSQL + ` AS automation,
-	i.source AS intake, owner.id AS owner_id, owner.name AS owner_name,
-	` + metricTaskLabelsSQL
+	i.source AS intake,
+	` + metricTaskOwnersSQL + `, ` + metricTaskLabelsSQL
 
 const metricTaskJoinsSQL = `
 LEFT JOIN workflow_runs r ON r.id = t.source_run_id
 LEFT JOIN workflows w ON w.id = r.workflow_id AND w.factory_id = @workspace AND w.organization_id = @organization
 LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace AND i.organization_id = @organization
-` + metricTaskOwnerSQL
+`
 
 // Read the last transition as of the cutoff. A later edit of a closed
 // task must not extend its lifetime.
