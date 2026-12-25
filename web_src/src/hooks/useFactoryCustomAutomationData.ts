@@ -7,6 +7,7 @@ import {
   type FactoriesFactoryCustomAutomation,
   type FactoriesFactoryCustomAutomationSettings,
 } from "@/api-client";
+import { getApiErrorReason } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -38,6 +39,8 @@ function factoryCustomAutomationOptions(organizationId: string, factoryId: strin
     queryKey: factoryCustomAutomationKey(organizationId, factoryId, automationId),
     queryFn: () => fetchFactoryCustomAutomation(organizationId, factoryId, automationId),
     enabled: Boolean(organizationId && factoryId && automationId),
+    retry: (failures: number, error: unknown) =>
+      failures < 1 && getApiErrorReason(error) !== "UNSUPPORTED_AUTOMATION_GRAPH",
   };
 }
 

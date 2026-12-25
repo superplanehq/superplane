@@ -118,6 +118,7 @@ type Server struct {
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
 	pullRequestPublisher  factoryactions.TaskPullRequestPublisher
 	mcpRegistrationLimit  int
+	planningBodyLimits    planningBodyLimits
 }
 
 // SetLicenseService connects the installation license. Without it, the server
@@ -248,6 +249,7 @@ func NewServer(
 		registry:              registry,
 		pullRequestPublisher:  factoryactions.NewTaskPullRequestPublisher(),
 		authService:           authorizationService,
+		planningBodyLimits:    defaultPlanningBodyLimits(),
 		upgrader: &websocket.Upgrader{
 			CheckOrigin:     makeOriginChecker(getAllowedOrigins()),
 			ReadBufferSize:  1024,
@@ -906,6 +908,8 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	r.Handle(cliauth.OnboardingPath, protectOrigin(http.HandlerFunc(s.handleCLIWorkspaceSetup))).Methods(http.MethodPost)
 	r.Handle(cliauth.OnboardingPath+"/{id}", protectOrigin(http.HandlerFunc(s.handleCLIWorkspaceSetup))).Methods(http.MethodGet, http.MethodDelete)
 	r.Handle(cliauth.SessionPath, protectOrigin(http.HandlerFunc(s.handleCLISession))).Methods(http.MethodGet, http.MethodDelete)
+	publicRoute.Handle(cliauth.RefreshPath, protectOrigin(http.HandlerFunc(s.refreshCLISession))).Methods(http.MethodPost)
+	publicRoute.Handle(cliauth.RevokePath, protectOrigin(http.HandlerFunc(s.revokeCLIRefresh))).Methods(http.MethodPost)
 
 	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
 	publicRoute.HandleFunc("/api/v1/setup-owner/status", s.setupOwnerStatus).Methods("GET")

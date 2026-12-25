@@ -12,7 +12,11 @@ import (
 type SSOSession struct {
 	ConnectionID uuid.UUID
 	AuthUnix     int64
+	SubjectOnly  bool
 }
+
+// Keep the marker separate so older readers still enforce the preceding proof.
+const subjectOnlyMarker = "subject-only"
 
 // ParseSSOSessions reads the sso claim. Invalid entries are skipped.
 func ParseSSOSessions(raw string) []SSOSession {
@@ -21,7 +25,7 @@ func ParseSSOSessions(raw string) []SSOSession {
 	}
 	parts := strings.Split(raw, ",")
 	sessions := make([]SSOSession, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		connectionID, authUnix, ok := strings.Cut(part, ":")
 		if !ok {
 			continue
@@ -34,32 +38,40 @@ func ParseSSOSessions(raw string) []SSOSession {
 		if err != nil {
 			continue
 		}
-		sessions = append(sessions, SSOSession{ConnectionID: id, AuthUnix: unix})
+		sessions = append(sessions, SSOSession{
+			ConnectionID: id,
+			AuthUnix:     unix,
+			SubjectOnly:  i+1 < len(parts) && parts[i+1] == subjectOnlyMarker,
+		})
 	}
 	return sessions
 }
 
-// FormatSSOSessions writes the sso claim.
+// FormatSSOSessions writes comma-separated connection_id:auth_unix entries.
+// A subject-only marker follows each entry that uses subject-based logout.
 func FormatSSOSessions(sessions []SSOSession) string {
 	parts := make([]string, 0, len(sessions))
 	for _, session := range sessions {
 		parts = append(parts, session.ConnectionID.String()+":"+strconv.FormatInt(session.AuthUnix, 10))
+		if session.SubjectOnly {
+			parts = append(parts, subjectOnlyMarker)
+		}
 	}
 	return strings.Join(parts, ",")
 }
 
-// MergeSSOSession replaces the entry for connectionID and keeps the others.
-func MergeSSOSession(raw string, connectionID uuid.UUID, authUnix int64) string {
+// MergeSSOSession replaces the proof for one connection and keeps the others.
+func MergeSSOSession(raw string, proof SSOSession) string {
 	sessions := ParseSSOSessions(raw)
 	replaced := false
 	for i, session := range sessions {
-		if session.ConnectionID == connectionID {
-			sessions[i].AuthUnix = authUnix
+		if session.ConnectionID == proof.ConnectionID {
+			sessions[i] = proof
 			replaced = true
 		}
 	}
 	if !replaced {
-		sessions = append(sessions, SSOSession{ConnectionID: connectionID, AuthUnix: authUnix})
+		sessions = append(sessions, proof)
 	}
 	return FormatSSOSessions(sessions)
 }

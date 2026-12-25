@@ -9,10 +9,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
-// SSOAccessSession is the account-cookie data enforcement and sign-out need.
+// SSOAccessSession carries the account and SSO proof for an access check.
 type SSOAccessSession struct {
 	AccountID uuid.UUID
 	SSO       string
+	// BrowserDeadline is set only for renewable CLI sessions.
+	BrowserDeadline time.Time
 }
 
 // SSORequired tells the caller to send the browser to the identity provider.
