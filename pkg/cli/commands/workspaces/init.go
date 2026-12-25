@@ -55,7 +55,7 @@ Review the template in the terminal before you create the workspace.
 Use superplane organizations list to find an organization to select.
 Use superplane workspace repositories list and superplane workspace templates list
 to find values for --repo and --template. Supply both flags to skip the wizard.
-Use superplane workspace model-sources list --repo <repository> to find ready source IDs.
+Use superplane model-sources list to discover source IDs and check their eligibility.
 Use --model-source with a ready source ID to override the default.
 If multiple sources are ready without a default, supply --model-source.
 If your CLI sign-in requires browser setup, the command prints
