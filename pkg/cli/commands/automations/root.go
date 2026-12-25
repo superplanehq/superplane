@@ -19,7 +19,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	list := &listCommand{}
-	listCmd.Flags().StringVar(&list.workspace, "workspace", "", "list automations in this workspace (key or UUID)")
+	core.BindWorkspaceFlag(listCmd, &list.workspace)
 	core.Bind(listCmd, list, options)
 
 	activeCmd := &cobra.Command{

@@ -65,6 +65,7 @@ func newConfigurationValidateCommand(options core.BindOptions) *cobra.Command {
 		Long: "Validate the local manifest and its automation files without login. Workspace plan checks live settings, bindings, and the server catalog."}
 	command.configurationFiles.bind(cmd)
 	options.NewAPIClient, options.NewConfigContext = nil, nil
+	options.Configure = nil
 	core.Bind(cmd, command, options)
 	return cmd
 }

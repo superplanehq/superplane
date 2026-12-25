@@ -47,7 +47,7 @@ func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *
 			return &clitest.FakeConfig{ActiveWorkspace: "active-workspace"}
 		},
 	}
-	root := NewCommand(options, InitOptions{BindOptions: options})
+	root := NewCommand(options, InitOptions{BindOptions: options}, nil)
 	root.SetOut(stdout)
 	root.SetErr(stdout)
 	root.SetIn(strings.NewReader(""))
@@ -754,7 +754,7 @@ func TestValidateConfigurationReportsLocalFileDiagnostics(t *testing.T) {
 			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient {
 				t.Fatal("offline validation constructed an API client")
 				return nil
-			}}, InitOptions{})
+			}}, InitOptions{}, nil)
 			var stdout bytes.Buffer
 			root.SetOut(&stdout)
 			root.SilenceUsage, root.SilenceErrors = true, true

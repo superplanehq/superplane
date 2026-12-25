@@ -18,14 +18,14 @@ import (
 )
 
 func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
-	root := NewCommand(core.BindOptions{}, InitOptions{})
+	root := NewCommand(core.BindOptions{}, InitOptions{}, nil)
 	root.SilenceUsage, root.SilenceErrors = true, true
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs([]string{"init"})
 
 	err := root.Execute()
 	require.ErrorContains(t, err, "superplane connect")
-	require.ErrorContains(t, err, "superplane context")
+	require.ErrorContains(t, err, "superplane organizations set")
 }
 
 func TestInitExplainsHowToReconnectWhenCredentialsExpire(t *testing.T) {
