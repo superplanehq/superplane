@@ -133,10 +133,11 @@ func (c *FactoryCodexConnection) AttachLoginLease(tx *gorm.DB) error {
 	}
 	c.LoginLease = lease
 	c.LoginCancellationRequested = false
+	c.LoginTaskTerminal = false
 	if lease == nil {
 		return nil
 	}
-	task, err := FindRunnerTask(tx, lease.TaskID)
+	task, err := FindRunnerTask(tx.Select("state", "cancel_requested_at"), lease.TaskID)
 	if errors.Is(err, ErrRunnerTaskNotFound) {
 		return nil
 	}
@@ -144,6 +145,7 @@ func (c *FactoryCodexConnection) AttachLoginLease(tx *gorm.DB) error {
 		return err
 	}
 	c.LoginCancellationRequested = task.CancelRequestedAt != nil || task.State == RunnerTaskStateCanceled
+	c.LoginTaskTerminal = task.IsTerminal()
 	return nil
 }
 
