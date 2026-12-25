@@ -271,16 +271,12 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
-	require.Contains(t, output.String(), "superplane organizations list")
+	require.Contains(t, output.String(), "superplane workspace list")
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
 	require.Empty(t, contexts[0].OrganizationID)
 	require.Equal(t, "user@example.com", contexts[0].Email)
-
-	// Commands that need an organization explain how to choose one.
-	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
-	require.Empty(t, deviceOrganizationID())
 }
 
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
@@ -368,7 +364,8 @@ func TestWhoamiShowsAccountWithoutOrganization(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, accountID, identity["id"])
@@ -391,7 +388,8 @@ func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, memberID, identity["id"])
@@ -424,8 +422,8 @@ func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) 
 	require.Equal(t, "Example Team", selected.Organization)
 	require.Equal(t, before.CredentialID, selected.CredentialID)
 	require.Nil(t, selected.App)
-	require.NoError(t, requireOrganizationTarget())
-	require.Equal(t, orgID, deviceOrganizationID())
+	current, _ := GetCurrentContext()
+	require.Equal(t, orgID, current.OrganizationID)
 	require.Len(t, GetContexts(), 1)
 }
 
