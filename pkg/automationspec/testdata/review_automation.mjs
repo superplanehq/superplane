@@ -43,6 +43,13 @@ function execute(bin, args, opts) {
       if (mode === "guard") return "@@ -1,0 +2 @@\n+guard()\n";
       return "@@ -2 +2 @@\n-broken()\n+guard()\n";
     }
+    if (args.includes("diff") && args.includes("--unified=1")) {
+      const earlier = args.at(-2) === head;
+      if (earlier && mode === "reverted" && args.at(-1) === pr.head.sha) return "";
+      return earlier
+        ? "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50,2 +50,2 @@ readResult\n-readAll()\n+readBounded()\n"
+        : "diff --git a/service.go b/service.go\n--- a/service.go\n+++ b/service.go\n@@ -87 +87 @@\n-old()\n+newGuard()\n";
+    }
     if (args.includes("merge-base")) return pr.base.sha;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
@@ -81,6 +88,18 @@ function execute(bin, args, opts) {
     if (mode === "timeout") {
       const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
       throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
+    }
+    if (mode === "retry-evidence" || mode === "reverted") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      if (mode === "reverted") {
+        assert.ok(!config.includes("readBounded()"), "a reverted fix cannot be used as evidence");
+      } else {
+        assert.ok(config.includes(findingID(open)) && config.includes("readBounded()"), "the reviewer needs the older thread and its patch");
+        assert.ok(config.includes(findingID(recurring)) && config.includes("newGuard()"), "include the latest patch too");
+        const ref = code => config.match(new RegExp("(L[0-9]+) " + code))[1];
+        summary = "- FIXED " + findingID(open) + " " + ref("readBounded") + " readBounded prevents the oversized read.\n" +
+          "FIXED " + findingID(recurring) + " " + ref("readBounded") + " This cites a different batch.";
+      }
     }
     const doc = { schema_version: 4, summary, verdict: findings.length ? "fail" : "pass", findings };
     if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
@@ -379,8 +398,22 @@ await review();
 assert.match(reviews.at(-1).body, /:v1 verification=/);
 assert.equal(reviews.at(-1).comments, undefined);
 
+// #10399: verify an earlier fix in a helper after a later batch changed another file.
+mode = "reverted";
+pr.base.sha = "4".repeat(40);
+fixHistory = [fixHistory[0], previous.commit.oid + " " + parentBatch, head];
+findings = [];
+await review();
+assert.equal(open.isResolved, false);
+pr.base.sha = "5".repeat(40);
+mode = "retry-evidence";
+await review();
+assert.equal(open.isResolved, true, "the next review can confirm a fix outside the original hunk");
+assert.equal(recurring.isResolved, false, "a citation from another batch cannot resolve this issue");
+pr.base.sha = base;
+
 // The next review is clean. Only explicit evidence for the new guard can close a thread.
-for (const scenario of ["clean", "wrong-line", "different-defect", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
+for (const scenario of ["clean", "wrong-line", "different-defect", "conflicting", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
   number = String(Number(number) + 1);
   pr.head.sha = head;
   fixHistory = [];
@@ -397,6 +430,7 @@ for (const scenario of ["clean", "wrong-line", "different-defect", "reply", "hum
   findings = [];
   const line = scenario === "wrong-line" ? 999 : 2;
   summary = scenario === "clean" ? "Review complete." : "FIXED " + findingID(thread) + " " + line + " guard() prevents the call.";
+  if (scenario === "conflicting") summary += "\nOPEN " + findingID(thread);
   await review();
   assert.equal(thread.isResolved, scenario === "guard", scenario);
   if (scenario === "revoked") assert.match(reviews.at(-1).body, /:v1 verification=/);
