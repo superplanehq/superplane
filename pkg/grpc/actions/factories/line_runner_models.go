@@ -185,13 +185,9 @@ func resolveModelCatalogLine(tx *gorm.DB, factory *models.Factory, lineName stri
 
 // Verify does not run line steps, so a model need not work on every runner.
 func loadVerifyHandOffModelCatalog(tx *gorm.DB, factory *models.Factory, line *models.FactoryLine, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
-	steps, err := line.ExecutionPlan(tx)
+	steps, err := line.VerifyModelCatalogSteps(tx)
 	if err != nil {
-		var stageErr *models.FactoryLineStageAutomationError
-		if !errors.As(err, &stageErr) && !errors.Is(err, models.ErrFactoryLineHasNoSteps) {
-			return lineRunnerModelCatalog{}, err
-		}
-		steps = line.Steps
+		return lineRunnerModelCatalog{}, err
 	}
 	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
 	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, owners.cursor, catalogs, "")

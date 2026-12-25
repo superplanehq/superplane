@@ -1076,7 +1076,7 @@ func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage b
 	assert.Nil(t, execution.GetRun())
 }
 
-func TestResumeVerifyHandOffAcceptsPublishedCustomStageModel(t *testing.T) {
+func TestResumeVerifyHandOffAcceptsPublishedCustomStageModelWithInvalidSibling(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
@@ -1095,8 +1095,14 @@ func TestResumeVerifyHandOffAcceptsPublishedCustomStageModel(t *testing.T) {
 	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
 	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
 	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	invalid := support.CreateFactoryCanvas(t, r, factory.ID, "QA without On Run")
+	require.NoError(t, invalid.SetColumnKey(db, stage.Key))
 	custom := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "subscription", "composer")
 	require.NoError(t, custom.SetColumnKey(db, stage.Key))
+	_, err = line.ExecutionPlan(db)
+	var stageErr *models.FactoryLineStageAutomationError
+	require.ErrorAs(t, err, &stageErr)
+	require.Equal(t, invalid.Name, stageErr.AutomationName)
 
 	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, orgID, HandOffWorkOrderRequest{
 		FactoryID: factoryID, Title: "Verify existing changes", Plan: "The saved plan",
