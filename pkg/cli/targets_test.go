@@ -87,10 +87,20 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	var workspace struct{ ID string }
 	require.NoError(t, json.Unmarshal([]byte(output), &workspace))
 	require.Equal(t, ops.String(), workspace.ID)
-	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", "ops/DEMO", "--credential-id", before.CredentialID)
+	customConfig := cfgFile + " with 'quotes'.yaml"
+	config, err := os.ReadFile(cfgFile)
 	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(customConfig, config, 0o600))
+	credential, err := before.loadCredential()
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(customConfig+".credentials", 0o700))
+	require.NoError(t, os.WriteFile(customConfig+".credentials/"+before.CredentialID, []byte(credential), 0o600))
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", "ops/DEMO", "--credential-id", before.CredentialID, "--config", customConfig)
+	require.NoError(t, err)
+	commandArgs := " --workspace '" + server.URL + "/" + ops.String() + "/workspaces/" + ops.String() + "' --credential-id '" + before.CredentialID + "'"
+	configArg := " --config '" + cfgFile + ` with '"'"'quotes'"'"'.yaml'`
 	for _, command := range []string{"automations list", "tasks list"} {
-		require.Contains(t, output, "superplane "+command+" --workspace '"+server.URL+"/"+ops.String()+"/workspaces/"+ops.String()+"' --credential-id '"+before.CredentialID+"'")
+		require.Contains(t, output, "superplane "+command+commandArgs+configArg)
 	}
 	t.Setenv(envOrg, "ops")
 	t.Setenv(envWorkspace, "DEMO")
@@ -209,9 +219,9 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/me":
-			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, org)
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"team"}}`, org)
 		case "/api/v1/organizations/" + org:
-			http.NotFound(w, r)
+			w.WriteHeader(http.StatusForbidden)
 		case "/api/v1/factories":
 			_, _ = fmt.Fprint(w, `{"factories":[{"key":"DEMO"}]}`)
 		default:
@@ -222,7 +232,9 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	defer server.Close()
 	t.Setenv(EnvURL, server.URL)
 	t.Setenv(EnvToken, "factories-only-test-token")
-	for _, args := range [][]string{{}, {"--org", org}} {
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "factories-only-test-token", OrganizationID: org, OrganizationSlug: "old-team"})
+	require.NoError(t, err)
+	for _, args := range [][]string{{}, {"--org", org}, {"--org", "team"}} {
 		output, err := executeOrganizationCLI(t, append([]string{"workspace", "list", "-o", "json"}, args...)...)
 		require.NoError(t, err)
 		var rows []struct{ Key, Organization, OrganizationID string }
@@ -232,6 +244,8 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 		require.Equal(t, org, rows[0].Organization)
 		require.Equal(t, org, rows[0].OrganizationID)
 	}
+	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "old-team")
+	require.ErrorContains(t, err, "API token does not belong")
 }
 
 func TestWorkspaceListSelectsSavedTokenByCredentialID(t *testing.T) {
@@ -370,6 +384,27 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 	require.ErrorContains(t, err, "workspace is required")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--credential-id", GetContexts()[1].CredentialID)
 	require.ErrorContains(t, err, "workspace is required")
+
+	t.Setenv(EnvURL, stage)
+	t.Setenv(EnvToken, "stage-test-token")
+	t.Setenv(envOrg, "team")
+	for _, workspace := range []string{"team/DEMO", "DEMO"} {
+		t.Setenv(envWorkspace, workspace)
+		output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "-o", "json")
+		require.NoError(t, err)
+		require.Contains(t, output, "stage-workspace")
+		for _, selector := range [][]string{{"--hostname", prod}, {"--credential-id", GetContexts()[1].CredentialID}} {
+			_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, selector...)...)
+			require.ErrorContains(t, err, "workspace is required")
+			output, err = executeOrganizationCLI(t, append([]string{"workspace", "describe", "--org", "team", "--workspace", "DEMO", "-o", "json"}, selector...)...)
+			require.NoError(t, err)
+			require.Contains(t, output, "prod-workspace")
+		}
+	}
+	t.Setenv(envOrg, "stage-only")
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod, "--workspace", "DEMO", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "prod-workspace")
 }
 
 func TestWorkspaceTargetSelectsHostBeforeCredentials(t *testing.T) {
