@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 
-import { factoriesDescribeFactory, type MeClaudeConnection } from "@/api-client";
+import { factoriesDescribeFactory, type FactoriesWorkspaceModelSources, type MeClaudeConnection } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { ARNOLD_USER, STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
@@ -42,6 +42,24 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+function buildWorkspaceModelSources(
+  hosted: boolean,
+  claudeConnection: MeClaudeConnection | undefined,
+): FactoriesWorkspaceModelSources {
+  if (hosted) return HOSTED_AND_KEYS;
+
+  const claudeReady = claudeConnection?.eligible === true;
+  return {
+    ...CONNECT_AGENT,
+    browserSetupRequired: !claudeReady,
+    ready: claudeReady ? [{ id: "claude-subscription" }] : [],
+    connectable: [
+      ...CONNECT_AGENT.connectable.filter((source) => !claudeReady || source.id !== "claude-subscription"),
+      { id: "cursor-subscription" },
+    ],
+  };
+}
+
 function mountAgentStep({
   hosted = false,
   cursor,
@@ -59,18 +77,7 @@ function mountAgentStep({
   const fixture = factoriesFixtureWithSetupAnswers(answers, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
-  const claudeReady = claudeConnection?.eligible === true;
-  fixture.workspaceModelSources = hosted
-    ? HOSTED_AND_KEYS
-    : {
-        ...CONNECT_AGENT,
-        browserSetupRequired: !claudeReady,
-        ready: claudeReady ? [{ id: "claude-subscription" }] : [],
-        connectable: [
-          ...CONNECT_AGENT.connectable.filter((source) => !claudeReady || source.id !== "claude-subscription"),
-          { id: "cursor-subscription" },
-        ],
-      };
+  fixture.workspaceModelSources = buildWorkspaceModelSources(hosted, claudeConnection);
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
   if (savedCursorOwnerId) fixture.cursorMembers = [{ userId: savedCursorOwnerId }];
   if (cursor)
