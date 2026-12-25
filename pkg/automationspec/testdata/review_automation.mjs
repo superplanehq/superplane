@@ -42,7 +42,9 @@ function execute(bin, args, opts) {
     if (args.includes("log")) return fixHistory.join("\n");
     if (verificationPatches && args.includes("diff") && args.some(arg => arg.startsWith("--unified="))) {
       const start = args.findIndex(arg => arg.startsWith("--unified=")) + 1;
-      return verificationPatches.get(args.slice(start, start + 2).join(" ")) || "";
+      const patch = verificationPatches.get(args.slice(start, start + 2).join(" "));
+      if (patch instanceof Error) throw patch;
+      return patch || "";
     }
     if (args.includes("diff") && args.includes("--unified=1")) {
       if (args.at(-2) === head) return "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50 +50 @@ readResult\n-readAll()\n+readBounded()\n";
@@ -424,7 +426,7 @@ assert.equal(recurring.isResolved, false, "a citation from another batch cannot 
 pr.base.sha = base;
 
 const observed = {};
-for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "large"]) {
+for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "large", "generated", "long", "oversized", "oversized-older"]) {
   number = String(Number(number) + 1);
   pr.head.sha = head;
   mode = undefined;
@@ -445,12 +447,19 @@ for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "
   fixHistory = [secondFix + " " + newerBatch, ...fixHistory];
   findings = [];
   const code = { short: "if (!ok) {", punctuation: "++" }[scenario] ?? "firstGuard()";
-  const firstPatch = servicePatch("@@ -10 +10 @@ first", "-old()", "+" + code);
+  const overflow = Object.assign(new Error("spawnSync git ENOBUFS"), { code: "ENOBUFS" });
+  const generated = ["diff --git a/generated.txt b/generated.txt", "--- a/generated.txt", "+++ b/generated.txt",
+    "@@ -0,0 +1,90 @@", ...Array(90).fill("+" + "x".repeat(700))].join("\n");
+  const firstPatch = scenario === "oversized-older" ? overflow : servicePatch("@@ -10 +10 @@ first", "-old()", "+" + code);
   const secondPatch = {
     numeric: servicePatch("@@ -2 +2 @@", "-broken()", "+laterGuard()"),
     moved: servicePatch("@@ -10 +9,0 @@ first", "-firstGuard()", "@@ -20,0 +20 @@ second", "+firstGuard()"),
     shifted: servicePatch("@@ -9,2 +9,3 @@", " beforeGuard()", "+laterGuard()", " firstGuard()"),
     large: servicePatch("@@ -3,0 +4,90 @@", "+laterGuard()", ...Array(89).fill("+" + "x".repeat(700))),
+    generated: generated + "\n" + servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()") + "\n" +
+      ["diff --git a/result.go b/result.go", "--- a/result.go", "+++ b/result.go", "@@ -50 +50 @@ readResult", "-readAll()", "+readBounded()"].join("\n"),
+    long: servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard() // " + "x".repeat(5000)),
+    oversized: overflow,
   }[scenario] || servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()");
   const cumulativePatch = scenario === "moved"
     ? servicePatch("@@ -10 +9,0 @@ first", "-old()", "@@ -20,0 +20 @@ second", "+firstGuard()")
@@ -459,15 +468,23 @@ for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "
     [head + " " + firstFix, firstPatch], [firstFix + " " + secondFix, secondPatch],
     [head + " " + secondFix, cumulativePatch],
   ]);
-  verify = guide => [
-    "FIXED " + findingID(older) + " " + (scenario === "numeric" ? "2" : cite(guide, code)) + " This prevents the old failure.",
-    scenario === "large" && "FIXED " + findingID(newer) + " " + cite(guide, "laterGuard()") + " This prevents the new failure.",
-  ].filter(Boolean).join("\n");
+  const checkBoth = ["large", "generated", "long", "oversized", "oversized-older"].includes(scenario);
+  if (scenario === "oversized") findings = [{ ...issues[0], problem: "New defect after an oversized fix" }];
+  verify = guide => {
+    const newerRef = scenario === "long" ? guide.match(/^(L\d+) laterGuard\(\).*\[excerpt; HEAD line 3\]$/m)?.[1]
+      : cite(guide, scenario === "generated" ? "readBounded()" : "laterGuard()");
+    return [
+      "FIXED " + findingID(older) + " " + (scenario === "numeric" ? "2" : cite(guide, code)) + " This prevents the old failure.",
+      checkBoth && "FIXED " + findingID(newer) + " " + newerRef + " This prevents the new failure.",
+    ].filter(Boolean).join("\n");
+  };
   await review();
-  observed[scenario] = scenario === "large" ? [older.isResolved, newer.isResolved] : older.isResolved;
+  if (scenario === "oversized") assert.match(reviews.at(-1).comments[0].body, /New defect after an oversized fix/);
+  observed[scenario] = checkBoth ? [older.isResolved, newer.isResolved] : older.isResolved;
   verify = verificationPatches = undefined;
 }
-assert.deepEqual(observed, { numeric: false, moved: false, shifted: true, short: true, punctuation: true, large: [true, true] });
+assert.deepEqual(observed, { numeric: false, moved: false, shifted: true, short: true, punctuation: true,
+  large: [true, true], generated: [true, true], long: [true, true], oversized: [false, false], "oversized-older": [false, true] });
 
 // The next review is clean. Only explicit evidence for the new guard can close a thread.
 for (const scenario of ["clean", "wrong-line", "different-defect", "conflicting", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
