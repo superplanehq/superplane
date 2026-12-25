@@ -148,6 +148,18 @@ func restartFailedPlanningAfterModelSave(tx *gorm.DB, factory *models.Factory, o
 	if !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
 		return nil, err
 	}
+	backlogIDs, err := backlogRefinementCanvases(tx, factory)
+	if err != nil {
+		return nil, err
+	}
+	run, err := order.LatestBacklogRefinementRun(tx, backlogIDs)
+	if err != nil || run == nil || run.Result != models.CanvasRunResultFailed {
+		return nil, err
+	}
+	return workersctx.CreateWorkOrderEventsOnCanvas(tx, factory, order, run.WorkflowID)
+}
+
+func backlogRefinementCanvases(tx *gorm.DB, factory *models.Factory) ([]uuid.UUID, error) {
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
 		return nil, err
@@ -171,11 +183,7 @@ func restartFailedPlanningAfterModelSave(tx *gorm.DB, factory *models.Factory, o
 			backlogIDs = append(backlogIDs, id)
 		}
 	}
-	run, err := order.LatestBacklogRefinementRun(tx, backlogIDs)
-	if err != nil || run == nil || run.Result != models.CanvasRunResultFailed {
-		return nil, err
-	}
-	return workersctx.CreateWorkOrderEventsOnCanvas(tx, factory, order, run.WorkflowID)
+	return backlogIDs, nil
 }
 
 func workOrderContentFromRequest(req *pb.UpdateWorkOrderRequest) (*string, *string, error) {

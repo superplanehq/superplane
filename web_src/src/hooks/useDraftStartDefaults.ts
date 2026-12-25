@@ -95,11 +95,13 @@ export function useDraftStartModels({
   const block = useSubscriptionAccessBlock(cursor ? "cursor" : undefined);
   const { currentUserId } = usePermissions();
   const startLine = resolveDraftStartLine(factory, { id: lineId, name: lineName }, pendingHandoff);
+  const implementHandoff = pendingHandoff?.column === "implement";
   const identity = JSON.stringify([
     organizationId,
     factoryId,
     orderId,
     startLine.id ?? startLine.name,
+    implementHandoff,
     cursor,
     currentUserId,
     ownerIds,
@@ -110,14 +112,15 @@ export function useDraftStartModels({
   const verifyHandoff = pendingHandoff?.column === "verify";
   const loadCatalog = needsStartCatalog(footer, startLine, verifyHandoff, planningEnabled || cursor);
   const checkCursorCatalog = cursor && loadCatalog;
-  const assignedOrderId = ownerIds?.length ? orderId : undefined;
   const query = useFactoryLineRunnerModels(organizationId, factoryId, startLine.name, loadCatalog, {
-    orderId: assignedOrderId,
+    orderId: implementHandoff || ownerIds?.length ? orderId : undefined,
     initialOwnerIds: ownerIds,
+    implementHandoff,
   });
   const catalog = query.data;
   // Keep funding unknown until the owner's catalog loads.
-  const startFunding = checkCursorCatalog ? { usesHostedFunding: catalog?.usesHostedFunding } : undefined;
+  const startFunding =
+    loadCatalog && (cursor || implementHandoff) ? { usesHostedFunding: catalog?.usesHostedFunding } : undefined;
   const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
   const issue = draftStartIssue(query, selection, {
     lineIssue: startLine.issue,
