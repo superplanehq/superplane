@@ -143,6 +143,9 @@ func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context,
 }
 
 func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
+	if hasHostedDefault {
+		return "Workspace creation does not offer this subscription when a hosted default is configured."
+	}
 	switch connection {
 	case sourceNotApplicable:
 		return "A member account is required to use a subscription."
@@ -152,12 +155,11 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 		return "Connect your subscription."
 	case sourcePending:
 		return "Complete subscription sign-in."
+	case models.CodexConnectionStatusCanceling:
+		return "Wait for sign-in cleanup to finish."
 	case sourceReconnect:
 		return "Reconnect your subscription."
 	default:
-		if hasHostedDefault {
-			return "Subscription sources are not offered by workspace init when hosted models are configured."
-		}
 		return "No subscription model is ready. Check model access and any catalog refresh in progress."
 	}
 }
@@ -176,7 +178,12 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 	codex, err := models.FindCodexConnection(db, org, member)
 	switch {
 	case err == nil:
-		connections.codex = subscriptionConnectionStatus(codex.Status, codex.HasUsableCredentials())
+		if codex.Status == models.CodexConnectionStatusPending {
+			if err := codex.AttachLoginLease(db); err != nil {
+				return connections, err
+			}
+		}
+		connections.codex = subscriptionConnectionStatus(codexConnectionViewStatus(codex), codex.HasUsableCredentials())
 	case !errors.Is(err, models.ErrCodexConnectionNotFound):
 		return connections, err
 	}
@@ -228,6 +235,8 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	switch status {
 	case "pending", "finishing":
 		return sourcePending
+	case models.CodexConnectionStatusCanceling:
+		return models.CodexConnectionStatusCanceling
 	case "ready", "reconnect_required":
 		return sourceReconnect
 	case "disconnected":
