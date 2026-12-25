@@ -769,8 +769,8 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		options = startOptions[0]
 	}
 	target := pickDispatchForStepRetry(onLine, stepIndex)
-	var subscriptions lineDispatchSubscriptions
 	if target == nil {
+		var subscriptions lineDispatchSubscriptions
 		steps, err := line.ExecutionPlan(tx)
 		if err != nil {
 			return nil, nil, err
@@ -799,6 +799,116 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 
 		return result, append(abandoned, lineStepExecutionResults(results...)...), nil
 	}
+	return o.retrySavedLineStep(tx, target, stepIndex, options, false)
+}
+
+// LockLineStepRetry confirms that the source is the latest retryable failure on the current traversal.
+// Hold the work order lock and keep this transaction open through the retry.
+func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrderExecution) (*FactoryWorkOrderLineDispatch, error) {
+	if source.RunID == nil || source.WorkOrderID != o.ID || source.FactoryID != o.FactoryID || source.OrganizationID != o.OrganizationID {
+		return nil, ErrFactoryWorkOrderExecutionNotFound
+	}
+	// The finalizer takes the run lock before the line and dispatch locks.
+	run, err := LockCanvasRunInTransaction(tx, *source.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if run.State != CanvasRunStateFinished {
+		return nil, &LineStepRetryConflict{Message: "The run is active. Wait for it to finish before you retry it."}
+	}
+	if _, err := lockFactoryLineForStepAdmission(tx, source.LineID); err != nil {
+		return nil, err
+	}
+	target, err := LockWorkOrderLineDispatch(tx, source.LineDispatchID)
+	if err != nil {
+		return nil, err
+	}
+	if target.WorkOrderID != o.ID || target.FactoryID != o.FactoryID || target.LineID != source.LineID {
+		return nil, ErrFactoryWorkOrderExecutionNotFound
+	}
+	if source.StepIndex < 0 || source.StepIndex >= len(target.Steps) || target.Steps[source.StepIndex].AppID != run.WorkflowID {
+		return nil, ErrFactoryLineStepOutOfRange
+	}
+	if err := target.checkLatestStepAttempt(tx, source); err != nil {
+		return nil, err
+	}
+	latest, err := o.LatestLineDispatch(tx)
+	if err != nil {
+		return nil, err
+	}
+	if latest.ID != target.ID {
+		return nil, &LineStepRetryConflict{Message: "The task has a newer traversal. Retry a run from that traversal."}
+	}
+	active, err := o.FindActiveLineDispatch(tx)
+	if err == nil && active.ID != target.ID {
+		return nil, ErrFactoryWorkOrderLineDispatchActive
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	current, err := FindWorkOrderExecutionByRunID(tx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current.Status != FactoryWorkOrderExecutionStatusFinished {
+		return nil, &LineStepRetryConflict{Message: "Wait for the task step to finish before you retry the run."}
+	}
+	if current.Result != CanvasRunResultFailed {
+		return nil, &LineStepRetryConflict{Message: "Only failed task steps can be retried."}
+	}
+	if target.IsActive() && target.CurrentStageKey != target.StepStageKey(source.StepIndex) {
+		return nil, &LineStepRetryConflict{Message: "You cannot retry this run while another stage is active."}
+	}
+	return target, nil
+}
+
+// RetryLockedLineStep replaces only the requested step on the locked traversal.
+func (l *FactoryWorkOrderLineDispatch) RetryLockedLineStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, options FactoryLineStartOptions) (*FactoryLineStepResult, []*FactoryLineStepResult, error) {
+	return order.retrySavedLineStep(tx, l, stepIndex, options, true)
+}
+
+type LineStepRetryConflict struct{ Message string }
+
+func (e *LineStepRetryConflict) Error() string { return e.Message }
+
+func (l *FactoryWorkOrderLineDispatch) checkLatestStepAttempt(tx *gorm.DB, source *FactoryWorkOrderExecution) error {
+	step := l.Steps[source.StepIndex]
+	var newer struct {
+		ID     uuid.UUID
+		Queued bool
+	}
+	// Only an admitted run or a live queue item can replace the retry target.
+	// Use the step snapshot on newer traversals because line edits can move steps.
+	err := tx.Raw(`
+		WITH attempts AS (
+			SELECT id, run_id, line_dispatch_id, step_index, created_at, false AS queued
+			FROM factory_work_order_executions WHERE work_order_id = @order AND line_id = @line
+			  AND run_id IS NOT NULL
+			UNION ALL
+			SELECT id, NULL, line_dispatch_id, step_index, created_at, true
+			FROM factory_work_order_queue_items WHERE work_order_id = @order AND line_id = @line
+		)
+		SELECT COALESCE(a.run_id, a.id) AS id, a.queued FROM attempts a
+		JOIN factory_work_order_line_dispatches d ON d.id = a.line_dispatch_id
+		WHERE (d.id = @dispatch AND a.step_index = @index AND (a.created_at, a.id) > (@created, @attempt))
+		   OR ((d.created_at, d.id) > (@dispatch_created, @dispatch)
+		       AND d.steps->a.step_index->>'app_id' = @app
+		       AND d.steps->a.step_index->>'entrypoint' = @entrypoint
+		       AND (@stage = '' OR COALESCE(d.steps->a.step_index->>'stage_key', '') IN ('', @stage)))
+		ORDER BY d.created_at DESC, d.id DESC, a.created_at DESC, a.id DESC LIMIT 1`,
+		map[string]any{"order": l.WorkOrderID, "line": l.LineID, "dispatch": l.ID, "index": source.StepIndex,
+			"created": source.CreatedAt, "attempt": source.ID, "app": step.AppID.String(), "entrypoint": step.Entrypoint,
+			"stage": step.StageKey, "dispatch_created": l.CreatedAt}).Scan(&newer).Error
+	if err != nil || newer.ID == uuid.Nil {
+		return err
+	}
+	if newer.Queued {
+		return &LineStepRetryConflict{Message: fmt.Sprintf("A newer attempt is queued as %s.", newer.ID)}
+	}
+	return &LineStepRetryConflict{Message: fmt.Sprintf("A newer attempt exists: %s.", newer.ID)}
+}
+
+func (o *FactoryWorkOrder) retrySavedLineStep(tx *gorm.DB, target *FactoryWorkOrderLineDispatch, stepIndex int, options FactoryLineStartOptions, exactStep bool) (*FactoryLineStepResult, []*FactoryLineStepResult, error) {
 	if stepIndex >= len(target.Steps) {
 		return nil, nil, ErrFactoryLineStepOutOfRange
 	}
@@ -810,8 +920,9 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	// Old snapshots can have execution keys without stage metadata.
 	parallelStage := canvasStage || stageEnd-stageStart > 1 || (len(target.Stages) == 0 && strings.HasPrefix(stageKey, "custom-"))
 	enteringStage := target.CurrentStageKey != "" && target.CurrentStageKey != stageKey
+	restartStage := !exactStep && parallelStage && enteringStage
 	startIndex := stepIndex
-	if parallelStage && enteringStage {
+	if restartStage {
 		startIndex, _ = target.StageStepRange(stepIndex)
 	}
 	if options.ValidatePlan != nil {
@@ -819,6 +930,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 			return nil, nil, err
 		}
 	}
+	var subscriptions lineDispatchSubscriptions
 	for _, step := range target.Steps[startIndex:] {
 		if err := subscriptions.validateStep(tx, o, step, target); err != nil {
 			return nil, nil, err
@@ -826,21 +938,23 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	}
 
 	var started []*FactoryLineStepResult
-	active, err := o.FindActiveLineDispatch(tx)
-	if err == nil && active.ID != target.ID {
-		abandoned, err := o.AbandonActiveLineDispatch(tx)
-		if err != nil {
+	if !exactStep {
+		active, err := o.FindActiveLineDispatch(tx)
+		if err == nil && active.ID != target.ID {
+			started, err = o.AbandonActiveLineDispatch(tx)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, err
 		}
-		started = append(started, abandoned...)
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil, err
 	}
 
 	// Release before reactivate, so every path takes the line admission
 	// lock before the dispatch row and the two cannot deadlock.
 	var released []*FactoryLineStepResult
-	if parallelStage && !enteringStage {
+	var err error
+	if parallelStage && !restartStage {
 		released, err = target.releaseOpenWorkForCustomRetry(tx, stepIndex)
 	} else {
 		released, err = target.releaseOpenWorkFrom(tx, startIndex)
@@ -856,7 +970,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	if err := target.EnterStage(tx, stageKey); err != nil {
 		return nil, nil, err
 	}
-	if parallelStage && enteringStage {
+	if restartStage {
 		results, startErr := target.startStage(tx, o, startIndex, &subscriptions)
 		if startErr != nil {
 			return nil, nil, startErr
