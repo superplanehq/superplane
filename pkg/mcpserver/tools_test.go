@@ -1116,3 +1116,41 @@ func TestHandOffTaskReturnsPendingBacklogTarget(t *testing.T) {
 	assert.Equal(t, line.ID.String(), pending["line_id"])
 	assert.Equal(t, "https://github.com/acme/app/pull/42", pending["pull_request_url"])
 }
+
+func TestToolsNameArgumentWithWrongType(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, "Workspace", "", "WSP")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Fix login", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	task := strconv.FormatInt(order.Number, 10)
+	runtime := &Runtime{Auth: r.AuthService}
+	claims := toolClaims(r, factoryModel.ID)
+
+	for _, tc := range []struct {
+		name    string
+		tool    string
+		args    map[string]any
+		message string
+	}{
+		{"number task", "get_task", map[string]any{"task": float64(order.Number)}, "task must be a string"},
+		{"number title", "create_task", map[string]any{"title": float64(123)}, "title must be a string"},
+		{"number message", "send_task_message", map[string]any{"task": task, "message": float64(1)}, "message must be a string"},
+		{"number column", "hand_off_task", map[string]any{"title": "Fix login", "plan": "Retry.", "column": float64(1)}, "column must be a string"},
+		{"missing task", "get_task", map[string]any{}, "task is required"},
+		{"null task", "get_task", map[string]any{"task": nil}, "task is required"},
+		{"blank task", "get_task", map[string]any{"task": "  "}, "task is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runtime.CallTool(ctx, claims, tc.tool, tc.args)
+			require.EqualError(t, err, tc.message)
+		})
+	}
+
+	result, err := runtime.CallTool(ctx, claims, "get_task", map[string]any{"task": task})
+	require.NoError(t, err)
+	assert.Equal(t, order.ID.String(), decodeToolJSON(t, result)["id"])
+}
