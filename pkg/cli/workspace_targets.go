@@ -31,19 +31,28 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 }
 
 func (target commandTarget) workspaceOrganization(ctx core.CommandContext) (organizations.ListItem, error) {
-	org := organizations.ListItem{ID: target.selected.OrganizationID, Slug: target.selected.OrganizationSlug}
-	if org.ID != "" {
-		return org, nil
-	}
-	id, err := core.ResolveOrganizationID(ctx)
+	id, err := target.workspaceOrganizationID(ctx)
 	if err != nil {
-		return org, err
+		return organizations.ListItem{}, err
+	}
+	if target.selected.credentialType() == deviceCredential {
+		if org, err := describeDeviceOrganization(ctx.Context, target.selected, id); err == nil && org.OrganizationID == id {
+			return organizations.ListItem{ID: id, Slug: org.OrganizationSlug}, nil
+		}
+		return organizations.ListItem{ID: id}, nil
 	}
 	// A token can list workspaces without permission to describe its organization.
 	if described, err := describeOrganization(ctx.Context, ctx.API, id); err == nil {
 		return described, nil
 	}
 	return organizations.ListItem{ID: id}, nil
+}
+
+func (target commandTarget) workspaceOrganizationID(ctx core.CommandContext) (string, error) {
+	if target.selected.OrganizationID != "" {
+		return target.selected.OrganizationID, nil
+	}
+	return core.ResolveOrganizationID(ctx)
 }
 
 func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, allowPartial bool) ([]workspaces.ListedWorkspace, error) {
@@ -99,11 +108,11 @@ func (target *commandTarget) inferWorkspace(ctx core.CommandContext) error {
 	if target.selected.credentialType() == deviceCredential && target.selected.OrganizationID == "" {
 		items, err = listAccountWorkspaces(ctx, target.credential, false)
 	} else {
-		org, orgErr := target.workspaceOrganization(ctx)
+		id, orgErr := target.workspaceOrganizationID(ctx)
 		if orgErr != nil {
 			return orgErr
 		}
-		items, _, err = fetchWorkspaces(ctx, org)
+		items, _, err = fetchWorkspaces(ctx, organizations.ListItem{ID: id, Slug: target.selected.OrganizationSlug})
 	}
 	if err != nil {
 		return err

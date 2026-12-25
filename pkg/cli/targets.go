@@ -98,10 +98,11 @@ func validTargetPart(value string) bool {
 }
 
 type commandTarget struct {
-	credential  ConfigContext
-	selected    ConfigContext
-	workspace   string
-	environment bool
+	credential           ConfigContext
+	selected             ConfigContext
+	workspace            string
+	environment          bool
+	organizationSelected bool
 }
 
 func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
@@ -137,28 +138,39 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if err != nil {
 		return commandTarget{}, err
 	}
-	explicitHost := firstTarget(explicit.host, host)
-	if environment.host != "" && explicitHost != "" && !compatibleHosts(explicitHost, environment.host) {
-		environment = workspaceTarget{}
-	}
+	credentialID := flagTarget(ctx, "credential-id")
+	explicitHost := mostSpecificHost(explicit.host, host)
 	envHostname := strings.TrimSpace(os.Getenv(envHost))
 	if environment.host != "" && envHostname != "" && !compatibleHosts(envHostname, environment.host) {
 		environment = workspaceTarget{}
 	}
-	credential, envCredential, err := credentialForTarget(firstTarget(explicitHost, environment.host, envHostname), flagTarget(ctx, "credential-id"))
+	environmentHost := mostSpecificHost(environment.host, envHostname)
+	credentialHost := explicitHost
+	if credentialID == "" && (explicitHost == "" || compatibleHosts(explicitHost, environmentHost)) {
+		credentialHost = mostSpecificHost(explicitHost, environmentHost)
+	}
+	credential, envCredential, err := credentialForTarget(credentialHost, credentialID)
 	if err != nil {
 		return commandTarget{}, err
 	}
-	if host != "" && explicit.host != "" && !compatibleHosts(host, credential.URL) {
+	if host != "" && explicit.host != "" && (!compatibleHosts(host, credential.URL) || !compatibleHosts(explicit.host, credential.URL)) {
 		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
+	}
+	environmentHostOverridden := environmentHost != "" && !compatibleHosts(environmentHost, credential.URL)
+	if environmentHostOverridden {
+		environment = workspaceTarget{}
 	}
 	result := commandTarget{credential: credential, selected: credential, environment: envCredential, workspace: firstTarget(explicit.ref, environment.ref)}
 	if installation {
 		return result, nil
 	}
 	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
+	if environmentHostOverridden {
+		envOrganization = ""
+	}
 	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
 	if orgRef != "" {
+		result.organizationSelected = true
 		result.selected, err = resolveOrganization(ctx.Context, credential, orgRef)
 		if err != nil {
 			return commandTarget{}, err
@@ -205,6 +217,14 @@ func firstTarget(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// A full installation URL constrains the scheme and path as well as the host.
+func mostSpecificHost(first, second string) string {
+	if strings.Contains(second, "://") && !strings.Contains(first, "://") {
+		return second
+	}
+	return firstTarget(first, second)
 }
 
 func resolveOrganization(ctx context.Context, credential ConfigContext, ref string) (ConfigContext, error) {
@@ -298,7 +318,7 @@ func (target commandTarget) configure(ctx *core.CommandContext) error {
 	if target.environment {
 		ctx.Config = NewEnvironmentContext(target.selected)
 	} else if target.credential.CredentialID != "" || target.credential.APIToken != "" {
-		ctx.Config = &CurrentContext{context: target.selected, saved: &target.credential}
+		ctx.Config = &CurrentContext{context: target.selected, saved: &target.credential, organizationSelected: target.organizationSelected}
 	}
 	return nil
 }

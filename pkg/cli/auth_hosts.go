@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -16,7 +17,11 @@ import (
 const activeAccountsKey = "activeAccounts"
 
 func commandHost(ctx core.CommandContext) string {
-	return firstTarget(flagTarget(ctx, "hostname"), strings.TrimSpace(os.Getenv(envHost)))
+	host := flagTarget(ctx, "hostname")
+	if flagTarget(ctx, "credential-id") != "" {
+		return host
+	}
+	return firstTarget(host, strings.TrimSpace(os.Getenv(envHost)))
 }
 
 func hostSelector(raw string) (*url.URL, error) {
@@ -71,17 +76,6 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 			return ConfigContext{}, false, err
 		}
 	}
-	if usingEnv && (host == "" || compatibleHosts(host, environment.URL)) {
-		if credentialID != "" {
-			return ConfigContext{}, false, fmt.Errorf("cannot use --credential-id with environment authentication on this installation")
-		}
-		// A legacy connect entry can identify the same inline token. Never use
-		// the organization of a different credential as the token's scope.
-		if saved, ok := savedAccountForHost(environment.URL); ok && saved.CredentialID == "" && saved.APIToken == environment.APIToken {
-			environment.OrganizationID, environment.OrganizationSlug, environment.Organization = saved.OrganizationID, saved.OrganizationSlug, saved.Organization
-		}
-		return environment, true, nil
-	}
 	if credentialID != "" {
 		var selected ConfigContext
 		for _, account := range GetContexts() {
@@ -96,7 +90,18 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 		if selected.URL == "" {
 			return ConfigContext{}, false, fmt.Errorf("no saved sign-in matches --credential-id %q on the selected installation", credentialID)
 		}
+		if usingEnv && compatibleHosts(selected.URL, environment.URL) {
+			return ConfigContext{}, false, fmt.Errorf("cannot use --credential-id with environment authentication on this installation")
+		}
 		return selected, false, nil
+	}
+	if usingEnv && (host == "" || compatibleHosts(host, environment.URL)) {
+		// A legacy connect entry can identify the same inline token. Never use
+		// the organization of a different credential as the token's scope.
+		if saved, ok := savedAccountForHost(environment.URL); ok && saved.CredentialID == "" && saved.APIToken == environment.APIToken {
+			environment.OrganizationID, environment.OrganizationSlug, environment.Organization = saved.OrganizationID, saved.OrganizationSlug, saved.Organization
+		}
+		return environment, true, nil
 	}
 	saved, ok := savedAccountForHost(host)
 	if ok {
@@ -124,7 +129,7 @@ func savedAccountForHost(host string) (ConfigContext, bool) {
 		if !compatibleHosts(host, account.URL) {
 			continue
 		}
-		if accounts[hostKey(account.URL)] == ContextSelector(account) {
+		if firstTarget(accounts[activeAccountKey(account.URL)], accounts[hostKey(account.URL)]) == ContextSelector(account) {
 			return account, true
 		}
 		if fallback.URL == "" {
@@ -142,27 +147,43 @@ func hostKey(baseURL string) string {
 	return hostWithDefaultPortOmitted(u, u.Scheme)
 }
 
+func installationURL(baseURL string) string {
+	u, err := hostSelector(baseURL)
+	if err != nil {
+		return ""
+	}
+	u.Host = hostWithDefaultPortOmitted(u, u.Scheme)
+	u.RawPath = ""
+	return u.String()
+}
+
+func activeAccountKey(baseURL string) string {
+	// Viper lowercases map keys. Encode the URL to preserve path case.
+	return "installation:" + hex.EncodeToString([]byte(installationURL(baseURL)))
+}
+
 func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent bool) {
 	selector := ContextSelector(selected)
+	selectedKey := activeAccountKey(selected.URL)
 	accounts := config.GetStringMapString(activeAccountsKey)
 	if accounts == nil {
 		accounts = make(map[string]string)
 	}
-	// Preserve the active account on the previous host when first upgrading
+	// Preserve the active account on the previous installation when first upgrading
 	// a configuration that only has a global current context.
 	current := normalizeContextSelector(config.GetString(ConfigKeyCurrentContext))
 	for _, account := range readContexts(config) {
 		if ContextSelector(account) != current {
 			continue
 		}
-		key := hostKey(account.URL)
+		key := activeAccountKey(account.URL)
 		if accounts[key] == "" {
 			accounts[key] = current
 		}
-		makeCurrent = makeCurrent || key == hostKey(selected.URL)
+		makeCurrent = makeCurrent || key == selectedKey
 		break
 	}
-	accounts[hostKey(selected.URL)] = selector
+	accounts[selectedKey] = selector
 	config.Set(activeAccountsKey, accounts)
 	if makeCurrent || current == "" {
 		config.Set(ConfigKeyCurrentContext, selector)
@@ -189,18 +210,19 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 		}
 	}
 	accounts := make(map[string][]authAccount)
-	activeByHost := make(map[string]string)
+	activeByInstallation := make(map[string]string)
 	for _, saved := range GetContexts() {
 		if host != "" && !compatibleHosts(host, saved.URL) {
 			continue
 		}
-		key := hostKey(saved.URL)
-		if _, ok := activeByHost[key]; !ok {
-			active, _ := savedAccountForHost(key)
-			activeByHost[key] = ContextSelector(active)
+		installation := installationURL(saved.URL)
+		if _, ok := activeByInstallation[installation]; !ok {
+			active, _ := savedAccountForHost(installation)
+			activeByInstallation[installation] = ContextSelector(active)
 		}
+		key := hostKey(saved.URL)
 		account := authAccount{Hostname: key, URL: saved.URL, User: saved.Email, Kind: saved.credentialType(),
-			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByHost[key]}
+			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByInstallation[installation]}
 		if account.Kind == apiTokenCredential {
 			account.Organization = firstTarget(saved.OrganizationSlug, saved.OrganizationID, saved.Organization)
 		}

@@ -437,9 +437,10 @@ func findMatchingContextIndex(contexts []ConfigContext, context ConfigContext) i
  * which uses the current context as the source for operations..
  */
 type CurrentContext struct {
-	context  ConfigContext
-	saved    *ConfigContext
-	readOnly bool
+	context              ConfigContext
+	saved                *ConfigContext
+	readOnly             bool
+	organizationSelected bool
 }
 
 func NewCurrentContext(context ConfigContext) core.ConfigContext {
