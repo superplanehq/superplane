@@ -156,7 +156,7 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	case sourcePending:
 		return "Complete subscription sign-in."
 	case models.CodexConnectionStatusCanceling:
-		return "Wait for sign-in cleanup to finish."
+		return "You cannot complete this sign-in. Wait for cleanup to finish before you try again."
 	case sourceReconnect:
 		return "Reconnect your subscription."
 	default:
@@ -184,6 +184,9 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 			}
 		}
 		connections.codex = subscriptionConnectionStatus(codexConnectionViewStatus(codex), codex.HasUsableCredentials())
+		if connections.codex == sourcePending && codex.LoginTaskTerminal {
+			connections.codex = models.CodexConnectionStatusCanceling
+		}
 	case !errors.Is(err, models.ErrCodexConnectionNotFound):
 		return connections, err
 	}
