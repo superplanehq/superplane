@@ -200,6 +200,8 @@ func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 			assert.Equal(t, "WORK-42", r.URL.Query().Get("orderId"))
 			assert.Equal(t, "Build", r.URL.Query().Get("lineName"))
 			_, _ = fmt.Fprint(w, `{"models":[{"id":"catalog/model","name":"Model"}]}`)
+		case "GET " + taskTestPath + "/orders/WORK-42":
+			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT"}}`)
 		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -235,6 +237,28 @@ func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 	output, err = runTaskJSON(t, server.URL, "dispatch", "--line", "Build", "--model", "unavailable")
 	require.ErrorContains(t, err, "model is not available on this line")
 	assert.Empty(t, output)
+}
+
+func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + taskTestPath + "/orders/WORK-42":
+			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT","pendingHandoff":{"lineId":"saved-line","column":"implement"}}}`)
+		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
+			var body map[string]string
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, map[string]string{"model": "catalog/model"}, body)
+			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]},"column":"implement"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Build", "--model", "catalog/model")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]}`, string(output))
 }
 
 func runTaskJSON(t *testing.T, url string, args ...string) ([]byte, error) {

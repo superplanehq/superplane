@@ -279,7 +279,7 @@ func EndPlanningSessionForFinishedRun(tx *gorm.DB, canvasRunID uuid.UUID, _ stri
 	if err != nil {
 		return err
 	}
-	if err := session.requeueIncompleteAnalysisTurn(tx, canvasRunID); err != nil {
+	if err := session.requeueIncompleteAnalysisTurn(tx); err != nil {
 		return err
 	}
 	return session.End(tx)
@@ -380,7 +380,7 @@ func (s *FactoryPlanningSession) hasActiveAnalysisRun(tx *gorm.DB) bool {
 
 func (s *FactoryPlanningSession) DetachAgentRun(tx *gorm.DB) error {
 	if s.IsAnalysisSession() && s.CanvasRunID != nil {
-		if err := s.requeueIncompleteAnalysisTurn(tx, *s.CanvasRunID); err != nil {
+		if err := s.requeueIncompleteAnalysisTurn(tx); err != nil {
 			return err
 		}
 		if err := markAnalysisSessionRuns(tx, s.OrganizationID, *s.CanvasRunID); err != nil {

@@ -190,26 +190,20 @@ func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUI
 	return s.reloadMessages(tx)
 }
 
-func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB, runID uuid.UUID) error {
+func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) error {
 	if !s.IsAnalysisSession() || s.TurnMessageID == nil || s.CanvasID == nil {
 		return nil
 	}
 	if survey := s.CurrentSurvey(); survey.InReplyToMessageID != nil && *survey.InReplyToMessageID == *s.TurnMessageID {
 		return nil
 	}
-	// The runner can start and fail during setup before the agent sees the turn.
-	completed := tx.Table("workflow_node_executions AS execution").Select("1").
-		Joins(`JOIN workflow_node_execution_kvs AS kv ON kv.execution_id = execution.id
-			AND kv.workflow_id = execution.workflow_id AND kv.node_id = execution.node_id AND kv.key = 'task_id'`).
-		Joins("JOIN runner_tasks AS task ON task.id::text = kv.value AND task.organization_id = ?", s.OrganizationID).
-		Where("execution.workflow_id = ? AND execution.run_id = ?", *s.CanvasID, runID).
-		Where("execution.node_id IN ? AND task.state = ?", []string{FactoryAppBacklogRefinementID, FactoryAppAnalysisNodeID}, RunnerTaskStateSucceeded)
+	// The follow-up loop can exit successfully after an unanswered turn fails.
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
 		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan})
 	return tx.Model(&PlanningSessionMessage{}).
 		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
-		Where("NOT EXISTS (?) AND NOT EXISTS (?)", completed, output).
+		Where("NOT EXISTS (?)", output).
 		Update("delivered", false).Error
 }
 

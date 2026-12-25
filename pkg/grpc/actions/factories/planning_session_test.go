@@ -408,6 +408,16 @@ func Test__SendPlanningSessionMessage__DeliversMessageDuringIdleWaitOnTheCurrent
 }
 
 func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *testing.T) {
+	t.Run("runner setup fails", func(t *testing.T) {
+		assertAnalysisRewindRetriesUnansweredTurn(t, models.RunnerTaskStateFailed, models.CanvasNodeExecutionResultFailed, models.CanvasRunResultFailed)
+	})
+	t.Run("follow-up fails but the runner exits successfully", func(t *testing.T) {
+		assertAnalysisRewindRetriesUnansweredTurn(t, models.RunnerTaskStateSucceeded, models.CanvasNodeExecutionResultPassed, models.CanvasRunResultPassed)
+	})
+}
+
+func assertAnalysisRewindRetriesUnansweredTurn(t *testing.T, taskState, executionResult, runResult string) {
+	t.Helper()
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	db := database.DB(t.Context())
@@ -453,12 +463,12 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	require.Len(t, after, len(before)+1)
 	assert.Equal(t, after[0].RunID.String(), sent.Session.CanvasRunId)
 
-	// The runner starts, but checkout fails before it gives the turn to the agent.
+	// The runner stops without a reply to the user message.
 	restart, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, after[0].RunID)
 	require.NoError(t, err)
 	execution := support.CreateCanvasNodeExecution(t, *session.CanvasID, backlogRefinementNodeID, after[0].ID, after[0].ID)
 	require.NoError(t, db.Model(execution).Updates(map[string]any{
-		"run_id": restart.ID, "state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultFailed,
+		"run_id": restart.ID, "state": models.CanvasNodeExecutionStateFinished, "result": executionResult,
 	}).Error)
 	fleet := models.DefaultInstallationRunnerFleets("test")[0]
 	fleet.Slug = support.RandomName("planning")
@@ -466,15 +476,15 @@ func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *t
 	now := time.Now()
 	task := &models.RunnerTask{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
-		State: models.RunnerTaskStateFailed, QueuedAt: now, StartedAt: &now, FinishedAt: &now,
+		State: taskState, QueuedAt: now, StartedAt: &now, FinishedAt: &now,
 	}
 	require.NoError(t, db.Create(task).Error)
 	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, *session.CanvasID, execution.NodeID, execution.ID, "task_id", task.ID.String()))
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		if err := finishCanvasRun(tx, restart, models.CanvasRunResultFailed); err != nil {
+		if err := finishCanvasRun(tx, restart, runResult); err != nil {
 			return err
 		}
-		return models.EndPlanningSessionForFinishedRun(tx, restart.ID, models.CanvasRunResultFailed)
+		return models.EndPlanningSessionForFinishedRun(tx, restart.ID, runResult)
 	}))
 	retried, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
 		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Try again with the corrected model.",
