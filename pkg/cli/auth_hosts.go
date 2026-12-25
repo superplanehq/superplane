@@ -30,11 +30,15 @@ func hostSelector(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("enter a valid SuperPlane hostname")
 	}
 	u.Host = strings.ToLower(u.Host)
-	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
-		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
-	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u, nil
+}
+
+func hostWithDefaultPortOmitted(u *url.URL, scheme string) string {
+	if (scheme == "https" && u.Port() == "443") || (scheme == "http" && u.Port() == "80") {
+		return strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+	return u.Host
 }
 
 func compatibleHosts(a, b string) bool {
@@ -43,13 +47,21 @@ func compatibleHosts(a, b string) bool {
 		return false
 	}
 	right, err := hostSelector(b)
-	if err != nil || left.Host != right.Host {
+	if err != nil {
 		return false
 	}
-	return left.Scheme == "" || right.Scheme == "" || (left.Scheme == right.Scheme && left.Path == right.Path)
+	if left.Scheme != "" && right.Scheme != "" && (left.Scheme != right.Scheme || left.Path != right.Path) {
+		return false
+	}
+	scheme := firstTarget(left.Scheme, right.Scheme)
+	return hostWithDefaultPortOmitted(left, scheme) == hostWithDefaultPortOmitted(right, scheme)
 }
 
 func credentialForHost(host string) (ConfigContext, bool, error) {
+	return credentialForTarget(host, "")
+}
+
+func credentialForTarget(host, credentialID string) (ConfigContext, bool, error) {
 	environment, usingEnv, err := environmentContext()
 	if err != nil {
 		return ConfigContext{}, false, err
@@ -60,12 +72,31 @@ func credentialForHost(host string) (ConfigContext, bool, error) {
 		}
 	}
 	if usingEnv && (host == "" || compatibleHosts(host, environment.URL)) {
+		if credentialID != "" {
+			return ConfigContext{}, false, fmt.Errorf("cannot use --credential-id with environment authentication on this installation")
+		}
 		// A legacy connect entry can identify the same inline token. Never use
 		// the organization of a different credential as the token's scope.
 		if saved, ok := savedAccountForHost(environment.URL); ok && saved.CredentialID == "" && saved.APIToken == environment.APIToken {
 			environment.OrganizationID, environment.OrganizationSlug, environment.Organization = saved.OrganizationID, saved.OrganizationSlug, saved.Organization
 		}
 		return environment, true, nil
+	}
+	if credentialID != "" {
+		var selected ConfigContext
+		for _, account := range GetContexts() {
+			if account.CredentialID != credentialID || (host != "" && !compatibleHosts(host, account.URL)) {
+				continue
+			}
+			if selected.URL != "" {
+				return ConfigContext{}, false, fmt.Errorf("multiple saved sign-ins match --credential-id %q", credentialID)
+			}
+			selected = account
+		}
+		if selected.URL == "" {
+			return ConfigContext{}, false, fmt.Errorf("no saved sign-in matches --credential-id %q on the selected installation", credentialID)
+		}
+		return selected, false, nil
 	}
 	saved, ok := savedAccountForHost(host)
 	if ok {
@@ -108,7 +139,7 @@ func hostKey(baseURL string) string {
 	if err != nil {
 		return ""
 	}
-	return u.Host
+	return hostWithDefaultPortOmitted(u, u.Scheme)
 }
 
 func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent bool) {

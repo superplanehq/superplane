@@ -11,7 +11,7 @@ import (
 )
 
 func listOrganizations(ctx core.CommandContext) ([]organizations.ListItem, error) {
-	selected, _, err := credentialForHost(commandHost(ctx))
+	selected, _, err := credentialForTarget(commandHost(ctx), flagTarget(ctx, "credential-id"))
 	if err != nil {
 		return nil, err
 	}

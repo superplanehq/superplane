@@ -32,10 +32,18 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 
 func (target commandTarget) workspaceOrganization(ctx core.CommandContext) (organizations.ListItem, error) {
 	org := organizations.ListItem{ID: target.selected.OrganizationID, Slug: target.selected.OrganizationSlug}
-	if org.ID == "" {
-		return tokenOrganization(ctx.Context, ctx.API)
+	if org.ID != "" {
+		return org, nil
 	}
-	return org, nil
+	id, err := core.ResolveOrganizationID(ctx)
+	if err != nil {
+		return org, err
+	}
+	// A token can list workspaces without permission to describe its organization.
+	if described, err := describeOrganization(ctx.Context, ctx.API, id); err == nil {
+		return described, nil
+	}
+	return organizations.ListItem{ID: id}, nil
 }
 
 func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, allowPartial bool) ([]workspaces.ListedWorkspace, error) {
@@ -52,7 +60,7 @@ func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, al
 			return nil, err
 		}
 		rows, response, err := fetchWorkspaces(ctx, org)
-		if allowPartial && orgAccessDenied(response) {
+		if err != nil && allowPartial && orgUnavailableForWorkspaceList(response) {
 			fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Could not list workspaces in %s. Check your organization access.\n", firstTarget(org.Slug, org.ID))
 			continue
 		}
@@ -64,8 +72,8 @@ func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, al
 	return items, nil
 }
 
-func orgAccessDenied(response *http.Response) bool {
-	return response != nil && (response.StatusCode == http.StatusForbidden ||
+func orgUnavailableForWorkspaceList(response *http.Response) bool {
+	return response != nil && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusForbidden ||
 		(response.StatusCode == http.StatusUnauthorized && response.Header.Get("X-SuperPlane-SSO-Start") != ""))
 }
 

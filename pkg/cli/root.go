@@ -50,6 +50,11 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		if cmd.Flags().Changed("credential-id") {
+			if err := validateCredentialSelection(cmd); err != nil {
+				return err
+			}
+		}
 		if isWorkspaceValidation(cmd) {
 			return nil
 		}
@@ -61,6 +66,21 @@ var RootCmd = &cobra.Command{
 	},
 }
 
+func validateCredentialSelection(cmd *cobra.Command) error {
+	if flagTarget(core.CommandContext{Cmd: cmd}, "credential-id") == "" {
+		return fmt.Errorf("pass a saved credential ID with --credential-id")
+	}
+	if cmd.Parent() != nil && cmd.Parent().Name() == "auth" {
+		return fmt.Errorf("--credential-id does not apply to auth commands")
+	}
+	switch cmd.CommandPath() {
+	case "superplane connect", "superplane context", "superplane contexts", "superplane organizations set",
+		"superplane workspace validate", "superplane version", "superplane upgrade":
+		return fmt.Errorf("--credential-id does not apply to %s", cmd.CommandPath())
+	}
+	return nil
+}
+
 func init() {
 	viper.SetDefault(ConfigKeyOutput, "text")
 
@@ -69,6 +89,7 @@ func init() {
 	RootCmd.PersistentFlags().StringVarP(&OutputFormat, "output", "o", "", "output format: text|json|yaml (overrides config output)")
 	RootCmd.PersistentFlags().String("hostname", "", "SuperPlane hostname (default: SUPERPLANE_HOST or saved host)")
 	RootCmd.PersistentFlags().String("org", "", "organization slug or ID (default: SUPERPLANE_ORG or saved organization)")
+	RootCmd.PersistentFlags().String("credential-id", "", "saved credential ID for this command (see superplane auth status)")
 
 	options := defaultBindOptions()
 	RootCmd.AddCommand(fleets.NewCommand(options))
