@@ -42,6 +42,10 @@ function parseFactoryEvent(event: MessageEvent<unknown>): FactoryWebsocketMessag
   }
 }
 
+function isEventForAnotherFactory(payload: FactoryWorkOrderUpdatedPayload | undefined, factoryId: string): boolean {
+  return Boolean(payload?.factoryId && payload.factoryId !== factoryId);
+}
+
 export function canvasRunsForWorkOrders(orders: FactoriesWorkOrder[]): Array<{ appId: string; runId: string }> {
   const seen = new Set<string>();
   const runs: Array<{ appId: string; runId: string }> = [];
@@ -450,7 +454,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
         return;
       }
       const orderId = data.payload?.orderId;
-      if (data.payload?.factoryId && data.payload.factoryId !== factoryId) {
+      if (isEventForAnotherFactory(data.payload, factoryId)) {
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
