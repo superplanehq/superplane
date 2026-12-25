@@ -67,8 +67,25 @@ function dispatchIsInVerify(dispatch?: FactoriesWorkOrderLineDispatch) {
       dispatch.result === "RESULT_PASSED"
     );
   if (executions.some(executionIsActive)) return false;
+  if (!dispatch.currentStageKey) {
+    return legacyDispatchReachedVerify(dispatch, executions);
+  }
   const furthest = furthestExecution(executions);
   return furthest?.state === "STATE_FINISHED" && furthest.result === "RESULT_PASSED";
+}
+
+function legacyDispatchReachedVerify(
+  dispatch: FactoriesWorkOrderLineDispatch,
+  executions: FactoriesWorkOrderExecution[],
+) {
+  // The API returns attempts in order. A retry can return to an earlier step.
+  const latestAttempt = executions.at(-1);
+  return (
+    dispatch.state === "STATE_FINISHED" &&
+    dispatch.result === "RESULT_PASSED" &&
+    latestAttempt?.state === "STATE_FINISHED" &&
+    latestAttempt.result === "RESULT_PASSED"
+  );
 }
 
 export function eligibleColumnAutomations(
