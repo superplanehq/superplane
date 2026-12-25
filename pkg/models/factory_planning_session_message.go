@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,15 +13,18 @@ import (
 	"gorm.io/gorm"
 )
 
+const PlanningSessionMessageRoleSurvey = "survey"
+
 type PlanningSessionMessage struct {
-	ID         uuid.UUID
-	SessionID  uuid.UUID
-	Role       string
-	Text       string
-	Delivered  bool
-	UserID     *uuid.UUID
-	ActivityID *uuid.UUID
-	CreatedAt  time.Time
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Role               string
+	Text               string
+	Delivered          bool
+	UserID             *uuid.UUID
+	ActivityID         *uuid.UUID
+	InReplyToMessageID *uuid.UUID
+	CreatedAt          time.Time
 }
 
 func (PlanningSessionMessage) TableName() string {
@@ -44,13 +48,21 @@ func CountPlanningSessionUserMessages(tx *gorm.DB, sessionID uuid.UUID) (int64, 
 }
 
 func ListPlanningSessionMessages(tx *gorm.DB, sessionID uuid.UUID) ([]PlanningSessionMessage, error) {
+	return listPlanningSessionMessages(tx.Where("role <> ?", PlanningSessionMessageRoleSurvey), sessionID)
+}
+
+func (s *FactoryPlanningSession) ListConversation(tx *gorm.DB) ([]PlanningSessionMessage, error) {
+	return listPlanningSessionMessages(tx, s.ID)
+}
+
+func listPlanningSessionMessages(tx *gorm.DB, sessionID uuid.UUID) ([]PlanningSessionMessage, error) {
 	var messages []PlanningSessionMessage
 	err := tx.Where("session_id = ?", sessionID).Order("created_at ASC, id ASC").Find(&messages).Error
 	return messages, err
 }
 
 func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessionSurvey) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -60,13 +72,40 @@ func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessi
 		}
 		id := uuid.New()
 		s.SurveyID = &id
+		normalized.InReplyToMessageID = s.TurnMessageID
 		s.Survey = datatypes.NewJSONType(normalized)
+		if s.IsAnalysisSession() {
+			body, err := json.Marshal(normalized)
+			if err != nil {
+				return err
+			}
+			if err := inner.Create(&PlanningSessionMessage{
+				ID: id, SessionID: s.ID, Role: PlanningSessionMessageRoleSurvey, Text: string(body),
+				Delivered: true, InReplyToMessageID: s.TurnMessageID, CreatedAt: time.Now(),
+			}).Error; err != nil {
+				return err
+			}
+		}
 		return s.saveSurvey(inner)
 	})
 }
 
 func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userID uuid.UUID) error {
-	return tx.Transaction(func(inner *gorm.DB) error {
+	_, err := s.StoreUserMessage(tx, text, userID)
+	return err
+}
+
+func (s *FactoryPlanningSession) StoreUserMessage(tx *gorm.DB, text string, userID uuid.UUID) (uuid.UUID, error) {
+	return s.storeUserMessage(tx, text, userID, nil)
+}
+
+func (s *FactoryPlanningSession) StoreSurveyAnswer(tx *gorm.DB, text string, userID uuid.UUID, surveyID *uuid.UUID) (uuid.UUID, error) {
+	return s.storeUserMessage(tx, text, userID, surveyID)
+}
+
+func (s *FactoryPlanningSession) storeUserMessage(tx *gorm.DB, text string, userID uuid.UUID, replyTo *uuid.UUID) (uuid.UUID, error) {
+	messageID := uuid.New()
+	err := tx.Transaction(func(inner *gorm.DB) error {
 		if err := s.lockAndReload(inner); err != nil {
 			return err
 		}
@@ -78,11 +117,12 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 			return fmt.Errorf("%w: message is required", ErrFactoryPlanningSessionInvalid)
 		}
 		message := PlanningSessionMessage{
-			ID:        uuid.New(),
-			SessionID: s.ID,
-			Role:      PlanningSessionMessageRoleUser,
-			Text:      body,
-			CreatedAt: time.Now(),
+			ID:                 messageID,
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRoleUser,
+			Text:               body,
+			CreatedAt:          time.Now(),
+			InReplyToMessageID: replyTo,
 		}
 		if userID != uuid.Nil {
 			message.UserID = &userID
@@ -94,7 +134,7 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 		}
 		if s.WaitState == PlanningWaitPending {
 			message.Delivered = true
-			s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(inner, s, body, refined)})
+			s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(inner, s, body, refined), MessageID: &message.ID})
 		}
 		if err := inner.Create(&message).Error; err != nil {
 			return err
@@ -104,6 +144,7 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 		}
 		return s.reloadMessages(inner)
 	})
+	return messageID, err
 }
 
 func (s *FactoryPlanningSession) RecordAgentMessage(tx *gorm.DB, text string) error {
@@ -111,7 +152,7 @@ func (s *FactoryPlanningSession) RecordAgentMessage(tx *gorm.DB, text string) er
 }
 
 func (s *FactoryPlanningSession) RecordAgentMessageForActivity(tx *gorm.DB, text string, activityID uuid.UUID) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -120,12 +161,13 @@ func (s *FactoryPlanningSession) RecordAgentMessageForActivity(tx *gorm.DB, text
 			return fmt.Errorf("%w: message is required", ErrFactoryPlanningSessionInvalid)
 		}
 		message := PlanningSessionMessage{
-			ID:        uuid.New(),
-			SessionID: s.ID,
-			Role:      PlanningSessionMessageRoleAgent,
-			Text:      body,
-			Delivered: true,
-			CreatedAt: time.Now(),
+			ID:                 uuid.New(),
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRoleAgent,
+			InReplyToMessageID: s.TurnMessageID,
+			Text:               body,
+			Delivered:          true,
+			CreatedAt:          time.Now(),
 		}
 		if activityID != uuid.Nil {
 			var activity PlanningSessionActivity
@@ -156,13 +198,53 @@ func (s *FactoryPlanningSession) reloadMessages(tx *gorm.DB) error {
 	return nil
 }
 
-func (s *FactoryPlanningSession) MarkUserMessagesDelivered(tx *gorm.DB) error {
-	if err := tx.Model(&PlanningSessionMessage{}).
-		Where("session_id = ? AND role = ? AND delivered = ?", s.ID, PlanningSessionMessageRoleUser, false).
-		Update("delivered", true).Error; err != nil {
+// StartAnalysisRewind gives the oldest queued message the first turn and links
+// the run before routing so its finalizer can close the session on rejection.
+func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUID) error {
+	message, found, err := s.nextUndeliveredUserMessage(tx)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no queued message to restart analysis", ErrFactoryPlanningSessionInvalid)
+	}
+	if err := tx.Model(&message).Update("delivered", true).Error; err != nil {
+		return err
+	}
+	s.CanvasRunID = &runID
+	s.TurnMessageID = &message.ID
+	if err := tx.Model(s).Updates(map[string]any{
+		"canvas_run_id":   s.CanvasRunID,
+		"turn_message_id": s.TurnMessageID,
+	}).Error; err != nil {
 		return err
 	}
 	return s.reloadMessages(tx)
+}
+
+func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) error {
+	if !s.IsAnalysisSession() || s.TurnMessageID == nil || s.CanvasID == nil {
+		return nil
+	}
+	if survey := s.CurrentSurvey(); survey.InReplyToMessageID != nil && *survey.InReplyToMessageID == *s.TurnMessageID {
+		return nil
+	}
+	// A reserved message still needs its first turn. DetachAgentRun puts it back in the queue.
+	if s.WaitKind == PlanningWaitKindMessage && s.WaitMessageID != nil && *s.WaitMessageID != *s.TurnMessageID {
+		return nil
+	}
+	// The follow-up loop can exit successfully after an unanswered turn fails.
+	output := tx.Model(&PlanningSessionMessage{}).Select("1").
+		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
+		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
+	// Retry an unanswered turn only if it does not block another queued turn.
+	queued := tx.Model(&PlanningSessionMessage{}).Select("1").
+		Where("session_id = ? AND role = ? AND delivered = ? AND id <> ?", s.ID, PlanningSessionMessageRoleUser, false, *s.TurnMessageID)
+	return tx.Model(&PlanningSessionMessage{}).
+		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
+		Where("NOT EXISTS (?)", output).
+		Where("NOT EXISTS (?)", queued).
+		Update("delivered", false).Error
 }
 
 func (s *FactoryPlanningSession) nextUndeliveredUserMessage(tx *gorm.DB) (PlanningSessionMessage, bool, error) {
@@ -184,7 +266,7 @@ func (s *FactoryPlanningSession) deliverUserMessage(tx *gorm.DB, message Plannin
 	if err := tx.Model(&message).Select("Delivered").Updates(PlanningSessionMessage{Delivered: true}).Error; err != nil {
 		return err
 	}
-	s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(tx, s, message.Text, refined)})
+	s.resolveWait(PlanningWaitResult{Kind: PlanningWaitKindMessage, Text: sessionWaitText(tx, s, message.Text, refined), MessageID: &message.ID})
 	return nil
 }
 

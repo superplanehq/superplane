@@ -3,7 +3,6 @@ package factories
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -11,6 +10,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
@@ -35,29 +35,27 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
-	orderID := resolvedOrder.ID
-	hasPriorDispatch, priorErr := resolvedOrder.HasLineDispatch(db)
-	runKind := "initial"
-	if hasPriorDispatch {
-		runKind = "rerun"
-	}
-
-	lineName := strings.TrimSpace(req.GetLineName())
-	if lineName == "" {
-		return nil, factoryErrorToStatus(invalidArgument("line_name is required"), "failed to dispatch work order")
-	}
-
 	callerID, err := codexCallerID(ctx)
 	if err != nil {
 		return nil, err
 	}
 	actor := &callerID
 
-	line, err := resolvedFactory.FindLineByName(db, lineName)
+	if resolvedOrder.PendingHandOff != nil {
+		return nil, pendingHandOffDispatchError()
+	}
+
+	line, err := resolveTaskLine(db, resolvedFactory, req.GetLineName())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
 
+	orderID := resolvedOrder.ID
+	hasPriorDispatch, priorErr := resolvedOrder.HasLineDispatch(db)
+	runKind := "initial"
+	if hasPriorDispatch {
+		runKind = "rerun"
+	}
 	factory, order, err := DispatchWorkOrderOnLine(
 		db,
 		resolvedFactory,
@@ -97,6 +95,24 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	return &pb.DispatchWorkOrderResponse{
 		Order: serialized,
 	}, nil
+}
+
+func resolveTaskLine(db *gorm.DB, factory *models.Factory, lineName string) (*models.FactoryLine, error) {
+	if name := strings.TrimSpace(lineName); name != "" {
+		return factory.FindLineByName(db, name)
+	}
+	lines, err := factory.ListLines(db)
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) != 1 {
+		return nil, grpcFailedPrecondition("This workspace must have exactly one line to select it automatically.")
+	}
+	return &lines[0], nil
+}
+
+func pendingHandOffDispatchError() error {
+	return grpcerrors.FailedPreconditionWithReason("Use Start to resume this pending handoff.", "PENDING_HANDOFF")
 }
 
 type workOrderLineDispatchResult struct {
@@ -230,7 +246,7 @@ func dispatchWorkOrderOnLineTx(
 	logger := logging.WithWorkOrder(logging.ForFactory(*factory), *order).
 		WithField("organization_id", factory.OrganizationID)
 	if order.PendingHandOff != nil {
-		return nil, grpcFailedPrecondition("Use Start to resume this pending handoff.")
+		return nil, pendingHandOffDispatchError()
 	}
 	if !order.IsDispatchable() {
 		return nil, models.ErrFactoryWorkOrderNotDispatchable
@@ -262,19 +278,20 @@ func dispatchWorkOrderOnLineTx(
 	}
 	validatePlan := func(steps []models.FactoryLineStep, firstStep int, model, thinkingLevel string, saved bool) error {
 		if !saved {
+			// A new dispatch starts from the first step in the selected stage.
+			stageKey := steps[firstStep].StageKey
+			for firstStep > 0 && stageKey != "" && steps[firstStep-1].StageKey == stageKey {
+				firstStep--
+			}
 			if model != "" {
-				allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
+				ownerID := subscriptionOrderOwnerID(tx, order)
+				allowed, err := lineAcceptsRequestedModel(tx, factory, steps, firstStep, ownerID, model)
 				if err != nil {
 					return err
 				}
-				if !slices.Contains(allowed, model) {
+				if !allowed {
 					return invalidArgument("model is not available on this line")
 				}
-			}
-			// A new dispatch starts from the first step in the selected stage.
-			stageKey := steps[firstStep].StageKey
-			for firstStep > 0 && steps[firstStep-1].StageKey == stageKey {
-				firstStep--
 			}
 		}
 		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {

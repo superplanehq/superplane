@@ -118,6 +118,33 @@ describe("collectLineVerifyOrders", () => {
     expect(board.flatMap((column) => column.runs)).toEqual([]);
   });
 
+  it("leaves Verify when a retry on another line stops in an earlier stage", () => {
+    const task: FactoriesWorkOrder = {
+      id: "wo-retried",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          line: { id: "older-line" },
+          createdAt: "2026-08-11T12:00:00Z",
+          updatedAt: "2026-08-11T14:00:00Z",
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "phase-0",
+        },
+        {
+          line: { id: LINE.id },
+          createdAt: "2026-08-11T13:00:00Z",
+          updatedAt: "2026-08-11T13:30:00Z",
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "verify",
+        },
+      ],
+    };
+    const board = buildLinePhaseBoard(LINE, [task], APPS);
+    expect(collectLineVerifyOrders(board, [task], LINE)).toEqual([]);
+  });
+
   it("keeps a failed last stage on the stage column", () => {
     const failed = order("wo-failed", "Failed implement", [
       {

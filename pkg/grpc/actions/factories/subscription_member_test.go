@@ -84,6 +84,16 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	app := createLineAppWithRunner(t, r, f.ID, runnerCodex, "subscription", "owner-model")
 	_, err = f.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"}})
 	require.NoError(t, err)
+	prospective, err := ListFactoryLineRunnerModels(ownerContext, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: f.ID.String(), LineName: "ship", OrderId: unassignedTask.Order.Id,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner-model"}, codexLineModelIDs(prospective.Models))
+	stillUnassigned, err := f.FindWorkOrder(db, uuid.MustParse(unassignedTask.Order.Id))
+	require.NoError(t, err)
+	owners, err := stillUnassigned.ListAssignees(db)
+	require.NoError(t, err)
+	assert.Empty(t, owners)
 	filled, err := DispatchWorkOrder(ownerContext, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
 		FactoryId: f.ID.String(), OrderId: unassignedTask.Order.Id, LineName: "ship", Model: "owner-model",
 	})

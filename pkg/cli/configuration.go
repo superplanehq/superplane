@@ -358,21 +358,34 @@ func SwitchContextByOrganization(orgOrID, urlFilter string) (*ConfigContext, err
 }
 
 func saveCurrent(selected ConfigContext) (*ConfigContext, error) {
-	selector := ContextSelector(selected)
+	return saveContextSelector(ContextSelector(selected), false)
+}
+
+func saveContextSelector(selector string, exact bool) (*ConfigContext, error) {
+	var selected *ConfigContext
 	err := updateAuthConfig(context.Background(), func(config *viper.Viper) error {
 		for _, current := range readContexts(config) {
-			if ContextSelector(current) == selector {
-				selected = current
-				config.Set(ConfigKeyCurrentContext, selector)
-				return nil
+			if ContextSelector(current) != selector {
+				continue
+			}
+			if selected != nil {
+				return fmt.Errorf("ambiguous context selector; remove duplicate saved contexts")
+			}
+			selected = &current
+			if !exact {
+				break
 			}
 		}
-		return fmt.Errorf("the selected CLI context is no longer saved")
+		if selected == nil {
+			return fmt.Errorf("no saved context matches the selector; run superplane contexts -o json")
+		}
+		config.Set(ConfigKeyCurrentContext, selector)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &selected, nil
+	return selected, nil
 }
 
 func UpsertContext(selected ConfigContext) (ConfigContext, error) {

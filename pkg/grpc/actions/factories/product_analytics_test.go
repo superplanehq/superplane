@@ -12,10 +12,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
@@ -261,6 +263,13 @@ func TestFactoryProductAnalytics(t *testing.T) {
 		factoryModel := newFactory(t)
 		order, err := factoryModel.CreateWorkOrder(db, "Ship it", "", &r.User, nil, nil)
 		require.NoError(t, err)
+		_, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+			FactoryId: factoryModel.ID.String(),
+			OrderId:   order.ID.String(),
+		})
+		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+		assert.Empty(t, recorder.snapshot())
+
 		app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "step-one", "start-one")
 		line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 			{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint},
@@ -270,14 +279,6 @@ func TestFactoryProductAnalytics(t *testing.T) {
 		_, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
 			FactoryId: factoryModel.ID.String(),
 			OrderId:   order.ID.String(),
-		})
-		require.Error(t, err)
-		assert.Empty(t, recorder.snapshot())
-
-		_, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
-			FactoryId: factoryModel.ID.String(),
-			OrderId:   order.ID.String(),
-			LineName:  line.Name,
 		})
 		require.NoError(t, err)
 		initial := requireNamedEvent(t, recorder, productanalytics.EventFactoryTaskStarted)
