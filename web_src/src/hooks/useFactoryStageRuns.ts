@@ -33,6 +33,7 @@ export function stageRunQuery(organizationId: string, factoryId: string, runId: 
           organizationId,
           path: { factoryId, runId },
           query: exactRun ? { exactRun } : undefined,
+          throwOnError: exactRun,
         }),
       );
       return response.data?.run ?? null;
@@ -42,7 +43,10 @@ export function stageRunQuery(organizationId: string, factoryId: string, runId: 
 }
 
 export function useFactoryStageRun(organizationId: string, factoryId: string, runId: string, exactRun = false) {
-  return useQuery(stageRunQuery(organizationId, factoryId, runId, exactRun));
+  return useQuery({
+    ...stageRunQuery(organizationId, factoryId, runId, exactRun),
+    refetchInterval: ({ state: { data } }) => (exactRun && data && isActiveStageRun(data) ? 3000 : false),
+  });
 }
 
 const ACTIVE_TASK_RUN_STATUSES = new Set(["queued", "running", "cancelling"]);

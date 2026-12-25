@@ -85,6 +85,53 @@ func TestStageRuns_PreservesOriginAndAllCreatedTasks(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "LINK")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+	event := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
+	first, err := workspace.CreateWorkOrder(db, "First task", "", &r.User, nil, &event.RunID)
+	require.NoError(t, err)
+	second, err := workspace.CreateWorkOrder(db, "Second task", "", &r.User, nil, &event.RunID)
+	require.NoError(t, err)
+	creator, err := models.FindCanvasRunInTransaction(db, canvas.ID, event.RunID)
+	require.NoError(t, err)
+	unlinked := models.CanvasRun{WorkflowID: canvas.ID, NodeID: creator.NodeID, VersionID: creator.VersionID, ParentRunID: &creator.ID, State: models.CanvasRunStateStarted}
+	linked := unlinked
+	require.NoError(t, db.Create(&unlinked).Error)
+	require.NoError(t, db.Create(&linked).Error)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderAttachedRun{WorkOrderID: first.ID, RunID: linked.ID, StageKey: "backlog", CreatedAt: time.Now()}).Error)
+
+	for taskID, want := range map[uuid.UUID][]string{
+		first.ID:  {creator.ID.String(), linked.ID.String()},
+		second.ID: {creator.ID.String()},
+	} {
+		page, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{
+			FactoryId: workspace.ID.String(), WorkOrderId: taskID.String(), TaskHistory: true,
+		})
+		require.NoError(t, err)
+		var ids []string
+		for _, run := range page.GetRuns() {
+			ids = append(ids, run.GetRun().GetId())
+		}
+		require.ElementsMatch(t, want, ids)
+	}
+	for runID, want := range map[uuid.UUID][]string{
+		creator.ID:  {first.ID.String(), second.ID.String()},
+		unlinked.ID: nil,
+		linked.ID:   {first.ID.String()},
+	} {
+		response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+			FactoryId: workspace.ID.String(), RunId: runID.String(), IncludeTrace: true,
+		}, StageRunReadAccess{Tasks: true})
+		require.NoError(t, err)
+		require.ElementsMatch(t, want, response.GetTrace().GetTaskIds())
+	}
+}
+
 func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -93,6 +140,8 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
 		{NodeID: "trigger", Type: models.NodeTypeTrigger},
 		{NodeID: "on-task", Type: models.NodeTypeTrigger, Ref: datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "onWorkOrder"}})},
+		{NodeID: "legacy-on-task", Type: models.NodeTypeTrigger, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "onWorkOrder"}, Trigger: &models.TriggerRef{Name: "other"}})},
+		{NodeID: "not-on-task", Type: models.NodeTypeTrigger, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "other"}, Trigger: &models.TriggerRef{Name: "onWorkOrder"}})},
 		{NodeID: "create", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
@@ -105,12 +154,16 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 	}
 	duplicate, retried, commented, statusUpdated := emit(), emit(), emit(), emit()
 	emitTaskEvent := func(nodeID string, taskID uuid.UUID) *models.CanvasEvent {
-		return support.EmitCanvasEventForNodeWithData(t, canvas.ID, nodeID, "default", nil, map[string]any{
+		event := support.EmitCanvasEventForNodeWithData(t, canvas.ID, nodeID, "default", nil, map[string]any{
 			"type": "workOrder.created",
 			"data": map[string]any{"workOrder": map[string]any{"id": taskID.String()}},
 		})
+		require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", event.RunID).Update("factory_context", nil).Error)
+		return event
 	}
 	legacy := emitTaskEvent("on-task", order.ID)
+	legacyComponent := emitTaskEvent("legacy-on-task", order.ID)
+	conflictingRef := emitTaskEvent("not-on-task", order.ID)
 	unrelated := emitTaskEvent("trigger", order.ID)
 	otherWorkspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "OTHR")
 	require.NoError(t, err)
@@ -151,7 +204,7 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 		taskID uuid.UUID
 		runIDs []string
 	}{
-		{order.ID, []string{duplicate.RunID.String(), commented.RunID.String(), statusUpdated.RunID.String(), child.ID.String(), legacy.RunID.String()}},
+		{order.ID, []string{duplicate.RunID.String(), commented.RunID.String(), statusUpdated.RunID.String(), child.ID.String(), legacy.RunID.String(), legacyComponent.RunID.String()}},
 		{other.ID, []string{duplicate.RunID.String(), child.ID.String()}},
 	} {
 		page, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), &pb.ListFactoryStageRunsRequest{
@@ -172,6 +225,8 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 		{commented.RunID, []string{order.ID.String()}},
 		{statusUpdated.RunID, []string{order.ID.String()}},
 		{legacy.RunID, []string{order.ID.String()}},
+		{legacyComponent.RunID, []string{order.ID.String()}},
+		{conflictingRef.RunID, nil},
 		{unrelated.RunID, nil},
 		{foreignEvent.RunID, nil},
 	} {

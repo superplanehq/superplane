@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	factorymodel "github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -344,9 +345,9 @@ func ListFactoryStageRunTaskIDs(tx *gorm.DB, factory *Factory, runID uuid.UUID) 
 			JOIN linked_runs child ON parent.id = child.parent_run_id
 		)
 		SELECT id FROM factory_work_orders WHERE factory_id = ? AND (
-			id IN (SELECT work_order_id FROM (?) links) OR
+			id IN (SELECT work_order_id FROM (?) links WHERE run_id = ? OR inheritable) OR
 			id::text IN (SELECT factory_context->>'workOrderId' FROM linked_runs)
-		) ORDER BY id`, scope, runID, factory.ID, links).Scan(&ids).Error
+		) ORDER BY id`, scope, runID, factory.ID, links, runID).Scan(&ids).Error
 	return ids, err
 }
 
@@ -484,7 +485,7 @@ func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gor
 	return tx.Raw(`
 		WITH RECURSIVE linked_runs AS NOT MATERIALIZED (?), task_runs AS (
 			SELECT id FROM linked_runs
-			WHERE factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links)
+			WHERE factory_context->>'workOrderId' = ? OR id IN (SELECT run_id FROM (?) links WHERE inheritable)
 			UNION
 			SELECT child.id FROM linked_runs child
 			JOIN task_runs parent ON child.parent_run_id = parent.id
@@ -513,42 +514,48 @@ func factoryRunScope(tx *gorm.DB, factoryID uuid.UUID, includeHistorical bool) *
 	)`, factoryID.String(), factoryID)
 }
 
-// Look up persisted task links in the caller's linked_runs CTE. The callers
-// use IN to deduplicate links when selecting run or task IDs.
+// Look up task links in the caller's linked_runs CTE. Shared creators link to
+// each task directly, but creation alone does not link their descendants.
 func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB {
 	return tx.Raw(`
-		SELECT source_run_id AS run_id, id AS work_order_id FROM factory_work_orders
-		WHERE factory_id = @factory AND (@task = @nil OR id = @task) AND source_run_id IN (SELECT id FROM linked_runs)
+		SELECT o.source_run_id AS run_id, o.id AS work_order_id, NOT EXISTS (
+			SELECT 1 FROM factory_work_orders shared
+			WHERE shared.source_run_id = o.source_run_id AND shared.factory_id = o.factory_id AND shared.id <> o.id
+		) AS inheritable
+		FROM factory_work_orders o
+		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task) AND o.source_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT run_id, work_order_id FROM factory_work_order_executions
+		SELECT run_id, work_order_id, true FROM factory_work_order_executions
 		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT run_id, work_order_id FROM factory_work_order_attached_runs
+		SELECT run_id, work_order_id, true FROM factory_work_order_attached_runs
 		WHERE (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT r.run_id, p.work_order_id FROM factory_pull_request_runs r
+		SELECT r.run_id, p.work_order_id, true FROM factory_pull_request_runs r
 		JOIN factory_pull_requests p ON p.id = r.pull_request_id
 		WHERE p.factory_id = @factory AND (@task = @nil OR p.work_order_id = @task) AND r.run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT run_id, work_order_id FROM factory_work_order_refinement_runs
+		SELECT run_id, work_order_id, true FROM factory_work_order_refinement_runs
 		WHERE (@task = @nil OR work_order_id = @task) AND run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT s.canvas_run_id, link.work_order_id FROM factory_planning_sessions s
+		SELECT s.canvas_run_id, link.work_order_id, true FROM factory_planning_sessions s
 		JOIN factory_planning_session_work_orders link ON link.session_id = s.id
 		WHERE s.factory_id = @factory AND (@task = @nil OR link.work_order_id = @task) AND s.canvas_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT canvas_run_id, draft_work_order_id FROM factory_planning_sessions
+		SELECT canvas_run_id, draft_work_order_id, true FROM factory_planning_sessions
 		WHERE factory_id = @factory AND (@task = @nil OR draft_work_order_id = @task) AND canvas_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT source_run_id, work_order_id FROM factory_work_order_comments
+		SELECT source_run_id, work_order_id, true FROM factory_work_order_comments
 		WHERE factory_id = @factory AND (@task = @nil OR work_order_id = @task) AND source_run_id IN (SELECT id FROM linked_runs)
 		UNION ALL
-		SELECT r.id, e.work_order_id FROM factory_work_order_events e
+		SELECT r.id, e.work_order_id, true FROM factory_work_order_events e
 		JOIN factory_work_orders o ON o.id = e.work_order_id
 		JOIN linked_runs r ON r.id::text = e.data#>>'{run,id}'
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
+		-- The initial status event repeats the source-run link above.
+		AND (o.source_run_id IS DISTINCT FROM r.id OR e.type <> @statusUpdated OR e.data->>'fromState' IS DISTINCT FROM '')
 		UNION ALL
-		SELECT r.id, o.id FROM linked_runs r
+		SELECT r.id, o.id, true FROM linked_runs r
 		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
 		JOIN workflows w ON w.id = r.workflow_id
 		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
@@ -560,13 +567,17 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		AND e.execution_id IS NULL AND e.data->>'type' = @taskCreated
 		AND EXISTS (
 			SELECT 1 FROM jsonb_array_elements(v.nodes) node
-			WHERE node->>'id' = r.node_id AND node#>>'{ref,trigger,name}' = 'onWorkOrder'
+			WHERE node->>'id' = r.node_id AND node->>'type' = 'trigger'
+			-- Match Node.ComponentName: use the first nonempty name.
+			AND COALESCE(NULLIF(node#>>'{ref,component,name}', ''), NULLIF(node#>>'{ref,trigger,name}', ''),
+				node#>>'{ref,widget,name}') = 'onWorkOrder'
 		)
 		UNION ALL
-		SELECT decisions.run_id, o.id FROM (@decisions) decisions
+		SELECT decisions.run_id, o.id, true FROM (@decisions) decisions
 		JOIN factory_work_orders o ON o.id = decisions.work_order_id
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
 	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil),
+		sql.Named("statusUpdated", factorymodel.EventTypeOrderStatusUpdated),
 		sql.Named("taskCreated", workOrderCreatedPayloadType), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
 }
 
