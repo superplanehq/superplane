@@ -39,5 +39,5 @@ func (s *Server) handleUserNotificationsWebSocket(w http.ResponseWriter, r *http
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.UserNotificationWebsocketTopic(user.ID.String()))
-	s.waitForSession(r, conn, client)
+	s.waitForSession(r, conn, client, nil)
 }
