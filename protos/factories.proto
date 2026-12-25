@@ -4829,7 +4829,8 @@ message ModelSourceStatus {
   string id = 1;
   string display_name = 2;
   // Only includes the caller's personal connections and organization provider keys.
-  // Values: connected, disconnected, pending, canceling, reconnect_required, not_applicable, unknown.
+  // Values: connected, disconnected, pending, finishing, canceling,
+  // reconnect_required, not_applicable, unknown.
   string connection_status = 3;
   // Model source eligibility for workspace init, independent of repository access.
   // Values: eligible, ineligible, unknown.
