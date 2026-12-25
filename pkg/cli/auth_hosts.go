@@ -266,6 +266,25 @@ func nonemptyAccountFields(account authAccount) []string {
 	return fields
 }
 
+func validateUnambiguousInstallation(host string, contexts []ConfigContext) error {
+	selector, err := hostSelector(host)
+	if err != nil || selector.Scheme != "" {
+		return err
+	}
+	var installation string
+	for _, account := range contexts {
+		if !compatibleHosts(host, account.URL) {
+			continue
+		}
+		candidate := installationURL(account.URL)
+		if installation != "" && candidate != installation {
+			return fmt.Errorf("multiple installations match %s; pass a full installation URL with --hostname", host)
+		}
+		installation = candidate
+	}
+	return nil
+}
+
 func switchAccount(cmd *cobra.Command, _ []string) error {
 	ctx := core.CommandContext{Cmd: cmd}
 	host := commandHost(ctx)
@@ -278,23 +297,9 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 	if user == "" || host == "" {
 		return fmt.Errorf("pass --hostname and --user to select an account")
 	}
-	selector, err := hostSelector(host)
-	if err != nil {
-		return err
-	}
 	contexts := GetContexts()
-	if selector.Scheme == "" {
-		var installation string
-		for _, account := range contexts {
-			if !compatibleHosts(host, account.URL) {
-				continue
-			}
-			candidate := installationURL(account.URL)
-			if installation != "" && candidate != installation {
-				return fmt.Errorf("multiple installations match %s; pass a full installation URL with --hostname", host)
-			}
-			installation = candidate
-		}
+	if err := validateUnambiguousInstallation(host, contexts); err != nil {
+		return err
 	}
 	if environment, ok := GetEnvironmentContext(); ok && compatibleHosts(host, environment.URL) {
 		return fmt.Errorf("environment authentication takes precedence; unset %s and %s to switch saved accounts", EnvURL, EnvToken)
@@ -336,6 +341,6 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, installationURL(selected.URL))
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, installationURL(selected.URL))
 	return err
 }

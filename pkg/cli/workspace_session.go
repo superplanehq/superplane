@@ -82,7 +82,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			return errors.New("workspace setup does not match the selected organization")
 		}
 		pendingOrg := session.OrganizationID
-		err = saveWorkspaceContext(command.Context, &current, pendingOrg, func(saved *ConfigContext) {
+		err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
 			if setupCompleted {
 				saved.setPendingSetup(pendingOrg, nil)
 			}
@@ -95,7 +95,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			}
 			saved.OrganizationID, saved.Organization, saved.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
 			saved.Email = identity.Email
-		})
+		}, pendingOrg)
 		if err != nil {
 			return err
 		}
@@ -115,20 +115,20 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		if err != nil {
 			return grant, "", err
 		}
-		err = saveWorkspaceContext(ctx, &current, selection.OrganizationID, func(saved *ConfigContext) {
+		err = saveWorkspaceContext(ctx, &current, func(saved *ConfigContext) {
 			saved.setPendingSetup(selection.OrganizationID, &pendingWorkspaceSetup{
 				ID: grant.RequestID.String(), Repository: selection.Repository, RepositoryHost: selection.RepositoryHost,
 			})
-		})
+		}, selection.OrganizationID)
 		if err != nil {
 			client.cancelRequest(ctx, http.MethodDelete, cliauth.OnboardingPath+"/"+grant.RequestID.String(), "", nil)
 		}
 		return grant, link, err
 	}
 	clearPending := func(ctx context.Context, org string) error {
-		return saveWorkspaceContext(ctx, &current, org, func(saved *ConfigContext) {
+		return saveWorkspaceContext(ctx, &current, func(saved *ConfigContext) {
 			saved.setPendingSetup(org, nil)
-		})
+		}, org)
 	}
 	session.Select = selectOrganization
 	session.Create = func(ctx context.Context, selection cliauth.Onboarding) (string, error) {
@@ -150,7 +150,12 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		return result, nil
 	}
 	session.Resume = func(command *core.CommandContext, selection cliauth.Onboarding) (*cliauth.Onboarding, string, error) {
-		pending := current.pendingSetup(session.OrganizationID)
+		org := session.OrganizationID
+		pending := current.pendingSetup(org)
+		legacy := org != "" && pending == nil
+		if legacy {
+			pending = current.PendingWorkspaceSetup
+		}
 		id, err := uuid.Parse(pending.requestID())
 		if err != nil {
 			return nil, "", nil
@@ -166,7 +171,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			return nil, "", nil
 		}
 		link := client.baseURL + cliauth.OnboardingPage + id.String()
-		selection.OrganizationID = session.OrganizationID
+		selection.OrganizationID = org
 		var result cliauth.Onboarding
 		err = client.request(command.Context, http.MethodGet, cliauth.OnboardingPath+"/"+id.String(), "", nil, &result)
 		var failure *cliAuthError
@@ -175,6 +180,9 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			case "request_unavailable":
 				result.Status, err = "expired", nil
 			case cliauth.SlowDown:
+				if legacy {
+					return nil, "", errors.New("wait a moment for SuperPlane to verify the setup request, then retry")
+				}
 				return nil, link, nil
 			}
 		}
@@ -183,13 +191,25 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		}
 		switch result.Status {
 		case "expired", "cancelled":
-			return nil, "", clearPending(command.Context, selection.OrganizationID)
+			if legacy {
+				return nil, "", nil
+			}
+			return nil, "", clearPending(command.Context, org)
 		case "pending", "ready":
 			if result.RequestID != id {
 				return nil, "", errors.New("SuperPlane returned an invalid setup request")
 			}
 			if !matchesWorkspaceSelection(selection, result) {
 				return nil, "", nil
+			}
+			if legacy {
+				// The legacy slot does not record its organization. Move it only after the server confirms the scope.
+				if err := saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
+					saved.setPendingSetup(org, pending)
+					saved.setPendingSetup("", nil)
+				}, org, ""); err != nil {
+					return nil, "", err
+				}
 			}
 			if result.Status == "pending" {
 				return nil, link, nil
@@ -240,21 +260,28 @@ func (client *cliAuthClient) workspaceOrganization(ctx context.Context, selected
 
 // Compare the saved selection under the same file lock as the update. A device
 // credential keeps the same context selector when its organization changes.
-func saveWorkspaceContext(ctx context.Context, current *ConfigContext, pendingOrg string, update func(*ConfigContext)) error {
+func saveWorkspaceContext(ctx context.Context, current *ConfigContext, update func(*ConfigContext), pendingOrgs ...string) error {
 	selector := ContextSelector(*current)
 	var saved ConfigContext
+	selectionChanged := errors.New("the CLI organization selection changed. Run superplane workspace init again")
 	err := updateAuthConfig(ctx, func(config *viper.Viper) error {
 		contexts := readContexts(config)
 		for i := range contexts {
 			item := &contexts[i]
-			if ContextSelector(*item) == selector && item.OrganizationID == current.OrganizationID && item.pendingSetup(pendingOrg).requestID() == current.pendingSetup(pendingOrg).requestID() {
-				update(item)
-				saved = *item
-				config.Set(ConfigKeyContexts, contexts)
-				return nil
+			if ContextSelector(*item) != selector || item.OrganizationID != current.OrganizationID {
+				continue
 			}
+			for _, org := range pendingOrgs {
+				if item.pendingSetup(org).requestID() != current.pendingSetup(org).requestID() {
+					return selectionChanged
+				}
+			}
+			update(item)
+			saved = *item
+			config.Set(ConfigKeyContexts, contexts)
+			return nil
 		}
-		return errors.New("the CLI organization selection changed. Run superplane workspace init again")
+		return selectionChanged
 	})
 	if err == nil {
 		*current = saved

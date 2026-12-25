@@ -426,6 +426,11 @@ func importAPIToken(cmd *cobra.Command, client *cliAuthClient) error {
 
 func logoutCLI(cmd *cobra.Command, _ []string) error {
 	host := commandHost(core.CommandContext{Cmd: cmd})
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return err
+		}
+	}
 	if environment, ok := GetEnvironmentContext(); ok && (host == "" || compatibleHosts(host, environment.URL)) {
 		return fmt.Errorf("unset SUPERPLANE_URL and SUPERPLANE_TOKEN to sign out of a saved context")
 	}
