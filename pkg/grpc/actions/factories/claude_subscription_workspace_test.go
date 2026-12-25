@@ -56,7 +56,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	db := database.DB(t.Context())
-	upsertHostedOnboardingProvider(t, db)
+	unsetOnboardingHostedDefault(t, db)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
@@ -111,16 +111,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	assert.Empty(t, intake.model())
 
 	// Installing a hosted default must not strand a completed Claude workspace.
-	unsetOnboardingHostedDefault(t, db)
-	hostedProvider, hostedModel := models.UsageProviderAnthropic, "claude-sonnet-4-6"
-	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider: hostedProvider, Enabled: true, APIKey: []byte("test-hosted-key"),
-		AllowedModels: datatypes.JSONSlice[string]{hostedModel},
-	})
-	require.NoError(t, err)
-	hostedSettings := models.InstallationLLMSettings{DefaultHostedProvider: &hostedProvider, DefaultHostedModel: &hostedModel}
-	_, err = models.UpdateInstallationLLMSettings(db, hostedSettings)
-	require.NoError(t, err)
+	upsertHostedOnboardingProvider(t, db)
 
 	// Check runner admission, including the association with the task owner.
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
@@ -180,6 +171,7 @@ func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	ctx := onboardingContext(r)
 
