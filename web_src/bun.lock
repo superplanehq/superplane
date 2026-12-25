@@ -142,6 +142,7 @@
       ".": "5.0.12",
     },
     "cross-spawn": "^7.1.0",
+    "es-toolkit": "1.54.0",
     "eslint-plugin-import": {
       "eslint": "^10.16.0",
     },

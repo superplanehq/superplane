@@ -51,6 +51,7 @@ import (
 	pbAdminKeys "github.com/superplanehq/superplane/pkg/protos/admin/keys"
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
+	pbAdminSpending "github.com/superplanehq/superplane/pkg/protos/admin/spending"
 	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
 	pbAdminTemplates "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
@@ -483,6 +484,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	if err := pbAdminRunners.RegisterRunnersHandlerServer(ctx, adminGatewayMux, services.AdminRunners); err != nil {
 		return err
 	}
+	if err := pbAdminSpending.RegisterSpendingHandlerServer(ctx, adminGatewayMux, services.AdminSpending); err != nil {
+		return err
+	}
 	if err := pbAdminTemplates.RegisterWorkspaceTemplatesHandlerServer(ctx, adminGatewayMux, services.AdminWorkspaceTemplates); err != nil {
 		return err
 	}
@@ -500,6 +504,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	}
 	adminGatewayHandler := s.grpcGatewayAccountHandler(adminGatewayMux)
 	s.adminRouter.PathPrefix("/installation/fleets").Handler(adminGatewayHandler)
+	s.adminRouter.Handle("/installation/spending/usage", adminGatewayHandler).Methods(http.MethodGet)
 	s.adminRouter.PathPrefix("/installation/workspace-templates").Handler(adminGatewayHandler)
 	s.adminRouter.PathPrefix("/installation/keys").Handler(adminGatewayHandler)
 	// Define all new admin organization endpoints in protos/admin/organizations.proto.
