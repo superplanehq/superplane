@@ -119,10 +119,6 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if ctx.Cmd.Flags().Changed("workspace") && workspace == "" {
 		return commandTarget{}, errors.New("pass a workspace with --workspace")
 	}
-	if workspace != "" && flagTarget(ctx, "automation") != "" && ctx.Cmd.Parent() != nil &&
-		ctx.Cmd.Parent().Name() == "runs" && ctx.Cmd.Name() == "list" {
-		return commandTarget{}, errors.New("pass --workspace or --automation, not both")
-	}
 	installation, _ := ctx.Cmd.Flags().GetBool("installation")
 	if installation && org != "" {
 		return commandTarget{}, errors.New("pass --org or --installation, not both")
@@ -132,11 +128,22 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	var err error
 	if workspace != "" {
 		explicit, err = parseWorkspaceTarget(workspace)
-	} else if raw := strings.TrimSpace(os.Getenv(envWorkspace)); workspaceCommand && raw != "" && flagTarget(ctx, "automation") == "" {
-		environment, err = parseWorkspaceTarget(raw)
+		if err != nil {
+			return commandTarget{}, err
+		}
 	}
-	if err != nil {
-		return commandTarget{}, err
+	var replacedWorkspaceHost string
+	if raw := strings.TrimSpace(os.Getenv(envWorkspace)); raw != "" {
+		if workspace != "" {
+			// The replaced workspace still scopes the environment organization default.
+			replaced, _ := parseWorkspaceTarget(raw)
+			replacedWorkspaceHost = replaced.host
+		} else if workspaceCommand && flagTarget(ctx, "automation") == "" {
+			environment, err = parseWorkspaceTarget(raw)
+			if err != nil {
+				return commandTarget{}, err
+			}
+		}
 	}
 	credentialID := flagTarget(ctx, "credential-id")
 	explicitHost := mostSpecificHost(explicit.host, host)
@@ -170,7 +177,7 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		return result, nil
 	}
 	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
-	if environmentHostOverridden {
+	if environmentHostOverridden || (replacedWorkspaceHost != "" && !compatibleHosts(replacedWorkspaceHost, credential.URL)) {
 		envOrganization = ""
 	}
 	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
