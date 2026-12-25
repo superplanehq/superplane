@@ -29,6 +29,14 @@ function isRunNavigableEvent(event: SidebarEvent): boolean {
   return event.kind === "trigger" || event.kind === "execution";
 }
 
+function isCancelableEvent(event: SidebarEvent): boolean {
+  if (event.kind === "queue") {
+    return event.state === "queued";
+  }
+
+  return event.kind === "execution" && (event.state === "running" || event.state === "waiting");
+}
+
 export function CompactSidebarEventRow({
   event,
   selectionNodeId,
@@ -71,10 +79,8 @@ export function CompactSidebarEventRow({
     return map[state];
   }, [event, getExecutionState]);
 
-  const isWaiting = event.state === "waiting";
-  const isQueued = event.state === "queued";
-  const isRunning = event.state === "running";
-  const showCancel = (event.kind === "queue" && isQueued) || (event.kind === "execution" && (isRunning || isWaiting));
+  const statusLabel = eventStateStyle.label || event.state || "neutral";
+  const showCancel = isCancelableEvent(event);
   const showReEmit = event.kind === "trigger";
   const showActionsMenu = showCancel || showReEmit;
 
@@ -112,8 +118,8 @@ export function CompactSidebarEventRow({
       ) : null}
       <span className="pointer-events-none relative z-0 flex min-w-0 flex-1 items-center gap-1.5">
         <span
-          aria-label={eventStateStyle.label || event.state || "neutral"}
-          title={eventStateStyle.label || event.state || "neutral"}
+          aria-label={statusLabel}
+          title={statusLabel}
           className={cn("inline-block h-2 w-2 shrink-0 rounded-full", eventStateStyle.badgeColor)}
         />
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-800 dark:text-gray-100">
