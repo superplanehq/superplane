@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestWorkspaceSetupGatewayRequiresOrganizationCredentials(t *testing.T) {
@@ -33,6 +35,9 @@ func TestWorkspaceSetupGatewayRequiresOrganizationCredentials(t *testing.T) {
 	}
 	rec := execRequest(server, requestParams{method: http.MethodGet, path: repositoriesURL, authToken: setupToken, headers: headers})
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	const modelSourcesURL = "/api/v1/model-sources"
+	rec = execRequest(server, requestParams{method: http.MethodGet, path: modelSourcesURL, authToken: setupToken, headers: headers})
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 
 	readToken, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
 		Subject: r.User.String(), OrgID: r.Organization.ID.String(), Purpose: "workspace-setup-auth-test", Scopes: []string{"factories:read"},
@@ -40,6 +45,14 @@ func TestWorkspaceSetupGatewayRequiresOrganizationCredentials(t *testing.T) {
 	require.NoError(t, err)
 	rec = execRequest(server, requestParams{method: http.MethodGet, path: repositoriesURL, authToken: readToken})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = execRequest(server, requestParams{method: http.MethodGet, path: modelSourcesURL, authToken: readToken})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var sources pb.ListModelSourcesResponse
+	require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &sources))
+	require.NotEmpty(t, sources.GetSources())
+	for _, source := range sources.GetSources() {
+		require.NotEqual(t, "eligible", source.GetWorkspaceCreation())
+	}
 	rec = execRequest(server, requestParams{
 		method: http.MethodPost, path: "/api/v1/workspace-setups", authToken: readToken,
 	})
