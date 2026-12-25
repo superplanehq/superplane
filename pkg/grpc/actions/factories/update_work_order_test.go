@@ -117,11 +117,23 @@ func TestUpdateWorkOrderRestartsFailedPlanningAfterModelSave(t *testing.T) {
 	}).Error)
 	require.NoError(t, db.Model(run).Updates(map[string]any{"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultFailed}).Error)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	conversation := &pb.GetWorkOrderConversationRequest{FactoryId: factoryModel.ID.String(), OrderId: order.ID.String()}
+	view, err := GetWorkOrderConversation(ctx, r.Organization.ID.String(), conversation)
+	require.NoError(t, err)
+	assert.True(t, view.GetPlanningStartFailed())
+	assert.False(t, view.GetAwaitingPlanningSession())
+	assert.Empty(t, view.GetPlanningSessionId())
+
 	selected := "available-model"
 	_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
 		FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), RefinementModel: &selected,
 	})
 	require.NoError(t, err)
+	view, err = GetWorkOrderConversation(ctx, r.Organization.ID.String(), conversation)
+	require.NoError(t, err)
+	assert.False(t, view.GetPlanningStartFailed())
+	assert.True(t, view.GetAwaitingPlanningSession())
+
 	var events []models.CanvasEvent
 	require.NoError(t, db.Where("workflow_id = ? AND execution_id IS NULL", canvas.ID).Order("created_at ASC").Find(&events).Error)
 	require.Len(t, events, 2, "the same task should get a new Backlog run")

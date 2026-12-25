@@ -47,7 +47,6 @@ func Test__DispatchWorkOrder__CreatesLineDispatchWithSnapshot(t *testing.T) {
 	resp, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
-		LineName:  line.Name,
 	})
 	require.NoError(t, err)
 

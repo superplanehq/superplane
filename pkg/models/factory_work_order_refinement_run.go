@@ -78,6 +78,7 @@ func (o *FactoryWorkOrder) LatestBacklogRefinementRun(tx *gorm.DB, canvasIDs []u
 		WHERE r.workflow_id IN ? AND r.node_id = ?
 		  AND e.execution_id IS NULL
 		  AND e.data->>'type' = ?
+		  AND e.data->'data'->'taskRefinementEnabled' = 'true'::jsonb
 		  AND e.data->'data'->'workOrder'->>'id' = ?
 		ORDER BY r.created_at DESC, r.id DESC LIMIT 1
 	`, canvasIDs, FactoryAppBacklogTriggerID, workOrderCreatedPayloadType, o.ID.String()).Scan(&run)
