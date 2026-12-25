@@ -223,7 +223,12 @@ func (f *Factory) ListIntakes(tx *gorm.DB) ([]FactoryIntake, error) {
 }
 
 func (i *FactoryIntake) Delete(tx *gorm.DB) error {
-	return tx.Where("id = ?", i.ID).Delete(&FactoryIntake{}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := backfillTaskSourceBeforeCanvasRemoval(tx, i.CanvasID); err != nil {
+			return err
+		}
+		return tx.Where("id = ?", i.ID).Delete(&FactoryIntake{}).Error
+	})
 }
 
 // ListFactoryIntakesBySourceAfterID scans live intakes in bounded startup batches.
@@ -238,7 +243,12 @@ func ListFactoryIntakesBySourceAfterID(tx *gorm.DB, source string, after uuid.UU
 // canvas reference is a RESTRICT foreign key, so canvas deletion has to call
 // this before the canvas row goes away.
 func DeleteFactoryIntakesByCanvas(tx *gorm.DB, canvasID uuid.UUID) error {
-	return tx.Where("canvas_id = ?", canvasID).Delete(&FactoryIntake{}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if err := backfillTaskSourceBeforeCanvasRemoval(tx, canvasID); err != nil {
+			return err
+		}
+		return tx.Where("canvas_id = ?", canvasID).Delete(&FactoryIntake{}).Error
+	})
 }
 
 // FindFactoryIntakesByCanvasIDs reads attachments for loaded canvases so callers can check ownership.

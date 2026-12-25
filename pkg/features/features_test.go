@@ -7,6 +7,13 @@ import (
 )
 
 func Test__Get(t *testing.T) {
+	t.Run("workspace metrics requires organization opt-in", func(t *testing.T) {
+		f, ok := Get("factory_metrics")
+		assert.True(t, ok)
+		assert.False(t, f.Hidden)
+		assert.False(t, IsReleased(f.ID))
+	})
+
 	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
 		assert.True(t, IsReleased("factory_stage_runs"))
 	})

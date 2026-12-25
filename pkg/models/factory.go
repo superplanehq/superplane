@@ -1069,6 +1069,9 @@ func (f *Factory) insertWorkOrder(
 		if err != nil {
 			return nil, err
 		}
+		if err := order.snapshotSourceApp(tx, sourceApp); err != nil {
+			return nil, err
+		}
 		initialStatus.Run = sourceRun
 		initialStatus.App = sourceApp
 	}

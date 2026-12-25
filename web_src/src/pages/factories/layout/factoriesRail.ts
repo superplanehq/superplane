@@ -19,6 +19,10 @@ export function isVelocityPath(pathname: string): boolean {
   return pathname.includes("/velocity");
 }
 
+export function isMetricsPath(pathname: string): boolean {
+  return workspacePageSegment(pathname) === "metrics";
+}
+
 /** Path segments after the workspace key, or undefined outside a workspace. */
 function workspacePageSegments(pathname: string): string[] | undefined {
   const segments = pathname.split("/").filter(Boolean);

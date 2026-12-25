@@ -22,6 +22,13 @@ func (FactoryWorkOrderAttachedRun) TableName() string {
 	return "factory_work_order_attached_runs"
 }
 
+const workOrderAttachmentFromSQL = `
+	FROM factory_work_order_attached_runs a
+	JOIN factory_work_orders o ON o.id = a.work_order_id
+`
+
+const firstWorkOrderAttachmentSQL = "a.created_at, a.work_order_id"
+
 // AttachWaitingRun links runID to the task. The task must wait in stageKey.
 // It is safe to call again for the same run.
 func (o *FactoryWorkOrder) AttachWaitingRun(tx *gorm.DB, runID uuid.UUID, stageKey string) error {
