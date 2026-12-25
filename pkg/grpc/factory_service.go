@@ -506,6 +506,15 @@ func (s *FactoryService) ListFactoryLLMModels(ctx context.Context, req *pb.ListF
 
 func (s *FactoryService) ListFactoryLineRunnerModels(ctx context.Context, req *pb.ListFactoryLineRunnerModelsRequest) (*pb.ListFactoryLineRunnerModelsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	if req.GetOrderId() != "" {
+		allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_orders")
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, grpcerrors.PermissionDenied(nil, "Task read permission is required to list models for a task.")
+		}
+	}
 	return actions.ListFactoryLineRunnerModels(ctx, organizationID, req)
 }
 
@@ -522,6 +531,11 @@ func (s *FactoryService) DescribePlanningSession(ctx context.Context, req *pb.De
 func (s *FactoryService) FindPlanningSessionByWorkOrder(ctx context.Context, req *pb.FindPlanningSessionByWorkOrderRequest) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.FindPlanningSessionByWorkOrder(ctx, organizationID, req)
+}
+
+func (s *FactoryService) GetWorkOrderConversation(ctx context.Context, req *pb.GetWorkOrderConversationRequest) (*pb.GetWorkOrderConversationResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.GetWorkOrderConversation(ctx, organizationID, req)
 }
 
 func (s *FactoryService) EndPlanningSession(ctx context.Context, req *pb.EndPlanningSessionRequest) (*pb.EndPlanningSessionResponse, error) {

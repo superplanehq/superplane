@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -192,6 +193,58 @@ func TestFormatCommandErrorTruncatesLargeBodies(t *testing.T) {
 	formatted := FormatCommandError(err).Error()
 	require.Contains(t, formatted, "... [truncated]")
 	require.Less(t, len(formatted), maxErrorBodyBytes+200)
+}
+
+func TestHasErrorReason(t *testing.T) {
+	const matchingDetail = `{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"superplane.com","reason":"PENDING_HANDOFF"}`
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+		want        bool
+	}{
+		{
+			name:        "matching reason after another detail",
+			contentType: "application/json",
+			body:        `{"code":9,"details":[{"@type":"type.googleapis.com/google.rpc.BadRequest"},` + matchingDetail + `]}`,
+			want:        true,
+		},
+		{
+			name:        "matching reason in an undecoded response",
+			contentType: "text/plain",
+			body:        `{"code":9,"details":[` + matchingDetail + `]}`,
+			want:        true,
+		},
+		{
+			name:        "different detail type",
+			contentType: "application/json",
+			body:        `{"code":9,"details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","domain":"superplane.com","reason":"PENDING_HANDOFF"}]}`,
+		},
+		{
+			name:        "different domain",
+			contentType: "application/json",
+			body:        `{"code":9,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"example.com","reason":"PENDING_HANDOFF"}]}`,
+		},
+		{
+			name:        "different reason",
+			contentType: "application/json",
+			body:        `{"code":9,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"superplane.com","reason":"OTHER_REASON"}]}`,
+		},
+		{
+			name:        "reason appears only in plain text",
+			contentType: "text/plain",
+			body:        "PENDING_HANDOFF",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := runAPICallWithResponse(t, http.StatusBadRequest, tt.contentType, []byte(tt.body))
+			require.Equal(t, tt.want, HasErrorReason(fmt.Errorf("dispatch task: %w", err), "PENDING_HANDOFF"))
+		})
+	}
+
+	require.False(t, HasErrorReason(errors.New("PENDING_HANDOFF"), "PENDING_HANDOFF"))
 }
 
 func runAPICallWithResponse(t *testing.T, statusCode int, contentType string, body []byte) error {

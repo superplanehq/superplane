@@ -3,8 +3,8 @@ package factories
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -41,14 +41,21 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		return nil, grpcFailedPrecondition("This task has no pending handoff.")
 	}
 	intent := order.PendingHandOff.Data()
+	lineName := strings.TrimSpace(req.GetLineName())
 	var pullRequests []*handOffPullRequest
 	if intent.Column == HandOffColumnVerify {
+		// Reject the wrong line before contacting the pull request provider.
+		if lineName != "" {
+			if _, err := resolveSavedHandOffLine(db, factory, intent, lineName); err != nil {
+				return nil, factoryErrorToStatus(err, "failed to resume handoff")
+			}
+		}
 		pullRequests, err = loadOpenPendingHandOffPullRequests(ctx, db, deps, factory, intent)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load pull request")
 		}
 		if len(pullRequests) == 0 {
-			return discardStaleHandOff(ctx, factory, order, intent)
+			return discardStaleHandOff(ctx, factory, order, intent, lineName)
 		}
 	}
 	var dispatched *workOrderLineDispatchResult
@@ -61,14 +68,14 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		if order.PendingHandOff == nil || !order.IsDispatchable() || !order.PendingHandOff.Data().Equal(intent) {
 			return grpcFailedPrecondition("This handoff changed. Reload the task and try again.")
 		}
+		line, err := resolveSavedHandOffLine(tx, factory, intent, lineName)
+		if err != nil {
+			return err
+		}
 		if err := assignWorkOrderStarter(tx, factory, order, &actor); err != nil {
 			return err
 		}
 		if err := order.RequireExecutionOwner(tx, false); err != nil {
-			return err
-		}
-		line, err := factory.FindLine(tx, intent.LineID)
-		if err != nil {
 			return err
 		}
 		stages, err := classifyHandOffStages(tx, factory, line)
@@ -77,10 +84,11 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		}
 		switch intent.Column {
 		case HandOffColumnImplement:
-			implementIndex, err = resolveImplementationStageIndex(stages)
-			if err == nil {
-				startIndex, err = executionPlanIndexForLineStep(tx, line, implementIndex)
+			steps, planErr := line.ExecutionPlan(tx)
+			if planErr != nil {
+				return planErr
 			}
+			implementIndex, startIndex, err = resolveImplementationStart(line, stages, steps)
 		case HandOffColumnVerify:
 			startIndex, err = resolveVerifyStageIndex(stages)
 		default:
@@ -99,7 +107,7 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			}
 			return err
 		}
-		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
+		if err := validateVerifyHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
 		// Verify records a passed stage without running any line steps.
@@ -129,6 +137,17 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		return nil, factoryErrorToStatus(err, "failed to load task")
 	}
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: intent.Column}, nil
+}
+
+func resolveSavedHandOffLine(tx *gorm.DB, factory *models.Factory, intent models.PendingHandOff, lineName string) (*models.FactoryLine, error) {
+	line, err := factory.FindLine(tx, intent.LineID)
+	if err != nil {
+		return nil, err
+	}
+	if lineName != "" && line.Name != lineName {
+		return nil, invalidArgument(fmt.Sprintf("The pending handoff uses line %q.", line.Name))
+	}
+	return line, nil
 }
 
 // loadOpenPendingHandOffPullRequests loads the saved pull requests and keeps
@@ -186,13 +205,18 @@ func isGoneStatus(status int) bool {
 // discardStaleHandOff clears a saved verify handoff whose pull request is no
 // longer open. The task stays in the backlog with its plan, so a member can
 // start it on any line.
-func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *models.FactoryWorkOrder, intent models.PendingHandOff) (*pb.ResumeHandOffWorkOrderResponse, error) {
+func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *models.FactoryWorkOrder, intent models.PendingHandOff, lineName string) (*pb.ResumeHandOffWorkOrderResponse, error) {
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
 		}
 		if order.PendingHandOff == nil || !order.IsDispatchable() || !order.PendingHandOff.Data().Equal(intent) {
 			return grpcFailedPrecondition("This handoff changed. Reload the task and try again.")
+		}
+		if lineName != "" {
+			if _, err := resolveSavedHandOffLine(tx, factory, intent, lineName); err != nil {
+				return err
+			}
 		}
 		return order.SetPendingHandOff(tx, nil)
 	})
@@ -209,16 +233,17 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+func validateVerifyHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil
 	}
-	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
+	ownerID := subscriptionOrderOwnerID(tx, order)
+	catalog, err := loadVerifyHandOffModelCatalog(tx, factory, line, lineRunnerModelOwners{subscription: ownerID, cursor: ownerID})
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(allowed, model) {
+	if _, ok := catalog.names[model]; !ok {
 		return invalidArgument("The selected model is unavailable for this task owner.")
 	}
 	return nil

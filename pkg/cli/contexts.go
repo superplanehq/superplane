@@ -49,9 +49,12 @@ func (c *ContextsCommand) Execute(ctx core.CommandContext) error {
  */
 func renderContextsOutput(ctx core.CommandContext, contexts []ConfigContext) error {
 	if !ctx.Renderer.IsText() {
+		current, hasCurrent := GetCurrentContext()
 		ctxs := make([]map[string]any, 0, len(contexts))
 		for _, context := range contexts {
-			ctxs = append(ctxs, contextToMap(context))
+			entry := contextToMap(context)
+			entry["current"] = hasCurrent && ContextSelector(context) == ContextSelector(current)
+			ctxs = append(ctxs, entry)
 		}
 
 		return ctx.Renderer.Render(map[string]any{
@@ -107,6 +110,7 @@ func contextToMap(context ConfigContext) map[string]any {
 		"organization":   context.Organization,
 		"url":            context.URL,
 		"credentialKind": context.credentialType(),
+		"selector":       ContextSelector(context),
 	}
 	if context.Email != "" {
 		m["email"] = context.Email
