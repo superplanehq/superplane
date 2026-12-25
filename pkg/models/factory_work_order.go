@@ -570,6 +570,45 @@ func (o *FactoryWorkOrder) loadSourceRunRefs(tx *gorm.DB) (*factory.RunRef, *fac
 	return runRef, &factory.AppRef{ID: run.WorkflowID}, nil
 }
 
+// The creation event keeps the source after retention removes the run and app.
+func (o *FactoryWorkOrder) snapshotSourceApp(tx *gorm.DB, app *factory.AppRef) error {
+	var source struct{ Name, IntakeSource string }
+	if err := tx.Table("workflows w").Select("w.name, COALESCE(i.source, '') AS intake_source").
+		Joins(`LEFT JOIN factory_intakes i ON i.canvas_id = w.id
+			AND i.factory_id = w.factory_id AND i.organization_id = w.organization_id`).
+		Where("w.id = ? AND w.factory_id = ? AND w.organization_id = ?", app.ID, o.FactoryID, o.OrganizationID).
+		Scan(&source).Error; err != nil {
+		return err
+	}
+	app.Name, app.IntakeSource = source.Name, source.IntakeSource
+	return nil
+}
+
+// Legacy creation events only recorded the app ID. Fill missing fields while
+// the canvas and any intake still exist, without replacing a stored snapshot.
+func backfillTaskSourceBeforeCanvasRemoval(tx *gorm.DB, canvasID uuid.UUID) error {
+	err := tx.Exec(`
+		UPDATE factory_work_order_events e
+		SET data = jsonb_set(e.data, '{app}', (e.data->'app') || jsonb_strip_nulls(jsonb_build_object(
+			'name', COALESCE(NULLIF(e.data#>>'{app,name}', ''),
+				CASE WHEN w.deleted_at IS NULL THEN w.name ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', '') END),
+			'intakeSource', COALESCE(NULLIF(e.data#>>'{app,intakeSource}', ''), i.source)
+		)))
+		FROM workflows w
+		JOIN factory_work_orders t ON t.factory_id = w.factory_id AND t.organization_id = w.organization_id
+		LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = w.factory_id AND i.organization_id = w.organization_id
+		WHERE w.id = @canvas AND t.id = e.work_order_id AND e.type = @status
+			AND e.data->>'fromState' = '' AND e.data->>'toState' = @draft AND e.data#>>'{app,id}' = w.id::text
+			AND (NULLIF(e.data#>>'{app,name}', '') IS NULL
+				OR (i.source IS NOT NULL AND NULLIF(e.data#>>'{app,intakeSource}', '') IS NULL))`, map[string]any{
+		"canvas": canvasID, "status": factory.EventTypeOrderStatusUpdated, "draft": FactoryWorkOrderStateDraft,
+	}).Error
+	if err != nil {
+		return fmt.Errorf("preserve task sources for canvas %s: %w", canvasID, err)
+	}
+	return nil
+}
+
 // shortcut: legacy rejected records may be archives; classify them before making them visible.
 func (o *FactoryWorkOrder) IsArchived() bool {
 	return o.State == FactoryWorkOrderStateClosed && (o.Result == FactoryWorkOrderResultArchived || o.Result == FactoryWorkOrderResultRejected)
