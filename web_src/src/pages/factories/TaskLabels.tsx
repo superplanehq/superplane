@@ -1,3 +1,4 @@
+import type { QueryStatus } from "@tanstack/react-query";
 import { Check, Plus, Tag, Trash2, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import type { FactoriesTaskLabel } from "@/api-client";
@@ -163,8 +164,6 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
   const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const { candidate, matches, atLimit, invalid, empty, canCreate } = taskLabelOptions(search, names, catalog.data);
-  const emptyMessage = change ? "Type a name to create the first label." : "No labels found.";
-  const showEmptyMessage = catalog.isSuccess && (change ? empty : matches.length === 0);
 
   const toggle = (name: string) => {
     if (!change) return;
@@ -183,16 +182,13 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
           autoFocus
         />
         <CommandList className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))] p-1">
-          {catalog.isPending && <p className="p-2 text-xs text-muted-foreground">Loading labels…</p>}
-          {catalog.isError && (
-            <div role="alert" className="flex items-center gap-1 p-2 text-xs">
-              Could not load labels.
-              <Button type="button" size="xs" variant="link" onClick={() => void catalog.refetch()}>
-                Retry
-              </Button>
-            </div>
-          )}
-          {showEmptyMessage && <p className="p-2 text-xs text-muted-foreground">{emptyMessage}</p>}
+          <LabelCatalogStatus
+            status={catalog.status}
+            canChange={Boolean(change)}
+            empty={empty}
+            matchCount={matches.length}
+            onRetry={() => void catalog.refetch()}
+          />
           {matches.map(([key, { id, name }]) => {
             const checked = names.includes(name);
             const showDelete = canDelete && id;
@@ -255,6 +251,43 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
         />
       )}
     </>
+  );
+}
+
+function LabelCatalogStatus({
+  status,
+  canChange,
+  empty,
+  matchCount,
+  onRetry,
+}: {
+  status: QueryStatus;
+  canChange: boolean;
+  empty: boolean;
+  matchCount: number;
+  onRetry: () => void;
+}) {
+  if (status === "pending") {
+    return <p className="p-2 text-xs text-muted-foreground">Loading labels…</p>;
+  }
+  if (status === "error") {
+    return (
+      <div role="alert" className="flex items-center gap-1 p-2 text-xs">
+        Could not load labels.
+        <Button type="button" size="xs" variant="link" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  const showEmptyMessage = canChange ? empty : matchCount === 0;
+  if (!showEmptyMessage) return null;
+
+  return (
+    <p className="p-2 text-xs text-muted-foreground">
+      {canChange ? "Type a name to create the first label." : "No labels found."}
+    </p>
   );
 }
 
