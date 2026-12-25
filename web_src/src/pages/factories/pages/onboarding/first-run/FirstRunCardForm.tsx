@@ -39,12 +39,7 @@ export function FirstRunCardForm({
   const [loaded, setLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const url = new URL("/embed/payment-method", session.origin);
-  url.searchParams.set("session_token", session.token);
-  url.searchParams.set("embed", "true");
-  url.searchParams.set("embed_origin", window.location.origin);
-  url.searchParams.set("theme", "dark");
-  url.searchParams.set("set_default", "true");
+  const iframeUrl = buildCardIframeUrl(session, window.location.origin);
 
   useEffect(() => {
     // Polar's SDK currently fixes this URL to production. Use the same
@@ -114,7 +109,7 @@ export function FirstRunCardForm({
       <iframe
         ref={frame}
         title="Secure card setup"
-        src={url.toString()}
+        src={iframeUrl}
         className="mt-6 block w-full border-0"
         style={{ height, colorScheme: "dark" }}
         scrolling="no"
@@ -136,6 +131,16 @@ export function FirstRunCardForm({
       )}
     </FirstRunCardLayout>
   );
+}
+
+function buildCardIframeUrl(session: OnboardingCardSession, pageOrigin: string): string {
+  const url = new URL("/embed/payment-method", session.origin);
+  url.searchParams.set("session_token", session.token);
+  url.searchParams.set("embed", "true");
+  url.searchParams.set("embed_origin", pageOrigin);
+  url.searchParams.set("theme", "dark");
+  url.searchParams.set("set_default", "true");
+  return url.toString();
 }
 
 function isPaymentMethodMessage(data: unknown): data is {
