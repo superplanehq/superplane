@@ -274,6 +274,15 @@ func ClaudeRunsOnlyScriptSteps(configuration map[string]any) bool {
 	return true
 }
 
+// HasActiveRuns reports whether a run still blocks changes to the connection.
+func (c *FactoryClaudeConnection) HasActiveRuns(tx *gorm.DB) (bool, error) {
+	// Account changes need not wait for the next cleanup pass after completion.
+	query := activeClaudeSubscriptionTasks(tx).Joins("JOIN factory_claude_run_leases l ON l.task_id = t.id AND l.connection_id = ?", c.ID)
+	var active int64
+	err := query.Limit(1).Count(&active).Error
+	return active > 0, err
+}
+
 func requireClaudeSnapshotModel(tx *gorm.DB, connection *FactoryClaudeConnection, factoryID uuid.UUID, model string) error {
 	resolved, err := ResolveFactorySubscriptionModel(tx, SubscriptionProviderClaude, connection.OrganizationID, factoryID, connection.OwnerUserID, model)
 	if err != nil {
@@ -296,13 +305,11 @@ func (c *FactoryClaudeConnection) requireIdle(tx *gorm.DB) error {
 	if c.RevocationPendingAt != nil {
 		return ErrClaudeConnectionStale
 	}
-	// Account changes need not wait for the next cleanup pass after completion.
-	query := activeClaudeSubscriptionTasks(tx).Joins("JOIN factory_claude_run_leases l ON l.task_id = t.id AND l.connection_id = ?", c.ID)
-	var active int64
-	if err := query.Limit(1).Count(&active).Error; err != nil {
+	active, err := c.HasActiveRuns(tx)
+	if err != nil {
 		return err
 	}
-	if active > 0 {
+	if active {
 		return ErrClaudeConnectionActive
 	}
 	return nil

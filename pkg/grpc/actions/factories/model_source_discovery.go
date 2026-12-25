@@ -112,7 +112,11 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		codexReason = "Wait for active Codex runs to finish or stop them before you reconnect."
 	}
 	add(modelSourceSubscription, "Codex subscription", connections.codex, codexReason)
-	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hosted.IsSet()))
+	claudeReason := subscriptionSetupReason(connections.claude, hosted.IsSet())
+	if connections.claudeRunBlocksReconnect && !hosted.IsSet() {
+		claudeReason = "Wait for active Claude Code runs to finish or stop them before you reconnect."
+	}
+	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, claudeReason)
 	cursorReason := "Select a default task owner in the browser to use Grok Build."
 	if enabled, err := models.CursorSubscriptionAvailable(db, c.organization.ID); err != nil {
 		return nil, err
@@ -182,8 +186,9 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 }
 
 type memberSubscriptionConnections struct {
-	codex, claude, cursor   string
-	codexRunBlocksReconnect bool
+	codex, claude, cursor    string
+	codexRunBlocksReconnect  bool
+	claudeRunBlocksReconnect bool
 }
 
 func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStatusHidden bool) (memberSubscriptionConnections, error) {
@@ -228,6 +233,12 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 		connections.claude, err = claudeDiscoveryConnectionStatus(db, claude, now)
 		if err != nil {
 			return connections, err
+		}
+		if connections.claude == sourceReconnect {
+			connections.claudeRunBlocksReconnect, err = claude.HasActiveRuns(db)
+			if err != nil {
+				return connections, err
+			}
 		}
 	case !errors.Is(err, models.ErrClaudeConnectionNotFound):
 		return connections, err
