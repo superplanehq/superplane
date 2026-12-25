@@ -35,11 +35,6 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
-	lineName := strings.TrimSpace(req.GetLineName())
-	if lineName == "" {
-		return nil, factoryErrorToStatus(invalidArgument("line_name is required"), "failed to dispatch work order")
-	}
-
 	callerID, err := codexCallerID(ctx)
 	if err != nil {
 		return nil, err
@@ -50,7 +45,7 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 		return nil, pendingHandOffDispatchError()
 	}
 
-	line, err := resolvedFactory.FindLineByName(db, lineName)
+	line, err := resolveTaskLine(db, resolvedFactory, req.GetLineName())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
@@ -100,6 +95,20 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	return &pb.DispatchWorkOrderResponse{
 		Order: serialized,
 	}, nil
+}
+
+func resolveTaskLine(db *gorm.DB, factory *models.Factory, lineName string) (*models.FactoryLine, error) {
+	if name := strings.TrimSpace(lineName); name != "" {
+		return factory.FindLineByName(db, name)
+	}
+	lines, err := factory.ListLines(db)
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) != 1 {
+		return nil, grpcFailedPrecondition("This workspace must have exactly one line to select it automatically.")
+	}
+	return &lines[0], nil
 }
 
 func pendingHandOffDispatchError() error {

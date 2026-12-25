@@ -1048,8 +1048,11 @@ func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage b
 		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
 		{ID: "opus", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"high"}},
 	}, time.Now()))
+	// A later line does not change the destination saved with the handoff.
+	_, err = factory.CreateLine(db, "another-line", nil)
+	require.NoError(t, err)
 	choices, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
-		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), LineName: line.Name,
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(),
 	})
 	require.NoError(t, err)
 	require.Contains(t, codexLineModelIDs(choices.GetModels()), "opus")
@@ -1057,12 +1060,13 @@ func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage b
 	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
 
 	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), LineName: line.Name, Model: "opus", ThinkingLevel: "high",
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), Model: "opus", ThinkingLevel: "high",
 	})
 	require.NoError(t, err)
 	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
 	require.Len(t, resumed.GetOrder().GetLineDispatches(), 1)
 	dispatch := resumed.GetOrder().GetLineDispatches()[0]
+	assert.Equal(t, line.ID.String(), dispatch.GetLine().GetId())
 	assert.Equal(t, models.ConcreteClaudeModelID("opus", nil), dispatch.GetModel())
 	assert.Equal(t, "high", dispatch.GetThinkingLevel())
 	require.Len(t, dispatch.GetStepExecutions(), 1)
@@ -1170,7 +1174,7 @@ func TestResumeHandOffDiscardsVerifyHandOffWhenPullRequestIsNoLongerOpen(t *test
 	useGitHub(t, merged)
 
 	_, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
-		FactoryId: f.ID.String(), OrderId: order.ID.String(), LineName: "wrong-line",
+		FactoryId: f.ID.String(), OrderId: order.ID.String(),
 	})
 	st := status.Convert(err)
 	require.Equal(t, codes.FailedPrecondition, st.Code())

@@ -12,19 +12,13 @@ import (
 type taskDispatchCommand struct {
 	workspace *string
 	taskID    *string
-	line      *string
 	model     *string
 }
 
 func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
-	rawTaskID := taskRef(c.taskID)
-	if rawTaskID == "" {
+	taskID := taskRef(c.taskID)
+	if taskID == "" {
 		return errTaskRequired
-	}
-
-	lineName := strings.TrimSpace(stringValue(c.line))
-	if lineName == "" {
-		return fmt.Errorf("--line is required")
 	}
 
 	workspaceID, err := resolveWorkspace(ctx, c.workspace)
@@ -32,14 +26,9 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
-	taskID, err := resolveTaskID(rawTaskID)
-	if err != nil {
-		return err
-	}
 	model := strings.TrimSpace(stringValue(c.model))
 
 	body := openapi_client.NewFactoriesDispatchWorkOrderBody()
-	body.SetLineName(lineName)
 	if model != "" {
 		body.SetModel(model)
 	}
@@ -49,7 +38,7 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 		Body(*body).
 		Execute()
 	if core.HasErrorReason(err, "PENDING_HANDOFF") {
-		return resumeTaskHandoff(ctx, workspaceID, taskID, lineName, model)
+		return resumeTaskHandoff(ctx, workspaceID, taskID, model)
 	}
 	if err != nil {
 		return err
@@ -63,18 +52,16 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		_, err := fmt.Fprintf(
 			stdout,
-			"Task dispatched: %s -> line %q (state: %s)\n",
+			"Task dispatched: %s (state: %s)\n",
 			taskDisplayID(&task),
-			lineName,
 			formatTaskState(task.GetState()),
 		)
 		return err
 	})
 }
 
-func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, lineName, model string) error {
+func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, model string) error {
 	body := openapi_client.NewFactoriesResumeHandOffWorkOrderBody()
-	body.SetLineName(lineName)
 	if model != "" {
 		body.SetModel(model)
 	}

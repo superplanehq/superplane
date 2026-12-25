@@ -2903,6 +2903,7 @@ message UpdateWorkOrderResponse {
 message DispatchWorkOrderRequest {
   string factory_id = 1;
   string order_id = 2;
+  // Optional. If empty, use the workspace's only line.
   string line_name = 3;
   int32 start_step_index = 4;
   bool replace_active = 5;
@@ -3472,6 +3473,7 @@ message ExportFactoryWorkOrderRunUsageResponse {
 
 message ListFactoryLineRunnerModelsRequest {
   string factory_id = 1;
+  // Optional. If empty, use the saved handoff line or the workspace's only line.
   string line_name = 2;
   string order_id = 3;
 }

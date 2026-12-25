@@ -213,21 +213,21 @@ func TestTaskPlanningWaitAcceptsPlanPublicationFromItsTurn(t *testing.T) {
 	assert.Contains(t, string(output), "posted-plan")
 }
 
-func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
+func TestTaskModelsAndDispatchUseTheSelectedWorkspace(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestPath + "/line-runner-models":
-			assert.Equal(t, "WORK-42", r.URL.Query().Get("orderId"))
-			assert.Equal(t, "Build", r.URL.Query().Get("lineName"))
+			assert.Equal(t, "1934", r.URL.Query().Get("orderId"))
+			assert.False(t, r.URL.Query().Has("lineName"))
 			_, _ = fmt.Fprint(w, `{"models":[{"id":"catalog/model","name":"Model"}]}`)
-		case "GET " + taskTestPath + "/orders/WORK-42":
+		case "GET " + taskTestPath + "/orders/1934":
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = fmt.Fprint(w, `{"code":7,"message":"task read permission required"}`)
-		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
+		case "PATCH " + taskTestPath + "/orders/1934/dispatch":
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			assert.Equal(t, "Build", body["lineName"])
+			assert.NotContains(t, body, "lineName")
 			switch body["model"] {
 			case "catalog/model":
 				_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_OPEN","currentStage":"Implement","lineDispatches":[{"model":"catalog/model"}]}}`)
@@ -244,36 +244,36 @@ func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv(TaskIDEnv, "WORK-42")
-	output, err := runTaskJSON(t, server.URL, "models", "--line", "Build")
+	output, err := runTaskJSON(t, server.URL, "models", "--task", "1934")
 	require.NoError(t, err)
 	var catalog openapi_client.FactoriesListFactoryLineRunnerModelsResponse
 	require.NoError(t, json.Unmarshal(output, &catalog))
 	models := catalog.GetModels()
 	require.Len(t, models, 1)
-	output, err = runTaskJSON(t, server.URL, "dispatch", "--line", "Build", "--model", models[0].GetId())
+	output, err = runTaskJSON(t, server.URL, "dispatch", "--task", "1934", "--model", models[0].GetId())
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"state":"STATE_OPEN","currentStage":"Implement","lineDispatches":[{"model":"catalog/model"}]}`, string(output))
-	_, err = runTaskJSON(t, server.URL, "dispatch", "--line", "Build")
+	_, err = runTaskJSON(t, server.URL, "dispatch", "--task", "1934")
 	require.NoError(t, err)
-	output, err = runTaskJSON(t, server.URL, "dispatch", "--line", "Build", "--model", "unavailable")
+	output, err = runTaskJSON(t, server.URL, "dispatch", "--task", "1934", "--model", "unavailable")
 	require.ErrorContains(t, err, "model is not available on this line")
 	assert.Empty(t, output)
 }
 
 func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
+	const workspacePath = "/api/v1/factories/OTHER"
 	var resumes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
+		case "PATCH " + workspacePath + "/orders/1934/dispatch":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = fmt.Fprint(w, pendingHandoff)
-		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
+		case "POST " + workspacePath + "/work-orders/1934:resume-handoff":
 			resumes.Add(1)
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			assert.Equal(t, map[string]string{"lineName": "Ship", "model": "catalog/model"}, body)
+			assert.Equal(t, map[string]string{"model": "catalog/model"}, body)
 			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]},"column":"implement"}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
@@ -281,7 +281,7 @@ func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Ship", "--model", "catalog/model")
+	output, err := runTaskJSON(t, server.URL, "dispatch", "--workspace", "OTHER", "--task", "1934", "--model", "catalog/model")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, resumes.Load())
 	assert.JSONEq(t, `{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]}`, string(output))
@@ -304,26 +304,31 @@ func TestTaskDispatchFailsWhenHandoffReturnsToBacklog(t *testing.T) {
 	t.Cleanup(server.Close)
 	for _, format := range []string{"text", "json"} {
 		t.Run(format, func(t *testing.T) {
-			output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Ship", "-o", format)
+			output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "-o", format)
 			require.ErrorContains(t, err, "returned to Backlog")
 			assert.Empty(t, output)
 		})
 	}
 }
 
+type taskTestConfig struct{ core.ConfigContext }
+
+func (taskTestConfig) GetActiveWorkspace() string { return "WORK" }
+
 func runTaskJSON(t *testing.T, url string, args ...string) ([]byte, error) {
 	t.Helper()
 	config := openapi_client.NewConfiguration()
 	config.Servers = openapi_client.ServerConfigurations{{URL: url}}
-	root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient {
-		return openapi_client.NewAPIClient(config)
-	}})
+	root := NewCommand(core.BindOptions{
+		NewAPIClient:     func() *openapi_client.APIClient { return openapi_client.NewAPIClient(config) },
+		NewConfigContext: func() core.ConfigContext { return taskTestConfig{} },
+	})
 	root.SilenceUsage, root.SilenceErrors = true, true
 	root.PersistentFlags().StringP("output", "o", "", "output format")
 	root.SetIn(strings.NewReader(""))
 	var output bytes.Buffer
 	root.SetOut(&output)
-	root.SetArgs(append([]string{"-o", "json"}, append(args, "--workspace", "WORK")...))
+	root.SetArgs(append([]string{"-o", "json"}, args...))
 	err := root.ExecuteContext(t.Context())
 	return output.Bytes(), err
 }

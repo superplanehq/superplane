@@ -20,8 +20,8 @@ SuperPlane sets ` + TaskIDEnv + ` in each task run.`,
   superplane tasks history --task SP-42 -o json
   superplane tasks artifacts list --task SP-42 -o json
   superplane tasks artifacts get --task SP-42 --id PLAN_ARTIFACT_ID
-  superplane tasks models --task SP-42 --line Build -o json
-  superplane tasks dispatch --task SP-42 --line Build --model MODEL_ID -o json
+  superplane tasks models --task SP-42 -o json
+  superplane tasks dispatch --task SP-42 --model MODEL_ID -o json
 
 Answer questions only when survey is not null. Check for open questions again and read
 the published plan before dispatch. A reply alone does not confirm publication.`,
@@ -168,37 +168,35 @@ Examples:
 	var (
 		taskDispatchWorkspace string
 		taskDispatchTaskID    string
-		taskDispatchLine      string
 		taskDispatchModel     string
 	)
 
 	taskDispatchCmd := &cobra.Command{
 		Use:   "dispatch",
-		Short: "Dispatch a task to a workspace line",
-		Long: `Dispatch a task to a workspace line, starting its execution.
+		Short: "Start a task or resume its pending handoff",
+		Long: `Start a task or resume its pending handoff.
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID
-(for example 1823 or SUPER-1823). --line is the target workspace line's name.
+(for example 1823 or SUPER-1823).
 
 A draft task moves to the open state on its first dispatch.
-If the task has a pending handoff, --line must match the saved line.
-Use tasks models with the same task and line to find model IDs. Omit --model for Auto.
+Use tasks models with the same task to find selectable AI model IDs.
+Omit --model for Auto.
 For planned tasks, check tasks questions for open questions and read the plan
 with tasks artifacts list/get before dispatching.
 
-Example:
-  superplane tasks dispatch --workspace super --task 1823 --line build`,
+Examples:
+  superplane tasks dispatch --task 1934
+  superplane tasks dispatch --task 1934 --model MODEL_ID`,
 		Args: cobra.NoArgs,
 	}
 	taskDispatchCmd.Flags().StringVar(&taskDispatchWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDispatchCmd, &taskDispatchTaskID)
-	taskDispatchCmd.Flags().StringVar(&taskDispatchLine, "line", "", "workspace line name (required)")
 	taskDispatchCmd.Flags().StringVar(&taskDispatchModel, "model", "", "model ID from tasks models (default: Auto)")
 	core.Bind(taskDispatchCmd, &taskDispatchCommand{
 		workspace: &taskDispatchWorkspace,
 		taskID:    &taskDispatchTaskID,
-		line:      &taskDispatchLine,
 		model:     &taskDispatchModel,
 	}, options)
 

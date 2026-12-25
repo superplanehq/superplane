@@ -132,11 +132,6 @@ type lineRunnerModelOwners struct {
 }
 
 func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, owners lineRunnerModelOwners, order *models.FactoryWorkOrder) (lineRunnerModelCatalog, error) {
-	lineName = strings.TrimSpace(lineName)
-	if lineName == "" {
-		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
-	}
-
 	line, handoffColumn, err := resolveModelCatalogLine(tx, factory, lineName, order)
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
@@ -180,11 +175,11 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 
 func resolveModelCatalogLine(tx *gorm.DB, factory *models.Factory, lineName string, order *models.FactoryWorkOrder) (*models.FactoryLine, string, error) {
 	if order == nil || order.PendingHandOff == nil || !order.IsDispatchable() {
-		line, err := factory.FindLineByName(tx, lineName)
+		line, err := resolveTaskLine(tx, factory, lineName)
 		return line, "", err
 	}
 	intent := order.PendingHandOff.Data()
-	line, err := resolveSavedHandOffLine(tx, factory, intent, lineName)
+	line, err := resolveSavedHandOffLine(tx, factory, intent, strings.TrimSpace(lineName))
 	return line, intent.Column, err
 }
 

@@ -34,10 +34,10 @@ func TestLineModelCatalogRequiresTaskReadForOrderReference(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 	workspace, err := models.CreateFactory(db, r.Organization.ID, "Model catalog", "", "MODEL")
 	require.NoError(t, err)
-	line, err := workspace.CreateLine(db, "Build", nil)
+	_, err = workspace.CreateLine(db, "Build", nil)
 	require.NoError(t, err)
-	path := fmt.Sprintf("/api/v1/factories/%s/line-runner-models?lineName=%s", workspace.ID, line.Name)
-	orderQuery := "&orderId=" + uuid.NewString()
+	path := fmt.Sprintf("/api/v1/factories/%s/line-runner-models", workspace.ID)
+	orderQuery := "?orderId=" + uuid.NewString()
 	for _, tc := range []struct {
 		name, query string
 		scopes      []string
