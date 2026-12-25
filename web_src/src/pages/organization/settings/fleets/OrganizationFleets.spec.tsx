@@ -1,13 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Link, MemoryRouter, Route, Routes, useParams } from "react-router";
+import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
-import { PermissionsContext } from "@/contexts/permissionsContextState";
-import { OrganizationFleets, OrganizationFleetDetails } from "./OrganizationFleets";
 import { fleetCapacityResponse } from "./fleetTestFixtures";
-import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
+import { mountOrganizationFleets } from "./OrganizationFleets.spec.helpers";
 
 const fleet = {
   id: "self-hosted",
@@ -39,55 +36,15 @@ let requests: Request[];
 let bodies: Record<string, unknown>[];
 let queryClient: QueryClient;
 
-function FleetNavigation() {
-  const { organizationId = "" } = useParams();
-  const access = useOrganizationFleetAccess(organizationId);
-  return access.showNavigation ? <Link to={`/${organizationId}/fleets`}>Fleets navigation</Link> : null;
-}
-
-function CatalogRoute() {
-  const { organizationId = "" } = useParams();
-  return (
-    <>
-      <FleetNavigation />
-      <OrganizationFleets key={organizationId} organizationId={organizationId} basePath={`/${organizationId}/fleets`} />
-    </>
-  );
-}
-
 function runnerHost() {
   if (!registered) return {};
   return { registeredAt: new Date().toISOString(), hostname: "my-host", os: "linux", arch: "amd64", ip: "192.0.2.1" };
 }
 
-function mount(path = "/org-1/fleets", organizationId = "org-1") {
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <PermissionsContext.Provider
-        value={{
-          permissions: [],
-          isLoading: false,
-          hasPermission: () => true,
-          canAct: (_resource, action) => action === "read" || writable,
-          browserNotificationPreferences: { enabled: false, showWhileViewing: true },
-        }}
-      >
-        <MemoryRouter initialEntries={[path]}>
-          <Link to="/org-2/fleets">Switch organization</Link>
-          <Routes>
-            <Route path="/:organizationId/fleets" element={<CatalogRoute />} />
-            <Route
-              path="/:organizationId/fleets/:fleetId"
-              element={
-                <OrganizationFleetDetails organizationId={organizationId} basePath={`/${organizationId}/fleets`} />
-              }
-            />
-          </Routes>
-        </MemoryRouter>
-      </PermissionsContext.Provider>
-    </QueryClientProvider>,
-  );
+function mount(path?: string, organizationId?: string) {
+  const mounted = mountOrganizationFleets(() => writable, path, organizationId);
+  queryClient = mounted.queryClient;
+  return mounted.view;
 }
 
 async function refresh() {
