@@ -219,3 +219,79 @@ stages:
 		require.Equal(t, "runnerCodex", agent.ComponentName())
 	}
 }
+
+func TestFactoryConfigurationFirstApplyRejectsStaleSubscription(t *testing.T) {
+	const manifest = `apiVersion: v2
+kind: Factory
+name: Subscription workspace
+stages:
+  - {id: backlog, name: Backlog, automations: []}
+  - {id: done, name: Done, automations: []}
+`
+	for _, tc := range []struct {
+		provider models.SubscriptionProvider
+		saved    string
+		harness  string
+	}{
+		{models.SubscriptionProviderClaude, "claude", models.FactoryOnboardingAgentHarnessClaudeCode},
+		{models.SubscriptionProviderCodex, "", models.FactoryOnboardingAgentHarnessCodex},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			ctx := onboardingContext(r)
+			db := database.DB(ctx)
+			deps := testIntakeDependencies(r)
+			org := r.Organization.ID.String()
+			support.SetHostedDefaultModel(t, "")
+			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+			repo, issues, owner := "example/repository", models.FactoryOnboardingIssuesSourceSkip, r.User.String()
+			enabled := true
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+				VCSIntegrationID: &vcsID, AppRepository: &repo, BacklogRepository: &repo, IssuesSource: &issues,
+				AgentHarness: &tc.harness, CodexSubscription: &enabled, MemberSubscriptionProvider: &tc.saved,
+				CodexDefaultOwnerID: &owner, AwaitingFirstApply: &enabled,
+			}))
+			bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: []*pb.FactoryConfigurationFile{
+				{Path: factoryConfigurationManifestPath, Content: manifest},
+			}}
+			request := &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle}
+			plan, err := PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			require.Empty(t, plan.Diagnostics)
+			require.NotEmpty(t, plan.BaseStateToken)
+			apply := &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken}
+
+			support.SetHostedDefaultModel(t, "sonnet")
+			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Open Models in workspace settings")
+			_, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			pending, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			require.True(t, pending.IsAwaitingFirstApply())
+			require.False(t, pending.IsOnboardingComplete())
+			lines, err := pending.ListLines(db)
+			require.NoError(t, err)
+			require.Empty(t, lines)
+
+			support.SetHostedDefaultModel(t, "")
+			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.NoError(t, err)
+
+			support.SetHostedDefaultModel(t, "sonnet")
+			bundle.Files[0].Content = strings.Replace(manifest, "Subscription workspace", "Updated subscription workspace", 1)
+			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			require.Empty(t, plan.Diagnostics)
+			apply.BaseStateToken = plan.BaseStateToken
+			result, err := ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.NoError(t, err)
+			require.True(t, result.Changed)
+			saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			require.True(t, saved.IsOnboardingComplete())
+			require.Equal(t, tc.provider, saved.SubscriptionProvider())
+		})
+	}
+}

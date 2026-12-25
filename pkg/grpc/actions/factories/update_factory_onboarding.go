@@ -154,12 +154,26 @@ func UpdateFactoryOnboarding(
 	}, nil
 }
 
+const onboardingHostedOrAPIKeyRequired = "Choose hosted models or an API key during workspace setup"
+
+func hasOnboardingHostedDefault(tx *gorm.DB) (bool, error) {
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx)
+	return defaultModel.IsSet(), err
+}
+
+func onboardingSubscriptionBlockedByHostedDefault(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) (bool, error) {
+	if factory.IsOnboardingComplete() || (provider != models.SubscriptionProviderClaude && provider != models.SubscriptionProviderCodex) {
+		return false, nil
+	}
+	return hasOnboardingHostedDefault(tx)
+}
+
 func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
 	if factory.IsOnboardingComplete() {
 		patch.CodexSubscription = nil
 		return nil
 	}
-	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	hasHostedDefault, err := hasOnboardingHostedDefault(tx.Clauses(clause.Locking{Strength: "SHARE"}))
 	if err != nil {
 		return err
 	}
@@ -171,11 +185,9 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 	keepSubscription := patch.CodexSubscription == nil
 	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
 		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
-	claudeChoice := harness == models.FactoryOnboardingAgentHarnessClaudeCode &&
-		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderClaude))
-	if defaultModel.IsSet() && !cursorChoice && !claudeChoice {
+	if hasHostedDefault && !cursorChoice {
 		if subscriptionRequested {
-			return invalidArgument("Choose hosted models or an API key during workspace setup")
+			return invalidArgument(onboardingHostedOrAPIKeyRequired)
 		}
 		subscription := false
 		patch.CodexSubscription = &subscription
