@@ -145,6 +145,10 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		environment = workspaceTarget{}
 	}
 	environmentHost := mostSpecificHost(environment.host, envHostname)
+	if environmentHost == "" {
+		// Unqualified environment targets belong to the environment credential's installation.
+		environmentHost = normalizeBaseURL(os.Getenv(EnvURL))
+	}
 	credentialHost := explicitHost
 	if credentialID == "" && (explicitHost == "" || compatibleHosts(explicitHost, environmentHost)) {
 		credentialHost = mostSpecificHost(explicitHost, environmentHost)
@@ -239,9 +243,13 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 	if err != nil {
 		return ConfigContext{}, err
 	}
-	id, err := core.ResolveOrganizationID(core.CommandContext{Context: ctx, API: client})
+	identity, _, err := client.MeAPI.MeMe(ctx).Execute()
 	if err != nil {
 		return ConfigContext{}, err
+	}
+	id := identity.User.GetOrganizationId()
+	if strings.TrimSpace(id) == "" {
+		return ConfigContext{}, errors.New("organization id not found for authenticated user")
 	}
 	if id != credential.OrganizationID {
 		credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, "", ""
@@ -249,14 +257,20 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 	if strings.EqualFold(id, ref) {
 		return credential, nil
 	}
-	org, err := describeOrganization(ctx, client, id)
-	if err != nil {
-		return ConfigContext{}, err
+	slug := identity.User.GetOrganizationSlug()
+	name := ""
+	if slug == "" {
+		// Older installations do not include the slug in the identity response.
+		org, err := describeOrganization(ctx, client, id)
+		if err != nil {
+			return ConfigContext{}, err
+		}
+		slug, name = org.Slug, org.Name
 	}
-	credential.OrganizationID, credential.OrganizationSlug, credential.Organization = org.ID, org.Slug, org.Name
-	if !strings.EqualFold(org.Slug, ref) {
+	if !strings.EqualFold(slug, ref) {
 		return ConfigContext{}, fmt.Errorf("the API token does not belong to organization %q", ref)
 	}
+	credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, slug, name
 	return credential, nil
 }
 
