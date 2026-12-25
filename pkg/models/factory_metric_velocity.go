@@ -131,16 +131,24 @@ WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.crea
 `
 
 // Both manual and automated PR imports set the task origin to the PR URL.
+// Compare against the original link so a URL edit cannot change attribution.
 // Use the stored first closure, which can have a provider timestamp. Later
 // closures come from state changes, not edits to an already closed PR.
 const metricVelocityPullRequestsSQL = `
 SELECT p.work_order_id AS task_id, p.created_at,
-	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(p.url), false) AS imported,
+	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(COALESCE(link.url, p.url)), false) AS imported,
 	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
 	closures.times AS closures
 FROM factory_pull_requests p
 JOIN factory_work_orders t ON t.id = p.work_order_id
 	AND t.organization_id = p.organization_id AND t.factory_id = p.factory_id
+LEFT JOIN LATERAL (
+	SELECT NULLIF(e.data#>>'{pullRequest,url}', '') AS url
+	FROM factory_work_order_events e
+	WHERE e.work_order_id = p.work_order_id AND e.type = @prAdded
+		AND e.data#>>'{pullRequest,id}' = p.id::text
+	ORDER BY e.created_at, e.id LIMIT 1
+) link ON TRUE
 LEFT JOIN LATERAL (
 	SELECT json_agg(at ORDER BY at) AS times
 	FROM (

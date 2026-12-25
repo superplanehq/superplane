@@ -31,10 +31,12 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	require.NoError(t, err)
 	_, err = task.UpdateStatus(db, FactoryWorkOrderStatusUpdate{ToState: FactoryWorkOrderStateOpen, Actor: &user})
 	require.NoError(t, err)
-	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{
+	imported, err := task.CreatePullRequest(db, FactoryPullRequestParams{
 		URL: origin.URL, State: FactoryPullRequestStateMerged, MergedAt: &from,
 	})
 	require.NoError(t, err)
+	editedURL := "https://github.com/example/renamed-repo/pull/7?tab=files"
+	require.NoError(t, imported.Update(db, FactoryPullRequestPatch{URL: &editedURL}))
 	closed := from.Add(time.Minute)
 	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{
 		URL: "https://github.com/example/repo/pull/8", State: FactoryPullRequestStateClosed, ClosedAt: &closed,

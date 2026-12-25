@@ -122,11 +122,11 @@ func (p *velocityPeriod) addRuns(scope velocityScope) map[uuid.UUID]bool {
 	return linked
 }
 
-// Preserve the first start across retries. Only the last transition before
-// the cutoff can establish a closed outcome. Count a reopened task once.
+// Preserve the first start across retries. Count the last closure in the
+// period even if the task reopens. Count a reopened task once.
 func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 	var started, reopened time.Time
-	var latest models.FactoryMetricVelocityEvent
+	var latest, closure models.FactoryMetricVelocityEvent
 	for _, event := range task.Events {
 		if !event.At.Before(p.end) {
 			break
@@ -138,13 +138,15 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 			event.State != models.FactoryWorkOrderStateClosed && p.contains(event.At) {
 			reopened = event.At
 		}
+		if event.State == models.FactoryWorkOrderStateClosed && p.contains(event.At) {
+			closure = event
+		}
 		latest = event
 	}
 	if p.contains(task.CreatedAt) || p.contains(latest.At) || latest.State == models.FactoryWorkOrderStateOpen {
 		p.report.HasTaskActivity = true
 	}
-	closed := latest.State == models.FactoryWorkOrderStateClosed && p.contains(latest.At)
-	if !p.contains(started) && !closed && reopened.IsZero() {
+	if !p.contains(started) && closure.At.IsZero() && reopened.IsZero() {
 		return
 	}
 	buckets := p.taskBuckets(task)
@@ -158,9 +160,9 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 			bucket.totals.Reopened++
 		}
 	}
-	if closed {
-		for _, bucket := range append(buckets, p.day(latest.At)) {
-			bucket.closeTask(latest, started)
+	if !closure.At.IsZero() {
+		for _, bucket := range append(buckets, p.day(closure.At)) {
+			bucket.closeTask(closure, started)
 		}
 	}
 }

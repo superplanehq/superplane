@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	"gorm.io/datatypes"
 )
 
 func TestFactoryLoadSpend(t *testing.T) {
@@ -98,6 +99,27 @@ func TestFactoryLoadSpend(t *testing.T) {
 	charge(f.ID, paid, &task.ID, until, UsageKindModel, 99)
 	charge(other.ID, uuid.New(), nil, from, UsageKindModel, 100)
 
+	// A run purged before automation IDs were stored still has a line snapshot.
+	line, err := f.CreateLine(db, "Check", nil)
+	require.NoError(t, err)
+	dispatch := FactoryWorkOrderLineDispatch{
+		ID: uuid.New(), OrganizationID: org.ID, FactoryID: f.ID, WorkOrderID: task.ID,
+		LineID: line.ID, LineName: line.Name, State: FactoryWorkOrderLineDispatchStateFinished,
+		Steps: datatypes.JSONSlice[FactoryLineStep]{{AppID: uuid.New()}, {AppID: canvas.ID}},
+	}
+	require.NoError(t, db.Create(&dispatch).Error)
+	execution := FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: org.ID, FactoryID: f.ID, WorkOrderID: task.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 1, StepName: "Check",
+		Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultPassed,
+	}
+	require.NoError(t, db.Create(&execution).Error)
+	require.NoError(t, db.Create(&WorkspaceUsageEvent{
+		ID: uuid.New(), OrganizationID: org.ID, FactoryID: &f.ID, WorkOrderID: &task.ID,
+		WorkOrderExecutionID: &execution.ID, CanvasRunID: uuid.New(), NodeExecutionID: uuid.New(),
+		IdempotencyKey: uuid.NewString(), UsageKind: UsageKindModel, CostMicros: 45, OccurredAt: from, Model: "gpt-5",
+	}).Error)
+
 	report, err := f.LoadSpend(db, from, until, true)
 	require.NoError(t, err)
 	require.Equal(t, originalName+" (deleted)", report.Automations[canvas.ID])
@@ -113,7 +135,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.Equal(t, &task.ID, report.Runs[3].TaskID)
 	day := from.Format(time.DateOnly)
 	require.ElementsMatch(t, []FactorySpendUsage{
-		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 191},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 236},
 		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
 		{Date: day, ComputeMicros: 5},
 	}, report.Usage)

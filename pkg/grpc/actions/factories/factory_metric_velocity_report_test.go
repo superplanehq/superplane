@@ -27,6 +27,7 @@ func TestFactoryMetricVelocityCycles(t *testing.T) {
 	data := &models.FactoryMetricVelocityData{Tasks: []models.FactoryMetricVelocityTask{
 		task(start(-3), done(-2), start(0), done(1), start(2), done(25)),
 		task(start(0), done(2)),
+		task(start(-1), done(1), start(26)),
 		task(done(27)),            // Missing history must not become a zero-minute cycle.
 		task(start(24), done(30)), // Exactly at the cutoff.
 	}}
@@ -34,15 +35,15 @@ func TestFactoryMetricVelocityCycles(t *testing.T) {
 	current := report.Current
 	require.Len(t, current.Days, 2)
 	assert.EqualValues(t, 2, current.Totals.Started)
-	assert.EqualValues(t, 1, current.Totals.Reopened)
-	assert.EqualValues(t, 3, current.Totals.Completed)
-	assert.EqualValues(t, 2, current.Totals.TimedTasks)
-	assert.Equal(t, 900.0, current.Totals.MedianCycleMinutes)
-	assert.EqualValues(t, 1, current.Days[0].Totals.Completed)
+	assert.EqualValues(t, 2, current.Totals.Reopened)
+	assert.EqualValues(t, 4, current.Totals.Completed)
+	assert.EqualValues(t, 3, current.Totals.TimedTasks)
+	assert.Equal(t, 120.0, current.Totals.MedianCycleMinutes)
+	assert.EqualValues(t, 2, current.Days[0].Totals.Completed)
 	assert.Equal(t, 120.0, current.Days[0].Totals.MedianCycleMinutes)
 	assert.Equal(t, 1680.0, current.Days[1].Totals.MedianCycleMinutes)
 	require.Len(t, current.Sources, 1)
-	assert.Equal(t, 900.0, current.Sources[0].Totals.MedianCycleMinutes)
+	assert.Equal(t, 120.0, current.Sources[0].Totals.MedianCycleMinutes)
 	assert.EqualValues(t, 1, report.Previous.Totals.Completed)
 	assert.Equal(t, 60.0, report.Previous.Totals.MedianCycleMinutes)
 	assert.Empty(t, report.Previous.Sources)

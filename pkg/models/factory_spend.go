@@ -145,6 +145,7 @@ func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time, charged ...uuid
 // Aggregate before joining task metadata. Tasks can have multiple labels
 // and assignees. A missing run must not remove a charge from the total.
 // Only unmatched children need the nearest workspace ancestor, as in resolveUsageScope.
+// Older charges can still resolve to a dispatch step after run retention.
 const factorySpendUsageSQL = `
 SELECT to_char(scope.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
 	` + spendUsageAutomationSQL + ` AS automation_id, ` + spendUsageTaskSQL + ` AS task_id,
@@ -173,7 +174,15 @@ const spendUsageAutomationSQL = `COALESCE(scope.automation_id, (
 		SELECT parent.id FROM ancestors a JOIN workflows parent ON parent.id = a.workflow_id
 		WHERE parent.organization_id = scope.organization_id AND parent.factory_id = scope.factory_id
 		ORDER BY a.depth LIMIT 1
-	) END)`
+	) END, (
+		SELECT CASE WHEN pg_input_is_valid(step.app_id, 'uuid') THEN step.app_id::uuid END
+		FROM factory_work_order_executions x
+		JOIN factory_work_order_line_dispatches d ON d.id = x.line_dispatch_id
+			AND d.organization_id = x.organization_id AND d.factory_id = x.factory_id
+		CROSS JOIN LATERAL (SELECT d.steps->x.step_index->>'app_id' AS app_id) step
+		WHERE x.id = scope.work_order_execution_id AND x.step_index >= 0
+			AND x.organization_id = scope.organization_id AND x.factory_id = scope.factory_id
+	))`
 
 const spendUsageTaskSQL = `COALESCE(scope.work_order_id, (
 	SELECT a.work_order_id ` + workOrderAttachmentFromSQL + `

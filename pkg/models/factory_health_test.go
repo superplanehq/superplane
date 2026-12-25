@@ -56,13 +56,18 @@ func TestFactoryLoadHealth(t *testing.T) {
 	insertOrderLineDispatch(t, db, line, task, FactoryWorkOrderLineDispatchStateFinished)
 	dispatch, err := task.LatestLineDispatch(db)
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&FactoryWorkOrderExecution{
+	execution := FactoryWorkOrderExecution{
 		ID: uuid.New(), OrganizationID: org.ID, FactoryID: f.ID, WorkOrderID: task.ID,
 		LineID: line.ID, LineDispatchID: dispatch.ID, RunID: &failed, StepName: "Check",
 		Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultFailed,
-	}).Error)
+	}
+	require.NoError(t, db.Create(&execution).Error)
 	child := run(CanvasRunResultFailed, from, &failed, true)
+	billedToParent := run(CanvasRunResultPassed, from.Add(500*time.Millisecond), &failed, false)
 	independent := run(CanvasRunResultPassed, from, &failed, false)
+	independentExecution := execution
+	independentExecution.ID, independentExecution.RunID, independentExecution.Result = uuid.New(), &independent, CanvasRunResultPassed
+	require.NoError(t, db.Create(&independentExecution).Error)
 	standalone := run(CanvasRunResultPassed, from.Add(time.Second), nil, false)
 	run(CanvasRunResultCancelled, from, nil, false)
 	run(CanvasRunResultFailed, until, nil, false)
@@ -75,34 +80,38 @@ func TestFactoryLoadHealth(t *testing.T) {
 		FactoryContext: factoryRunContext(FactoryRunContext{FactoryID: f.ID.String(), WorkOrderID: task.ID.String()}),
 	}).Error)
 
-	charge := func(id uuid.UUID, at time.Time, cost int64) {
+	charge := func(id uuid.UUID, at time.Time, cost int64, executionID *uuid.UUID) {
 		t.Helper()
 		require.NoError(t, db.Create(&WorkspaceUsageEvent{
 			ID: uuid.New(), OrganizationID: org.ID, FactoryID: &f.ID,
-			CanvasRunID: id, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+			WorkOrderExecutionID: executionID,
+			CanvasRunID:          id, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
 			UsageKind: UsageKindModel, CostMicros: cost, OccurredAt: at, Model: "gpt-5",
 		}).Error)
 	}
-	charge(failed, from, 120)
-	charge(child, start, 4)
-	charge(independent, from, 650)
-	charge(failed, until, 5)
+	charge(failed, from, 120, nil)
+	charge(child, start, 4, nil)
+	charge(billedToParent, from, 65, &execution.ID)
+	charge(independent, from, 650, &independentExecution.ID)
+	charge(failed, until, 5, &execution.ID)
 
 	report, err := f.LoadHealth(db, from, until, true)
 	require.NoError(t, err)
-	require.Len(t, report.Runs, 4)
+	require.Len(t, report.Runs, 5)
 	require.Equal(t, &task.ID, report.Runs[0].TaskID)
 	require.Equal(t, failed, report.Runs[1].ID)
 	require.Equal(t, &task.ID, report.Runs[1].TaskID)
 	require.True(t, report.Runs[1].Failed)
-	require.EqualValues(t, 124, report.Runs[1].CostMicros)
+	require.EqualValues(t, 189, report.Runs[1].CostMicros)
 	require.NotContains(t, report.Runs[1].Failure, "Private provider error")
 	require.Equal(t, standalone, report.Runs[2].ID)
 	require.Nil(t, report.Runs[2].TaskID)
-	require.Equal(t, independent, report.Runs[3].ID)
-	require.Equal(t, &task.ID, report.Runs[3].TaskID)
-	require.False(t, report.Runs[3].Failed)
-	require.EqualValues(t, 650, report.Runs[3].CostMicros)
+	require.Equal(t, billedToParent, report.Runs[3].ID)
+	require.Zero(t, report.Runs[3].CostMicros)
+	require.Equal(t, independent, report.Runs[4].ID)
+	require.Equal(t, &task.ID, report.Runs[4].TaskID)
+	require.False(t, report.Runs[4].Failed)
+	require.EqualValues(t, 650, report.Runs[4].CostMicros)
 
 	require.Len(t, report.Tasks, 1)
 	row := report.Tasks[0]

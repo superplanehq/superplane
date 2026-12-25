@@ -200,22 +200,31 @@ WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),` + factoryHealthRunDetail
 ORDER BY r.finished_at DESC, r.id DESC
 `
 
-// A shared child canvas bills its nearest workspace run. Stop at another
-// workspace automation because it has its own result and charges.
+// Line charges follow the ledger's execution link. Without that link, a shared
+// child canvas bills its nearest workspace run.
 const factoryHealthRunDetailsSQL = `
-charged_runs AS (
+direct_runs AS (
 	SELECT id, id AS root_id, 0 AS depth FROM runs
 	UNION ALL
 	SELECT c.id, r.root_id, r.depth + 1
-	FROM charged_runs r JOIN workflow_runs c ON c.parent_run_id = r.id
+	FROM direct_runs r JOIN workflow_runs c ON c.parent_run_id = r.id
 	JOIN workflows w ON w.id = c.workflow_id
 	WHERE r.depth < @maxDepth AND w.factory_id IS NULL AND w.organization_id = @organization
+), charges AS (
+	SELECT r.id AS root_id, e.organization_id, e.factory_id, e.occurred_at, e.cost_micros
+	FROM runs r JOIN factory_work_order_executions x ON x.run_id = r.id
+	JOIN workspace_usage_events e ON e.work_order_execution_id = x.id
+	WHERE x.organization_id = @organization AND x.factory_id = @workspace
+	UNION ALL
+	SELECT r.root_id, e.organization_id, e.factory_id, e.occurred_at, e.cost_micros
+	FROM direct_runs r JOIN workspace_usage_events e ON e.canvas_run_id = r.id
+	WHERE e.work_order_execution_id IS NULL
 ), costs AS (
-	SELECT r.root_id, SUM(e.cost_micros) AS cost_micros
-	FROM charged_runs r JOIN workspace_usage_events e ON e.canvas_run_id = r.id
-	WHERE e.organization_id = @organization AND e.factory_id = @workspace AND e.occurred_at < @end
-		AND e.occurred_at >= (SELECT LEAST(@start, MIN(started_at) AT TIME ZONE 'UTC') FROM runs)
-	GROUP BY r.root_id
+	SELECT root_id, SUM(cost_micros) AS cost_micros
+	FROM charges
+	WHERE organization_id = @organization AND factory_id = @workspace AND occurred_at < @end
+		AND occurred_at >= (SELECT LEAST(@start, MIN(started_at) AT TIME ZONE 'UTC') FROM runs)
+	GROUP BY root_id
 )
 SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,
 	CASE WHEN r.failed THEN COALESCE(
