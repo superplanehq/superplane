@@ -201,6 +201,23 @@ function handleZoomSliderKeyDown(event: KeyboardEvent, actions: ZoomSliderKeyboa
   }
 }
 
+type ZoomSliderProps = Omit<PanelProps, "children"> & {
+  orientation?: "horizontal" | "vertical";
+  children?: React.ReactNode;
+  leadingContent?: React.ReactNode;
+  screenshotName?: string;
+  isSnapToGridEnabled?: boolean;
+  onSnapToGridToggle?: () => void;
+  isAutoLayoutOnUpdateEnabled?: boolean;
+  onAutoLayoutOnUpdateToggle?: () => void;
+  autoLayoutOnUpdateDisabled?: boolean;
+  autoLayoutOnUpdateDisabledTooltip?: string;
+  isAutoFocusEnabled?: boolean;
+  onAutoFocusToggle?: () => void;
+  usePanel?: boolean;
+  showFitView?: boolean;
+};
+
 export const ZoomSlider = memo(function ZoomSlider({
   className,
   orientation = "horizontal",
@@ -218,22 +235,7 @@ export const ZoomSlider = memo(function ZoomSlider({
   usePanel = true,
   showFitView = true,
   ...props
-}: Omit<PanelProps, "children"> & {
-  orientation?: "horizontal" | "vertical";
-  children?: React.ReactNode;
-  leadingContent?: React.ReactNode;
-  screenshotName?: string;
-  isSnapToGridEnabled?: boolean;
-  onSnapToGridToggle?: () => void;
-  isAutoLayoutOnUpdateEnabled?: boolean;
-  onAutoLayoutOnUpdateToggle?: () => void;
-  autoLayoutOnUpdateDisabled?: boolean;
-  autoLayoutOnUpdateDisabledTooltip?: string;
-  isAutoFocusEnabled?: boolean;
-  onAutoFocusToggle?: () => void;
-  usePanel?: boolean;
-  showFitView?: boolean;
-}) {
+}: ZoomSliderProps) {
   const { zoom } = useViewport();
   const { zoomTo, zoomIn, zoomOut, fitView, getNodes } = useReactFlow();
   const minZoom = useStore((state) => state.minZoom);
@@ -311,6 +313,67 @@ export const ZoomSlider = memo(function ZoomSlider({
 
   const content = (
     <>
+      <ZoomControls
+        zoom={zoom}
+        minZoom={minZoom}
+        maxZoom={maxZoom}
+        orientation={orientation}
+        showFitView={showFitView}
+        zoomOut={zoomOut}
+        zoomTo={zoomTo}
+        zoomIn={zoomIn}
+        fitView={fitView}
+      />
+      {leadingContent}
+      <ScreenshotToolbarButton screenshotName={screenshotName} onScreenshot={handleScreenshot} />
+      <SnapToGridToggleButton enabled={isSnapToGridEnabled} onToggle={onSnapToGridToggle} />
+      <AutoLayoutOnUpdateToggleButton
+        enabled={isAutoLayoutOnUpdateEnabled}
+        onToggle={onAutoLayoutOnUpdateToggle}
+        disabled={autoLayoutOnUpdateDisabled}
+        disabledTooltip={autoLayoutOnUpdateDisabledTooltip}
+      />
+      {onAutoFocusToggle && (
+        <AutoFocusToggleButton enabled={Boolean(isAutoFocusEnabled)} onToggle={onAutoFocusToggle} />
+      )}
+      {children}
+    </>
+  );
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      {usePanel ? (
+        <Panel className={baseClassName} {...props}>
+          {content}
+        </Panel>
+      ) : (
+        <div className={baseClassName}>{content}</div>
+      )}
+    </TooltipProvider>
+  );
+});
+
+type ZoomControlsProps = Pick<ReturnType<typeof useReactFlow>, "zoomOut" | "zoomTo" | "zoomIn" | "fitView"> & {
+  zoom: number;
+  minZoom: number;
+  maxZoom: number;
+  orientation: NonNullable<ZoomSliderProps["orientation"]>;
+  showFitView: boolean;
+};
+
+function ZoomControls({
+  zoom,
+  minZoom,
+  maxZoom,
+  orientation,
+  showFitView,
+  zoomOut,
+  zoomTo,
+  zoomIn,
+  fitView,
+}: ZoomControlsProps) {
+  return (
+    <>
       <div className={cn("flex items-center gap-1", orientation === "horizontal" ? "flex-row" : "flex-col-reverse")}>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -376,31 +439,6 @@ export const ZoomSlider = memo(function ZoomSlider({
           <TooltipContent>Fit all components in view (Ctrl/Cmd + 1)</TooltipContent>
         </Tooltip>
       ) : null}
-      {leadingContent}
-      <ScreenshotToolbarButton screenshotName={screenshotName} onScreenshot={handleScreenshot} />
-      <SnapToGridToggleButton enabled={isSnapToGridEnabled} onToggle={onSnapToGridToggle} />
-      <AutoLayoutOnUpdateToggleButton
-        enabled={isAutoLayoutOnUpdateEnabled}
-        onToggle={onAutoLayoutOnUpdateToggle}
-        disabled={autoLayoutOnUpdateDisabled}
-        disabledTooltip={autoLayoutOnUpdateDisabledTooltip}
-      />
-      {onAutoFocusToggle && (
-        <AutoFocusToggleButton enabled={Boolean(isAutoFocusEnabled)} onToggle={onAutoFocusToggle} />
-      )}
-      {children}
     </>
   );
-
-  return (
-    <TooltipProvider delayDuration={300}>
-      {usePanel ? (
-        <Panel className={baseClassName} {...props}>
-          {content}
-        </Panel>
-      ) : (
-        <div className={baseClassName}>{content}</div>
-      )}
-    </TooltipProvider>
-  );
-});
+}
