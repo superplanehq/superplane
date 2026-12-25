@@ -157,8 +157,15 @@ func UpdateFactoryOnboarding(
 const onboardingHostedOrAPIKeyRequired = "Choose hosted models or an API key during workspace setup"
 
 func hasOnboardingHostedDefault(tx *gorm.DB) (bool, error) {
-	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	return defaultModel.IsSet(), err
+}
+
+func onboardingSubscriptionBlockedByHostedDefault(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) (bool, error) {
+	if factory.IsOnboardingComplete() || (provider != models.SubscriptionProviderClaude && provider != models.SubscriptionProviderCodex) {
+		return false, nil
+	}
+	return hasOnboardingHostedDefault(tx)
 }
 
 func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
@@ -166,7 +173,7 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 		patch.CodexSubscription = nil
 		return nil
 	}
-	hasHostedDefault, err := hasOnboardingHostedDefault(tx)
+	hasHostedDefault, err := hasOnboardingHostedDefault(tx.Clauses(clause.Locking{Strength: "SHARE"}))
 	if err != nil {
 		return err
 	}
