@@ -12,7 +12,7 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
 import { useIntegration, useUpdateIntegration, useAvailableIntegrations } from "@/hooks/useIntegrations";
 import { showErrorToast } from "@/lib/toast";
-import type { ConfigurationField } from "@/api-client";
+import type { ConfigurationField, OrganizationsIntegration } from "@/api-client";
 
 interface ConfigureIntegrationDialogProps {
   integrationId: string | null;
@@ -81,50 +81,7 @@ export function ConfigureIntegrationDialog({
           </div>
         ) : integrationId && integration ? (
           <>
-            <DialogHeader>
-              <div className="flex items-center gap-3">
-                <IntegrationIcon
-                  integrationName={integration.metadata?.integrationName}
-                  iconSlug={definition?.icon}
-                  className="h-6 w-6 text-gray-500"
-                />
-                <div className="flex items-center gap-2">
-                  <DialogTitle>
-                    Configure{" "}
-                    {getIntegrationTypeDisplayName(undefined, integration.metadata?.integrationName) ||
-                      integration.metadata?.integrationName}
-                  </DialogTitle>
-                  <a
-                    href={
-                      integration.metadata?.id
-                        ? `/${organizationId}/settings/integrations/${integration.metadata.id}`
-                        : `/${organizationId}/settings/integrations`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex h-4 w-4 items-center justify-center text-gray-500 hover:text-gray-800 transition-colors"
-                    aria-label="Open integration settings"
-                  >
-                    <Settings className="h-4 w-4" />
-                  </a>
-                </div>
-              </div>
-            </DialogHeader>
-
-            {integration.status?.state === "error" && integration.status?.stateDescription && (
-              <div className="flex items-start gap-2 text-sm text-red-700">
-                <TriangleAlert className="h-4 w-4 mt-0.5 flex-shrink-0" />
-                <p>{integration.status.stateDescription}</p>
-              </div>
-            )}
-
-            {integration?.status?.browserAction && (
-              <IntegrationInstructions
-                browserAction={integration.status.browserAction}
-                providerName={integration.metadata?.integrationName}
-                className="mb-6"
-              />
-            )}
+            <IntegrationHeader integration={integration} organizationId={organizationId} iconSlug={definition?.icon} />
 
             <form
               onSubmit={(e) => {
@@ -194,5 +151,64 @@ export function ConfigureIntegrationDialog({
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function IntegrationHeader({
+  integration,
+  organizationId,
+  iconSlug,
+}: {
+  integration: OrganizationsIntegration;
+  organizationId: string;
+  iconSlug?: string;
+}) {
+  return (
+    <>
+      <DialogHeader>
+        <div className="flex items-center gap-3">
+          <IntegrationIcon
+            integrationName={integration.metadata?.integrationName}
+            iconSlug={iconSlug}
+            className="h-6 w-6 text-gray-500"
+          />
+          <div className="flex items-center gap-2">
+            <DialogTitle>
+              Configure{" "}
+              {getIntegrationTypeDisplayName(undefined, integration.metadata?.integrationName) ||
+                integration.metadata?.integrationName}
+            </DialogTitle>
+            <a
+              href={
+                integration.metadata?.id
+                  ? `/${organizationId}/settings/integrations/${integration.metadata.id}`
+                  : `/${organizationId}/settings/integrations`
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-4 w-4 items-center justify-center text-gray-500 hover:text-gray-800 transition-colors"
+              aria-label="Open integration settings"
+            >
+              <Settings className="h-4 w-4" />
+            </a>
+          </div>
+        </div>
+      </DialogHeader>
+
+      {integration.status?.state === "error" && integration.status?.stateDescription && (
+        <div className="flex items-start gap-2 text-sm text-red-700">
+          <TriangleAlert className="h-4 w-4 mt-0.5 flex-shrink-0" />
+          <p>{integration.status.stateDescription}</p>
+        </div>
+      )}
+
+      {integration.status?.browserAction && (
+        <IntegrationInstructions
+          browserAction={integration.status.browserAction}
+          providerName={integration.metadata?.integrationName}
+          className="mb-6"
+        />
+      )}
+    </>
   );
 }
