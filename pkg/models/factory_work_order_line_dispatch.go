@@ -856,6 +856,9 @@ func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrd
 	if current.Result != CanvasRunResultFailed {
 		return nil, &LineStepRetryConflict{Message: "Only failed task steps can be retried."}
 	}
+	if target.IsActive() && target.CurrentStageKey != target.StepStageKey(source.StepIndex) {
+		return nil, &LineStepRetryConflict{Message: "You cannot retry this run while another stage is active."}
+	}
 	return target, nil
 }
 
@@ -874,29 +877,28 @@ func (l *FactoryWorkOrderLineDispatch) checkLatestStepAttempt(tx *gorm.DB, sourc
 		ID     uuid.UUID
 		Queued bool
 	}
-	// Use the step snapshot on each traversal. An edited line can put the same
-	// step at a new index or put a different automation at the old index.
-	// An admission failure with no run cannot replace the retry target.
+	// Only an admitted run or a live queue item can replace the retry target.
+	// Use the step snapshot on newer traversals because line edits can move steps.
 	err := tx.Raw(`
 		WITH attempts AS (
 			SELECT id, run_id, line_dispatch_id, step_index, created_at, false AS queued
 			FROM factory_work_order_executions WHERE work_order_id = @order AND line_id = @line
-			  AND (run_id IS NOT NULL OR result <> @failed)
+			  AND run_id IS NOT NULL
 			UNION ALL
 			SELECT id, NULL, line_dispatch_id, step_index, created_at, true
 			FROM factory_work_order_queue_items WHERE work_order_id = @order AND line_id = @line
 		)
 		SELECT COALESCE(a.run_id, a.id) AS id, a.queued FROM attempts a
 		JOIN factory_work_order_line_dispatches d ON d.id = a.line_dispatch_id
-		WHERE (a.created_at, a.id) > (@created, @attempt)
-		  AND ((d.id = @dispatch AND a.step_index = @index) OR
-		       (d.id <> @dispatch AND d.steps->a.step_index->>'app_id' = @app
-		        AND d.steps->a.step_index->>'entrypoint' = @entrypoint
-		        AND (@stage = '' OR COALESCE(d.steps->a.step_index->>'stage_key', '') IN ('', @stage))))
-		ORDER BY a.created_at DESC, a.id DESC LIMIT 1`,
+		WHERE (d.id = @dispatch AND a.step_index = @index AND (a.created_at, a.id) > (@created, @attempt))
+		   OR ((d.created_at, d.id) > (@dispatch_created, @dispatch)
+		       AND d.steps->a.step_index->>'app_id' = @app
+		       AND d.steps->a.step_index->>'entrypoint' = @entrypoint
+		       AND (@stage = '' OR COALESCE(d.steps->a.step_index->>'stage_key', '') IN ('', @stage)))
+		ORDER BY d.created_at DESC, d.id DESC, a.created_at DESC, a.id DESC LIMIT 1`,
 		map[string]any{"order": l.WorkOrderID, "line": l.LineID, "dispatch": l.ID, "index": source.StepIndex,
 			"created": source.CreatedAt, "attempt": source.ID, "app": step.AppID.String(), "entrypoint": step.Entrypoint,
-			"stage": step.StageKey, "failed": CanvasRunResultFailed}).Scan(&newer).Error
+			"stage": step.StageKey, "dispatch_created": l.CreatedAt}).Scan(&newer).Error
 	if err != nil || newer.ID == uuid.Nil {
 		return err
 	}
