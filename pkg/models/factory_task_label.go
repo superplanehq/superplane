@@ -41,6 +41,7 @@ type TaskLabelActor struct {
 	UserID   uuid.UUID
 	RunID    uuid.UUID
 	CanvasID uuid.UUID
+	Initial  bool
 }
 
 type TaskLabelChange struct {
@@ -384,7 +385,7 @@ func (o *FactoryWorkOrder) addTaskLabels(tx *gorm.DB, names map[string]string) (
 }
 
 func (c TaskLabelChange) payload(order *factory.WorkOrderRef, actor TaskLabelActor) factory.WorkOrderLabelsUpdated {
-	data := factory.WorkOrderLabelsUpdated{Order: order}
+	data := factory.WorkOrderLabelsUpdated{Order: order, Initial: actor.Initial}
 	if actor.UserID != uuid.Nil {
 		data.User = &factory.UserRef{ID: actor.UserID}
 	}

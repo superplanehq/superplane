@@ -113,6 +113,7 @@ type WorkOrderLabelsUpdated struct {
 	User    *UserRef       `json:"user,omitempty"`
 	Run     *RunRef        `json:"run,omitempty"`
 	App     *AppRef        `json:"app,omitempty"`
+	Initial bool           `json:"initial"`
 	Added   []TaskLabelRef `json:"added,omitempty"`
 	Removed []TaskLabelRef `json:"removed,omitempty"`
 }

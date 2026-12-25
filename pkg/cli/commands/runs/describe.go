@@ -56,12 +56,10 @@ func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID s
 		return fmt.Errorf("run %q not found", runID)
 	}
 
-	rootEvent, ok := run.GetRootEventOk()
-	if !ok || rootEvent == nil || rootEvent.GetId() == "" {
-		return fmt.Errorf("run %q has no root event", runID)
-	}
-
+	rootEvent, _ := run.GetRootEventOk()
+	hasRootEvent := rootEvent != nil && rootEvent.GetId() != ""
 	executions := run.GetExecutions()
+	runErrors := run.GetErrors()
 
 	description := map[string]any{
 		"id":         run.GetId(),
@@ -72,8 +70,13 @@ func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID s
 		"createdAt":  formatTimestamp(run.GetCreatedAt()),
 		"updatedAt":  formatTimestamp(run.GetUpdatedAt()),
 		"finishedAt": formatTimestamp(run.GetFinishedAt()),
-		"rootEvent":  rootEvent,
 		"executions": describeExecutionRefs(executions),
+	}
+	if hasRootEvent {
+		description["rootEvent"] = rootEvent
+	}
+	if len(runErrors) > 0 {
+		description["errors"] = runErrors
 	}
 
 	if !ctx.Renderer.IsText() {
@@ -83,21 +86,29 @@ func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID s
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
 		writeAlignedField(writer, "ID", run.GetId())
-		writeAlignedField(writer, "Custom Name", formatRunCustomName(rootEvent.GetCustomName()))
-		writeAlignedField(writer, "Node ID", rootEvent.GetNodeId())
+		if hasRootEvent {
+			writeAlignedField(writer, "Custom Name", formatRunCustomName(rootEvent.GetCustomName()))
+			writeAlignedField(writer, "Node ID", rootEvent.GetNodeId())
+		} else if run.GetNodeId() != "" {
+			writeAlignedField(writer, "Node ID", run.GetNodeId())
+		}
 		writeAlignedField(writer, "State", formatRunState(run.GetState()))
 		writeAlignedField(writer, "Result", formatRunResult(run.GetResult()))
 		writeAlignedField(writer, "Created", formatRelativeTime(run.GetCreatedAt()))
 		writeAlignedField(writer, "Finished", formatRelativeTime(run.GetFinishedAt()))
 		writeAlignedField(writer, "Duration", formatRunDuration(run.GetCreatedAt(), run.GetFinishedAt()))
+		if len(runErrors) > 0 {
+			writeAlignedField(writer, "Errors", strings.Join(runErrors, "; "))
+		}
 
 		if err := writer.Flush(); err != nil {
 			return err
 		}
 
-		_, _ = fmt.Fprintln(stdout)
-		_, _ = fmt.Fprintln(stdout, "Event:")
-		writeEventPayload(stdout, rootEvent.GetData())
+		if hasRootEvent {
+			_, _ = fmt.Fprintln(stdout, "\nEvent:")
+			writeEventPayload(stdout, rootEvent.GetData())
+		}
 
 		_, _ = fmt.Fprintln(stdout)
 		if len(executions) == 0 {

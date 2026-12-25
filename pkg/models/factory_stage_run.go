@@ -13,6 +13,7 @@ import (
 	factorymodel "github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type factoryRunInitiatorKey struct{}
@@ -433,6 +434,9 @@ func factoryRunContext(context FactoryRunContext) *datatypes.JSONType[FactoryRun
 
 func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
 	query := factoryRunScope(tx, filters.FactoryID, filters.WorkspaceHistory || filters.TaskHistory)
+	if filters.WorkspaceHistory && (filters.Status == "" || filters.Status == "all" || filters.Status == "active" || filters.Status == "queued") {
+		query = tx.Model(&CanvasRun{}).Table("(?) AS workflow_runs", tx.Raw(`? UNION ALL ?`, query, queuedStageRuns(tx, filters)))
+	}
 	if filters.LineID != "" {
 		query = query.Where("COALESCE(factory_context->>'lineId', '') IN ('', ?)", filters.LineID)
 	}
@@ -444,7 +448,7 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 	}
 	if filters.WorkOrderID != uuid.Nil {
 		if filters.TaskHistory {
-			query = query.Where("id IN (?)", factoryStageTaskRunTree(tx, filters.FactoryID, filters.WorkOrderID))
+			query = query.Where("factory_context->>'workOrderId' = ? OR id IN (?)", filters.WorkOrderID.String(), factoryStageTaskRunTree(tx, filters.FactoryID, filters.WorkOrderID))
 		} else {
 			query = query.
 				Where("(factory_context->>'workOrderId' = ? OR EXISTS (SELECT 1 FROM factory_work_order_attached_runs a WHERE a.run_id = workflow_runs.id AND a.work_order_id = ?))", filters.WorkOrderID.String(), filters.WorkOrderID).
@@ -476,6 +480,30 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 		query = query.Where("state = ? AND result = ?", CanvasRunStateFinished, map[string]string{"completed": CanvasRunResultPassed, "failed": CanvasRunResultFailed, "cancelled": CanvasRunResultCancelled}[filters.Status])
 	}
 	return query
+}
+
+func queuedStageRuns(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
+	// Project the receipt as a pending run for history only. Admission replaces
+	// the receipt with a persisted run in the same transaction, using the same ID.
+	return tx.Raw(`
+		SELECT receipt.*
+		FROM factory_work_order_queue_items q
+		JOIN factories f ON f.id = q.factory_id AND f.organization_id = q.organization_id
+		JOIN workflows w ON w.id = q.app_id AND w.organization_id = q.organization_id
+		JOIN factory_work_order_line_dispatches d ON d.id = q.line_dispatch_id
+		LEFT JOIN LATERAL (SELECT s AS stage FROM jsonb_array_elements(d.stages) s WHERE s->>'key' = q.stage_key LIMIT 1) stage ON true
+		LEFT JOIN LATERAL (SELECT s AS stage FROM jsonb_array_elements(d.stages) s WHERE s->>'key' = stage.stage->>'agent_display_key' LIMIT 1) display ON true
+		CROSS JOIN LATERAL jsonb_populate_record(NULL::workflow_runs, jsonb_build_object(
+			'id', q.id, 'workflow_id', q.app_id, 'state', CAST(@pending AS text),
+			'created_at', q.created_at AT TIME ZONE 'UTC', 'updated_at', q.created_at AT TIME ZONE 'UTC',
+			'factory_context', jsonb_build_object(
+				'factoryId', q.factory_id, 'workOrderId', q.work_order_id, 'lineId', q.line_id,
+				'automationName', q.step_name, 'trigger', 'Automatic',
+				'stageKey', COALESCE(NULLIF(w.display_column_key, ''), display.stage->>'key', q.stage_key),
+				'stageName', COALESCE(NULLIF(w.display_column_key, ''), display.stage->>'name', stage.stage->>'name', q.stage_key)
+			)
+		)) receipt
+		WHERE q.factory_id = @factory`, sql.Named("factory", filters.FactoryID), sql.Named("pending", CanvasRunStatePending))
 }
 
 func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
@@ -552,14 +580,22 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		JOIN factory_work_orders o ON o.id = e.work_order_id
 		JOIN linked_runs r ON r.id::text = e.data#>>'{run,id}'
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
-		-- Creation and copied promotion references repeat the source-run link above.
-		-- Older promotions did not record attribution, but automation events identify the actor.
+		-- Initial labels, creation, and copied promotion references repeat the source-run link above.
 		AND NOT (
-			o.source_run_id IS NOT DISTINCT FROM r.id AND e.type = @statusUpdated AND (
-				e.data->>'fromState' IS NOT DISTINCT FROM '' OR (
-					e.data->>'fromState' IS NOT DISTINCT FROM @draft AND e.data->>'toState' IS NOT DISTINCT FROM @open
-					AND NOT COALESCE(e.data->>'runAttributed' = 'true', e.data->>'automation' IS NOT NULL)
-				)
+			o.source_run_id IS NOT DISTINCT FROM r.id AND (
+				e.type = @statusUpdated AND (
+					e.data->>'fromState' IS NOT DISTINCT FROM '' OR (
+						e.data->>'fromState' IS NOT DISTINCT FROM @draft AND e.data->>'toState' IS NOT DISTINCT FROM @open
+						AND NOT COALESCE(e.data->>'runAttributed' = 'true', e.data->>'automation' IS NOT NULL)
+					)
+				) OR e.type = @labelsUpdated AND COALESCE(e.data->>'initial' = 'true', (
+					-- For old events, keep an ambiguous first add by the creator direct-only.
+					e.data->'removed' IS NULL AND NOT EXISTS (
+						SELECT 1 FROM factory_work_order_events earlier
+						WHERE earlier.work_order_id = e.work_order_id AND earlier.type = @labelsUpdated
+						AND (earlier.created_at, earlier.id) < (e.created_at, e.id)
+					)
+				))
 			)
 		)
 		UNION ALL
@@ -567,9 +603,7 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
 		JOIN workflows w ON w.id = r.workflow_id
 		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
-		JOIN factory_work_orders o ON o.organization_id = w.organization_id AND o.id = CASE
-			WHEN pg_input_is_valid(e.data#>>'{data,workOrder,id}', 'uuid') THEN (e.data#>>'{data,workOrder,id}')::uuid
-		END
+		JOIN factory_work_orders o ON o.organization_id = w.organization_id AND o.id = @eventTaskID
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
 		AND COALESCE(r.factory_context->>'workOrderId', '') = ''
 		AND e.execution_id IS NULL AND e.data->>'type' = @taskCreated
@@ -586,19 +620,28 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
 	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil),
 		sql.Named("statusUpdated", factorymodel.EventTypeOrderStatusUpdated),
+		sql.Named("labelsUpdated", factorymodel.EventTypeOrderLabelsUpdated),
 		sql.Named("draft", FactoryWorkOrderStateDraft), sql.Named("open", FactoryWorkOrderStateOpen),
+		sql.Named("eventTaskID", recordedTaskUUID(gorm.Expr("e.data#>>'{data,workOrder,id}'"))),
 		sql.Named("taskCreated", workOrderCreatedPayloadType), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
+}
+
+func recordedTaskUUID(candidate clause.Expr) clause.Expr {
+	// PostgreSQL accepts optional braces and hyphens between groups of four hex digits.
+	// Check before casting so malformed JSON is harmless on PostgreSQL 14 as well.
+	const groups = `[0-9a-f]{4}(-?[0-9a-f]{4}){7}`
+	return gorm.Expr("CASE WHEN ? ~* ? THEN (?)::uuid END", candidate, `^(`+groups+`|[{]`+groups+`[}])$`, candidate)
 }
 
 func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
 	// Only the last attempt for each input to a Create Task node counts.
 	return tx.Raw(`
-		SELECT e.run_id, (e.metadata->>?)::uuid AS work_order_id
+		SELECT e.run_id, @taskID AS work_order_id
 		FROM workflow_node_executions e
 		JOIN workflow_runs r ON r.id = e.run_id AND r.workflow_id = e.workflow_id
 		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
-		WHERE e.run_id IN (SELECT id FROM linked_runs) AND e.node_id <> '' AND e.result = ?
-		AND CASE WHEN pg_input_is_valid(e.metadata->>?, 'uuid') THEN (e.metadata->>?)::uuid <> ? ELSE false END
+		WHERE e.run_id IN (SELECT id FROM linked_runs) AND e.node_id <> '' AND e.result = @passed
+		AND @taskID <> @nil
 		AND EXISTS (
 			SELECT 1 FROM jsonb_array_elements(v.nodes) node
 			WHERE node->>'id' = e.node_id AND node#>>'{ref,component,name}' = 'createWorkOrder'
@@ -608,6 +651,6 @@ func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
 			WHERE later.run_id = e.run_id AND later.workflow_id = e.workflow_id AND later.node_id = e.node_id
 			AND later.event_id = e.event_id
 			AND (later.created_at, later.id) > (e.created_at, e.id)
-		)`, CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionResultPassed,
-		CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionExistingTaskIDKey, uuid.Nil)
+		)`, sql.Named("taskID", recordedTaskUUID(gorm.Expr("e.metadata->>?", CanvasNodeExecutionExistingTaskIDKey))),
+		sql.Named("passed", CanvasNodeExecutionResultPassed), sql.Named("nil", uuid.Nil))
 }

@@ -2,15 +2,19 @@ package factories
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	factorymodel "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/datatypes"
@@ -91,9 +95,17 @@ func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
 	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "LINK")
 	require.NoError(t, err)
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	canvas.FactoryID = &workspace.ID
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	event := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
-	first, err := workspace.CreateWorkOrder(db, "First task", "", &r.User, nil, &event.RunID)
+	execution := support.CreateCanvasNodeExecution(t, canvas.ID, "trigger", event.ID, event.ID)
+	firstTask, created, err := contexts.NewFactoryContext(db, canvas, execution).CreateWorkOrder(core.WorkOrderParams{
+		Title: "First task", Labels: []string{"review"},
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	first, err := workspace.FindWorkOrder(db, uuid.MustParse(firstTask.ID))
 	require.NoError(t, err)
 	second, err := workspace.CreateWorkOrder(db, "Second task", "", &r.User, nil, &event.RunID)
 	require.NoError(t, err)
@@ -165,6 +177,15 @@ func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
 	}, StageRunReadAccess{Tasks: true})
 	require.NoError(t, err)
 	require.Equal(t, []string{second.ID.String()}, response.GetTrace().GetTaskIds())
+
+	// A standalone label change from the creator really does link descendants.
+	_, err = first.UpdateLabels(db, []string{"triage"}, nil, models.TaskLabelActor{RunID: creator.ID, CanvasID: canvas.ID})
+	require.NoError(t, err)
+	response, err = DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+		FactoryId: workspace.ID.String(), RunId: unlinked.ID.String(), IncludeTrace: true,
+	}, StageRunReadAccess{Tasks: true})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{first.ID.String(), second.ID.String()}, response.GetTrace().GetTaskIds())
 }
 
 func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *testing.T) {
@@ -187,36 +208,38 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 	emit := func() *models.CanvasEvent {
 		return support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	}
-	duplicate, retried, commented, statusUpdated := emit(), emit(), emit(), emit()
-	emitTaskEvent := func(nodeID string, taskID uuid.UUID) *models.CanvasEvent {
+	duplicate, retried, commented, statusUpdated, malformed := emit(), emit(), emit(), emit(), emit()
+	emitTaskEvent := func(nodeID, taskID string) *models.CanvasEvent {
 		event := support.EmitCanvasEventForNodeWithData(t, canvas.ID, nodeID, "default", nil, map[string]any{
 			"type": "workOrder.created",
-			"data": map[string]any{"workOrder": map[string]any{"id": taskID.String()}},
+			"data": map[string]any{"workOrder": map[string]any{"id": taskID}},
 		})
 		require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", event.RunID).Update("factory_context", nil).Error)
 		return event
 	}
-	legacy := emitTaskEvent("on-task", order.ID)
-	legacyComponent := emitTaskEvent("legacy-on-task", order.ID)
-	conflictingRef := emitTaskEvent("not-on-task", order.ID)
-	unrelated := emitTaskEvent("trigger", order.ID)
+	legacy := emitTaskEvent("on-task", "{"+strings.ToUpper(strings.ReplaceAll(order.ID.String(), "-", ""))+"}")
+	legacyComponent := emitTaskEvent("legacy-on-task", order.ID.String())
+	conflictingRef := emitTaskEvent("not-on-task", order.ID.String())
+	unrelated := emitTaskEvent("trigger", order.ID.String())
+	malformedEvent := emitTaskEvent("on-task", order.ID.String()+"-")
 	otherWorkspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "OTHR")
 	require.NoError(t, err)
 	foreignTask, err := otherWorkspace.CreateWorkOrder(db, "Other workspace task", "", &r.User, nil, nil)
 	require.NoError(t, err)
-	foreignEvent := emitTaskEvent("on-task", foreignTask.ID)
-	recordDecision := func(rootEvent, incomingEvent *models.CanvasEvent, taskID uuid.UUID) {
+	foreignEvent := emitTaskEvent("on-task", foreignTask.ID.String())
+	recordDecision := func(rootEvent, incomingEvent *models.CanvasEvent, taskID string) {
 		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "create", rootEvent.ID, incomingEvent.ID)
 		require.NoError(t, db.Model(execution).Updates(map[string]any{
 			"state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
-			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: taskID.String()}),
+			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: taskID}),
 		}).Error)
 	}
 	independentInput := &models.CanvasEvent{WorkflowID: canvas.ID, NodeID: "trigger", Channel: "default", RunID: duplicate.RunID, State: models.CanvasEventStatePending}
 	require.NoError(t, db.Create(independentInput).Error)
-	recordDecision(duplicate, duplicate, order.ID)
-	recordDecision(duplicate, independentInput, other.ID)
-	recordDecision(retried, retried, order.ID)
+	recordDecision(duplicate, duplicate, strings.ToUpper(order.ID.String()))
+	recordDecision(duplicate, independentInput, other.ID.String())
+	recordDecision(retried, retried, order.ID.String())
+	recordDecision(malformed, malformed, order.ID.String()+"-")
 	later := support.CreateCanvasNodeExecution(t, canvas.ID, "create", retried.ID, retried.ID)
 	require.NoError(t, db.Model(later).Update("created_at", time.Now().Add(time.Minute)).Error)
 	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{
@@ -264,6 +287,8 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 		{conflictingRef.RunID, nil},
 		{unrelated.RunID, nil},
 		{foreignEvent.RunID, nil},
+		{malformed.RunID, nil},
+		{malformedEvent.RunID, nil},
 	} {
 		response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
 			FactoryId: workspace.ID.String(), RunId: trace.runID.String(), IncludeTrace: true,

@@ -546,6 +546,28 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, factory.ID.String(), queued.GetTrace().GetWorkspaceId())
 	require.Equal(t, []string{queuedOrder.ID.String()}, queued.GetTrace().GetTaskIds())
 	require.Empty(t, queued.GetTrace().GetAttempts())
+	history := &pb.ListFactoryStageRunsRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: queuedOrder.ID.String(), WorkspaceHistory: true, TaskHistory: true,
+		AutomationId: created.ID.String(), StageKey: stageKey, Status: "queued", Limit: 1,
+	}
+	assertReceipt := func() {
+		t.Helper()
+		page, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, page.GetTotalCount())
+		require.Empty(t, page.GetNextCursor())
+		require.Len(t, page.GetRuns(), 1)
+		require.Equal(t, queuedResponse.QueueItemId, page.Runs[0].GetRun().GetId())
+		require.Equal(t, "queued", page.Runs[0].GetStatus())
+	}
+	assertReceipt()
+	history.Status = "active"
+	assertReceipt()
+	history.Before = queued.GetTrace().GetQueuedAt()
+	page, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+	require.NoError(t, err)
+	require.Empty(t, page.GetRuns())
+	history.Status, history.Before = "queued", nil
 	_, err = DescribeFactoryStageRun(ctx, r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
 		FactoryId: foreignFactory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true,
 	}, StageRunReadAccess{})
@@ -563,6 +585,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Empty(t, admitted.GetQueuedAutomationId())
 	require.Equal(t, queuedResponse.QueueItemId, admitted.GetRun().GetRun().GetId())
 	require.Equal(t, queuedOrder.ID.String(), admitted.GetRun().GetWorkOrderId())
+	assertReceipt()
 }
 
 func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {

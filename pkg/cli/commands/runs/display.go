@@ -18,8 +18,12 @@ func formatRunCustomName(customName string) string {
 
 func formatRunState(state openapi_client.CanvasesCanvasRunState) string {
 	switch state {
+	case openapi_client.CANVASESCANVASRUNSTATE_STATE_PENDING:
+		return "Pending"
 	case openapi_client.CANVASESCANVASRUNSTATE_STATE_STARTED:
 		return "Started"
+	case openapi_client.CANVASESCANVASRUNSTATE_STATE_CANCELLING:
+		return "Cancelling"
 	case openapi_client.CANVASESCANVASRUNSTATE_STATE_FINISHED:
 		return "Finished"
 	default:
