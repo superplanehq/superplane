@@ -128,8 +128,8 @@ stages:
               - reversibility
             publish_pr_check: false
             publish_results: true
-            results_body: false
-            results_comment: true
+            results_body: true
+            results_comment: false
       - id: review-pull-request
         name: Review pull request
         uses: automations/review-pull-request.yaml
