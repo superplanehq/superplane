@@ -312,6 +312,7 @@ func TestSwitchFactoryModelSourceChecksProposedSubscriptionOwnerModels(t *testin
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "hosted::openrouter::openai/gpt-6.2-sol")
 	require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
 	proposed := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: support.RandomName("owner")}
@@ -700,11 +701,47 @@ func Test__SwitchFactoryModelSource__CustomProviderRequiresTokenWhenURLChanges(t
 	assert.NotEqual(t, keptKey, saved.Configuration.Data()["apiKey"])
 }
 
+func TestSwitchFactoryModelSourceRejectsClaudeAndCodexBeforeFirstApplyWithHostedDefault(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	support.SetHostedDefaultModel(t, "sonnet")
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	awaiting, harness := true, models.FactoryOnboardingAgentHarnessSuperPlane
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		AwaitingFirstApply: &awaiting,
+		AgentHarness:       &harness,
+	}))
+	connectClaudeForTest(t, db, orgID, r.User)
+	codex, err := models.CreateCodexConnection(db, orgID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(codex).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle"),
+	}).Error)
+
+	for _, source := range []string{modelSourceClaudeSubscription, modelSourceSubscription} {
+		t.Run(source, func(t *testing.T) {
+			_, err := SwitchFactoryModelSource(ctx, r.Registry, orgID.String(), &pb.SwitchFactoryModelSourceRequest{
+				Id: factory.ID.String(), Source: source, DefaultOwnerId: r.User.String(),
+			})
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Choose hosted models or an API key")
+			saved, err := models.FindFactory(db, orgID, factory.ID)
+			require.NoError(t, err)
+			assert.Empty(t, saved.SubscriptionProvider())
+			assert.Equal(t, harness, saved.OnboardingConfigValue().AgentHarness)
+		})
+	}
+}
+
 func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedReturn(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	ctx := onboardingContext(r)
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", r.User.String())
@@ -743,6 +780,7 @@ func TestSubscriptionSwitchReplacesAllIntakeDefaultsAtomically(t *testing.T) {
 	ctx := onboardingContext(r)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	makeMember := func(connected bool) uuid.UUID {
 		t.Helper()
