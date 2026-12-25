@@ -135,9 +135,13 @@ func (c *FactoryCodexConnection) Reserved() bool {
 	return c != nil && c.LoginLease != nil
 }
 
+func (c *FactoryCodexConnection) HasUsableCredentials() bool {
+	return c.Status == CodexConnectionStatusReady && c.RevocationPendingAt == nil && c.CredentialVersion > 0 && len(c.BundleCiphertext) > 0
+}
+
 // AvailableSubscriptionModels returns the native catalog of a ready connection.
 func (c *FactoryCodexConnection) AvailableSubscriptionModels() []string {
-	if c.Status != CodexConnectionStatusReady || c.RevocationPendingAt != nil || c.CredentialVersion < 1 || len(c.BundleCiphertext) == 0 {
+	if !c.HasUsableCredentials() {
 		return nil
 	}
 	models := make([]string, 0, len(c.AvailableModels))
