@@ -161,7 +161,7 @@ func (filters FactoryHealthFailureFilter) pageRunsSQL() string {
 	if len(filters.OwnerIDs) > 0 {
 		query += ` WHERE (
 			SELECT COALESCE(bool_or(u.id::text = ANY(CAST(@owners AS text[]))), 'unassigned' = ANY(CAST(@owners AS text[])))
-			` + metricTaskAssigneesSQL + `
+			` + metricTaskAssigneesFromSQL + metricTaskAssigneesWhereSQL + `
 		)`
 	}
 	return query + page

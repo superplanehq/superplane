@@ -59,6 +59,9 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: task.ID, StageKey: "test", CreatedAt: from}).Error)
 	// A second attachment must not duplicate charges or take precedence over the first.
 	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: attached, WorkOrderID: withoutSpend.ID, StageKey: "test", CreatedAt: from.Add(time.Minute)}).Error)
+	attachedChild := child
+	attachedChild.ID, attachedChild.ParentRunID = uuid.New(), &attached
+	require.NoError(t, db.Create(&attachedChild).Error)
 	_, err = other.CreateWorkOrder(db, "Unrelated", "", &user, nil, nil)
 	require.NoError(t, err)
 	originalName := canvas.Name
@@ -86,6 +89,8 @@ func TestFactoryLoadSpend(t *testing.T) {
 	charge(f.ID, child.ID, &task.ID, from, UsageKindCompute, 4)
 	charge(f.ID, attached, nil, from.Add(-time.Minute), UsageKindModel, 10)
 	charge(f.ID, attached, nil, from.Add(time.Hour), UsageKindModel, 20)
+	charge(f.ID, attachedChild.ID, nil, from.Add(-time.Minute), UsageKindModel, 40)
+	charge(f.ID, attachedChild.ID, nil, from.Add(time.Hour), UsageKindModel, 50)
 	charge(f.ID, attached, &withoutSpend.ID, from.Add(-time.Minute), UsageKindModel, 30)
 	// A cancelled run can incur charges without a pass or fail result.
 	charge(f.ID, cancelled, &task.ID, from.Add(time.Hour), UsageKindCompute, 8)
@@ -108,7 +113,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.Equal(t, &task.ID, report.Runs[3].TaskID)
 	day := from.Format(time.DateOnly)
 	require.ElementsMatch(t, []FactorySpendUsage{
-		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 141},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 191},
 		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
 		{Date: day, ComputeMicros: 5},
 	}, report.Usage)
@@ -126,7 +131,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 		require.Equal(t, user, row.Owners[1].ID)
 		require.Equal(t, "Dependabot alerts", row.Source)
 		require.Equal(t, []string{"Security", "Tests"}, row.Labels)
-		require.EqualValues(t, 355, row.OpeningMicros)
+		require.EqualValues(t, 395, row.OpeningMicros)
 	}
 
 	hidden, err := f.LoadSpend(db, from, until, false)
@@ -136,20 +141,24 @@ func TestFactoryLoadSpend(t *testing.T) {
 	}
 
 	// Retention removes the run and its attachments, but keeps the ledger.
+	_, err = attachedChild.DeleteChain(db)
+	require.NoError(t, err)
 	retired := CanvasRun{ID: attached}
 	_, err = retired.DeleteChain(db)
 	require.NoError(t, err)
+	require.NoError(t, db.Unscoped().Model(canvas).UpdateColumn("deleted_at", from.Add(-time.Minute)).Error)
 	retained, err := f.LoadSpend(db, from, until, false)
 	require.NoError(t, err)
+	require.Equal(t, originalName+" (deleted)", retained.Automations[canvas.ID])
 	for _, row := range retained.Tasks {
 		if row.ID == task.ID {
-			require.EqualValues(t, 355, row.OpeningMicros)
+			require.EqualValues(t, 395, row.OpeningMicros)
 		} else {
 			require.EqualValues(t, 30, row.OpeningMicros)
 		}
 	}
 	require.Len(t, retained.Tasks, 2)
-	require.Contains(t, retained.Usage, FactorySpendUsage{Date: day, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 20})
+	require.ElementsMatch(t, report.Usage, retained.Usage)
 }
 
 func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {

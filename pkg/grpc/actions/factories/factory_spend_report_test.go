@@ -78,7 +78,8 @@ func TestFactorySpendReportFilters(t *testing.T) {
 	owner, other := uuid.New(), uuid.New()
 	selected, ignored := uuid.New(), uuid.New()
 	data := &models.FactorySpendData{
-		Automations: map[uuid.UUID]string{selected: "Fix", ignored: "Check"},
+		// Cleanup can remove the name while the ledger keeps the automation ID.
+		Automations: map[uuid.UUID]string{ignored: "Check"},
 		Tasks: []models.FactorySpendTask{
 			{ID: first, CreatedAt: start, Owners: []models.FactoryMetricOwner{{ID: owner, Name: "Lee"}}, Labels: []string{"bug"}},
 			{ID: second, CreatedAt: start, Labels: []string{"security"}},
@@ -111,6 +112,7 @@ func TestFactorySpendReportFilters(t *testing.T) {
 	require.Len(t, report.Current.Automations, 1)
 	row := report.Current.Automations[0]
 	assert.Equal(t, selected.String(), row.Id)
+	assert.Equal(t, "Deleted automation", row.Name)
 	assert.Equal(t, []int64{2}, row.DailyMicros)
 	assert.Equal(t, int32(1), row.FinishedRuns)
 	assert.Equal(t, int32(1), row.FailedRuns)

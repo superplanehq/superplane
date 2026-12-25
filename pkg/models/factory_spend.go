@@ -79,7 +79,13 @@ func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bo
 		return nil, fmt.Errorf("read workspace spend tasks: %w", err)
 	}
 	data.Tasks = tasks
-	data.Automations, err = f.metricAutomations(tx, from)
+	chargedAutomations := make(map[uuid.UUID]struct{})
+	for _, usage := range data.Usage {
+		if usage.AutomationID != uuid.Nil {
+			chargedAutomations[usage.AutomationID] = struct{}{}
+		}
+	}
+	data.Automations, err = f.metricAutomations(tx, from, slices.Collect(maps.Keys(chargedAutomations))...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,15 +122,16 @@ func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[stri
 const metricAutomationNameSQL = `CASE WHEN w.deleted_at IS NULL THEN w.name
 		ELSE regexp_replace(w.name, ' [(]deleted-[0-9]+[)]$', ' (deleted)') END`
 
-func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time) (map[uuid.UUID]string, error) {
+func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time, charged ...uuid.UUID) (map[uuid.UUID]string, error) {
 	var automations []struct {
 		ID   uuid.UUID
 		Name string
 	}
-	// Keep historical names when an automation was deleted during the period.
+	// Keep names for deleted automations that still have charges in the period.
 	err := tx.Table("workflows w").Select("id, "+metricAutomationNameSQL+" AS name").
 		Where("organization_id = ? AND factory_id = ?", f.OrganizationID, f.ID).
-		Where("deleted_at IS NULL OR deleted_at >= ?", from.UTC()).Scan(&automations).Error
+		Where("deleted_at IS NULL OR deleted_at >= ? OR id = ANY(CAST(? AS uuid[]))", from.UTC(), pq.Array(charged)).
+		Scan(&automations).Error
 	if err != nil {
 		return nil, fmt.Errorf("read workspace automations: %w", err)
 	}
@@ -139,9 +146,22 @@ func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time) (map[uuid.UUID]
 // and assignees. A missing run must not remove a charge from the total.
 // Only unmatched children need the nearest workspace ancestor, as in resolveUsageScope.
 const factorySpendUsageSQL = `
-WITH attached_tasks AS (` + metricAttachedTasksSQL + `)
-SELECT to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
-	COALESCE(w.id, (
+SELECT to_char(scope.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+	` + spendUsageAutomationSQL + ` AS automation_id, ` + spendUsageTaskSQL + ` AS task_id,
+	CASE WHEN scope.usage_kind = @model THEN scope.model ELSE '' END AS model,
+	SUM(CASE WHEN scope.usage_kind = @model THEN scope.cost_micros ELSE 0 END) AS model_micros,
+	SUM(CASE WHEN scope.usage_kind = @compute THEN scope.cost_micros ELSE 0 END) AS compute_micros
+FROM workspace_usage_events scope
+LEFT JOIN workflow_runs r ON r.id = scope.canvas_run_id
+WHERE scope.organization_id = @organization AND scope.factory_id = @workspace
+	AND scope.occurred_at >= @start AND scope.occurred_at < @end
+GROUP BY 1, 2, 3, 4
+`
+
+const spendUsageAutomationSQL = `COALESCE(scope.automation_id, (
+		SELECT w.id FROM workflows w WHERE w.id = r.workflow_id
+			AND w.organization_id = scope.organization_id AND w.factory_id = scope.factory_id
+	), CASE WHEN r.parent_run_id IS NOT NULL THEN (
 		WITH RECURSIVE ancestors AS (
 			SELECT p.workflow_id, p.parent_run_id, 1 AS depth
 			FROM workflow_runs p WHERE p.id = r.parent_run_id
@@ -151,24 +171,16 @@ SELECT to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
 			WHERE a.depth < @maxDepth
 		)
 		SELECT parent.id FROM ancestors a JOIN workflows parent ON parent.id = a.workflow_id
-		WHERE parent.organization_id = @organization AND parent.factory_id = @workspace
+		WHERE parent.organization_id = scope.organization_id AND parent.factory_id = scope.factory_id
 		ORDER BY a.depth LIMIT 1
-	)) AS automation_id, COALESCE(e.work_order_id, attached.work_order_id) AS task_id,
-	CASE WHEN e.usage_kind = @model THEN e.model ELSE '' END AS model,
-	SUM(CASE WHEN e.usage_kind = @model THEN e.cost_micros ELSE 0 END) AS model_micros,
-	SUM(CASE WHEN e.usage_kind = @compute THEN e.cost_micros ELSE 0 END) AS compute_micros
-FROM workspace_usage_events e
-LEFT JOIN workflow_runs r ON r.id = e.canvas_run_id
-LEFT JOIN workflows w ON w.id = r.workflow_id
-	AND w.organization_id = e.organization_id AND w.factory_id = e.factory_id
-LEFT JOIN attached_tasks attached ON attached.run_id = e.canvas_run_id AND e.work_order_id IS NULL
-WHERE e.organization_id = @organization AND e.factory_id = @workspace
-	AND e.occurred_at >= @start AND e.occurred_at < @end
-GROUP BY 1, 2, 3, 4
-`
+	) END)`
 
-// Use the same deterministic attachment for run counts and ledger charges.
-const metricAttachedTasksSQL = metricAttachmentCandidatesSQL + metricAttachmentOrderSQL
+const spendUsageTaskSQL = `COALESCE(scope.work_order_id, (
+	SELECT a.work_order_id ` + workOrderAttachmentFromSQL + `
+	WHERE a.run_id = r.id AND o.organization_id = scope.organization_id AND o.factory_id = scope.factory_id
+	ORDER BY ` + firstWorkOrderAttachmentSQL + ` LIMIT 1
+), CASE WHEN r.parent_run_id IS NOT NULL THEN (` + metricAncestorTaskSQL + `) END)
+`
 
 const metricAttachmentCandidatesSQL = `
 	SELECT DISTINCT ON (a.run_id) a.run_id, a.work_order_id
@@ -220,7 +232,7 @@ const factoryMetricRunAttributionSQL = `
 SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed AS failed,
 	r.created_at AS started_at, r.result, x.failure_reason,
 	COALESCE(
-		x.work_order_id, c.work_order_id, NULLIF(r.task, '')::uuid, pr.work_order_id, ref.work_order_id,
+		x.work_order_id, initiating.id, c.work_order_id, pr.work_order_id, ref.work_order_id,
 		(SELECT o.id FROM factory_work_orders o
 		 WHERE o.source_run_id = r.id AND o.factory_id = @workspace AND o.organization_id = @organization
 		 ORDER BY o.created_at, o.id LIMIT 1),
@@ -228,7 +240,10 @@ SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed A
 		CASE WHEN r.parent_run_id IS NOT NULL THEN (` + metricAncestorTaskSQL + `) END
 	) AS task_id
 FROM finished r
+CROSS JOIN (SELECT CAST(@organization AS uuid) AS organization_id, CAST(@workspace AS uuid) AS factory_id) scope
 LEFT JOIN executions x ON x.run_id = r.id
+LEFT JOIN factory_work_orders initiating ON initiating.id = CASE WHEN pg_input_is_valid(r.task, 'uuid') THEN r.task::uuid END
+	AND initiating.organization_id = scope.organization_id AND initiating.factory_id = scope.factory_id
 LEFT JOIN charged c ON c.canvas_run_id = r.id
 LEFT JOIN pull_request_tasks pr ON pr.run_id = r.id
 LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
@@ -261,12 +276,12 @@ JOIN LATERAL (
 	SELECT s.draft_work_order_id, 4 FROM factory_planning_sessions s WHERE s.canvas_run_id = ancestor.id
 	UNION ALL (
 		SELECT a.work_order_id, 5 ` + workOrderAttachmentFromSQL + `
-		WHERE a.run_id = ancestor.id AND o.organization_id = @organization AND o.factory_id = @workspace
+		WHERE a.run_id = ancestor.id AND o.organization_id = scope.organization_id AND o.factory_id = scope.factory_id
 		ORDER BY ` + firstWorkOrderAttachmentSQL + ` LIMIT 1
 	)
 ) link ON TRUE
 JOIN factory_work_orders o ON o.id = link.work_order_id
-WHERE o.organization_id = @organization AND o.factory_id = @workspace
+WHERE o.organization_id = scope.organization_id AND o.factory_id = scope.factory_id
 ORDER BY link.priority, ancestor.depth, o.created_at, o.id LIMIT 1
 `
 
@@ -314,15 +329,21 @@ const metricTaskLabelsSQL = `
 		WHERE m.work_order_id = t.id AND m.factory_id = @workspace
 	) END AS labels`
 
-const metricTaskAssigneesSQL = `
+const metricTaskAssigneesFromSQL = `
 	FROM factory_work_order_assignees a
-	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization AND u.deleted_at IS NULL
-	WHERE a.work_order_id = t.id`
+	JOIN users u ON u.id = a.user_id AND u.organization_id = @organization`
+
+const metricTaskAssigneesWhereSQL = ` WHERE a.work_order_id = t.id`
 
 const metricTaskOwnersSQL = `(
-	SELECT json_agg(json_build_object('ID', u.id, 'Name', COALESCE(NULLIF(u.name, ''), u.email))
+	SELECT json_agg(json_build_object('ID', u.id, 'Name',
+		CASE WHEN account.deleted_at IS NOT NULL THEN COALESCE(NULLIF(btrim(u.name), ''), 'Unknown member') || ' (deleted user)'
+			WHEN u.deleted_at IS NOT NULL THEN COALESCE(NULLIF(btrim(u.name), ''), 'Unknown member') || ' (former member)'
+			ELSE COALESCE(NULLIF(u.name, ''), u.email) END)
 		ORDER BY a.created_at, a.user_id)
-	` + metricTaskAssigneesSQL + `
+	` + metricTaskAssigneesFromSQL + `
+	LEFT JOIN accounts account ON account.id = u.account_id
+	` + metricTaskAssigneesWhereSQL + `
 ) AS owners`
 
 const metricTaskFieldsSQL = `
@@ -340,7 +361,7 @@ LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace 
 // Read the last transition as of the cutoff. A later edit of a closed
 // task must not extend its lifetime.
 const factorySpendTasksSQL = `
-WITH attached_tasks AS (` + metricAttachedTasksSQL + `), tasks AS (
+WITH tasks AS (
 	SELECT o.id, o.created_at, o.source_run_id, o.origin_url, o.mcp_client_name, o.labels_revision,
 		linked.id IS NOT NULL AS linked,
 		CASE WHEN status.events = 0 AND o.state = @closed AND o.updated_at < @end THEN o.updated_at
@@ -371,13 +392,13 @@ SELECT ` + metricTaskFieldsSQL + `, t.closed_at, t.closed_gaps,
 	), 0) + COALESCE(attached_cost.cost_micros, 0) AS opening_micros
 FROM tasks t
 LEFT JOIN (
-	SELECT attached.work_order_id, SUM(e.cost_micros) AS cost_micros
-	FROM workspace_usage_events e
-	JOIN attached_tasks attached ON attached.run_id = e.canvas_run_id
-	WHERE e.organization_id = @organization AND e.factory_id = @workspace
-		AND e.occurred_at < @start AND e.work_order_id IS NULL
-	GROUP BY attached.work_order_id
-) attached_cost ON attached_cost.work_order_id = t.id
+	SELECT ` + spendUsageTaskSQL + ` AS task_id, SUM(scope.cost_micros) AS cost_micros
+	FROM workspace_usage_events scope
+	JOIN workflow_runs r ON r.id = scope.canvas_run_id
+	WHERE scope.organization_id = @organization AND scope.factory_id = @workspace
+		AND scope.occurred_at < @start AND scope.work_order_id IS NULL
+	GROUP BY 1
+) attached_cost ON attached_cost.task_id = t.id
 ` + metricTaskJoinsSQL + `
 WHERE t.linked OR (t.created_at < @end AND (t.closed_at IS NULL OR t.closed_at >= @start))
 `

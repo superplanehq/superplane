@@ -356,6 +356,10 @@ func LockCanvasRun(db *gorm.DB, workflowID, runID uuid.UUID) (*CanvasRun, error)
 func (r *CanvasRun) DeleteChain(db *gorm.DB) (*RunDeletionSummary, error) {
 	summary := &RunDeletionSummary{}
 
+	if err := preserveRunUsageAttribution(db, r.ID); err != nil {
+		return nil, fmt.Errorf("preserve run usage attribution: %w", err)
+	}
+
 	// In-flight factory steps would stay pending/running after run_id is
 	// set to NULL and hold a parallelism slot forever. Finish those as
 	// cancelled first. Finished history rows stay; the FK SET NULL keeps
@@ -420,10 +424,6 @@ func (r *CanvasRun) DeleteChain(db *gorm.DB) (*RunDeletionSummary, error) {
 
 	if _, err := deleteRows(db, &FactoryPullRequestRun{}, "run_id = ?", r.ID); err != nil {
 		return nil, err
-	}
-
-	if err := preserveAttachedRunUsage(db, r.ID); err != nil {
-		return nil, fmt.Errorf("preserve attached run usage: %w", err)
 	}
 
 	count, err = deleteRows(db, &CanvasRun{}, "id = ?", r.ID)

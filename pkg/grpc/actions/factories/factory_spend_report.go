@@ -58,7 +58,11 @@ func newMetricChoices(names map[uuid.UUID]string) metricChoices {
 func (choices metricChoices) addAutomation(id uuid.UUID) {
 	key := id.String()
 	if _, known := choices.automations[key]; !known {
-		choices.automations[key] = "Unknown automation"
+		if id == uuid.Nil {
+			choices.automations[key] = "Unknown automation"
+			return
+		}
+		choices.automations[key] = "Deleted automation"
 	}
 }
 

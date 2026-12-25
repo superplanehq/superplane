@@ -1,10 +1,12 @@
 package models
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -184,6 +186,64 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, page)
 	})
+}
+
+func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "health-initiator")
+	former := createOrgUser(t, org.ID, "former")
+	task, err := f.CreateWorkOrder(db, "Initiating task", "", &user, []uuid.UUID{former.ID}, nil)
+	require.NoError(t, err)
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	run := CanvasRun{
+		ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+		State: CanvasRunStateFinished, Result: CanvasRunResultFailed, FinishedAt: &now,
+		FactoryContext: factoryRunContext(FactoryRunContext{FactoryID: f.ID.String(), WorkOrderID: task.ID.String()}),
+	}
+	require.NoError(t, db.Create(&run).Error)
+	followUp, err := f.CreateWorkOrder(db, "Follow-up task", "", &user, nil, &run.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&WorkspaceUsageEvent{
+		ID: uuid.New(), OrganizationID: org.ID, FactoryID: &f.ID, WorkOrderID: &followUp.ID,
+		CanvasRunID: run.ID, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+		UsageKind: UsageKindModel, CostMicros: 50, OccurredAt: now, Model: "gpt-5",
+	}).Error)
+	from, until := now.Add(-time.Hour), now.Add(time.Hour)
+	report, err := f.LoadHealth(db, from, until, false)
+	require.NoError(t, err)
+	require.Len(t, report.Runs, 1)
+	assert.Equal(t, &task.ID, report.Runs[0].TaskID)
+
+	require.NoError(t, former.SoftDelete(db, now, ""))
+	spend, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	index := slices.IndexFunc(spend.Tasks, func(row FactorySpendTask) bool { return row.ID == task.ID })
+	require.NotEqual(t, -1, index)
+	require.Equal(t, []FactoryMetricOwner{{ID: former.ID, Name: former.Name + " (former member)"}}, spend.Tasks[index].Owners)
+	filters := FactoryHealthFailureFilter{Now: until, Limit: 10, OwnerIDs: []string{former.ID.String()}}
+	page, err := f.ListHealthFailures(db, from, until, filters)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, f.WorkOrderKey(task.Number), page[0].TaskKey)
+	filters.OwnerIDs = []string{"unassigned"}
+	page, err = f.ListHealthFailures(db, from, until, filters)
+	require.NoError(t, err)
+	require.Empty(t, page)
+
+	other, err := CreateFactory(db, org.ID, "Another workspace", "", "")
+	require.NoError(t, err)
+	foreignTask, err := other.CreateWorkOrder(db, "Unrelated task", "", &user, nil, nil)
+	require.NoError(t, err)
+	for _, taskID := range []string{"invalid", foreignTask.ID.String()} {
+		runContext := factoryRunContext(FactoryRunContext{FactoryID: f.ID.String(), WorkOrderID: taskID})
+		require.NoError(t, db.Model(&run).UpdateColumn("factory_context", runContext).Error)
+		report, err := f.LoadHealth(db, from, until, false)
+		require.NoError(t, err)
+		require.Len(t, report.Runs, 1)
+		require.Equal(t, &followUp.ID, report.Runs[0].TaskID)
+	}
 }
 
 func TestFactoryLoadHealthFailureReasons(t *testing.T) {
