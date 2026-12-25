@@ -149,7 +149,12 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	explicitHost := mostSpecificHost(explicit.host, host)
 	envHostname := strings.TrimSpace(os.Getenv(envHost))
 	if environment.host != "" && envHostname != "" && !compatibleHosts(envHostname, environment.host) {
-		environment = workspaceTarget{}
+		if credentialID == "" && (explicitHost == "" ||
+			(compatibleHosts(explicitHost, envHostname) && compatibleHosts(explicitHost, environment.host))) {
+			return commandTarget{}, errors.New("SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE; pass a full installation URL with --hostname or --workspace")
+		}
+		// An explicit installation or credential takes precedence over SUPERPLANE_HOST.
+		envHostname = ""
 	}
 	environmentHost := mostSpecificHost(environment.host, envHostname)
 	environmentURL := normalizeBaseURL(os.Getenv(EnvURL))
@@ -221,7 +226,17 @@ func usesEnvironmentWorkspace(ctx core.CommandContext) bool {
 	}
 	// Workspace history treats --automation as a filter, not as the target.
 	parent := ctx.Cmd.Parent()
-	return parent != nil && parent.Name() == "runs" && ctx.Cmd.Name() == "list" && runs.ListUsesWorkspaceFlags(ctx.Cmd)
+	if parent == nil || parent.Name() != "runs" {
+		return false
+	}
+	switch ctx.Cmd.Name() {
+	case "list":
+		return runs.ListUsesWorkspaceFlags(ctx.Cmd)
+	case "describe":
+		return runs.DescribeUsesWorkspaceFlags(ctx.Cmd)
+	default:
+		return false
+	}
 }
 
 func flagTarget(ctx core.CommandContext, name string) string {
@@ -356,8 +371,9 @@ func (target commandTarget) configure(ctx *core.CommandContext) error {
 }
 
 func clientForContext(selected ConfigContext) (*openapi_client.APIClient, error) {
-	config := clientConfigForURL(selected.URL)
-	if selected.credentialType() == deviceCredential {
+	deviceSession := selected.credentialType() == deviceCredential
+	config := clientConfigForURL(selected.URL, !deviceSession)
+	if deviceSession {
 		config.credential = &selected
 		config.OrganizationID = selected.OrganizationID
 	} else {
