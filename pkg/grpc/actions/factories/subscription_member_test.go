@@ -18,7 +18,49 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/datatypes"
 )
+
+func TestAssigningSubscriptionDraftSchedulesItsFirstPlanningRun(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: new(true)}))
+	require.True(t, workspace.PlanningEnabled)
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+	}).Error)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: models.FactoryAppBacklogTriggerID, Type: models.NodeTypeTrigger,
+		Ref:      datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "onWorkOrder"}}),
+		Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 1)),
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	orgID, workspaceID := r.Organization.ID.String(), workspace.ID.String()
+	created, err := CreateWorkOrder(ctx, orgID, &pb.CreateWorkOrderRequest{FactoryId: workspaceID, Title: "Plan this task", Unassigned: true})
+	require.NoError(t, err)
+	request := &pb.GetWorkOrderConversationRequest{FactoryId: workspaceID, OrderId: created.Order.Id}
+	view, err := GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.False(t, view.GetAwaitingPlanningSession())
+
+	assignment := &pb.UpdateWorkOrderAssigneesRequest{FactoryId: workspaceID, OrderId: created.Order.Id, AssigneeIds: []string{r.User.String()}}
+	for range 2 {
+		_, err = UpdateWorkOrderAssignees(ctx, orgID, assignment)
+		require.NoError(t, err)
+	}
+	view, err = GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.True(t, view.GetAwaitingPlanningSession())
+	events, err := models.ListCanvasEvents(db, canvas.ID, models.FactoryAppBacklogTriggerID, 10, nil)
+	require.NoError(t, err)
+	assert.Len(t, events, 1, "repeating an assignment must not start a second planning run")
+}
 
 func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	r := support.Setup(t)
@@ -84,6 +126,16 @@ func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {
 	app := createLineAppWithRunner(t, r, f.ID, runnerCodex, "subscription", "owner-model")
 	_, err = f.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"}})
 	require.NoError(t, err)
+	prospective, err := ListFactoryLineRunnerModels(ownerContext, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: f.ID.String(), LineName: "ship", OrderId: unassignedTask.Order.Id,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner-model"}, codexLineModelIDs(prospective.Models))
+	stillUnassigned, err := f.FindWorkOrder(db, uuid.MustParse(unassignedTask.Order.Id))
+	require.NoError(t, err)
+	owners, err := stillUnassigned.ListAssignees(db)
+	require.NoError(t, err)
+	assert.Empty(t, owners)
 	filled, err := DispatchWorkOrder(ownerContext, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
 		FactoryId: f.ID.String(), OrderId: unassignedTask.Order.Id, LineName: "ship", Model: "owner-model",
 	})
