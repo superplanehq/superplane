@@ -33,6 +33,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 		{"Bitbucket handoff", false, 1, "\r", "Bitbucket"},
 		{"resume Bitbucket handoff", false, 1, "\r", "resume"},
 		{"stale selection", true, 2, "\x1b[B\r", "cancel with Esc"},
+		{"explicit stale selection", true, 2, "", "reject stale target"},
 		{"search by slug", false, 2, "/team-2\r", "cancel with Ctrl+C"},
 		{"cancel selection", false, 2, "\x1b", "cancel selection"},
 	} {
@@ -91,6 +92,9 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					_, _ = w.Write([]byte(`{"templates":[{"name":"Audit","handle":"@acme/audit"}]}`))
 				case cliauth.OrganizationsPath:
+					if test.action == "reject stale target" {
+						t.Error("setup must not offer alternatives for an explicit organization")
+					}
 					if resume && !browserReady.Load() {
 						_ = json.NewEncoder(w).Encode(members[:0])
 						return
@@ -144,7 +148,12 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 			cmd.SetIn(terminal)
 			cmd.SetErr(terminal)
-			cmd.SetArgs([]string{"init"})
+			cmd.PersistentFlags().String("org", "", "Organization")
+			args := []string{"init"}
+			if test.action == "reject stale target" {
+				args = append(args, "--org", stale.String())
+			}
+			cmd.SetArgs(args)
 			timeout, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -152,6 +161,12 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 				done <- cmd.ExecuteContext(timeout)
 				terminal.Close()
 			}()
+			if test.action == "reject stale target" {
+				require.ErrorContains(t, <-done, "not a member of that organization")
+				after, _ := GetCurrentContext()
+				require.Equal(t, before, after)
+				return
+			}
 			var screen strings.Builder
 			wait := func(text string) {
 				t.Helper()
