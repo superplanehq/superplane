@@ -24,11 +24,10 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
 		return c.describeWorkspace(ctx)
 	}
-	appID, err := core.ResolveAppID(ctx, *c.AppID)
-	if err != nil {
-		return err
-	}
+	return c.describeAutomation(ctx, strings.TrimSpace(*c.AppID))
+}
 
+func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID string) error {
 	runID := ctx.Args[0]
 	response, _, err := ctx.API.CanvasRunAPI.
 		CanvasesDescribeRun(ctx.Context, appID, runID).

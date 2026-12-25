@@ -473,8 +473,7 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
 	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context")
 	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID)
-	// Traverse before applying display filters. UNION deduplicates both direct
-	// links and descendants, including rows that qualify in both ways.
+	// Walk up from task creation separately so ancestors do not pull in siblings.
 	return tx.Raw(`
 		WITH RECURSIVE linked_runs AS NOT MATERIALIZED (?), task_runs AS (
 			SELECT id FROM linked_runs
@@ -482,8 +481,17 @@ func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gor
 			UNION
 			SELECT child.id FROM linked_runs child
 			JOIN task_runs parent ON child.parent_run_id = parent.id
+		), creation_ancestry AS (
+			SELECT run.id, run.parent_run_id FROM linked_runs run
+			JOIN factory_work_orders task ON task.source_run_id = run.id
+			WHERE task.factory_id = ? AND task.id = ?
+			UNION
+			SELECT parent.id, parent.parent_run_id FROM linked_runs parent
+			JOIN creation_ancestry child ON parent.id = child.parent_run_id
 		)
-		SELECT id FROM task_runs`, scope, workOrderID.String(), links)
+		SELECT id FROM task_runs
+		UNION
+		SELECT id FROM creation_ancestry`, scope, workOrderID.String(), links, factoryID, workOrderID)
 }
 
 func factoryRunScope(tx *gorm.DB, factoryID uuid.UUID, includeHistorical bool) *gorm.DB {
@@ -540,7 +548,7 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 }
 
 func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
-	// Each Create Task node can link a different task. Only its last attempt counts.
+	// Only the last attempt for each input to a Create Task node counts.
 	return tx.Raw(`
 		SELECT e.run_id, (e.metadata->>?)::uuid AS work_order_id
 		FROM workflow_node_executions e
@@ -555,6 +563,7 @@ func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {
 		AND NOT EXISTS (
 			SELECT 1 FROM workflow_node_executions later
 			WHERE later.run_id = e.run_id AND later.workflow_id = e.workflow_id AND later.node_id = e.node_id
+			AND later.event_id = e.event_id
 			AND (later.created_at, later.id) > (e.created_at, e.id)
 		)`, CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionResultPassed,
 		CanvasNodeExecutionExistingTaskIDKey, CanvasNodeExecutionExistingTaskIDKey, uuid.Nil)

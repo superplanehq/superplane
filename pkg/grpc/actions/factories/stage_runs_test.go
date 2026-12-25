@@ -58,6 +58,20 @@ func TestStageRuns_PreservesOriginAndAllCreatedTasks(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{first.ID.String(), second.ID.String()}, trace.GetTrace().GetTaskIds())
 
+	sibling := child
+	sibling.ID = uuid.New()
+	require.NoError(t, db.Create(&sibling).Error)
+	historyRequest := &pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), WorkOrderId: second.ID.String(), TaskHistory: true}
+	history, err := ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), historyRequest)
+	require.NoError(t, err)
+	require.Len(t, history.GetRuns(), 2)
+	require.ElementsMatch(t, []string{rootRun.ID.String(), child.ID.String()}, []string{history.Runs[0].GetRun().GetId(), history.Runs[1].GetRun().GetId()})
+	historyRequest.StageKey = "backlog"
+	history, err = ListFactoryStageRuns(t.Context(), r.Organization.ID.String(), historyRequest)
+	require.NoError(t, err)
+	require.Len(t, history.GetRuns(), 1)
+	require.Equal(t, rootRun.ID.String(), history.Runs[0].GetRun().GetId())
+
 	otherFactory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "OTHR")
 	require.NoError(t, err)
 	_, err = DescribeFactoryStageRun(context.Background(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: otherFactory.ID.String(), RunId: event.RunID.String(), IncludeTrace: true}, StageRunReadAccess{Tasks: true})
@@ -72,7 +86,6 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
 		{NodeID: "trigger", Type: models.NodeTypeTrigger},
 		{NodeID: "create", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
-		{NodeID: "create-other", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
 	order, err := workspace.CreateWorkOrder(db, "Existing task", "", &r.User, nil, nil)
@@ -83,16 +96,18 @@ func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *test
 		return support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	}
 	duplicate, retried, commented, statusUpdated := emit(), emit(), emit(), emit()
-	recordDecision := func(event *models.CanvasEvent, nodeID string, taskID uuid.UUID) {
-		execution := support.CreateCanvasNodeExecution(t, canvas.ID, nodeID, event.ID, event.ID)
+	recordDecision := func(rootEvent, incomingEvent *models.CanvasEvent, taskID uuid.UUID) {
+		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "create", rootEvent.ID, incomingEvent.ID)
 		require.NoError(t, db.Model(execution).Updates(map[string]any{
 			"state": models.CanvasNodeExecutionStateFinished, "result": models.CanvasNodeExecutionResultPassed,
 			"metadata": datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionExistingTaskIDKey: taskID.String()}),
 		}).Error)
 	}
-	recordDecision(duplicate, "create", order.ID)
-	recordDecision(duplicate, "create-other", other.ID)
-	recordDecision(retried, "create", order.ID)
+	independentInput := &models.CanvasEvent{WorkflowID: canvas.ID, NodeID: "trigger", Channel: "default", RunID: duplicate.RunID, State: models.CanvasEventStatePending}
+	require.NoError(t, db.Create(independentInput).Error)
+	recordDecision(duplicate, duplicate, order.ID)
+	recordDecision(duplicate, independentInput, other.ID)
+	recordDecision(retried, retried, order.ID)
 	later := support.CreateCanvasNodeExecution(t, canvas.ID, "create", retried.ID, retried.ID)
 	require.NoError(t, db.Model(later).Update("created_at", time.Now().Add(time.Minute)).Error)
 	_, err = order.RecordCommentAdded(db, models.FactoryWorkOrderCommentParams{

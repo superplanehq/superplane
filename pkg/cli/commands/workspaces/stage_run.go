@@ -16,9 +16,8 @@ func DescribeStageRun(ctx core.CommandContext, workspaceID, runID string) (opena
 	return response.GetRun(), httpResponse, nil
 }
 
-func TraceStageRun(ctx core.CommandContext, workspaceID, runID string) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, error) {
-	response, _, err := describeStageRun(ctx, workspaceID, runID, true)
-	return response, err
+func TraceStageRun(ctx core.CommandContext, workspaceID, runID string) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, *http.Response, error) {
+	return describeStageRun(ctx, workspaceID, runID, true)
 }
 
 func describeStageRun(ctx core.CommandContext, workspaceID, runID string, trace bool) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, *http.Response, error) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -66,7 +67,7 @@ type workspaceRunAttempt struct {
 
 func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 	var ref string
-	if c.trace || ctx.Cmd.Flags().Changed("workspace") || c.hasExplicitAutomation() {
+	if c.trace || ctx.Cmd.Flags().Changed("workspace") {
 		var err error
 		ref, err = workspaces.ScopedWorkspaceRef(ctx, c.workspace)
 		if err != nil {
@@ -77,8 +78,14 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 	if err != nil {
 		return fmt.Errorf("run or queue item ID must be a UUID")
 	}
-	response, err := workspaces.TraceStageRun(ctx, ref, id.String())
+	response, httpResponse, err := workspaces.TraceStageRun(ctx, ref, id.String())
 	if err != nil {
+		if ref == "" && !c.hasExplicitAutomation() && !c.attempts && !c.full &&
+			httpResponse != nil && httpResponse.StatusCode == http.StatusNotFound && ctx.Config != nil {
+			if appID := strings.TrimSpace(ctx.Config.GetActiveApp()); appID != "" {
+				return c.describeAutomation(ctx, appID)
+			}
+		}
 		return err
 	}
 	detail := projectWorkspaceRun(ref, response)

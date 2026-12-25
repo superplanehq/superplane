@@ -135,7 +135,7 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	}))
 	defer server.Close()
 	target := savedRunTarget{testing: t, workspace: "DEMO", automation: "canvas-001"}
-	_, err := executeRuns(t, server, target, "describe", fixtureRun, "--attempts", "--automation", "different-automation")
+	_, err := executeRuns(t, server, savedRunTarget{testing: t}, "describe", fixtureRun, "--attempts", "--automation", "different-automation")
 	require.ErrorContains(t, err, "does not belong to automation")
 	for _, command := range []struct {
 		name   string
@@ -144,8 +144,8 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	}{
 		{"default", []string{"describe", fixtureRun}, savedRunTarget{testing: t}},
 		{"different saved target", []string{"describe", fixtureRun}, savedRunTarget{testing: t, workspace: "OTHER", automation: "canvas-001"}},
-		{"attempts", []string{"describe", fixtureRun, "--attempts"}, savedRunTarget{testing: t}},
-		{"full", []string{"describe", fixtureRun, "--full"}, savedRunTarget{testing: t, workspace: "OTHER", automation: "canvas-001"}},
+		{"attempts", []string{"describe", fixtureRun, "--attempts", "--automation", "automation-1"}, savedRunTarget{testing: t}},
+		{"full", []string{"describe", fixtureRun, "--full", "--automation", "automation-1"}, savedRunTarget{testing: t, workspace: "OTHER", automation: "canvas-001"}},
 		{"explicit workspace", []string{"describe", fixtureRun, "--workspace", "DEMO"}, target},
 		{"trace", []string{"trace", fixtureRun}, target},
 	} {
@@ -184,6 +184,38 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			if command.name == "trace" {
 				require.Contains(t, result.Link, "/workspaces/"+fixtureWorkspace+"?stageRunExact="+fixtureRun)
 			}
+		})
+	}
+}
+
+func TestDescribeRunFallsBackToActiveAutomationOnlyForNotFound(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/runs/" + fixtureRun:
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{}`)
+				case "/api/v1/canvases/canvas-001/runs/" + fixtureRun:
+					fmt.Fprintf(w, `{"run":{"id":%q,"canvasId":"canvas-001","rootEvent":{"id":"root-event"}}}`, fixtureRun)
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			stdout, err := executeRuns(t, server, savedRunTarget{testing: t, automation: "canvas-001"}, "describe", fixtureRun, "-o", "json")
+			if status == http.StatusForbidden {
+				require.Error(t, err)
+				require.Empty(t, stdout)
+				return
+			}
+			require.NoError(t, err)
+			var result struct{ ID, AppID string }
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			require.Equal(t, fixtureRun, result.ID)
+			require.Equal(t, "canvas-001", result.AppID)
 		})
 	}
 }
