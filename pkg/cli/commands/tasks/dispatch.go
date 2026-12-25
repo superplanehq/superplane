@@ -12,6 +12,7 @@ import (
 type taskDispatchCommand struct {
 	workspace *string
 	taskID    *string
+	line      *string
 	model     *string
 }
 
@@ -26,9 +27,13 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
+	line := strings.TrimSpace(stringValue(c.line))
 	model := strings.TrimSpace(stringValue(c.model))
 
 	body := openapi_client.NewFactoriesDispatchWorkOrderBody()
+	if line != "" {
+		body.SetLineName(line)
+	}
 	if model != "" {
 		body.SetModel(model)
 	}
@@ -38,7 +43,7 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 		Body(*body).
 		Execute()
 	if core.HasErrorReason(err, "PENDING_HANDOFF") {
-		return resumeTaskHandoff(ctx, workspaceID, taskID, model)
+		return resumeTaskHandoff(ctx, workspaceID, taskID, line, model)
 	}
 	if err != nil {
 		return err
@@ -60,8 +65,11 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
-func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, model string) error {
+func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, line, model string) error {
 	body := openapi_client.NewFactoriesResumeHandOffWorkOrderBody()
+	if line != "" {
+		body.SetLineName(line)
+	}
 	if model != "" {
 		body.SetModel(model)
 	}

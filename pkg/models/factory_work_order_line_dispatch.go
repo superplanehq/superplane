@@ -1032,8 +1032,8 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 	if !o.IsOpen() {
 		return nil, errors.New("the task is not in this custom stage")
 	}
-	var dispatch FactoryWorkOrderLineDispatch
-	if err := tx.Where("work_order_id = ?", o.ID).Order("created_at DESC").Order("id DESC").First(&dispatch).Error; err != nil {
+	dispatch, err := o.findCurrentLineDispatch(tx)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := lockFactoryLineForStepAdmission(tx, dispatch.LineID); err != nil {
@@ -1043,7 +1043,12 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	if locked.CurrentStageKey != stageKey {
+	// The current traversal can change while admission waits for the locks.
+	current, err := o.findCurrentLineDispatch(tx)
+	if err != nil {
+		return nil, err
+	}
+	if current.ID != locked.ID || locked.CurrentStageKey != stageKey {
 		return nil, errors.New("the task is not in this custom stage")
 	}
 	for index, step := range locked.Steps {
@@ -1081,6 +1086,21 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		return locked.enqueueOrStartStep(tx, o, index, &subscriptions)
 	}
 	return nil, errors.New("this automation is not required in the current dispatch")
+}
+
+func (o *FactoryWorkOrder) findCurrentLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
+	var dispatch FactoryWorkOrderLineDispatch
+	// Match currentLineDispatch: latest-created active traversal, then most recently updated.
+	err := tx.Where("work_order_id = ?", o.ID).
+		Order("(state = 'active') DESC").
+		Order("CASE WHEN state <> 'active' THEN updated_at END DESC").
+		Order("created_at DESC").
+		Order("id DESC").
+		First(&dispatch).Error
+	if err != nil {
+		return nil, err
+	}
+	return &dispatch, nil
 }
 
 // ensureNoActiveLineDispatch returns ErrFactoryWorkOrderLineDispatchActive

@@ -260,6 +260,32 @@ func TestTaskModelsAndDispatchUseTheSelectedWorkspace(t *testing.T) {
 	assert.Empty(t, output)
 }
 
+func TestTaskModelsAndDispatchUseTheSelectedLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + taskTestPath + "/line-runner-models":
+			assert.Equal(t, "release", r.URL.Query().Get("lineName"))
+			_, _ = fmt.Fprint(w, `{"models":[]}`)
+		case "PATCH " + taskTestPath + "/orders/1934/dispatch":
+			var body map[string]string
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "release", body["lineName"])
+			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_OPEN"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, command := range []string{"models", "dispatch"} {
+		t.Run(command, func(t *testing.T) {
+			_, err := runTaskJSON(t, server.URL, command, "--task", "1934", "--line", "release")
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
 	const workspacePath = "/api/v1/factories/OTHER"
 	var resumes atomic.Int32

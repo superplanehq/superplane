@@ -168,6 +168,7 @@ Examples:
 	var (
 		taskDispatchWorkspace string
 		taskDispatchTaskID    string
+		taskDispatchLine      string
 		taskDispatchModel     string
 	)
 
@@ -181,7 +182,9 @@ from "superplane workspace active" is used. --task is the task number, key, or U
 (for example 1823 or SUPER-1823).
 
 A draft task moves to the open state on its first dispatch.
-Use tasks models with the same task to find selectable AI model IDs.
+Use --line to select a line in a workspace with more than one line.
+Omit --line to use the workspace's only line or the saved handoff line.
+Use tasks models with the same task and line to find selectable AI model IDs.
 Omit --model for Auto.
 For planned tasks, check tasks questions for open questions and read the plan
 with tasks artifacts list/get before dispatching.
@@ -193,10 +196,12 @@ Examples:
 	}
 	taskDispatchCmd.Flags().StringVar(&taskDispatchWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDispatchCmd, &taskDispatchTaskID)
+	taskDispatchCmd.Flags().StringVar(&taskDispatchLine, "line", "", taskLineFlagHelp)
 	taskDispatchCmd.Flags().StringVar(&taskDispatchModel, "model", "", "model ID from tasks models (default: Auto)")
 	core.Bind(taskDispatchCmd, &taskDispatchCommand{
 		workspace: &taskDispatchWorkspace,
 		taskID:    &taskDispatchTaskID,
+		line:      &taskDispatchLine,
 		model:     &taskDispatchModel,
 	}, options)
 
