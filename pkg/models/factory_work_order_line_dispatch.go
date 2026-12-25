@@ -1032,7 +1032,7 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 	if !o.IsOpen() {
 		return nil, errors.New("the task is not in this custom stage")
 	}
-	dispatch, err := o.findCurrentLineDispatch(tx)
+	dispatch, err := o.FindCurrentLineDispatch(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1044,7 +1044,7 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		return nil, err
 	}
 	// The current traversal can change while admission waits for the locks.
-	current, err := o.findCurrentLineDispatch(tx)
+	current, err := o.FindCurrentLineDispatch(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1088,7 +1088,8 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 	return nil, errors.New("this automation is not required in the current dispatch")
 }
 
-func (o *FactoryWorkOrder) findCurrentLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
+// FindCurrentLineDispatch prefers the newest active traversal, then the most recently updated traversal.
+func (o *FactoryWorkOrder) FindCurrentLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
 	var dispatch FactoryWorkOrderLineDispatch
 	// Match currentLineDispatch: latest-created active traversal, then most recently updated.
 	err := tx.Where("work_order_id = ?", o.ID).

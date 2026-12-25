@@ -99,6 +99,14 @@ func TestRunnerMoveTaskFromWebhookRunMovesOnlyTasksWaitingInItsStage(t *testing.
 	require.NoError(t, dispatch.Reactivate(db))
 	waitInStage(t, dispatch, "custom-wait")
 
+	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?task="+key, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var task runnerTaskDetailView
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &task))
+	assert.Equal(t, &runnerStageView{Key: "custom-wait", Name: "Awaiting approval"}, task.Stage)
+	assert.Equal(t, &runnerStageView{Key: "done", Name: "Done"}, task.NextStage)
+	assert.Equal(t, &runnerStageView{Key: "custom-review", Name: "Review"}, task.PreviousStage)
+
 	other := noTaskRunnerToken(t, order, "custom-review")
 	rec = runnerRequest(t, server, http.MethodPost, other, "/api/v1/runner/task/move", `{"task":"`+key+`","stage":"custom-review"}`)
 	assert.Equal(t, http.StatusConflict, rec.Code, "another stage cannot move the task: %s", rec.Body.String())

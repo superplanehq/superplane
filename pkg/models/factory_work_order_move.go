@@ -158,19 +158,6 @@ func (o *FactoryWorkOrder) MoveWaitingFromRun(tx *gorm.DB, runID uuid.UUID, stag
 	return result, nil
 }
 
-// LatestLineDispatch returns the newest line traversal of the task. Its
-// current stage is the stage that shows the task on an open task.
-func (o *FactoryWorkOrder) LatestLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
-	var latest FactoryWorkOrderLineDispatch
-	if err := tx.Where("work_order_id = ?", o.ID).Order("created_at DESC").Order("id DESC").First(&latest).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrFactoryWorkOrderLineDispatchNotFound
-		}
-		return nil, err
-	}
-	return &latest, nil
-}
-
 func (d *FactoryWorkOrderLineDispatch) moveDestination(to FactoryTaskMoveTo) (FactoryLineStage, bool) {
 	switch {
 	case to.Next:
@@ -199,7 +186,7 @@ func lockRunningCaller(tx *gorm.DB, runID uuid.UUID) error {
 // returns ErrFactoryTaskNotWaiting unless the task waits in stageKey with no
 // open stage work.
 func (o *FactoryWorkOrder) lockWaitingLineDispatch(tx *gorm.DB, stageKey string) (*FactoryWorkOrderLineDispatch, error) {
-	candidate, err := o.findCurrentLineDispatch(tx)
+	candidate, err := o.FindCurrentLineDispatch(tx)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrFactoryTaskNotWaiting
 	}
@@ -220,7 +207,7 @@ func (o *FactoryWorkOrder) lockWaitingLineDispatch(tx *gorm.DB, stageKey string)
 		return nil, ErrFactoryTaskNotWaiting
 	}
 	// A restart or retry can change the current traversal before the locks above.
-	current, err := o.findCurrentLineDispatch(tx)
+	current, err := o.FindCurrentLineDispatch(tx)
 	if err != nil {
 		return nil, err
 	}
