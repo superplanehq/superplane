@@ -56,7 +56,10 @@ func getWorkOrderConversation(db *gorm.DB, organizationID string, req *pb.GetWor
 			if err != nil {
 				return nil, err
 			}
-			response.AwaitingPlanningSession = run != nil && (run.State == models.CanvasRunStatePending || run.State == models.CanvasRunStateStarted)
+			if run != nil {
+				response.AwaitingPlanningSession = run.State == models.CanvasRunStatePending || run.State == models.CanvasRunStateStarted
+				response.PlanningStartFailed = run.State == models.CanvasRunStateFinished && run.Result == models.CanvasRunResultFailed
+			}
 		}
 	}
 	if req.GetIncludeHistory() {

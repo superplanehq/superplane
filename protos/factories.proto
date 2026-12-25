@@ -3940,6 +3940,8 @@ message GetWorkOrderConversationResponse {
   // Set only when the task can accept input through its planning session.
   string planning_session_id = 3;
   bool awaiting_planning_session = 4;
+  // The latest Planning run failed before a session became available.
+  bool planning_start_failed = 5;
 }
 
 message WorkOrderConversationEntry {

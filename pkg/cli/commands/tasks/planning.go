@@ -22,7 +22,10 @@ const (
 	planningPollInterval  = time.Second
 )
 
-var errPlanningSessionMissing = errors.New("no planning session is attached; check that this is a draft in a workspace with Planning configured")
+var (
+	errPlanningSessionMissing = errors.New("no planning session is attached; check that this is a draft in a workspace with Planning configured")
+	errPlanningStartFailed    = errors.New("the Planning run failed before a session opened; retry Planning in the task console by saving a model in the Planning failure alert")
+)
 
 type planningTaskFlags struct {
 	workspace string
@@ -161,6 +164,9 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
+	if conversation.GetPlanningStartFailed() {
+		return errPlanningStartFailed
+	}
 	sessionID := conversation.GetPlanningSessionId()
 	if sessionID == "" && conversation.GetAwaitingPlanningSession() {
 		if !c.wait {
@@ -222,6 +228,9 @@ func (t planningTask) waitForSession(ctx core.CommandContext) (string, error) {
 		conversation, err := t.conversation(ctx, false)
 		if err != nil {
 			return "", err
+		}
+		if conversation.GetPlanningStartFailed() {
+			return "", errPlanningStartFailed
 		}
 		if id := conversation.GetPlanningSessionId(); id != "" || !conversation.GetAwaitingPlanningSession() {
 			return id, nil
