@@ -212,6 +212,14 @@ func TestLineRunnerModelsStartAtPendingImplementation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{model}, codexLineModelIDs(catalog.GetModels()))
 	assert.True(t, catalog.GetUsesHostedFunding())
+
+	_, err = factory.CreateLine(db, "build", line.Steps)
+	require.NoError(t, err)
+	for _, name := range []string{"build", "missing"} {
+		request.LineName = name
+		_, err = ListFactoryLineRunnerModels(ctx, orgID, request)
+		require.ErrorContains(t, err, `"ship"`)
+	}
 }
 
 func Test__ListLineRunnerModels__MixedFundingLineUsesHostedFunding(t *testing.T) {

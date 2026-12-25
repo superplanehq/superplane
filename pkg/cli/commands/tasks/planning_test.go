@@ -240,12 +240,16 @@ func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 }
 
 func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
+	var resumes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestPath + "/orders/WORK-42":
 			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT","pendingHandoff":{"lineId":"saved-line","column":"implement"}}}`)
+		case "GET " + taskTestPath:
+			_, _ = fmt.Fprint(w, `{"factory":{"id":"workspace-id","lines":[{"id":"saved-line","name":"Ship"},{"id":"other-line","name":"Build"}]}}`)
 		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
+			resumes.Add(1)
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, map[string]string{"model": "catalog/model"}, body)
@@ -256,9 +260,41 @@ func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Build", "--model", "catalog/model")
+	for _, line := range []string{"Build", "Missing"} {
+		output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", line, "--model", "catalog/model")
+		require.ErrorContains(t, err, `"Ship"`)
+		assert.Empty(t, output)
+	}
+	require.Zero(t, resumes.Load())
+
+	output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Ship", "--model", "catalog/model")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]}`, string(output))
+}
+
+func TestTaskDispatchFailsWhenHandoffReturnsToBacklog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + taskTestPath + "/orders/WORK-42":
+			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT","pendingHandoff":{"lineId":"saved-line","column":"verify"}}}`)
+		case "GET " + taskTestPath:
+			_, _ = fmt.Fprint(w, `{"factory":{"id":"workspace-id","lines":[{"id":"saved-line","name":"Ship"}]}}`)
+		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
+			_, _ = fmt.Fprint(w, `{"order":{"key":"WORK-42","state":"STATE_DRAFT"},"column":"backlog"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Ship", "-o", format)
+			require.ErrorContains(t, err, "returned to Backlog")
+			assert.Empty(t, output)
+		})
+	}
 }
 
 func runTaskJSON(t *testing.T, url string, args ...string) ([]byte, error) {

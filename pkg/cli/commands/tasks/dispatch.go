@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -43,6 +44,10 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	current := described.GetOrder()
 	model := strings.TrimSpace(stringValue(c.model))
 	if current.HasPendingHandoff() {
+		handoff := current.GetPendingHandoff()
+		if err := validateHandoffLine(ctx, workspaceID, lineName, handoff.GetLineId()); err != nil {
+			return err
+		}
 		return resumeTaskHandoff(ctx, workspaceID, taskID, model)
 	}
 
@@ -77,6 +82,23 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
+func validateHandoffLine(ctx core.CommandContext, workspaceID, requestedName, savedLineID string) error {
+	workspace, err := workspaces.DescribeWorkspace(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	for _, line := range workspace.GetLines() {
+		if line.GetId() != savedLineID {
+			continue
+		}
+		if line.GetName() != requestedName {
+			return fmt.Errorf("the pending handoff uses line %q; pass --line %q", line.GetName(), line.GetName())
+		}
+		return nil
+	}
+	return fmt.Errorf("the saved handoff line is no longer available")
+}
+
 func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, model string) error {
 	body := openapi_client.NewFactoriesResumeHandOffWorkOrderBody()
 	if model != "" {
@@ -90,14 +112,13 @@ func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, model strin
 		return err
 	}
 	task := response.GetOrder()
+	if response.GetColumn() == "backlog" {
+		return fmt.Errorf("task %s did not start and returned to Backlog: no handoff pull request is open", taskDisplayID(&task))
+	}
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(task)
 	}
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		if response.GetColumn() == "backlog" {
-			_, err := fmt.Fprintf(stdout, "Task returned to Backlog: %s\n", taskDisplayID(&task))
-			return err
-		}
 		_, err := fmt.Fprintf(stdout, "Task handoff resumed: %s (state: %s)\n", taskDisplayID(&task), formatTaskState(task.GetState()))
 		return err
 	})

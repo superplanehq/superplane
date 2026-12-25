@@ -181,7 +181,7 @@ from "superplane workspace active" is used. --task is the task number, key, or U
 (for example 1823 or SUPER-1823). --line is the target workspace line's name.
 
 A draft task moves to the open state on its first dispatch.
-If the task has a pending handoff, dispatch uses the saved line.
+If the task has a pending handoff, --line must match the saved line.
 Use tasks models with the same task and line to find model IDs. Omit --model for Auto.
 For planned tasks, check tasks session for open questions and read the plan
 with tasks artifacts list/get before dispatching.

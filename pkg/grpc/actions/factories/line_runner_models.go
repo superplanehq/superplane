@@ -3,6 +3,7 @@ package factories
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -137,9 +138,12 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
 	}
 
-	line, err := factory.FindLineByName(tx, lineName)
+	line, handoffColumn, err := resolveModelCatalogLine(tx, factory, lineName, order)
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
+	}
+	if handoffColumn == HandOffColumnVerify {
+		return loadVerifyHandOffModelCatalog(tx, factory, line, owners)
 	}
 
 	steps, err := line.ExecutionPlan(tx)
@@ -150,9 +154,16 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
-	firstStep, err := pendingImplementationStart(tx, factory, line, steps, order)
-	if err != nil {
-		return lineRunnerModelCatalog{}, err
+	firstStep := 0
+	if handoffColumn == HandOffColumnImplement {
+		stages, err := classifyHandOffStages(tx, factory, line)
+		if err != nil {
+			return lineRunnerModelCatalog{}, err
+		}
+		_, firstStep, err = resolveImplementationStart(line, stages, steps)
+		if err != nil {
+			return lineRunnerModelCatalog{}, err
+		}
 	}
 	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
 	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, firstStep, owners.cursor, catalogs, "")
@@ -168,20 +179,36 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	return catalog, nil
 }
 
-func pendingImplementationStart(tx *gorm.DB, factory *models.Factory, line *models.FactoryLine, steps []models.FactoryLineStep, order *models.FactoryWorkOrder) (int, error) {
+func resolveModelCatalogLine(tx *gorm.DB, factory *models.Factory, lineName string, order *models.FactoryWorkOrder) (*models.FactoryLine, string, error) {
 	if order == nil || order.PendingHandOff == nil || !order.IsDispatchable() {
-		return 0, nil
+		line, err := factory.FindLineByName(tx, lineName)
+		return line, "", err
 	}
 	intent := order.PendingHandOff.Data()
-	if intent.Column != HandOffColumnImplement || intent.LineID != line.ID {
-		return 0, nil
-	}
-	stages, err := classifyHandOffStages(tx, factory, line)
+	line, err := factory.FindLine(tx, intent.LineID)
 	if err != nil {
-		return 0, err
+		return nil, "", err
 	}
-	_, startIndex, err := resolveImplementationStart(line, stages, steps)
-	return startIndex, err
+	if line.Name != lineName {
+		return nil, "", invalidArgument(fmt.Sprintf("The pending handoff uses line %q.", line.Name))
+	}
+	return line, intent.Column, nil
+}
+
+// Verify does not run line steps, so a model need not work on every runner.
+func loadVerifyHandOffModelCatalog(tx *gorm.DB, factory *models.Factory, line *models.FactoryLine, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+	steps, err := line.ExecutionPlan(tx)
+	if err != nil {
+		var stageErr *models.FactoryLineStageAutomationError
+		if !errors.As(err, &stageErr) && !errors.Is(err, models.ErrFactoryLineHasNoSteps) {
+			return lineRunnerModelCatalog{}, err
+		}
+		steps = line.Steps
+	}
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, owners.cursor, catalogs, "")
+	catalog.steps = steps
+	return catalog, err
 }
 
 func lineAcceptsRequestedModel(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, ownerID uuid.UUID, model string) (bool, error) {
@@ -199,7 +226,6 @@ func lineAcceptsRequestedModel(tx *gorm.DB, factory *models.Factory, steps []mod
 	return catalog.runnersAcceptModel(catalogs, model)
 }
 
-// Verify handoffs use the combined catalog because they do not run any steps.
 func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, cursorOwnerID uuid.UUID, catalogs *models.RunnerModelCatalogs, requested string) (lineRunnerModelCatalog, error) {
 	catalog := lineRunnerModelCatalog{names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))

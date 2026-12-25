@@ -1046,6 +1046,12 @@ func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage b
 		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
 		{ID: "opus", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"high"}},
 	}, time.Now()))
+	choices, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), LineName: line.Name,
+	})
+	require.NoError(t, err)
+	require.Contains(t, codexLineModelIDs(choices.GetModels()), "opus")
+
 	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
 
 	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{

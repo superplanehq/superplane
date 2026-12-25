@@ -214,18 +214,8 @@ func validateVerifyHandOffModel(tx *gorm.DB, factory *models.Factory, order *mod
 	if model == "" {
 		return nil
 	}
-	steps, err := line.ExecutionPlan(tx)
-	if err != nil {
-		var stageErr *models.FactoryLineStageAutomationError
-		if !errors.As(err, &stageErr) && !errors.Is(err, models.ErrFactoryLineHasNoSteps) {
-			return err
-		}
-		// Verify can record a saved step even when the line cannot run.
-		steps = line.Steps
-	}
 	ownerID := subscriptionOrderOwnerID(tx, order)
-	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, ownerID)
-	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, ownerID, catalogs, "")
+	catalog, err := loadVerifyHandOffModelCatalog(tx, factory, line, lineRunnerModelOwners{subscription: ownerID, cursor: ownerID})
 	if err != nil {
 		return err
 	}
