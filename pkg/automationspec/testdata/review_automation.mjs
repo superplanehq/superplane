@@ -33,15 +33,23 @@ let route = { harness: "codex", source: "integration", model: "custom-test-model
 let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
 let mode, fixHistory = [], rejectInline = false;
 let summary = "Review complete.";
+let verificationPatches, verify;
 const resolutions = [];
 let reviewerEnv;
 
 function execute(bin, args, opts) {
   if (bin === "git") {
     if (args.includes("log")) return fixHistory.join("\n");
-    if (args.includes("diff") && args.includes("--unified=0")) {
-      if (mode === "guard") return "@@ -1,0 +2 @@\n+guard()\n";
-      return "@@ -2 +2 @@\n-broken()\n+guard()\n";
+    if (verificationPatches && args.includes("diff") && args.some(arg => arg.startsWith("--unified="))) {
+      const start = args.findIndex(arg => arg.startsWith("--unified=")) + 1;
+      const patch = verificationPatches.get(args.slice(start, start + 2).join(" "));
+      if (patch instanceof Error) throw patch;
+      return patch || "";
+    }
+    if (args.includes("diff") && args.includes("--unified=1")) {
+      if (args.at(-2) === head) return "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50 +50 @@ readResult\n-readAll()\n+readBounded()\n";
+      if (mode === "reverted") return "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50 +50 @@ readResult\n-readBounded()\n+readAll()\n";
+      return servicePatch("@@ -87 +87 @@", "-old()", "+newGuard()");
     }
     if (args.includes("merge-base")) return pr.base.sha;
     if (args.includes("diff")) return "service.go\0";
@@ -81,6 +89,23 @@ function execute(bin, args, opts) {
     if (mode === "timeout") {
       const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
       throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
+    }
+    if (mode === "retry-evidence" || mode === "reverted") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      if (mode === "reverted") {
+        assert.doesNotMatch(config, /L\d+ readBounded\(\)/, "a reverted fix cannot be used as evidence");
+      } else {
+        assert.ok(config.includes(findingID(open)) && config.includes("readBounded()"), "the reviewer needs the older thread and its patch");
+        assert.ok(config.includes(findingID(recurring)) && config.includes("newGuard()"), "include the latest patch too");
+        const ref = code => config.match(new RegExp("(L[0-9]+) " + code))[1];
+        summary = "- FIXED " + findingID(open) + " " + ref("readBounded") + " readBounded prevents the oversized read.\n" +
+          "FIXED " + findingID(recurring) + " " + ref("readBounded") + " This cites a different batch.";
+      }
+    }
+    if (verify) {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      const prefix = "review_guidelines = ";
+      summary = verify(JSON.parse(config.split("\n").find(line => line.startsWith(prefix)).slice(prefix.length)));
     }
     const doc = { schema_version: 4, summary, verdict: findings.length ? "fail" : "pass", findings };
     if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
@@ -150,6 +175,9 @@ exports.ensureOpenCodeModelCatalog = (_, model, env) => {
   fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
 }
+
+const servicePatch = (...lines) => ["diff --git a/service.go b/service.go", "--- a/service.go", "+++ b/service.go", ...lines].join("\n");
+const cite = (guide, code) => guide.split("\n").find(line => /^L\d+ /.test(line) && line.endsWith(" " + code))?.split(" ")[0];
 
 pr.draft = true;
 await review();
@@ -357,9 +385,13 @@ fixed.isOutdated = true;
 pr.head.sha = "8".repeat(40);
 fixHistory = [pr.head.sha + " " + parentBatch, head];
 findings = [issues[0], { ...issues[2], problem: "A stalled append blocks later requests" }];
-summary = "FIXED " + findingID(fixed) + " 2 guard() prevents the invalid call.\n" +
-  "FIXED " + findingID(open) + " 2 This conflicts with a current finding.";
+verify = guide => {
+  const ref = cite(guide, "readBounded()");
+  return "FIXED " + findingID(fixed) + " " + ref + " readBounded() prevents the invalid call.\n" +
+    "FIXED " + findingID(open) + " " + ref + " This conflicts with a current finding.";
+};
 await review();
+verify = undefined;
 assert.deepEqual(resolutions, [fixed.id]);
 assert.equal(open.isResolved, false);
 assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 batch=/);
@@ -379,8 +411,83 @@ await review();
 assert.match(reviews.at(-1).body, /:v1 verification=/);
 assert.equal(reviews.at(-1).comments, undefined);
 
+// #10399: verify an earlier fix in a helper after a later batch changed another file.
+mode = "reverted";
+pr.base.sha = "4".repeat(40);
+fixHistory = [fixHistory[0], previous.commit.oid + " " + parentBatch, head];
+findings = [];
+await review();
+assert.equal(open.isResolved, false);
+pr.base.sha = "5".repeat(40);
+mode = "retry-evidence";
+await review();
+assert.equal(open.isResolved, true, "the next review can confirm a fix outside the original hunk");
+assert.equal(recurring.isResolved, false, "a citation from another batch cannot resolve this issue");
+pr.base.sha = base;
+
+const observed = {};
+for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "large", "generated", "long", "oversized", "oversized-older"]) {
+  number = String(Number(number) + 1);
+  pr.head.sha = head;
+  mode = undefined;
+  fixHistory = [];
+  findings = [issues[1]];
+  await review();
+  const older = threads.at(-1);
+  const olderBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+  const firstFix = "8".repeat(40), secondFix = "9".repeat(40);
+  pr.head.sha = firstFix;
+  fixHistory = [firstFix + " " + olderBatch, head];
+  findings = [issues[2]];
+  await review();
+  const newer = threads.at(-1);
+  const newerBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+
+  pr.head.sha = secondFix;
+  fixHistory = [secondFix + " " + newerBatch, ...fixHistory];
+  findings = [];
+  const code = { short: "if (!ok) {", punctuation: "++" }[scenario] ?? "firstGuard()";
+  const overflow = Object.assign(new Error("spawnSync git ENOBUFS"), { code: "ENOBUFS" });
+  const generated = ["diff --git a/generated.txt b/generated.txt", "--- a/generated.txt", "+++ b/generated.txt",
+    "@@ -0,0 +1,90 @@", ...Array(90).fill("+" + "x".repeat(700))].join("\n");
+  const firstPatch = scenario === "oversized-older" ? overflow : servicePatch("@@ -10 +10 @@ first", "-old()", "+" + code);
+  const secondPatch = {
+    numeric: servicePatch("@@ -2 +2 @@", "-broken()", "+laterGuard()"),
+    moved: servicePatch("@@ -10 +9,0 @@ first", "-firstGuard()", "@@ -20,0 +20 @@ second", "+firstGuard()"),
+    shifted: servicePatch("@@ -9,2 +9,3 @@", " beforeGuard()", "+laterGuard()", " firstGuard()"),
+    large: servicePatch("@@ -3,0 +4,90 @@", "+laterGuard()", ...Array(89).fill("+" + "x".repeat(700))),
+    generated: generated + "\n" + servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()") + "\n" +
+      ["diff --git a/result.go b/result.go", "--- a/result.go", "+++ b/result.go", "@@ -50 +50 @@ readResult", "-readAll()", "+readBounded()"].join("\n"),
+    long: servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard() // " + "x".repeat(5000)),
+    oversized: overflow,
+  }[scenario] || servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()");
+  const cumulativePatch = scenario === "moved"
+    ? servicePatch("@@ -10 +9,0 @@ first", "-old()", "@@ -20,0 +20 @@ second", "+firstGuard()")
+    : (scenario === "numeric" ? secondPatch : firstPatch);
+  verificationPatches = new Map([
+    [head + " " + firstFix, firstPatch], [firstFix + " " + secondFix, secondPatch],
+    [head + " " + secondFix, cumulativePatch],
+  ]);
+  const checkBoth = ["large", "generated", "long", "oversized", "oversized-older"].includes(scenario);
+  if (scenario === "oversized") findings = [{ ...issues[0], problem: "New defect after an oversized fix" }];
+  verify = guide => {
+    const newerRef = scenario === "long" ? guide.match(/^(L\d+) laterGuard\(\).*\[excerpt; HEAD line 3\]$/m)?.[1]
+      : cite(guide, scenario === "generated" ? "readBounded()" : "laterGuard()");
+    return [
+      "FIXED " + findingID(older) + " " + (scenario === "numeric" ? "2" : cite(guide, code)) + " This prevents the old failure.",
+      checkBoth && "FIXED " + findingID(newer) + " " + newerRef + " This prevents the new failure.",
+    ].filter(Boolean).join("\n");
+  };
+  await review();
+  if (scenario === "oversized") assert.match(reviews.at(-1).comments[0].body, /New defect after an oversized fix/);
+  observed[scenario] = checkBoth ? [older.isResolved, newer.isResolved] : older.isResolved;
+  verify = verificationPatches = undefined;
+}
+assert.deepEqual(observed, { numeric: false, moved: false, shifted: true, short: true, punctuation: true,
+  large: [true, true], generated: [true, true], long: [true, true], oversized: [false, false], "oversized-older": [false, true] });
+
 // The next review is clean. Only explicit evidence for the new guard can close a thread.
-for (const scenario of ["clean", "wrong-line", "different-defect", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
+for (const scenario of ["clean", "wrong-line", "different-defect", "conflicting", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
   number = String(Number(number) + 1);
   pr.head.sha = head;
   fixHistory = [];
@@ -395,9 +502,15 @@ for (const scenario of ["clean", "wrong-line", "different-defect", "reply", "hum
   fixHistory = [pr.head.sha + " " + trailer, head];
   mode = scenario;
   findings = [];
-  const line = scenario === "wrong-line" ? 999 : 2;
-  summary = scenario === "clean" ? "Review complete." : "FIXED " + findingID(thread) + " " + line + " guard() prevents the call.";
+  verify = guide => {
+    if (scenario === "clean") return "Review complete.";
+    const ref = scenario === "wrong-line" ? "L999" : cite(guide, "readBounded()");
+    const id = scenario === "different-defect" ? findingID(fixed) : findingID(thread);
+    return "FIXED " + id + " " + ref + " readBounded() prevents the call." +
+      (scenario === "conflicting" ? "\nOPEN " + id : "");
+  };
   await review();
+  verify = undefined;
   assert.equal(thread.isResolved, scenario === "guard", scenario);
   if (scenario === "revoked") assert.match(reviews.at(-1).body, /:v1 verification=/);
 }
