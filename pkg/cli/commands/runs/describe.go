@@ -4,30 +4,51 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 type DescribeRunCommand struct {
-	AppID *string
+	AppID     *string
+	workspace string
+	attempts  bool
+	full      bool
+	trace     bool
 }
 
 func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
-	appID, err := core.ResolveAppID(ctx, *c.AppID)
-	if err != nil {
-		return err
+	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
+		return c.describeWorkspace(ctx)
 	}
+	return c.describeAutomation(ctx, strings.TrimSpace(*c.AppID))
+}
 
+func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID string) error {
 	runID := ctx.Args[0]
-	response, _, err := ctx.API.CanvasRunAPI.
+	response, httpResponse, err := ctx.API.CanvasRunAPI.
 		CanvasesDescribeRun(ctx.Context, appID, runID).
 		Execute()
 	if err != nil {
-		return err
+		if !c.hasExplicitAutomation() || httpResponse == nil || httpResponse.StatusCode != http.StatusNotFound {
+			return err
+		}
+		id, parseErr := uuid.Parse(strings.TrimSpace(runID))
+		if parseErr != nil {
+			return err
+		}
+		// The automation endpoint only describes persisted runs.
+		queued, _, lookupErr := workspaces.TraceStageRun(ctx, "", id.String())
+		if lookupErr != nil || queued.GetQueuedAutomationId() == "" {
+			return err
+		}
+		return c.renderWorkspaceRun(ctx, "", id, queued)
 	}
 
 	run, ok := response.GetRunOk()
@@ -103,12 +124,16 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
+func (c *DescribeRunCommand) hasExplicitAutomation() bool {
+	return c.AppID != nil && strings.TrimSpace(*c.AppID) != ""
+}
+
 func formatTimestamp(value time.Time) string {
 	if value.IsZero() {
 		return ""
 	}
 
-	return value.Format(time.RFC3339)
+	return value.Format(time.RFC3339Nano)
 }
 
 func describeExecutionRefs(executions []openapi_client.CanvasesCanvasNodeExecutionRef) []map[string]any {
