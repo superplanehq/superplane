@@ -98,12 +98,48 @@ export function subscriptionModelSourceSwitchCases({ setConnection, switchSource
     expect(screen.getByRole("button", { name: "Select Claude subscriptions" })).toBeEnabled();
   });
 
+  it.each([
+    { provider: "claude", harness: "AGENT_HARNESS_CLAUDE_CODE" },
+    { provider: "codex", harness: "AGENT_HARNESS_CODEX" },
+  ] as const)(
+    "keeps saved $provider details readable but blocks owner and assignment edits during hosted setup",
+    async ({ provider, harness }) => {
+      vi.mocked(factoriesListFactoryClaudeUsage).mockResolvedValue({
+        data: { members: [{ userId: "other", displayName: "Other member" }] },
+      } as never);
+      renderPage(harness, true, undefined, {
+        completedAt: undefined,
+        subscriptionProvider: provider,
+        codexAssignmentMode: "round_robin",
+        codexAssignmentMemberIds: ["other"],
+      });
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Options for Other member" }));
+      expect(screen.getByText("Subscription details")).toBeVisible();
+      expect(screen.getByRole("menuitem", { name: "Set as default task owner" }).getAttribute("aria-disabled")).toBe(
+        "true",
+      );
+      await user.keyboard("{Escape}");
+      const rotation = screen.getByRole("switch", { name: "Round robin" });
+      expect(rotation).toBeChecked();
+      expect(rotation).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Save assignment" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Change model source" }));
+      expect(screen.getByRole("button", { name: "Select SuperPlane" })).toBeEnabled();
+    },
+  );
+
   subscriptionSignInCases({ setConnection, switchSource });
 
-  it("warns about replacing intake owners and changes the default owner while Codex stays active", async () => {
+  it.each([
+    { scenario: "after setup", usage: hostedDefault, onboarding: undefined },
+    { scenario: "during setup without a hosted default", usage: {}, onboarding: { completedAt: undefined } },
+  ])("warns about replacing intake owners and changes the Codex owner $scenario", async ({ usage, onboarding }) => {
     setConnection({ status: "ready", eligible: true, availableModels: ["gpt-5.4"] });
-    renderPage("AGENT_HARNESS_CODEX", true);
+    vi.mocked(organizationsDescribeOrganizationWorkspaceUsage).mockResolvedValue({ data: usage } as never);
+    renderPage("AGENT_HARNESS_CODEX", true, undefined, onboarding);
     const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Round robin" })).toBeEnabled());
     await user.click(await screen.findByRole("button", { name: "Options for Other member" }));
     await user.click(screen.getByRole("menuitem", { name: "Set as default task owner" }));
     const dialog = await screen.findByRole("dialog");
