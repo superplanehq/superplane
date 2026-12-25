@@ -2,14 +2,12 @@ package public
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
-	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -39,21 +37,6 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 			telemetry.WebSocketConnectionOutcomeAuthError,
 		)
 		http.Error(w, "invalid factory id", http.StatusBadRequest)
-		return
-	}
-
-	enabled, err := models.HasExperimentalFeature(user.OrganizationID, features.FeatureFactories)
-	if err != nil {
-		http.Error(w, "failed to load organization", http.StatusInternalServerError)
-		return
-	}
-	if !enabled {
-		telemetry.RecordWebSocketConnectionOutcome(
-			r.Context(),
-			ws.KindFactory,
-			telemetry.WebSocketConnectionOutcomeAuthError,
-		)
-		http.Error(w, "factories are not enabled", http.StatusForbidden)
 		return
 	}
 
@@ -97,32 +80,17 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
-	s.waitForSession(r, conn, client)
+	s.waitForSession(r, conn, client, s.canSubscribeToFactory)
 }
 
 func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
-	if user.HasAPIKeyCanvasScope() {
-		return false, nil
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), user.OrganizationID, features.FeatureFactories)
+	if err != nil || !enabled {
+		return false, err
 	}
-
-	var scopesJSON string
-	if claims, ok := middleware.GetScopedTokenClaimsFromContext(ctx); ok {
-		encoded, err := json.Marshal(claims.Scopes)
-		if err != nil {
-			return false, err
-		}
-		scopesJSON = string(encoded)
+	allowed, err := s.canReadOrganizationResource(ctx, user, "factories")
+	if err != nil || !allowed {
+		return false, err
 	}
-
-	for _, resource := range []string{"factories", "work_orders"} {
-		rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
-		if !authorization.HasRequiredScopedTokenPermissionForScopes(scopesJSON, nil, rule) {
-			return false, nil
-		}
-		allowed, err := s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), rule.Resource, rule.Action)
-		if err != nil || !allowed {
-			return false, err
-		}
-	}
-	return true, nil
+	return s.canReadOrganizationResource(ctx, user, "work_orders")
 }

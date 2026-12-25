@@ -544,7 +544,7 @@ func authenticateUserByCookie(
 	// If a valid support session exists, commit to it — never fall
 	// through to the admin's own identity. This prevents silently showing
 	// admin data when the target user isn't in the requested org.
-	user, info, err := resolveSupportSessionUser(ctx, jwtSigner, r)
+	user, info, err := resolveSupportSessionUser(ctx, jwtSigner, r, findOrganizationID(r))
 	if err == nil {
 		return user, info, nil
 	}
@@ -576,28 +576,36 @@ func authenticateUserByCookie(
 	if err != nil {
 		return nil, nil, errors.New(OrganizationNotFoundError)
 	}
-	if checker != nil {
-		session, err := authentication.AccountSessionFromRequest(r, jwtSigner)
-		if err != nil {
-			return nil, nil, err
-		}
-		accountID, err := uuid.Parse(session.AccountID)
-		if err != nil {
-			return nil, nil, err
-		}
-		required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
-			AccountID: accountID,
-			SSO:       session.SSO,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if required != nil {
-			return nil, nil, &ssoRequiredError{StartURL: required.StartURL}
-		}
+	if err := checkCookieOrganizationAccess(ctx, r, jwtSigner, checker, user); err != nil {
+		return nil, nil, err
 	}
 
 	return user, nil, nil
+}
+
+func checkCookieOrganizationAccess(ctx context.Context, r *http.Request, signer *jwt.Signer, checker OrganizationSSOChecker, user *models.User) error {
+	if checker == nil {
+		return nil
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	if err != nil {
+		return err
+	}
+	accountID, err := uuid.Parse(session.AccountID)
+	if err != nil {
+		return err
+	}
+	required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
+		AccountID: accountID,
+		SSO:       session.SSO,
+	})
+	if err != nil {
+		return err
+	}
+	if required != nil {
+		return &ssoRequiredError{StartURL: required.StartURL}
+	}
+	return nil
 }
 
 // resolveOrganizationRef resolves a client-supplied organization identifier
@@ -654,8 +662,8 @@ func isActiveSupportSession(jwtSigner *jwt.Signer, r *http.Request) bool {
 
 // resolveSupportSessionUser checks if there's a valid support session.
 // It validates the support session token AND the admin's account token, then
-// finds the target user in the organization from the request header.
-func resolveSupportSessionUser(ctx context.Context, jwtSigner *jwt.Signer, r *http.Request) (*models.User, *SupportSessionInfo, error) {
+// finds the target user in the specified organization.
+func resolveSupportSessionUser(ctx context.Context, jwtSigner *jwt.Signer, r *http.Request, organizationRef string) (*models.User, *SupportSessionInfo, error) {
 	tokenStr, err := supportsession.ReadCookie(r)
 	if err != nil {
 		return nil, nil, fmt.Errorf("no support session cookie")
@@ -697,8 +705,7 @@ func resolveSupportSessionUser(ctx context.Context, jwtSigner *jwt.Signer, r *ht
 		return nil, nil, models.ErrAccountBlocked
 	}
 
-	// Find the user in the org from the request header
-	organizationID, err := resolveOrganizationRef(ctx, findOrganizationID(r))
+	organizationID, err := resolveOrganizationRef(ctx, organizationRef)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -893,7 +900,7 @@ func GetSupportSessionFromContext(ctx context.Context) (*SupportSessionInfo, boo
 
 func GetScopedTokenClaimsFromContext(ctx context.Context) (*jwt.ScopedTokenClaims, bool) {
 	claims, ok := ctx.Value(ScopedTokenClaimsContextKey).(*jwt.ScopedTokenClaims)
-	return claims, ok
+	return claims, ok && claims != nil
 }
 
 func redirectToLoginWithOriginalURL(w http.ResponseWriter, r *http.Request) {
@@ -910,16 +917,42 @@ func ResetOwnerSetupStateForTests() {
 	ownerSetupMu.Unlock()
 }
 
-// WebSocketSessionActive rechecks the credential for a long-lived subscription.
-func WebSocketSessionActive(r *http.Request, signer *jwt.Signer) bool {
-	if r.Header.Get("Authorization") != "" {
-		_, _, err := authenticateUserByToken(r.Context(), r, signer)
-		return err == nil
+// RevalidateWebSocketSession loads the current principal for the credential
+// that opened the subscription. The subscription cannot change principals.
+func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, error) {
+	ctx := r.Context()
+	original, ok := GetUserFromContext(ctx)
+	if !ok {
+		return nil, nil, errors.New("missing WebSocket principal")
 	}
-	if _, ok := GetSupportSessionFromContext(r.Context()); ok {
-		_, _, err := resolveSupportSessionUser(r.Context(), signer, r)
-		return err == nil
+
+	var user *models.User
+	var claims *jwt.ScopedTokenClaims
+	var err error
+	_, support := GetSupportSessionFromContext(ctx)
+	bearer := r.Header.Get("Authorization") != ""
+	switch {
+	case bearer:
+		user, claims, err = authenticateUserByToken(ctx, r, signer)
+	case support:
+		user, _, err = resolveSupportSessionUser(ctx, signer, r, original.OrganizationID.String())
+	default:
+		account, accountErr := getValidatedAccountFromCookie(r, signer)
+		if accountErr != nil {
+			return nil, nil, accountErr
+		}
+		user, err = models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), original.OrganizationID, account.ID)
 	}
-	_, ok := AccountFromRequest(r, signer)
-	return ok
+	if err != nil {
+		return nil, nil, err
+	}
+	if user.ID != original.ID || user.OrganizationID != original.OrganizationID {
+		return nil, nil, errors.New("WebSocket principal changed")
+	}
+	if !bearer && !support {
+		if err := checkCookieOrganizationAccess(ctx, r, signer, checker, user); err != nil {
+			return nil, nil, err
+		}
+	}
+	return user, claims, nil
 }
