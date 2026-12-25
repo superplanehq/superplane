@@ -37,16 +37,26 @@ function context(): StageRunsContextValue {
 
 describe("stage execution navigation", () => {
   it.each([
-    ["stageRunExact", "Child automation"],
-    ["stageRun", "Parent automation"],
-  ])("opens the expected run from a %s link", async (param, automationName) => {
+    ["stageRunExact", "Child automation", true],
+    ["stageRunExact", "Child automation", false],
+    ["stageRun", "Parent automation", true],
+  ])("opens the %s link for %s (live automation: %s)", async (param, automationName, live) => {
     const config = apiClient.getConfig();
     apiClient.setConfig({
       baseUrl: "http://localhost",
       fetch: async (request) => {
-        const exact =
-          new URL(request instanceof Request ? request.url : request).searchParams.get("exactRun") === "true";
-        return Response.json({ run: { automationName: exact ? "Child automation" : "Parent automation" } });
+        const url = new URL(request instanceof Request ? request.url : request);
+        if (url.pathname === "/api/v1/canvases/automation") {
+          if (!live) return Response.json({ message: "Not found" }, { status: 404 });
+          return Response.json({ canvas: { metadata: { id: "automation", factoryId: "factory" } } });
+        }
+        const exact = url.searchParams.get("exactRun") === "true";
+        return Response.json({
+          run: {
+            automationName: exact ? "Child automation" : "Parent automation",
+            run: { id: "child", canvasId: "automation", state: "STATE_FINISHED" },
+          },
+        });
       },
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -61,6 +71,12 @@ describe("stage execution navigation", () => {
         </QueryClientProvider>,
       );
       expect(await screen.findByRole("heading", { name: automationName })).toBeVisible();
+      if (live) {
+        expect(await screen.findByRole("link", { name: "View logs and outputs" })).toBeVisible();
+      } else {
+        expect(await screen.findByText("Logs and outputs are unavailable.")).toBeVisible();
+        expect(screen.queryByRole("link", { name: "View logs and outputs" })).not.toBeInTheDocument();
+      }
     } finally {
       apiClient.setConfig(config);
       client.clear();

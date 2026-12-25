@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { RunActivity } from "@/ui/AutomationRunHistory/types";
 import { Button } from "@/components/ui/button";
 import { useFactoryStageRun } from "@/hooks/useFactoryStageRuns";
-import { useCanvasVersion } from "@/hooks/useCanvasData";
+import { useCanvas, useCanvasVersion } from "@/hooks/useCanvasData";
 import { factoryAutomationRunHistoryPath } from "../../lib/factoryAutomationRunHistoryPath";
 import { toRunActivities, taskPageNumber } from "../automationRunHistory/runHistoryData";
 import type { StageRunsContextValue } from "./stageRunsContext";
@@ -127,7 +127,7 @@ export function StageRunResults({
             Run failed
           </p>
           <p className="whitespace-pre-wrap break-words text-muted-foreground">
-            {error || "Open logs and outputs for the recorded failure details."}
+            {error || "No failure details are available in this summary."}
           </p>
         </div>
       )}
@@ -241,13 +241,8 @@ function StageRunSummaryFooter({
   stageName?: string;
   context: StageRunSummaryContext;
 }) {
-  const logsHref =
-    run.run?.canvasId && run.run.id
-      ? factoryAutomationRunHistoryPath(context.organizationId, context.factoryKey, run.run.canvasId, run.run.id, {
-          from: "lines",
-          lineId: context.lineId,
-        })
-      : undefined;
+  const canvasId = run.run?.canvasId;
+  const runId = run.run?.id;
   return (
     <footer className="stage-run-footer mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
       {run.stageKey && context.openHistory && (
@@ -261,15 +256,37 @@ function StageRunSummaryFooter({
           {stageName} run history
         </Button>
       )}
-      {logsHref && (
-        <Button asChild variant="link" size="sm" className="gap-2 px-0">
-          <Link to={logsHref}>
-            <Code className="size-3.5" aria-hidden />
-            View logs and outputs
-          </Link>
-        </Button>
-      )}
+      {canvasId && runId && <StageRunLogsLink canvasId={canvasId} runId={runId} context={context} />}
     </footer>
+  );
+}
+
+function StageRunLogsLink({
+  canvasId,
+  runId,
+  context,
+}: {
+  canvasId: string;
+  runId: string;
+  context: StageRunSummaryContext;
+}) {
+  const canvas = useCanvas(context.organizationId, canvasId);
+  if (canvas.isPending || canvas.isFetching) return null;
+  if (!canvas.isSuccess || canvas.data?.metadata?.factoryId !== context.factoryId) {
+    return <p className="text-sm text-muted-foreground">Logs and outputs are unavailable.</p>;
+  }
+
+  const href = factoryAutomationRunHistoryPath(context.organizationId, context.factoryKey, canvasId, runId, {
+    from: "lines",
+    lineId: context.lineId,
+  });
+  return (
+    <Button asChild variant="link" size="sm" className="gap-2 px-0">
+      <Link to={href}>
+        <Code className="size-3.5" aria-hidden />
+        View logs and outputs
+      </Link>
+    </Button>
   );
 }
 

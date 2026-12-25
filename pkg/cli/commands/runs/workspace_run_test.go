@@ -188,16 +188,26 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	}
 }
 
-func TestDescribeRunFallsBackToActiveAutomationOnlyForNotFound(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+func TestDescribeRunFallsBackToActiveAutomation(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		status   int
+		body     string
+		fallback bool
+	}{
+		{"not found", http.StatusNotFound, `{}`, true},
+		{"Factories disabled", http.StatusForbidden, `{"code":7,"message":"required experimental feature is not enabled"}`, true},
+		{"permission denied", http.StatusForbidden, `{"code":7,"message":"permission denied"}`, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/api/v1/runs/" + fixtureRun:
-					w.WriteHeader(status)
-					fmt.Fprint(w, `{}`)
+					w.WriteHeader(scenario.status)
+					fmt.Fprint(w, scenario.body)
 				case "/api/v1/canvases/canvas-001/runs/" + fixtureRun:
+					assert.True(t, scenario.fallback, "unexpected fallback to the automation")
 					fmt.Fprintf(w, `{"run":{"id":%q,"canvasId":"canvas-001","rootEvent":{"id":"root-event"}}}`, fixtureRun)
 				default:
 					t.Errorf("unexpected request: %s", r.URL)
@@ -206,7 +216,7 @@ func TestDescribeRunFallsBackToActiveAutomationOnlyForNotFound(t *testing.T) {
 			}))
 			defer server.Close()
 			stdout, err := executeRuns(t, server, savedRunTarget{testing: t, automation: "canvas-001"}, "describe", fixtureRun, "-o", "json")
-			if status == http.StatusForbidden {
+			if !scenario.fallback {
 				require.Error(t, err)
 				require.Empty(t, stdout)
 				return
@@ -218,6 +228,40 @@ func TestDescribeRunFallsBackToActiveAutomationOnlyForNotFound(t *testing.T) {
 			require.Equal(t, "canvas-001", result.AppID)
 		})
 	}
+}
+
+func TestDescribeQueuedRunWithExplicitAutomation(t *testing.T) {
+	persistedRun := "33333333-3333-3333-3333-333333333333"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/canvases/canvas-001/runs/" + fixtureRun, "/api/v1/canvases/other/runs/" + fixtureRun,
+			"/api/v1/canvases/canvas-001/runs/" + persistedRun:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":5,"message":"run not found"}`)
+		case "/api/v1/runs/" + fixtureRun:
+			fmt.Fprintf(w, `{"queuedAutomationId":"canvas-001","trace":{"queueItemId":%q,"workspaceId":%q}}`, fixtureRun, fixtureWorkspace)
+		case "/api/v1/runs/" + persistedRun:
+			fmt.Fprintf(w, `{"run":{"run":{"id":%q,"canvasId":"canvas-001"}}}`, persistedRun)
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	target := savedRunTarget{testing: t}
+	stdout, err := executeRuns(t, server, target, "describe", fixtureRun, "--automation", "canvas-001", "-o", "json")
+	require.NoError(t, err)
+	var result workspaceRunDetail
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	require.Equal(t, fixtureRun, result.QueueItemID)
+	require.Equal(t, "queued", result.Status)
+	stdout, err = executeRuns(t, server, target, "describe", fixtureRun, "--automation", "other")
+	require.ErrorContains(t, err, "does not belong to automation")
+	require.Empty(t, stdout)
+	stdout, err = executeRuns(t, server, target, "describe", persistedRun, "--automation", "canvas-001")
+	require.ErrorContains(t, err, "run not found")
+	require.Empty(t, stdout)
 }
 
 func TestWorkspaceRunSelectionAndCursorErrors(t *testing.T) {

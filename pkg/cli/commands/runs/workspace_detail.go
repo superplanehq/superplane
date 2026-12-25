@@ -2,6 +2,8 @@ package runs
 
 import (
 	"cmp"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,13 +83,17 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 	response, httpResponse, err := workspaces.TraceStageRun(ctx, ref, id.String())
 	if err != nil {
 		if ref == "" && !c.hasExplicitAutomation() && !c.attempts && !c.full &&
-			httpResponse != nil && httpResponse.StatusCode == http.StatusNotFound && ctx.Config != nil {
+			canDescribeActiveAutomation(httpResponse, err) && ctx.Config != nil {
 			if appID := strings.TrimSpace(ctx.Config.GetActiveApp()); appID != "" {
 				return c.describeAutomation(ctx, appID)
 			}
 		}
 		return err
 	}
+	return c.renderWorkspaceRun(ctx, ref, id, response)
+}
+
+func (c *DescribeRunCommand) renderWorkspaceRun(ctx core.CommandContext, ref string, id uuid.UUID, response *openapi_client.FactoriesDescribeFactoryStageRunResponse) error {
 	detail := projectWorkspaceRun(ref, response)
 	if c.hasExplicitAutomation() && !strings.EqualFold(strings.TrimSpace(*c.AppID), detail.AutomationID) {
 		return fmt.Errorf("run or queue item %q does not belong to automation %q", id, strings.TrimSpace(*c.AppID))
@@ -110,6 +116,22 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 		return ctx.Renderer.Render(detail)
 	}
 	return ctx.Renderer.RenderText(detail.writeText)
+}
+
+func canDescribeActiveAutomation(response *http.Response, err error) bool {
+	if response == nil {
+		return false
+	}
+	if response.StatusCode == http.StatusNotFound {
+		return true
+	}
+	var apiErr *openapi_client.GenericOpenAPIError
+	if response.StatusCode != http.StatusForbidden || !errors.As(err, &apiErr) {
+		return false
+	}
+	// The UUID route gates only the Factories feature.
+	var status openapi_client.GooglerpcStatus
+	return json.Unmarshal(apiErr.Body(), &status) == nil && status.GetMessage() == "required experimental feature is not enabled"
 }
 
 func projectWorkspaceRun(workspaceID string, response *openapi_client.FactoriesDescribeFactoryStageRunResponse) workspaceRunDetail {

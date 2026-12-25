@@ -333,7 +333,7 @@ func FindFactoryIDForStageRun(tx *gorm.DB, organizationID, id uuid.UUID) (uuid.U
 
 func ListFactoryStageRunTaskIDs(tx *gorm.DB, factory *Factory, runID uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
-	scope := factoryRunScope(tx, factory.ID, true).Select("id, parent_run_id, factory_context").
+	scope := factoryRunScope(tx, factory.ID, true).Select("id, parent_run_id, factory_context, workflow_id, version_id, node_id").
 		Where("workflow_id IN (SELECT id FROM workflows WHERE organization_id = ?)", factory.OrganizationID)
 	links := factoryStageRunTaskLinks(tx, factory.ID, uuid.Nil)
 	err := tx.Raw(`
@@ -358,38 +358,45 @@ func ListFactoryStageRunTasks(tx *gorm.DB, factoryID uuid.UUID, runs []CanvasRun
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rootOf, treeIDs, err := collectRunTreeIDs(tx, ids)
-	if err != nil {
+	// Keep each invocation's descendants even when another requested run is in its subtree.
+	var tasks []FactoryStageRunTask
+	if err := tx.Raw(`
+		WITH RECURSIVE descendants AS (
+			SELECT id AS invocation_id, id AS run_id FROM workflow_runs WHERE id IN ?
+			UNION
+			SELECT parent.invocation_id, child.id FROM workflow_runs child
+			JOIN descendants parent ON child.parent_run_id = parent.run_id
+		)
+		SELECT task.*, d.invocation_id FROM descendants d
+		JOIN factory_work_orders task ON task.source_run_id = d.run_id
+		WHERE task.factory_id = ? ORDER BY task.created_at, task.id`, ids, factoryID).Scan(&tasks).Error; err != nil {
 		return nil, err
 	}
-	var orders []FactoryWorkOrder
-	if err := tx.Where("factory_id = ? AND source_run_id IN ?", factoryID, treeIDs).Order("created_at, id").Find(&orders).Error; err != nil {
-		return nil, err
+	if len(tasks) == 0 {
+		return tasks, nil
 	}
-	tasks := make([]FactoryStageRunTask, 0, len(orders))
-	orderIDs := make([]uuid.UUID, len(orders))
-	for i := range orders {
-		orderIDs[i] = orders[i].ID
+	orderIDs := make([]uuid.UUID, len(tasks))
+	for i := range tasks {
+		orderIDs[i] = tasks[i].ID
 	}
 	var dispatches []FactoryWorkOrderLineDispatch
-	if len(orderIDs) > 0 {
-		if err := tx.Select("DISTINCT ON (work_order_id) work_order_id, current_stage_key").Where("work_order_id IN ?", orderIDs).Order("work_order_id, created_at DESC, id DESC").Find(&dispatches).Error; err != nil {
-			return nil, err
-		}
+	if err := tx.Select("DISTINCT ON (work_order_id) work_order_id, current_stage_key").Where("work_order_id IN ?", orderIDs).Order("work_order_id, created_at DESC, id DESC").Find(&dispatches).Error; err != nil {
+		return nil, err
 	}
 	stages := map[uuid.UUID]string{}
 	for _, dispatch := range dispatches {
 		stages[dispatch.WorkOrderID] = dispatch.CurrentStageKey
 	}
-	for _, order := range orders {
-		stage := stages[order.ID]
-		if order.State == FactoryWorkOrderStateDraft {
-			stage = "backlog"
+	for i := range tasks {
+		task := &tasks[i]
+		switch task.State {
+		case FactoryWorkOrderStateDraft:
+			task.StageKey = "backlog"
+		case FactoryWorkOrderStateClosed:
+			task.StageKey = "done"
+		default:
+			task.StageKey = stages[task.ID]
 		}
-		if order.State == FactoryWorkOrderStateClosed {
-			stage = "done"
-		}
-		tasks = append(tasks, FactoryStageRunTask{FactoryWorkOrder: order, InvocationID: rootOf[*order.SourceRunID], StageKey: stage})
 	}
 	return tasks, nil
 }
@@ -471,7 +478,7 @@ func factoryStageRunQuery(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB 
 }
 
 func factoryStageTaskRunTree(tx *gorm.DB, factoryID, workOrderID uuid.UUID) *gorm.DB {
-	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context")
+	scope := factoryRunScope(tx, factoryID, true).Select("id, parent_run_id, factory_context, workflow_id, version_id, node_id")
 	links := factoryStageRunTaskLinks(tx, factoryID, workOrderID)
 	// Walk up from task creation separately so ancestors do not pull in siblings.
 	return tx.Raw(`
@@ -541,10 +548,26 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		JOIN linked_runs r ON r.id::text = e.data#>>'{run,id}'
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
 		UNION ALL
+		SELECT r.id, o.id FROM linked_runs r
+		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
+		JOIN workflows w ON w.id = r.workflow_id
+		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
+		JOIN factory_work_orders o ON o.organization_id = w.organization_id AND o.id = CASE
+			WHEN pg_input_is_valid(e.data#>>'{data,workOrder,id}', 'uuid') THEN (e.data#>>'{data,workOrder,id}')::uuid
+		END
+		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
+		AND COALESCE(r.factory_context->>'workOrderId', '') = ''
+		AND e.execution_id IS NULL AND e.data->>'type' = @taskCreated
+		AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(v.nodes) node
+			WHERE node->>'id' = r.node_id AND node#>>'{ref,trigger,name}' = 'onWorkOrder'
+		)
+		UNION ALL
 		SELECT decisions.run_id, o.id FROM (@decisions) decisions
 		JOIN factory_work_orders o ON o.id = decisions.work_order_id
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
-	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
+	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil),
+		sql.Named("taskCreated", workOrderCreatedPayloadType), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
 }
 
 func latestDuplicateTaskDecisions(tx *gorm.DB) *gorm.DB {

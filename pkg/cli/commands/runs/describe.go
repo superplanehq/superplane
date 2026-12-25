@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -29,11 +32,23 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 
 func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID string) error {
 	runID := ctx.Args[0]
-	response, _, err := ctx.API.CanvasRunAPI.
+	response, httpResponse, err := ctx.API.CanvasRunAPI.
 		CanvasesDescribeRun(ctx.Context, appID, runID).
 		Execute()
 	if err != nil {
-		return err
+		if !c.hasExplicitAutomation() || httpResponse == nil || httpResponse.StatusCode != http.StatusNotFound {
+			return err
+		}
+		id, parseErr := uuid.Parse(strings.TrimSpace(runID))
+		if parseErr != nil {
+			return err
+		}
+		// The automation endpoint only describes persisted runs.
+		queued, _, lookupErr := workspaces.TraceStageRun(ctx, "", id.String())
+		if lookupErr != nil || queued.GetQueuedAutomationId() == "" {
+			return err
+		}
+		return c.renderWorkspaceRun(ctx, "", id, queued)
 	}
 
 	run, ok := response.GetRunOk()
