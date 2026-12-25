@@ -326,6 +326,54 @@ func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {
 	assertStatus("connected")
 }
 
+func TestListModelSourcesWaitsForAllClaudeRunsBeforeReconnecting(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	support.SetHostedDefaultModel(t, "")
+	connectClaudeForTest(t, db, org, r.User)
+	connection, err := models.FindClaudeConnection(db, org, r.User)
+	require.NoError(t, err)
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("claude-run")
+	require.NoError(t, fleet.Create(db))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("workspace"), "", "")
+	require.NoError(t, err)
+	now := time.Now()
+	var tasks [2]models.RunnerTask
+	for i := range tasks {
+		tasks[i] = models.RunnerTask{
+			ID: uuid.New(), OrganizationID: org, FleetID: fleet.ID,
+			Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+			QueuedAt: now, PayloadCiphertext: []byte("encrypted"),
+		}
+		require.NoError(t, db.Create(&tasks[i]).Error)
+		run := support.CreateSubscriptionOwnedRunInWorkspace(t, db, org, r.User, workspace.ID, tasks[i].ID)
+		_, err := models.ReserveClaudeRunLease(db, org, workspace.ID, run, tasks[i].ID, "", now)
+		require.NoError(t, err)
+	}
+	marked, err := models.MarkClaudeConnectionReconnectRequired(db, connection.ID, connection.CredentialVersion, now)
+	require.NoError(t, err)
+	require.True(t, marked)
+
+	assertReconnectReason := func(want string) {
+		t.Helper()
+		response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+		require.NoError(t, err)
+		source := findDiscoveredModelSource(t, response, "claude-subscription")
+		require.Equal(t, "reconnect_required", source.GetConnectionStatus())
+		require.Contains(t, source.GetReason(), want)
+	}
+	for i := range tasks {
+		assertReconnectReason("Wait for active Claude Code runs")
+		require.NoError(t, tasks[i].RequestCancel(db, now))
+	}
+	// Terminal tasks no longer block sign-in, even before lease cleanup.
+	assertReconnectReason("Reconnect your subscription")
+}
+
 func findDiscoveredModelSource(t *testing.T, response *pb.ListModelSourcesResponse, id string) *pb.ModelSourceStatus {
 	t.Helper()
 	for _, source := range response.GetSources() {
