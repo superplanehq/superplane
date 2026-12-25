@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 
 	"github.com/mattn/go-isatty"
 	log "github.com/sirupsen/logrus"
@@ -49,6 +51,7 @@ type BindOptions struct {
 	NewAPIClient        func() *openapi_client.APIClient
 	NewConfigContext    func() ConfigContext
 	DefaultOutputFormat func() string
+	ResolveOrganization func(context.Context, string) (*openapi_client.APIClient, ConfigContext, error)
 }
 
 func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (CommandContext, error) {
@@ -80,6 +83,21 @@ func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (
 		Renderer: renderer,
 	}
 
+	if options.ResolveOrganization != nil {
+		org, err := cmd.Flags().GetString("org")
+		if err != nil {
+			return CommandContext{}, err
+		}
+		if cmd.Flags().Changed("org") && strings.TrimSpace(org) == "" {
+			return CommandContext{}, errors.New("pass an organization slug or ID with --org")
+		}
+		commandContext.API, commandContext.Config, err = options.ResolveOrganization(ctx, org)
+		if err != nil {
+			return CommandContext{}, FormatCommandError(err)
+		}
+		return commandContext, nil
+	}
+
 	if options.NewAPIClient != nil {
 		commandContext.API = options.NewAPIClient()
 	}
@@ -91,6 +109,9 @@ func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (
 }
 
 func Bind(cmd *cobra.Command, command Command, options BindOptions) {
+	if options.ResolveOrganization != nil {
+		cmd.Flags().String("org", "", "organization slug or ID (overrides SUPERPLANE_ORG and saved context)")
+	}
 	cmd.RunE = func(cobraCmd *cobra.Command, args []string) error {
 		ctx, err := NewCommandContext(cobraCmd, args, options)
 		if err != nil {

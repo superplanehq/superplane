@@ -77,6 +77,7 @@ func init() {
 	RootCmd.AddCommand(index.NewCommand(options))
 	RootCmd.AddCommand(integrations.NewCommand(options))
 	RootCmd.AddCommand(members.NewCommand(options))
+	RootCmd.AddCommand(newModelSourcesCommand(organizationTargetBindOptions()))
 	RootCmd.AddCommand(oidc.NewCommand(options))
 	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
 	RootCmd.AddCommand(secrets.NewCommand(options))
@@ -119,22 +120,21 @@ func defaultBindOptions() core.BindOptions {
 	return core.BindOptions{
 		NewAPIClient:        organizationClient,
 		DefaultOutputFormat: GetOutputFormat,
-		NewConfigContext: func() core.ConfigContext {
-			if context, ok := GetEnvironmentContext(); ok {
-				if selected, ok := GetCurrentContext(); ok && selected.URL == context.URL {
-					context.OrganizationID = selected.OrganizationID
-				}
-				return NewEnvironmentContext(context)
-			}
-
-			context, ok := GetCurrentContext()
-			if !ok {
-				return nil
-			}
-
-			return NewCurrentContext(context)
-		},
+		NewConfigContext:    currentCLIConfig,
 	}
+}
+
+func currentCLIConfig() core.ConfigContext {
+	if context, ok := GetEnvironmentContext(); ok {
+		if selected, ok := GetCurrentContext(); ok && selected.URL == context.URL {
+			context.OrganizationID = selected.OrganizationID
+		}
+		return NewEnvironmentContext(context)
+	}
+	if context, ok := GetCurrentContext(); ok {
+		return NewCurrentContext(context)
+	}
+	return nil
 }
 
 // identityBindOptions is for commands that can run without an organization.
@@ -142,6 +142,11 @@ func identityBindOptions() core.BindOptions {
 	options := defaultBindOptions()
 	options.NewAPIClient = DefaultClient
 	return options
+}
+
+// organizationTargetBindOptions enables per-command organization selection.
+func organizationTargetBindOptions() core.BindOptions {
+	return core.BindOptions{ResolveOrganization: resolveOrganizationTarget, DefaultOutputFormat: GetOutputFormat}
 }
 
 // organizationClient builds a client for commands that act on an organization.
