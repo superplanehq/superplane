@@ -21,9 +21,12 @@ for another task.
 
 ## EC2 host task memory
 
-The runner limits all host processes for one task to 90% of physical RAM or
-the lowest ancestor cgroup limit, whichever is smaller. The runner and log
-uploader run in a separate subgroup. Docker tasks keep their existing limits.
+The ceiling for one host task is 90% of the smaller of physical RAM and the
+lowest ancestor cgroup limit. At task launch, the runner checks available host
+memory and unused capacity in each ancestor cgroup. It lowers the task limit
+as needed to leave at least 128 MiB for the runner and log uploader. If no task
+capacity remains, the runner rejects the launch. The runner and log uploader
+run in a separate subgroup. Docker tasks keep their existing limits.
 
 The EC2 installer requires systemd 254 or later and cgroup v2 with the memory
 controller, `memory.peak`, and `cgroup.kill`. The runner checks the sandbox

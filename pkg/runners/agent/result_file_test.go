@@ -13,14 +13,18 @@ import (
 
 func TestReadTaskResultFileSizeLimit(t *testing.T) {
 	const resultJSON = `{"ok":true}`
-	const limit = len(resultJSON) + 1
+	const limit = len(resultJSON)
+	padding := strings.Repeat(" \n\t", 16*1024)
 	for _, tc := range []struct {
 		name     string
 		contents string
 		tooLarge bool
 	}{
-		{name: "exact limit", contents: resultJSON + "\n"},
-		{name: "valid prefix with oversized padding", contents: resultJSON + "\n ", tooLarge: true},
+		{name: "exact limit with newline", contents: resultJSON + "\n"},
+		{name: "exact limit with large surrounding padding", contents: padding + resultJSON + padding},
+		{name: "exact limit with Unicode padding across buffer boundary", contents: strings.Repeat(" ", 4095) + "\u2003" + resultJSON + "\u00a0"},
+		{name: "extra content after padding", contents: resultJSON + padding + "0", tooLarge: true},
+		{name: "internal whitespace counts", contents: `{"ok": true}`, tooLarge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "result.json")

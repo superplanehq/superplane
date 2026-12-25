@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,43 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/models"
 	"golang.org/x/net/dns/dnsmessage"
 )
+
+func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
+	const mib = 1 << 20
+	root := t.TempDir()
+	ancestor := filepath.Join(root, "slice")
+	parent := filepath.Join(ancestor, "runner")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	writeCounter := func(dir, name string, value uint64) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(strconv.FormatUint(value*mib, 10)+"\n"), 0o600))
+	}
+	writeCounter(ancestor, "memory.max", 1536)
+	writeCounter(parent, "memory.max", 1024)
+	writeCounter(parent, "memory.current", 256)
+	for _, tc := range []struct {
+		name                 string
+		available, sliceUsed uint64
+		want                 uint64
+	}{
+		{name: "ceiling on idle host", available: 2048, sliceUsed: 256, want: 512},
+		{name: "host under pressure", available: 384, sliceUsed: 256, want: 256},
+		{name: "shared ancestor under pressure", available: 2048, sliceUsed: 1152, want: 256},
+		{name: "ancestor at its limit", available: 2048, sliceUsed: 1536},
+		{name: "ancestor above its limit", available: 2048, sliceUsed: 1600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeCounter(ancestor, "memory.current", tc.sliceUsed)
+			limit, err := taskMemoryLimit(parent, root, 512*mib, tc.available*mib)
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "insufficient available memory")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want*mib, limit)
+		})
+	}
+}
 
 func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,7 +81,8 @@ func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.events.local"), []byte(tc.localEvents), 0o600))
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.peak"), []byte("33554432\n"), 0o600))
-			sandbox := hostSandbox{memory: group, isolation: &TaskIsolation{memoryLimit: 64 << 20}}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.max"), []byte("67108864\n"), 0o600))
+			sandbox := hostSandbox{memory: group, isolation: &TaskIsolation{memoryLimit: 128 << 20}}
 			err = sandbox.memoryResult("fixture")
 			require.ErrorAs(t, err, new(*taskMemoryError))
 			require.EqualError(t, err, tc.message+" (peak 32 MiB, limit 64 MiB)")
