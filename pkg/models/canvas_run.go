@@ -422,6 +422,10 @@ func (r *CanvasRun) DeleteChain(db *gorm.DB) (*RunDeletionSummary, error) {
 		return nil, err
 	}
 
+	if err := preserveAttachedRunUsage(db, r.ID); err != nil {
+		return nil, fmt.Errorf("preserve attached run usage: %w", err)
+	}
+
 	count, err = deleteRows(db, &CanvasRun{}, "id = ?", r.ID)
 	if err != nil {
 		return nil, err
