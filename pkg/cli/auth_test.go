@@ -265,18 +265,45 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
+	cmd.Flags().String("config", "", "")
+	require.NoError(t, cmd.Flags().Set("config", "stage 'account'.yaml"))
+	t.Setenv(envHost, "production.example.test")
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
-	require.Contains(t, output.String(), "superplane workspace list")
+	for _, command := range []string{"list", "init"} {
+		require.Contains(t, output.String(), "superplane workspace "+command+" --hostname '"+server.URL+`' --config 'stage '"'"'account'"'"'.yaml'`)
+	}
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
 	require.Empty(t, contexts[0].OrganizationID)
 	require.Equal(t, "user@example.com", contexts[0].Email)
+}
+
+func TestLoginRequiresUnambiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		_, err := UpsertContext(ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"})
+		require.NoError(t, err)
+	}
+	RootCmd.SetIn(strings.NewReader(""))
+	t.Cleanup(func() { RootCmd.SetIn(nil) })
+
+	_, err := executeOrganizationCLI(t, "auth", "login", "--with-token", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	t.Setenv(envHost, host)
+	_, err = executeOrganizationCLI(t, "auth", "login", "--with-token")
+	require.ErrorContains(t, err, "pass a full installation URL")
+	for _, selector := range [][]string{{"--hostname", stage}, {"--hostname", host, "--url", stage}} {
+		_, err := executeOrganizationCLI(t, append([]string{"auth", "login", "--with-token"}, selector...)...)
+		require.ErrorContains(t, err, "provide one existing API token on standard input")
+	}
 }
 
 func TestLogoutRejectsAmbiguousInstallation(t *testing.T) {
