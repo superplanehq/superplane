@@ -135,6 +135,10 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/model-sources" };
   }
 
+  rpc ListModelSources(ListModelSourcesRequest) returns (ListModelSourcesResponse) {
+    option (google.api.http) = { get: "/api/v1/model-sources" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -4811,6 +4815,26 @@ message WorkspaceModelSources {
   bool show_connect_agent = 5;
   // Connected providers that did not return a usable model.
   repeated WorkspaceModelSource unavailable = 6;
+}
+
+message ListModelSourcesRequest {}
+
+message ListModelSourcesResponse {
+  repeated ModelSourceStatus sources = 1;
+  // The default model source for workspace creation, if one exists.
+  string default_source = 2;
+}
+
+message ModelSourceStatus {
+  string id = 1;
+  string display_name = 2;
+  // Only includes the caller's personal connections and organization provider keys.
+  // Values: connected, disconnected, pending, reconnect_required, not_applicable, unknown.
+  string connection_status = 3;
+  // Model source eligibility for workspace init, independent of repository access.
+  // Values: eligible, ineligible, unknown.
+  string workspace_creation = 4;
+  string reason = 5;
 }
 
 message WorkspaceSetupRequest {
