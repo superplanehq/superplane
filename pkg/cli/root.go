@@ -50,6 +50,12 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		ctx := core.CommandContext{Cmd: cmd}
+		for _, selector := range []struct{ flag, value string }{{"hostname", "a hostname"}, {"org", "an organization"}} {
+			if cmd.Flags().Changed(selector.flag) && flagTarget(ctx, selector.flag) == "" {
+				return fmt.Errorf("pass %s with --%s", selector.value, selector.flag)
+			}
+		}
 		if cmd.Flags().Changed("credential-id") {
 			if err := validateCredentialSelection(cmd); err != nil {
 				return err
