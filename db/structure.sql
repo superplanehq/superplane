@@ -2983,6 +2983,7 @@ CREATE TABLE public.workspace_usage_events (
     duration_seconds bigint DEFAULT 0 NOT NULL,
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
+    automation_id uuid,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -5967,6 +5968,13 @@ CREATE INDEX idx_workflows_organization_id ON public.workflows USING btree (orga
 
 
 --
+-- Name: idx_workspace_usage_events_canvas_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_workspace_usage_events_canvas_run ON public.workspace_usage_events USING btree (canvas_run_id) WHERE (factory_id IS NOT NULL);
+
+
+--
 -- Name: idx_workspace_usage_events_compute_factory_occurred; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8418,7 +8426,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224185800	f
+20261225091613	f
 \.
 
 

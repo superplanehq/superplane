@@ -32,6 +32,7 @@ export {
   LegacyWorkOrderPermalinkRedirect,
   LegacyWorkOrdersRedirect,
   LinesPage,
+  MetricsPage,
   MissionsPage,
   NewWorkspacePage,
   OnboardingGate,
