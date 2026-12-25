@@ -171,9 +171,7 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 	keepSubscription := patch.CodexSubscription == nil
 	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
 		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
-	claudeChoice := harness == models.FactoryOnboardingAgentHarnessClaudeCode &&
-		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderClaude))
-	if defaultModel.IsSet() && !cursorChoice && !claudeChoice {
+	if defaultModel.IsSet() && !cursorChoice {
 		if subscriptionRequested {
 			return invalidArgument("Choose hosted models or an API key during workspace setup")
 		}
