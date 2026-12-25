@@ -47,8 +47,16 @@ func getWorkOrderConversation(db *gorm.DB, organizationID string, req *pb.GetWor
 		if session != nil {
 			response.PlanningSessionId = session.ID.String()
 			response.Survey = serializePlanningSurvey(session)
-		} else {
-			response.AwaitingPlanningSession = workspace.PlanningEnabled
+		} else if workspace.PlanningEnabled {
+			backlogIDs, err := backlogRefinementCanvases(db, workspace)
+			if err != nil {
+				return nil, err
+			}
+			run, err := order.LatestBacklogRefinementRun(db, backlogIDs)
+			if err != nil {
+				return nil, err
+			}
+			response.AwaitingPlanningSession = run != nil && (run.State == models.CanvasRunStatePending || run.State == models.CanvasRunStateStarted)
 		}
 	}
 	if req.GetIncludeHistory() {

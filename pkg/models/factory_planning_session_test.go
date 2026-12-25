@@ -362,7 +362,7 @@ func TestEndPlanningSessionForFinishedRun_NoSession(t *testing.T) {
 	require.NoError(t, EndPlanningSessionForFinishedRun(database.DB(t.Context()), uuid.New(), CanvasRunResultFailed))
 }
 
-func TestAnalysisRewindAdvancesAfterAnUnansweredRetry(t *testing.T) {
+func TestAnalysisRewindStartsQueuedMessagesAfterAnUnansweredTurn(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	session := startTestPlanningSession(t, "plan-retry-queue")
@@ -372,24 +372,24 @@ func TestAnalysisRewindAdvancesAfterAnUnansweredRetry(t *testing.T) {
 	_, err = session.ConsumeWait(db)
 	require.NoError(t, err)
 
-	restart := func() {
+	restart := func(text string) uuid.UUID {
 		t.Helper()
+		var messageID uuid.UUID
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 			require.NoError(t, EndPlanningSessionForFinishedRun(tx, *session.CanvasRunID, CanvasRunResultFailed))
 			require.NoError(t, session.lockAndReload(tx))
 			require.NoError(t, session.DetachAgentRun(tx))
 			require.NoError(t, session.Reopen(tx))
+			var err error
+			messageID, err = session.StoreUserMessage(tx, text, uuid.Nil)
+			require.NoError(t, err)
 			run, err := CreateCanvasRunInTransaction(tx, *session.CanvasID, "start", CanvasRunStateStarted, "")
 			require.NoError(t, err)
 			return session.StartAnalysisRewind(tx, run.ID)
 		}))
+		return messageID
 	}
-	restart()
-	require.Equal(t, &first, session.TurnMessageID)
-	second, err := session.StoreUserMessage(db, "Focus on the refund handler.", uuid.Nil)
-	require.NoError(t, err)
-
-	restart()
+	second := restart("Focus on the refund handler.")
 	require.Equal(t, &second, session.TurnMessageID)
 	text, err := AnalysisContinuationText(db, session)
 	require.NoError(t, err)

@@ -8,9 +8,13 @@ import type {
 import { currentLineDispatch } from "./currentLineDispatch";
 import { automationNameForLineStep, lineStepParallelism } from "./factoryLineFormShared";
 import { factoryAppPath, factoryAppRunPath, factoryHomePath } from "./factoryPagePaths";
-import { orderedLineBoardStages } from "./lineBoardStages";
 import { getWorkOrderDisplayStatus } from "./workOrderProgress";
-import { dispatchStepRows, isActiveWorkOrderExecution, type WorkOrderStepRow } from "./workOrderExecutions";
+import {
+  dispatchStepRows,
+  isActiveWorkOrderExecution,
+  legacyDispatchReachedVerify,
+  type WorkOrderStepRow,
+} from "./workOrderExecutions";
 import { resolvePhaseRunStatus } from "./linePhaseRunStatus";
 
 export { resolvePhaseRunStatus } from "./linePhaseRunStatus";
@@ -84,8 +88,7 @@ export function linePhaseRunHref(
 
 /**
  * Builds the Lines detail board: one column per line step. Each task
- * appears once, in the column for its current (furthest active, else furthest
- * finished) step on this line — newest cards first within a column. Work
+ * appears once, in the column for its current step on this line. Work
  * orders that reached a terminal outcome move to the Done column instead.
  */
 export function buildLinePhaseBoard(
@@ -130,7 +133,7 @@ export function collectCustomStageRuns(
     const dispatch = currentDispatchOnLine(order, lineId);
     if (!dispatch) continue;
     const executions = dispatchStepRows(dispatch);
-    const current = pickCurrentLineExecution(executions) ?? stoppedBeforeFirstRun(dispatch, stageKey);
+    const current = currentStageExecution(dispatch, executions) ?? stoppedBeforeFirstRun(dispatch, stageKey);
     const currentStageKey = dispatch.currentStageKey?.trim();
     if (!current || (currentStageKey ? currentStageKey !== stageKey : current.stageKey !== stageKey)) continue;
     const stageExecutions = executions.filter((execution) => execution.stageKey === stageKey);
@@ -233,52 +236,17 @@ export function doneColumnTotalCount(serverTotal: number | null | undefined, ord
  * assignee saves bump updated_at and would jump cards on every render.
  */
 export function collectLineVerifyOrders(
-  board: LinePhaseColumn[],
   sourceOrders: FactoriesWorkOrder[],
-  line?: FactoriesFactoryLine,
+  line: FactoriesFactoryLine,
 ): FactoriesWorkOrder[] {
-  const verifyById = new Map<string, FactoriesWorkOrder>();
-  if (line?.id) {
-    for (const order of sourceOrders) {
-      if (!order.id || order.state !== "STATE_OPEN" || getWorkOrderDisplayStatus(order) !== "waiting") continue;
-      const current = currentLineDispatch(order.lineDispatches);
-      if (current?.line?.id === line.id && current.currentStageKey === "verify") verifyById.set(order.id, order);
-    }
-  }
-  for (const run of lastWorkStageRuns(board, sourceOrders, line)) {
-    if (!run.order.id || !isWaitingAfterPassedStage(run)) continue;
-    if (line?.id) {
-      // Only a legacy traversal on this line can use the last passed step as evidence of Verify.
-      const current = currentLineDispatch(run.order.lineDispatches);
-      if (current?.line?.id !== line.id || current.currentStageKey?.trim()) continue;
-    }
-    verifyById.set(run.order.id, run.order);
-  }
-
-  return ordersInSourceListOrder(sourceOrders, verifyById);
-}
-
-/**
- * Runs on the last step column and on custom stages after the last step.
- * A custom stage without an automation has no runs, so its tasks finish on the step before it.
- */
-function lastWorkStageRuns(
-  board: LinePhaseColumn[],
-  sourceOrders: FactoriesWorkOrder[],
-  line: FactoriesFactoryLine | undefined,
-): LinePhaseRunCard[] {
-  const lastStepRuns = lineStageColumns(board).at(-1)?.runs ?? [];
-  const lineId = line?.id;
-  if (!line || !lineId) {
-    return lastStepRuns;
-  }
-  const stages = orderedLineBoardStages(line);
-  const lastPhaseIndex = stages.map((stage) => stage.stepIndex !== undefined).lastIndexOf(true);
-  const trailingCustomRuns = stages
-    .slice(lastPhaseIndex + 1)
-    .filter((stage) => stage.kind === "STAGE_KIND_PHASE" && stage.stepIndex === undefined && stage.key !== "verify")
-    .flatMap((stage) => collectCustomStageRuns(lineId, stage.key, sourceOrders));
-  return [...lastStepRuns, ...trailingCustomRuns];
+  if (!line.id) return [];
+  return sourceOrders.filter((order) => {
+    if (!order.id || order.state !== "STATE_OPEN" || getWorkOrderDisplayStatus(order) !== "waiting") return false;
+    const current = currentLineDispatch(order.lineDispatches);
+    if (!current || current.line?.id !== line.id) return false;
+    const stageKey = current.currentStageKey?.trim();
+    return stageKey ? stageKey === "verify" : legacyDispatchReachedVerify(current);
+  });
 }
 
 /**
@@ -305,13 +273,6 @@ function ordersInSourceListOrder(
     ordered.push(order);
   }
   return ordered;
-}
-
-function isWaitingAfterPassedStage(run: LinePhaseRunCard): boolean {
-  if (run.order.state === "STATE_CLOSED" || getWorkOrderDisplayStatus(run.order) !== "waiting") {
-    return false;
-  }
-  return run.execution.state === "STATE_FINISHED" && run.execution.result === "RESULT_PASSED";
 }
 
 /** Stage columns only. Done is a fixed bookend, not a line step. */
@@ -537,7 +498,7 @@ function appendCurrentRunForOrder(
   const currentExecutions = currentStageKey
     ? lineExecutions.filter((execution) => execution.stageKey === currentStageKey)
     : lineExecutions;
-  const currentExecution = pickCurrentLineExecution(currentExecutions);
+  const currentExecution = currentStageExecution(currentDispatch, currentExecutions);
   const stepIndex = currentExecution ? liveColumnIndexForExecution(steps, stages, currentExecution) : undefined;
   if (!currentExecution || stepIndex == null) {
     return;
@@ -559,6 +520,13 @@ function appendCurrentRunForOrder(
 
 function currentDispatchOnLine(order: FactoriesWorkOrder, lineId: string) {
   return currentLineDispatch(order.lineDispatches?.filter((dispatch) => dispatch.line?.id === lineId));
+}
+
+function currentStageExecution(dispatch: FactoriesWorkOrderLineDispatch, executions: WorkOrderStepRow[]) {
+  if (dispatch.currentStageKey?.trim()) return pickCurrentLineExecution(executions);
+  if (dispatch.queueItem) return executions.at(-1);
+  const active = executions.filter(isActiveWorkOrderExecution);
+  return active.length > 0 ? pickCurrentLineExecution(active) : executions.at(-1);
 }
 
 function executionTimestamp(execution: WorkOrderStepRow): number {

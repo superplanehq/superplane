@@ -471,14 +471,14 @@ func Test__SendPlanningSessionMessage__DeliversMessageDuringIdleWaitOnTheCurrent
 
 func Test__SendPlanningSessionMessage__StartsNewRunAfterIdleWaitEndsTheTurn(t *testing.T) {
 	t.Run("runner setup fails", func(t *testing.T) {
-		assertAnalysisRewindRetriesUnansweredTurn(t, models.RunnerTaskStateFailed, models.CanvasNodeExecutionResultFailed, models.CanvasRunResultFailed)
+		assertAnalysisRewindAdvancesPastUnansweredTurn(t, models.RunnerTaskStateFailed, models.CanvasNodeExecutionResultFailed, models.CanvasRunResultFailed)
 	})
 	t.Run("follow-up fails but the runner exits successfully", func(t *testing.T) {
-		assertAnalysisRewindRetriesUnansweredTurn(t, models.RunnerTaskStateSucceeded, models.CanvasNodeExecutionResultPassed, models.CanvasRunResultPassed)
+		assertAnalysisRewindAdvancesPastUnansweredTurn(t, models.RunnerTaskStateSucceeded, models.CanvasNodeExecutionResultPassed, models.CanvasRunResultPassed)
 	})
 }
 
-func assertAnalysisRewindRetriesUnansweredTurn(t *testing.T, taskState, executionResult, runResult string) {
+func assertAnalysisRewindAdvancesPastUnansweredTurn(t *testing.T, taskState, executionResult, runResult string) {
 	t.Helper()
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
@@ -564,13 +564,13 @@ func assertAnalysisRewindRetriesUnansweredTurn(t *testing.T, taskState, executio
 	continuation, err := models.AnalysisContinuationText(db, resumed)
 	require.NoError(t, err)
 	assert.Contains(t, continuation, "Use the current form.")
-	assert.NotContains(t, continuation, "Try again with the corrected model.")
+	assert.Contains(t, continuation, "Try again with the corrected model.")
 	require.NoError(t, resumed.RecordAgentMessage(db, "I used the current form."))
 	view, err = DescribePlanningSession(ctx, r.Organization.ID.String(), &pb.DescribePlanningSessionRequest{
 		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, sent.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
+	assert.Equal(t, retried.MessageId, view.Session.Messages[len(view.Session.Messages)-1].GetInReplyToMessageId())
 	// A turn with a recorded reply must not go back into the queue.
 	resumedRun, err := models.FindCanvasRunInTransaction(db, *session.CanvasID, events[0].RunID)
 	require.NoError(t, err)
@@ -890,8 +890,12 @@ func TestPlanningDraftCanPublishAPlanAndStartWithCatalogModel(t *testing.T) {
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 	})
 	require.NoError(t, err)
+	_, err = workspace.CreateLine(db, "other", line.Steps)
+	require.NoError(t, err)
+	lineID := line.ID.String()
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{ProvisionedLineID: &lineID}))
 	catalog, err := ListFactoryLineRunnerModels(ctx, orgID, &pb.ListFactoryLineRunnerModelsRequest{
-		FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+		FactoryId: factoryID, OrderId: orderID,
 	})
 	require.NoError(t, err)
 	var modelID string
@@ -902,11 +906,12 @@ func TestPlanningDraftCanPublishAPlanAndStartWithCatalogModel(t *testing.T) {
 	}
 	require.NotEmpty(t, modelID)
 	started, err := DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
-		FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: modelID,
+		FactoryId: factoryID, OrderId: orderID, Model: modelID,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, pb.WorkOrder_STATE_OPEN, started.Order.State)
 	require.Len(t, started.Order.LineDispatches, 1)
+	assert.Equal(t, line.Name, started.Order.LineDispatches[0].GetLine().GetName())
 	assert.Equal(t, modelID, started.Order.LineDispatches[0].Model)
 }
 

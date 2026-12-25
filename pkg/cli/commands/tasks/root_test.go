@@ -37,6 +37,10 @@ func TestNewCommand_Hierarchy(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, dispatchCmd.Flags().Lookup("workspace"))
 	require.NotNil(t, dispatchCmd.Flags().Lookup("task"))
+	require.Nil(t, dispatchCmd.Flags().Lookup("line"))
+	modelsCmd, _, err := root.Find([]string{"models"})
+	require.NoError(t, err)
+	require.Nil(t, modelsCmd.Flags().Lookup("line"))
 
 	assignCmd, _, err := root.Find([]string{"assign"})
 	require.NoError(t, err)

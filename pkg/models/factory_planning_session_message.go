@@ -222,28 +222,27 @@ func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUI
 	return s.reloadMessages(tx)
 }
 
-func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) error {
+func (s *FactoryPlanningSession) restoreUnstartedAnalysisTurn(tx *gorm.DB) error {
 	if !s.IsAnalysisSession() || s.TurnMessageID == nil || s.CanvasID == nil {
 		return nil
 	}
-	if survey := s.CurrentSurvey(); survey.InReplyToMessageID != nil && *survey.InReplyToMessageID == *s.TurnMessageID {
-		return nil
+	turn := tx.Model(&PlanningSessionMessage{}).
+		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser)
+	// Older code requeued unanswered turns on completion. Keep them in the
+	// transcript, but do not let them take the next message's turn.
+	if s.State == PlanningSessionStateEnded {
+		if err := turn.Session(&gorm.Session{}).Where("delivered = ?", false).Update("delivered", true).Error; err != nil {
+			return err
+		}
 	}
-	// A reserved message still needs its first turn. DetachAgentRun puts it back in the queue.
-	if s.WaitKind == PlanningWaitKindMessage && s.WaitMessageID != nil && *s.WaitMessageID != *s.TurnMessageID {
-		return nil
-	}
-	// The follow-up loop can exit successfully after an unanswered turn fails.
+	// A rewind interrupted before its first execution still owes its first turn.
+	interrupted := tx.Model(&CanvasRun{}).Select("1").Where("id = ? AND (state = ? OR result = ?)",
+		*s.CanvasRunID, CanvasRunStateCancelling, CanvasRunResultCancelled)
+	executions := tx.Model(&CanvasNodeExecution{}).Select("1").Where("run_id = ?", *s.CanvasRunID)
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
-		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
-		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
-	// Retry an unanswered turn only if it does not block another queued turn.
-	queued := tx.Model(&PlanningSessionMessage{}).Select("1").
-		Where("session_id = ? AND role = ? AND delivered = ? AND id <> ?", s.ID, PlanningSessionMessageRoleUser, false, *s.TurnMessageID)
-	return tx.Model(&PlanningSessionMessage{}).
-		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
-		Where("NOT EXISTS (?)", output).
-		Where("NOT EXISTS (?)", queued).
+		Where("session_id = ? AND in_reply_to_message_id = ? AND role IN ?", s.ID, *s.TurnMessageID,
+			[]string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
+	return turn.Where("EXISTS (?) AND NOT EXISTS (?) AND NOT EXISTS (?)", interrupted, executions, output).
 		Update("delivered", false).Error
 }
 

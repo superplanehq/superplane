@@ -105,8 +105,11 @@ func resolveTaskLine(db *gorm.DB, factory *models.Factory, lineName string) (*mo
 	if err != nil {
 		return nil, err
 	}
+	if line := provisionedWorkspaceLine(factory, lines); line != nil {
+		return line, nil
+	}
 	if len(lines) != 1 {
-		return nil, grpcFailedPrecondition("This workspace must have exactly one line to select it automatically.")
+		return nil, grpcFailedPrecondition("Select a line or configure a default line for this workspace.")
 	}
 	return &lines[0], nil
 }
