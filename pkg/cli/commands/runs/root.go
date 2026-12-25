@@ -24,7 +24,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	}
 	list := &ListRunsCommand{AppID: new(string), Limit: new(int64), Before: new(string), States: new([]string), Results: new([]string)}
 	core.BindAutomationFlag(listCmd, list.AppID, "automation ID")
-	bindWorkspaceFlag(listCmd, &list.workspace)
+	core.BindWorkspaceFlag(listCmd, &list.workspace)
 	listCmd.Flags().Int64Var(list.Limit, "limit", 20, "maximum number of runs per page")
 	listCmd.Flags().StringVar(list.Before, "before", "", "return runs created before this RFC 3339 timestamp")
 	listCmd.Flags().StringSliceVar(list.States, "state", nil, "filter automation runs by state (repeatable, e.g. STATE_STARTED)")
@@ -49,32 +49,35 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	}
 	describe := &DescribeRunCommand{AppID: new(string)}
 	core.BindAutomationFlag(describeCmd, describe.AppID, "automation ID")
-	describeCmd.Flags().StringVar(&describe.workspace, "workspace", "", "limit the lookup to a workspace key or UUID")
+	core.BindWorkspaceFlag(describeCmd, &describe.workspace)
 	describeCmd.Flags().BoolVar(&describe.attempts, "attempts", false, "show workspace run attempts")
 	describeCmd.Flags().BoolVar(&describe.full, "full", false, "include run context, event, and queue details")
 	core.Bind(describeCmd, describe, options)
 
 	trace := &DescribeRunCommand{trace: true}
 	traceCmd := &cobra.Command{Use: "trace RUN_ID", Short: "Show workspace run and attempt IDs", Args: cobra.ExactArgs(1), Example: "  superplane runs trace RUN_ID -o json"}
-	bindWorkspaceFlag(traceCmd, &trace.workspace)
+	core.BindWorkspaceFlag(traceCmd, &trace.workspace)
 	core.Bind(traceCmd, trace, options)
 	root.AddCommand(listCmd, describeCmd, traceCmd, newLogsCommand(options))
 
 	return root
 }
 
-func bindWorkspaceFlag(cmd *cobra.Command, workspace *string) {
-	cmd.Flags().StringVar(workspace, "workspace", "", "workspace key or UUID (default: active workspace)")
-}
-
 func useWorkspace(ctx core.CommandContext, automation *string, workspaceFlags ...string) bool {
-	for _, name := range workspaceFlags {
-		if ctx.Cmd.Flags().Changed(name) {
-			return true
-		}
+	if ctx.Workspace != "" || hasAnyFlag(ctx.Cmd, workspaceFlags...) {
+		return true
 	}
 	if automation != nil && strings.TrimSpace(*automation) != "" {
 		return false
 	}
 	return ctx.Config == nil || strings.TrimSpace(ctx.Config.GetActiveApp()) == ""
+}
+
+func hasAnyFlag(cmd *cobra.Command, names ...string) bool {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			return true
+		}
+	}
+	return false
 }

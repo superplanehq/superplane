@@ -47,23 +47,27 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
-func NewClientConfig() *ClientConfig {
-	config := &ClientConfig{
-		BaseURL:        GetAPIURL(),
-		OrganizationID: deviceOrganizationID(),
-		HTTPClient: &http.Client{
-			Timeout:       time.Second * 30,
-			CheckRedirect: methodSafeRedirectPolicy(),
+func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
+	return &ClientConfig{BaseURL: baseURL, HTTPClient: &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) != 0 && !sameAPIOrigin(via[len(via)-1].URL, req.URL, allowHTTPSUpgrade) {
+				return fmt.Errorf("refusing to redirect a SuperPlane API request outside the selected origin")
+			}
+			return methodSafeRedirectPolicy()(req, via)
 		},
+	}}
+}
+
+func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
+	if from.Scheme == to.Scheme {
+		return strings.EqualFold(from.Host, to.Host)
 	}
-	if _, environment := GetEnvironmentContext(); !environment {
-		if selected, ok := GetCurrentContext(); ok && selected.credentialType() == deviceCredential {
-			config.credential = &selected
-			return config
-		}
+	if !allowHTTPSUpgrade || from.Scheme != "http" || to.Scheme != "https" {
+		return false
 	}
-	config.APIToken = GetAPIToken()
-	return config
+	return strings.EqualFold(from.Host, to.Host) ||
+		strings.EqualFold(hostWithDefaultPortOmitted(from, "http"), hostWithDefaultPortOmitted(to, "https"))
 }
 
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
@@ -163,8 +167,4 @@ func closeDeviceRequestBody(request *http.Request) {
 	if request.Body != nil {
 		request.Body.Close()
 	}
-}
-
-func DefaultClient() *openapi_client.APIClient {
-	return NewAPIClient(NewClientConfig())
 }

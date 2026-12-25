@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
@@ -23,8 +24,13 @@ type DescribeRunCommand struct {
 	trace     bool
 }
 
+// DescribeUsesWorkspaceFlags reports whether the flags select workspace run details.
+func DescribeUsesWorkspaceFlags(cmd *cobra.Command) bool {
+	return hasAnyFlag(cmd, "workspace", "attempts", "full")
+}
+
 func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
-	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
+	if c.trace || !c.hasExplicitAutomation() || ctx.Workspace != "" || DescribeUsesWorkspaceFlags(ctx.Cmd) {
 		return c.describeWorkspace(ctx)
 	}
 	return c.describeAutomation(ctx, strings.TrimSpace(*c.AppID))

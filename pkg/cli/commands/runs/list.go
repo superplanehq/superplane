@@ -6,6 +6,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -26,8 +27,15 @@ type ListRunsCommand struct {
 	all       bool
 }
 
+var listWorkspaceFlags = []string{"workspace", "task", "stage", "status", "since", "cursor", "all"}
+
+// ListUsesWorkspaceFlags reports whether the flags select workspace run history.
+func ListUsesWorkspaceFlags(cmd *cobra.Command) bool {
+	return hasAnyFlag(cmd, listWorkspaceFlags...)
+}
+
 func (c *ListRunsCommand) Execute(ctx core.CommandContext) error {
-	if useWorkspace(ctx, c.AppID, "workspace", "task", "stage", "status", "since", "cursor", "all") {
+	if useWorkspace(ctx, c.AppID, listWorkspaceFlags...) {
 		return c.listWorkspace(ctx)
 	}
 	appID, err := core.ResolveAppID(ctx, *c.AppID)

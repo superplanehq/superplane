@@ -25,7 +25,9 @@ func (c *ConnectCommand) Execute(ctx core.CommandContext) error {
 		return fmt.Errorf("use an API token, or run superplane auth login for browser sign-in")
 	}
 
-	api := NewAPIClient(&ClientConfig{BaseURL: baseURL, APIToken: apiToken})
+	config := clientConfigForURL(baseURL, true)
+	config.APIToken = apiToken
+	api := NewAPIClient(config)
 
 	me, _, err := api.MeAPI.MeMe(ctx.Context).Execute()
 	if err != nil {

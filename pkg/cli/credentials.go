@@ -104,7 +104,7 @@ func saveCredentialContext(ctx context.Context, selected ConfigContext, token st
 			}
 		}
 		config.Set(ConfigKeyContexts, append(contexts, selected))
-		config.Set(ConfigKeyCurrentContext, ContextSelector(selected))
+		setActiveAccount(config, selected, true)
 		return nil
 	})
 	if err != nil {
@@ -149,6 +149,13 @@ func removeCredentialContext(ctx context.Context, selected ConfigContext) error 
 			}
 		}
 		config.Set(ConfigKeyContexts, remaining)
+		accounts := config.GetStringMapString(activeAccountsKey)
+		for _, key := range []string{activeAccountKey(selected.URL), hostKey(selected.URL)} {
+			if accounts[key] == selector {
+				delete(accounts, key)
+			}
+		}
+		config.Set(activeAccountsKey, accounts)
 		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
 			config.Set(ConfigKeyCurrentContext, "")
 		}
@@ -311,6 +318,7 @@ func updateAuthConfig(ctx context.Context, update func(*viper.Viper) error) erro
 
 	viper.Set(ConfigKeyContexts, readContexts(config))
 	viper.Set(ConfigKeyCurrentContext, config.GetString(ConfigKeyCurrentContext))
+	viper.Set(activeAccountsKey, config.GetStringMapString(activeAccountsKey))
 	return nil
 }
 

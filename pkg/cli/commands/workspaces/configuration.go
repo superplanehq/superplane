@@ -25,16 +25,18 @@ type configurationTarget struct {
 	workspace string
 }
 
-func (t configurationTarget) validate() error {
-	if strings.TrimSpace(t.workspace) == "" {
-		return fmt.Errorf("pass --workspace with a workspace key or UUID")
-	}
-	return nil
+func (t *configurationTarget) bind(cmd *cobra.Command) {
+	core.BindWorkspaceFlag(cmd, &t.workspace)
 }
 
-func (t *configurationTarget) bind(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&t.workspace, "workspace", "", "workspace key or UUID (required)")
-	_ = cmd.MarkFlagRequired("workspace")
+func (t configurationTarget) resolve(ctx core.CommandContext) (string, error) {
+	if ctx.Workspace != "" {
+		return ctx.Workspace, nil
+	}
+	if ref := strings.TrimSpace(t.workspace); ref != "" {
+		return ref, nil
+	}
+	return "", fmt.Errorf("pass --workspace or set SUPERPLANE_WORKSPACE")
 }
 
 type configurationInput struct {
@@ -57,13 +59,6 @@ func (c *configurationInput) bind(cmd *cobra.Command) {
 func (c *configurationFiles) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&c.file, "file", "f", configurationManifestPath, "Factory manifest file (- for stdin)")
 	cmd.Flags().StringVar(&c.root, "root", "", "bundle root for the manifest and automation files")
-}
-
-func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.FactoriesFactoryConfigurationBundle, error) {
-	if err := c.validate(); err != nil {
-		return openapi_client.FactoriesFactoryConfigurationBundle{}, err
-	}
-	return c.configurationFiles.readBundle(ctx)
 }
 
 func (c configurationFiles) readBundle(ctx core.CommandContext) (openapi_client.FactoriesFactoryConfigurationBundle, error) {
@@ -159,12 +154,22 @@ func newConfigurationPlanCommand(options core.BindOptions) *cobra.Command {
 }
 
 func (c *configurationPlanCommand) Execute(ctx core.CommandContext) error {
-	bundle, err := c.readBundle(ctx)
+	input, err := c.configurationInput.resolveTarget(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = previewFactoryConfiguration(ctx, c.configurationInput, bundle)
+	bundle, err := input.readBundle(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = previewFactoryConfiguration(ctx, input, bundle)
 	return err
+}
+
+func (c configurationInput) resolveTarget(ctx core.CommandContext) (configurationInput, error) {
+	workspace, err := c.configurationTarget.resolve(ctx)
+	c.workspace = workspace
+	return c, err
 }
 
 func previewFactoryConfiguration(ctx core.CommandContext, input configurationInput, bundle openapi_client.FactoriesFactoryConfigurationBundle) (*openapi_client.FactoriesPlanFactoryConfigurationResponse, error) {
@@ -226,7 +231,11 @@ func newConfigurationApplyCommand(options core.BindOptions) *cobra.Command {
 }
 
 func (c *configurationApplyCommand) Execute(ctx core.CommandContext) error {
-	bundle, err := c.readBundle(ctx)
+	input, err := c.configurationInput.resolveTarget(ctx)
+	if err != nil {
+		return err
+	}
+	bundle, err := input.readBundle(ctx)
 	if err != nil {
 		return err
 	}
@@ -237,7 +246,7 @@ func (c *configurationApplyCommand) Execute(ctx core.CommandContext) error {
 			return err
 		}
 	}
-	plan, err := previewFactoryConfiguration(previewCtx, c.configurationInput, bundle)
+	plan, err := previewFactoryConfiguration(previewCtx, input, bundle)
 	if err != nil {
 		return err
 	}
@@ -256,7 +265,7 @@ func (c *configurationApplyCommand) Execute(ctx core.CommandContext) error {
 	body.SetBundle(bundle)
 	body.SetBaseStateToken(plan.GetBaseStateToken())
 	response, _, err := ctx.API.FactoryAPI.
-		FactoriesApplyFactoryConfiguration(ctx.Context, strings.TrimSpace(c.workspace)).Body(*body).Execute()
+		FactoriesApplyFactoryConfiguration(ctx.Context, input.workspace).Body(*body).Execute()
 	if err != nil {
 		return err
 	}
