@@ -6,11 +6,20 @@ set -euo pipefail
 
 runner=$(realpath "${1:?pass the static Linux runner binary}")
 tests=$(realpath "${2:?pass the Linux agent test binary}")
+# Use the same cgroup layout as the EC2 service on systemd 254 or later.
+if ! grep -q '/supervisor$' /proc/self/cgroup; then
+  if [ "${3:-}" = delegated ]; then
+    echo "The fixture requires a delegated cgroup v2 supervisor subgroup." >&2
+    exit 1
+  fi
+  exec sudo systemd-run --quiet --wait --pipe --collect -p Delegate=memory \
+    -p DelegateSubgroup=supervisor -p OOMPolicy=continue bash "$(realpath "$0")" "$runner" "$tests" delegated
+fi
 fixture_path=/usr/sbin:/usr/bin:/sbin:/bin
 # Check the tools in the runner's host task sandbox before pulling the image.
 sudo env -i PATH="$fixture_path" HOME=/root \
   SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$runner" \
-  "$tests" -test.run '^TestEC2HostToolPreflight$' -test.timeout=10s
+  "$tests" -test.run '^TestEC2Host(ToolPreflight|MemoryLimit)$' -test.timeout=30s
 
 # This image supplies Bash and a relative executable in its WORKDIR.
 image=docker.io/library/httpd@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc
