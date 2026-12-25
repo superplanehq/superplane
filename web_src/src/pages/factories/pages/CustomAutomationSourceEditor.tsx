@@ -246,14 +246,26 @@ function settingsEdit(
   if (after.steps !== before.steps && Array.isArray(after.steps)) {
     patch.steps = automationDefinitionSteps(after.steps as PlanningReviewStep[]);
   }
-  const changes = agentEdits(before, after, next.components[0]?.component, hosted, definition.agent?.harness);
+  return { ...patch, ...agentSettingsEdit(before, after, definition, next.components[0]?.component, hosted) };
+}
+
+function agentSettingsEdit(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  definition: AutomationDefinition,
+  component: string | undefined,
+  hosted?: AutomationHostedModels,
+): Partial<Pick<AutomationDefinition, "agent" | "timeout">> {
+  const patch: Partial<Pick<AutomationDefinition, "agent" | "timeout">> = {};
+  const changes = agentEdits(before, after, component, hosted, definition.agent?.harness);
   if (
     after.executionTimeoutSeconds !== before.executionTimeoutSeconds &&
     typeof after.executionTimeoutSeconds === "number"
   ) {
     const timeout = automationTimeout(after.executionTimeoutSeconds);
-    if (definition.timeout !== undefined || definition.agent?.timeout === undefined) patch.timeout = timeout;
-    if (definition.agent?.timeout !== undefined) changes.timeout = timeout;
+    const hasAgentTimeout = definition.agent?.timeout !== undefined;
+    if (definition.timeout !== undefined || !hasAgentTimeout) patch.timeout = timeout;
+    if (hasAgentTimeout) changes.timeout = timeout;
   }
   if (Object.keys(changes).length) {
     const agent = { ...definition.agent, ...changes };
