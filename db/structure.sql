@@ -442,9 +442,28 @@ CREATE TABLE public.cli_device_sessions (
     token_hash text,
     session_started_at timestamp with time zone,
     session_expires_at timestamp with time zone,
+    renewable boolean DEFAULT false NOT NULL,
+    refresh_token_hash text,
+    refresh_token_expires_at timestamp with time zone,
     CONSTRAINT cli_device_sessions_check CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
     CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
+    CONSTRAINT cli_device_sessions_refresh_pair CHECK (((refresh_token_hash IS NULL) = (refresh_token_expires_at IS NULL))),
     CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: cli_refresh_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_refresh_tokens (
+    hash text NOT NULL,
+    session_id uuid NOT NULL,
+    access_hash text NOT NULL,
+    retain_until timestamp with time zone NOT NULL,
+    retry_until timestamp with time zone,
+    next_access_hash text,
+    next_refresh_hash text
 );
 
 
@@ -3235,11 +3254,35 @@ ALTER TABLE ONLY public.cli_device_sessions
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_refresh_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_refresh_token_hash_key UNIQUE (refresh_token_hash);
+
+
+--
 -- Name: cli_device_sessions cli_device_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_access_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_access_hash_key UNIQUE (access_hash);
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_pkey PRIMARY KEY (hash);
 
 
 --
@@ -4985,7 +5028,7 @@ CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions US
 -- Name: idx_cli_device_sessions_expiry; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
+CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(refresh_token_expires_at, session_expires_at, expires_at), id);
 
 
 --
@@ -4993,6 +5036,20 @@ CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING 
 --
 
 CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
+
+
+--
+-- Name: idx_cli_refresh_tokens_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_refresh_tokens_expiry ON public.cli_refresh_tokens USING btree (GREATEST(retain_until, retry_until), hash);
+
+
+--
+-- Name: idx_cli_refresh_tokens_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_refresh_tokens_session ON public.cli_refresh_tokens USING btree (session_id);
 
 
 --
@@ -6294,7 +6351,7 @@ CREATE UNIQUE INDEX sso_identities_subject ON public.sso_identities USING btree 
 -- Name: sso_identity_sessions_active_session; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id) WHERE (revoked_at IS NULL);
+CREATE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id, created_at DESC) WHERE (revoked_at IS NULL);
 
 
 --
@@ -6682,6 +6739,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.cli_device_sessions(id) ON DELETE CASCADE;
 
 
 --
@@ -8356,7 +8421,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224153056	f
+20261224185801	f
 \.
 
 

@@ -73,9 +73,8 @@ export function PRFeedbackSettingsPopup({
   const [draft, setDraft] = useState(settings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editedAgent, setEditedAgent] = useState<PlanningReviewDraft>();
-  const agentDraft = editedAgent ?? agent?.draft;
-  const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
-  const canSave = canEdit && (configurationReadOnly ? settings.source === "checks" : !agentUnavailable);
+  const { source } = settings;
+  const { agentDraft, canSave } = getSaveEligibility({ agent, editedAgent, canEdit, configurationReadOnly, source });
   const { save, busy, localSaveError } = usePRFeedbackSettingsSave({
     canSave,
     configurationReadOnly,
@@ -167,6 +166,25 @@ export function PRFeedbackSettingsPopup({
       ) : null}
     </PopupShell>
   );
+}
+
+function getSaveEligibility({
+  agent,
+  editedAgent,
+  canEdit,
+  configurationReadOnly,
+  source,
+}: {
+  agent?: PlanningReviewAgentSlot;
+  editedAgent?: PlanningReviewDraft;
+  canEdit: boolean;
+  configurationReadOnly: boolean;
+  source: PRFeedbackDraftSettings["source"];
+}) {
+  const agentDraft = editedAgent ?? agent?.draft;
+  const agentUnavailable = Boolean(agent && (agent.isLoading || !agentDraft?.components.length));
+  const canSave = canEdit && (configurationReadOnly ? source === "checks" : !agentUnavailable);
+  return { agentDraft, canSave };
 }
 
 function usePRFeedbackSettingsSave({

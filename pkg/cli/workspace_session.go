@@ -37,20 +37,16 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	if !ok || current.credentialType() != deviceCredential {
 		return nil, nil
 	}
-	client, err := newCLIAuthClient(current.URL)
+	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, err
 	}
-	token, err := current.loadCredential()
-	if err != nil {
-		return nil, err
-	}
-	session, err := client.workspaceOrganization(ctx, token, current, unattended)
+	session, err := client.workspaceOrganization(ctx, current, unattended)
 	if err != nil {
 		return nil, err
 	}
 	selectOrganization := func(command *core.CommandContext, org string) error {
-		identity, err := describeCLISession(command.Context, client, token, org)
+		identity, err := client.describeSession(command.Context, org)
 		if err != nil {
 			return err
 		}
@@ -74,7 +70,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		return nil
 	}
 	start := func(ctx context.Context, selection cliauth.Onboarding) (cliauth.Onboarding, string, error) {
-		grant, link, err := client.createWorkspaceSetup(ctx, token, selection)
+		grant, link, err := client.createWorkspaceSetup(ctx, selection)
 		if err != nil {
 			return grant, "", err
 		}
@@ -84,7 +80,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			}
 		})
 		if err != nil {
-			client.cancelRequest(ctx, http.MethodDelete, cliauth.OnboardingPath+"/"+grant.RequestID.String(), token, nil)
+			client.cancelRequest(ctx, http.MethodDelete, cliauth.OnboardingPath+"/"+grant.RequestID.String(), "", nil)
 		}
 		return grant, link, err
 	}
@@ -103,7 +99,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		if err != nil {
 			return grant, err
 		}
-		result, err := client.awaitWorkspaceSetup(ctx, token, selection, grant, link, show)
+		result, err := client.awaitWorkspaceSetup(ctx, selection, grant, link, show)
 		if err != nil {
 			// Polling is finished and the server cancellation was attempted.
 			// Discard the link locally so an immediate retry can start setup.
@@ -130,7 +126,7 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		link := client.baseURL + cliauth.OnboardingPage + id.String()
 		selection.OrganizationID = session.OrganizationID
 		var result cliauth.Onboarding
-		err = client.request(command.Context, http.MethodGet, cliauth.OnboardingPath+"/"+id.String(), token, nil, &result)
+		err = client.request(command.Context, http.MethodGet, cliauth.OnboardingPath+"/"+id.String(), "", nil, &result)
 		var failure *cliAuthError
 		if errors.As(err, &failure) {
 			switch failure.code {
@@ -170,10 +166,10 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	return session, nil
 }
 
-func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, token string, current ConfigContext, unattended bool) (*workspaces.SetupSession, error) {
+func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, current ConfigContext, unattended bool) (*workspaces.SetupSession, error) {
 	selected := current.OrganizationID
 	if selected != "" {
-		session, err := describeCLISession(ctx.Context, client, token, selected)
+		session, err := client.describeSession(ctx.Context, selected)
 		if err == nil {
 			if session.OrganizationID == nil || session.OrganizationID.String() != selected {
 				return nil, fmt.Errorf("SuperPlane returned an invalid organization")
@@ -188,7 +184,7 @@ func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, tok
 			return nil, workspaces.ErrInteractiveSetupRequired
 		}
 	}
-	organizations, err := client.listOrganizations(ctx.Context, token)
+	organizations, err := client.listOrganizations(ctx.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -221,9 +217,9 @@ func saveWorkspaceContext(ctx context.Context, current *ConfigContext, update fu
 	return err
 }
 
-func (client *cliAuthClient) createWorkspaceSetup(ctx context.Context, token string, input cliauth.Onboarding) (cliauth.Onboarding, string, error) {
+func (client *cliAuthClient) createWorkspaceSetup(ctx context.Context, input cliauth.Onboarding) (cliauth.Onboarding, string, error) {
 	var grant cliauth.Onboarding
-	if err := client.request(ctx, http.MethodPost, cliauth.OnboardingPath, token, input, &grant); err != nil {
+	if err := client.request(ctx, http.MethodPost, cliauth.OnboardingPath, "", input, &grant); err != nil {
 		return grant, "", err
 	}
 	if grant.RequestID == uuid.Nil || grant.Interval < 1 || grant.Interval > 60 || grant.ExpiresIn < 1 || grant.ExpiresIn > 1800 {
@@ -232,13 +228,13 @@ func (client *cliAuthClient) createWorkspaceSetup(ctx context.Context, token str
 	return grant, client.baseURL + cliauth.OnboardingPage + grant.RequestID.String(), nil
 }
 
-func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token string, selection, grant cliauth.Onboarding, link string, show func(string)) (cliauth.Onboarding, error) {
+func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, selection, grant cliauth.Onboarding, link string, show func(string)) (cliauth.Onboarding, error) {
 	var result cliauth.Onboarding
 	path := cliauth.OnboardingPath + "/" + grant.RequestID.String()
 	completed := false
 	defer func() {
 		if !completed {
-			client.cancelRequest(ctx, http.MethodDelete, path, token, nil)
+			client.cancelRequest(ctx, http.MethodDelete, path, "", nil)
 		}
 	}()
 
@@ -246,7 +242,7 @@ func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token stri
 	defer cancel()
 	show(link)
 	err := pollBrowser(wait, time.Duration(grant.Interval)*time.Second, func() error {
-		if err := client.request(wait, http.MethodGet, path, token, nil, &result); err != nil {
+		if err := client.request(wait, http.MethodGet, path, "", nil, &result); err != nil {
 			return err
 		}
 		switch result.Status {
