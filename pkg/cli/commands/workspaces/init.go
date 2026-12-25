@@ -366,6 +366,16 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if err := checkWorkspaceSetupDestinations(directory, preview); err != nil {
 		return err
 	}
+	organizationID := ctx.API.GetConfig().DefaultHeader["x-organization-id"]
+	if config, ok := ctx.Config.(interface{ GetOrganizationID() string }); organizationID == "" && ok {
+		organizationID = config.GetOrganizationID()
+	}
+	if organizationID == "" {
+		organizationID, err = core.ResolveOrganizationID(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve the workspace organization: %w", err)
+		}
+	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
 	if id := preview.result.GetEnterpriseRepositoryId(); id != "" {
@@ -381,6 +391,10 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if created.GetFactoryId() == "" || created.GetWorkspaceKey() == "" || created.GetWorkspaceUrl() == "" {
 		return fmt.Errorf("workspace setup response is missing the workspace ID, key, or URL")
 	}
+	target := WorkspaceLinkForOrganization(ctx, organizationID, created.GetFactoryId())
+	if target == "" {
+		return createdWorkspaceError(created, errors.New("could not build a workspace target"))
+	}
 	createdFiles, err := validateSetupBundle(created)
 	if err != nil {
 		return createdWorkspaceError(created, err)
@@ -391,7 +405,7 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if err := installWorkspaceSetupFiles(directory, preview); err != nil {
 		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w. Resolve the download error. Remove the empty workspace before you run superplane workspace init again", err))
 	}
-	return renderWorkspaceSetup(ctx, created)
+	return renderWorkspaceSetup(ctx, created, target)
 }
 
 // createdWorkspaceError tells the user which workspace exists when the download failed afterwards.
@@ -414,22 +428,28 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 type workspaceSetupOutput struct {
 	WorkspaceKey     string   `json:"workspace_key" yaml:"workspace_key"`
 	WorkspaceURL     string   `json:"workspace_url" yaml:"workspace_url"`
+	WorkspaceTarget  string   `json:"workspace_target" yaml:"workspace_target"`
 	Repository       string   `json:"repository" yaml:"repository"`
 	TemplateRevision string   `json:"template_revision" yaml:"template_revision"`
 	ManifestPath     string   `json:"manifest_path" yaml:"manifest_path"`
 	NextCommands     []string `json:"next_commands" yaml:"next_commands"`
 }
 
-func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult) error {
+func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult, target string) error {
+	targetArgs := " --workspace " + quoteShellArgument(target)
+	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
+		targetArgs += " --credential-id " + quoteShellArgument(strings.TrimSpace(id))
+	}
 	output := workspaceSetupOutput{
 		WorkspaceKey:     result.GetWorkspaceKey(),
 		WorkspaceURL:     result.GetWorkspaceUrl(),
+		WorkspaceTarget:  target,
 		Repository:       result.GetRepository(),
 		TemplateRevision: result.GetSourceSha(),
 		ManifestPath:     result.GetManifestPath(),
 		NextCommands: []string{
-			"superplane workspace plan --workspace " + result.GetWorkspaceKey(),
-			"superplane workspace apply --workspace " + result.GetWorkspaceKey(),
+			"superplane workspace plan" + targetArgs,
+			"superplane workspace apply" + targetArgs,
 		},
 	}
 	if !ctx.Renderer.IsText() {
@@ -440,6 +460,10 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 			terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
 		return err
 	})
+}
+
+func quoteShellArgument(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
 
 func normalizeWorkspaceRepository(repository, hostFlag string) (string, string, error) {

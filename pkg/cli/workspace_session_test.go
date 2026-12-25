@@ -224,14 +224,17 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
 			org, id := uuid.New(), uuid.New()
+			prod := uuid.New()
 			opened := recordBrowserLaunch(t)
 			checks, requests, creates := 0, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case cliauth.SessionPath:
-					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, Email: "user@example.com"})
+					assert.Contains(t, []string{"staging", org.String()}, r.Header.Get(organizationHeader))
+					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, OrganizationSlug: "staging", Email: "user@example.com"})
 				case "/api/v1/workspace-setups/check":
+					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					checks++
 					assert.Equal(t, "acme/project", r.URL.Query().Get("repository"))
 					if checks > 2 {
@@ -266,15 +269,16 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: org.String()})
+			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod.String()})
 			var output strings.Builder
 			run := func(template string) error {
 				options := identityBindOptions()
 				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
+				cmd.PersistentFlags().String("org", "", "Organization")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
-				cmd.SetArgs([]string{"init", "--repo", "acme/project", "--template", template, "-o", "json"})
+				cmd.SetArgs([]string{"init", "--org", "staging", "--repo", "acme/project", "--template", template, "-o", "json"})
 				return cmd.ExecuteContext(t.Context())
 			}
 			require.ErrorContains(t, run("@acme/missing"), "not registered")
@@ -290,6 +294,17 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			require.Zero(t, creates)
 			output.Reset()
 			require.NoError(t, run("@acme/audit"))
+			var created struct {
+				NextCommands []string `json:"next_commands"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(output.String()), &created))
+			target := server.URL + "/" + org.String() + "/workspaces/factory"
+			require.Equal(t, []string{
+				"superplane workspace plan --workspace '" + target + "'",
+				"superplane workspace apply --workspace '" + target + "'",
+			}, created.NextCommands)
+			saved, _ := GetCurrentContext()
+			require.Equal(t, prod.String(), saved.OrganizationID)
 			require.Equal(t, 3, checks)
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, creates)

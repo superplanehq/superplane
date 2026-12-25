@@ -27,18 +27,36 @@ func parseWorkspaceTarget(raw string) (workspaceTarget, error) {
 		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			return workspaceTarget{}, invalid
 		}
-		path := strings.Split(strings.Trim(u.Path, "/"), "/")
-		n := len(path)
-		if n < 3 || path[n-2] != "workspaces" || !validTargetPart(path[n-3]) || !validTargetPart(path[n-1]) {
+		escaped := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+		path := make([]string, len(escaped))
+		for i, part := range escaped {
+			decoded, err := url.PathUnescape(part)
+			if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+				return workspaceTarget{}, invalid
+			}
+			path[i] = decoded
+		}
+		route := -1
+		for i := 1; i+1 < len(path); i++ {
+			if path[i] != "workspaces" || !validTargetPart(path[i-1]) || !validTargetPart(path[i+1]) ||
+				strings.EqualFold(path[i+1], "new") || !isWorkspacePage(path[i+2:]) {
+				continue
+			}
+			if route != -1 {
+				return workspaceTarget{}, invalid
+			}
+			route = i
+		}
+		if route == -1 {
 			return workspaceTarget{}, invalid
 		}
-		if n == 3 {
-			u.Path = ""
-		} else {
-			u.Path = "/" + strings.Join(path[:n-3], "/")
+		u.Path, u.RawPath = "", ""
+		if route > 1 {
+			u.Path = "/" + strings.Join(path[:route-1], "/")
+			u.RawPath = "/" + strings.Join(escaped[:route-1], "/")
 		}
-		u.RawPath, u.RawQuery, u.Fragment, u.ForceQuery = "", "", "", false
-		return workspaceTarget{host: u.String(), org: path[n-3], ref: path[n-1]}, nil
+		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+		return workspaceTarget{host: u.String(), org: path[route-1], ref: path[route+1]}, nil
 	}
 
 	parts := strings.Split(raw, "/")
@@ -56,6 +74,22 @@ func parseWorkspaceTarget(raw string) (workspaceTarget, error) {
 		return workspaceTarget{host: parts[0], org: parts[1], ref: parts[2]}, nil
 	default:
 		return workspaceTarget{}, invalid
+	}
+}
+
+func isWorkspacePage(suffix []string) bool {
+	if len(suffix) == 0 {
+		return true
+	}
+	switch suffix[0] {
+	case "setup", "onboarding", "overview", "missions", "wiki", "velocity", "metrics", "more":
+		return len(suffix) == 1
+	case "task", "work-order", "lines":
+		return len(suffix) == 2
+	case "agent", "tasks", "work-orders", "line", "automations", "apps", "settings", "organization":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -103,9 +137,6 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if err != nil {
 		return commandTarget{}, err
 	}
-	if host != "" && explicit.host != "" && !compatibleHosts(host, explicit.host) {
-		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
-	}
 	explicitHost := firstTarget(explicit.host, host)
 	if environment.host != "" && explicitHost != "" && !compatibleHosts(explicitHost, environment.host) {
 		environment = workspaceTarget{}
@@ -114,9 +145,12 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if environment.host != "" && envHostname != "" && !compatibleHosts(envHostname, environment.host) {
 		environment = workspaceTarget{}
 	}
-	credential, envCredential, err := credentialForHost(firstTarget(explicitHost, environment.host, envHostname))
+	credential, envCredential, err := credentialForTarget(firstTarget(explicitHost, environment.host, envHostname), flagTarget(ctx, "credential-id"))
 	if err != nil {
 		return commandTarget{}, err
+	}
+	if host != "" && explicit.host != "" && !compatibleHosts(host, credential.URL) {
+		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
 	}
 	result := commandTarget{credential: credential, selected: credential, environment: envCredential, workspace: firstTarget(explicit.ref, environment.ref)}
 	if installation {
@@ -130,11 +164,20 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 			return commandTarget{}, err
 		}
 	}
-	if explicit.org != "" && org != "" && !contextMatchesOrgRef(result.selected, org) {
-		return commandTarget{}, errors.New("--org conflicts with the workspace organization")
+	if explicit.org != "" && org != "" && !strings.EqualFold(explicit.org, org) {
+		flagOrg, err := resolveOrganization(ctx.Context, result.selected, org)
+		if err != nil {
+			return commandTarget{}, fmt.Errorf("could not verify --org against the workspace organization: %w", err)
+		}
+		if flagOrg.OrganizationID != result.selected.OrganizationID {
+			return commandTarget{}, errors.New("--org conflicts with the workspace organization")
+		}
 	}
-	if org != "" && environment.org != "" && !contextMatchesOrgRef(result.selected, environment.org) {
-		result.workspace = explicit.ref
+	if org != "" && environment.org != "" && !strings.EqualFold(org, environment.org) {
+		envOrg, err := resolveOrganization(ctx.Context, result.selected, environment.org)
+		if err != nil || envOrg.OrganizationID != result.selected.OrganizationID {
+			result.workspace = explicit.ref
+		}
 	}
 	if result.selected.OrganizationID != credential.OrganizationID {
 		result.selected.App, result.selected.Canvas = nil, nil
@@ -164,12 +207,8 @@ func firstTarget(values ...string) string {
 	return ""
 }
 
-func contextMatchesOrgRef(selected ConfigContext, ref string) bool {
-	return ref != "" && (strings.EqualFold(selected.OrganizationID, ref) || strings.EqualFold(selected.OrganizationSlug, ref))
-}
-
 func resolveOrganization(ctx context.Context, credential ConfigContext, ref string) (ConfigContext, error) {
-	if contextMatchesOrgRef(credential, ref) {
+	if strings.EqualFold(credential.OrganizationID, ref) {
 		return credential, nil
 	}
 	if credential.credentialType() == deviceCredential {
@@ -179,12 +218,22 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 	if err != nil {
 		return ConfigContext{}, err
 	}
-	org, err := tokenOrganization(ctx, client)
+	id, err := core.ResolveOrganizationID(core.CommandContext{Context: ctx, API: client})
+	if err != nil {
+		return ConfigContext{}, err
+	}
+	if id != credential.OrganizationID {
+		credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, "", ""
+	}
+	if strings.EqualFold(id, ref) {
+		return credential, nil
+	}
+	org, err := describeOrganization(ctx, client, id)
 	if err != nil {
 		return ConfigContext{}, err
 	}
 	credential.OrganizationID, credential.OrganizationSlug, credential.Organization = org.ID, org.Slug, org.Name
-	if !contextMatchesOrgRef(credential, ref) {
+	if !strings.EqualFold(org.Slug, ref) {
 		return ConfigContext{}, fmt.Errorf("the API token does not belong to organization %q", ref)
 	}
 	return credential, nil
