@@ -41,6 +41,27 @@ func (a *GatewayAuthorizer) Rule(route HTTPRoute) (AuthorizationRule, bool) {
 	return rule, ok
 }
 
+// AuthorizeStageRunRetry uses the same write rule as the web action for the resolved target.
+func AuthorizeStageRunRetry(ctx context.Context, auth Authorization, userID, organizationID string, tokenScopes []string, step bool, canvasID string) error {
+	rule := reemitTriggerEventRule()
+	if step {
+		rule = dispatchWorkOrderRule()
+	}
+	allowed, err := checkOrganizationRulePermission(ctx, auth, userID, organizationID, rule)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return status.Error(codes.NotFound, "Not found")
+	}
+	for _, scopes := range tokenScopes {
+		if scopes == "" || !HasRequiredScopedTokenPermissionForScopes(scopes, map[string]string{CanvasIDPathParam: canvasID}, rule) {
+			return status.Error(codes.NotFound, "Not found")
+		}
+	}
+	return checkRequiredExperimentalFeatures(ctx, organizationID, rule)
+}
+
 func (a *GatewayAuthorizer) AuthorizeHTTP(
 	ctx context.Context,
 	r *http.Request,
@@ -66,6 +87,10 @@ func (a *GatewayAuthorizer) AuthorizeHTTP(
 	if organizationID == "" {
 		log.Errorf("Organization not found in request headers")
 		return nil, status.Error(codes.NotFound, "Not found")
+	}
+
+	if rule.ResolveTargetInHandler {
+		return withAuthorizedContext(ctx, pathParams, organizationID), nil
 	}
 
 	allowed, err := checkOrganizationRulePermission(ctx, a.auth, userID, organizationID, rule)

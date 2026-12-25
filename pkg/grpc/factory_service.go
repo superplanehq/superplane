@@ -11,6 +11,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"google.golang.org/grpc/metadata"
 )
 
 type FactoryService struct {
@@ -727,6 +728,21 @@ func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.De
 		}
 	}
 	return actions.DescribeFactoryStageRun(ctx, organizationID, req, access)
+}
+
+func (s *FactoryService) RetryFactoryStageRun(ctx context.Context, req *pb.RetryFactoryStageRunRequest) (*pb.RetryFactoryStageRunResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	if organizationID == "" {
+		return nil, grpcerrors.NotFound(nil, "workspace run not found")
+	}
+	userID, err := userIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scopes := metadata.ValueFromIncomingContext(ctx, authentication.TokenScopesMetadataKey)
+	return actions.RetryFactoryStageRun(ctx, organizationID, req, func(step bool, canvasID string) error {
+		return authorization.AuthorizeStageRunRetry(ctx, s.intakeDeps.AuthService, userID, organizationID, scopes, step, canvasID)
+	})
 }
 
 func (s *FactoryService) DescribeFactoryStageRunById(ctx context.Context, req *pb.DescribeFactoryStageRunByIdRequest) (*pb.DescribeFactoryStageRunResponse, error) {

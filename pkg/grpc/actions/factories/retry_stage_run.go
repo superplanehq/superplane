@@ -1,0 +1,144 @@
+package factories
+
+import (
+	"context"
+	"errors"
+	"net/url"
+
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"gorm.io/gorm"
+)
+
+func RetryFactoryStageRun(ctx context.Context, organizationID string, req *pb.RetryFactoryStageRunRequest, authorize func(step bool, canvasID string) error) (*pb.RetryFactoryStageRunResponse, error) {
+	const message = "failed to retry workspace run"
+	db, factory, err := stageRunFactory(ctx, organizationID, req.GetFactoryId(), "")
+	if err != nil {
+		return nil, err
+	}
+	id, err := uuid.Parse(req.GetRunId())
+	if err != nil {
+		return nil, factoryErrorToStatus(invalidArgument("invalid run id"), message)
+	}
+	run, err := findStageRun(db, factory, id, true)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, message)
+	}
+	step, err := models.FindWorkOrderExecutionByRunID(db, id)
+	if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderExecutionNotFound) {
+		return nil, factoryErrorToStatus(err, message)
+	}
+	if err := authorize(step != nil, run.WorkflowID.String()); err != nil {
+		return nil, err
+	}
+	if step != nil && (step.OrganizationID != factory.OrganizationID || step.FactoryID != factory.ID) {
+		return nil, grpcerrors.NotFound(nil, "workspace run not found")
+	}
+	if err := requireRetryableStageRun(db, factory, run); err != nil {
+		return nil, factoryErrorToStatus(err, message)
+	}
+	organization, err := models.FindOrganizationByIDInTransaction(db, organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, message)
+	}
+	receipt := &pb.RetryFactoryStageRunResponse{RetriedRunId: id.String(), AutomationId: run.WorkflowID.String()}
+	if step != nil {
+		err = retryFactoryLineStep(ctx, db, factory, step, receipt)
+	} else {
+		err = retryFactoryRootEvent(db, factory, run, receipt)
+	}
+	if err != nil {
+		return nil, factoryErrorToStatus(err, message)
+	}
+	if receipt.RunId != "" && factory.RouteSegment() != "" {
+		receipt.Link = setupWorkspaceURL(organization, factory) + "?" + url.Values{"stageRunExact": {receipt.RunId}}.Encode()
+	}
+	return receipt, nil
+}
+
+func requireRetryableStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun) error {
+	_, err := models.FindPlanningSessionByRun(db, run.ID)
+	if err == nil {
+		return grpcFailedPrecondition("Restart planning from the task to run this planning session again.")
+	}
+	if !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
+		return err
+	}
+	planning, err := models.IsAnalysisSessionRun(db, factory.OrganizationID, run.ID)
+	if err != nil {
+		return err
+	}
+	if planning {
+		return grpcFailedPrecondition("Restart planning from the task to run this planning session again.")
+	}
+	if run.ParentRunID != nil || run.ParentExecutionID != nil {
+		return grpcFailedPrecondition("This is an internal run. Retry an eligible parent run instead.")
+	}
+	if run.State != models.CanvasRunStateFinished {
+		return grpcFailedPrecondition("The run is active. Wait for it to finish before you retry it.")
+	}
+	return nil
+}
+
+func retryFactoryLineStep(ctx context.Context, db *gorm.DB, factory *models.Factory, step *models.FactoryWorkOrderExecution, receipt *pb.RetryFactoryStageRunResponse) error {
+	actor, err := codexCallerID(ctx)
+	if err != nil {
+		return err
+	}
+	line, err := factory.FindLine(db, step.LineID)
+	if err != nil {
+		return err
+	}
+	var result *workOrderLineDispatchResult
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, err = dispatchWorkOrderOnLineTx(tx, factory, step.WorkOrderID, line, &actor, step.StepIndex, false, models.FactoryLineStartOptions{}, step)
+		return err
+	})
+	var conflict *models.LineStepRetryConflict
+	if errors.As(err, &conflict) {
+		return grpcFailedPrecondition(conflict.Error())
+	}
+	if err != nil {
+		return err
+	}
+	result.publish(db, &actor)
+	if result.retriedStep.Run != nil {
+		receipt.RunId = result.retriedStep.Run.ID.String()
+	} else {
+		receipt.QueueItemId = result.retriedStep.QueueItem.ID.String()
+	}
+	return nil
+}
+
+func retryFactoryRootEvent(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, receipt *pb.RetryFactoryStageRunResponse) error {
+	canvas, err := models.FindCanvasInTransaction(db, factory.OrganizationID, run.WorkflowID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcFailedPrecondition("The automation no longer exists.")
+	}
+	if err != nil {
+		return err
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != factory.ID {
+		return grpcFailedPrecondition("The automation no longer belongs to this workspace.")
+	}
+	event, err := run.RootEvent(db)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcFailedPrecondition("The run has no root event to replay.")
+	}
+	if err != nil {
+		return err
+	}
+	replayed, err := canvases.ReplayTriggerEvent(db, canvas, event)
+	if errors.Is(err, canvases.ErrTriggerEventNotReplayable) {
+		return grpcFailedPrecondition(err.Error())
+	}
+	if err != nil {
+		return err
+	}
+	receipt.RunId = replayed.RunID.String()
+	return nil
+}
