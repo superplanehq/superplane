@@ -187,7 +187,11 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	assert.Equal(t, "Released", detail.Order.GetCurrentStage())
 
 	// A retry can reactivate an older traversal whose stage comes from its step.
-	require.NoError(t, newer.Finish(db, models.CanvasRunResultCancelled))
+	require.NoError(t, newer.EnterStage(db, models.CanvasColumnKeyVerify))
+	require.NoError(t, newer.Finish(db, models.CanvasRunResultPassed))
+	inVerify, err := open.IsWaitingAfterPassedStage(db)
+	require.NoError(t, err)
+	require.True(t, inVerify)
 	steps := datatypes.NewJSONSlice([]models.FactoryLineStep{{StageKey: "implement"}, {StageKey: "test"}})
 	require.NoError(t, db.Model(older).Updates(map[string]any{
 		"state": models.FactoryWorkOrderLineDispatchStateActive, "current_stage_key": "", "steps": steps,
@@ -202,6 +206,9 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
+	inVerify, err = open.IsWaitingAfterPassedStage(db)
+	require.NoError(t, err)
+	assert.False(t, inVerify)
 
 	app := createOnWorkOrderCanvas(t, r, workspace.ID)
 	queued := &models.FactoryWorkOrderQueueItem{
@@ -226,6 +233,14 @@ func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
+	require.Len(t, detail.Order.LineDispatches, 2)
+	first, second := detail.Order.LineDispatches[0], detail.Order.LineDispatches[1]
+	assert.Equal(t, older.ID.String(), first.Id)
+	assert.Equal(t, newer.ID.String(), second.Id)
+	assert.True(t, first.GetUpdatedAt().AsTime().After(second.GetUpdatedAt().AsTime()))
+	inVerify, err = open.IsWaitingAfterPassedStage(db)
+	require.NoError(t, err)
+	assert.False(t, inVerify)
 }
 
 func TestWorkOrderStageKeepsSavedNameWhenPhaseKeyIsReused(t *testing.T) {

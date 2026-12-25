@@ -1305,8 +1305,8 @@ func ListWorkOrderLineDispatchesByWorkOrderIDs(
 }
 
 // WorkOrderIsWaitingAfterPassedStage reports the backend invariant used by the
-// Verify board: an open task whose latest line traversal has no active step and
-// whose latest attempt reached Verify.
+// Verify board: an open task whose current line traversal has no active step
+// and has reached Verify.
 func WorkOrderIsWaitingAfterPassedStage(tx *gorm.DB, workOrderID uuid.UUID) (bool, error) {
 	var order FactoryWorkOrder
 	if err := tx.Where("id = ?", workOrderID).First(&order).Error; err != nil {
@@ -1323,11 +1323,8 @@ func (o *FactoryWorkOrder) IsWaitingAfterPassedStage(tx *gorm.DB) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	dispatches := grouped[o.ID]
-	if len(dispatches) == 0 {
-		return false, nil
-	}
-	return dispatches[len(dispatches)-1].isWaitingAfterPassedStage(), nil
+	current := currentLineDispatch(grouped[o.ID])
+	return current != nil && current.isWaitingAfterPassedStage(), nil
 }
 
 func (current *FactoryWorkOrderLineDispatchRecord) isWaitingAfterPassedStage() bool {
@@ -1387,22 +1384,26 @@ func (o *FactoryWorkOrder) CurrentStageLabel(dispatches []FactoryWorkOrderLineDi
 		}
 		return "Done"
 	case FactoryWorkOrderStateOpen:
-		var latest *FactoryWorkOrderLineDispatchRecord
-		for i := len(dispatches) - 1; i >= 0; i-- {
-			dispatch := &dispatches[i]
-			if dispatch.IsActive() {
-				return dispatch.stageLabel()
-			}
-			if latest == nil || dispatch.UpdatedAt.After(latest.UpdatedAt) {
-				latest = dispatch
-			}
-		}
-		if latest != nil {
-			return latest.stageLabel()
+		if current := currentLineDispatch(dispatches); current != nil {
+			return current.stageLabel()
 		}
 		return "Implement"
 	}
 	return ""
+}
+
+func currentLineDispatch(dispatches []FactoryWorkOrderLineDispatchRecord) *FactoryWorkOrderLineDispatchRecord {
+	var latest *FactoryWorkOrderLineDispatchRecord
+	for i := len(dispatches) - 1; i >= 0; i-- {
+		dispatch := &dispatches[i]
+		if dispatch.IsActive() {
+			return dispatch
+		}
+		if latest == nil || dispatch.UpdatedAt.After(latest.UpdatedAt) {
+			latest = dispatch
+		}
+	}
+	return latest
 }
 
 func doneStageDispatch(dispatches []FactoryWorkOrderLineDispatchRecord) *FactoryWorkOrderLineDispatchRecord {

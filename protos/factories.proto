@@ -2732,6 +2732,8 @@ message WorkOrderLineDispatch {
   // dispatch stopped. Empty on historical dispatches created before this field.
   string current_stage_key = 13;
   string cursor_variant = 14;
+  // A retry can update an older dispatch without changing its place in history.
+  google.protobuf.Timestamp updated_at = 15;
 }
 
 // WorkOrderQueueItem is a line dispatch waiting for admission into a step

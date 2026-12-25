@@ -229,13 +229,21 @@ func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) erro
 	if survey := s.CurrentSurvey(); survey.InReplyToMessageID != nil && *survey.InReplyToMessageID == *s.TurnMessageID {
 		return nil
 	}
+	// A reserved message still needs its first turn. DetachAgentRun puts it back in the queue.
+	if s.WaitKind == PlanningWaitKindMessage && s.WaitMessageID != nil && *s.WaitMessageID != *s.TurnMessageID {
+		return nil
+	}
 	// The follow-up loop can exit successfully after an unanswered turn fails.
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
 		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
+	// Retry an unanswered turn only if it does not block another queued turn.
+	queued := tx.Model(&PlanningSessionMessage{}).Select("1").
+		Where("session_id = ? AND role = ? AND delivered = ? AND id <> ?", s.ID, PlanningSessionMessageRoleUser, false, *s.TurnMessageID)
 	return tx.Model(&PlanningSessionMessage{}).
 		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
 		Where("NOT EXISTS (?)", output).
+		Where("NOT EXISTS (?)", queued).
 		Update("delivered", false).Error
 }
 

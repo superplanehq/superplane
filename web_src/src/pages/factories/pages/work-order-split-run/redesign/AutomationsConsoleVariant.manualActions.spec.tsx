@@ -140,7 +140,7 @@ describe("AutomationsConsoleVariant manual actions", () => {
           ...BOARD_IMPLEMENT_NOTIFY_ORDER,
           id: "task-current-admission",
           lineDispatches: [
-            dispatch,
+            { ...dispatch, state: "STATE_FINISHED" },
             {
               ...dispatch,
               id: "current",
@@ -169,6 +169,50 @@ describe("AutomationsConsoleVariant manual actions", () => {
       });
       if (eligible) expect(action).toBeEnabled();
       else expect(action).toBeNull();
+    },
+  );
+
+  it.each(["STATE_ACTIVE", "STATE_FINISHED"] as const)(
+    "hides Verify actions after a retry on an older traversal: %s",
+    (state) => {
+      const dispatch = BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches![0];
+      const fixture = splitRunFixtureForWorkOrder(
+        {
+          ...BOARD_IMPLEMENT_NOTIFY_ORDER,
+          id: "task-with-older-retry",
+          lineDispatches: [
+            {
+              ...dispatch,
+              createdAt: "2026-08-11T12:00:00Z",
+              updatedAt: state === "STATE_ACTIVE" ? "2026-08-11T12:00:00Z" : "2026-08-11T14:00:00Z",
+              state,
+              currentStageKey: "implement",
+            },
+            {
+              ...dispatch,
+              id: "newer-verify-dispatch",
+              createdAt: "2026-08-11T13:00:00Z",
+              updatedAt: "2026-08-11T13:30:00Z",
+              state: "STATE_FINISHED",
+              result: "RESULT_PASSED",
+              currentStageKey: "verify",
+              stepExecutions: [],
+            },
+          ],
+          pullRequests: [{ id: "pr", state: "STATE_OPEN", url: "https://github.com/acme/app/pull/1" }],
+        },
+        { demoArtifacts: false },
+      );
+      renderConsole(fixture, {
+        organizationId: "org-1",
+        factoryId: "factory-1",
+        orderId: "task-with-older-retry",
+        canStopRun: true,
+        manualCustomAutomations,
+      });
+      expect(
+        within(screen.getByTestId("redesign-console-column-verify")).queryByRole("button", { name: "Run" }),
+      ).toBeNull();
     },
   );
 

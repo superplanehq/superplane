@@ -2,11 +2,12 @@ import type { ManualCustomAutomation } from "./customAutomation";
 import type { SplitRunFixture } from "../pages/work-order-split-run/splitRunMocks";
 import { isClosedWorkOrderDisplayStatus } from "../pages/work-order-split-run/splitRunFooter";
 import type { FactoriesWorkOrder, FactoriesWorkOrderExecution, FactoriesWorkOrderLineDispatch } from "@/api-client";
+import { currentLineDispatch } from "./currentLineDispatch";
 
 export type ManualAutomationTask = Pick<FactoriesWorkOrder, "state" | "result" | "lineDispatches" | "pullRequests">;
 
 export function eligibleTaskAutomations(automations: readonly ManualCustomAutomation[], task: ManualAutomationTask) {
-  const dispatch = task.lineDispatches?.at(-1);
+  const dispatch = currentLineDispatch(task.lineDispatches);
   const inVerify = task.state === "STATE_OPEN" && dispatchIsInVerify(dispatch);
   return automations.filter((automation) => {
     const column = automation.columnKey ?? "verify";
