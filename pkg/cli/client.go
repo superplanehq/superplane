@@ -47,23 +47,16 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
-func NewClientConfig() *ClientConfig {
-	config := &ClientConfig{
-		BaseURL:        GetAPIURL(),
-		OrganizationID: deviceOrganizationID(),
-		HTTPClient: &http.Client{
-			Timeout:       time.Second * 30,
-			CheckRedirect: methodSafeRedirectPolicy(),
+func clientConfigForURL(baseURL string) *ClientConfig {
+	return &ClientConfig{BaseURL: baseURL, HTTPClient: &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) != 0 && (req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host)) {
+				return fmt.Errorf("refusing to redirect a SuperPlane API request to another host")
+			}
+			return methodSafeRedirectPolicy()(req, via)
 		},
-	}
-	if _, environment := GetEnvironmentContext(); !environment {
-		if selected, ok := GetCurrentContext(); ok && selected.credentialType() == deviceCredential {
-			config.credential = &selected
-			return config
-		}
-	}
-	config.APIToken = GetAPIToken()
-	return config
+	}}
 }
 
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
@@ -163,8 +156,4 @@ func closeDeviceRequestBody(request *http.Request) {
 	if request.Body != nil {
 		request.Body.Close()
 	}
-}
-
-func DefaultClient() *openapi_client.APIClient {
-	return NewAPIClient(NewClientConfig())
 }
