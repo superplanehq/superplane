@@ -130,8 +130,11 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			"createdAt":"2026-01-15T10:00:00Z","errors":["No model is available"],"rootEvent":{"id":"root-event","data":{"input":"payload"}},"queueItems":[{"id":"waiting-step"}],
 			"executions":[{"id":"e2","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_PASSED","outputChannels":["failed"]},
 			{"id":"early","nodeId":"setup","createdAt":"2026-01-15T10:00:01Z"},
-			{"id":"e1","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_FAILED","resultMessage":"Native error"}]}},
-			"trace":{"organizationId":"org-1","workspaceId":%q,"taskIds":["task-1"],"attempts":[{"executionId":"e2","runnerTaskId":"runner-task-1","runnerId":"runner-1","fleetId":"fleet-1","finishedAt":"2026-01-15T10:00:05Z","failureMessage":"Tests failed"}]}}`, fixtureRun, fixtureWorkspace)
+			{"id":"e1","nodeId":"check","createdAt":"2026-01-15T10:00:02Z","updatedAt":"2026-01-16T10:00:05Z","state":"STATE_FINISHED","result":"RESULT_FAILED","resultMessage":"Native error"},
+			{"id":"e3","nodeId":"check","createdAt":"2026-01-15T10:00:06Z","state":"STATE_FINISHED","result":"RESULT_PASSED","outputChannels":["failed"]}]}},
+			"trace":{"organizationId":"org-1","workspaceId":%q,"taskIds":["task-1"],"attempts":[
+			{"executionId":"e2","runnerTaskId":"runner-task-1","runnerId":"runner-1","fleetId":"fleet-1","finishedAt":"2026-01-15T10:00:05Z","failureMessage":"Tests failed","completionStatus":"failed"},
+			{"executionId":"e3","completionStatus":"canceled","failureMessage":"Runner terminated"}]}}`, fixtureRun, fixtureWorkspace)
 	}))
 	defer server.Close()
 	target := savedRunTarget{testing: t, workspace: "DEMO", automation: "canvas-001"}
@@ -156,12 +159,13 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			require.Contains(t, stdout, "Tests failed")
 			require.Contains(t, stdout, "runner-task-1")
 			require.Contains(t, stdout, "check (attempt 2)")
+			require.Regexp(t, `(?m)^Result\s+Cancelled$`, stdout)
 			stdout, err = executeRuns(t, server, command.target, append(command.args, "-o", "json")...)
 			require.NoError(t, err)
 			var result workspaceRunDetail
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
 			require.Contains(t, stdout, "No model is available")
-			require.Len(t, result.Attempts, 3)
+			require.Len(t, result.Attempts, 4)
 			require.Equal(t, fixtureWorkspace, result.WorkspaceID)
 			require.Equal(t, "early", result.Attempts[0].ExecutionID)
 			require.Equal(t, "e1", result.Attempts[1].ExecutionID)
@@ -174,6 +178,10 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 			require.Equal(t, "3s", failed.Duration)
 			require.Equal(t, "2026-01-15T10:00:02Z", failed.CreatedAt)
 			require.Equal(t, "Tests failed", failed.FailureMessage)
+			cancelled := result.Attempts[3]
+			require.Equal(t, "e3", cancelled.ExecutionID)
+			require.Equal(t, "Cancelled", cancelled.Result)
+			require.Empty(t, cancelled.FailureMessage)
 			if command.name == "full" {
 				require.Contains(t, stdout, "root-event")
 				require.Contains(t, stdout, "waiting-step")

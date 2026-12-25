@@ -41,9 +41,10 @@ type ExecutionOutputChannel struct {
 }
 
 type ExecutionCompletionOutput struct {
-	ExecutionID    uuid.UUID
-	CreatedAt      *time.Time
-	FailureMessage string
+	ExecutionID      uuid.UUID
+	CreatedAt        *time.Time
+	CompletionStatus string
+	FailureMessage   string
 }
 
 func (e *CanvasEvent) TableName() string {
@@ -500,6 +501,7 @@ func ListRunnerCompletionOutputs(tx *gorm.DB, canvasID uuid.UUID, executionIDs [
 	}
 	err := tx.Model(&CanvasEvent{}).
 		Select(`DISTINCT ON (execution_id) execution_id, created_at,
+			COALESCE(data->'data'->>'status', '') AS completion_status,
 			CASE WHEN channel = 'failed' AND jsonb_typeof(data->'data'->'error') = 'string'
 			THEN data->'data'->>'error' ELSE '' END AS failure_message`).
 		Where("workflow_id = ? AND execution_id IN ?", canvasID, executionIDs).

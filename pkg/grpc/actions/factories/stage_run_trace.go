@@ -100,6 +100,7 @@ func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, 
 	}
 	for _, output := range outputs {
 		attempt := attemptsByID[output.ExecutionID]
+		attempt.CompletionStatus = output.CompletionStatus
 		attempt.FailureMessage = output.FailureMessage
 		if output.CreatedAt != nil {
 			attempt.FinishedAt = timestamppb.New(*output.CreatedAt)

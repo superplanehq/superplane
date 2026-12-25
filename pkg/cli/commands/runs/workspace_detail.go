@@ -173,7 +173,10 @@ func projectRunAttempts(executions []openapi_client.CanvasesCanvasNodeExecutionR
 		correlation := byID[id]
 		created, updated, cancelled := execution.GetCreatedAt(), execution.GetUpdatedAt(), correlation.GetCancelledAt()
 		result := formatExecutionResult(execution.GetResult())
-		if slices.Contains(execution.GetOutputChannels(), "failed") {
+		switch {
+		case correlation.GetCompletionStatus() == "canceled":
+			result = "Cancelled"
+		case slices.Contains(execution.GetOutputChannels(), "failed"):
 			result = "Failed"
 		}
 		attempt := workspaceRunAttempt{

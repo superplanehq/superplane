@@ -561,6 +561,16 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 		require.Equal(t, "queued", page.Runs[0].GetStatus())
 	}
 	assertReceipt()
+	queuedCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, queuedCanvas.SetDisplayColumn(db, "verify"))
+	assertReceipt()
+	history.StageKey = "verify"
+	movedPage, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+	require.NoError(t, err)
+	require.Empty(t, movedPage.GetRuns())
+	require.NoError(t, queuedCanvas.SetDisplayColumn(db, ""))
+	history.StageKey = stageKey
 	history.Status = "active"
 	assertReceipt()
 	history.Before = queued.GetTrace().GetQueuedAt()

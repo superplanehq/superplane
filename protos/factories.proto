@@ -4350,6 +4350,7 @@ message FactoryStageRunAttempt {
   google.protobuf.Timestamp cancelled_at = 5;
   google.protobuf.Timestamp finished_at = 6;
   string failure_message = 7;
+  string completion_status = 8;
 }
 
 message FactoryStageRunAutomation {

@@ -71,6 +71,7 @@ func TestFactoryStageRunTraceScopesOptionalIDs(t *testing.T) {
 	require.Equal(t, canvas.ID.String(), trace.GetRun().GetRun().GetCanvasId())
 	require.Len(t, trace.GetTrace().GetAttempts(), 1)
 	require.Equal(t, execution.ID.String(), trace.GetTrace().GetAttempts()[0].GetExecutionId())
+	require.Equal(t, "failed", trace.GetTrace().GetAttempts()[0].GetCompletionStatus())
 	require.Equal(t, "runner task was lost", trace.GetTrace().GetAttempts()[0].GetFailureMessage())
 	require.WithinDuration(t, finished, trace.GetTrace().GetAttempts()[0].GetFinishedAt().AsTime(), time.Microsecond)
 	require.Empty(t, trace.GetTrace().GetAttempts()[0].GetRunnerTaskId())

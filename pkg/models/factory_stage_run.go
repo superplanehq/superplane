@@ -499,8 +499,8 @@ func queuedStageRuns(tx *gorm.DB, filters FactoryStageRunFilters) *gorm.DB {
 			'factory_context', jsonb_build_object(
 				'factoryId', q.factory_id, 'workOrderId', q.work_order_id, 'lineId', q.line_id,
 				'automationName', q.step_name, 'trigger', 'Automatic',
-				'stageKey', COALESCE(NULLIF(w.display_column_key, ''), display.stage->>'key', q.stage_key),
-				'stageName', COALESCE(NULLIF(w.display_column_key, ''), display.stage->>'name', stage.stage->>'name', q.stage_key)
+				'stageKey', COALESCE(display.stage->>'key', q.stage_key),
+				'stageName', COALESCE(display.stage->>'name', stage.stage->>'name', q.stage_key)
 			)
 		)) receipt
 		WHERE q.factory_id = @factory`, sql.Named("factory", filters.FactoryID), sql.Named("pending", CanvasRunStatePending))
