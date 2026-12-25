@@ -2,8 +2,9 @@ import { useAccount } from "@/contexts/useAccount";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { useEffect, useRef } from "react";
+import { useSearchParams } from "react-router";
 
-import { githubAccessKeys, useGitHubInstallReturn } from "./githubInstallReturn";
+import { GITHUB_INSTALL_RETURN_PARAM, githubAccessKeys, useGitHubInstallReturn } from "./githubInstallReturn";
 import { useOnboardingGitHubConnect } from "./onboardingGitHubConnect";
 import { useGitHubOnboarding } from "./useGitHubOnboarding";
 
@@ -29,7 +30,7 @@ export function navigateGitHubWindow(popup: Window | null, url: string) {
   window.location.assign(url);
 }
 
-function useGitHubConnectionState(organizationId: string, options?: { poll?: boolean }) {
+function useGitHubConnectionState(organizationId: string, options: { factoryId: string; poll: boolean }) {
   const onboarding = useGitHubOnboarding(organizationId, options);
   return {
     onboarding,
@@ -69,17 +70,27 @@ export function useFirstRunGitHub(args: {
   connectedBefore: boolean;
 }) {
   const { organizationId, factoryId, setupFinished, connectedBefore } = args;
-  const connection = useGitHubConnectionState(organizationId, setupFinished ? { poll: false } : undefined);
+  const connection = useGitHubConnectionState(organizationId, { factoryId, poll: !setupFinished });
   useRepositoryErrorToast(connection.onboarding.error, !setupFinished);
   const { account } = useAccount();
   const accountId = account?.id ?? "";
   const githubConnect = useOnboardingGitHubConnect({ accountId, factoryId, connectedBefore });
-  const installScope = { accountId, factoryId };
+  const appOnly = connection.appConfigured && !connection.accountConnectionRequired;
+  const installScope = { accountId, factoryId, githubUserId: appOnly ? null : connection.identity?.userId };
+  const [searchParams, setSearchParams] = useSearchParams();
+  const installReturned = searchParams.get(GITHUB_INSTALL_RETURN_PARAM) === "1";
   const checkingGitHub = useGitHubInstallReturn(
     installScope,
     githubAccessKeys(connection.onboarding.data),
     connection.onboarding.refetch,
+    installReturned,
   );
+  useEffect(() => {
+    if (!installReturned || !accountId || !factoryId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete(GITHUB_INSTALL_RETURN_PARAM);
+    setSearchParams(next, { replace: true });
+  }, [installReturned, accountId, factoryId, searchParams, setSearchParams]);
   return {
     connection,
     githubReady: connection.accountConnectionRequired ? Boolean(connection.identity) : connection.appConfigured,
