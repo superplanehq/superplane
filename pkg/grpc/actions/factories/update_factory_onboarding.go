@@ -154,12 +154,19 @@ func UpdateFactoryOnboarding(
 	}, nil
 }
 
+const onboardingHostedOrAPIKeyRequired = "Choose hosted models or an API key during workspace setup"
+
+func hasOnboardingHostedDefault(tx *gorm.DB) (bool, error) {
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	return defaultModel.IsSet(), err
+}
+
 func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
 	if factory.IsOnboardingComplete() {
 		patch.CodexSubscription = nil
 		return nil
 	}
-	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	hasHostedDefault, err := hasOnboardingHostedDefault(tx)
 	if err != nil {
 		return err
 	}
@@ -171,9 +178,9 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 	keepSubscription := patch.CodexSubscription == nil
 	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
 		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
-	if defaultModel.IsSet() && !cursorChoice {
+	if hasHostedDefault && !cursorChoice {
 		if subscriptionRequested {
-			return invalidArgument("Choose hosted models or an API key during workspace setup")
+			return invalidArgument(onboardingHostedOrAPIKeyRequired)
 		}
 		subscription := false
 		patch.CodexSubscription = &subscription

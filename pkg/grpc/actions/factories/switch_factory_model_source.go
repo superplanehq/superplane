@@ -689,6 +689,15 @@ func switchFactoryModelSource(
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
 	provider := modelSourceSubscriptionProvider(source)
+	if !factory.IsOnboardingComplete() && (provider == models.SubscriptionProviderClaude || provider == models.SubscriptionProviderCodex) {
+		hasHostedDefault, err := hasOnboardingHostedDefault(tx)
+		if err != nil {
+			return nil, "", err
+		}
+		if hasHostedDefault {
+			return nil, "", invalidArgument(onboardingHostedOrAPIKeyRequired)
+		}
+	}
 	if err := requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider); err != nil {
 		return nil, "", err
 	}

@@ -171,6 +171,7 @@ func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	ctx := onboardingContext(r)
 
