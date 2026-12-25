@@ -42,6 +42,9 @@ service Factories {
   rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
   }
+  rpc DescribeFactoryStageRunById(DescribeFactoryStageRunByIdRequest) returns (DescribeFactoryStageRunResponse) {
+    option (google.api.http) = { get: "/api/v1/runs/{run_id}" };
+  }
   // The gateway matches the last registered route first. Keep the literal after the run wildcard.
   rpc ListFactoryStageRunSummaries(ListFactoryStageRunSummariesRequest) returns (ListFactoryStageRunSummariesResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/summary" };
@@ -4294,23 +4297,59 @@ message ListFactoryStageRunsRequest {
   uint32 limit = 7;
   string cursor = 8;
   string work_order_id = 9;
+  // Include all recorded task links and their descendants. Accept a task key, number, or ID.
+  bool task_history = 10;
+  google.protobuf.Timestamp since = 11;
+  google.protobuf.Timestamp before = 12;
+  // Include workspace runs that do not have a stage placement snapshot.
+  bool workspace_history = 13;
 }
 message ListFactoryStageRunsResponse {
   repeated FactoryStageRun runs = 1;
   uint32 total_count = 2;
   string next_cursor = 3;
   repeated FactoryStageRunAutomation automations = 4;
+  string workspace_id = 5;
 }
 message DescribeFactoryStageRunRequest {
   string factory_id = 1;
   string run_id = 2;
   // Accept a queue item ID before the run exists.
   bool include_queued = 3;
+  // Look up the exact run and include correlation IDs and recorded attempt facts.
+  bool include_trace = 4;
+  // Look up the exact run without resolving it to a parent invocation.
+  bool exact_run = 5;
 }
 message DescribeFactoryStageRunResponse {
   FactoryStageRun run = 1;
   // Set instead of run while the item waits for admission.
   string queued_automation_id = 2;
+  FactoryStageRunTrace trace = 3;
+}
+
+message DescribeFactoryStageRunByIdRequest {
+  // The exact run or queue item ID in the caller's organization.
+  string run_id = 1;
+}
+
+message FactoryStageRunTrace {
+  string organization_id = 1;
+  string workspace_id = 2;
+  repeated string task_ids = 3;
+  string queue_item_id = 4;
+  google.protobuf.Timestamp queued_at = 5;
+  repeated FactoryStageRunAttempt attempts = 6;
+}
+
+message FactoryStageRunAttempt {
+  string execution_id = 1;
+  string runner_task_id = 2;
+  string runner_id = 3;
+  string fleet_id = 4;
+  google.protobuf.Timestamp cancelled_at = 5;
+  google.protobuf.Timestamp finished_at = 6;
+  string failure_message = 7;
 }
 
 message FactoryStageRunAutomation {
