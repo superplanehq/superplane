@@ -14,6 +14,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -74,6 +75,9 @@ func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *tes
 		require.Len(t, page.Orders, 2)
 		assert.ElementsMatch(t, []pb.WorkOrder_Result{pb.WorkOrder_RESULT_REJECTED, pb.WorkOrder_RESULT_PR_CLOSED},
 			[]pb.WorkOrder_Result{page.Orders[0].Result, page.Orders[1].Result})
+		for _, order := range page.Orders {
+			assert.Equal(t, "Done", order.GetCurrentStage())
+		}
 	}
 
 	history, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{
@@ -85,7 +89,232 @@ func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *tes
 	for _, order := range history.Orders {
 		assert.NotEmpty(t, order.Key)
 		assert.NotEmpty(t, order.Title)
+		if order.Id == legacy.ID.String() || order.Result == pb.WorkOrder_RESULT_ARCHIVED {
+			assert.Empty(t, order.GetCurrentStage())
+		}
 	}
+}
+
+func TestWorkOrderAPIsReportTheCurrentDispatchStage(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Stage labels", "", "SL")
+	require.NoError(t, err)
+	draft, err := workspace.CreateWorkOrder(db, "Draft", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	open, err := workspace.CreateWorkOrder(db, "Open", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = open.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	closed, err := workspace.CreateWorkOrder(db, "Closed", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = closed.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen})
+	require.NoError(t, err)
+	_, err = closed.Close(db, models.FactoryWorkOrderResultCompleted, &r.User)
+	require.NoError(t, err)
+	line, err := workspace.CreateLine(db, "ship", nil)
+	require.NoError(t, err)
+	review := models.FactoryLineStage{ID: uuid.New(), Key: "custom-review", Name: "Final review", Kind: models.FactoryLineStagePhase}
+	liveStages := append([]models.FactoryLineStage{line.StagesValue()[0], review}, line.StagesValue()[1:]...)
+	liveStages[0].Name = "Incoming"
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, liveStages))
+	older := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, open.ID, line.ID, line.Name, nil)
+	require.NoError(t, db.Model(older).Updates(map[string]any{
+		"state": models.FactoryWorkOrderLineDispatchStateFinished, "current_stage_key": models.CanvasColumnKeyImplement,
+	}).Error)
+	newer := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, open.ID, line.ID, line.Name, nil)
+	require.NoError(t, db.Model(newer).Updates(map[string]any{
+		"current_stage_key": review.Key, "stages": datatypes.NewJSONSlice(liveStages),
+	}).Error)
+
+	page, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: workspace.ID.String()})
+	require.NoError(t, err)
+	stages := make(map[string]string, len(page.Orders))
+	for _, row := range page.Orders {
+		stages[row.Id] = row.GetCurrentStage()
+	}
+	assert.Equal(t, map[string]string{draft.ID.String(): "Incoming", open.ID.String(): "Final review", closed.ID.String(): "Done"}, stages)
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: draft.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Incoming", detail.Order.GetCurrentStage())
+
+	completed := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, closed.ID, line.ID, line.Name, nil)
+	otherLine, err := workspace.CreateLine(db, "other", nil)
+	require.NoError(t, err)
+	otherStages := otherLine.StagesValue()
+	otherStages[len(otherStages)-1].Name = "Delivered"
+	require.NoError(t, otherLine.UpdateConfiguration(db, nil, nil, nil, otherStages))
+	abandoned := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, closed.ID, otherLine.ID, otherLine.Name, nil)
+	require.NoError(t, abandoned.Finish(db, models.CanvasRunResultCancelled))
+	liveStages[len(liveStages)-1].Name = "Released"
+	require.NoError(t, db.Model(completed).Update("stages", datatypes.NewJSONSlice(liveStages)).Error)
+	require.NoError(t, completed.EnterStage(db, models.CanvasColumnKeyDone))
+	require.NoError(t, completed.Finish(db, models.CanvasRunResultPassed))
+	liveStages[len(liveStages)-1].Name = "Shipped"
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
+	liveStages[1].Name = "Renamed review"
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, liveStages))
+	page, err = ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: workspace.ID.String()})
+	require.NoError(t, err)
+	for _, row := range page.Orders {
+		stages[row.Id] = row.GetCurrentStage()
+	}
+	assert.Equal(t, "Renamed review", stages[open.ID.String()])
+	assert.Equal(t, "Shipped", stages[closed.ID.String()])
+	assert.Equal(t, "Backlog", stages[draft.ID.String()])
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed review", detail.Order.GetCurrentStage())
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, []models.FactoryLineStage{}))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Final review", detail.Order.GetCurrentStage())
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: closed.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Released", detail.Order.GetCurrentStage())
+
+	// A retry can reactivate an older traversal whose stage comes from its step.
+	require.NoError(t, newer.Finish(db, models.CanvasRunResultCancelled))
+	steps := datatypes.NewJSONSlice([]models.FactoryLineStep{{StageKey: "implement"}, {StageKey: "test"}})
+	require.NoError(t, db.Model(older).Updates(map[string]any{
+		"state": models.FactoryWorkOrderLineDispatchStateActive, "current_stage_key": "", "steps": steps,
+		"stages": datatypes.NewJSONSlice([]models.FactoryLineStage{{Key: "test", Name: "Run tests"}}),
+	}).Error)
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: open.ID,
+		LineID: line.ID, LineDispatchID: older.ID, StepIndex: 1, StepName: "Tests", Status: models.FactoryWorkOrderExecutionStatusRunning,
+	}).Error)
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
+
+	app := createOnWorkOrderCanvas(t, r, workspace.ID)
+	queued := &models.FactoryWorkOrderQueueItem{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: open.ID,
+		LineID: line.ID, LineDispatchID: older.ID, StepIndex: 2, StepName: "Review", AppID: app.ID, StageKey: "review",
+	}
+	require.NoError(t, db.Create(queued).Error)
+	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", older.ID).
+		Update("status", models.FactoryWorkOrderExecutionStatusFinished).Error)
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "review", detail.Order.GetCurrentStage())
+
+	// The older traversal reached a manual gate after the newer one stopped.
+	require.NoError(t, db.Delete(queued).Error)
+	require.NoError(t, older.EnterStage(db, "test"))
+	require.NoError(t, older.Finish(db, models.CanvasRunResultPassed))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: open.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Run tests", detail.Order.GetCurrentStage())
+}
+
+func TestWorkOrderStageKeepsSavedNameWhenPhaseKeyIsReused(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Reused stage keys", "", "RS")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	qa, qaStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Quality assurance", "start")
+	steps := []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: qa.ID, Entrypoint: qaStart}}
+	line, err := workspace.CreateLine(db, "ship", steps)
+	require.NoError(t, err)
+	stage := line.Stages[1]
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, order.ID, line.ID, line.Name, steps)
+	require.NoError(t, db.Model(dispatch).Updates(map[string]any{"stages": line.Stages, "current_stage_key": stage.Key}).Error)
+
+	require.NoError(t, line.Update(db, nil, []models.FactoryLineStep{}, nil))
+	deploy, deployStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Deploy", "start")
+	require.NoError(t, line.Update(db, nil, []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: deploy.ID, Entrypoint: deployStart}}, nil))
+	require.Equal(t, stage.Key, line.Stages[1].Key)
+	require.NotEqual(t, stage.ID, line.Stages[1].ID)
+
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), &pb.DescribeWorkOrderRequest{
+		FactoryId: workspace.ID.String(), OrderId: order.ID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, stage.Name, detail.Order.GetCurrentStage())
+}
+
+func TestWorkOrderStageUsesLegacyDispatchStep(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Legacy stages", "", "LS")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Run QA", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	build, start := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Build", "start")
+	qa, qaStart := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Quality assurance", "start")
+	steps := []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: build.ID, Entrypoint: start},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: qa.ID, Entrypoint: qaStart},
+	}
+	line, err := workspace.CreateLine(db, "ship", steps)
+	require.NoError(t, err)
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, workspace.ID, order.ID, line.ID, line.Name, steps)
+	request := &pb.DescribeWorkOrderRequest{FactoryId: workspace.ID.String(), OrderId: order.ID.String()}
+	queue := &models.FactoryWorkOrderQueueItem{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, AppID: qa.ID, StepIndex: 1, StepName: "QA",
+	}
+	require.NoError(t, db.Create(queue).Error)
+	detail, err := DescribeWorkOrder(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, qa.Name, detail.Order.GetCurrentStage())
+
+	require.NoError(t, queue.Delete(db))
+	later := &models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 1, StepName: "QA",
+		Status: models.FactoryWorkOrderExecutionStatusFinished, Result: models.CanvasRunResultPassed,
+		CreatedAt: time.Now().Add(-time.Minute),
+	}
+	require.NoError(t, db.Create(later).Error)
+	require.NoError(t, dispatch.Finish(db, models.CanvasRunResultPassed))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, "Verify", detail.Order.GetCurrentStage())
+
+	require.NoError(t, dispatch.Reactivate(db))
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: workspace.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 0, StepName: "Build attempt",
+		Status: models.FactoryWorkOrderExecutionStatusFinished, Result: models.CanvasRunResultFailed,
+	}).Error)
+	require.NoError(t, dispatch.Finish(db, models.CanvasRunResultFailed))
+	page, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: workspace.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, page.Orders, 1)
+	assert.Equal(t, build.Name, page.Orders[0].GetCurrentStage())
+
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, []models.FactoryLineStage{}))
+	detail, err = DescribeWorkOrder(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	assert.Equal(t, "Build attempt", detail.Order.GetCurrentStage())
 }
 
 func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
@@ -22,6 +23,42 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
+
+func TestLineModelCatalogRequiresTaskReadForOrderReference(t *testing.T) {
+	r := support.Setup(t)
+	server, _, _ := setupTestServer(r, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID.String()
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Model catalog", "", "MODEL")
+	require.NoError(t, err)
+	line, err := workspace.CreateLine(db, "Build", nil)
+	require.NoError(t, err)
+	path := fmt.Sprintf("/api/v1/factories/%s/line-runner-models?lineName=%s", workspace.ID, line.Name)
+	orderQuery := "&orderId=" + uuid.NewString()
+	for _, tc := range []struct {
+		name, query string
+		scopes      []string
+		want        int
+	}{
+		{"workspace catalog", "", []string{"factories:read"}, http.StatusOK},
+		{"order lookup denied", orderQuery, []string{"factories:read"}, http.StatusForbidden},
+		{"order lookup permitted", orderQuery, []string{"factories:read", "work_orders:read"}, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+				Subject: r.User.String(), OrgID: orgID, Purpose: "line-catalog-test", Scopes: tc.scopes,
+			}, time.Hour)
+			require.NoError(t, err)
+			response := execRequest(server, requestParams{
+				method: http.MethodGet, path: path + tc.query, authToken: token, headers: map[string]string{"x-organization-id": orgID},
+			})
+			require.Equal(t, tc.want, response.Code, response.Body.String())
+		})
+	}
+}
 
 func TestWorkOrderArtifactReadRequiresAgentContentPermission(t *testing.T) {
 	r := support.Setup(t)
