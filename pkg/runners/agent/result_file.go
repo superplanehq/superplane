@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -47,17 +49,28 @@ func setProcessEnv(cmd *exec.Cmd, name, hostPath string) {
 // readTaskResultFile reads and validates the result JSON file written by the task.
 // Returns (result, tooLarge): tooLarge is true when the file exists but exceeds maxBytes.
 func readTaskResultFile(path string, maxBytes int, log *slog.Logger) (json.RawMessage, bool) {
-	b, err := os.ReadFile(path) // #nosec G304 -- the path is generated for the current runner task.
-	if err != nil || len(bytes.TrimSpace(b)) == 0 {
+	file, err := os.Open(path) // #nosec G304 -- the path is generated for the current runner task.
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+
+	// Read one extra byte to distinguish an exact fit from an oversized file.
+	readLimit := min(int64(maxBytes), math.MaxInt64-1) + 1
+	b, err := io.ReadAll(io.LimitReader(file, readLimit))
+	if len(b) > maxBytes {
+		if log != nil {
+			log.Warn("task_result_file_too_large",
+				slog.String("path", path), slog.Int("bytes_read", len(b)), slog.Int("max", maxBytes))
+		}
+		return nil, true
+	}
+	if err != nil {
 		return nil, false
 	}
 	b = bytes.TrimSpace(b)
-	if maxBytes > 0 && len(b) > maxBytes {
-		if log != nil {
-			log.Warn("task_result_file_too_large",
-				slog.String("path", path), slog.Int("bytes", len(b)), slog.Int("max", maxBytes))
-		}
-		return nil, true
+	if len(b) == 0 {
+		return nil, false
 	}
 	if !json.Valid(b) {
 		if log != nil {

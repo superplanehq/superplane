@@ -23,6 +23,7 @@ import (
 
 const (
 	defaultExecutionTimeoutSeconds = 3600
+	defaultMaxOutputBytes          = 512 * 1024
 	defaultShutdownGrace           = 30 * time.Second
 )
 
@@ -50,7 +51,7 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		MaxOutputBytes:   512 * 1024,
+		MaxOutputBytes:   defaultMaxOutputBytes,
 		LogChunkBytes:    64 * 1024,
 		LogSpoolMaxBytes: 10 * 1024 * 1024,
 		ReconnectMin:     time.Second,
@@ -91,7 +92,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.HTTP = http.DefaultClient
 	}
 	if a.Config.MaxOutputBytes <= 0 {
-		a.Config.MaxOutputBytes = 512 * 1024
+		a.Config.MaxOutputBytes = defaultMaxOutputBytes
 	}
 
 	session, err := protocol.NewSession(protocol.SessionConfig{
@@ -380,11 +381,11 @@ func (a *Agent) execute(
 
 	exitCode, runErr := a.executeWithCredentials(executionContext, executor, task, live, resultPath)
 	resultLimit := a.Config.MaxOutputBytes
+	if resultLimit <= 0 {
+		resultLimit = defaultMaxOutputBytes
+	}
 	if task.WebhookPayloadSizeLimit > 0 {
-		webhookResultLimit := task.WebhookPayloadSizeLimit - 1024
-		if resultLimit <= 0 || webhookResultLimit < resultLimit {
-			resultLimit = webhookResultLimit
-		}
+		resultLimit = min(resultLimit, max(0, task.WebhookPayloadSizeLimit-1024))
 	}
 	result, resultTooLarge := readTaskResultFile(resultPath, resultLimit, a.Config.Log)
 	if _, ok := errors.AsType[*taskMemoryError](runErr); ok {
