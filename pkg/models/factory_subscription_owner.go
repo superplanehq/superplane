@@ -152,7 +152,7 @@ func HasReadyCodexConnection(tx *gorm.DB, organizationID, userID uuid.UUID) (boo
 	if err != nil {
 		return false, err
 	}
-	return c.Status == CodexConnectionStatusReady && c.RevocationPendingAt == nil && c.CredentialVersion > 0 && len(c.BundleCiphertext) > 0, nil
+	return c.HasUsableCredentials(), nil
 }
 
 // RequireSubscriptionOwner serializes admission with assignment. Workers that
