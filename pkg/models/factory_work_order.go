@@ -517,7 +517,7 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 
 func (o *FactoryWorkOrder) endAnalysisSessionForTransition(tx *gorm.DB, actor *uuid.UUID, caller *factory.RunRef, toState string) error {
 	var session FactoryPlanningSession
-	err := tx.
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("organization_id = ? AND factory_id = ? AND draft_work_order_id = ?", o.OrganizationID, o.FactoryID, o.ID).
 		Where("kind = ?", PlanningSessionKindWorkOrderAnalysis).
 		First(&session).
@@ -527,6 +527,12 @@ func (o *FactoryWorkOrder) endAnalysisSessionForTransition(tx *gorm.DB, actor *u
 	}
 	if err != nil {
 		return err
+	}
+	if session.SurveyID != nil {
+		session.clearSurvey()
+		if err := session.saveSurvey(tx); err != nil {
+			return err
+		}
 	}
 	if err := session.End(tx); err != nil {
 		return err

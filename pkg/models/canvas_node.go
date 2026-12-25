@@ -111,8 +111,30 @@ type Edge struct {
 // CanvasTriggerReachesAgentRunner reports whether a trigger has an execution
 // path to an agent runner.
 func CanvasTriggerReachesAgentRunner(nodes []Node, edges []Edge, triggerID string) bool {
+	if triggerID == "" {
+		return false
+	}
+	spec := LiveCanvasSpec{Nodes: nodes, Edges: edges}
+	for _, node := range spec.NodesFromEntrypoint(triggerID) {
+		if IsAgentRunnerComponent(node.ComponentName()) {
+			return true
+		}
+	}
+	return false
+}
+
+// NodesFromEntrypoint returns the nodes reachable through any output channel.
+// A caller with no selected entrypoint validates the entire canvas.
+func (spec LiveCanvasSpec) NodesFromEntrypoint(entrypoint string) []Node {
+	if entrypoint == "" {
+		return spec.Nodes
+	}
+	targets := make(map[string][]string, len(spec.Edges))
+	for _, edge := range spec.Edges {
+		targets[edge.SourceID] = append(targets[edge.SourceID], edge.TargetID)
+	}
 	visited := map[string]bool{}
-	pending := []string{triggerID}
+	pending := []string{entrypoint}
 	for len(pending) > 0 {
 		id := pending[0]
 		pending = pending[1:]
@@ -120,18 +142,15 @@ func CanvasTriggerReachesAgentRunner(nodes []Node, edges []Edge, triggerID strin
 			continue
 		}
 		visited[id] = true
-		for _, node := range nodes {
-			if node.ID == id && IsAgentRunnerComponent(node.ComponentName()) {
-				return true
-			}
-		}
-		for _, edge := range edges {
-			if edge.SourceID == id {
-				pending = append(pending, edge.TargetID)
-			}
+		pending = append(pending, targets[id]...)
+	}
+	var reachable []Node
+	for _, node := range spec.Nodes {
+		if visited[node.ID] {
+			reachable = append(reachable, node)
 		}
 	}
-	return false
+	return reachable
 }
 
 type CanvasNode struct {
