@@ -244,6 +244,12 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			require.NoError(t, err)
 			assert.Equal(t, test.cancelingStatus, stopped.Connection.Status)
 			assert.True(t, stopped.Connection.ReservationHeld)
+			if test.status == models.CodexConnectionStatusFinishing {
+				source := discoverSubscription()
+				assert.Equal(t, "finishing", source.GetConnectionStatus())
+				assert.Equal(t, "ineligible", source.GetWorkspaceCreation())
+				assert.Contains(t, source.GetReason(), "Wait for cleanup to finish")
+			}
 
 			require.NoError(t, runner.MarkProviderDeleted(db, time.Now()))
 			finished, err := DescribeFactoryCodexConnection(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
