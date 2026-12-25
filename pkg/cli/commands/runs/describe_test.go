@@ -76,6 +76,51 @@ func TestDescribeRunShowsRootEventPayloadInText(t *testing.T) {
 	require.Contains(t, raw, "exec-001")
 }
 
+func TestDescribeAutomationRunWithoutRootEvent(t *testing.T) {
+	for _, scenario := range []struct {
+		name, output, run, want string
+	}{
+		{"pending", "json", `{"id":"run-001","state":"STATE_PENDING"}`, "Pending"},
+		{"failed", "json", `{"id":"run-001","state":"STATE_FINISHED","result":"RESULT_FAILED","errors":["entrypoint not found"]}`, "Failed"},
+		{"failed text", "text", `{"id":"run-001","state":"STATE_FINISHED","result":"RESULT_FAILED","errors":["entrypoint not found"]}`, "Failed"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/canvases/canvas-001/runs/run-001" {
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"run":` + scenario.run + `}`))
+			}))
+			t.Cleanup(server.Close)
+			ctx, stdout := newRunsCommandContext(t, server, scenario.output)
+			ctx.Args = []string{"run-001"}
+			canvasID := "canvas-001"
+			cmd := &DescribeRunCommand{AppID: &canvasID}
+
+			require.NoError(t, cmd.Execute(ctx))
+			if scenario.output == "text" {
+				require.Contains(t, stdout.String(), scenario.want)
+				require.Contains(t, stdout.String(), "entrypoint not found")
+				require.NotContains(t, stdout.String(), "Event:")
+				return
+			}
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+			require.Equal(t, "run-001", result["id"])
+			require.NotContains(t, result, "rootEvent")
+			if scenario.want == "Pending" {
+				require.Equal(t, scenario.want, result["state"])
+				return
+			}
+			require.Equal(t, scenario.want, result["result"])
+			require.Equal(t, []any{"entrypoint not found"}, result["errors"])
+		})
+	}
+}
+
 func newDescribeRunServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
