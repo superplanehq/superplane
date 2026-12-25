@@ -2716,10 +2716,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	client := s.wsHub.NewClient(conn, canvasID.String())
 
-	s.waitForSession(r, conn, client)
+	s.waitForSession(r, conn, client, func(ctx context.Context, user *models.User) (bool, error) {
+		return s.canReadCanvas(ctx, user, canvasID)
+	})
 }
 
-func (s *Server) waitForSession(r *http.Request, conn *websocket.Conn, client *ws.Client) {
+func (s *Server) waitForSession(r *http.Request, conn *websocket.Conn, client *ws.Client, canRead func(context.Context, *models.User) (bool, error)) {
+	defer conn.Close() // The read pump unregisters this client when the connection closes.
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -2727,8 +2730,16 @@ func (s *Server) waitForSession(r *http.Request, conn *websocket.Conn, client *w
 		case <-client.Done:
 			return
 		case <-ticker.C:
-			if !middleware.WebSocketSessionActive(r, s.jwt) {
-				_ = conn.Close()
+			user, claims, err := middleware.RevalidateWebSocketSession(r, s.jwt)
+			if err != nil {
+				return
+			}
+			if canRead == nil {
+				continue
+			}
+			ctx := context.WithValue(r.Context(), middleware.ScopedTokenClaimsContextKey, claims)
+			allowed, err := canRead(ctx, user)
+			if err != nil || !allowed {
 				return
 			}
 		}

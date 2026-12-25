@@ -97,7 +97,7 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
-	s.waitForSession(r, conn, client)
+	s.waitForSession(r, conn, client, s.canSubscribeToFactory)
 }
 
 func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
