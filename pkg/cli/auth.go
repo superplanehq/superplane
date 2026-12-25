@@ -86,9 +86,6 @@ func init() {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			host := flagTarget(core.CommandContext{Cmd: cmd}, "hostname")
-			if host != "" && cmd.Flags().Changed("url") && !compatibleHosts(host, baseURL) {
-				return fmt.Errorf("--hostname conflicts with --url")
-			}
 			installation := baseURL
 			if !cmd.Flags().Changed("url") {
 				host = firstTarget(host, strings.TrimSpace(os.Getenv(envHost)))
@@ -97,12 +94,15 @@ func init() {
 					if err != nil {
 						return err
 					}
+					if parsed.Scheme == "" {
+						if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+							return err
+						}
+						parsed.Scheme = "https"
+					}
 					if saved, ok := savedAccountForHost(host); ok {
 						installation = saved.URL
 					} else {
-						if parsed.Scheme == "" {
-							parsed.Scheme = "https"
-						}
 						installation = parsed.String()
 					}
 				}
@@ -336,8 +336,9 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
-	fmt.Fprintln(out, "  Run superplane workspace list to see your workspaces.")
-	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace.")
+	args := " --hostname " + core.QuoteShellArgument(client.baseURL) + core.ConfigFlagArgs(cmd)
+	fmt.Fprintf(out, "  Run superplane workspace list%s to see your workspaces.\n", args)
+	fmt.Fprintf(out, "  Run superplane workspace init%s to set up a workspace.\n", args)
 	return nil
 }
 
