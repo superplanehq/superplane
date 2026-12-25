@@ -30,18 +30,18 @@ func (p *pendingWorkspaceSetup) requestID() string {
 }
 
 func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*workspaces.SetupSession, error) {
-	if _, environment := GetEnvironmentContext(); environment {
+	config, ok := ctx.Config.(*CurrentContext)
+	if !ok || config.saved == nil || config.context.credentialType() != deviceCredential {
 		return nil, nil
 	}
-	current, ok := GetCurrentContext()
-	if !ok || current.credentialType() != deviceCredential {
-		return nil, nil
-	}
+	current := *config.saved
+	selected := config.context
+	commandOrganization := selected.OrganizationID != current.OrganizationID
 	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, err
 	}
-	session, err := client.workspaceOrganization(ctx, current, unattended)
+	session, err := client.workspaceOrganization(ctx, selected, unattended)
 	if err != nil {
 		return nil, err
 	}
@@ -53,19 +53,31 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		if identity.OrganizationID == nil || identity.OrganizationID.String() != org || identity.Email == "" {
 			return errors.New("SuperPlane returned an invalid organization")
 		}
+		if commandOrganization && org != selected.OrganizationID {
+			return errors.New("workspace setup does not match the selected organization")
+		}
 		err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
+			saved.PendingWorkspaceSetup = nil
+			if commandOrganization {
+				return
+			}
 			if saved.OrganizationID != org {
 				saved.App, saved.Canvas = nil, nil
 				saved.Workspace, saved.Factory = nil, nil
 			}
 			saved.OrganizationID, saved.Organization, saved.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
-			saved.Email, saved.PendingWorkspaceSetup = identity.Email, nil
+			saved.Email = identity.Email
 		})
 		if err != nil {
 			return err
 		}
-		command.Config = NewCurrentContext(current)
-		command.API = DefaultClient()
+		resolved := current
+		if commandOrganization {
+			resolved = selected
+		}
+		if err := (commandTarget{credential: current, selected: resolved}).configure(command); err != nil {
+			return err
+		}
 		session.OrganizationID = org
 		return nil
 	}
@@ -197,16 +209,14 @@ func saveWorkspaceContext(ctx context.Context, current *ConfigContext, update fu
 	selector := ContextSelector(*current)
 	var saved ConfigContext
 	err := updateAuthConfig(ctx, func(config *viper.Viper) error {
-		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
-			contexts := readContexts(config)
-			for i := range contexts {
-				item := &contexts[i]
-				if ContextSelector(*item) == selector && item.OrganizationID == current.OrganizationID && item.PendingWorkspaceSetup.requestID() == current.PendingWorkspaceSetup.requestID() {
-					update(item)
-					saved = *item
-					config.Set(ConfigKeyContexts, contexts)
-					return nil
-				}
+		contexts := readContexts(config)
+		for i := range contexts {
+			item := &contexts[i]
+			if ContextSelector(*item) == selector && item.OrganizationID == current.OrganizationID && item.PendingWorkspaceSetup.requestID() == current.PendingWorkspaceSetup.requestID() {
+				update(item)
+				saved = *item
+				config.Set(ConfigKeyContexts, contexts)
+				return nil
 			}
 		}
 		return errors.New("the CLI organization selection changed. Run superplane workspace init again")
