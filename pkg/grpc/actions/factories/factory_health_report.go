@@ -241,7 +241,7 @@ func (p *healthPeriod) addRunDetail(row *pb.FactoryHealthAutomation, day int, ru
 	group := p.failures[key]
 	if group == nil {
 		group = &recurringFailure{
-			summary: &pb.FactoryHealthRecurringFailure{AutomationId: row.Id, FirstFailureAt: at},
+			summary: &pb.FactoryHealthRecurringFailure{AutomationId: row.Id, NodeId: key.nodeID, FirstFailureAt: at},
 			tasks:   make(map[string]int32),
 		}
 		p.failures[key] = group

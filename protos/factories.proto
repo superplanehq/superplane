@@ -3332,6 +3332,8 @@ message FactoryHealthRecurringFailure {
   google.protobuf.Timestamp first_failure_at = 4;
   google.protobuf.Timestamp last_failure_at = 5;
   repeated FactoryHealthAffectedTask tasks = 6;
+  // Node names can change or repeat within an automation.
+  string node_id = 7;
 }
 
 message FactoryHealthAffectedTask {

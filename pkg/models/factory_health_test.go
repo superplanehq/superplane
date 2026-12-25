@@ -234,6 +234,16 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Equal(t, handled, page[0].ID)
 		require.EqualValues(t, 120, page[0].CostMicros)
 	})
+
+	t.Run("an older failure keeps its cost outside the report window", func(t *testing.T) {
+		earlier := run(CanvasRunResultFailed, from.Add(-time.Second), &failed, false)
+		charge(earlier, start, 40, &execution.ID)
+		report, err := f.LoadHealth(db, from, until, false)
+		require.NoError(t, err)
+		parent := slices.IndexFunc(report.Runs, func(r FactoryHealthRun) bool { return r.ID == failed })
+		require.NotEqual(t, -1, parent)
+		require.EqualValues(t, 189, report.Runs[parent].CostMicros)
+	})
 }
 
 func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {

@@ -123,7 +123,7 @@ export function RecurringFailures({ report }: { report: HealthReport }) {
           const dates = start && end && start !== end ? start + " – " + end : end;
           return (
             <li
-              key={automation.id + ":" + group.reason}
+              key={automation.id + (group.nodeId ? ":node:" + group.nodeId : ":reason:" + group.reason)}
               className="flex min-h-16 items-center gap-4 px-5 py-2 text-[13px] tabular-nums"
             >
               <div className="min-w-0 flex-1">
