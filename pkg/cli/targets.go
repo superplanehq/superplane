@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/cli/commands/runs"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -132,17 +133,16 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 			return commandTarget{}, err
 		}
 	}
-	var replacedWorkspaceHost string
+	var environmentWorkspaceHost string
 	if raw := strings.TrimSpace(os.Getenv(envWorkspace)); raw != "" {
-		if workspace != "" {
-			// The replaced workspace still scopes the environment organization default.
-			replaced, _ := parseWorkspaceTarget(raw)
-			replacedWorkspaceHost = replaced.host
-		} else if workspaceCommand && flagTarget(ctx, "automation") == "" {
-			environment, err = parseWorkspaceTarget(raw)
-			if err != nil {
-				return commandTarget{}, err
+		parsed, parseErr := parseWorkspaceTarget(raw)
+		// Even an unused workspace can scope the environment organization default.
+		environmentWorkspaceHost = parsed.host
+		if workspace == "" && workspaceCommand && usesEnvironmentWorkspace(ctx) {
+			if parseErr != nil {
+				return commandTarget{}, parseErr
 			}
+			environment = parsed
 		}
 	}
 	credentialID := flagTarget(ctx, "credential-id")
@@ -177,7 +177,7 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		return result, nil
 	}
 	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
-	if environmentHostOverridden || (replacedWorkspaceHost != "" && !compatibleHosts(replacedWorkspaceHost, credential.URL)) {
+	if environmentHostOverridden || (environmentWorkspaceHost != "" && !compatibleHosts(environmentWorkspaceHost, credential.URL)) {
 		envOrganization = ""
 	}
 	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
@@ -213,6 +213,15 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 
 func isWorkspaceActive(ctx core.CommandContext) bool {
 	return ctx.Cmd.Name() == "active" && ctx.Cmd.Parent() != nil && ctx.Cmd.Parent().Name() == "workspace"
+}
+
+func usesEnvironmentWorkspace(ctx core.CommandContext) bool {
+	if flagTarget(ctx, "automation") == "" {
+		return true
+	}
+	// Workspace history treats --automation as a filter, not as the target.
+	parent := ctx.Cmd.Parent()
+	return parent != nil && parent.Name() == "runs" && ctx.Cmd.Name() == "list" && runs.ListUsesWorkspaceFlags(ctx.Cmd)
 }
 
 func flagTarget(ctx core.CommandContext, name string) string {

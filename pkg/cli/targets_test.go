@@ -397,18 +397,95 @@ func TestCommandsRejectUnusedTargetFlags(t *testing.T) {
 
 func TestRunsListFiltersWorkspaceHistoryByAutomation(t *testing.T) {
 	setupOrganizationCLI(t)
+	org := uuid.NewString()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/factories/DEMO/stage-runs", r.URL.Path)
-		assert.Equal(t, "canvas-id", r.URL.Query().Get("automationId"))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"runs":[{"run":{"id":"matching-run"}}]}`)
+		switch r.URL.Path {
+		case "/api/v1/factories/DEMO/stage-runs":
+			assert.Equal(t, "canvas-id", r.URL.Query().Get("automationId"))
+			if r.URL.Query().Get("status") == "failed" {
+				_, _ = fmt.Fprint(w, `{"runs":[{"run":{"id":"failed-run"}}]}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"runs":[{"run":{"id":"workspace-run"}}]}`)
+		case "/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"ops"}}`, org)
+		case "/api/v1/canvases/canvas-id/runs":
+			_, _ = fmt.Fprint(w, `{"runs":[{"id":"automation-run"}]}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
-	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "test-token", OrganizationID: uuid.NewString()})
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "test-token", OrganizationID: org})
 	require.NoError(t, err)
 	output, err := executeOrganizationCLI(t, "runs", "list", "--workspace", "DEMO", "--automation", "canvas-id", "-o", "json")
 	require.NoError(t, err)
-	require.Contains(t, output, "matching-run")
+	require.Contains(t, output, "workspace-run")
+
+	t.Setenv(envWorkspace, "ops/DEMO")
+	output, err = executeOrganizationCLI(t, "runs", "list", "--automation", "canvas-id", "--status", "failed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "failed-run")
+	output, err = executeOrganizationCLI(t, "runs", "list", "--automation", "canvas-id", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "automation-run")
+}
+
+func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	savedOrg, team := uuid.New(), uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case cliauth.SessionPath:
+			assert.Equal(t, "team", r.Header.Get(organizationHeader))
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &team, OrganizationSlug: "team", Email: "alice@example.com"})
+		case "/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, r.Header.Get(organizationHeader))
+		case "/api/v1/organizations/" + savedOrg.String(), "/api/v1/organizations/" + team.String():
+			assert.Equal(t, http.MethodPatch, r.Method)
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/organizations/")
+			_, _ = fmt.Fprintf(w, `{"organization":{"metadata":{"id":%q}}}`, id)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "alice@example.com", OrganizationID: savedOrg.String()})
+	t.Setenv(envWorkspace, "https://stage.example.test/team/workspaces/DEMO")
+	t.Setenv(envOrg, "team")
+	output, err := executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--name", "Renamed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, savedOrg.String())
+	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--org", "team", "--name", "Renamed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, team.String())
+}
+
+func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
+	setupOrganizationCLI(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/stage/.well-known/openid-configuration", r.URL.Path)
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	stage, prod := server.URL+"/stage", server.URL+"/prod"
+	_, err := UpsertContext(ConfigContext{URL: prod, APIToken: "test-token", OrganizationID: uuid.NewString()})
+	require.NoError(t, err)
+	args := []string{"oidc", "verify", "--url", stage, "--token", "example", "--audience", "build"}
+	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
+	require.ErrorContains(t, err, "--hostname conflicts with --url")
+	require.Zero(t, requests.Load())
+
+	// An explicit installation URL is enough for unauthenticated discovery.
+	_, err = executeOrganizationCLI(t, append(args, "--hostname", stage)...)
+	require.ErrorContains(t, err, "fetch OIDC discovery document: unexpected status 404")
+	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {

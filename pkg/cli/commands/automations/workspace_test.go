@@ -85,6 +85,7 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	const ops = "22222222-2222-2222-2222-222222222222"
 	const run = "33333333-3333-3333-3333-333333333333"
 	var starts atomic.Int32
+	var watchStarted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -93,6 +94,11 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 		case "/api/v1/factories/OPS":
 			fmt.Fprintf(w, `{"factory":{"id":%q,"key":"OPS"}}`, ops)
 		case "/api/v1/me":
+			if watchStarted.Load() {
+				t.Error("watch failure must not require another identity request")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			fmt.Fprint(w, `{"user":{"organizationId":"org"}}`)
 		case "/api/v1/factories/" + pay + "/automations":
 			fmt.Fprint(w, `{"automations":[{"id":"pay-canvas","name":"Scan","columnKey":"backlog","templateId":"custom-verification","manifestId":"scan"}]}`)
@@ -113,6 +119,7 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 			}
 			fmt.Fprintf(w, `{"runId":%q}`, run)
 		case "/api/v1/factories/" + pay + "/stage-runs/" + run:
+			watchStarted.Store(true)
 			fmt.Fprintf(w, `{"run":{"status":"failed","run":{"id":%q,"canvasId":"pay-canvas","executions":[{"id":"execution","nodeId":"check","result":"RESULT_PASSED","outputChannels":["failed"]}]},"createdTasks":[{"id":"task","key":"PAY-42","title":"Review","number":"42"},{"id":"task","key":"PAY-42","title":"Review","number":"42"}]}}`, run)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)

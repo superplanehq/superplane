@@ -76,8 +76,15 @@ var RootCmd = &cobra.Command{
 }
 
 func validateTargetFlags(cmd *cobra.Command) error {
+	path := cmd.CommandPath()
+	if (path == "superplane auth login" || path == "superplane oidc verify") && cmd.Flags().Changed("url") {
+		ctx := core.CommandContext{Cmd: cmd}
+		if host := flagTarget(ctx, "hostname"); host != "" && !compatibleHosts(host, flagTarget(ctx, "url")) {
+			return fmt.Errorf("--hostname conflicts with --url")
+		}
+	}
 	var unsupported []string
-	switch cmd.CommandPath() {
+	switch path {
 	case "superplane auth login", "superplane auth logout", "superplane auth status", "superplane auth switch",
 		"superplane context", "superplane organizations list":
 		unsupported = []string{"org"}
@@ -86,7 +93,7 @@ func validateTargetFlags(cmd *cobra.Command) error {
 	}
 	for _, flag := range unsupported {
 		if cmd.Flags().Changed(flag) {
-			return fmt.Errorf("--%s does not apply to %s", flag, cmd.CommandPath())
+			return fmt.Errorf("--%s does not apply to %s", flag, path)
 		}
 	}
 	return nil
@@ -125,7 +132,7 @@ func init() {
 	RootCmd.AddCommand(index.NewCommand(options))
 	RootCmd.AddCommand(integrations.NewCommand(options))
 	RootCmd.AddCommand(members.NewCommand(options))
-	RootCmd.AddCommand(oidc.NewCommand(options))
+	RootCmd.AddCommand(oidc.NewCommand(oidcBindOptions()))
 	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations, setOrganization))
 	RootCmd.AddCommand(secrets.NewCommand(options))
 	RootCmd.AddCommand(tasks.NewCommand(options))
@@ -176,6 +183,18 @@ func identityBindOptions() core.BindOptions {
 
 func localBindOptions() core.BindOptions {
 	return core.BindOptions{DefaultOutputFormat: GetOutputFormat}
+}
+
+func oidcBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.Configure = func(ctx *core.CommandContext) error {
+		if flagTarget(*ctx, "url") != "" {
+			// Discovery against an explicit URL does not need a saved sign-in.
+			return nil
+		}
+		return configureOrganizationTarget(ctx)
+	}
+	return options
 }
 
 func GetOutputFormat() string {
