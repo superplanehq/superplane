@@ -212,8 +212,8 @@ func pullRequestUpdateTaskInStage(tx *gorm.DB, order *models.FactoryWorkOrder, s
 		return err == nil && waiting
 	}
 	if order.IsOpen() {
-		dispatch, err := order.LatestLineDispatch(tx)
-		if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderLineDispatchNotFound) {
+		dispatch, err := order.FindCurrentLineDispatch(tx)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return false
 		}
 		if dispatch != nil && dispatch.CurrentStageKey != "" {
