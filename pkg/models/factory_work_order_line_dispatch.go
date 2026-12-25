@@ -802,7 +802,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	return o.retrySavedLineStep(tx, target, stepIndex, options, false)
 }
 
-// LockLineStepRetry confirms that the source is the latest finished attempt.
+// LockLineStepRetry confirms that the source is the latest retryable failure on the current traversal.
 // Hold the work order lock and keep this transaction open through the retry.
 func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrderExecution) (*FactoryWorkOrderLineDispatch, error) {
 	if source.RunID == nil || source.WorkOrderID != o.ID || source.FactoryID != o.FactoryID || source.OrganizationID != o.OrganizationID {
@@ -832,6 +832,13 @@ func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrd
 	if err := target.checkLatestStepAttempt(tx, source); err != nil {
 		return nil, err
 	}
+	latest, err := o.LatestLineDispatch(tx)
+	if err != nil {
+		return nil, err
+	}
+	if latest.ID != target.ID {
+		return nil, &LineStepRetryConflict{Message: "The task has a newer traversal. Retry a run from that traversal."}
+	}
 	active, err := o.FindActiveLineDispatch(tx)
 	if err == nil && active.ID != target.ID {
 		return nil, ErrFactoryWorkOrderLineDispatchActive
@@ -845,6 +852,9 @@ func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrd
 	}
 	if current.Status != FactoryWorkOrderExecutionStatusFinished {
 		return nil, &LineStepRetryConflict{Message: "Wait for the task step to finish before you retry the run."}
+	}
+	if current.Result != CanvasRunResultFailed {
+		return nil, &LineStepRetryConflict{Message: "Only failed task steps can be retried."}
 	}
 	return target, nil
 }
@@ -866,10 +876,12 @@ func (l *FactoryWorkOrderLineDispatch) checkLatestStepAttempt(tx *gorm.DB, sourc
 	}
 	// Use the step snapshot on each traversal. An edited line can put the same
 	// step at a new index or put a different automation at the old index.
+	// An admission failure with no run cannot replace the retry target.
 	err := tx.Raw(`
 		WITH attempts AS (
 			SELECT id, run_id, line_dispatch_id, step_index, created_at, false AS queued
 			FROM factory_work_order_executions WHERE work_order_id = @order AND line_id = @line
+			  AND (run_id IS NOT NULL OR result <> @failed)
 			UNION ALL
 			SELECT id, NULL, line_dispatch_id, step_index, created_at, true
 			FROM factory_work_order_queue_items WHERE work_order_id = @order AND line_id = @line
@@ -883,7 +895,8 @@ func (l *FactoryWorkOrderLineDispatch) checkLatestStepAttempt(tx *gorm.DB, sourc
 		        AND (@stage = '' OR COALESCE(d.steps->a.step_index->>'stage_key', '') IN ('', @stage))))
 		ORDER BY a.created_at DESC, a.id DESC LIMIT 1`,
 		map[string]any{"order": l.WorkOrderID, "line": l.LineID, "dispatch": l.ID, "index": source.StepIndex,
-			"created": source.CreatedAt, "attempt": source.ID, "app": step.AppID.String(), "entrypoint": step.Entrypoint, "stage": step.StageKey}).Scan(&newer).Error
+			"created": source.CreatedAt, "attempt": source.ID, "app": step.AppID.String(), "entrypoint": step.Entrypoint,
+			"stage": step.StageKey, "failed": CanvasRunResultFailed}).Scan(&newer).Error
 	if err != nil || newer.ID == uuid.Nil {
 		return err
 	}

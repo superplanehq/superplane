@@ -10,20 +10,31 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
 func RetryFactoryStageRun(ctx context.Context, organizationID string, req *pb.RetryFactoryStageRunRequest, authorize func(step bool, canvasID string) error) (*pb.RetryFactoryStageRunResponse, error) {
 	const message = "failed to retry workspace run"
-	db, factory, err := stageRunFactory(ctx, organizationID, req.GetFactoryId(), "")
-	if err != nil {
-		return nil, err
-	}
+	// Target lookup precedes authorization because line steps and standalone runs
+	// require different write permissions. Return the same error for both denials and missing targets.
+	notFound := status.Error(codes.NotFound, "Not found")
 	id, err := uuid.Parse(req.GetRunId())
 	if err != nil {
 		return nil, factoryErrorToStatus(invalidArgument("invalid run id"), message)
 	}
+	db, factory, err := stageRunFactory(ctx, organizationID, req.GetFactoryId(), "")
+	if err != nil {
+		if grpcerrors.Code(err) == codes.NotFound {
+			return nil, notFound
+		}
+		return nil, err
+	}
 	run, err := findStageRun(db, factory, id, true)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, notFound
+	}
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
@@ -31,11 +42,16 @@ func RetryFactoryStageRun(ctx context.Context, organizationID string, req *pb.Re
 	if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderExecutionNotFound) {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	if err := authorize(step != nil, run.WorkflowID.String()); err != nil {
-		return nil, err
-	}
 	if step != nil && (step.OrganizationID != factory.OrganizationID || step.FactoryID != factory.ID) {
-		return nil, grpcerrors.NotFound(nil, "workspace run not found")
+		return nil, notFound
+	}
+	if err := authorize(step != nil, run.WorkflowID.String()); err != nil {
+		switch grpcerrors.Code(err) {
+		case codes.NotFound, codes.PermissionDenied:
+			return nil, notFound
+		default:
+			return nil, err
+		}
 	}
 	if err := requireRetryableStageRun(db, factory, run); err != nil {
 		return nil, factoryErrorToStatus(err, message)

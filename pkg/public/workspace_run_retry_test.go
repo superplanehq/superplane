@@ -68,21 +68,29 @@ func TestRetryWorkspaceRunGateway(t *testing.T) {
 		require.Equal(t, code, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), text)
 	}
-	check(post(workspace.Key, event.RunID, orgID, "work_orders:update"), http.StatusNotFound, "Not found")
+	denied := post(workspace.Key, event.RunID, orgID, "work_orders:update")
+	check(denied, http.StatusNotFound, "Not found")
+	for _, missing := range []*httptest.ResponseRecorder{
+		post("MISS", event.RunID, orgID, "work_orders:update"),
+		post(workspace.Key, uuid.New(), orgID, "work_orders:update"),
+	} {
+		require.Equal(t, denied.Code, missing.Code)
+		require.JSONEq(t, denied.Body.String(), missing.Body.String())
+	}
 	check(post(workspace.Key, step.Run.ID, orgID, "canvases:update"), http.StatusNotFound, "Not found")
 	check(post(workspace.Key, step.Run.ID, orgID, "work_orders:update"), http.StatusBadRequest, "run is active")
 	check(post(workspace.Key, event.RunID, orgID, "canvases:update:"+uuid.NewString()), http.StatusNotFound, "Not found")
-	check(post(other.Key, event.RunID, orgID, ""), http.StatusNotFound, "resource not found")
+	check(post(other.Key, event.RunID, orgID, ""), http.StatusNotFound, "Not found")
 	foreign := support.CreateOrganization(t, r, r.User)
 	member, err := models.CreateUser(foreign.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
 	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, foreign.ID.String(), models.DomainTypeOrganization))
-	check(post(workspace.ID.String(), event.RunID, foreign.ID, ""), http.StatusNotFound, "factory not found")
+	check(post(workspace.ID.String(), event.RunID, foreign.ID, ""), http.StatusNotFound, "Not found")
 	check(post(workspace.Key, event.RunID, orgID, ""), http.StatusBadRequest, "run is active")
 
 	original, err := models.FindCanvasRunInTransaction(db, canvas.ID, event.RunID)
 	require.NoError(t, err)
-	finished := map[string]any{"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultFailed}
+	finished := map[string]any{"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed}
 	require.NoError(t, db.Model(original).Updates(finished).Error)
 	child := &models.CanvasRun{WorkflowID: canvas.ID, VersionID: original.VersionID, NodeID: trigger, ParentRunID: &original.ID, State: models.CanvasRunStateFinished, Result: models.CanvasRunResultFailed}
 	require.NoError(t, db.Create(child).Error)
