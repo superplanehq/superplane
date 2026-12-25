@@ -101,14 +101,7 @@ func runBashHost(
 	defer cleanup()
 
 	var buf bytes.Buffer
-	if live != nil {
-		mw := io.MultiWriter(&buf, live)
-		cmd.Stdout = mw
-		cmd.Stderr = mw
-	} else {
-		cmd.Stdout = &buf
-		cmd.Stderr = &buf
-	}
+	captureHostOutput(cmd, &buf, max, live)
 
 	startedAt := time.Now()
 	bashIndex := len(setup)
