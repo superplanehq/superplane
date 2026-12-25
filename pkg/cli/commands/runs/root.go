@@ -10,7 +10,7 @@ import (
 func NewCommand(options core.BindOptions) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "runs",
-		Short:   "List and inspect automation runs",
+		Short:   "List, inspect, and retry automation runs",
 		Aliases: []string{"run"},
 	}
 
@@ -58,7 +58,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	traceCmd := &cobra.Command{Use: "trace RUN_ID", Short: "Show workspace run and attempt IDs", Args: cobra.ExactArgs(1), Example: "  superplane runs trace RUN_ID -o json"}
 	bindWorkspaceFlag(traceCmd, &trace.workspace)
 	core.Bind(traceCmd, trace, options)
-	root.AddCommand(listCmd, describeCmd, traceCmd, newLogsCommand(options))
+	root.AddCommand(listCmd, describeCmd, traceCmd, newLogsCommand(options), newRetryCommand(options))
 
 	return root
 }

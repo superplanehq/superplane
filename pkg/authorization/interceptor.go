@@ -32,6 +32,8 @@ type AuthorizationRule struct {
 	// license must grant. Use it only for operations that create or expand
 	// Enterprise access, never for operations that remove access.
 	RequiredLicenseFeatures []licensing.Feature
+	// ResolveTargetInHandler defers permission checks until the handler resolves the write target.
+	ResolveTargetInHandler bool
 }
 
 func (r AuthorizationRule) AllowedActions() []string {

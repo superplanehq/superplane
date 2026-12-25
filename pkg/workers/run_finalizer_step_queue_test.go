@@ -7,10 +7,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
+	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -152,6 +155,175 @@ func assertExecutionRunID(t *testing.T, expected uuid.UUID, execution models.Fac
 	t.Helper()
 	require.NotNil(t, execution.RunID)
 	assert.Equal(t, expected, *execution.RunID)
+}
+
+func retryStageRun(t *testing.T, r *support.ResourceRegistry, f *stepQueueFixture, id uuid.UUID) (*pb.RetryFactoryStageRunResponse, error) {
+	t.Helper()
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	return factoryactions.RetryFactoryStageRun(ctx, r.Organization.ID.String(), &pb.RetryFactoryStageRunRequest{
+		FactoryId: f.factory.ID.String(), RunId: id.String(),
+	}, func(bool, string) error { return nil })
+}
+
+func TestRetryStageRunKeepsTraversalAndAdvancesAfterPass(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	f := setupStepQueueLine(t, r, []*int{stepMaxParallelism(1), nil, nil})
+	order := f.createOpenWorkOrder(t, r, "Retry a step")
+	dispatch, first := f.dispatchLine(t, order)
+	retry := func(id uuid.UUID) (*pb.RetryFactoryStageRunResponse, error) {
+		return retryStageRun(t, r, f, id)
+	}
+	_, err := retry(first.Run.ID)
+	require.ErrorContains(t, err, "run is active")
+
+	finishRun(t, first.Run, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, first.Run.ID))
+	blocker := f.createOpenWorkOrder(t, r, "Occupy the first step")
+	_, blocking := f.dispatchLine(t, blocker)
+	receipt, err := retry(first.Run.ID)
+	require.NoError(t, err)
+	require.Empty(t, receipt.RunId)
+	require.NotEmpty(t, receipt.QueueItemId)
+	require.Equal(t, first.Run.ID.String(), receipt.RetriedRunId)
+	_, err = retry(first.Run.ID)
+	require.ErrorContains(t, err, "queued as "+receipt.QueueItemId)
+
+	finishRun(t, blocking.Run, models.CanvasRunResultFailed)
+	admitted := advanceFactoryLine(t, r, blocking.Run.ID)
+	require.Len(t, admitted, 1)
+	require.Equal(t, receipt.QueueItemId, admitted[0].runID.String())
+	firstRetry, err := models.FindCanvasRunInTransaction(db, admitted[0].workflowID, admitted[0].runID)
+	require.NoError(t, err)
+	_, err = retry(first.Run.ID)
+	require.ErrorContains(t, err, firstRetry.ID.String())
+	finishRun(t, firstRetry, models.CanvasRunResultPassed)
+	next := advanceFactoryLine(t, r, firstRetry.ID)
+	require.Len(t, next, 1)
+	middle, err := models.FindCanvasRunInTransaction(db, next[0].workflowID, next[0].runID)
+	require.NoError(t, err)
+	_, err = retry(firstRetry.ID)
+	require.ErrorContains(t, err, "Only failed task steps")
+	middleAttempt, err := models.FindWorkOrderExecutionByRunID(db, middle.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, middleAttempt.Status)
+	require.Len(t, executionsForOrder(t, order.ID), 3)
+	finishRun(t, middle, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, middle.ID))
+
+	receipt, err = retry(middle.ID)
+	require.NoError(t, err)
+	newID := uuid.MustParse(receipt.GetRunId())
+	require.NotEqual(t, middle.ID, newID)
+	middleRetry, err := models.FindCanvasRunInTransaction(db, middle.WorkflowID, newID)
+	require.NoError(t, err)
+	finishRun(t, middleRetry, models.CanvasRunResultPassed)
+	next = advanceFactoryLine(t, r, middleRetry.ID)
+	require.Len(t, next, 1)
+	history := executionsForOrder(t, order.ID)
+	require.Len(t, history, 5)
+	for _, attempt := range history {
+		require.Equal(t, dispatch.ID, attempt.LineDispatchID)
+	}
+	require.Equal(t, models.CanvasRunResultPassed, history[1].Result)
+	assertExecutionRunID(t, firstRetry.ID, history[1])
+	require.Equal(t, 2, history[4].StepIndex)
+	assertExecutionRunID(t, next[0].runID, history[4])
+}
+
+func TestRetryStageRunFindsNewerAttemptInEditedLine(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	f := setupStepQueueLine(t, r, []*int{nil, nil})
+	order := f.createOpenWorkOrder(t, r, "Retry a step after a line edit")
+	_, first := f.dispatchLine(t, order)
+	finishRun(t, first.Run, models.CanvasRunResultPassed)
+	next := advanceFactoryLine(t, r, first.Run.ID)
+	require.Len(t, next, 1)
+	oldStep, err := models.FindCanvasRunInTransaction(db, next[0].workflowID, next[0].runID)
+	require.NoError(t, err)
+	finishRun(t, oldStep, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, oldStep.ID))
+
+	// Remove the first phase so the same step moves from index 1 to index 0.
+	stages := f.line.StagesValue()
+	stages = append(stages[:1:1], stages[2:]...)
+	steps, err := f.line.RemoveDeletedAutomationBindings(db, stages, nil)
+	require.NoError(t, err)
+	require.NoError(t, f.line.UpdateConfiguration(db, nil, steps, nil, stages))
+	newDispatch, latest := f.dispatchLine(t, order)
+	require.Equal(t, 0, latest.Execution.StepIndex)
+	require.Equal(t, oldStep.WorkflowID, latest.Run.WorkflowID)
+	_, err = retryStageRun(t, r, f, oldStep.ID)
+	require.ErrorContains(t, err, latest.Run.ID.String())
+	require.True(t, reloadDispatch(t, newDispatch.ID).IsActive())
+	require.Len(t, executionsForOrder(t, order.ID), 3)
+}
+
+func TestRetryStageRunRejectsSupersededTraversal(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	f := setupStepQueueLine(t, r, []*int{nil, nil})
+	order := f.createOpenWorkOrder(t, r, "Retry an old traversal")
+	oldDispatch, first := f.dispatchLine(t, order)
+	finishRun(t, first.Run, models.CanvasRunResultPassed)
+	next := advanceFactoryLine(t, r, first.Run.ID)
+	require.Len(t, next, 1)
+	oldStep, err := models.FindCanvasRunInTransaction(db, next[0].workflowID, next[0].runID)
+	require.NoError(t, err)
+	finishRun(t, oldStep, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, oldStep.ID))
+
+	newDispatch, latest := f.dispatchLine(t, order)
+	finishRun(t, latest.Run, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, latest.Run.ID))
+
+	_, err = retryStageRun(t, r, f, oldStep.ID)
+	require.ErrorContains(t, err, "newer traversal")
+	require.False(t, reloadDispatch(t, oldDispatch.ID).IsActive())
+	current, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	require.Equal(t, newDispatch.ID, current.ID)
+	require.Len(t, executionsForOrder(t, order.ID), 3)
+}
+
+func TestRetryStageRunCanRecoverFromRejectedAdmission(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	f := setupStepQueueLine(t, r, []*int{stepMaxParallelism(1)})
+	connection := readyStepQueueOwner(t, f, r.User)
+	blockerOwner := support.CreateUser(t, r, r.Organization.ID)
+	readyStepQueueOwner(t, f, blockerOwner.ID)
+	subscription := true
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	order := f.createOpenWorkOrder(t, r, "Retry after a rejected admission", r.User)
+	dispatch, first := f.dispatchLine(t, order)
+	finishRun(t, first.Run, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, first.Run.ID))
+	blocker := f.createOpenWorkOrder(t, r, "Occupy the retry slot", blockerOwner.ID)
+	_, blocking := f.dispatchLine(t, blocker)
+	receipt, err := retryStageRun(t, r, f, first.Run.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, receipt.QueueItemId)
+
+	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusDisconnected).Error)
+	finishRun(t, blocking.Run, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, blocking.Run.ID))
+	require.Nil(t, queueItemForDispatch(t, dispatch.ID))
+	history := executionsForOrder(t, order.ID)
+	require.Len(t, history, 2)
+	require.Nil(t, history[1].RunID)
+	require.Equal(t, models.CanvasRunResultFailed, history[1].Result)
+
+	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)
+	receipt, err = retryStageRun(t, r, f, first.Run.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, receipt.RunId)
+	history = executionsForOrder(t, order.ID)
+	require.Len(t, history, 3)
+	require.Nil(t, history[1].RunID)
+	require.Equal(t, dispatch.ID, history[2].LineDispatchID)
+	assertExecutionRunID(t, uuid.MustParse(receipt.RunId), history[2])
 }
 
 func Test__StepQueue_DispatchQueuesWhenStepAtCapacity(t *testing.T) {
