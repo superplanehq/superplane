@@ -312,6 +312,7 @@ func TestSwitchFactoryModelSourceChecksProposedSubscriptionOwnerModels(t *testin
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "hosted::openrouter::openai/gpt-6.2-sol")
 	require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
 	proposed := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: support.RandomName("owner")}
@@ -740,6 +741,7 @@ func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedRe
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	ctx := onboardingContext(r)
 	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", r.User.String())
@@ -778,6 +780,7 @@ func TestSubscriptionSwitchReplacesAllIntakeDefaultsAtomically(t *testing.T) {
 	ctx := onboardingContext(r)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	makeMember := func(connected bool) uuid.UUID {
 		t.Helper()
