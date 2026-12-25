@@ -35,6 +35,16 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 
 	limit := workOrderListLimit(req.GetLimit())
 	filters := listWorkOrderFilters(req)
+	if req.AssigneeId != nil {
+		if req.UserId != nil || req.GetUnassigned() {
+			return nil, grpcerrors.InvalidArgument(nil, "assignee_id cannot be combined with user_id or unassigned")
+		}
+		assigneeID, err := uuid.Parse(req.GetAssigneeId())
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "assignee_id must be a UUID")
+		}
+		filters.AssigneeID = &assigneeID
+	}
 	filters.LabelNames = req.GetLabelNames()
 	for _, raw := range req.GetLabelIds() {
 		id, err := uuid.Parse(raw)

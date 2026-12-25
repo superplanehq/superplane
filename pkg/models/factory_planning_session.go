@@ -59,14 +59,16 @@ type PlanningSessionSurveyQuestion struct {
 }
 
 type PlanningSessionSurvey struct {
-	Questions []PlanningSessionSurveyQuestion `json:"questions,omitempty"`
+	Questions          []PlanningSessionSurveyQuestion `json:"questions,omitempty"`
+	InReplyToMessageID *uuid.UUID                      `json:"in_reply_to_message_id,omitempty"`
 }
 
 type PlanningWaitResult struct {
-	Kind         string `json:"kind,omitempty"`
-	Text         string `json:"text,omitempty"`
-	WorkOrderID  string `json:"work_order_id,omitempty"`
-	WorkOrderKey string `json:"work_order_key,omitempty"`
+	Kind         string     `json:"kind,omitempty"`
+	Text         string     `json:"text,omitempty"`
+	WorkOrderID  string     `json:"work_order_id,omitempty"`
+	WorkOrderKey string     `json:"work_order_key,omitempty"`
+	MessageID    *uuid.UUID `json:"-"`
 }
 
 type FactoryPlanningSession struct {
@@ -87,6 +89,8 @@ type FactoryPlanningSession struct {
 	WaitText           string
 	WaitWorkOrderID    *uuid.UUID
 	WaitWorkOrderKey   string
+	WaitMessageID      *uuid.UUID
+	TurnMessageID      *uuid.UUID
 	SurveyID           *uuid.UUID
 	Survey             datatypes.JSONType[PlanningSessionSurvey]
 	SelectableModelKey string
@@ -117,6 +121,7 @@ func (s *FactoryPlanningSession) Wait() PlanningWaitResult {
 		Kind:         s.WaitKind,
 		Text:         s.WaitText,
 		WorkOrderKey: s.WaitWorkOrderKey,
+		MessageID:    s.WaitMessageID,
 	}
 	if s.WaitWorkOrderID != nil {
 		result.WorkOrderID = s.WaitWorkOrderID.String()
@@ -186,6 +191,8 @@ func (s *FactoryPlanningSession) AttachAgentRun(tx *gorm.DB, runID uuid.UUID, mo
 	return tx.Model(s).Updates(map[string]any{
 		"canvas_run_id":        s.CanvasRunID,
 		"selectable_model_key": s.SelectableModelKey,
+		"wait_message_id":      s.WaitMessageID,
+		"turn_message_id":      s.TurnMessageID,
 		"wait_state":           s.WaitState,
 		"wait_kind":            s.WaitKind,
 		"wait_text":            s.WaitText,
@@ -265,7 +272,7 @@ SELECT EXISTS (
 // greet never entered wait. The next user message reopens the session and
 // starts a new run with the analysis rewind.
 func EndPlanningSessionForFinishedRun(tx *gorm.DB, canvasRunID uuid.UUID, _ string) error {
-	session, err := FindPlanningSessionByRun(tx, canvasRunID)
+	session, err := FindPlanningSessionByRun(tx.Clauses(clause.Locking{Strength: "UPDATE"}), canvasRunID)
 	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
 		return nil
 	}
@@ -325,6 +332,7 @@ func (s *FactoryPlanningSession) Reopen(tx *gorm.DB) error {
 	s.UpdatedAt = now
 	s.clearWait()
 	s.clearSurvey()
+	s.TurnMessageID = nil
 	return tx.Model(s).Select(
 		"State",
 		"EndedAt",
@@ -335,6 +343,8 @@ func (s *FactoryPlanningSession) Reopen(tx *gorm.DB) error {
 		"WaitText",
 		"WaitWorkOrderID",
 		"WaitWorkOrderKey",
+		"WaitMessageID",
+		"TurnMessageID",
 		"SurveyID",
 		"Survey",
 	).Updates(s).Error
@@ -367,15 +377,35 @@ func (s *FactoryPlanningSession) hasActiveAnalysisRun(tx *gorm.DB) bool {
 
 func (s *FactoryPlanningSession) DetachAgentRun(tx *gorm.DB) error {
 	if s.IsAnalysisSession() && s.CanvasRunID != nil {
+		if err := s.restoreCancelledAnalysisTurn(tx); err != nil {
+			return err
+		}
 		if err := markAnalysisSessionRuns(tx, s.OrganizationID, *s.CanvasRunID); err != nil {
 			return err
 		}
 	}
+	// A resolved wait reserves a message, but the turn starts only when consumed.
+	if s.WaitKind == PlanningWaitKindMessage && s.WaitMessageID != nil {
+		if err := tx.Model(&PlanningSessionMessage{}).
+			Where("session_id = ? AND id = ?", s.ID, *s.WaitMessageID).
+			Update("delivered", false).Error; err != nil {
+			return err
+		}
+	}
 	s.CanvasRunID = nil
+	s.TurnMessageID = nil
+	s.clearWait()
 	s.UpdatedAt = time.Now()
 	return tx.Model(s).Updates(map[string]any{
-		"canvas_run_id": nil,
-		"updated_at":    s.UpdatedAt,
+		"canvas_run_id":       nil,
+		"turn_message_id":     nil,
+		"wait_state":          s.WaitState,
+		"wait_kind":           s.WaitKind,
+		"wait_text":           s.WaitText,
+		"wait_message_id":     s.WaitMessageID,
+		"wait_work_order_id":  s.WaitWorkOrderID,
+		"wait_work_order_key": s.WaitWorkOrderKey,
+		"updated_at":          s.UpdatedAt,
 	}).Error
 }
 
@@ -423,6 +453,18 @@ func (s *FactoryPlanningSession) withLockedSession(tx *gorm.DB, run func(*gorm.D
 	})
 }
 
+// Reject callbacks from an analysis run replaced while the request was in flight.
+func (s *FactoryPlanningSession) withLockedPlanningRun(tx *gorm.DB, run func(*gorm.DB) error) error {
+	runID := s.CanvasRunID
+	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+		if s.IsAnalysisSession() && s.CanvasRunID != runID &&
+			(s.CanvasRunID == nil || runID == nil || *s.CanvasRunID != *runID) {
+			return ErrFactoryPlanningSessionNotFound
+		}
+		return run(inner)
+	})
+}
+
 func (s *FactoryPlanningSession) guardOpen() error {
 	if s.State == PlanningSessionStateEnded {
 		return ErrFactoryPlanningSessionEnded
@@ -445,6 +487,7 @@ func (s *FactoryPlanningSession) resolveWait(result PlanningWaitResult) {
 	s.WaitKind = result.Kind
 	s.WaitText = result.Text
 	s.WaitWorkOrderKey = result.WorkOrderKey
+	s.WaitMessageID = result.MessageID
 	if id, err := uuid.Parse(strings.TrimSpace(result.WorkOrderID)); err == nil {
 		s.WaitWorkOrderID = &id
 		return
@@ -458,6 +501,7 @@ func (s *FactoryPlanningSession) clearWait() {
 	s.WaitText = ""
 	s.WaitWorkOrderKey = ""
 	s.WaitWorkOrderID = nil
+	s.WaitMessageID = nil
 }
 
 func (s *FactoryPlanningSession) clearSurvey() {
@@ -467,6 +511,7 @@ func (s *FactoryPlanningSession) clearSurvey() {
 
 func (s *FactoryPlanningSession) saveEndedState(tx *gorm.DB) error {
 	return tx.Model(s).Updates(map[string]any{
+		"wait_message_id":     s.WaitMessageID,
 		"state":               s.State,
 		"ended_at":            s.EndedAt,
 		"updated_at":          s.UpdatedAt,
@@ -481,6 +526,7 @@ func (s *FactoryPlanningSession) saveEndedState(tx *gorm.DB) error {
 func (s *FactoryPlanningSession) saveSessionMutation(tx *gorm.DB) error {
 	s.UpdatedAt = time.Now()
 	return tx.Model(s).Updates(map[string]any{
+		"wait_message_id":     s.WaitMessageID,
 		"draft_title":         s.DraftTitle,
 		"draft_description":   s.DraftDescription,
 		"draft_work_order_id": s.DraftWorkOrderID,
@@ -508,11 +554,15 @@ func (s *FactoryPlanningSession) saveDraft(tx *gorm.DB) error {
 func (s *FactoryPlanningSession) saveWait(tx *gorm.DB) error {
 	s.UpdatedAt = time.Now()
 	return tx.Model(s).Updates(map[string]any{
+		"wait_message_id":     s.WaitMessageID,
+		"turn_message_id":     s.TurnMessageID,
 		"wait_state":          s.WaitState,
 		"wait_kind":           s.WaitKind,
 		"wait_text":           s.WaitText,
 		"wait_work_order_id":  s.WaitWorkOrderID,
 		"wait_work_order_key": s.WaitWorkOrderKey,
+		"survey_id":           s.SurveyID,
+		"survey":              s.Survey,
 		"updated_at":          s.UpdatedAt,
 	}).Error
 }
