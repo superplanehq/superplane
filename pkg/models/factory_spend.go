@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -361,7 +362,7 @@ const metricTaskOwnersSQL = `(
 const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
 	COALESCE(NULLIF(source.app->>'name', ''), NULLIF(` + metricAutomationNameSQL + `, ''),
-		CASE WHEN source.app_id IS NOT NULL THEN 'Automation' END) AS automation,
+		'Automation ' || source.app_id::text) AS automation,
 	COALESCE(NULLIF(source.app->>'intakeSource', ''), i.source) AS intake,
 	` + metricTaskOwnersSQL + `, ` + metricTaskLabelsSQL
 
@@ -440,12 +441,8 @@ func (row metricTaskSource) sourceName() string {
 	if origin, err := url.Parse(row.OriginURL); err == nil && origin.Host != "" {
 		host := strings.ToLower(origin.Hostname())
 		switch {
-		case host == "github.com" && strings.Contains(origin.Path, "/security/dependabot/"):
-			return "Dependabot alerts"
-		case githubPullRequestURLPattern.MatchString(row.OriginURL):
-			return "GitHub pull requests"
-		case host == "github.com":
-			return "GitHub issues"
+		case isGitHubWebHostname(host):
+			return metricGitHubTaskSource(origin.Path)
 		case bitbucketPullRequestURLPattern.MatchString(row.OriginURL) || host == "bitbucket.org":
 			return "Bitbucket pull requests"
 		case host == "linear.app" || strings.HasSuffix(host, ".linear.app"):
@@ -475,4 +472,17 @@ func (row metricTaskSource) sourceName() string {
 		return "Imported"
 	}
 	return "Created manually"
+}
+
+func metricGitHubTaskSource(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 4 && parts[0] != "" && parts[1] != "" {
+		if parts[2] == "security" && parts[3] == "dependabot" {
+			return "Dependabot alerts"
+		}
+		if number, err := strconv.Atoi(parts[3]); strings.EqualFold(parts[2], "pull") && err == nil && number > 0 {
+			return "GitHub pull requests"
+		}
+	}
+	return "GitHub issues"
 }

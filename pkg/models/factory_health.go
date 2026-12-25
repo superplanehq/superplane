@@ -200,13 +200,13 @@ WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),` + factoryHealthRunDetail
 ORDER BY r.finished_at DESC, r.id DESC
 `
 
-// Line charges follow the ledger's execution link. Without that link, a shared
-// child canvas bills its nearest workspace run.
+// Reported failures own their direct charges. Check the full report window
+// before rolling charges into the line run; a page might omit the failed child.
 const factoryHealthRunDetailsSQL = `
 direct_runs AS (
-	SELECT id, id AS root_id, 0 AS depth FROM runs
+	SELECT id, id AS root_id, failed, 0 AS depth FROM runs
 	UNION ALL
-	SELECT c.id, r.root_id, r.depth + 1
+	SELECT c.id, r.root_id, false, r.depth + 1
 	FROM direct_runs r JOIN workflow_runs c ON c.parent_run_id = r.id
 	JOIN workflows w ON w.id = c.workflow_id
 	WHERE r.depth < @maxDepth AND w.factory_id IS NULL AND w.organization_id = @organization
@@ -215,15 +215,21 @@ direct_runs AS (
 	FROM runs r JOIN factory_work_order_executions x ON x.run_id = r.id
 	JOIN workspace_usage_events e ON e.work_order_execution_id = x.id
 	WHERE x.organization_id = @organization AND x.factory_id = @workspace
+		AND NOT EXISTS (
+			SELECT 1 FROM workflow_runs billed JOIN workflows w ON w.id = billed.workflow_id
+			WHERE billed.id = e.canvas_run_id AND w.organization_id = @organization AND w.factory_id = @workspace
+				AND billed.state = @finished AND billed.result = @failed
+				AND billed.finished_at >= @start AND billed.finished_at < @end
+		)
 	UNION ALL
 	SELECT r.root_id, e.organization_id, e.factory_id, e.occurred_at, e.cost_micros
 	FROM direct_runs r JOIN workspace_usage_events e ON e.canvas_run_id = r.id
-	WHERE e.work_order_execution_id IS NULL
+	WHERE e.work_order_execution_id IS NULL OR r.failed
 ), costs AS (
 	SELECT root_id, SUM(cost_micros) AS cost_micros
-	FROM charges
+	FROM charges JOIN runs billed ON billed.id = root_id
 	WHERE organization_id = @organization AND factory_id = @workspace AND occurred_at < @end
-		AND occurred_at >= (SELECT LEAST(@start, MIN(started_at) AT TIME ZONE 'UTC') FROM runs)
+		AND occurred_at >= LEAST(@start, billed.started_at AT TIME ZONE 'UTC')
 	GROUP BY root_id
 )
 SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,

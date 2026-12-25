@@ -64,7 +64,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	require.NoError(t, db.Create(&execution).Error)
 	child := run(CanvasRunResultFailed, from, &failed, true)
 	billedToParent := run(CanvasRunResultPassed, from.Add(500*time.Millisecond), &failed, false)
-	independent := run(CanvasRunResultPassed, from, &failed, false)
+	independent := run(CanvasRunResultPassed, from.Add(450*time.Millisecond), &failed, false)
 	independentExecution := execution
 	independentExecution.ID, independentExecution.RunID, independentExecution.Result = uuid.New(), &independent, CanvasRunResultPassed
 	require.NoError(t, db.Create(&independentExecution).Error)
@@ -194,6 +194,32 @@ func TestFactoryLoadHealth(t *testing.T) {
 		page, err = f.ListHealthFailures(db, from, until, filters)
 		require.NoError(t, err)
 		require.Empty(t, page)
+	})
+
+	t.Run("charge a separately reported failure to the child even on a one-row page", func(t *testing.T) {
+		handled := run(CanvasRunResultFailed, from.Add(400*time.Millisecond), &independent, false)
+		beforeChild := from.Add(-2 * time.Hour)
+		require.NoError(t, db.Model(&CanvasRun{}).Where("id = ?", independent).
+			UpdateColumn("created_at", beforeChild.Add(-time.Minute)).Error)
+		require.NoError(t, db.Model(&CanvasRun{}).Where("id = ?", handled).UpdateColumn("created_at", beforeChild).Error)
+		charge(handled, beforeChild, 30, &independentExecution.ID)
+		charge(handled, from, 20, &independentExecution.ID)
+		report, err := f.LoadHealth(db, from, until, false)
+		require.NoError(t, err)
+		costs := make(map[uuid.UUID]int64)
+		for _, r := range report.Runs {
+			costs[r.ID] = r.CostMicros
+		}
+		require.EqualValues(t, 50, costs[handled])
+		require.EqualValues(t, 650, costs[independent])
+
+		page, err := f.ListHealthFailures(db, from, until, FactoryHealthFailureFilter{
+			Now: until, Limit: 1, BeforeTime: from.Add(time.Minute), BeforeID: failed,
+		})
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, handled, page[0].ID)
+		require.EqualValues(t, 50, page[0].CostMicros)
 	})
 }
 

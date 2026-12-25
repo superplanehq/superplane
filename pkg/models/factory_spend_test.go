@@ -10,6 +10,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestFactoryLoadSpend(t *testing.T) {
@@ -223,6 +224,63 @@ func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 	}
 	require.Equal(t, want, spendSources)
 	require.Equal(t, want, velocitySources)
+}
+
+func TestFactoryMetricsLegacyAndImportedTaskSources(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "legacy-source")
+	want := make(map[uuid.UUID]string)
+	for _, source := range []string{"automation", "intake", "purged", "also purged"} {
+		canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+		name := canvas.Name
+		var intake *FactoryIntake
+		if source == "intake" {
+			var err error
+			intake, err = f.CreateIntake(db, canvas.ID, FactoryIntakeSourceWebhook)
+			require.NoError(t, err)
+			name = "Webhook"
+		}
+		run := CanvasRun{WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID, State: CanvasRunStateStarted}
+		require.NoError(t, db.Create(&run).Error)
+		task, err := f.CreateWorkOrder(db, "Legacy task", "", nil, nil, &run.ID)
+		require.NoError(t, err)
+		require.NoError(t, db.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ? AND type = ?", task.ID, factory.EventTypeOrderStatusUpdated).
+			UpdateColumn("data", gorm.Expr("data #- '{app,name}' #- '{app,intakeSource}'")).Error)
+		_, err = run.DeleteChain(db)
+		require.NoError(t, err)
+		switch {
+		case intake != nil:
+			require.NoError(t, intake.Delete(db))
+		case source == "automation":
+			require.NoError(t, canvas.SoftDeleteInTransaction(db))
+			require.NoError(t, DeleteFactoryIntakesByCanvas(db, canvas.ID))
+		default:
+			name = "Automation " + canvas.ID.String()
+		}
+		require.NoError(t, db.Unscoped().Where("workflow_id = ?", canvas.ID).Delete(&CanvasNode{}).Error)
+		require.NoError(t, db.Unscoped().Delete(canvas).Error)
+		want[task.ID] = name
+	}
+	for origin, source := range map[string]string{
+		"https://acme.ghe.com/acme/api/pull/34/files?diff=split": "GitHub pull requests",
+		"https://acme.ghe.com/acme/api/issues/34":                "GitHub issues",
+		"https://acme.ghe.com/acme/api/security/dependabot/42":   "Dependabot alerts",
+		"https://acme.ghe.com.example.org/acme/api/pull/34":      "Imported",
+	} {
+		task, err := f.CreateWorkOrderWithOrigin(db, "Imported task", "", &user, nil, nil, WorkOrderOrigin{URL: origin})
+		require.NoError(t, err)
+		want[task.ID] = source
+	}
+
+	now := time.Now().UTC()
+	spend, err := f.LoadSpend(db, now.Add(-time.Hour), now.Add(time.Hour), false)
+	require.NoError(t, err)
+	got := make(map[uuid.UUID]string)
+	for _, task := range spend.Tasks {
+		got[task.ID] = task.Source
+	}
+	require.Equal(t, want, got)
 }
 
 func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
