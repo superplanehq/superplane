@@ -143,8 +143,22 @@ func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context,
 }
 
 func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
+	var cleanupReason string
+	switch connection {
+	case models.CodexConnectionStatusFinishing:
+		cleanupReason = "Codex saved your credentials. Wait for cleanup to finish."
+	case models.CodexConnectionStatusCanceling:
+		cleanupReason = "You cannot complete this sign-in. Wait for cleanup to finish before you try again."
+	}
 	if hasHostedDefault {
-		return "Workspace creation does not offer this subscription when a hosted default is configured."
+		const hostedReason = "Workspace creation does not offer this subscription when a hosted default is configured."
+		if cleanupReason != "" {
+			return cleanupReason + " " + hostedReason
+		}
+		return hostedReason
+	}
+	if cleanupReason != "" {
+		return cleanupReason
 	}
 	switch connection {
 	case sourceNotApplicable:
@@ -155,10 +169,6 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 		return "Connect your subscription."
 	case sourcePending:
 		return "Complete subscription sign-in."
-	case models.CodexConnectionStatusFinishing:
-		return "Codex saved your credentials. Wait for cleanup to finish."
-	case models.CodexConnectionStatusCanceling:
-		return "You cannot complete this sign-in. Wait for cleanup to finish before you try again."
 	case sourceReconnect:
 		return "Reconnect your subscription."
 	default:
