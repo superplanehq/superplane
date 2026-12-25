@@ -433,6 +433,38 @@ func TestRunsListFiltersWorkspaceHistoryByAutomation(t *testing.T) {
 	require.Contains(t, output, "automation-run")
 }
 
+func TestRunsDescribeUsesEnvironmentWorkspaceForHistory(t *testing.T) {
+	setupOrganizationCLI(t)
+	org, runID := uuid.NewString(), uuid.NewString()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/stage/api/v1/factories/DEMO/stage-runs/" + runID:
+			_, _ = fmt.Fprintf(w, `{"run":{"run":{"id":%q,"canvasId":"canvas-id"}}}`, runID)
+		case "/prod/api/v1/canvases/canvas-id/runs/" + runID:
+			_, _ = fmt.Fprintf(w, `{"run":{"id":%q,"canvasId":"canvas-id"}}`, runID)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for _, installation := range []string{"/stage", "/prod"} {
+		_, err := UpsertContext(ConfigContext{URL: server.URL + installation, APIToken: "test-token", OrganizationID: org})
+		require.NoError(t, err)
+	}
+	t.Setenv(envWorkspace, server.URL+"/stage/"+org+"/workspaces/DEMO")
+	args := []string{"runs", "describe", runID, "--automation", "canvas-id", "-o", "json"}
+	for _, flag := range []string{"--full", "--attempts"} {
+		output, err := executeOrganizationCLI(t, append(args, flag)...)
+		require.NoError(t, err)
+		require.Contains(t, output, `"workspaceId": "DEMO"`)
+	}
+	output, err := executeOrganizationCLI(t, args...)
+	require.NoError(t, err)
+	require.Contains(t, output, `"appId": "canvas-id"`)
+}
+
 func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 	setupOrganizationCLI(t)
 	savedOrg, team := uuid.New(), uuid.New()
@@ -480,11 +512,47 @@ func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
 	args := []string{"oidc", "verify", "--url", stage, "--token", "example", "--audience", "build"}
 	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
 	require.ErrorContains(t, err, "--hostname conflicts with --url")
+	for _, flag := range []string{"--org", "--credential-id"} {
+		_, err = executeOrganizationCLI(t, append(args, flag, "example")...)
+		require.ErrorContains(t, err, flag+" does not apply")
+	}
 	require.Zero(t, requests.Load())
 
 	// An explicit installation URL is enough for unauthenticated discovery.
 	_, err = executeOrganizationCLI(t, append(args, "--hostname", stage)...)
 	require.ErrorContains(t, err, "fetch OIDC discovery document: unexpected status 404")
+	require.EqualValues(t, 1, requests.Load())
+}
+
+func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
+	setupOrganizationCLI(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, http.MethodPatch, r.Method)
+		assert.Equal(t, "/stage/api/v1/factories/STAGE/orders/42/close", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
+	}))
+	defer server.Close()
+	stage, prod := server.URL+"/stage", server.URL+"/prod"
+	org := uuid.NewString()
+	for _, account := range []ConfigContext{
+		{URL: stage, APIToken: "stage-test-token", OrganizationID: org},
+		{URL: prod, APIToken: "prod-test-token", OrganizationID: org, Workspace: new("PROD")},
+	} {
+		_, err := UpsertContext(account)
+		require.NoError(t, err)
+	}
+	t.Setenv(envHost, prod)
+	t.Setenv(envWorkspace, stage+"/"+org+"/workspaces/STAGE")
+	args := []string{"tasks", "close", "--task", "42"}
+	_, err := executeOrganizationCLI(t, args...)
+	require.ErrorContains(t, err, "SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE")
+	require.Zero(t, requests.Load())
+	output, err := executeOrganizationCLI(t, append(args, "--hostname", stage)...)
+	require.NoError(t, err)
+	require.Contains(t, output, "STAGE-42")
 	require.EqualValues(t, 1, requests.Load())
 }
 

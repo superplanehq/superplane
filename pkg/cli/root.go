@@ -85,6 +85,15 @@ func validateTargetFlags(cmd *cobra.Command) error {
 	}
 	var unsupported []string
 	switch path {
+	case "superplane oidc verify":
+		if flagTarget(core.CommandContext{Cmd: cmd}, "url") != "" {
+			if cmd.Flags().Changed("org") {
+				return fmt.Errorf("--org does not apply with --url; use --claim org_id=ID to verify the organization")
+			}
+			if cmd.Flags().Changed("credential-id") {
+				return fmt.Errorf("--credential-id does not apply with --url")
+			}
+		}
 	case "superplane auth login", "superplane auth logout", "superplane auth status", "superplane auth switch",
 		"superplane context", "superplane organizations list":
 		unsupported = []string{"org"}

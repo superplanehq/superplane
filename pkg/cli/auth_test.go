@@ -17,6 +17,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
@@ -330,39 +331,35 @@ func TestLogoutRejectsAmbiguousInstallation(t *testing.T) {
 }
 
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
-	setupViper(t)
-	t.Setenv(EnvURL, "")
-	t.Setenv(EnvToken, "")
+	setupOrganizationCLI(t)
+	customConfig := cfgFile + " with 'quotes'.yaml"
+	require.NoError(t, os.Rename(cfgFile, customConfig))
+	viper.SetConfigFile(customConfig)
 
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+	selected := ConfigContext{URL: server.URL + "/stage", CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
 	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
 	require.NoError(t, SaveContexts([]ConfigContext{selected}))
-	_, err := saveCurrent(selected)
+	production, err := UpsertContext(ConfigContext{URL: "https://production.example.test", APIToken: "test-token", OrganizationID: uuid.NewString()})
 	require.NoError(t, err)
 
 	logout, _, err := RootCmd.Find([]string{"auth", "logout"})
 	require.NoError(t, err)
-	var output, warnings bytes.Buffer
-	logout.SetContext(t.Context())
-	logout.SetOut(&output)
+	var warnings bytes.Buffer
 	logout.SetErr(&warnings)
-	t.Cleanup(func() {
-		logout.SetContext(context.Background())
-		logout.SetOut(nil)
-		logout.SetErr(nil)
-	})
-	require.ErrorContains(t, logout.RunE(logout, nil), "--local")
-	require.Len(t, GetContexts(), 1)
+	t.Cleanup(func() { logout.SetErr(nil) })
+	args := []string{"auth", "logout", "--hostname", strings.TrimPrefix(server.URL, "http://"), "--config", customConfig}
+	_, err = executeOrganizationCLI(t, args...)
+	require.ErrorContains(t, err, "superplane auth logout --local --hostname '"+selected.URL+"' --config '"+cfgFile+` with '"'"'quotes'"'"'.yaml'`)
+	require.Len(t, GetContexts(), 2)
 	_, err = selected.loadCredential()
 	require.NoError(t, err)
 
-	require.NoError(t, logout.Flags().Set("local", "true"))
-	t.Cleanup(func() { _ = logout.Flags().Set("local", "false") })
-	require.NoError(t, logout.RunE(logout, nil))
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--local", "--hostname", selected.URL, "--config", customConfig)
+	require.NoError(t, err)
 	require.Contains(t, warnings.String(), "may still be active")
-	require.Empty(t, GetContexts())
+	require.Equal(t, []ConfigContext{production}, GetContexts())
 	_, err = selected.loadCredential()
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
