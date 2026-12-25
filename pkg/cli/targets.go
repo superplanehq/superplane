@@ -145,9 +145,10 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		environment = workspaceTarget{}
 	}
 	environmentHost := mostSpecificHost(environment.host, envHostname)
-	if environmentHost == "" {
-		// Unqualified environment targets belong to the environment credential's installation.
-		environmentHost = normalizeBaseURL(os.Getenv(EnvURL))
+	environmentURL := normalizeBaseURL(os.Getenv(EnvURL))
+	if environmentHost == "" || compatibleHosts(environmentHost, environmentURL) {
+		// Use the credential's full installation URL to scope unqualified defaults.
+		environmentHost = mostSpecificHost(environmentHost, environmentURL)
 	}
 	credentialHost := explicitHost
 	if credentialID == "" && (explicitHost == "" || compatibleHosts(explicitHost, environmentHost)) {

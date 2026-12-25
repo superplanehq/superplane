@@ -279,6 +279,29 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.Equal(t, "user@example.com", contexts[0].Email)
 }
 
+func TestLogoutRejectsAmbiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		saved := ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"}
+		_, err := UpsertContext(saved)
+		require.NoError(t, err)
+	}
+
+	_, err := executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	require.Len(t, GetContexts(), 2)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", stage)
+	require.NoError(t, err)
+	accounts := GetContexts()
+	require.Len(t, accounts, 1)
+	require.Equal(t, prod, accounts[0].URL)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.NoError(t, err)
+	require.Empty(t, GetContexts())
+}
+
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
 	setupViper(t)
 	t.Setenv(EnvURL, "")

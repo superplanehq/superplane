@@ -308,6 +308,23 @@ func TestHostSelectorMatchesDefaultHTTPSPort(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRejectsBlankTargetFlags(t *testing.T) {
+	setupOrganizationCLI(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "test-token", OrganizationID: uuid.NewString()})
+	require.NoError(t, err)
+	for _, flag := range []string{"--hostname", "--org"} {
+		for _, value := range []string{"", " \t"} {
+			_, err := executeOrganizationCLI(t, "workspace", "describe", "DEMO", flag, value)
+			require.ErrorContains(t, err, flag)
+		}
+	}
+}
+
 func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	setupOrganizationCLI(t)
 	stage, prod := "https://example.test/stage", "https://example.test/prod"
@@ -387,6 +404,7 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 
 	t.Setenv(EnvURL, stage)
 	t.Setenv(EnvToken, "stage-test-token")
+	t.Setenv(envHost, host)
 	t.Setenv(envOrg, "team")
 	for _, workspace := range []string{"team/DEMO", "DEMO"} {
 		t.Setenv(envWorkspace, workspace)
@@ -403,6 +421,11 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 	}
 	t.Setenv(envOrg, "stage-only")
 	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod, "--workspace", "DEMO", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "prod-workspace")
+
+	t.Setenv(envWorkspace, prod+"/team/workspaces/DEMO")
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, "prod-workspace")
 }
