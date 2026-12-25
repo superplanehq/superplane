@@ -145,6 +145,20 @@ type SplitRunReviewProps = {
   children?: ReactNode;
 };
 
+function splitRunReviewLayout({
+  compact = false,
+  actionsOnly = false,
+  ctaOnly = false,
+  className,
+}: Pick<SplitRunReviewProps, "compact" | "actionsOnly" | "ctaOnly" | "className">) {
+  const grows = compact && !actionsOnly && !ctaOnly;
+  return {
+    className: cn(grows ? "min-w-0 flex-1" : "shrink-0", className),
+    testId: actionsOnly ? undefined : "split-run-review",
+    noteProps: { compact: Boolean(compact), stacked: compact === "stacked", actionsOnly, ctaOnly },
+  };
+}
+
 /**
  * Decision note under the plan on Description, and under Automations.
  */
@@ -167,9 +181,9 @@ export function SplitRunReview({
   actionBusy = false,
   startDisabled = false,
   modelSelect,
-  compact = false,
-  actionsOnly = false,
-  ctaOnly = false,
+  compact,
+  actionsOnly,
+  ctaOnly,
   confirmUnclearStart = false,
   startTone,
   children,
@@ -179,6 +193,7 @@ export function SplitRunReview({
   if (!footer.attentionCard || !footer.note) {
     return null;
   }
+  const layout = splitRunReviewLayout({ compact, actionsOnly, ctaOnly, className });
   const startEmphasis = reviewStartEmphasis(footer, startTone);
   const runHref = reviewRunHref(organizationId, factoryKey, footer.run, orderNumber);
   const note = reviewAttentionNote(footer.note, organizationId, factoryKey);
@@ -212,10 +227,7 @@ export function SplitRunReview({
   };
 
   return (
-    <div
-      className={cn(compact && !actionsOnly && !ctaOnly ? "min-w-0 flex-1" : "shrink-0", className)}
-      data-testid={actionsOnly ? undefined : "split-run-review"}
-    >
+    <div className={layout.className} data-testid={layout.testId}>
       {modelIssue ? (
         <p className="mb-1 text-xs text-muted-foreground" role="status">
           {modelIssue}
@@ -230,10 +242,7 @@ export function SplitRunReview({
         startBusy={startBusy}
         startDisabled={startDisabled}
         modelSelect={modelSelect}
-        compact={Boolean(compact)}
-        stacked={compact === "stacked"}
-        actionsOnly={actionsOnly}
-        ctaOnly={ctaOnly}
+        {...layout.noteProps}
         startEmphasis={startEmphasis}
         organizationId={organizationId}
         factoryId={factoryId}
