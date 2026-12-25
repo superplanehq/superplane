@@ -155,6 +155,8 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 		return "Connect your subscription."
 	case sourcePending:
 		return "Complete subscription sign-in."
+	case models.CodexConnectionStatusFinishing:
+		return "Codex saved your credentials. Wait for cleanup to finish."
 	case models.CodexConnectionStatusCanceling:
 		return "You cannot complete this sign-in. Wait for cleanup to finish before you try again."
 	case sourceReconnect:
@@ -236,10 +238,10 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 		return sourceConnected
 	}
 	switch status {
-	case "pending", "finishing":
+	case "pending":
 		return sourcePending
-	case models.CodexConnectionStatusCanceling:
-		return models.CodexConnectionStatusCanceling
+	case models.CodexConnectionStatusFinishing, models.CodexConnectionStatusCanceling:
+		return status
 	case "ready", "reconnect_required":
 		return sourceReconnect
 	case "disconnected":
