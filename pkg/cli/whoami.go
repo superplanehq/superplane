@@ -16,15 +16,15 @@ import (
 type whoamiCommand struct{}
 
 func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
-	_, environment := GetEnvironmentContext()
-	if selected, ok := GetCurrentContext(); ok && !environment && selected.credentialType() == deviceCredential {
+	if config, ok := ctx.Config.(*CurrentContext); ok && config.context.credentialType() == deviceCredential {
+		selected := config.context
 		client, err := newDeviceAuthClient(selected)
 		if err != nil {
 			return err
 		}
 		session, err := client.describeSession(ctx.Context, selected.OrganizationID)
 		var rejection *cliAuthError
-		if errors.As(err, &rejection) && rejection.code == "organization_unavailable" {
+		if !config.organizationSelected && errors.As(err, &rejection) && rejection.code == "organization_unavailable" {
 			// The account is still signed in after its membership ends.
 			fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Warning: your account is no longer a member of the selected organization.\n")
 			session, err = client.describeSession(ctx.Context, "")

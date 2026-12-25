@@ -23,7 +23,6 @@ import (
 	tasks "github.com/superplanehq/superplane/pkg/cli/commands/tasks"
 	workspaces "github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
-	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 const (
@@ -51,6 +50,20 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		ctx := core.CommandContext{Cmd: cmd}
+		for _, selector := range []struct{ flag, value string }{{"hostname", "a hostname"}, {"org", "an organization"}} {
+			if cmd.Flags().Changed(selector.flag) && flagTarget(ctx, selector.flag) == "" {
+				return fmt.Errorf("pass %s with --%s", selector.value, selector.flag)
+			}
+		}
+		if err := validateTargetFlags(cmd); err != nil {
+			return err
+		}
+		if cmd.Flags().Changed("credential-id") {
+			if err := validateCredentialSelection(cmd); err != nil {
+				return err
+			}
+		}
 		if isWorkspaceValidation(cmd) {
 			return nil
 		}
@@ -62,12 +75,54 @@ var RootCmd = &cobra.Command{
 	},
 }
 
+func validateTargetFlags(cmd *cobra.Command) error {
+	path := cmd.CommandPath()
+	if (path == "superplane auth login" || path == "superplane oidc verify") && cmd.Flags().Changed("url") {
+		ctx := core.CommandContext{Cmd: cmd}
+		if host := flagTarget(ctx, "hostname"); host != "" && !compatibleHosts(host, flagTarget(ctx, "url")) {
+			return fmt.Errorf("--hostname conflicts with --url")
+		}
+	}
+	var unsupported []string
+	switch path {
+	case "superplane auth login", "superplane auth logout", "superplane auth status", "superplane auth switch",
+		"superplane context", "superplane organizations list":
+		unsupported = []string{"org"}
+	case "superplane connect", "superplane contexts", "superplane workspace validate", "superplane version", "superplane upgrade":
+		unsupported = []string{"hostname", "org"}
+	}
+	for _, flag := range unsupported {
+		if cmd.Flags().Changed(flag) {
+			return fmt.Errorf("--%s does not apply to %s", flag, path)
+		}
+	}
+	return nil
+}
+
+func validateCredentialSelection(cmd *cobra.Command) error {
+	if flagTarget(core.CommandContext{Cmd: cmd}, "credential-id") == "" {
+		return fmt.Errorf("pass a saved credential ID with --credential-id")
+	}
+	if cmd.Parent() != nil && cmd.Parent().Name() == "auth" {
+		return fmt.Errorf("--credential-id does not apply to auth commands")
+	}
+	switch cmd.CommandPath() {
+	case "superplane connect", "superplane context", "superplane contexts", "superplane organizations set",
+		"superplane workspace validate", "superplane version", "superplane upgrade":
+		return fmt.Errorf("--credential-id does not apply to %s", cmd.CommandPath())
+	}
+	return nil
+}
+
 func init() {
 	viper.SetDefault(ConfigKeyOutput, "text")
 
 	RootCmd.PersistentFlags().BoolVarP(&Verbose, "verbose", "v", false, "verbose output")
 	RootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.superplane.yaml)")
 	RootCmd.PersistentFlags().StringVarP(&OutputFormat, "output", "o", "", "output format: text|json|yaml (overrides config output)")
+	RootCmd.PersistentFlags().String("hostname", "", "SuperPlane hostname (default: SUPERPLANE_HOST or saved host)")
+	RootCmd.PersistentFlags().String("org", "", "organization slug or ID (default: SUPERPLANE_ORG or saved organization)")
+	RootCmd.PersistentFlags().String("credential-id", "", "saved credential ID for this command (see superplane auth status)")
 
 	options := defaultBindOptions()
 	RootCmd.AddCommand(fleets.NewCommand(options))
@@ -77,11 +132,11 @@ func init() {
 	RootCmd.AddCommand(index.NewCommand(options))
 	RootCmd.AddCommand(integrations.NewCommand(options))
 	RootCmd.AddCommand(members.NewCommand(options))
-	RootCmd.AddCommand(oidc.NewCommand(options))
-	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
+	RootCmd.AddCommand(oidc.NewCommand(oidcBindOptions()))
+	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations, setOrganization))
 	RootCmd.AddCommand(secrets.NewCommand(options))
 	RootCmd.AddCommand(tasks.NewCommand(options))
-	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))
+	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}, listWorkspaces))
 }
 
 func initConfig() {
@@ -116,78 +171,30 @@ func initConfig() {
 }
 
 func defaultBindOptions() core.BindOptions {
-	return core.BindOptions{
-		NewAPIClient:        organizationClient,
-		DefaultOutputFormat: GetOutputFormat,
-		NewConfigContext: func() core.ConfigContext {
-			if context, ok := GetEnvironmentContext(); ok {
-				if selected, ok := GetCurrentContext(); ok && selected.URL == context.URL {
-					context.OrganizationID = selected.OrganizationID
-				}
-				return NewEnvironmentContext(context)
-			}
-
-			context, ok := GetCurrentContext()
-			if !ok {
-				return nil
-			}
-
-			return NewCurrentContext(context)
-		},
-	}
+	return core.BindOptions{DefaultOutputFormat: GetOutputFormat, Configure: configureOrganizationTarget}
 }
 
 // identityBindOptions is for commands that can run without an organization.
 func identityBindOptions() core.BindOptions {
 	options := defaultBindOptions()
-	options.NewAPIClient = DefaultClient
+	options.Configure = configureIdentityTarget
 	return options
 }
 
-// organizationClient builds a client for commands that act on an organization.
-func organizationClient() *openapi_client.APIClient {
-	if err := requireOrganizationTarget(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		Exit(1)
-	}
-	return DefaultClient()
-}
-
-// localBindOptions is for commands that never call the API with the saved
-// credential, so an unreadable credential must not block them.
 func localBindOptions() core.BindOptions {
+	return core.BindOptions{DefaultOutputFormat: GetOutputFormat}
+}
+
+func oidcBindOptions() core.BindOptions {
 	options := defaultBindOptions()
-	options.NewAPIClient = nil
-	return options
-}
-
-func GetAPIURL() string {
-	if context, ok := GetEnvironmentContext(); ok {
-		return context.URL
-	}
-
-	if currentContext, ok := GetCurrentContext(); ok {
-		return currentContext.URL
-	}
-
-	return DefaultAPIURL
-}
-
-func GetAPIToken() string {
-	if context, ok := GetEnvironmentContext(); ok {
-		return context.APIToken
-	}
-
-	if currentContext, ok := GetCurrentContext(); ok {
-		token, err := currentContext.loadCredential()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: could not load saved credentials: %v\n", err)
-			Exit(1)
+	options.Configure = func(ctx *core.CommandContext) error {
+		if flagTarget(*ctx, "url") != "" {
+			// Discovery against an explicit URL does not need a saved sign-in.
+			return nil
 		}
-		return token
+		return configureOrganizationTarget(ctx)
 	}
-
-	return ""
+	return options
 }
 
 func GetOutputFormat() string {

@@ -265,22 +265,68 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
+	cmd.Flags().String("config", "", "")
+	require.NoError(t, cmd.Flags().Set("config", "stage 'account'.yaml"))
+	t.Setenv(envHost, "production.example.test")
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
-	require.Contains(t, output.String(), "superplane organizations list")
+	for _, command := range []string{"list", "init"} {
+		require.Contains(t, output.String(), "superplane workspace "+command+" --hostname '"+server.URL+`' --config 'stage '"'"'account'"'"'.yaml'`)
+	}
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
 	require.Empty(t, contexts[0].OrganizationID)
 	require.Equal(t, "user@example.com", contexts[0].Email)
+}
 
-	// Commands that need an organization explain how to choose one.
-	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
-	require.Empty(t, deviceOrganizationID())
+func TestLoginRequiresUnambiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		_, err := UpsertContext(ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"})
+		require.NoError(t, err)
+	}
+	RootCmd.SetIn(strings.NewReader(""))
+	t.Cleanup(func() { RootCmd.SetIn(nil) })
+
+	_, err := executeOrganizationCLI(t, "auth", "login", "--with-token", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	t.Setenv(envHost, host)
+	_, err = executeOrganizationCLI(t, "auth", "login", "--with-token")
+	require.ErrorContains(t, err, "pass a full installation URL")
+	for _, selector := range [][]string{{"--hostname", stage}, {"--hostname", host, "--url", stage}} {
+		_, err := executeOrganizationCLI(t, append([]string{"auth", "login", "--with-token"}, selector...)...)
+		require.ErrorContains(t, err, "provide one existing API token on standard input")
+	}
+}
+
+func TestLogoutRejectsAmbiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		saved := ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"}
+		_, err := UpsertContext(saved)
+		require.NoError(t, err)
+	}
+
+	_, err := executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	require.Len(t, GetContexts(), 2)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", stage)
+	require.NoError(t, err)
+	accounts := GetContexts()
+	require.Len(t, accounts, 1)
+	require.Equal(t, prod, accounts[0].URL)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.NoError(t, err)
+	require.Empty(t, GetContexts())
 }
 
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
@@ -368,7 +414,8 @@ func TestWhoamiShowsAccountWithoutOrganization(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, accountID, identity["id"])
@@ -391,13 +438,33 @@ func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, memberID, identity["id"])
 	require.Equal(t, "Example Team", identity["organizationName"])
 	require.Equal(t, "example", identity["organizationSlug"])
 	require.Equal(t, orgID, <-headers)
+}
+
+func TestWhoamiFallsBackOnlyForSavedOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	accountID, formerOrgID := uuid.NewString(), uuid.NewString()
+	server := cliSessionServer(t, accountID, uuid.NewString(), uuid.NewString(), nil)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: formerOrgID})
+
+	output, err := executeOrganizationCLI(t, "whoami", "--org", formerOrgID, "-o", "json")
+	require.ErrorContains(t, err, "not a member")
+	require.Empty(t, output)
+
+	output, err = executeOrganizationCLI(t, "whoami", "-o", "json")
+	require.NoError(t, err)
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal([]byte(output), &identity))
+	require.Equal(t, accountID, identity["id"])
+	require.NotContains(t, identity, "organizationId")
 }
 
 func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) {
@@ -424,8 +491,8 @@ func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) 
 	require.Equal(t, "Example Team", selected.Organization)
 	require.Equal(t, before.CredentialID, selected.CredentialID)
 	require.Nil(t, selected.App)
-	require.NoError(t, requireOrganizationTarget())
-	require.Equal(t, orgID, deviceOrganizationID())
+	current, _ := GetCurrentContext()
+	require.Equal(t, orgID, current.OrganizationID)
 	require.Len(t, GetContexts(), 1)
 }
 

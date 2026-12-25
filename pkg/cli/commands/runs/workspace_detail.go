@@ -69,7 +69,7 @@ type workspaceRunAttempt struct {
 
 func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 	var ref string
-	if c.trace || ctx.Cmd.Flags().Changed("workspace") {
+	if c.trace || ctx.Workspace != "" || ctx.Cmd.Flags().Changed("workspace") {
 		var err error
 		ref, err = workspaces.ScopedWorkspaceRef(ctx, c.workspace)
 		if err != nil {

@@ -7,26 +7,45 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/commands/organizations"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
-func listOrganizations(ctx context.Context) ([]organizations.ListItem, error) {
-	_, environment := GetEnvironmentContext()
-	if selected, ok := GetCurrentContext(); ok && !environment && selected.credentialType() == deviceCredential {
-		return listDeviceOrganizations(ctx, selected)
+func listOrganizations(ctx core.CommandContext) ([]organizations.ListItem, error) {
+	selected, _, err := credentialForTarget(commandHost(ctx), flagTarget(ctx, "credential-id"))
+	if err != nil {
+		return nil, err
+	}
+	if selected.credentialType() == deviceCredential {
+		return listDeviceOrganizations(ctx.Context, selected)
 	}
 
-	api := DefaultClient()
-	id, err := core.ResolveOrganizationID(core.CommandContext{Context: ctx, API: api})
+	api, err := clientForContext(selected)
 	if err != nil {
 		return nil, err
 	}
-	response, _, err := api.OrganizationAPI.OrganizationsDescribeOrganization(ctx, id).Execute()
+	item, err := tokenOrganization(ctx.Context, api)
 	if err != nil {
 		return nil, err
+	}
+	return []organizations.ListItem{item}, nil
+}
+
+func tokenOrganization(ctx context.Context, api *openapi_client.APIClient) (organizations.ListItem, error) {
+	id, err := core.ResolveOrganizationID(core.CommandContext{Context: ctx, API: api})
+	if err != nil {
+		return organizations.ListItem{}, err
+	}
+	return describeOrganization(ctx, api, id)
+}
+
+func describeOrganization(ctx context.Context, api *openapi_client.APIClient, id string) (organizations.ListItem, error) {
+	response, _, err := api.OrganizationAPI.OrganizationsDescribeOrganization(ctx, id).Execute()
+	if err != nil {
+		return organizations.ListItem{}, err
 	}
 	org := response.GetOrganization()
 	metadata := org.GetMetadata()
-	return []organizations.ListItem{{ID: id, Name: metadata.GetName(), Slug: metadata.GetSlug(), Current: true}}, nil
+	return organizations.ListItem{ID: id, Name: metadata.GetName(), Slug: metadata.GetSlug(), Current: true}, nil
 }
 
 func listDeviceOrganizations(ctx context.Context, selected ConfigContext) ([]organizations.ListItem, error) {
