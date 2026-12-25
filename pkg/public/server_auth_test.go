@@ -139,7 +139,10 @@ func TestPublicGitHubAppSetupRedirectsWithoutReconciling(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 	rejectGitHubAppSetupLookups(t)
-	invalidState, err := githubcommon.SignWorkspaceInstallState("wrong-secret", r.Organization.ID, uuid.New())
+	invalidState, err := githubcommon.SignHostedAppInstallState("wrong-secret", githubcommon.HostedAppInstallTarget{
+		OrganizationID: r.Organization.ID,
+		OnboardingID:   uuid.New(),
+	})
 	require.NoError(t, err)
 
 	assertRedirect := func(t *testing.T, action, state, session, redirect string) {

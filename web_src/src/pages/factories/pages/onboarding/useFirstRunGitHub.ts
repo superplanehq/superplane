@@ -30,7 +30,7 @@ export function navigateGitHubWindow(popup: Window | null, url: string) {
   window.location.assign(url);
 }
 
-function useGitHubConnectionState(organizationId: string, options?: { poll?: boolean }) {
+function useGitHubConnectionState(organizationId: string, options: { factoryId: string; poll: boolean }) {
   const onboarding = useGitHubOnboarding(organizationId, options);
   return {
     onboarding,
@@ -70,12 +70,13 @@ export function useFirstRunGitHub(args: {
   connectedBefore: boolean;
 }) {
   const { organizationId, factoryId, setupFinished, connectedBefore } = args;
-  const connection = useGitHubConnectionState(organizationId, setupFinished ? { poll: false } : undefined);
+  const connection = useGitHubConnectionState(organizationId, { factoryId, poll: !setupFinished });
   useRepositoryErrorToast(connection.onboarding.error, !setupFinished);
   const { account } = useAccount();
   const accountId = account?.id ?? "";
   const githubConnect = useOnboardingGitHubConnect({ accountId, factoryId, connectedBefore });
-  const installScope = { accountId, factoryId };
+  const appOnly = connection.appConfigured && !connection.accountConnectionRequired;
+  const installScope = { accountId, factoryId, githubUserId: appOnly ? null : connection.identity?.userId };
   const [searchParams, setSearchParams] = useSearchParams();
   const installReturned = searchParams.get(GITHUB_INSTALL_RETURN_PARAM) === "1";
   const checkingGitHub = useGitHubInstallReturn(

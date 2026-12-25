@@ -201,25 +201,31 @@ func HostedAppInstallURL(slug, state string) string {
 	return DotCom().InstallAppURL(slug, state)
 }
 
-func SignHostedAppInstallState(secret string, organizationID uuid.UUID) (string, error) {
-	return SignWorkspaceInstallState(secret, organizationID, uuid.Nil)
+// HostedAppInstallTarget identifies the return page, not a GitHub installation.
+type HostedAppInstallTarget struct {
+	OrganizationID uuid.UUID
+	FactoryID      uuid.UUID
+	OnboardingID   uuid.UUID
 }
 
-func SignWorkspaceInstallState(secret string, organizationID, onboardingID uuid.UUID) (string, error) {
+func SignHostedAppInstallState(secret string, target HostedAppInstallTarget) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", errors.New("GitHub App setup state secret is required")
 	}
-	if organizationID == uuid.Nil {
+	if target.OrganizationID == uuid.Nil {
 		return "", errors.New("organization id is required")
 	}
 
 	claims := map[string]string{
-		"sub":    organizationID.String(),
+		"sub":    target.OrganizationID.String(),
 		"intent": hostedAppInstallIntent,
 		"jti":    uuid.NewString(),
 	}
-	if onboardingID != uuid.Nil {
-		claims["onboarding"] = onboardingID.String()
+	if target.FactoryID != uuid.Nil {
+		claims["factory"] = target.FactoryID.String()
+	}
+	if target.OnboardingID != uuid.Nil {
+		claims["onboarding"] = target.OnboardingID.String()
 	}
 	token, err := jwt.NewSigner(secret).GenerateWithClaims(hostedAppInstallStateTTL, claims)
 	if err != nil {
@@ -228,43 +234,52 @@ func SignWorkspaceInstallState(secret string, organizationID, onboardingID uuid.
 	return hostedAppInstallPrefix + token, nil
 }
 
-func VerifyHostedAppInstallState(secret, state string) (uuid.UUID, error) {
-	org, _, err := VerifyWorkspaceInstallState(secret, state)
-	return org, err
-}
-
-func VerifyWorkspaceInstallState(secret, state string) (uuid.UUID, uuid.UUID, error) {
+func VerifyHostedAppInstallState(secret, state string) (HostedAppInstallTarget, error) {
 	if strings.TrimSpace(secret) == "" {
-		return uuid.Nil, uuid.Nil, errors.New("GitHub App setup state secret is required")
+		return HostedAppInstallTarget{}, errors.New("GitHub App setup state secret is required")
 	}
 	token, ok := strings.CutPrefix(strings.TrimSpace(state), hostedAppInstallPrefix)
 	if !ok {
-		return uuid.Nil, uuid.Nil, errors.New("invalid GitHub App setup state")
+		return HostedAppInstallTarget{}, errors.New("invalid GitHub App setup state")
 	}
 
 	claims, err := jwt.NewSigner(secret).ValidateAndGetClaims(token)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("verify GitHub App setup state: %w", err)
+		return HostedAppInstallTarget{}, fmt.Errorf("verify GitHub App setup state: %w", err)
 	}
 	intent, _ := claims["intent"].(string)
 	nonce, _ := claims["jti"].(string)
 	subject, _ := claims["sub"].(string)
 	if intent != hostedAppInstallIntent || nonce == "" || subject == "" {
-		return uuid.Nil, uuid.Nil, errors.New("invalid GitHub App setup state claims")
+		return HostedAppInstallTarget{}, errors.New("invalid GitHub App setup state claims")
 	}
 
 	organizationID, err := uuid.Parse(subject)
 	if err != nil || organizationID == uuid.Nil {
-		return uuid.Nil, uuid.Nil, errors.New("invalid organization id in GitHub App setup state")
+		return HostedAppInstallTarget{}, errors.New("invalid organization id in GitHub App setup state")
 	}
-	var onboardingID uuid.UUID
-	if request, ok := claims["onboarding"].(string); ok {
-		onboardingID, err = uuid.Parse(request)
-		if err != nil {
-			return uuid.Nil, uuid.Nil, err
-		}
+	factoryID, err := parseInstallTargetID(claims, "factory")
+	if err != nil {
+		return HostedAppInstallTarget{}, err
 	}
-	return organizationID, onboardingID, nil
+	onboardingID, err := parseInstallTargetID(claims, "onboarding")
+	if err != nil {
+		return HostedAppInstallTarget{}, err
+	}
+	return HostedAppInstallTarget{OrganizationID: organizationID, FactoryID: factoryID, OnboardingID: onboardingID}, nil
+}
+
+func parseInstallTargetID(claims map[string]any, key string) (uuid.UUID, error) {
+	value, exists := claims[key]
+	if !exists {
+		return uuid.Nil, nil
+	}
+	raw, _ := value.(string)
+	parsed, err := uuid.Parse(raw)
+	if err != nil || parsed == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("invalid %s id in GitHub App setup state", key)
+	}
+	return parsed, nil
 }
 
 // LegacyAppPrivateKey returns the PEM for a legacy GitHub App connection.

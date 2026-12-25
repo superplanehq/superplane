@@ -11,6 +11,7 @@ export const GITHUB_INSTALL_RETURN_PARAM = "githubInstallReturned";
 
 interface InstallMarker {
   startedAt: number;
+  githubUserId: string | null;
   knownKeys: string[];
   checkStartedAt?: number;
   returnedAt?: number;
@@ -19,6 +20,7 @@ interface InstallMarker {
 interface InstallCheck {
   storageKey: string;
   startedAt: number;
+  githubUserId: string | null;
   until: number;
   pollInterval: number;
   knownKeys: string[];
@@ -28,6 +30,8 @@ interface InstallCheck {
 export interface GitHubInstallScope {
   accountId: string;
   factoryId: string;
+  // null means app-only setup; undefined means no identity is available yet.
+  githubUserId: string | null | undefined;
 }
 
 function storageKey({ accountId, factoryId }: GitHubInstallScope): string | null {
@@ -48,20 +52,22 @@ export function githubAccessKeys(data: MeDescribeVcsProviderOnboardingResponse |
 
 export function markGitHubInstallStarted(scope: GitHubInstallScope, knownKeys: string[]): void {
   const key = storageKey(scope);
-  if (!key) return;
-  const marker: InstallMarker = { startedAt: Date.now(), knownKeys };
+  if (!key || scope.githubUserId === undefined) return;
+  const marker: InstallMarker = { startedAt: Date.now(), githubUserId: scope.githubUserId, knownKeys };
   localStorage.setItem(key, JSON.stringify(marker));
 }
 
 export function clearGitHubInstallStarted(scope: GitHubInstallScope): void {
   const key = storageKey(scope);
-  if (key) localStorage.removeItem(key);
+  if (!key) return;
+  const marker = readMarker(key);
+  if (marker && marker.githubUserId === scope.githubUserId) localStorage.removeItem(key);
 }
 
 function readMarker(key: string): InstallMarker | null {
   try {
     const marker = JSON.parse(localStorage.getItem(key) ?? "null") as InstallMarker | null;
-    if (!marker) return null;
+    if (!marker || marker.githubUserId === undefined) return null;
     const expiresAt =
       marker.returnedAt === undefined
         ? marker.startedAt + MARKER_MAX_AGE_MS
@@ -83,6 +89,7 @@ function activeCheck(key: string, marker: InstallMarker | null): InstallCheck | 
   return {
     storageKey: key,
     startedAt: marker.startedAt,
+    githubUserId: marker.githubUserId,
     until,
     pollInterval: marker.returnedAt === undefined ? CHECK_POLL_INTERVAL_MS : RETURN_POLL_INTERVAL_MS,
     knownKeys: marker.knownKeys,
@@ -101,14 +108,19 @@ export function useGitHubInstallReturn(
   returnedFromGitHub = false,
 ): boolean {
   const key = storageKey(scope);
+  const { githubUserId } = scope;
   const [pendingCheck, setCheck] = useState<InstallCheck | null>(null);
-  const check = pendingCheck?.storageKey === key ? pendingCheck : null;
+  const check = pendingCheck?.storageKey === key && pendingCheck.githubUserId === githubUserId ? pendingCheck : null;
 
   useEffect(() => {
     if (!key) return;
+    const selectedMarker = () => {
+      const marker = readMarker(key);
+      return marker?.githubUserId === githubUserId ? marker : null;
+    };
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      const marker = readMarker(key);
+      const marker = selectedMarker();
       if (marker && marker.checkStartedAt === undefined) {
         marker.checkStartedAt = Date.now();
         localStorage.setItem(key, JSON.stringify(marker));
@@ -116,6 +128,7 @@ export function useGitHubInstallReturn(
       setCheck(activeCheck(key, marker));
     };
     if (returnedFromGitHub) {
+      // The return can open in a tab where another identity is selected.
       const marker = readMarker(key);
       if (marker && marker.returnedAt === undefined) {
         marker.returnedAt = Date.now();
@@ -123,7 +136,7 @@ export function useGitHubInstallReturn(
         localStorage.setItem(key, JSON.stringify(marker));
       }
     }
-    const syncCheck = () => setCheck(activeCheck(key, readMarker(key)));
+    const syncCheck = () => setCheck(activeCheck(key, selectedMarker()));
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea === localStorage && (event.key === key || event.key === null)) syncCheck();
     };
@@ -135,14 +148,17 @@ export function useGitHubInstallReturn(
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("storage", onStorage);
     };
-  }, [key, returnedFromGitHub]);
+  }, [key, githubUserId, returnedFromGitHub]);
 
   const arrived = Boolean(check && keys?.some((key) => !check.knownKeys.includes(key)));
 
   useEffect(() => {
     if (!check) return;
     if (arrived) {
-      if (readMarker(check.storageKey)?.startedAt === check.startedAt) localStorage.removeItem(check.storageKey);
+      const marker = readMarker(check.storageKey);
+      if (marker?.startedAt === check.startedAt && marker.githubUserId === check.githubUserId) {
+        localStorage.removeItem(check.storageKey);
+      }
       setCheck(null);
       return;
     }

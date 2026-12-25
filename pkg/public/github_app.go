@@ -85,20 +85,17 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// githubAppSetupRedirect opens Choose organization for one unfinished workspace.
-// A signed install state names the organization, not the workspace. Without
-// state, the signed-in session can name a workspace only when that session has
-// one unfinished workspace. Two unfinished workspaces return home so install
-// does not open the wrong one. This does not create a workspace.
+// githubAppSetupRedirect opens the workspace in the signed state. Older state
+// and signed-in sessions without state require an unambiguous unfinished workspace.
 func (s *Server) githubAppSetupRedirect(r *http.Request, state string) string {
-	if path := cliInstallReturn(r.Context(), state); path != "" {
-		return path
-	}
 	if state != "" {
-		organizationID := githubAppSetupOrganizationIDAt(r.Context(), state)
-		path, err := incompleteOrganizationSetupPath(r.Context(), organizationID)
+		target := githubAppSetupTarget(r.Context(), state)
+		if path := cliInstallReturn(target); path != "" {
+			return path
+		}
+		path, err := incompleteOrganizationSetupPath(r.Context(), target)
 		if err != nil {
-			log.WithError(err).WithField("organization_id", organizationID).Warn(
+			log.WithError(err).WithField("organization_id", target.OrganizationID).Warn(
 				"failed to resolve GitHub App setup return",
 			)
 			return "/"
@@ -124,24 +121,44 @@ func (s *Server) githubAppSetupRedirect(r *http.Request, state string) string {
 	return path
 }
 
-func incompleteOrganizationSetupPath(ctx context.Context, organizationID uuid.UUID) (string, error) {
-	if organizationID == uuid.Nil {
+func incompleteOrganizationSetupPath(ctx context.Context, target common.HostedAppInstallTarget) (string, error) {
+	if target.OrganizationID == uuid.Nil {
 		return "/", nil
 	}
 	db := database.DB(ctx)
-	factories, err := models.ListFactories(db, organizationID)
+	factory, err := incompleteSetupFactory(db, target)
 	if err != nil {
 		return "", err
 	}
-	factory := onlyIncompleteFactory(factories)
 	if factory == nil {
 		return "/", nil
 	}
-	organization, err := models.FindOrganizationByIDInTransaction(db, organizationID.String())
+	organization, err := models.FindOrganizationByIDInTransaction(db, target.OrganizationID.String())
 	if err != nil {
 		return "", err
 	}
 	return workspaceSetupRepoPath(organization.Slug, factory.RouteSegment()), nil
+}
+
+func incompleteSetupFactory(db *gorm.DB, target common.HostedAppInstallTarget) (*models.Factory, error) {
+	if target.FactoryID == uuid.Nil {
+		factories, err := models.ListFactories(db, target.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+		return onlyIncompleteFactory(factories), nil
+	}
+	factory, err := models.FindFactory(db, target.OrganizationID, target.FactoryID)
+	if errors.Is(err, models.ErrFactoryNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if factory.IsOnboardingComplete() || factory.IsAwaitingFirstApply() {
+		return nil, nil
+	}
+	return factory, nil
 }
 
 func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Account) (string, error) {
@@ -210,42 +227,33 @@ func (s *Server) handleGitHubAppInstallRequest(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to queue GitHub App request refresh", http.StatusInternalServerError)
 		return
 	}
-	path := cliInstallReturn(r.Context(), r.URL.Query().Get("state"))
+	path := cliInstallReturn(githubAppSetupTarget(r.Context(), r.URL.Query().Get("state")))
 	if path == "" {
 		path = "/"
 	}
 	http.Redirect(w, r, path, http.StatusFound) // #nosec G710 -- fixed route with a signed UUID.
 }
 
-func cliInstallReturn(ctx context.Context, state string) string {
-	if state == "" {
+func cliInstallReturn(target common.HostedAppInstallTarget) string {
+	if target.OnboardingID == uuid.Nil {
 		return ""
+	}
+	return cliauth.OnboardingPage + target.OnboardingID.String()
+}
+
+func githubAppSetupTarget(ctx context.Context, state string) common.HostedAppInstallTarget {
+	if strings.TrimSpace(state) == "" {
+		return common.HostedAppInstallTarget{}
 	}
 	cfg, err := appcatalog.ResolveProcess(ctx)
 	if err != nil || !cfg.Enabled() {
-		return ""
+		return common.HostedAppInstallTarget{}
 	}
-	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
-	if err != nil || id == uuid.Nil {
-		return ""
-	}
-	return cliauth.OnboardingPage + id.String()
-}
-
-func githubAppSetupOrganizationID(state string) uuid.UUID {
-	return githubAppSetupOrganizationIDAt(context.Background(), state)
-}
-
-func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID {
-	cfg, err := appcatalog.ResolveProcess(ctx)
-	if err != nil || !cfg.Enabled() {
-		return uuid.Nil
-	}
-	organizationID, err := common.VerifyHostedAppInstallState(cfg.WebhookSecret, state)
+	target, err := common.VerifyHostedAppInstallState(cfg.WebhookSecret, state)
 	if err != nil {
-		return uuid.Nil
+		return common.HostedAppInstallTarget{}
 	}
-	return organizationID
+	return target
 }
 
 // HandleGitHubAppWebhook validates the public App signature and updates the

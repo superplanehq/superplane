@@ -150,7 +150,7 @@ func selectLinkedAccount(
 	return &pb.SelectVCSProviderOnboardingIdentityResponse{}, nil
 }
 
-func StartVCSProviderInstallation(ctx context.Context, provider string) (*pb.StartVCSProviderInstallationResponse, error) {
+func StartVCSProviderInstallation(ctx context.Context, provider, factory string) (*pb.StartVCSProviderInstallationResponse, error) {
 	provider, err := supportedVCSProvider(provider)
 	if err != nil {
 		return nil, err
@@ -158,10 +158,21 @@ func StartVCSProviderInstallation(ctx context.Context, provider string) (*pb.Sta
 	if provider == models.ProviderBitbucket {
 		return startBitbucketInstallation(ctx)
 	}
-	return StartGitHubInstallation(ctx, uuid.Nil)
+	var factoryID uuid.UUID
+	if factory != "" {
+		factoryID, err = uuid.Parse(factory)
+		if err != nil || factoryID == uuid.Nil {
+			return nil, grpcerrors.InvalidArgument(err, "invalid workspace id")
+		}
+	}
+	return startGitHubInstallation(ctx, githubcommon.HostedAppInstallTarget{FactoryID: factoryID})
 }
 
 func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.StartVCSProviderInstallationResponse, error) {
+	return startGitHubInstallation(ctx, githubcommon.HostedAppInstallTarget{OnboardingID: onboardingID})
+}
+
+func startGitHubInstallation(ctx context.Context, target githubcommon.HostedAppInstallTarget) (*pb.StartVCSProviderInstallationResponse, error) {
 	const provider = models.ProviderGitHub
 	cfg, err := githubapp.ResolveProcess(ctx)
 	if err != nil {
@@ -176,15 +187,20 @@ func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.S
 		}
 	}
 
-	organizationID, ok := authentication.GetOrganizationIdFromMetadata(ctx)
-	if !ok {
-		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
-	}
-	organizationUUID, err := uuid.Parse(organizationID)
+	target.OrganizationID, err = currentOrganizationID(ctx)
 	if err != nil {
-		return nil, grpcerrors.InvalidArgument(err, "invalid organization id")
+		return nil, err
 	}
-	state, err := githubcommon.SignWorkspaceInstallState(cfg.WebhookSecret, organizationUUID, onboardingID)
+	if target.FactoryID != uuid.Nil {
+		_, err := models.FindFactory(database.DB(ctx), target.OrganizationID, target.FactoryID)
+		if errors.Is(err, models.ErrFactoryNotFound) {
+			return nil, grpcerrors.NotFound(err, "workspace not found")
+		}
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to load workspace")
+		}
+	}
+	state, err := githubcommon.SignHostedAppInstallState(cfg.WebhookSecret, target)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create GitHub App setup state")
 	}

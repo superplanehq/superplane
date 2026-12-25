@@ -8,7 +8,7 @@ import {
   useGitHubInstallReturn,
 } from "./githubInstallReturn";
 
-const scope = { accountId: "account-1", factoryId: "factory-1" };
+const scope = { accountId: "account-1", factoryId: "factory-1", githubUserId: "101" };
 
 describe("useGitHubInstallReturn", () => {
   beforeEach(() => {
@@ -83,14 +83,36 @@ describe("useGitHubInstallReturn", () => {
     markGitHubInstallStarted(scope, []);
 
     const otherPerson = renderHook(() =>
-      useGitHubInstallReturn({ accountId: "account-2", factoryId: "factory-1" }, [], vi.fn(), true),
+      useGitHubInstallReturn({ ...scope, accountId: "account-2" }, [], vi.fn(), true),
     );
     const otherWorkspace = renderHook(() =>
-      useGitHubInstallReturn({ accountId: "account-1", factoryId: "factory-2" }, [], vi.fn(), true),
+      useGitHubInstallReturn({ ...scope, factoryId: "factory-2" }, [], vi.fn(), true),
     );
 
     expect(otherPerson.result.current).toBe(false);
     expect(otherWorkspace.result.current).toBe(false);
+  });
+
+  it("pauses the signed return check for another GitHub identity and resumes it on switch-back", () => {
+    vi.useFakeTimers();
+    const otherIdentity = { ...scope, githubUserId: "202" };
+    const refetch = vi.fn();
+    markGitHubInstallStarted(scope, []);
+    const { result, rerender } = renderHook(
+      ({ selected, keys, returned }) => useGitHubInstallReturn(selected, keys, refetch, returned),
+      { initialProps: { selected: scope, keys: [] as string[], returned: true } },
+    );
+    expect(result.current).toBe(true);
+
+    rerender({ selected: otherIdentity, keys: ["repository:202"], returned: false });
+    expect(result.current).toBe(false);
+    act(() => vi.advanceTimersByTime(7_000));
+    expect(refetch).not.toHaveBeenCalled();
+
+    rerender({ selected: scope, keys: [], returned: false });
+    expect(result.current).toBe(true);
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(refetch).toHaveBeenCalled();
   });
 
   it("does not check after the GitHub launch fails", () => {

@@ -24,9 +24,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	mepb "github.com/superplanehq/superplane/pkg/protos/me"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
 )
 
@@ -85,7 +88,10 @@ func TestGitHubInstallReturnsToCLIRequest(t *testing.T) {
 	r := support.Setup(t)
 	rejectGitHubAppSetupLookups(t)
 	onboardingID := uuid.New()
-	state, err := githubcommon.SignWorkspaceInstallState("test-webhook-secret", r.Organization.ID, onboardingID)
+	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+		OrganizationID: r.Organization.ID,
+		OnboardingID:   onboardingID,
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -103,7 +109,9 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, "Payments", "", "PAY")
 	require.NoError(t, err)
-	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", r.Organization.ID)
+	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+		OrganizationID: r.Organization.ID,
+	})
 	require.NoError(t, err)
 
 	setupPath := "/" + r.Organization.Slug + "/workspaces/" + factory.RouteSegment() + "/setup"
@@ -179,6 +187,52 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 	assertNoGitHubAppInstallationReconciliation(t)
 }
 
+func TestGitHubAppSetupReturnsToInitiatingWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	rejectGitHubAppSetupLookups(t)
+	server := &Server{}
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Payments", "", "PAY")
+	require.NoError(t, err)
+	_, err = models.CreateFactory(db, r.Organization.ID, "Billing", "", "BILL")
+	require.NoError(t, err)
+	setupPath := "/" + r.Organization.Slug + "/workspaces/" + factory.RouteSegment() + "/setup"
+
+	t.Run("workspace state returns to the initiating draft even with two drafts", func(t *testing.T) {
+		require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(
+			r.Account.ID, models.ProviderGitHub, "101", "octocat", "", "",
+		)))
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+			"x-user-id", r.User.String(), "x-organization-id", r.Organization.ID.String(),
+		))
+		service := grpc.NewMeService(r.AuthService, r.Encryptor)
+		response, err := service.StartVCSProviderInstallation(ctx, &mepb.StartVCSProviderInstallationRequest{
+			Provider:  models.ProviderGitHub,
+			FactoryId: factory.ID.String(),
+		})
+		require.NoError(t, err)
+		installURL, err := url.Parse(response.GetUrl())
+		require.NoError(t, err)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", installURL.Query().Get("state"), ""), setupPath)
+	})
+
+	t.Run("workspace state cannot select a draft outside the signed organization", func(t *testing.T) {
+		other := support.CreateOrganization(t, r, r.User)
+		_, err := models.CreateFactory(db, other.ID, "Shipping", "", "SHIP")
+		require.NoError(t, err)
+		workspaceState, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+			OrganizationID: other.ID,
+			FactoryID:      factory.ID,
+		})
+		require.NoError(t, err)
+		recorder := httptest.NewRecorder()
+		server.HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", workspaceState, ""))
+		assert.Equal(t, http.StatusFound, recorder.Code)
+		assert.Equal(t, "/", recorder.Header().Get("Location"))
+	})
+	assertNoGitHubAppInstallationReconciliation(t)
+}
+
 const githubAppSetupInstallationID = 159131070
 
 func githubAppSetupRequest(action, state, token string) *http.Request {
@@ -238,16 +292,6 @@ type githubAppSetupTransport struct{ t *testing.T }
 func (transport githubAppSetupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	transport.t.Errorf("unexpected provider request during GitHub App setup return: %s %s", r.Method, r.URL.Path)
 	return nil, errors.New("unexpected provider request")
-}
-
-func TestGitHubAppSetupOrganizationID(t *testing.T) {
-	setGitHubAppEnvironment(t)
-	organizationID := uuid.New()
-	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", organizationID)
-	require.NoError(t, err)
-	assert.Equal(t, organizationID, githubAppSetupOrganizationID(state))
-	assert.Equal(t, uuid.Nil, githubAppSetupOrganizationID(state+"tampered"))
-	assert.Equal(t, uuid.Nil, githubAppSetupOrganizationID("o_"+organizationID.String()))
 }
 
 func setGitHubAppEnvironment(t *testing.T) {
