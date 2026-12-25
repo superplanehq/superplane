@@ -38,7 +38,7 @@ const (
 
 	// Legacy node identifiers. A graph generated before intake became
 	// create-only still resolves so settings and health keep working.
-	intakeAnalysisNodeID         = "analyze"
+	intakeAnalysisNodeID         = models.FactoryAppAnalysisNodeID
 	intakeThresholdNodeID        = "threshold"
 	intakeReportConfidenceNodeID = "report-confidence"
 

@@ -1311,6 +1311,17 @@ service Factories {
     };
   }
 
+  rpc GetWorkOrderConversation(GetWorkOrderConversationRequest) returns (GetWorkOrderConversationResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/orders/{order_id}/conversation"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get task conversation";
+      description: "Returns open questions and, if requested, conversation history for a task";
+      tags: "Factory";
+    };
+  }
+
 }
 
 // Factories
@@ -2488,6 +2499,8 @@ message ListWorkOrdersRequest {
   // Match any of the selected workspace labels.
   repeated string label_ids = 11;
   repeated string label_names = 12;
+  // Returns orders assigned to this user, regardless of who created them.
+  optional string assignee_id = 13;
 }
 
 message ListWorkOrdersResponse {
@@ -2611,6 +2624,8 @@ message WorkOrder {
   repeated WorkOrderExecution refinement_runs = 33;
   repeated TaskLabel labels = 34;
   int64 labels_revision = 35;
+  // Display label of the current board stage. Empty for archived tasks.
+  string current_stage = 36;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2649,6 +2664,7 @@ message WorkOrderSummary {
   PendingHandOff pending_handoff = 24;
   repeated TaskLabel labels = 25;
   int64 labels_revision = 26;
+  string current_stage = 27;
 }
 
 // WorkOrderCheckScore is the board-card view of a check.
@@ -2931,6 +2947,7 @@ message UpdateWorkOrderResponse {
 message DispatchWorkOrderRequest {
   string factory_id = 1;
   string order_id = 2;
+  // Optional. If empty, use the workspace's only line.
   string line_name = 3;
   int32 start_step_index = 4;
   bool replace_active = 5;
@@ -3758,6 +3775,7 @@ message ExportFactoryWorkOrderRunUsageResponse {
 
 message ListFactoryLineRunnerModelsRequest {
   string factory_id = 1;
+  // Optional. If empty, use the saved handoff line or the workspace's only line.
   string line_name = 2;
   string order_id = 3;
 }
@@ -4015,6 +4033,7 @@ message PlanningSessionMessage {
   google.protobuf.Timestamp created_at = 4;
   string user_id = 5;
   string activity_id = 6;
+  string in_reply_to_message_id = 7;
 }
 
 message PlanningSessionActivityOutput {
@@ -4063,6 +4082,7 @@ message PlanningSessionSurveyQuestion {
 message PlanningSessionSurvey {
   string id = 1;
   repeated PlanningSessionSurveyQuestion questions = 2;
+  string in_reply_to_message_id = 3;
 }
 
 // PlanningSessionSummary is the lines-board view of an analysis session.
@@ -4133,12 +4153,15 @@ message SendPlanningSessionMessageRequest {
 
 message SendPlanningSessionMessageResponse {
   PlanningSession session = 1;
+  string message_id = 2;
 }
 
 message AnswerPlanningSessionSurveyRequest {
   string factory_id = 1;
   string session_id = 2;
   string text = 3;
+  // If set, answer only this survey. Reject an absent or replaced survey.
+  optional string survey_id = 4;
 }
 
 message AnswerPlanningSessionSurveyResponse {
@@ -4203,6 +4226,30 @@ message FindPlanningSessionByWorkOrderRequest {
 
 message FindPlanningSessionByWorkOrderResponse {
   PlanningSession session = 1;
+}
+
+message GetWorkOrderConversationRequest {
+  string factory_id = 1;
+  string order_id = 2;
+  bool include_history = 3;
+}
+
+message GetWorkOrderConversationResponse {
+  PlanningSessionSurvey survey = 1;
+  repeated WorkOrderConversationEntry history = 2;
+  // Set only when the task can accept input through its planning session.
+  string planning_session_id = 3;
+  bool awaiting_planning_session = 4;
+}
+
+message WorkOrderConversationEntry {
+  string id = 1;
+  string role = 2;
+  string text = 3;
+  google.protobuf.Timestamp created_at = 4;
+  string user_id = 5;
+  string in_reply_to_message_id = 6;
+  PlanningSessionSurvey survey = 7;
 }
 
 message FactoryMCPClient {
@@ -4309,6 +4356,8 @@ message ResumeHandOffWorkOrderRequest {
   string model = 3;
   string thinking_level = 4;
   string cursor_variant = 5;
+  // If supplied, this name must match the saved handoff line.
+  string line_name = 6;
 }
 
 message ResumeHandOffWorkOrderResponse {

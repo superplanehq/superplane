@@ -55,6 +55,25 @@ func FormatCommandError(err error) error {
 	return fallbackAPIError(apiErr)
 }
 
+// HasErrorReason reports whether the API returned a SuperPlane error reason.
+func HasErrorReason(err error, reason string) bool {
+	var apiErr *openapi_client.GenericOpenAPIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	status := extractGoogleRPCStatus(apiErr)
+	if status == nil {
+		return false
+	}
+	for _, detail := range status.GetDetails() {
+		if detail.GetType() == "type.googleapis.com/google.rpc.ErrorInfo" &&
+			detail.AdditionalProperties["domain"] == "superplane.com" && detail.AdditionalProperties["reason"] == reason {
+			return true
+		}
+	}
+	return false
+}
+
 func extractGoogleRPCStatus(apiErr *openapi_client.GenericOpenAPIError) *openapi_client.GooglerpcStatus {
 	switch model := apiErr.Model().(type) {
 	case *openapi_client.GooglerpcStatus:

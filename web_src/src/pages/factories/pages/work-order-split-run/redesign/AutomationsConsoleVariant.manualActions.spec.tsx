@@ -216,14 +216,38 @@ describe("AutomationsConsoleVariant manual actions", () => {
     expect(screen.getByRole("button", { name: /Run/ })).toBeEnabled();
   });
 
-  it.each([false, true])("offers Verify manual actions while PR feedback is active: %s", (activeFeedback) => {
+  it.each([
+    { activeFeedback: false, failedRetry: false },
+    { activeFeedback: true, failedRetry: false },
+    { activeFeedback: false, failedRetry: true },
+  ])("offers Verify actions only after the legacy traversal reaches Verify: %j", ({ activeFeedback, failedRetry }) => {
     const order = {
       ...BOARD_IMPLEMENT_NOTIFY_ORDER,
       id: "wo-verify-manual",
       lineDispatches: BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches?.map((dispatch) => ({
         ...dispatch,
+        currentStageKey: undefined,
         state: "STATE_FINISHED" as const,
         result: "RESULT_PASSED" as const,
+        stepExecutions: [
+          {
+            ...dispatch.stepExecutions![0],
+            stepIndex: 1,
+            state: "STATE_FINISHED" as const,
+            result: "RESULT_PASSED" as const,
+          },
+          ...(failedRetry
+            ? [
+                {
+                  ...dispatch.stepExecutions![0],
+                  id: "failed-retry",
+                  stepIndex: 0,
+                  state: "STATE_FINISHED" as const,
+                  result: "RESULT_FAILED" as const,
+                },
+              ]
+            : []),
+        ],
       })),
       pullRequests: [
         {
@@ -254,9 +278,9 @@ describe("AutomationsConsoleVariant manual actions", () => {
       canStopRun: true,
       manualCustomAutomations,
     });
-    expect(
-      within(screen.getByTestId("redesign-console-column-verify")).getByText("Inspect pull request"),
-    ).toBeInTheDocument();
+    const action = within(screen.getByTestId("redesign-console-column-verify")).queryByRole("button", { name: "Run" });
+    if (failedRetry) expect(action).toBeNull();
+    else expect(action).toBeEnabled();
     expect(screen.queryByText("Inspect task")).not.toBeInTheDocument();
   });
 
