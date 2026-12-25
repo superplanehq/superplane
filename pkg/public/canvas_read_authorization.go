@@ -34,10 +34,14 @@ func (s *Server) canReadCanvas(ctx context.Context, user *models.User, canvasID 
 }
 
 func (s *Server) canReadLegacyRunnerLogs(ctx context.Context, user *models.User) (bool, error) {
+	return s.canReadOrganizationResource(ctx, user, "secrets")
+}
+
+func (s *Server) canReadOrganizationResource(ctx context.Context, user *models.User, resource string) (bool, error) {
 	if user.HasAPIKeyCanvasScope() {
 		return false, nil
 	}
-	rule := authorization.AuthorizationRule{Resource: "secrets", Action: "read"}
+	rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
 	if claims, ok := middleware.GetScopedTokenClaimsFromContext(ctx); ok &&
 		!authorization.HasRequiredScopedTokenPermission(claims.Scopes, nil, rule) {
 		return false, nil

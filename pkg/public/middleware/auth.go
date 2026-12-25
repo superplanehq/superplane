@@ -576,28 +576,36 @@ func authenticateUserByCookie(
 	if err != nil {
 		return nil, nil, errors.New(OrganizationNotFoundError)
 	}
-	if checker != nil {
-		session, err := authentication.AccountSessionFromRequest(r, jwtSigner)
-		if err != nil {
-			return nil, nil, err
-		}
-		accountID, err := uuid.Parse(session.AccountID)
-		if err != nil {
-			return nil, nil, err
-		}
-		required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
-			AccountID: accountID,
-			SSO:       session.SSO,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if required != nil {
-			return nil, nil, &ssoRequiredError{StartURL: required.StartURL}
-		}
+	if err := checkCookieOrganizationAccess(ctx, r, jwtSigner, checker, user); err != nil {
+		return nil, nil, err
 	}
 
 	return user, nil, nil
+}
+
+func checkCookieOrganizationAccess(ctx context.Context, r *http.Request, signer *jwt.Signer, checker OrganizationSSOChecker, user *models.User) error {
+	if checker == nil {
+		return nil
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	if err != nil {
+		return err
+	}
+	accountID, err := uuid.Parse(session.AccountID)
+	if err != nil {
+		return err
+	}
+	required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
+		AccountID: accountID,
+		SSO:       session.SSO,
+	})
+	if err != nil {
+		return err
+	}
+	if required != nil {
+		return &ssoRequiredError{StartURL: required.StartURL}
+	}
+	return nil
 }
 
 // resolveOrganizationRef resolves a client-supplied organization identifier
@@ -911,7 +919,7 @@ func ResetOwnerSetupStateForTests() {
 
 // RevalidateWebSocketSession loads the current principal for the credential
 // that opened the subscription. The subscription cannot change principals.
-func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer) (*models.User, *jwt.ScopedTokenClaims, error) {
+func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, error) {
 	ctx := r.Context()
 	original, ok := GetUserFromContext(ctx)
 	if !ok {
@@ -922,8 +930,9 @@ func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer) (*models.Us
 	var claims *jwt.ScopedTokenClaims
 	var err error
 	_, support := GetSupportSessionFromContext(ctx)
+	bearer := r.Header.Get("Authorization") != ""
 	switch {
-	case r.Header.Get("Authorization") != "":
+	case bearer:
 		user, claims, err = authenticateUserByToken(ctx, r, signer)
 	case support:
 		user, _, err = resolveSupportSessionUser(ctx, signer, r, original.OrganizationID.String())
@@ -939,6 +948,11 @@ func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer) (*models.Us
 	}
 	if user.ID != original.ID || user.OrganizationID != original.OrganizationID {
 		return nil, nil, errors.New("WebSocket principal changed")
+	}
+	if !bearer && !support {
+		if err := checkCookieOrganizationAccess(ctx, r, signer, checker, user); err != nil {
+			return nil, nil, err
+		}
 	}
 	return user, claims, nil
 }

@@ -2689,7 +2689,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = models.FindCanvas(user.OrganizationID, canvasID)
+	_, err = models.FindCanvasInTransaction(database.DB(r.Context()), user.OrganizationID, canvasID)
 	if err != nil {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
@@ -2717,7 +2717,16 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client := s.wsHub.NewClient(conn, canvasID.String())
 
 	s.waitForSession(r, conn, client, func(ctx context.Context, user *models.User) (bool, error) {
-		return s.canReadCanvas(ctx, user, canvasID)
+		allowed, err := s.canReadCanvas(ctx, user, canvasID)
+		if err != nil || !allowed {
+			return false, err
+		}
+		_, err = models.FindCanvasInTransaction(database.DB(ctx), user.OrganizationID, canvasID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Let the hub close the socket after it sends the deletion notice.
+			return true, eventdistributer.NotifyCanvasDeleted(canvasID.String(), s.wsHub)
+		}
+		return err == nil, err
 	})
 }
 
@@ -2730,12 +2739,9 @@ func (s *Server) waitForSession(r *http.Request, conn *websocket.Conn, client *w
 		case <-client.Done:
 			return
 		case <-ticker.C:
-			user, claims, err := middleware.RevalidateWebSocketSession(r, s.jwt)
+			user, claims, err := middleware.RevalidateWebSocketSession(r, s.jwt, s.sso)
 			if err != nil {
 				return
-			}
-			if canRead == nil {
-				continue
 			}
 			ctx := context.WithValue(r.Context(), middleware.ScopedTokenClaimsContextKey, claims)
 			allowed, err := canRead(ctx, user)
