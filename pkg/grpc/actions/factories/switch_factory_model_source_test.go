@@ -700,6 +700,41 @@ func Test__SwitchFactoryModelSource__CustomProviderRequiresTokenWhenURLChanges(t
 	assert.NotEqual(t, keptKey, saved.Configuration.Data()["apiKey"])
 }
 
+func TestSwitchFactoryModelSourceRejectsClaudeAndCodexBeforeFirstApplyWithHostedDefault(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	support.SetHostedDefaultModel(t, "sonnet")
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	awaiting, harness := true, models.FactoryOnboardingAgentHarnessSuperPlane
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		AwaitingFirstApply: &awaiting,
+		AgentHarness:       &harness,
+	}))
+	connectClaudeForTest(t, db, orgID, r.User)
+	codex, err := models.CreateCodexConnection(db, orgID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(codex).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle"),
+	}).Error)
+
+	for _, source := range []string{modelSourceClaudeSubscription, modelSourceSubscription} {
+		t.Run(source, func(t *testing.T) {
+			_, err := SwitchFactoryModelSource(ctx, r.Registry, orgID.String(), &pb.SwitchFactoryModelSourceRequest{
+				Id: factory.ID.String(), Source: source, DefaultOwnerId: r.User.String(),
+			})
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Choose hosted models or an API key")
+			saved, err := models.FindFactory(db, orgID, factory.ID)
+			require.NoError(t, err)
+			assert.Empty(t, saved.SubscriptionProvider())
+			assert.Equal(t, harness, saved.OnboardingConfigValue().AgentHarness)
+		})
+	}
+}
+
 func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedReturn(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
