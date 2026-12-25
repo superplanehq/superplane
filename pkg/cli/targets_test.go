@@ -357,6 +357,60 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	require.ErrorContains(t, err, "environment authentication takes precedence")
 }
 
+func TestAuthSwitchSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "https://example.test"
+	stage, prod := uuid.NewString(), uuid.NewString()
+	for _, org := range []string{stage, prod} {
+		_, err := UpsertContext(ConfigContext{URL: host, APIToken: "test-token", OrganizationID: org, OrganizationSlug: "team-" + org})
+		require.NoError(t, err)
+	}
+	output, err := executeOrganizationCLI(t, "auth", "status")
+	require.NoError(t, err)
+	require.Contains(t, output, "  "+stage+"\n")
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", host, "--user", stage)
+	require.NoError(t, err)
+	current, ok := GetCurrentContext()
+	require.True(t, ok)
+	require.Equal(t, stage, current.OrganizationID)
+}
+
+func TestCommandsRejectUnusedTargetFlags(t *testing.T) {
+	setupOrganizationCLI(t)
+	stage, prod := "https://example.test/stage", "https://example.test/prod"
+	_, err := UpsertContext(ConfigContext{URL: prod, APIToken: "test-token", Organization: "production", OrganizationID: uuid.NewString()})
+	require.NoError(t, err)
+	before, err := os.ReadFile(cfgFile)
+	require.NoError(t, err)
+	for _, args := range [][]string{
+		{"auth", "logout", "--org", "staging"},
+		{"contexts", prod, "--hostname", stage, "production"},
+		{"contexts", prod, "--org", "staging", "production"},
+	} {
+		_, err := executeOrganizationCLI(t, args...)
+		require.ErrorContains(t, err, "does not apply")
+	}
+	after, err := os.ReadFile(cfgFile)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestRunsListFiltersWorkspaceHistoryByAutomation(t *testing.T) {
+	setupOrganizationCLI(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/factories/DEMO/stage-runs", r.URL.Path)
+		assert.Equal(t, "canvas-id", r.URL.Query().Get("automationId"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"runs":[{"run":{"id":"matching-run"}}]}`)
+	}))
+	defer server.Close()
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "test-token", OrganizationID: uuid.NewString()})
+	require.NoError(t, err)
+	output, err := executeOrganizationCLI(t, "runs", "list", "--workspace", "DEMO", "--automation", "canvas-id", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "matching-run")
+}
+
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {
 	setupOrganizationCLI(t)
 	t.Chdir(t.TempDir())
@@ -391,16 +445,26 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 		_, err := saveCurrent(account)
 		require.NoError(t, err)
 	}
+	host := strings.TrimPrefix(server.URL, "http://")
+	_, err := executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "--workspace", "DEMO")
+	require.ErrorContains(t, err, "pass a full installation URL")
+	output, err := executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "--workspace", stage+"/team/workspaces/DEMO", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "stage-workspace")
+
 	t.Setenv(envWorkspace, stage+"/team/workspaces/DEMO")
 	t.Setenv(envOrg, "stage-only")
-	host := strings.TrimPrefix(server.URL, "http://")
-	output, err := executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "-o", "json")
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, "stage-workspace")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod)
 	require.ErrorContains(t, err, "workspace is required")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--credential-id", GetContexts()[1].CredentialID)
 	require.ErrorContains(t, err, "workspace is required")
+	t.Setenv(envHost, host)
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod, "--workspace", "DEMO", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "prod-workspace")
 
 	t.Setenv(EnvURL, stage)
 	t.Setenv(EnvToken, "stage-test-token")

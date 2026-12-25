@@ -103,6 +103,11 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 		}
 		return environment, true, nil
 	}
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return ConfigContext{}, false, err
+		}
+	}
 	saved, ok := savedAccountForHost(host)
 	if ok {
 		return saved, false, nil
@@ -191,13 +196,14 @@ func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent b
 }
 
 type authAccount struct {
-	Hostname     string `json:"hostname"`
-	URL          string `json:"url"`
-	User         string `json:"user"`
-	Kind         string `json:"kind"`
-	CredentialID string `json:"credentialId,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Active       bool   `json:"active"`
+	Hostname       string `json:"hostname"`
+	URL            string `json:"url"`
+	User           string `json:"user"`
+	Kind           string `json:"kind"`
+	CredentialID   string `json:"credentialId,omitempty"`
+	OrganizationID string `json:"organizationId,omitempty"`
+	Organization   string `json:"organization,omitempty"`
+	Active         bool   `json:"active"`
 }
 
 type authStatusCommand struct{}
@@ -225,6 +231,7 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByInstallation[installation]}
 		if account.Kind == apiTokenCredential {
 			account.Organization = firstTarget(saved.OrganizationSlug, saved.OrganizationID, saved.Organization)
+			account.OrganizationID = saved.OrganizationID
 		}
 		accounts[key] = append(accounts[key], account)
 	}
@@ -262,6 +269,9 @@ func nonemptyAccountFields(account authAccount) []string {
 	}
 	if account.CredentialID != "" {
 		fields = append(fields, account.CredentialID)
+	}
+	if account.Kind == apiTokenCredential && account.CredentialID == "" && account.OrganizationID != "" && account.OrganizationID != account.Organization {
+		fields = append(fields, account.OrganizationID)
 	}
 	return fields
 }
@@ -315,14 +325,15 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 			break
 		}
 		login, _, _ := strings.Cut(account.Email, "@")
-		if !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
+		inlineOrganizationMatch := account.credentialType() == apiTokenCredential && account.CredentialID == "" && strings.EqualFold(account.OrganizationID, user)
+		if !inlineOrganizationMatch && !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
 			continue
 		}
 		if selected.URL == "" {
 			selected = account
 			continue
 		}
-		if !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
+		if inlineOrganizationMatch || !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
 			(account.credentialType() == apiTokenCredential && selected.OrganizationID != account.OrganizationID) {
 			return fmt.Errorf("multiple sign-ins match %q; run superplane auth status and pass a full email or credential ID", user)
 		}
