@@ -39,7 +39,8 @@ func newConfigurationExportCommand(options core.BindOptions) *cobra.Command {
 }
 
 func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
-	if err := c.validate(); err != nil {
+	workspace, err := c.configurationTarget.resolve(ctx)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.outputDir) == "" {
@@ -53,7 +54,7 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 		return fmt.Errorf("invalid --output-file: %w", err)
 	}
 	response, _, err := ctx.API.FactoryAPI.
-		FactoriesExportFactoryConfiguration(ctx.Context, strings.TrimSpace(c.workspace)).Execute()
+		FactoriesExportFactoryConfiguration(ctx.Context, workspace).Execute()
 	if err != nil {
 		return err
 	}
