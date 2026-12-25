@@ -13,13 +13,9 @@ import { factoryHomePath } from "../lib/factoryPagePaths";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
 import { REVIEW_CANDIDATE_WORK_ORDERS } from "./onboarding/first-run/reviewCandidates";
 
-export async function expectArchiveAfterBoardRefresh() {
-  const [candidate] = REVIEW_CANDIDATE_WORK_ORDERS;
-  const order = { ...candidate, origin: undefined, checks: DEFAULT_CHECKS_BY_ORDER_ID[candidate.id ?? ""] };
-  const board = factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function mockArchiveRefresh(order: apiClient.FactoriesWorkOrder) {
   const response = { request: new Request("http://localhost/tasks"), response: new Response() };
-  let archived = false;
+  let draftAvailable = true;
   let resolveClose!: (value: { data: { order: apiClient.FactoriesWorkOrder } } & typeof response) => void;
   const closeResponse = new Promise<Parameters<typeof resolveClose>[0]>((resolve) => {
     resolveClose = resolve;
@@ -27,16 +23,43 @@ export async function expectArchiveAfterBoardRefresh() {
   const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockReturnValue(closeResponse);
   const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => ({
     ...response,
-    data: { orders: !archived && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
+    data: { orders: draftAvailable && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
   }));
   const describe = vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockImplementation(async () => {
-    if (archived) throw new Error("Not Found");
+    if (!draftAvailable) throw new Error("Not Found");
     return { ...response, data: { order } };
   });
   const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({
     ...response,
     data: { artifacts: [] },
   });
+  return {
+    close,
+    describe,
+    makeDraftUnavailable() {
+      draftAvailable = false;
+    },
+    resolveArchive() {
+      resolveClose({
+        ...response,
+        data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
+      });
+    },
+    cleanup() {
+      close.mockRestore();
+      list.mockRestore();
+      describe.mockRestore();
+      artifacts.mockRestore();
+    },
+  };
+}
+
+export async function expectArchiveAfterBoardRefresh() {
+  const [candidate] = REVIEW_CANDIDATE_WORK_ORDERS;
+  const order = { ...candidate, origin: undefined, checks: DEFAULT_CHECKS_BY_ORDER_ID[candidate.id ?? ""] };
+  const board = factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { close, describe, makeDraftUnavailable, resolveArchive, cleanup } = mockArchiveRefresh(order);
   const view = render(
     <LinesBoardSpecHarness path={`${board}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`} queryClient={client} />,
   );
@@ -47,7 +70,7 @@ export async function expectArchiveAfterBoardRefresh() {
     fireEvent.click(popup.getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 
-    archived = true;
+    makeDraftUnavailable();
     await act(async () => {
       await client.invalidateQueries({ queryKey: factoryQueryKeys.workOrdersPagePrefix("org-1", PRIMARY_FACTORY_ID) });
     });
@@ -62,10 +85,7 @@ export async function expectArchiveAfterBoardRefresh() {
     describe.mockClear();
 
     await act(async () => {
-      resolveClose({
-        ...response,
-        data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
-      });
+      resolveArchive();
     });
 
     await waitFor(() => expect(screen.getByTestId("lines-test-location").textContent).toBe(board));
@@ -74,9 +94,6 @@ export async function expectArchiveAfterBoardRefresh() {
     expect(describe).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    close.mockRestore();
-    list.mockRestore();
-    describe.mockRestore();
-    artifacts.mockRestore();
+    cleanup();
   }
 }
