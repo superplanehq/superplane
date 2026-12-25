@@ -21,7 +21,7 @@ const (
 	backlogTriggerName        = "On Task"
 
 	backlogRefinementFilterNodeID = "task-refinement-enabled"
-	backlogRefinementNodeID       = "refine-task"
+	backlogRefinementNodeID       = models.FactoryAppBacklogRefinementID
 )
 
 // ensureBacklogCanvas creates the factory Backlog automation when the factory
