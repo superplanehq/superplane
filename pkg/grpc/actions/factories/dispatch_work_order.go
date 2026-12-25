@@ -3,7 +3,6 @@ package factories
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -262,19 +261,20 @@ func dispatchWorkOrderOnLineTx(
 	}
 	validatePlan := func(steps []models.FactoryLineStep, firstStep int, model, thinkingLevel string, saved bool) error {
 		if !saved {
+			// A new dispatch starts from the first step in the selected stage.
+			stageKey := steps[firstStep].StageKey
+			for firstStep > 0 && stageKey != "" && steps[firstStep-1].StageKey == stageKey {
+				firstStep--
+			}
 			if model != "" {
-				allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
+				ownerID := subscriptionOrderOwnerID(tx, order)
+				allowed, err := lineAcceptsRequestedModel(tx, factory, steps, firstStep, ownerID, model)
 				if err != nil {
 					return err
 				}
-				if !slices.Contains(allowed, model) {
+				if !allowed {
 					return invalidArgument("model is not available on this line")
 				}
-			}
-			// A new dispatch starts from the first step in the selected stage.
-			stageKey := steps[firstStep].StageKey
-			for firstStep > 0 && steps[firstStep-1].StageKey == stageKey {
-				firstStep--
 			}
 		}
 		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
