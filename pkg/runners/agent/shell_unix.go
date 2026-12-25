@@ -57,27 +57,6 @@ func runHostShellDirectiveList(ctx context.Context, maxOut int, workDir string, 
 	return runShellPTYSession(ctx, maxOut, cmd, directives, live, resultHostPath)
 }
 
-type cappedShellWriter struct {
-	buf *bytes.Buffer
-	max int
-}
-
-func (w *cappedShellWriter) Write(p []byte) (int, error) {
-	if w.max <= 0 {
-		return w.buf.Write(p)
-	}
-	if w.buf.Len() >= w.max {
-		return len(p), nil
-	}
-	room := w.max - w.buf.Len()
-	if len(p) <= room {
-		return w.buf.Write(p)
-	}
-	_, _ = w.buf.Write(p[:room])
-	_, _ = w.buf.WriteString("\n…(truncated)\n")
-	return len(p), nil
-}
-
 func writeDirectiveBundle(tmpRoot, workDir string, directives []shellDirective) (metaPath string, err error) {
 	var meta strings.Builder
 	writeLiveLogNowMsHelper(&meta)
@@ -170,14 +149,7 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 		max = 512 * 1024
 	}
 	var buf bytes.Buffer
-	w := &cappedShellWriter{buf: &buf, max: max}
-	if live != nil {
-		cmd.Stdout = io.MultiWriter(w, live)
-		cmd.Stderr = io.MultiWriter(w, live)
-	} else {
-		cmd.Stdout = w
-		cmd.Stderr = w
-	}
+	captureHostOutput(cmd, &buf, max, live)
 
 	if runErr := cmd.Run(); runErr != nil {
 		outStr := truncateString(buf.String(), max)
@@ -505,7 +477,6 @@ func discardThroughStartMarker(ctx context.Context, sess *shellSession, startMar
 
 func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark string, readerErr <-chan error) (int, error) {
 	re := regexp.MustCompile(`\x01\s*` + regexp.QuoteMeta(endMark) + `\s+(\d+)\r?\n`)
-	streamed := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -521,9 +492,7 @@ func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark strin
 			data := sess.snapshot()
 			loc := re.FindSubmatchIndex(data)
 			if loc != nil {
-				if loc[0] > streamed {
-					sess.appendOut(data[streamed:loc[0]])
-				}
+				sess.appendOut(data[:loc[0]])
 				code, convErr := strconv.Atoi(string(data[loc[2]:loc[3]]))
 				if convErr != nil {
 					return 1, convErr
@@ -531,9 +500,9 @@ func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark strin
 				sess.consumePrefix(loc[1])
 				return code, nil
 			}
-			if safe := len(data) - endMarkerStreamHoldback(data, endMark); safe > streamed {
-				sess.appendOut(data[streamed:safe])
-				streamed = safe
+			if safe := len(data) - endMarkerStreamHoldback(data, endMark); safe > 0 {
+				sess.appendOut(data[:safe])
+				sess.consumePrefix(safe)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -543,33 +512,16 @@ func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark strin
 // endMarkerStreamHoldback returns how many trailing bytes in data might be an incomplete
 // end-marker line and must not be streamed yet (so protocol bytes never leak to live logs).
 func endMarkerStreamHoldback(data []byte, endMark string) int {
-	if len(data) == 0 {
+	// Bash writes SOH, a space, the marker, a space, a status (0-255) and CRLF.
+	// Keep split nonzero statuses until the next read completes the line.
+	start := bytes.LastIndexByte(data, '\x01')
+	if start < 0 {
 		return 0
 	}
-	maxHold := 0
-	for _, tmpl := range endMarkerLineTemplates(endMark) {
-		limit := len(tmpl)
-		if limit > len(data) {
-			limit = len(data)
-		}
-		for i := 1; i <= limit; i++ {
-			if bytes.HasPrefix([]byte(tmpl), data[len(data)-i:]) {
-				if i > maxHold {
-					maxHold = i
-				}
-			}
-		}
+	tail := data[start:]
+	prefix := []byte("\x01 " + endMark + " ")
+	if bytes.HasPrefix(prefix, tail) || (bytes.HasPrefix(tail, prefix) && len(tail) <= len(prefix)+5) {
+		return len(tail)
 	}
-	return maxHold
-}
-
-func endMarkerLineTemplates(endMark string) []string {
-	// Match readThroughEndMarker: \x01\s*endMark\s+\d+\r?\n (and plain endMark fallback).
-	withSOH := "\x01 " + endMark + " 0"
-	plain := endMark + " 0"
-	out := make([]string, 0, 8)
-	for _, base := range []string{withSOH, plain} {
-		out = append(out, base, base+"\r", base+"\n", base+"\r\n")
-	}
-	return out
+	return 0
 }

@@ -244,6 +244,7 @@ func TestEndMarkerStreamHoldback(t *testing.T) {
 		{name: "no marker prefix", data: "hello world\n", want: 0},
 		{name: "partial SOH", data: "out\n\x01", want: 1},
 		{name: "partial marker line", data: "out\n\x01 " + endMark[:8], want: len("\x01 " + endMark[:8])},
+		{name: "partial nonzero exit", data: "out\n\x01 " + endMark + " 13", want: len("\x01 " + endMark + " 13")},
 		{name: "complete marker withheld", data: "out\n" + tmpl, want: len(tmpl)},
 	}
 	for _, tc := range tests {

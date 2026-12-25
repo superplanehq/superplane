@@ -1,0 +1,145 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const cgroupRoot = "/sys/fs/cgroup"
+
+// systemd puts the runner and its log uploader in supervisor. Task processes
+// live in sibling cgroups so a group OOM kill cannot take the runner with it.
+func taskMemoryBudget() (string, uint64, error) {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return "", 0, err
+	}
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "0::/")
+	if !ok || !filepath.IsLocal(path) || filepath.Base(path) != "supervisor" {
+		return "", 0, errors.New("EC2 runner requires a delegated cgroup v2 supervisor subgroup")
+	}
+	parent := filepath.Join(cgroupRoot, filepath.Dir(path))
+	if err := writeControl(parent, "cgroup.subtree_control", "+memory"); err != nil {
+		return "", 0, err
+	}
+
+	var info syscall.Sysinfo_t
+	if err := syscall.Sysinfo(&info); err != nil {
+		return "", 0, err
+	}
+	total := uint64(info.Totalram) * uint64(info.Unit)
+	for dir := parent; ; dir = filepath.Dir(dir) {
+		value, err := os.ReadFile(filepath.Join(dir, "memory.max")) // #nosec G304 -- kernel cgroup path.
+		if dir == cgroupRoot && errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", 0, err
+		}
+		if limit := strings.TrimSpace(string(value)); limit != "max" {
+			n, err := strconv.ParseUint(limit, 10, 64)
+			if err != nil {
+				return "", 0, err
+			}
+			total = min(total, n)
+		}
+		if dir == cgroupRoot {
+			break
+		}
+	}
+	return parent, total * 9 / 10, nil
+}
+
+func writeControl(dir, name, value string) error {
+	return os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600) // #nosec G306 G703 -- kernel cgroup control files.
+}
+
+func (i *TaskIsolation) newTaskMemory() (*os.File, error) {
+	if i.memoryParent == "" || i.memoryLimit == 0 {
+		return nil, errors.New("missing EC2 task memory budget")
+	}
+	dir, err := os.MkdirTemp(i.memoryParent, "task-")
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range map[string]string{
+		"memory.max":       strconv.FormatUint(i.memoryLimit, 10),
+		"memory.oom.group": "1",
+	} {
+		if err := writeControl(dir, name, value); err != nil {
+			_ = os.Remove(dir)
+			return nil, err
+		}
+	}
+	group, err := os.Open(dir) // #nosec G304 -- generated cgroup directory.
+	if err != nil {
+		_ = os.Remove(dir)
+	}
+	return group, err
+}
+
+func attachTaskMemory(cmd *exec.Cmd, group *os.File) {
+	// clone3 places the child in the cgroup before it can run or fork.
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.UseCgroupFD = true
+	cmd.SysProcAttr.CgroupFD = int(group.Fd()) // #nosec G115 -- Linux file descriptors are signed ints.
+}
+
+func removeTaskMemory(group *os.File) {
+	dir := group.Name()
+	_ = group.Close()
+	if err := writeControl(dir, "cgroup.kill", "1"); err != nil {
+		slog.Warn("kill task cgroup", "error", err)
+	}
+	// cgroup.kill sends SIGKILL but the last process may still be exiting.
+	deadline := time.Now().Add(time.Second)
+	for {
+		err := os.Remove(dir)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, syscall.EBUSY) || time.Now().After(deadline) {
+			slog.Warn("remove task cgroup", "error", err)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func memoryCounter(dir, name, prefix string) (uint64, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- generated cgroup directory.
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(data)) {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			return strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("missing %s counter in %s", strings.TrimSpace(prefix), name)
+}
+
+func (s *hostSandbox) memoryResult(taskID string) error {
+	dir := s.memory.Name()
+	kills, err := memoryCounter(dir, "memory.events", "oom_kill ")
+	if err != nil {
+		return err
+	}
+	peak, err := memoryCounter(dir, "memory.peak", "")
+	limit := s.isolation.memoryLimit
+	slog.Info("task memory usage", "task_id", taskID, "peak_bytes", peak, "limit_bytes", limit, "oom_kill", kills)
+	if kills > 0 {
+		return &taskMemoryError{peak: peak, limit: limit}
+	}
+	return err
+}
