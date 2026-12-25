@@ -99,7 +99,11 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 					form := url.Values{"name": {"Invited person"}, "email": {strings.ToUpper(email)}, "password": {"password123"}, "invite_token": {token}}
 					if scenario.allowed && method == "password with SMTP" {
 						code := "654321"
-						_, err := models.CreateAccountMagicCode(email, crypto.HashToken(code), time.Now().Add(time.Hour))
+						db := database.DB(t.Context())
+						locked, err := models.CreateAccountMagicCode(db, email, crypto.HashToken("111111"), time.Now().Add(time.Hour))
+						require.NoError(t, err)
+						require.NoError(t, db.Model(locked).Update("verify_attempts", magicCodeMaxVerifyAttempts).Error)
+						_, err = models.CreateAccountMagicCode(db, email, crypto.HashToken(code), time.Now().Add(time.Hour))
 						require.NoError(t, err)
 						denied := httptest.NewRecorder()
 						request := httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
@@ -109,7 +113,7 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 						require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 						require.Empty(t, cookieValue(denied, "account_token"))
 						require.NotEqual(t, http.StatusSeeOther, denied.Code)
-						form.Set("email_code", "000000")
+						form.Set("email_code", "111111")
 						invalid := httptest.NewRecorder()
 						request = httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
 						request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -123,7 +127,7 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 					handler.handlePasswordSignup(recorder, request)
 				case "magic code":
 					code := "123456"
-					_, err := models.CreateAccountMagicCode(email, crypto.HashToken(code), time.Now().Add(time.Hour))
+					_, err := models.CreateAccountMagicCode(database.DB(t.Context()), email, crypto.HashToken(code), time.Now().Add(time.Hour))
 					require.NoError(t, err)
 					form := url.Values{"email": {strings.ToUpper(email)}, "code": {code}}
 					request := httptest.NewRequest(http.MethodPost, "/auth/magic-code/verify?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
@@ -230,7 +234,7 @@ func TestInvitationPasswordSignupEmailSettings(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "/invitations/"+token, location.Path)
 			if scenario == "closed installation" {
-				count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+				count, err := models.CountRecentMagicCodes(db, email, time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				require.Zero(t, count)
 			}

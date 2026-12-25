@@ -794,7 +794,8 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	count, err := models.CountRecentMagicCodes(email, time.Now().Add(-magicCodeRateWindow))
+	db := database.DB(r.Context())
+	count, err := models.CountRecentMagicCodes(db, email, time.Now().Add(-magicCodeRateWindow))
 	if err != nil {
 		log.Errorf("Failed to count recent magic codes for %s: %v", email, err)
 		successResponse()
@@ -817,14 +818,14 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 	codeHash := crypto.HashToken(code)
 	expiresAt := time.Now().Add(magicCodeTTL)
 
-	_, err = models.CreateAccountMagicCode(email, codeHash, expiresAt)
+	magicCode, err := models.CreateAccountMagicCode(db, email, codeHash, expiresAt)
 	if err != nil {
 		log.Errorf("Failed to store magic code for %s: %v", email, err)
 		successResponse()
 		return
 	}
 
-	magicLinkToken, err := a.generateMagicLinkToken(email, code)
+	magicLinkToken, err := a.generateMagicLinkToken(magicCode, code)
 	if err != nil {
 		log.Errorf("Failed to generate magic link token for %s: %v", email, err)
 		successResponse()
@@ -856,7 +857,7 @@ func (a *Handler) handleMagicCodeVerify(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	email, code, err := a.parseMagicCodeInput(r)
+	credential, err := a.parseMagicCodeInput(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -865,19 +866,16 @@ func (a *Handler) handleMagicCodeVerify(w http.ResponseWriter, r *http.Request) 
 	// 1. Validate the code exists without consuming it. This ensures that
 	//    invalid-code requests always return 401 regardless of account
 	//    existence, preventing email enumeration via differing status codes.
-	magicCode, err := a.findValidCode(email, code)
+	db := database.DB(r.Context())
+	magicCode, err := credential.lookup(db)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			http.Error(w, "Invalid or expired code", http.StatusUnauthorized)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), errorStatusForCodeError(err))
 		return
 	}
 
 	// 2. Check signup policy without creating any records. Only reachable
 	//    with a valid code, so a 403 does not leak account existence.
-	if err := a.checkSignupPolicy(email, r); err != nil {
+	if err := a.checkSignupPolicy(credential.email, r); err != nil {
 		if errors.Is(err, errSignupDisabled) {
 			writeAuthErrorJSON(w, authErrorSignupDisabled)
 			return
@@ -887,13 +885,13 @@ func (a *Handler) handleMagicCodeVerify(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 3. Atomically consume the code.
-	if err := a.consumeCode(magicCode, email); err != nil {
+	if err := credential.consume(db, magicCode); err != nil {
 		http.Error(w, err.Error(), errorStatusForCodeError(err))
 		return
 	}
 
 	// 4. Find or create the account (policy already verified above).
-	account, wasCreated, err := a.findOrCreateAccountForMagicCode(email, r)
+	account, wasCreated, err := a.findOrCreateAccountForMagicCode(credential.email, r)
 	if err != nil {
 		http.Error(w, err.Error(), errorStatusForAccountError(err))
 		return
@@ -902,68 +900,80 @@ func (a *Handler) handleMagicCodeVerify(w http.ResponseWriter, r *http.Request) 
 	a.issueSessionAndRedirect(w, r, account, wasCreated)
 }
 
-func (a *Handler) parseMagicCodeInput(r *http.Request) (string, string, error) {
-	var email, code string
-
-	if magicLinkToken := strings.TrimSpace(r.FormValue("token")); magicLinkToken != "" {
-		var parseErr error
-		email, code, parseErr = a.parseMagicLinkToken(magicLinkToken)
-		if parseErr != nil {
-			log.Warnf("Invalid magic link token: %v", parseErr)
-			return "", "", fmt.Errorf("Invalid or expired link")
-		}
-	} else {
-		email = strings.TrimSpace(r.FormValue("email"))
-		code = strings.TrimSpace(r.FormValue("code"))
-	}
-
-	email = utils.NormalizeEmail(email)
-	code = stripNonDigits(code)
-
-	if email == "" || code == "" {
-		return "", "", fmt.Errorf("Email and code are required")
-	}
-
-	return email, code, nil
+type magicCredential struct {
+	email string
+	code  string
+	link  *magicLinkProof
 }
 
-var errCodeUsed = fmt.Errorf("Invalid or expired code")
+type magicLinkProof struct {
+	recordID  uuid.UUID
+	issuedAt  time.Time
+	expiresAt time.Time
+}
+
+func (a *Handler) parseMagicCodeInput(r *http.Request) (magicCredential, error) {
+	if r.Form.Has("token") {
+		credential, err := a.parseMagicLinkToken(strings.TrimSpace(r.FormValue("token")))
+		if err != nil {
+			log.Warn("Invalid or expired magic link token")
+			return magicCredential{}, fmt.Errorf("Invalid or expired link")
+		}
+		return credential, nil
+	}
+
+	email := utils.NormalizeEmail(r.FormValue("email"))
+	code := stripNonDigits(r.FormValue("code"))
+	if email == "" || code == "" {
+		return magicCredential{}, fmt.Errorf("Email and code are required")
+	}
+	return magicCredential{email: email, code: code}, nil
+}
+
+var errInvalidMagicCode = fmt.Errorf("Invalid or expired code")
 var errDBError = fmt.Errorf("Internal server error")
 
-// findValidCode looks up a valid, unconsumed magic code without marking it
-// as used. On failure it increments the per-code attempt counter.
-func (a *Handler) findValidCode(email, code string) (*models.AccountMagicCode, error) {
-	codeHash := crypto.HashToken(code)
-
-	magicCode, err := models.FindValidAccountMagicCode(email, codeHash, magicCodeMaxVerifyAttempts)
-	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			log.Errorf("Database error during magic code lookup for %s: %v", email, err)
-			return nil, errDBError
-		}
-
-		log.Warnf("Invalid magic code attempt for %s", email)
-		_, incrErr := models.IncrementAndMaybeInvalidateCodes(email, magicCodeMaxVerifyAttempts)
-		if incrErr != nil {
-			log.Errorf("Failed to process verify attempt for %s: %v", email, incrErr)
-		}
-
-		return nil, gorm.ErrRecordNotFound
+// lookup validates the credential without consuming it. Only numeric failures
+// count toward the retry limit.
+func (c magicCredential) lookup(db *gorm.DB) (*models.AccountMagicCode, error) {
+	codeHash := crypto.HashToken(c.code)
+	var record *models.AccountMagicCode
+	var err error
+	if c.link != nil {
+		record, err = models.FindMagicCodeForLink(db, c.email, codeHash, c.link.recordID, c.link.issuedAt)
+	} else {
+		record, err = models.FindValidNumericMagicCode(db, c.email, codeHash, magicCodeMaxVerifyAttempts)
 	}
-
-	return magicCode, nil
+	if err == nil {
+		return record, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Errorf("Database error during magic code lookup for %s: %v", c.email, err)
+		return nil, errDBError
+	}
+	if c.link == nil {
+		log.Warnf("Invalid magic code attempt for %s", c.email)
+		if err := models.RecordFailedNumericAttempt(db, c.email, magicCodeMaxVerifyAttempts); err != nil {
+			log.Errorf("Failed to process verify attempt for %s: %v", c.email, err)
+		}
+	}
+	return nil, errInvalidMagicCode
 }
 
-// consumeCode atomically marks a previously-found code as used.
-func (a *Handler) consumeCode(magicCode *models.AccountMagicCode, email string) error {
-	marked, err := magicCode.MarkUsed()
+func (c magicCredential) consume(db *gorm.DB, record *models.AccountMagicCode) error {
+	var consumed bool
+	var err error
+	if c.link != nil {
+		consumed, err = record.ConsumeLink(db, c.link.expiresAt)
+	} else {
+		consumed, err = record.ConsumeNumeric(db, magicCodeMaxVerifyAttempts)
+	}
 	if err != nil {
-		log.Errorf("Failed to mark magic code as used for %s: %v", email, err)
+		log.Errorf("Failed to consume magic code for %s: %v", c.email, err)
 		return errDBError
 	}
-	if !marked {
-		log.Warnf("Magic code already used (concurrent request) for %s", email)
-		return errCodeUsed
+	if !consumed {
+		return errInvalidMagicCode
 	}
 
 	return nil
@@ -1206,37 +1216,49 @@ func stripNonDigits(s string) string {
 	return result.String()
 }
 
-func (a *Handler) generateMagicLinkToken(email, code string) (string, error) {
+func (a *Handler) generateMagicLinkToken(record *models.AccountMagicCode, code string) (string, error) {
 	now := time.Now()
 	token := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, jwtLib.MapClaims{
-		"email": email,
-		"code":  code,
-		"iat":   now.Unix(),
-		"exp":   now.Add(magicCodeTTL).Unix(),
-		"type":  "magic_link",
+		"email":   record.Email,
+		"code":    code,
+		"iat":     now.Unix(),
+		"exp":     now.Add(magicCodeTTL).Unix(),
+		"type":    "magic_link",
+		"code_id": record.ID.String(),
 	})
 
 	return token.SignedString([]byte(a.jwtSigner.Secret))
 }
 
-func (a *Handler) parseMagicLinkToken(tokenString string) (email string, code string, err error) {
+func (a *Handler) parseMagicLinkToken(tokenString string) (magicCredential, error) {
 	claims, err := a.jwtSigner.ValidateAndGetClaims(tokenString)
 	if err != nil {
-		return "", "", err
+		return magicCredential{}, err
 	}
 
 	tokenType, _ := claims["type"].(string)
 	if tokenType != "magic_link" {
-		return "", "", fmt.Errorf("invalid token type")
+		return magicCredential{}, fmt.Errorf("invalid token type")
 	}
 
-	email, _ = claims["email"].(string)
-	code, _ = claims["code"].(string)
-	if email == "" || code == "" {
-		return "", "", fmt.Errorf("missing claims")
+	email, _ := claims["email"].(string)
+	code, _ := claims["code"].(string)
+	issuedAt, hasIssuedAt := claims["iat"].(float64)
+	expiresAt, hasExpiry := claims["exp"].(float64)
+	now := time.Now().Unix()
+	if email == "" || code == "" || !hasIssuedAt || !hasExpiry || !claims.VerifyIssuedAt(now, true) || !claims.VerifyExpiresAt(now, true) {
+		return magicCredential{}, fmt.Errorf("invalid magic link claims")
 	}
 
-	return email, code, nil
+	proof := &magicLinkProof{issuedAt: time.Unix(int64(issuedAt), 0), expiresAt: time.Unix(int64(expiresAt), 0)}
+	if rawID, hasID := claims["code_id"]; hasID {
+		id, _ := rawID.(string)
+		proof.recordID, err = uuid.Parse(id)
+		if err != nil || proof.recordID == uuid.Nil {
+			return magicCredential{}, fmt.Errorf("invalid magic code ID")
+		}
+	}
+	return magicCredential{email: email, code: code, link: proof}, nil
 }
 
 func (a *Handler) FindOrCreateAccountForProvider(gothUser goth.User) (*models.Account, error) {
@@ -1365,16 +1387,14 @@ func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Req
 		return false
 	}
 
-	magicCode, err := a.findValidCode(email, code)
+	credential := magicCredential{email: email, code: code}
+	db := database.DB(r.Context())
+	magicCode, err := credential.lookup(db)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			http.Error(w, "Invalid or expired code", http.StatusUnauthorized)
-			return false
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), errorStatusForCodeError(err))
 		return false
 	}
-	if err := a.consumeCode(magicCode, email); err != nil {
+	if err := credential.consume(db, magicCode); err != nil {
 		http.Error(w, err.Error(), errorStatusForCodeError(err))
 		return false
 	}
@@ -1382,7 +1402,8 @@ func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Req
 }
 
 func (a *Handler) issueInvitationEmailProof(r *http.Request, email string) error {
-	count, err := models.CountRecentMagicCodes(email, time.Now().Add(-magicCodeRateWindow))
+	db := database.DB(r.Context())
+	count, err := models.CountRecentMagicCodes(db, email, time.Now().Add(-magicCodeRateWindow))
 	if err != nil {
 		return err
 	}
@@ -1394,10 +1415,11 @@ func (a *Handler) issueInvitationEmailProof(r *http.Request, email string) error
 	if err != nil {
 		return err
 	}
-	if _, err := models.CreateAccountMagicCode(email, crypto.HashToken(code), time.Now().Add(magicCodeTTL)); err != nil {
+	magicCode, err := models.CreateAccountMagicCode(db, email, crypto.HashToken(code), time.Now().Add(magicCodeTTL))
+	if err != nil {
 		return err
 	}
-	magicLinkToken, err := a.generateMagicLinkToken(email, code)
+	magicLinkToken, err := a.generateMagicLinkToken(magicCode, code)
 	if err != nil {
 		return err
 	}
