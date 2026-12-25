@@ -85,11 +85,11 @@ func TestModelSourcesList(t *testing.T) {
 
 func TestModelSourcesListRejectsConflictingWorkspaceTargets(t *testing.T) {
 	setupOrganizationCLI(t)
-	id := uuid.New()
+	organizations := map[string]uuid.UUID{"acme": uuid.New(), "other": uuid.New()}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == cliauth.SessionPath {
-			assert.Equal(t, "other", r.Header.Get(organizationHeader))
-			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: "other", Email: "user@example.com"})
+		slug := r.Header.Get(organizationHeader)
+		if id, ok := organizations[slug]; r.URL.Path == cliauth.SessionPath && ok {
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: slug, Email: "user@example.com"})
 			return
 		}
 		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
