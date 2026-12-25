@@ -182,6 +182,9 @@ func TestPublicGitHubAppSetupRedirectsWithoutReconciling(t *testing.T) {
 		RequesterID:  42,
 		RequestedAt:  time.Now(),
 	}}))
+	installation, err := models.FindVCSProviderInstallation(db, models.ProviderGitHub, githubAppSetupInstallationID)
+	require.NoError(t, err)
+	require.NoError(t, installation.RecordRequestApproval(db, time.Now().Add(time.Minute)))
 	t.Run("stored approval opens the confirmation page without a session", func(t *testing.T) {
 		assertRedirect(t, "install", "", "", "/github/approved")
 	})

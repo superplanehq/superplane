@@ -150,7 +150,7 @@ func selectLinkedAccount(
 	return &pb.SelectVCSProviderOnboardingIdentityResponse{}, nil
 }
 
-func StartVCSProviderInstallation(ctx context.Context, provider, factory string) (*pb.StartVCSProviderInstallationResponse, error) {
+func StartVCSProviderInstallation(ctx context.Context, provider, factory, attempt string) (*pb.StartVCSProviderInstallationResponse, error) {
 	provider, err := supportedVCSProvider(provider)
 	if err != nil {
 		return nil, err
@@ -165,7 +165,14 @@ func StartVCSProviderInstallation(ctx context.Context, provider, factory string)
 			return nil, grpcerrors.InvalidArgument(err, "invalid workspace id")
 		}
 	}
-	return startGitHubInstallation(ctx, githubcommon.HostedAppInstallTarget{FactoryID: factoryID})
+	var attemptID uuid.UUID
+	if attempt != "" {
+		attemptID, err = uuid.Parse(attempt)
+		if err != nil || attemptID == uuid.Nil || factoryID == uuid.Nil {
+			return nil, grpcerrors.InvalidArgument(err, "invalid GitHub setup attempt id")
+		}
+	}
+	return startGitHubInstallation(ctx, githubcommon.HostedAppInstallTarget{FactoryID: factoryID, AttemptID: attemptID})
 }
 
 func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.StartVCSProviderInstallationResponse, error) {

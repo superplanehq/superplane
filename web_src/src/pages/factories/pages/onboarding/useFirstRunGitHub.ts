@@ -78,19 +78,19 @@ export function useFirstRunGitHub(args: {
   const appOnly = connection.appConfigured && !connection.accountConnectionRequired;
   const installScope = { accountId, factoryId, githubUserId: appOnly ? null : connection.identity?.userId };
   const [searchParams, setSearchParams] = useSearchParams();
-  const installReturned = searchParams.get(GITHUB_INSTALL_RETURN_PARAM) === "1";
+  const returnedAttempt = searchParams.get(GITHUB_INSTALL_RETURN_PARAM) ?? undefined;
   const checkingGitHub = useGitHubInstallReturn(
     installScope,
     githubAccessKeys(connection.onboarding.data),
     connection.onboarding.refetch,
-    installReturned,
+    returnedAttempt,
   );
   useEffect(() => {
-    if (!installReturned || !accountId || !factoryId) return;
+    if (!returnedAttempt || !accountId || !factoryId) return;
     const next = new URLSearchParams(searchParams);
     next.delete(GITHUB_INSTALL_RETURN_PARAM);
     setSearchParams(next, { replace: true });
-  }, [installReturned, accountId, factoryId, searchParams, setSearchParams]);
+  }, [returnedAttempt, accountId, factoryId, searchParams, setSearchParams]);
   return {
     connection,
     githubReady: connection.accountConnectionRequired ? Boolean(connection.identity) : connection.appConfigured,

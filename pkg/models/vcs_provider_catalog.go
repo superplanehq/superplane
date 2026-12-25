@@ -13,16 +13,17 @@ import (
 )
 
 type VCSProviderInstallation struct {
-	Provider            string `gorm:"primaryKey"`
-	InstallationID      int64  `gorm:"primaryKey"`
-	AccountID           *int64
-	AccountLogin        string
-	AccountType         string
-	HTMLURL             string `gorm:"column:html_url"`
-	RepositorySelection string
-	SuspendedAt         *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	Provider             string `gorm:"primaryKey"`
+	InstallationID       int64  `gorm:"primaryKey"`
+	AccountID            *int64
+	AccountLogin         string
+	AccountType          string
+	HTMLURL              string `gorm:"column:html_url"`
+	RepositorySelection  string
+	SuspendedAt          *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	RequestApprovedUntil *time.Time
 }
 
 func (VCSProviderInstallation) TableName() string {
@@ -245,6 +246,15 @@ func FindVCSProviderInstallation(tx *gorm.DB, provider string, installationID in
 		return nil, err
 	}
 	return &installation, nil
+}
+
+// RecordRequestApproval preserves confirmation evidence when the pending request is removed.
+func (i *VCSProviderInstallation) RecordRequestApproval(tx *gorm.DB, until time.Time) error {
+	requested, err := HasVCSProviderInstallRequestForAccount(tx, i.Provider, i.AccountID, i.AccountLogin)
+	if err != nil || !requested {
+		return err
+	}
+	return tx.Model(i).Where("request_approved_until IS NULL").UpdateColumn("request_approved_until", until).Error
 }
 
 func DeleteVCSProviderInstallation(tx *gorm.DB, provider string, installationID int64) error {
@@ -1141,9 +1151,8 @@ func ReplaceVCSProviderInstallRequests(tx *gorm.DB, provider string, requests []
 	})
 }
 
-// GitHub keeps an approved request in its list for a short time after the
-// installation exists. The row stays, so the setup callback can still tell
-// that an admin approved it, but the account no longer waits for approval.
+// GitHub can still list an approved request after the installation exists.
+// Do not show it as pending.
 const vcsProviderInstallRequestNotInstalled = `NOT EXISTS (
 	SELECT 1
 	FROM vcs_provider_installations AS installation

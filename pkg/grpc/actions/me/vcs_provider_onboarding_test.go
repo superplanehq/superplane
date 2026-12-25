@@ -216,7 +216,7 @@ func TestStartVCSProviderInstallationSignsOrganizationState(t *testing.T) {
 		models.NewAccountLinkedAccount(r.Account.ID, models.ProviderGitHub, "101", "octocat", "", ""),
 	))
 
-	response, err := StartVCSProviderInstallation(ctx, models.ProviderGitHub, "")
+	response, err := StartVCSProviderInstallation(ctx, models.ProviderGitHub, "", "")
 	require.NoError(t, err)
 	installURL, err := url.Parse(response.Url)
 	require.NoError(t, err)
@@ -259,7 +259,7 @@ func TestStartBitbucketInstallationReturnsDistributionLink(t *testing.T) {
 		models.NewAccountLinkedAccount(r.Account.ID, models.ProviderBitbucket, "11111111-1111-1111-1111-111111111111", "ada-bb", "", ""),
 	))
 
-	response, err := StartVCSProviderInstallation(ctx, models.ProviderBitbucket, "")
+	response, err := StartVCSProviderInstallation(ctx, models.ProviderBitbucket, "", "")
 	require.NoError(t, err)
 	assert.Equal(t, "https://developer.atlassian.com/console/install/example", response.GetUrl())
 	assert.NotContains(t, response.GetUrl(), "state=")
@@ -387,7 +387,7 @@ func TestStartGitHubInstallationWithoutAccountConnection(t *testing.T) {
 	saveInstallationGitHubApp(t)
 	ctx := notificationSettingsContext(r.User.String(), r.Organization.ID.String())
 
-	response, err := StartVCSProviderInstallation(ctx, models.ProviderGitHub, "")
+	response, err := StartVCSProviderInstallation(ctx, models.ProviderGitHub, "", "")
 	require.NoError(t, err)
 	installURL, err := url.Parse(response.GetUrl())
 	require.NoError(t, err)

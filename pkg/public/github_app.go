@@ -27,27 +27,37 @@ import (
 const (
 	githubInstallApprovedPath         = "/github/approved"
 	githubInstallRequestRefreshWindow = 2 * time.Minute
+	githubInstallApprovalWindow       = 10 * time.Minute
+	githubInstallApprovalWait         = 3 * time.Second
+	githubInstallApprovalPoll         = 250 * time.Millisecond
 )
 
 var requestGitHubAppInstallRequestRefresh = func(ctx context.Context, until time.Time) error {
 	return models.RequestVCSProviderInstallRequestRefresh(database.DB(ctx), models.ProviderGitHub, until)
 }
 
-func hasStoredGitHubAppInstallationRequest(ctx context.Context, installationID int64) (bool, error) {
-	db := database.DB(ctx)
-	installation, err := models.FindVCSProviderInstallation(db, models.ProviderGitHub, installationID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
+func waitForGitHubInstallApproval(ctx context.Context, installationID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, githubInstallApprovalWait)
+	defer cancel()
+	ticker := time.NewTicker(githubInstallApprovalPoll)
+	defer ticker.Stop()
+	for {
+		installation, err := models.FindVCSProviderInstallation(database.DB(ctx), models.ProviderGitHub, installationID)
+		if err == nil {
+			return installation.RequestApprovedUntil != nil && time.Now().Before(*installation.RequestApprovedUntil), nil
+		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, fmt.Errorf("find GitHub App installation %d: %w", installationID, err)
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-ticker.C:
+		}
 	}
-	if err != nil {
-		return false, fmt.Errorf("find GitHub App installation %d: %w", installationID, err)
-	}
-	return models.HasVCSProviderInstallRequestForAccount(
-		db,
-		models.ProviderGitHub,
-		installation.AccountID,
-		installation.AccountLogin,
-	)
 }
 
 // HandleGitHubAppSetup handles GitHub's setup redirect. State can select a
@@ -70,7 +80,7 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 		redirectPath := s.githubAppSetupRedirect(r, state)
 		if action == "install" && state == "" {
 			// The browser can return before the webhook stores the installation.
-			requested, requestErr := hasStoredGitHubAppInstallationRequest(r.Context(), installationID)
+			requested, requestErr := waitForGitHubInstallApproval(r.Context(), installationID)
 			if requestErr != nil {
 				log.WithError(requestErr).WithField("installation_id", installationID).Warn(
 					"failed to identify GitHub App installation request",
@@ -100,11 +110,11 @@ func (s *Server) githubAppSetupRedirect(r *http.Request, state string) string {
 			)
 			return "/"
 		}
-		if path == "/" {
+		if path == "/" || target.AttemptID == uuid.Nil {
 			return path
 		}
 		// Resume the browser's pending attempt without identifying an installation.
-		return path + "&githubInstallReturned=1"
+		return path + "&githubInstallReturned=" + target.AttemptID.String()
 	}
 
 	account, ok := middleware.AccountFromRequest(r, s.jwt)
@@ -360,6 +370,9 @@ func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installation
 				installation.AccountID,
 				installation.AccountLogin,
 			)
+		}
+		if err := installation.RecordRequestApproval(tx, time.Now().Add(githubInstallApprovalWindow)); err != nil {
+			return err
 		}
 		repositories := githubRepositoryModels(installationID, event.Repositories)
 		if err := models.ReplaceVCSProviderRepositories(tx, models.ProviderGitHub, installationID, repositories); err != nil {

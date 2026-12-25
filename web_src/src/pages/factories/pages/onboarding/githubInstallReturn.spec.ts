@@ -25,15 +25,15 @@ describe("useGitHubInstallReturn", () => {
   });
 
   it("ends the wait after a signed return when new access arrives", () => {
-    markGitHubInstallStarted(scope, ["installation:101"]);
+    const attemptId = markGitHubInstallStarted(scope, ["installation:101"]);
     const refetch = vi.fn();
     const { result, rerender } = renderHook(
       ({ keys, returned }) => useGitHubInstallReturn(scope, keys, refetch, returned),
-      { initialProps: { keys: ["installation:101"], returned: true } },
+      { initialProps: { keys: ["installation:101"], returned: attemptId } },
     );
     expect(result.current).toBe(true);
 
-    rerender({ keys: ["installation:101", "repository:201"], returned: false });
+    rerender({ keys: ["installation:101", "repository:201"], returned: undefined });
 
     expect(result.current).toBe(false);
     const again = renderHook(() => useGitHubInstallReturn(scope, ["installation:101", "repository:201"], refetch));
@@ -56,11 +56,11 @@ describe("useGitHubInstallReturn", () => {
   it("keeps waiting after a signed return and stops when the attempt expires", () => {
     vi.useFakeTimers();
     const refetch = vi.fn();
-    markGitHubInstallStarted(scope, []);
+    const attemptId = markGitHubInstallStarted(scope, []);
     const original = renderHook(() => useGitHubInstallReturn(scope, [], refetch));
     act(() => vi.advanceTimersByTime(7_000));
     expect(original.result.current).toBe(false);
-    const returned = renderHook(() => useGitHubInstallReturn(scope, [], refetch, true));
+    const returned = renderHook(() => useGitHubInstallReturn(scope, [], refetch, attemptId));
     act(() => {
       window.dispatchEvent(new StorageEvent("storage", { storageArea: localStorage }));
     });
@@ -80,13 +80,13 @@ describe("useGitHubInstallReturn", () => {
   });
 
   it("does not check for another person or workspace", () => {
-    markGitHubInstallStarted(scope, []);
+    const attemptId = markGitHubInstallStarted(scope, []);
 
     const otherPerson = renderHook(() =>
-      useGitHubInstallReturn({ ...scope, accountId: "account-2" }, [], vi.fn(), true),
+      useGitHubInstallReturn({ ...scope, accountId: "account-2" }, [], vi.fn(), attemptId),
     );
     const otherWorkspace = renderHook(() =>
-      useGitHubInstallReturn({ ...scope, factoryId: "factory-2" }, [], vi.fn(), true),
+      useGitHubInstallReturn({ ...scope, factoryId: "factory-2" }, [], vi.fn(), attemptId),
     );
 
     expect(otherPerson.result.current).toBe(false);
@@ -97,30 +97,53 @@ describe("useGitHubInstallReturn", () => {
     vi.useFakeTimers();
     const otherIdentity = { ...scope, githubUserId: "202" };
     const refetch = vi.fn();
-    markGitHubInstallStarted(scope, []);
+    const attemptId = markGitHubInstallStarted(scope, []);
     const { result, rerender } = renderHook(
       ({ selected, keys, returned }) => useGitHubInstallReturn(selected, keys, refetch, returned),
-      { initialProps: { selected: scope, keys: [] as string[], returned: true } },
+      { initialProps: { selected: scope, keys: [] as string[], returned: attemptId } },
     );
     expect(result.current).toBe(true);
 
-    rerender({ selected: otherIdentity, keys: ["repository:202"], returned: false });
+    rerender({ selected: otherIdentity, keys: ["repository:202"], returned: undefined });
     expect(result.current).toBe(false);
     act(() => vi.advanceTimersByTime(7_000));
     expect(refetch).not.toHaveBeenCalled();
 
-    rerender({ selected: scope, keys: [], returned: false });
+    rerender({ selected: scope, keys: [], returned: undefined });
     expect(result.current).toBe(true);
     act(() => vi.advanceTimersByTime(3_000));
     expect(refetch).toHaveBeenCalled();
   });
 
   it("does not check after the GitHub launch fails", () => {
-    markGitHubInstallStarted(scope, []);
-    clearGitHubInstallStarted(scope);
+    const attemptId = markGitHubInstallStarted(scope, []);
+    clearGitHubInstallStarted(scope, attemptId);
 
     const { result } = renderHook(() => useGitHubInstallReturn(scope, [], vi.fn()));
 
+    expect(result.current).toBe(false);
+  });
+
+  it("starts each identity's long wait only when its own attempt returns", () => {
+    vi.useFakeTimers();
+    const otherIdentity = { ...scope, githubUserId: "202" };
+    const refetch = vi.fn();
+    const firstAttempt = markGitHubInstallStarted(scope, ["repository:101"]);
+    const secondAttempt = markGitHubInstallStarted(otherIdentity, ["repository:202"]);
+    const { result, rerender } = renderHook(
+      ({ selected, keys, returned }) => useGitHubInstallReturn(selected, keys, refetch, returned),
+      { initialProps: { selected: otherIdentity, keys: ["repository:202"], returned: firstAttempt } },
+    );
+
+    act(() => vi.advanceTimersByTime(7_000));
+    expect(result.current).toBe(false);
+    rerender({ selected: scope, keys: ["repository:101"], returned: undefined });
+    expect(result.current).toBe(true);
+
+    act(() => vi.advanceTimersByTime(120_000));
+    rerender({ selected: otherIdentity, keys: ["repository:202"], returned: secondAttempt });
+    expect(result.current).toBe(true);
+    rerender({ selected: otherIdentity, keys: ["repository:202", "repository:203"], returned: undefined });
     expect(result.current).toBe(false);
   });
 });

@@ -55,12 +55,12 @@ export function useGitHubOnboarding(
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: githubOnboardingKey(organizationId) });
   const startInstallation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (attemptId?: string) => {
       const response = await meStartVcsProviderInstallation(
         withOrganizationHeader({
           organizationId,
           path: { provider: githubProvider },
-          body: { factoryId: options.factoryId },
+          body: { factoryId: options.factoryId, attemptId },
         }),
       );
       if (!response.data?.url) throw new Error("GitHub did not return an installation URL");

@@ -206,6 +206,7 @@ type HostedAppInstallTarget struct {
 	OrganizationID uuid.UUID
 	FactoryID      uuid.UUID
 	OnboardingID   uuid.UUID
+	AttemptID      uuid.UUID
 }
 
 func SignHostedAppInstallState(secret string, target HostedAppInstallTarget) (string, error) {
@@ -226,6 +227,9 @@ func SignHostedAppInstallState(secret string, target HostedAppInstallTarget) (st
 	}
 	if target.OnboardingID != uuid.Nil {
 		claims["onboarding"] = target.OnboardingID.String()
+	}
+	if target.AttemptID != uuid.Nil {
+		claims["attempt"] = target.AttemptID.String()
 	}
 	token, err := jwt.NewSigner(secret).GenerateWithClaims(hostedAppInstallStateTTL, claims)
 	if err != nil {
@@ -266,7 +270,11 @@ func VerifyHostedAppInstallState(secret, state string) (HostedAppInstallTarget, 
 	if err != nil {
 		return HostedAppInstallTarget{}, err
 	}
-	return HostedAppInstallTarget{OrganizationID: organizationID, FactoryID: factoryID, OnboardingID: onboardingID}, nil
+	attemptID, err := parseInstallTargetID(claims, "attempt")
+	if err != nil {
+		return HostedAppInstallTarget{}, err
+	}
+	return HostedAppInstallTarget{OrganizationID: organizationID, FactoryID: factoryID, OnboardingID: onboardingID, AttemptID: attemptID}, nil
 }
 
 func parseInstallTargetID(claims map[string]any, key string) (uuid.UUID, error) {

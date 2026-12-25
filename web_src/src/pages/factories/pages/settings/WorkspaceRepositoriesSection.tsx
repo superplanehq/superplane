@@ -432,7 +432,7 @@ function useGrantVcsAccess(organizationId: string, bitbucket: boolean) {
     setGranting(true);
     const popup = openGitHubWindow();
     try {
-      navigateGitHubWindow(popup, await startInstallation.mutateAsync());
+      navigateGitHubWindow(popup, await startInstallation.mutateAsync(undefined));
     } catch (error) {
       popup?.close();
       showErrorToast(getApiErrorMessage(error, AGENT_RESOURCES_COPY.crossRepoGrantFailed(target)));
