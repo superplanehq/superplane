@@ -11,7 +11,7 @@ import (
 
 const (
 	APIVersion                = "v1"
-	OrganizationSelectionHint = "Run superplane organizations list to see your organizations, then superplane context <organization>."
+	OrganizationSelectionHint = "Run superplane organizations list to see your organizations. Pass --org or run superplane organizations set <organization>."
 )
 
 // OrganizationDomainType returns the authorization domain type used for all
@@ -97,4 +97,8 @@ func ResolveAppID(ctx CommandContext, appID string) (string, error) {
 // BindAutomationFlag registers --automation.
 func BindAutomationFlag(cmd *cobra.Command, dest *string, usage string) {
 	cmd.Flags().StringVar(dest, "automation", "", usage)
+}
+
+func BindWorkspaceFlag(cmd *cobra.Command, dest *string) {
+	cmd.Flags().StringVarP(dest, "workspace", "W", "", "workspace key, ID, [HOST/]ORG/WORKSPACE, or workspace URL")
 }

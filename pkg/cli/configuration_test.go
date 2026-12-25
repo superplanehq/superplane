@@ -317,10 +317,8 @@ func TestEnvironmentContextOverridesConfiguredContext(t *testing.T) {
 	t.Setenv(EnvToken, "agent-token")
 
 	require.NoError(t, ValidateEnvironmentContext())
-	require.Equal(t, "https://agent.superplane.com", GetAPIURL())
-	require.Equal(t, "agent-token", GetAPIToken())
-
-	context, ok := GetEnvironmentContext()
+	context, ok, err := credentialForHost("")
+	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, "https://agent.superplane.com", context.URL)
 	require.Equal(t, "agent-token", context.APIToken)

@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewCommand_Hierarchy(t *testing.T) {
-	root := NewCommand(core.BindOptions{}, InitOptions{})
+	root := NewCommand(core.BindOptions{}, InitOptions{}, nil)
 
 	listCmd, _, err := root.Find([]string{"list"})
 	require.NoError(t, err)
@@ -29,6 +29,6 @@ func TestNewCommand_Hierarchy(t *testing.T) {
 }
 
 func TestNewCommand_Aliases(t *testing.T) {
-	root := NewCommand(core.BindOptions{}, InitOptions{})
+	root := NewCommand(core.BindOptions{}, InitOptions{}, nil)
 	assert.Contains(t, root.Aliases, "workspaces")
 }
