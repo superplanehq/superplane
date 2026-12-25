@@ -2,9 +2,7 @@ package core
 
 import (
 	"context"
-	"errors"
 	"os"
-	"strings"
 
 	"github.com/mattn/go-isatty"
 	log "github.com/sirupsen/logrus"
@@ -17,13 +15,14 @@ type Command interface {
 }
 
 type CommandContext struct {
-	Context  context.Context
-	Cmd      *cobra.Command
-	Args     []string
-	Logger   *log.Entry
-	API      *openapi_client.APIClient
-	Renderer Renderer
-	Config   ConfigContext
+	Context   context.Context
+	Cmd       *cobra.Command
+	Args      []string
+	Logger    *log.Entry
+	API       *openapi_client.APIClient
+	Renderer  Renderer
+	Config    ConfigContext
+	Workspace string // Command or environment workspace, without its host and organization.
 }
 
 /*
@@ -48,10 +47,10 @@ func (c CommandContext) IsInteractive() bool {
 }
 
 type BindOptions struct {
+	Configure           func(*CommandContext) error
 	NewAPIClient        func() *openapi_client.APIClient
 	NewConfigContext    func() ConfigContext
 	DefaultOutputFormat func() string
-	ResolveOrganization func(context.Context, string) (*openapi_client.APIClient, ConfigContext, error)
 }
 
 func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (CommandContext, error) {
@@ -83,35 +82,22 @@ func NewCommandContext(cmd *cobra.Command, args []string, options BindOptions) (
 		Renderer: renderer,
 	}
 
-	if options.ResolveOrganization != nil {
-		org, err := cmd.Flags().GetString("org")
-		if err != nil {
-			return CommandContext{}, err
-		}
-		if cmd.Flags().Changed("org") && strings.TrimSpace(org) == "" {
-			return CommandContext{}, errors.New("pass an organization slug or ID with --org")
-		}
-		commandContext.API, commandContext.Config, err = options.ResolveOrganization(ctx, org)
-		if err != nil {
-			return CommandContext{}, FormatCommandError(err)
-		}
-		return commandContext, nil
-	}
-
 	if options.NewAPIClient != nil {
 		commandContext.API = options.NewAPIClient()
 	}
 	if options.NewConfigContext != nil {
 		commandContext.Config = options.NewConfigContext()
 	}
+	if options.Configure != nil {
+		if err := options.Configure(&commandContext); err != nil {
+			return CommandContext{}, FormatCommandError(err)
+		}
+	}
 
 	return commandContext, nil
 }
 
 func Bind(cmd *cobra.Command, command Command, options BindOptions) {
-	if options.ResolveOrganization != nil {
-		cmd.Flags().String("org", "", "organization slug or ID (overrides SUPERPLANE_ORG and saved context)")
-	}
 	cmd.RunE = func(cobraCmd *cobra.Command, args []string) error {
 		ctx, err := NewCommandContext(cobraCmd, args, options)
 		if err != nil {

@@ -19,7 +19,7 @@ const customTemplate = "custom-verification"
 type workspaceAutomationScope struct{ workspace string }
 
 func (s *workspaceAutomationScope) bind(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&s.workspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(cmd, &s.workspace)
 }
 
 func fetchWorkspaceAutomations(ctx core.CommandContext, workspaceID string) ([]openapi_client.FactoryAutomation, error) {

@@ -5,7 +5,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
-func NewCommand(options core.BindOptions, setup InitOptions) *cobra.Command {
+func NewCommand(options core.BindOptions, setup InitOptions, listWorkspaces func(*core.CommandContext) ([]ListedWorkspace, bool, error)) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "workspace",
 		Short:   "Manage workspaces",
@@ -15,7 +15,7 @@ func NewCommand(options core.BindOptions, setup InitOptions) *cobra.Command {
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List workspaces",
-		Long: `List workspaces in the current organization.
+		Long: `List workspaces in the selected organization or all organizations on the current host.
 
 The KEY column is the workspace key used by --workspace and other commands.
 
@@ -23,9 +23,13 @@ Example:
   superplane workspaces list`,
 		Args: cobra.NoArgs,
 	}
-	list := &listCommand{}
+	list := &listCommand{list: listWorkspaces}
+	listOptions := options
+	if listWorkspaces != nil {
+		listOptions.Configure = nil
+	}
 	listCmd.Flags().BoolVar(&list.full, "full", false, "show workspace IDs in text output")
-	core.Bind(listCmd, list, options)
+	core.Bind(listCmd, list, listOptions)
 
 	var describeWorkspace string
 	describeCmd := &cobra.Command{
@@ -42,7 +46,7 @@ Examples:
   superplane workspaces describe --workspace super`,
 		Args: cobra.MaximumNArgs(1),
 	}
-	describeCmd.Flags().StringVar(&describeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(describeCmd, &describeWorkspace)
 	describe := &describeCommand{
 		workspace: &describeWorkspace,
 	}
@@ -58,7 +62,9 @@ Pass a workspace key or UUID, or run with no args in an interactive terminal
 to pick from a list. Non-interactive with no args prints the active workspace id.`,
 		Args: cobra.MaximumNArgs(1),
 	}
-	core.Bind(activeCmd, &activeCommand{}, options)
+	active := &activeCommand{}
+	core.BindWorkspaceFlag(activeCmd, &active.workspace)
+	core.Bind(activeCmd, active, options)
 
 	root.AddCommand(newTemplatesCommand(options), newRepositoriesCommand(options))
 	root.AddCommand(newInitCommand(setup))

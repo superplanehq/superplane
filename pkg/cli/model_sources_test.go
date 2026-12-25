@@ -20,17 +20,19 @@ func TestModelSourcesList(t *testing.T) {
 		`{"id":"cursor-subscription","displayName":"Grok Build","connectionStatus":"connected","workspaceCreation":"ineligible","reason":"Select a task owner in the browser."},` +
 		`{"id":"openai","displayName":"OpenAI","connectionStatus":"unknown","workspaceCreation":"unknown"}]}`
 	for _, tc := range []struct {
-		name, format, env, flag, wantOrg string
+		name, format, env, flag, workspace, wantOrg string
 	}{
 		{name: "saved", format: "text", wantOrg: "saved"},
 		{name: "environment", format: "json", env: "other", wantOrg: "other"},
 		{name: "explicit overrides environment", format: "json", env: "other", flag: "explicit", wantOrg: "explicit"},
 		{name: "explicit without saved organization", format: "json", flag: "explicit", wantOrg: "explicit"},
+		{name: "qualified workspace selects organization only", format: "json", workspace: "other/DEMO", wantOrg: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
-			t.Setenv("SUPERPLANE_ORG", tc.env)
+			t.Setenv(envOrg, tc.env)
+			t.Setenv(envWorkspace, "unrelated/DEMO")
 			ids := map[string]uuid.UUID{"saved": uuid.New(), "other": uuid.New(), "explicit": uuid.New()}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -40,7 +42,7 @@ func TestModelSourcesList(t *testing.T) {
 					assert.NotEqual(t, "saved", tc.wantOrg)
 					assert.Equal(t, tc.wantOrg, r.Header.Get(organizationHeader))
 					id := ids[tc.wantOrg]
-					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, Email: "user@example.com"})
+					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: tc.wantOrg, Email: "user@example.com"})
 				case "/api/v1/model-sources":
 					assert.Equal(t, ids[tc.wantOrg].String(), r.Header.Get(organizationHeader))
 					assert.Empty(t, r.URL.RawQuery)
@@ -62,6 +64,9 @@ func TestModelSourcesList(t *testing.T) {
 			if tc.flag != "" {
 				args = append(args, "--org", tc.flag)
 			}
+			if tc.workspace != "" {
+				args = append(args, "-W", tc.workspace)
+			}
 			output, err := executeOrganizationCLI(t, args...)
 			require.NoError(t, err)
 			after, err := os.ReadFile(cfgFile)
@@ -78,11 +83,23 @@ func TestModelSourcesList(t *testing.T) {
 	}
 }
 
-func TestModelSourcesListRejectsWorkspaceTargets(t *testing.T) {
+func TestModelSourcesListRejectsConflictingWorkspaceTargets(t *testing.T) {
 	setupOrganizationCLI(t)
+	id := uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cliauth.SessionPath {
+			assert.Equal(t, "other", r.Header.Get(organizationHeader))
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: "other", Email: "user@example.com"})
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com"})
 	for _, flag := range []string{"-W", "--workspace"} {
 		_, err := executeOrganizationCLI(t, "model-sources", "list", "--org", "acme", flag, "other/DEMO")
-		require.ErrorContains(t, err, "unknown")
+		require.ErrorContains(t, err, "--org conflicts with the workspace organization")
 	}
 }
 
@@ -95,6 +112,10 @@ func TestModelSourcesListKeepsAPITokenBoundToItsOrganization(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"user": map[string]string{"organizationId": id}})
 			return
 		}
+		if r.URL.Path == "/api/v1/organizations/"+id {
+			_, _ = w.Write([]byte(`{"organization":{"metadata":{"slug":"acme"}}}`))
+			return
+		}
 		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 		http.NotFound(w, r)
 	}))
@@ -102,5 +123,5 @@ func TestModelSourcesListKeepsAPITokenBoundToItsOrganization(t *testing.T) {
 	t.Setenv(EnvURL, server.URL)
 	t.Setenv(EnvToken, "test-api-token")
 	_, err := executeOrganizationCLI(t, "model-sources", "list", "--org", uuid.NewString())
-	require.ErrorContains(t, err, "conflicts with the organization of the API token")
+	require.ErrorContains(t, err, "API token does not belong")
 }
