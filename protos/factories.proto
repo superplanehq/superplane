@@ -1743,6 +1743,9 @@ message FactoryCustomAutomation {
     optional bool only_org_members = 6;
     // Latest skipped membership check. Set in responses only.
     string org_membership_warning = 7;
+    repeated string repositories = 8;
+    // Set true to select all workspace repositories. Omission preserves the saved selection on update.
+    optional bool all_repositories = 9;
   }
 
   message Settings {

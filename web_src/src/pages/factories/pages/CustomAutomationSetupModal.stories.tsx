@@ -26,14 +26,27 @@ function customAutomationHandlers({
   runsState = "ready",
   sourceDelay = 0,
   javascript = false,
+  prOpenedRepositories,
 }: {
   empty?: boolean;
   automatic?: boolean;
   runsState?: "ready" | "loading" | "error";
   sourceDelay?: number;
   javascript?: boolean;
+  prOpenedRepositories?: "available" | "removed" | "error";
 } = {}) {
   return [
+    http.get(`/api/v1/factories/${factoryHistoryStoryFactory}/agent-resources`, () => {
+      if (prOpenedRepositories === "error") return new HttpResponse(null, { status: 503 });
+      return HttpResponse.json({
+        resources: [
+          { repository: "acme/app", enabled: true, access: "write" },
+          ...(prOpenedRepositories === "available"
+            ? [{ repository: "acme/imports", enabled: true, access: "write" }]
+            : []),
+        ],
+      });
+    }),
     http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/integrations`, () =>
       HttpResponse.json({
         integrations: ["github", "jira"].map((provider) => ({
@@ -58,7 +71,7 @@ apiVersion: v2
 kind: Automation
 name: Deploy preview
 triggers:
-  - uses: manual
+${prOpenedRepositories ? "  - uses: pull_request_opened\n    config:\n      repositories: [acme/imports]" : "  - uses: manual"}
 steps:
   - name: Run checks
     bash: npm --prefix repo test
@@ -163,6 +176,18 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const SavedConfiguration: Story = { args: {} };
+export const PROpenedRepositories: Story = {
+  args: { yamlEnabled: true },
+  parameters: { msw: { handlers: customAutomationHandlers({ prOpenedRepositories: "available" }) } },
+};
+export const PROpenedRepositoryRemoved: Story = {
+  args: { yamlEnabled: true },
+  parameters: { msw: { handlers: customAutomationHandlers({ prOpenedRepositories: "removed" }) } },
+};
+export const PROpenedRepositoryLookupFailed: Story = {
+  args: { yamlEnabled: true },
+  parameters: { msw: { handlers: customAutomationHandlers({ prOpenedRepositories: "error" }) } },
+};
 export const GitHubManaged: Story = {
   args: { yamlEnabled: true, yamlManaged: true },
   play: async ({ canvasElement }) => {
