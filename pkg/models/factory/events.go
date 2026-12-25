@@ -263,8 +263,9 @@ type LineRef struct {
 }
 
 type AppRef struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name,omitempty"`
+	ID           uuid.UUID `json:"id"`
+	Name         string    `json:"name,omitempty"`
+	IntakeSource string    `json:"intakeSource,omitempty"`
 }
 
 type RunRef struct {
