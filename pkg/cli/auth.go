@@ -515,6 +515,7 @@ func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, pat
 		}
 		body = bytes.NewReader(request)
 	}
+	// #nosec G704 -- The CLI uses the selected, validated installation URL and internal endpoint paths.
 	req, err := http.NewRequestWithContext(ctx, method, client.baseURL+path, body)
 	if err != nil {
 		return err
@@ -529,6 +530,7 @@ func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, pat
 		req.Header.Set(name, value)
 	}
 
+	// #nosec G704 -- The CLI sends credentials to the selected installation and disables redirects.
 	response, err := client.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("could not reach the SuperPlane installation: %w", err)
