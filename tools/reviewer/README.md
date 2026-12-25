@@ -67,11 +67,14 @@ After 10 consecutive automatic fixes, RoboRev still reports findings.
 A commit without the review batch trailer resets the limit. Forks and
 reviews with only repeated findings do not start automatic fixes.
 
-The next RoboRev review checks each open thread from the previous batch
-against the published fix. RoboRev must explain the fix and cite a new
-line in the part of the patch that changes the reported code. The
-automation checks the patch and the current pull request before it
-resolves the thread. It leaves human comments, threads with replies,
+RoboRev checks open threads from the current series of automatic fixes.
+It receives the patch for each batch and can verify a fix in another
+file. It must cite an added line from the corresponding fix and explain
+why the change addresses the finding. Later reviews can verify earlier
+fixes if the cited code remains in the pull request.
+
+The automation checks the latest pull request and thread before it
+resolves a finding. It leaves human comments, threads with replies,
 and uncertain findings open. A clean review alone does not resolve a
 thread.
 
