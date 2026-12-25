@@ -1,7 +1,6 @@
 package public
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -132,41 +132,61 @@ func Test__GitHubAppSetup_installRequestWithoutSessionReturnsToApp(t *testing.T)
 
 	assert.Equal(t, http.StatusFound, rec.Code)
 	assert.Equal(t, "/", rec.Header().Get("Location"))
+	assertNoGitHubAppInstallationReconciliation(t)
 }
 
-func Test__GitHubAppSetup_ownerApprovedWithoutSession(t *testing.T) {
+func TestPublicGitHubAppSetupRedirectsWithoutReconciling(t *testing.T) {
 	r := support.Setup(t)
-	server, _, _ := setupTestServer(r, t)
-	previousHasInstallationRequest := hasGitHubAppInstallationRequest
-	hasGitHubAppInstallationRequest = func(context.Context, int64) (bool, error) { return true, nil }
-	t.Cleanup(func() { hasGitHubAppInstallationRequest = previousHasInstallationRequest })
+	server, _, token := setupTestServer(r, t)
+	rejectGitHubAppSetupLookups(t)
+	invalidState, err := githubcommon.SignWorkspaceInstallState("wrong-secret", r.Organization.ID, uuid.New())
+	require.NoError(t, err)
 
-	req := httptest.NewRequest(
-		http.MethodGet,
-		server.BasePath+"/github/app/setup?installation_id=159131070&setup_action=install",
-		nil,
-	)
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	assertRedirect := func(t *testing.T, action, state, session, redirect string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, githubAppSetupRequest(action, state, session))
+		assert.Equal(t, http.StatusFound, rec.Code)
+		assert.Equal(t, redirect, rec.Header().Get("Location"))
+		assertNoGitHubAppInstallationReconciliation(t)
+	}
 
-	assert.Equal(t, http.StatusFound, rec.Code)
-	assert.Equal(t, "/github/approved", rec.Header().Get("Location"))
-}
+	for _, action := range []string{"install", "update"} {
+		t.Run(action+" without state or a catalog match", func(t *testing.T) {
+			assertRedirect(t, action, "", "", "/")
+		})
+		t.Run(action+" with invalid state", func(t *testing.T) {
+			assertRedirect(t, action, invalidState, "", "/")
+		})
+	}
 
-func Test__GitHubAppSetup_updateWithoutSessionReturnsToApp(t *testing.T) {
-	r := support.Setup(t)
-	server, _, _ := setupTestServer(r, t)
+	db := database.DB(t.Context())
+	accountID := int64(301)
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+		Provider:       models.ProviderGitHub,
+		InstallationID: githubAppSetupInstallationID,
+		AccountID:      &accountID,
+		AccountLogin:   "acme",
+	}))
+	t.Run("installation without a stored request returns home", func(t *testing.T) {
+		assertRedirect(t, "install", "", "", "/")
+	})
 
-	req := httptest.NewRequest(
-		http.MethodGet,
-		server.BasePath+"/github/app/setup?installation_id=159131070&setup_action=update",
-		nil,
-	)
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusFound, rec.Code)
-	assert.Equal(t, "/", rec.Header().Get("Location"))
+	require.NoError(t, models.ReplaceVCSProviderInstallRequests(db, models.ProviderGitHub, []models.VCSProviderInstallRequest{{
+		RequestID:    101,
+		AccountID:    &accountID,
+		AccountLogin: "acme",
+		RequesterID:  42,
+		RequestedAt:  time.Now(),
+	}}))
+	t.Run("stored approval opens the confirmation page without a session", func(t *testing.T) {
+		assertRedirect(t, "install", "", "", "/github/approved")
+	})
+	t.Run("stored approval opens the confirmation page with a session", func(t *testing.T) {
+		_, err := models.CreateFactory(db, r.Organization.ID, "Payments", "", "PAY")
+		require.NoError(t, err)
+		assertRedirect(t, "install", "", token, "/github/approved")
+	})
 }
 
 func Test__GetAccount(t *testing.T) {
