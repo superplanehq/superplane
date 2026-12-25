@@ -116,6 +116,13 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("update", state, token), setupPath)
 	})
 
+	t.Run("invalid state does not resume an install attempt", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		server.HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", state+"tampered", token))
+		assert.Equal(t, http.StatusFound, recorder.Code)
+		assert.Equal(t, "/", recorder.Header().Get("Location"))
+	})
+
 	t.Run("install without state opens the signed-in workspace", func(t *testing.T) {
 		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", "", token), setupPath)
 	})
@@ -197,6 +204,11 @@ func assertGitHubAppSetupRedirect(t *testing.T, server *Server, request *http.Re
 	require.NoError(t, err)
 	assert.Equal(t, setupPath, location.Path)
 	assert.Equal(t, "repo", location.Query().Get("step"))
+	if request.URL.Query().Has("state") {
+		assert.Equal(t, "1", location.Query().Get("githubInstallReturned"))
+		return
+	}
+	assert.False(t, location.Query().Has("githubInstallReturned"))
 }
 
 func assertNoGitHubAppInstallationReconciliation(t *testing.T) {

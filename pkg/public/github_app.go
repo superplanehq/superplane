@@ -103,7 +103,11 @@ func (s *Server) githubAppSetupRedirect(r *http.Request, state string) string {
 			)
 			return "/"
 		}
-		return path
+		if path == "/" {
+			return path
+		}
+		// Resume the browser's pending attempt without identifying an installation.
+		return path + "&githubInstallReturned=1"
 	}
 
 	account, ok := middleware.AccountFromRequest(r, s.jwt)
