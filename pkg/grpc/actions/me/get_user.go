@@ -34,6 +34,11 @@ func GetUser(ctx context.Context, authService authorization.Authorization, inclu
 		return nil, err
 	}
 
+	organization, err := models.FindOrganizationByIDInTransaction(database.DB(ctx), orgID)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to load user organization")
+	}
+
 	tokenCount, err := models.CountUserAPITokens(database.DB(ctx), user.ID)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to count personal tokens")
@@ -49,6 +54,7 @@ func GetUser(ctx context.Context, authService authorization.Authorization, inclu
 		Name:                           user.Name,
 		Email:                          user.GetEmail(),
 		OrganizationId:                 orgID,
+		OrganizationSlug:               organization.Slug,
 		CreatedAt:                      timestamppb.New(user.CreatedAt),
 		HasToken:                       tokenCount > 0,
 		Permissions:                    []*pbAuth.Permission{},

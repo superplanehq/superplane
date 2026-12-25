@@ -398,6 +398,25 @@ func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
 	require.Equal(t, orgID, <-headers)
 }
 
+func TestWhoamiFallsBackOnlyForSavedOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	accountID, formerOrgID := uuid.NewString(), uuid.NewString()
+	server := cliSessionServer(t, accountID, uuid.NewString(), uuid.NewString(), nil)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: formerOrgID})
+
+	output, err := executeOrganizationCLI(t, "whoami", "--org", formerOrgID, "-o", "json")
+	require.ErrorContains(t, err, "not a member")
+	require.Empty(t, output)
+
+	output, err = executeOrganizationCLI(t, "whoami", "-o", "json")
+	require.NoError(t, err)
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal([]byte(output), &identity))
+	require.Equal(t, accountID, identity["id"])
+	require.NotContains(t, identity, "organizationId")
+}
+
 func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) {
 	setupViper(t)
 	t.Setenv(EnvURL, "")

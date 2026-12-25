@@ -53,6 +53,9 @@ func workspaceCommandArgs(ctx core.CommandContext, target string) string {
 	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
 		args += " --credential-id " + quoteShellArgument(strings.TrimSpace(id))
 	}
+	if path, _ := ctx.Cmd.Flags().GetString("config"); ctx.Cmd.Flags().Changed("config") && path != "" {
+		args += " --config " + quoteShellArgument(path)
+	}
 	return args
 }
 

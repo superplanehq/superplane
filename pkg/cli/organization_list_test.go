@@ -140,6 +140,7 @@ func TestOrganizationsList(t *testing.T) {
 
 func executeOrganizationCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	previousConfigFile := cfgFile
 	var output bytes.Buffer
 	RootCmd.SetOut(&output)
 	RootCmd.SetArgs(args)
@@ -149,6 +150,8 @@ func executeOrganizationCLI(t *testing.T, args ...string) (string, error) {
 		require.NoError(t, RootCmd.PersistentFlags().Set("output", ""))
 	})
 	err := RootCmd.Execute()
+	cfgFile = previousConfigFile
+	RootCmd.PersistentFlags().Lookup("config").Changed = false
 	for _, name := range []string{"output", "hostname", "org", "credential-id"} {
 		flag := RootCmd.PersistentFlags().Lookup(name)
 		require.NoError(t, flag.Value.Set(flag.DefValue))
