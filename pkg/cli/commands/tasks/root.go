@@ -13,12 +13,25 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 
 Commands that take --task use $` + TaskIDEnv + ` when --task is empty.
 SuperPlane sets ` + TaskIDEnv + ` in each task run.`,
+		Example: `Plan and start a draft in a workspace with Planning configured:
+  superplane tasks message --task SP-42 --message "Write and publish the plan" --wait -o json
+  superplane tasks questions --task SP-42 -o json
+  superplane tasks answer --task SP-42 --survey SURVEY_ID --answer "Option A" -o json
+  superplane tasks history --task SP-42 -o json
+  superplane tasks artifacts list --task SP-42 -o json
+  superplane tasks artifacts get --task SP-42 --id PLAN_ARTIFACT_ID
+  superplane tasks models --task SP-42 -o json
+  superplane tasks dispatch --task SP-42 --model MODEL_ID -o json
+
+Answer questions only when survey is not null. Check for open questions again and read
+the published plan before dispatch. A reply alone does not confirm publication.`,
 		Aliases: []string{"task"},
 	}
 
 	var (
 		taskListWorkspace  string
 		taskListUser       string
+		taskListAssignee   string
 		taskListStates     []string
 		taskListResults    []string
 		taskListUnassigned bool
@@ -35,6 +48,8 @@ from "superplane workspace active" is used.
 
 --user accepts a user UUID or email. It returns tasks that user created
 or is assigned to.
+--assignee accepts a user UUID, email, or me. It returns assigned tasks only.
+Do not combine --assignee with --user or --unassigned.
 --state and --result accept the proto enum tokens (e.g. STATE_OPEN,
 RESULT_COMPLETED) or short case-insensitive names (open, draft, closed /
 completed, rejected, failed).
@@ -43,12 +58,13 @@ By default, only open tasks are shown. Pass --state all to see
 draft, open, and closed tasks.
 
 The list shows the first 100 matching tasks.
-Use --user, --state, --result, or --unassigned to narrow the list.
+Use --user, --assignee, --state, --result, or --unassigned to narrow the list.
 Pass --all to show every matching task.
 
 Examples:
   superplane tasks list --workspace super --state open
   superplane tasks list --user alice@example.com --result failed
+  superplane tasks list --assignee me
   superplane tasks list --unassigned
   superplane tasks list --state all
   superplane tasks list --all`,
@@ -56,13 +72,17 @@ Examples:
 	}
 	taskListCmd.Flags().StringVar(&taskListWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	taskListCmd.Flags().StringVar(&taskListUser, "user", "", "filter by user UUID or email (creator or assignee)")
+	taskListCmd.Flags().StringVar(&taskListAssignee, "assignee", "", "filter by assignee UUID, email, or me")
 	taskListCmd.Flags().StringSliceVar(&taskListStates, "state", nil, "filter by task state (repeatable, e.g. open or STATE_OPEN); defaults to open when omitted; pass 'all' to include every state")
 	taskListCmd.Flags().StringSliceVar(&taskListResults, "result", nil, "filter by task result (repeatable, e.g. completed or RESULT_COMPLETED)")
 	taskListCmd.Flags().BoolVar(&taskListUnassigned, "unassigned", false, "only show tasks with no assignees")
 	taskListCmd.Flags().BoolVar(&taskListAll, "all", false, "show every matching task")
+	taskListCmd.MarkFlagsMutuallyExclusive("assignee", "user")
+	taskListCmd.MarkFlagsMutuallyExclusive("assignee", "unassigned")
 	list := &taskListCommand{
 		workspace:  &taskListWorkspace,
 		user:       &taskListUser,
+		assignee:   &taskListAssignee,
 		states:     &taskListStates,
 		results:    &taskListResults,
 		unassigned: &taskListUnassigned,
@@ -149,30 +169,40 @@ Examples:
 		taskDispatchWorkspace string
 		taskDispatchTaskID    string
 		taskDispatchLine      string
+		taskDispatchModel     string
 	)
 
 	taskDispatchCmd := &cobra.Command{
 		Use:   "dispatch",
-		Short: "Dispatch a task to a workspace line",
-		Long: `Dispatch a task to a workspace line, starting its execution.
+		Short: "Start a task or resume its pending handoff",
+		Long: `Start a task or resume its pending handoff.
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID
-(for example 1823 or SUPER-1823). --line is the target workspace line's name.
+(for example 1823 or SUPER-1823).
 
 A draft task moves to the open state on its first dispatch.
+Use --line to select a line in a workspace with more than one line.
+Omit --line to use the workspace's only line or the saved handoff line.
+Use tasks models with the same task and line to find selectable AI model IDs.
+Omit --model for Auto.
+For planned tasks, check tasks questions for open questions and read the plan
+with tasks artifacts list/get before dispatching.
 
-Example:
-  superplane tasks dispatch --workspace super --task 1823 --line build`,
+Examples:
+  superplane tasks dispatch --task 1934
+  superplane tasks dispatch --task 1934 --model MODEL_ID`,
 		Args: cobra.NoArgs,
 	}
 	taskDispatchCmd.Flags().StringVar(&taskDispatchWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDispatchCmd, &taskDispatchTaskID)
-	taskDispatchCmd.Flags().StringVar(&taskDispatchLine, "line", "", "workspace line name (required)")
+	taskDispatchCmd.Flags().StringVar(&taskDispatchLine, "line", "", taskLineFlagHelp)
+	taskDispatchCmd.Flags().StringVar(&taskDispatchModel, "model", "", "model ID from tasks models (default: Auto)")
 	core.Bind(taskDispatchCmd, &taskDispatchCommand{
 		workspace: &taskDispatchWorkspace,
 		taskID:    &taskDispatchTaskID,
 		line:      &taskDispatchLine,
+		model:     &taskDispatchModel,
 	}, options)
 
 	var (
@@ -454,6 +484,8 @@ Example:
 	root.AddCommand(taskDescribeCmd)
 	root.AddCommand(taskCreateCmd)
 	root.AddCommand(taskDispatchCmd)
+	root.AddCommand(newTaskModelsCommand(options))
+	root.AddCommand(newPlanningCommands(options)...)
 	root.AddCommand(taskAssignCmd)
 	root.AddCommand(newTaskLabelsCommand(options))
 	root.AddCommand(taskSuggestCmd)

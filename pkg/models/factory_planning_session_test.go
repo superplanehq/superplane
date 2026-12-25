@@ -1,6 +1,7 @@
 package models
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -184,6 +185,37 @@ func TestFactoryPlanningSession_ProposeSurveyAndSendClearsIt(t *testing.T) {
 	assert.Equal(t, "Priority: High\nScope: skipped", session.Wait().Text)
 }
 
+func TestPlanningSurveyHistoryMigrationPreservesAnsweredSurvey(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	session := startTestPlanningSession(t, "plan-survey-history")
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+
+	surveyID := uuid.New()
+	survey := `{"questions":[{"prompt":"Which API?","options":["REST"]}]}`
+	require.NoError(t, tx.Exec(`
+		UPDATE factory_planning_sessions SET survey_id = ?, survey = ?::jsonb, updated_at = ? WHERE id = ?
+	`, surveyID, survey, time.Now().Add(-time.Minute), session.ID).Error)
+	migration, err := os.ReadFile("../../db/migrations/20261225143646_backfill-planning-survey-history.up.sql")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, tx.Exec(string(migration)).Error)
+	}
+	answerID, err := session.StoreSurveyAnswer(tx, "REST", uuid.Nil, &surveyID)
+	require.NoError(t, err)
+	assert.Nil(t, session.SurveyID)
+
+	history, err := session.ListConversation(tx)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	assert.Equal(t, surveyID, history[0].ID)
+	assert.Equal(t, PlanningSessionMessageRoleSurvey, history[0].Role)
+	assert.JSONEq(t, survey, history[0].Text)
+	assert.Equal(t, answerID, history[1].ID)
+	assert.Equal(t, &surveyID, history[1].InReplyToMessageID)
+}
+
 func TestFactoryPlanningSession_ProposeSurveyRejectsEmptyQuestions(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	session := startTestPlanningSession(t, "plan-survey-empty")
@@ -328,6 +360,44 @@ func TestEndPlanningSessionForFinishedRun_AlreadyEnded(t *testing.T) {
 func TestEndPlanningSessionForFinishedRun_NoSession(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	require.NoError(t, EndPlanningSessionForFinishedRun(database.DB(t.Context()), uuid.New(), CanvasRunResultFailed))
+}
+
+func TestAnalysisRewindAdvancesAfterAnUnansweredRetry(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	session := startTestPlanningSession(t, "plan-retry-queue")
+	first, err := session.StoreUserMessage(db, "Check the entire repository.", uuid.Nil)
+	require.NoError(t, err)
+	require.NoError(t, session.BeginWait(db))
+	_, err = session.ConsumeWait(db)
+	require.NoError(t, err)
+
+	restart := func() {
+		t.Helper()
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, EndPlanningSessionForFinishedRun(tx, *session.CanvasRunID, CanvasRunResultFailed))
+			require.NoError(t, session.lockAndReload(tx))
+			require.NoError(t, session.DetachAgentRun(tx))
+			require.NoError(t, session.Reopen(tx))
+			run, err := CreateCanvasRunInTransaction(tx, *session.CanvasID, "start", CanvasRunStateStarted, "")
+			require.NoError(t, err)
+			return session.StartAnalysisRewind(tx, run.ID)
+		}))
+	}
+	restart()
+	require.Equal(t, &first, session.TurnMessageID)
+	second, err := session.StoreUserMessage(db, "Focus on the refund handler.", uuid.Nil)
+	require.NoError(t, err)
+
+	restart()
+	require.Equal(t, &second, session.TurnMessageID)
+	text, err := AnalysisContinuationText(db, session)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Focus on the refund handler.")
+	history, err := session.ListConversation(db)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	assert.Equal(t, first, history[0].ID)
 }
 
 func TestFactoryPlanningSession_ListStaleOpenPlanningSessions(t *testing.T) {
