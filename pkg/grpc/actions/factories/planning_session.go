@@ -151,6 +151,10 @@ func sendPlanningSessionMessage(
 		if surveyID != nil && (session.SurveyID == nil || session.SurveyID.String() != *surveyID) {
 			return grpcerrors.FailedPrecondition(nil, "The survey is no longer open. Read the planning session for current questions.")
 		}
+		var answeredSurveyID *uuid.UUID
+		if interaction == "survey_answer" {
+			answeredSurveyID = session.SurveyID
+		}
 		restartAnalysis := session.NeedsAnalysisRestart(tx)
 		if restartAnalysis {
 			if err := session.DetachAgentRun(tx); err != nil {
@@ -160,7 +164,12 @@ func sendPlanningSessionMessage(
 				return err
 			}
 		}
-		if messageID, err = session.StoreUserMessage(tx, req.GetText(), userID); err != nil {
+		if interaction == "survey_answer" {
+			messageID, err = session.StoreSurveyAnswer(tx, req.GetText(), userID, answeredSurveyID)
+		} else {
+			messageID, err = session.StoreUserMessage(tx, req.GetText(), userID)
+		}
+		if err != nil {
 			return err
 		}
 		firstRefinement = isFirstPlanningUserMessage(tx, session.ID)
@@ -490,8 +499,12 @@ func serializePlanningSurvey(session *models.FactoryPlanningSession) *pb.Plannin
 	if session.SurveyID == nil || len(survey.Questions) == 0 {
 		return nil
 	}
+	return serializeSurvey(*session.SurveyID, survey)
+}
+
+func serializeSurvey(id uuid.UUID, survey models.PlanningSessionSurvey) *pb.PlanningSessionSurvey {
 	out := &pb.PlanningSessionSurvey{
-		Id:        session.SurveyID.String(),
+		Id:        id.String(),
 		Questions: planningSessionSurveyQuestions(survey),
 	}
 	if survey.InReplyToMessageID != nil {

@@ -19,7 +19,7 @@ import (
 const (
 	taskTestUUID    = "4be0aa06-9bbc-4d34-8579-e2368588ddc0"
 	taskTestPath    = "/api/v1/factories/WORK"
-	taskTestLookup  = taskTestPath + "/work-orders/" + taskTestUUID + "/planning-session"
+	taskTestLookup  = taskTestPath + "/orders/" + taskTestUUID + "/conversation"
 	taskTestSession = taskTestPath + "/planning-sessions/session-1"
 	pendingHandoff  = `{"code":9,"message":"Use Start to resume this pending handoff.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PENDING_HANDOFF","domain":"superplane.com"}]}`
 	staleAgent      = `{"id":"old","role":"agent","text":"Old reply"}`
@@ -34,15 +34,12 @@ func TestTaskPlanningMessageWaitsForNewOutput(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + taskTestPath + "/orders/WORK-42":
-			_, _ = fmt.Fprintf(w, `{"order":{"id":%q}}`, taskTestUUID)
-		case "GET " + taskTestLookup:
+		case "GET " + taskTestPath + "/orders/WORK-42/conversation":
 			if lookups.Add(1) == 1 {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = fmt.Fprint(w, `{"code":5,"message":"planning session not found"}`)
+				_, _ = fmt.Fprint(w, `{"awaitingPlanningSession":true}`)
 				return
 			}
-			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","messages":[%s],"survey":%s}}`, staleAgent, oldSurvey)
+			_, _ = fmt.Fprintf(w, `{"planningSessionId":"session-1","survey":%s}`, oldSurvey)
 		case "POST " + taskTestSession + "/messages":
 			posts.Add(1)
 			var body map[string]string
@@ -78,36 +75,49 @@ func TestTaskPlanningMessageWaitsForNewOutput(t *testing.T) {
 	assert.Equal(t, "B", session.Survey.GetQuestions()[0].GetRecommendedOption())
 }
 
-func TestTaskPlanningSessionDistinguishesMissingSessionFromNoQuestions(t *testing.T) {
+func TestTaskConversationReadsAndMessagesWithoutPlanning(t *testing.T) {
+	const missing = taskTestPath + "/orders/WORK-404/conversation"
+	const forbidden = taskTestPath + "/orders/WORK-403/conversation"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestLookup:
-			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","state":"ended","messages":[%s]}}`, staleAgent)
-		case "POST " + taskTestSession + "/messages":
-			_, _ = fmt.Fprintf(w, `{"messageId":"posted","session":{"id":"session-1","state":"running","messages":[%s,%s]}}`, staleAgent, acceptedUser)
-		case "GET " + taskTestPath + "/work-orders/4be0aa06-9bbc-4d34-8579-e2368588ddc1/planning-session":
+			_, _ = fmt.Fprint(w, `{}`)
+		case "POST " + taskTestPath + "/orders/" + taskTestUUID + "/comments":
+			var body map[string]string
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "Keep the existing configuration.", body["body"])
+			_, _ = fmt.Fprint(w, `{"comment":{"id":"comment-1","body":"Keep the existing configuration."}}`)
+		case "GET " + missing:
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = fmt.Fprint(w, `{"message":"planning session not found"}`)
+			_, _ = fmt.Fprint(w, `{"message":"task not found"}`)
+		case "GET " + forbidden:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"message":"task read permission required"}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)
-	output, err := runTaskJSON(t, server.URL, "session", "--task", taskTestUUID)
+	output, err := runTaskJSON(t, server.URL, "questions", "--task", taskTestUUID)
 	require.NoError(t, err)
-	var result map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(output, &result))
-	assert.JSONEq(t, `null`, string(result["survey"]))
-	assert.JSONEq(t, `"ended"`, string(result["state"]))
-	output, err = runTaskJSON(t, server.URL, "message", "--task", taskTestUUID, "--message", "Write the plan")
+	assert.JSONEq(t, `{"survey":null}`, string(output))
+	output, err = runTaskJSON(t, server.URL, "questions", "--task", taskTestUUID, "-o", "text")
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(output, &result))
-	assert.JSONEq(t, fmt.Sprintf(`[%s,%s]`, staleAgent, acceptedUser), string(result["messages"]))
-	output, err = runTaskJSON(t, server.URL, "session", "--task", "4be0aa06-9bbc-4d34-8579-e2368588ddc1")
-	require.ErrorContains(t, err, "no planning session is attached")
-	assert.Empty(t, output)
+	assert.Contains(t, string(output), "No open questions.")
+	output, err = runTaskJSON(t, server.URL, "history", "--task", taskTestUUID)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"history":[]}`, string(output))
+	output, err = runTaskJSON(t, server.URL, "message", "--task", taskTestUUID, "--message", "Keep the existing configuration.")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"comment-1","body":"Keep the existing configuration."}`, string(output))
+	for _, command := range []string{"questions", "history"} {
+		_, err := runTaskJSON(t, server.URL, command, "--task", "WORK-404")
+		require.ErrorContains(t, err, "task not found")
+		_, err = runTaskJSON(t, server.URL, command, "--task", "WORK-403")
+		require.ErrorContains(t, err, "task read permission required")
+	}
 }
 
 func TestTaskPlanningAnswerUsesCurrentSurveyAndQuestionOrder(t *testing.T) {
@@ -116,7 +126,11 @@ func TestTaskPlanningAnswerUsesCurrentSurveyAndQuestionOrder(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestLookup:
-			_, _ = fmt.Fprintf(w, `{"session":{"id":"session-1","survey":%s}}`, newSurvey)
+			if r.URL.Query().Get("includeHistory") == "true" {
+				_, _ = fmt.Fprintf(w, `{"history":[{"id":"new-survey","role":"survey","survey":%s},%s]}`, newSurvey, acceptedUser)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"planningSessionId":"session-1","survey":%s}`, newSurvey)
 		case "POST " + taskTestSession + "/survey-answer":
 			posts.Add(1)
 			var body map[string]string
@@ -129,6 +143,9 @@ func TestTaskPlanningAnswerUsesCurrentSurveyAndQuestionOrder(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
+	questions, err := runTaskJSON(t, server.URL, "questions", "--task", taskTestUUID)
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`{"survey":%s}`, newSurvey), string(questions))
 	for _, input := range [][]string{
 		{"--survey", "old-survey", "--answer", "A", "--answer", ""},
 		{"--survey", "new-survey", "--answer", "A"},
@@ -143,6 +160,9 @@ func TestTaskPlanningAnswerUsesCurrentSurveyAndQuestionOrder(t *testing.T) {
 	require.NoError(t, json.Unmarshal(output, &result))
 	assert.JSONEq(t, `null`, string(result["survey"]))
 	assert.EqualValues(t, 1, posts.Load())
+	output, err = runTaskJSON(t, server.URL, "history", "--task", taskTestUUID)
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`{"history":[{"id":"new-survey","role":"survey","survey":%s},%s]}`, newSurvey, acceptedUser), string(output))
 }
 
 func TestTaskPlanningReportsAcceptedMessageWhenWaitFails(t *testing.T) {
@@ -150,7 +170,7 @@ func TestTaskPlanningReportsAcceptedMessageWhenWaitFails(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestLookup:
-			_, _ = fmt.Fprint(w, `{"session":{"id":"session-1"}}`)
+			_, _ = fmt.Fprint(w, `{"planningSessionId":"session-1"}`)
 		case "POST " + taskTestSession + "/messages":
 			_, _ = fmt.Fprintf(w, `{"messageId":"posted","session":{"id":"session-1","canvasRunId":"run-1","runnerState":"failed","messages":[%s]}}`, acceptedUser)
 		case "GET " + taskTestPath + "/stage-runs/run-1":
@@ -162,7 +182,7 @@ func TestTaskPlanningReportsAcceptedMessageWhenWaitFails(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	output, err := runTaskJSON(t, server.URL, "message", "--task", taskTestUUID, "--message", "Write the plan", "--wait")
-	require.ErrorContains(t, err, "message accepted; inspect it with superplane tasks session")
+	require.ErrorContains(t, err, "message accepted; inspect it with superplane tasks history")
 	assert.ErrorContains(t, err, "planning stage run run-1: failed")
 	assert.Empty(t, output)
 }
@@ -175,7 +195,7 @@ func TestTaskPlanningWaitAcceptsPlanPublicationFromItsTurn(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + taskTestLookup:
-			_, _ = fmt.Fprint(w, `{"session":{"id":"session-1"}}`)
+			_, _ = fmt.Fprint(w, `{"planningSessionId":"session-1"}`)
 		case "POST " + taskTestSession + "/messages":
 			_, _ = fmt.Fprintf(w, `{"messageId":"posted","session":{"id":"session-1","messages":[%s,%s]}}`, acceptedUser, earlierPlan)
 		case "GET " + taskTestSession:

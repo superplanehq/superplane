@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+const PlanningSessionMessageRoleSurvey = "survey"
 
 type PlanningSessionMessage struct {
 	ID                 uuid.UUID
@@ -45,6 +48,14 @@ func CountPlanningSessionUserMessages(tx *gorm.DB, sessionID uuid.UUID) (int64, 
 }
 
 func ListPlanningSessionMessages(tx *gorm.DB, sessionID uuid.UUID) ([]PlanningSessionMessage, error) {
+	return listPlanningSessionMessages(tx.Where("role <> ?", PlanningSessionMessageRoleSurvey), sessionID)
+}
+
+func (s *FactoryPlanningSession) ListConversation(tx *gorm.DB) ([]PlanningSessionMessage, error) {
+	return listPlanningSessionMessages(tx, s.ID)
+}
+
+func listPlanningSessionMessages(tx *gorm.DB, sessionID uuid.UUID) ([]PlanningSessionMessage, error) {
 	var messages []PlanningSessionMessage
 	err := tx.Where("session_id = ?", sessionID).Order("created_at ASC, id ASC").Find(&messages).Error
 	return messages, err
@@ -63,6 +74,18 @@ func (s *FactoryPlanningSession) ProposeSurvey(tx *gorm.DB, survey PlanningSessi
 		s.SurveyID = &id
 		normalized.InReplyToMessageID = s.TurnMessageID
 		s.Survey = datatypes.NewJSONType(normalized)
+		if s.IsAnalysisSession() {
+			body, err := json.Marshal(normalized)
+			if err != nil {
+				return err
+			}
+			if err := inner.Create(&PlanningSessionMessage{
+				ID: id, SessionID: s.ID, Role: PlanningSessionMessageRoleSurvey, Text: string(body),
+				Delivered: true, InReplyToMessageID: s.TurnMessageID, CreatedAt: time.Now(),
+			}).Error; err != nil {
+				return err
+			}
+		}
 		return s.saveSurvey(inner)
 	})
 }
@@ -73,6 +96,14 @@ func (s *FactoryPlanningSession) SendUserMessage(tx *gorm.DB, text string, userI
 }
 
 func (s *FactoryPlanningSession) StoreUserMessage(tx *gorm.DB, text string, userID uuid.UUID) (uuid.UUID, error) {
+	return s.storeUserMessage(tx, text, userID, nil)
+}
+
+func (s *FactoryPlanningSession) StoreSurveyAnswer(tx *gorm.DB, text string, userID uuid.UUID, surveyID *uuid.UUID) (uuid.UUID, error) {
+	return s.storeUserMessage(tx, text, userID, surveyID)
+}
+
+func (s *FactoryPlanningSession) storeUserMessage(tx *gorm.DB, text string, userID uuid.UUID, replyTo *uuid.UUID) (uuid.UUID, error) {
 	messageID := uuid.New()
 	err := tx.Transaction(func(inner *gorm.DB) error {
 		if err := s.lockAndReload(inner); err != nil {
@@ -86,11 +117,12 @@ func (s *FactoryPlanningSession) StoreUserMessage(tx *gorm.DB, text string, user
 			return fmt.Errorf("%w: message is required", ErrFactoryPlanningSessionInvalid)
 		}
 		message := PlanningSessionMessage{
-			ID:        messageID,
-			SessionID: s.ID,
-			Role:      PlanningSessionMessageRoleUser,
-			Text:      body,
-			CreatedAt: time.Now(),
+			ID:                 messageID,
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRoleUser,
+			Text:               body,
+			CreatedAt:          time.Now(),
+			InReplyToMessageID: replyTo,
 		}
 		if userID != uuid.Nil {
 			message.UserID = &userID
@@ -200,7 +232,7 @@ func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) erro
 	// The follow-up loop can exit successfully after an unanswered turn fails.
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
-		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan})
+		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
 	return tx.Model(&PlanningSessionMessage{}).
 		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
 		Where("NOT EXISTS (?)", output).

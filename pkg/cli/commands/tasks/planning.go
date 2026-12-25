@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
@@ -37,40 +35,44 @@ type planningTask struct {
 }
 
 func newPlanningCommands(options core.BindOptions) []*cobra.Command {
-	session := &taskSessionCommand{}
+	questions := &taskConversationCommand{}
+	history := &taskConversationCommand{history: true}
 	message := &taskMessageCommand{}
 	answer := &taskAnswerCommand{}
-	sessionCmd := &cobra.Command{Use: "session", Short: "Show planning messages and open questions", Args: cobra.NoArgs}
+	questionsCmd := &cobra.Command{Use: "questions", Short: "Show the task's open questions", Args: cobra.NoArgs}
+	historyCmd := &cobra.Command{Use: "history", Short: "Show the task conversation in chronological order", Args: cobra.NoArgs}
 	messageCmd := &cobra.Command{
 		Use:   "message",
-		Short: "Send a message to the task's planning agent",
-		Long: `Send one message to the task's planning agent.
+		Short: "Send a message to the task",
+		Long: `Send a message to the planning agent or post a task comment when planning is not active for the task.
 
-Use --wait to wait up to 30 seconds for a session to attach, then up to five
+In planning, use --wait to wait up to 30 seconds for a session to attach, then up to five
 minutes for an agent reply, survey, or plan publication for that message.
 Read the plan artifact before dispatch.
-If the message was accepted but the wait failed, use tasks session to inspect it.`,
+If the message was accepted but the wait failed, use tasks history to inspect it.`,
 		Args: cobra.NoArgs,
 	}
 	answerCmd := &cobra.Command{
 		Use:   "answer",
-		Short: "Answer the task's open planning questions",
-		Long: `Read the survey ID and questions with tasks session -o json.
+		Short: "Answer the task's open questions",
+		Long: `Read the survey ID and questions with tasks questions -o json.
 Pass one --answer per question, in order. Use a listed choice or custom text.
 Pass --answer '' to skip a question. A replaced or closed survey is rejected.`,
 		Args: cobra.NoArgs,
 	}
-	messageCmd.Flags().StringVar(&message.text, "message", "", "message to the planning agent (required)")
+	messageCmd.Flags().StringVar(&message.text, "message", "", "message text (required)")
 	messageCmd.Flags().BoolVar(&message.wait, "wait", false, "wait for a reply, survey, or plan publication")
-	answerCmd.Flags().StringVar(&answer.surveyID, "survey", "", "current survey ID from tasks session (required)")
+	answerCmd.Flags().StringVar(&answer.surveyID, "survey", "", "current survey ID from tasks questions (required)")
 	answerCmd.Flags().StringArrayVar(&answer.answers, "answer", nil, "answer in question order (repeatable); use an empty value to skip")
-	session.flags.bind(sessionCmd)
+	questions.flags.bind(questionsCmd)
+	history.flags.bind(historyCmd)
 	message.flags.bind(messageCmd)
 	answer.flags.bind(answerCmd)
-	core.Bind(sessionCmd, session, options)
+	core.Bind(questionsCmd, questions, options)
+	core.Bind(historyCmd, history, options)
 	core.Bind(messageCmd, message, options)
 	core.Bind(answerCmd, answer, options)
-	return []*cobra.Command{sessionCmd, messageCmd, answerCmd}
+	return []*cobra.Command{questionsCmd, historyCmd, messageCmd, answerCmd}
 }
 
 func (f *planningTaskFlags) bind(cmd *cobra.Command) {
@@ -87,30 +89,19 @@ func (f *planningTaskFlags) resolve(ctx core.CommandContext) (planningTask, erro
 	if err != nil {
 		return planningTask{}, err
 	}
-	if _, err := uuid.Parse(ref); err == nil {
-		return planningTask{workspaceID, ref}, nil
-	}
-	response, _, err := ctx.API.FactoryAPI.FactoriesDescribeWorkOrder(ctx.Context, workspaceID, ref).Execute()
-	if err != nil {
-		return planningTask{}, err
-	}
-	order := response.GetOrder()
-	if order.GetId() == "" {
-		return planningTask{}, fmt.Errorf("the server did not return a task ID for %q", ref)
-	}
-	return planningTask{workspaceID, order.GetId()}, nil
+	return planningTask{workspaceID, ref}, nil
 }
 
-func (t planningTask) findSession(ctx core.CommandContext) (openapi_client.FactoriesPlanningSession, error) {
-	response, httpResponse, err := ctx.API.FactoryAPI.
-		FactoriesFindPlanningSessionByWorkOrder(ctx.Context, t.workspaceID, t.taskID).Execute()
-	if httpResponse != nil && httpResponse.StatusCode == http.StatusNotFound {
-		return openapi_client.FactoriesPlanningSession{}, errPlanningSessionMissing
+func (t planningTask) conversation(ctx core.CommandContext, history bool) (*openapi_client.FactoriesGetWorkOrderConversationResponse, error) {
+	request := ctx.API.FactoryAPI.FactoriesGetWorkOrderConversation(ctx.Context, t.workspaceID, t.taskID)
+	if history {
+		request = request.IncludeHistory(true)
 	}
+	response, _, err := request.Execute()
 	if err != nil {
-		return openapi_client.FactoriesPlanningSession{}, err
+		return nil, err
 	}
-	return requirePlanningSession(response.GetSession())
+	return response, nil
 }
 
 func requirePlanningSession(session openapi_client.FactoriesPlanningSession) (openapi_client.FactoriesPlanningSession, error) {
@@ -120,18 +111,30 @@ func requirePlanningSession(session openapi_client.FactoriesPlanningSession) (op
 	return session, nil
 }
 
-type taskSessionCommand struct{ flags planningTaskFlags }
+type taskConversationCommand struct {
+	flags   planningTaskFlags
+	history bool
+}
 
-func (c *taskSessionCommand) Execute(ctx core.CommandContext) error {
+func (c *taskConversationCommand) Execute(ctx core.CommandContext) error {
 	task, err := c.flags.resolve(ctx)
 	if err != nil {
 		return err
 	}
-	session, err := task.findSession(ctx)
+	conversation, err := task.conversation(ctx, c.history)
 	if err != nil {
 		return err
 	}
-	return renderPlanningSession(ctx, session)
+	if c.history {
+		return renderTaskHistory(ctx, conversation.GetHistory())
+	}
+	survey, _ := conversation.GetSurveyOk()
+	if !ctx.Renderer.IsText() {
+		return ctx.Renderer.Render(map[string]any{"survey": survey})
+	}
+	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
+		return writeTaskSurvey(stdout, survey, "Open questions")
+	})
 }
 
 type taskMessageCommand struct {
@@ -154,19 +157,27 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	var before openapi_client.FactoriesPlanningSession
-	if c.wait {
-		before, err = task.waitForSession(ctx)
-	} else {
-		before, err = task.findSession(ctx)
-	}
+	conversation, err := task.conversation(ctx, false)
 	if err != nil {
 		return err
+	}
+	sessionID := conversation.GetPlanningSessionId()
+	if sessionID == "" && c.wait && conversation.GetAwaitingPlanningSession() {
+		sessionID, err = task.waitForSession(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if sessionID == "" {
+		if c.wait {
+			return fmt.Errorf("--wait requires planning; omit it to post a task comment")
+		}
+		return task.postComment(ctx, text)
 	}
 
 	body := openapi_client.NewFactoriesSendPlanningSessionMessageBody()
 	body.SetText(text)
-	response, _, err := ctx.API.FactoryAPI.FactoriesSendPlanningSessionMessage(ctx.Context, task.workspaceID, before.GetId()).Body(*body).Execute()
+	response, _, err := ctx.API.FactoryAPI.FactoriesSendPlanningSessionMessage(ctx.Context, task.workspaceID, sessionID).Body(*body).Execute()
 	if err != nil {
 		return err
 	}
@@ -175,23 +186,42 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 		session, err = task.waitForResult(ctx, session, response.GetMessageId())
 	}
 	if err != nil {
-		return fmt.Errorf("message accepted; inspect it with superplane tasks session --workspace %q --task %q: %w",
+		return fmt.Errorf("message accepted; inspect it with superplane tasks history --workspace %q --task %q: %w",
 			task.workspaceID, task.taskID, core.FormatCommandError(err))
 	}
 	return renderPlanningSession(ctx, session)
 }
 
-func (t planningTask) waitForSession(ctx core.CommandContext) (openapi_client.FactoriesPlanningSession, error) {
+func (t planningTask) postComment(ctx core.CommandContext, text string) error {
+	body := openapi_client.NewFactoriesAddWorkOrderCommentBody()
+	body.SetBody(text)
+	response, _, err := ctx.API.FactoryAPI.FactoriesAddWorkOrderComment(ctx.Context, t.workspaceID, t.taskID).Body(*body).Execute()
+	if err != nil {
+		return err
+	}
+	if !ctx.Renderer.IsText() {
+		return ctx.Renderer.Render(response.GetComment())
+	}
+	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
+		_, err := fmt.Fprintln(stdout, "Task comment posted.")
+		return err
+	})
+}
+
+func (t planningTask) waitForSession(ctx core.CommandContext) (string, error) {
 	attachCtx, cancel := context.WithTimeout(ctx.Context, planningAttachTimeout)
 	defer cancel()
 	ctx.Context = attachCtx
 	for {
-		session, err := t.findSession(ctx)
-		if err != errPlanningSessionMissing {
-			return session, err
-		}
 		if err := waitForPlanningPoll(attachCtx); err != nil {
-			return openapi_client.FactoriesPlanningSession{}, fmt.Errorf("%w: %w", errPlanningSessionMissing, err)
+			return "", fmt.Errorf("%w: %w", errPlanningSessionMissing, err)
+		}
+		conversation, err := t.conversation(ctx, false)
+		if err != nil {
+			return "", err
+		}
+		if id := conversation.GetPlanningSessionId(); id != "" || !conversation.GetAwaitingPlanningSession() {
+			return id, nil
 		}
 	}
 }
@@ -279,13 +309,13 @@ func (c *taskAnswerCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	session, err := task.findSession(ctx)
+	conversation, err := task.conversation(ctx, false)
 	if err != nil {
 		return err
 	}
-	survey := session.GetSurvey()
-	if survey.GetId() != surveyID {
-		return fmt.Errorf("the survey is no longer open; read tasks session for current questions")
+	survey := conversation.GetSurvey()
+	if survey.GetId() != surveyID || conversation.GetPlanningSessionId() == "" {
+		return fmt.Errorf("the survey is no longer open; use tasks questions to see current questions")
 	}
 	questions := survey.GetQuestions()
 	if len(c.answers) != len(questions) {
@@ -294,11 +324,11 @@ func (c *taskAnswerCommand) Execute(ctx core.CommandContext) error {
 	body := openapi_client.NewFactoriesAnswerPlanningSessionSurveyBody()
 	body.SetText(formatSurveyReply(questions, c.answers))
 	body.SetSurveyId(surveyID)
-	response, _, err := ctx.API.FactoryAPI.FactoriesAnswerPlanningSessionSurvey(ctx.Context, task.workspaceID, session.GetId()).Body(*body).Execute()
+	response, _, err := ctx.API.FactoryAPI.FactoriesAnswerPlanningSessionSurvey(ctx.Context, task.workspaceID, conversation.GetPlanningSessionId()).Body(*body).Execute()
 	if err != nil {
 		return err
 	}
-	session, err = requirePlanningSession(response.GetSession())
+	session, err := requirePlanningSession(response.GetSession())
 	if err != nil {
 		return err
 	}
@@ -345,15 +375,46 @@ func renderPlanningSession(ctx core.CommandContext, session openapi_client.Facto
 		for _, message := range session.GetMessages() {
 			_, _ = fmt.Fprintf(stdout, "\n%s: %s\n", message.GetRole(), message.GetText())
 		}
-		if survey == nil {
-			_, err := fmt.Fprintln(stdout, "\nNo open questions.")
+		_, _ = fmt.Fprintln(stdout)
+		return writeTaskSurvey(stdout, survey, "Open questions")
+	})
+}
+
+func writeTaskSurvey(stdout io.Writer, survey *openapi_client.FactoriesPlanningSessionSurvey, label string) error {
+	if survey == nil {
+		_, err := fmt.Fprintln(stdout, "No open questions.")
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "%s (survey %s):\n", label, survey.GetId())
+	for i, question := range survey.GetQuestions() {
+		if _, err := fmt.Fprintf(stdout, "%d. %s\n   Options: %s\n", i+1, question.GetPrompt(), strings.Join(question.GetOptions(), ", ")); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(stdout, "\nOpen questions (survey %s):\n", survey.GetId())
-		for i, question := range survey.GetQuestions() {
-			_, _ = fmt.Fprintf(stdout, "%d. %s\n   Options: %s\n", i+1, question.GetPrompt(), strings.Join(question.GetOptions(), ", "))
-			if recommendation := question.GetRecommendedOption(); recommendation != "" {
-				_, _ = fmt.Fprintf(stdout, "   Recommended: %s\n", recommendation)
+		if recommendation := question.GetRecommendedOption(); recommendation != "" {
+			_, _ = fmt.Fprintf(stdout, "   Recommended: %s\n", recommendation)
+		}
+	}
+	return nil
+}
+
+func renderTaskHistory(ctx core.CommandContext, history []openapi_client.FactoriesWorkOrderConversationEntry) error {
+	if !ctx.Renderer.IsText() {
+		return ctx.Renderer.Render(map[string]any{"history": append([]openapi_client.FactoriesWorkOrderConversationEntry{}, history...)})
+	}
+	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
+		if len(history) == 0 {
+			_, err := fmt.Fprintln(stdout, "No conversation history.")
+			return err
+		}
+		for _, entry := range history {
+			if survey, ok := entry.GetSurveyOk(); ok {
+				if err := writeTaskSurvey(stdout, survey, "Questions"); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := fmt.Fprintf(stdout, "%s: %s\n", entry.GetRole(), entry.GetText()); err != nil {
+				return err
 			}
 		}
 		return nil

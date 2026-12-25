@@ -914,6 +914,18 @@ func FindPlanningSessionByDraftWorkOrder(
 	tx *gorm.DB,
 	organizationID, factoryID, workOrderID uuid.UUID,
 ) (*FactoryPlanningSession, error) {
+	session, err := LookupPlanningSessionByDraftWorkOrder(tx, organizationID, factoryID, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if err := session.reloadMessages(tx); err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+// LookupPlanningSessionByDraftWorkOrder loads the session without its messages.
+func LookupPlanningSessionByDraftWorkOrder(tx *gorm.DB, organizationID, factoryID, workOrderID uuid.UUID) (*FactoryPlanningSession, error) {
 	if workOrderID == uuid.Nil {
 		return nil, ErrFactoryPlanningSessionNotFound
 	}
@@ -932,9 +944,6 @@ func FindPlanningSessionByDraftWorkOrder(
 		return nil, ErrFactoryPlanningSessionNotFound
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := session.reloadMessages(tx); err != nil {
 		return nil, err
 	}
 	return &session, nil

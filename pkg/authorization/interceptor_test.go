@@ -466,6 +466,12 @@ func TestPlanningSessionRoutesUseWorkOrderPermissions(t *testing.T) {
 	describe, ok := rules[HTTPRoute{Method: http.MethodGet, Pattern: "/api/v1/factories/{factory_id}/planning-sessions/{session_id}"}]
 	require.True(t, ok)
 	assert.Equal(t, "read", describe.Action)
+
+	conversation, ok := rules[HTTPRoute{Method: http.MethodGet, Pattern: "/api/v1/factories/{factory_id}/orders/{order_id}/conversation"}]
+	require.True(t, ok)
+	assert.Equal(t, "work_orders", conversation.Resource)
+	assert.Equal(t, "read", conversation.Action)
+	assert.Equal(t, requiredFeatures, conversation.RequiredExperimentalFeatures)
 }
 
 func TestSetUserOwnerRouteUsesMembersUpdate(t *testing.T) {

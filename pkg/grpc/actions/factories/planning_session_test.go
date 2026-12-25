@@ -104,6 +104,68 @@ func Test__FindPlanningSessionByWorkOrder__ReturnsAnalysisSession(t *testing.T) 
 	assert.Equal(t, refinementExecution.ID.String(), found.Session.ExecutionId)
 }
 
+func TestWorkOrderConversationSurvivesPlanning(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(db, "Retry refunds", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	orgID, factoryID := r.Organization.ID.String(), workspace.ID.String()
+	request := &pb.GetWorkOrderConversationRequest{FactoryId: factoryID, OrderId: workspace.WorkOrderKey(order.Number), IncludeHistory: true}
+	view, err := GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Empty(t, view.GetPlanningSessionId())
+	assert.Empty(t, view.GetHistory())
+	assert.Nil(t, view.GetSurvey())
+	_, err = GetWorkOrderConversation(ctx, orgID, &pb.GetWorkOrderConversationRequest{FactoryId: factoryID, OrderId: uuid.NewString()})
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+
+	canvas := createOnWorkOrderCanvas(t, r, workspace.ID)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	session, err := workspace.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+		Repository: "acme/payments", CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: order.ID,
+	})
+	require.NoError(t, err)
+	require.NoError(t, session.RecordAgentMessage(db, "Choose a retry strategy."))
+	require.NoError(t, session.ProposeSurvey(db, models.PlanningSessionSurvey{
+		Questions: []models.PlanningSessionSurveyQuestion{{Prompt: "Which strategy?", Options: []string{"Current", "New"}}},
+	}))
+	view, err = GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	surveyID := view.GetSurvey().GetId()
+	require.NotEmpty(t, surveyID)
+	assert.Equal(t, []string{"Current", "New"}, view.GetSurvey().GetQuestions()[0].GetOptions())
+
+	_, err = AnswerPlanningSessionSurvey(ctx, orgID, &pb.AnswerPlanningSessionSurveyRequest{
+		FactoryId: factoryID, SessionId: session.ID.String(), SurveyId: &surveyID, Text: "Which strategy? Current",
+	})
+	require.NoError(t, err)
+	view, err = GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Nil(t, view.GetSurvey())
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	comment, err := AddWorkOrderComment(ctx, orgID, &pb.AddWorkOrderCommentRequest{
+		FactoryId: factoryID, OrderId: request.OrderId, Body: "Keep the current configuration.",
+	})
+	require.NoError(t, err)
+
+	view, err = GetWorkOrderConversation(ctx, orgID, request)
+	require.NoError(t, err)
+	assert.Empty(t, view.GetPlanningSessionId())
+	assert.Nil(t, view.GetSurvey())
+	history := view.GetHistory()
+	require.Len(t, history, 4)
+	assert.Equal(t, "Choose a retry strategy.", history[0].GetText())
+	assert.Equal(t, surveyID, history[1].GetSurvey().GetId())
+	assert.Equal(t, "Which strategy? Current", history[2].GetText())
+	assert.Equal(t, surveyID, history[2].GetInReplyToMessageId())
+	assert.Equal(t, comment.GetComment().GetId(), history[3].GetId())
+}
+
 func Test__EndPlanningSession__OverridesPendingCompletionWithCancellation(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())

@@ -15,14 +15,15 @@ Commands that take --task use $` + TaskIDEnv + ` when --task is empty.
 SuperPlane sets ` + TaskIDEnv + ` in each task run.`,
 		Example: `Plan and start a draft in a workspace with Planning configured:
   superplane tasks message --task SP-42 --message "Write and publish the plan" --wait -o json
-  superplane tasks session --task SP-42 -o json
+  superplane tasks questions --task SP-42 -o json
   superplane tasks answer --task SP-42 --survey SURVEY_ID --answer "Option A" -o json
+  superplane tasks history --task SP-42 -o json
   superplane tasks artifacts list --task SP-42 -o json
   superplane tasks artifacts get --task SP-42 --id PLAN_ARTIFACT_ID
   superplane tasks models --task SP-42 --line Build -o json
   superplane tasks dispatch --task SP-42 --line Build --model MODEL_ID -o json
 
-Answer questions only when survey is not null. Check the session again and read
+Answer questions only when survey is not null. Check for open questions again and read
 the published plan before dispatch. A reply alone does not confirm publication.`,
 		Aliases: []string{"task"},
 	}
@@ -183,7 +184,7 @@ from "superplane workspace active" is used. --task is the task number, key, or U
 A draft task moves to the open state on its first dispatch.
 If the task has a pending handoff, --line must match the saved line.
 Use tasks models with the same task and line to find model IDs. Omit --model for Auto.
-For planned tasks, check tasks session for open questions and read the plan
+For planned tasks, check tasks questions for open questions and read the plan
 with tasks artifacts list/get before dispatching.
 
 Example:

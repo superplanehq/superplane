@@ -1267,6 +1267,17 @@ service Factories {
     };
   }
 
+  rpc GetWorkOrderConversation(GetWorkOrderConversationRequest) returns (GetWorkOrderConversationResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/factories/{factory_id}/orders/{order_id}/conversation"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get task conversation";
+      description: "Returns open questions and, if requested, conversation history for a task";
+      tags: "Factory";
+    };
+  }
+
 }
 
 // Factories
@@ -3911,6 +3922,30 @@ message FindPlanningSessionByWorkOrderRequest {
 
 message FindPlanningSessionByWorkOrderResponse {
   PlanningSession session = 1;
+}
+
+message GetWorkOrderConversationRequest {
+  string factory_id = 1;
+  string order_id = 2;
+  bool include_history = 3;
+}
+
+message GetWorkOrderConversationResponse {
+  PlanningSessionSurvey survey = 1;
+  repeated WorkOrderConversationEntry history = 2;
+  // Set only when the task can accept input through its planning session.
+  string planning_session_id = 3;
+  bool awaiting_planning_session = 4;
+}
+
+message WorkOrderConversationEntry {
+  string id = 1;
+  string role = 2;
+  string text = 3;
+  google.protobuf.Timestamp created_at = 4;
+  string user_id = 5;
+  string in_reply_to_message_id = 6;
+  PlanningSessionSurvey survey = 7;
 }
 
 message FactoryMCPClient {
