@@ -237,13 +237,16 @@ func (s *FactoryPlanningSession) requeueIncompleteAnalysisTurn(tx *gorm.DB) erro
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND in_reply_to_message_id = ?", s.ID, *s.TurnMessageID).
 		Where("role IN ?", []string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
-	// Retry an unanswered turn only if it does not block another queued turn.
+	// Preserve the interrupted turn on cancellation. After other exits, let queued messages advance.
+	cancelledRun := tx.Model(&CanvasRun{}).Select("1").
+		Where("workflow_id = ? AND id = ?", *s.CanvasID, s.CanvasRunID).
+		Where("state = ? OR result = ?", CanvasRunStateCancelling, CanvasRunResultCancelled)
 	queued := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND role = ? AND delivered = ? AND id <> ?", s.ID, PlanningSessionMessageRoleUser, false, *s.TurnMessageID)
 	return tx.Model(&PlanningSessionMessage{}).
 		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
 		Where("NOT EXISTS (?)", output).
-		Where("NOT EXISTS (?)", queued).
+		Where("NOT EXISTS (?) OR EXISTS (?)", queued, cancelledRun).
 		Update("delivered", false).Error
 }
 
