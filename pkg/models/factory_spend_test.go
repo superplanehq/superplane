@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
-	"gorm.io/gorm"
 )
 
 func TestFactoryLoadSpend(t *testing.T) {
@@ -100,7 +99,7 @@ func TestFactoryLoadSpend(t *testing.T) {
 	charge(f.ID, paid, &task.ID, until, UsageKindModel, 99)
 	charge(other.ID, uuid.New(), nil, from, UsageKindModel, 100)
 
-	// A run purged before automation IDs were stored still has a line snapshot.
+	// The line snapshot can identify the automation after run retention.
 	line, err := f.CreateLine(db, "Check", nil)
 	require.NoError(t, err)
 	dispatch := FactoryWorkOrderLineDispatch{
@@ -175,13 +174,19 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.Equal(t, originalName+" (deleted)", retained.Automations[canvas.ID])
 	for _, row := range retained.Tasks {
 		if row.ID == task.ID {
-			require.EqualValues(t, 395, row.OpeningMicros)
+			require.EqualValues(t, 345, row.OpeningMicros)
 		} else {
 			require.EqualValues(t, 30, row.OpeningMicros)
 		}
 	}
 	require.Len(t, retained.Tasks, 2)
-	require.ElementsMatch(t, report.Usage, retained.Usage)
+	// The two attachment-only charges remain in total spend without a task.
+	require.ElementsMatch(t, []FactorySpendUsage{
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, Model: "gpt-5", ModelMicros: 166},
+		{Date: day, AutomationID: canvas.ID, TaskID: &task.ID, ComputeMicros: 25},
+		{Date: day, Model: "gpt-5", ModelMicros: 70},
+		{Date: day, ComputeMicros: 5},
+	}, retained.Usage)
 }
 
 func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
@@ -206,10 +211,10 @@ func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 		want[task.ID] = name
 		_, err = run.DeleteChain(db)
 		require.NoError(t, err)
-		if source != "" {
-			require.NoError(t, DeleteFactoryIntakesByCanvas(db, canvas.ID))
+		if source == "" {
+			require.NoError(t, canvas.SoftDeleteInTransaction(db))
+			want[task.ID] = name + " (deleted)"
 		}
-		require.NoError(t, canvas.SoftDeleteInTransaction(db))
 	}
 	spend, err := f.LoadSpend(db, from, until, false)
 	require.NoError(t, err)
@@ -231,37 +236,20 @@ func TestFactoryMetricsLegacyAndImportedTaskSources(t *testing.T) {
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "legacy-source")
 	want := make(map[uuid.UUID]string)
-	for _, source := range []string{"automation", "intake", "purged", "also purged"} {
-		canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
-		name := canvas.Name
-		var intake *FactoryIntake
-		if source == "intake" {
-			var err error
-			intake, err = f.CreateIntake(db, canvas.ID, FactoryIntakeSourceWebhook)
-			require.NoError(t, err)
-			name = "Webhook"
-		}
-		run := CanvasRun{WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID, State: CanvasRunStateStarted}
-		require.NoError(t, db.Create(&run).Error)
-		task, err := f.CreateWorkOrder(db, "Legacy task", "", nil, nil, &run.ID)
-		require.NoError(t, err)
-		require.NoError(t, db.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ? AND type = ?", task.ID, factory.EventTypeOrderStatusUpdated).
-			UpdateColumn("data", gorm.Expr("data #- '{app,name}' #- '{app,intakeSource}'")).Error)
-		_, err = run.DeleteChain(db)
-		require.NoError(t, err)
-		switch {
-		case intake != nil:
-			require.NoError(t, intake.Delete(db))
-		case source == "automation":
-			require.NoError(t, canvas.SoftDeleteInTransaction(db))
-			require.NoError(t, DeleteFactoryIntakesByCanvas(db, canvas.ID))
-		default:
-			name = "Automation " + canvas.ID.String()
-		}
-		require.NoError(t, db.Unscoped().Where("workflow_id = ?", canvas.ID).Delete(&CanvasNode{}).Error)
-		require.NoError(t, db.Unscoped().Delete(canvas).Error)
-		want[task.ID] = name
-	}
+	// The creation event still identifies the source after a hard delete.
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	intake, err := f.CreateIntake(db, canvas.ID, FactoryIntakeSourceWebhook)
+	require.NoError(t, err)
+	run := CanvasRun{WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID, State: CanvasRunStateStarted}
+	require.NoError(t, db.Create(&run).Error)
+	task, err := f.CreateWorkOrder(db, "Automation task", "", nil, nil, &run.ID)
+	require.NoError(t, err)
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	require.NoError(t, intake.Delete(db))
+	require.NoError(t, db.Unscoped().Where("workflow_id = ?", canvas.ID).Delete(&CanvasNode{}).Error)
+	require.NoError(t, db.Unscoped().Delete(canvas).Error)
+	want[task.ID] = "Automation " + canvas.ID.String()
 	for origin, source := range map[string]string{
 		"https://acme.ghe.com/acme/api/pull/34/files?diff=split": "GitHub pull requests",
 		"https://acme.ghe.com/acme/api/issues/34":                "GitHub issues",

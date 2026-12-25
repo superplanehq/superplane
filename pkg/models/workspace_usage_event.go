@@ -39,7 +39,6 @@ type WorkspaceUsageEvent struct {
 	ID                   uuid.UUID
 	OrganizationID       uuid.UUID
 	FactoryID            *uuid.UUID
-	AutomationID         *uuid.UUID
 	WorkOrderID          *uuid.UUID
 	LineID               *uuid.UUID
 	LineDispatchID       *uuid.UUID
@@ -255,23 +254,6 @@ func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *Factor
 		return execution.RollupUsage(tx)
 	}
 	return nil
-}
-
-// Preserve the same attribution that Spend uses while the run and its links exist.
-func preserveRunUsageAttribution(tx *gorm.DB, runID uuid.UUID) error {
-	return tx.Exec(`
-		WITH attribution AS (
-			SELECT scope.id, `+spendUsageAutomationSQL+` AS automation_id, `+spendUsageTaskSQL+` AS work_order_id
-			FROM workspace_usage_events scope
-			JOIN workflow_runs r ON r.id = scope.canvas_run_id
-			WHERE scope.canvas_run_id = @run AND scope.factory_id IS NOT NULL
-				AND (scope.automation_id IS NULL OR scope.work_order_id IS NULL)
-		)
-		UPDATE workspace_usage_events e
-		SET automation_id = a.automation_id, work_order_id = a.work_order_id
-		FROM attribution a WHERE e.id = a.id
-			AND (e.automation_id IS DISTINCT FROM a.automation_id OR e.work_order_id IS DISTINCT FROM a.work_order_id)
-	`, map[string]any{"run": runID, "maxDepth": maxFactoryExecutionRunAncestors - 1}).Error
 }
 
 func fundingSourceIsHosted(source string) bool {

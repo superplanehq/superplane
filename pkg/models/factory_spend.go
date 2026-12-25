@@ -161,7 +161,7 @@ WHERE scope.organization_id = @organization AND scope.factory_id = @workspace
 GROUP BY 1, 2, 3, 4
 `
 
-const spendUsageAutomationSQL = `COALESCE(scope.automation_id, (
+const spendUsageAutomationSQL = `COALESCE((
 		SELECT w.id FROM workflows w WHERE w.id = r.workflow_id
 			AND w.organization_id = scope.organization_id AND w.factory_id = scope.factory_id
 	), CASE WHEN r.parent_run_id IS NOT NULL THEN (
@@ -185,6 +185,13 @@ const spendUsageAutomationSQL = `COALESCE(scope.automation_id, (
 		WHERE x.id = scope.work_order_execution_id AND x.step_index >= 0
 			AND x.organization_id = scope.organization_id AND x.factory_id = scope.factory_id
 	))`
+
+const workOrderAttachmentFromSQL = `
+	FROM factory_work_order_attached_runs a
+	JOIN factory_work_orders o ON o.id = a.work_order_id
+`
+
+const firstWorkOrderAttachmentSQL = "a.created_at, a.work_order_id"
 
 const spendUsageTaskSQL = `COALESCE(scope.work_order_id, (
 	SELECT a.work_order_id ` + workOrderAttachmentFromSQL + `
@@ -374,15 +381,15 @@ const metricTaskOwnersSQL = `(
 
 const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
-	COALESCE(NULLIF(source.app->>'name', ''), NULLIF(` + metricAutomationNameSQL + `, ''),
+	COALESCE(NULLIF(source.app_name, ''), NULLIF(` + metricAutomationNameSQL + `, ''),
 		'Automation ' || source.app_id::text) AS automation,
-	COALESCE(NULLIF(source.app->>'intakeSource', ''), i.source) AS intake,
+	i.source AS intake,
 	` + metricTaskOwnersSQL + `, ` + metricTaskLabelsSQL
 
 const metricTaskJoinsSQL = `
 LEFT JOIN workflow_runs r ON r.id = t.source_run_id
 LEFT JOIN LATERAL (
-	SELECT e.data->'app' AS app,
+	SELECT e.data#>>'{app,name}' AS app_name,
 		CASE WHEN pg_input_is_valid(e.data#>>'{app,id}', 'uuid') THEN (e.data#>>'{app,id}')::uuid END AS app_id
 	FROM factory_work_order_events e
 	WHERE e.work_order_id = t.id AND e.type = @status AND e.data->>'fromState' = '' AND e.data->>'toState' = 'draft'
