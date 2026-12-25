@@ -40,16 +40,18 @@ export const onReleaseTriggerRenderer: TriggerRenderer = {
 
   getRootEventValues: (context: TriggerEventContext): Record<string, string> => {
     const eventData = context.event?.data as OnReleaseEventData;
+    const { name, tag_name, author, prerelease, html_url } = eventData?.release ?? {};
+    const action = eventData?.action;
     const values: Record<string, string> = {
-      Name: eventData?.release?.name || "",
-      Tag: eventData?.release?.tag_name || "",
-      Action: eventData?.action || "",
-      Author: eventData?.release?.author?.login || "",
-      Prerelease: eventData?.release?.prerelease ? "true" : "false",
+      Name: name || "",
+      Tag: tag_name || "",
+      Action: action || "",
+      Author: author?.login || "",
+      Prerelease: prerelease ? "true" : "false",
     };
 
-    if (eventData?.action !== "deleted") {
-      values.URL = eventData?.release?.html_url || "";
+    if (action !== "deleted") {
+      values.URL = html_url || "";
     }
 
     return values;
