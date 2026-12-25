@@ -1,7 +1,6 @@
 package workspaces
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -107,73 +106,6 @@ func (c *repositoriesCommand) Execute(ctx core.CommandContext) error {
 		if next != "" {
 			_, err := fmt.Fprintln(out, "Next cursor:", terminalText(next))
 			return err
-		}
-		return nil
-	})
-}
-
-type modelSourcesCommand struct {
-	repository, host string
-}
-
-func newModelSourcesCommand(options core.BindOptions) *cobra.Command {
-	root := &cobra.Command{Use: "model-sources", Short: "Browse workspace model sources"}
-	list := &cobra.Command{Use: "list", Short: "List ready source IDs for workspace init --model-source", Args: cobra.NoArgs}
-	c := &modelSourcesCommand{}
-	list.Flags().StringVar(&c.repository, "repo", "", "repository (owner/name or HTTPS URL)")
-	list.Flags().StringVar(&c.host, "host", "", "repository host (default github.com)")
-	_ = list.MarkFlagRequired("repo")
-	core.Bind(list, c, options)
-	root.AddCommand(list)
-	return root
-}
-
-func (c *modelSourcesCommand) Execute(ctx core.CommandContext) error {
-	repository, host, err := normalizeWorkspaceRepository(c.repository, c.host)
-	if err != nil {
-		return err
-	}
-	if repository == "" {
-		return errors.New("supply a repository with --repo")
-	}
-	check, err := checkWorkspaceSetup(ctx, repository, host)
-	if err != nil {
-		return err
-	}
-	if check.browser == grantRepositoryAccess || check.browser == completeBilling {
-		return errors.New(check.browser.requiredAction())
-	}
-	return renderModelSources(ctx.Renderer, check.sources)
-}
-
-func renderModelSources(renderer core.Renderer, sources *openapi_client.FactoriesWorkspaceModelSources) error {
-	ready := sources.GetReady()
-	output := struct {
-		Ready         []string `json:"ready"`
-		DefaultSource string   `json:"defaultSource,omitempty"`
-	}{Ready: make([]string, 0, len(ready))}
-	for _, source := range ready {
-		output.Ready = append(output.Ready, source.GetId())
-	}
-	if source, err := readyModelSource(sources, ""); err == nil {
-		output.DefaultSource = source.GetId()
-	}
-	if !renderer.IsText() {
-		return renderer.Render(output)
-	}
-	return renderer.RenderText(func(out io.Writer) error {
-		if len(output.Ready) == 0 {
-			_, err := fmt.Fprintln(out, "No model sources are ready.")
-			return err
-		}
-		for _, id := range output.Ready {
-			line := terminalText(id)
-			if output.DefaultSource != "" && id == output.DefaultSource {
-				line += " (default)"
-			}
-			if _, err := fmt.Fprintln(out, line); err != nil {
-				return err
-			}
 		}
 		return nil
 	})
