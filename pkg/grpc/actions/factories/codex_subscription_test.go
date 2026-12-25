@@ -162,6 +162,7 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 	} {
 		t.Run(test.status, func(t *testing.T) {
 			r := support.Setup(t)
+			support.SetHostedDefaultModel(t, "")
 			db := database.DB(t.Context())
 			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
@@ -197,11 +198,18 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			}
 
 			ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+			discoverSubscription := func() *pb.ModelSourceStatus {
+				t.Helper()
+				response, err := ListModelSources(ctx, onboardingDeps(r), r.Organization.ID.String())
+				require.NoError(t, err)
+				return findDiscoveredModelSource(t, response, "subscription")
+			}
 			before, err := DescribeFactoryCodexConnection(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
 			require.NoError(t, err)
 			assert.Equal(t, test.status, before.Connection.Status)
 			if test.status == models.CodexConnectionStatusPending {
 				assert.Equal(t, "TEST-CODE", before.Connection.VerificationCode)
+				assert.Equal(t, "pending", discoverSubscription().GetConnectionStatus())
 			}
 
 			canceled, err := CancelFactoryCodexConnection(ctx, crypto.NewNoOpEncryptor(), r.Organization.ID.String(), &pb.CancelFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
@@ -211,6 +219,15 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			assert.Empty(t, canceled.Connection.VerificationCode)
 			assert.True(t, canceled.Connection.ReservationHeld)
 			assert.Equal(t, task.ID.String(), canceled.Connection.ActiveTaskId)
+			switch test.status {
+			case models.CodexConnectionStatusPending:
+				source := discoverSubscription()
+				assert.Equal(t, "canceling", source.GetConnectionStatus())
+				assert.Equal(t, "ineligible", source.GetWorkspaceCreation())
+				assert.Contains(t, source.GetReason(), "cleanup")
+			case models.CodexConnectionStatusReady:
+				assert.Equal(t, "connected", discoverSubscription().GetConnectionStatus())
+			}
 
 			refreshed, err := DescribeFactoryCodexConnection(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
 			require.NoError(t, err)
@@ -234,6 +251,9 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			assert.Equal(t, test.finalStatus, finished.Connection.Status)
 			assert.False(t, finished.Connection.ReservationHeld)
 			assert.Empty(t, finished.Connection.ActiveTaskId)
+			if test.status == models.CodexConnectionStatusPending {
+				assert.Equal(t, "disconnected", discoverSubscription().GetConnectionStatus())
+			}
 		})
 	}
 }
