@@ -68,6 +68,34 @@ func TestRunShellPTYSessionEcho(t *testing.T) {
 	}
 }
 
+func TestWaitForBootMarkerHonorsDeadlineWithPartialLine(t *testing.T) {
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = reader.Close() })
+	go func() { _, _ = io.WriteString(writer, "starting...") }()
+	// Close the pipe if the boot wait stops checking the deadline.
+	fallback := time.AfterFunc(time.Second, func() { _ = writer.Close() })
+	t.Cleanup(func() {
+		fallback.Stop()
+		_ = writer.Close()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	sess := &shellSession{reads: readPTYOutput(t.Context(), reader)}
+	require.ErrorIs(t, waitForBootMarker(ctx, sess, "bootready"), context.DeadlineExceeded)
+}
+
+func TestWaitForBootMarkerPreservesOutputAfterCompleteMarkerLine(t *testing.T) {
+	reads := make(chan ptyRead, 3)
+	reads <- ptyRead{data: bytes.Repeat([]byte{'x'}, ptyReadSize)}
+	reads <- ptyRead{data: []byte("bootready\r\necho 'bootready'\r\nboot")}
+	reads <- ptyRead{data: []byte("ready\r\nnext output")}
+	close(reads)
+
+	sess := &shellSession{reads: reads}
+	require.NoError(t, waitForBootMarker(t.Context(), sess, "bootready"))
+	require.Equal(t, "next output", string(sess.raw))
+}
+
 func TestPTYProbeMinimal(t *testing.T) {
 	skipPTYIntegrationOnCI(t)
 	bash, err := exec.LookPath("bash")

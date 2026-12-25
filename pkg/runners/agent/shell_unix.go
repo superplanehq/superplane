@@ -3,7 +3,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -337,16 +336,22 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 
 	sess := &shellSession{master: master, maxOut: max, live: live}
 
-	// Boot synchronously (no concurrent master reader): wait for a full line equal to bootMarker so
+	// Wait for a full line equal to bootMarker so
 	// we do not treat the marker as a substring inside the echoed `echo '…'` line.
 	// Alias exit→return once for the whole session (shared across all sourced commands).
 	bootCmd := fmt.Sprintf(`%s; echo '%s'`, ptyExitAliasBootstrap, bootMarker)
 	if err := sess.writeLine(bootCmd); err != nil {
 		return 1, truncateString(sess.out.String(), max), err
 	}
-	reader := bufio.NewReaderSize(master, ptyReadSize)
-	if err := waitForBootMarker(ctx, reader, bootMarker); err != nil {
-		return 1, truncateString(sess.out.String(), max), err
+	readerCtx, stopReader := context.WithCancel(ctx)
+	defer stopReader()
+	sess.reads = readPTYOutput(readerCtx, master)
+
+	bootCtx, stopBoot := context.WithTimeoutCause(ctx, 30*time.Second, errors.New("timeout waiting for boot marker"))
+	bootErr := waitForBootMarker(bootCtx, sess, bootMarker)
+	stopBoot()
+	if bootErr != nil {
+		return 1, truncateString(sess.out.String(), max), bootErr
 	}
 
 	if bundle == "" {
@@ -356,10 +361,6 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 		}
 		defer os.RemoveAll(bundle)
 	}
-
-	readerCtx, stopReader := context.WithCancel(ctx)
-	defer stopReader()
-	sess.reads = readPTYOutput(readerCtx, reader)
 
 	for i, dir := range directives {
 		dPath := filepath.Join(bundle, fmt.Sprintf("d%d.sh", i))
@@ -407,28 +408,35 @@ func writePTYDirective(bundle string, index int, directive shellDirective) error
 	return os.WriteFile(path, []byte(wrapSourcedDirective(directive.Shell)+"\n"), 0o600)
 }
 
-func waitForBootMarker(ctx context.Context, reader *bufio.Reader, marker string) error {
-	deadline := time.Now().Add(30 * time.Second)
+func waitForBootMarker(ctx context.Context, sess *shellSession, marker string) error {
 	longLine := false
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timeout waiting for boot marker")
-		}
-		line, err := reader.ReadSlice('\n')
-		switch err {
-		case bufio.ErrBufferFull:
-			longLine = true
-		case nil:
-			if !longLine && string(bytes.TrimRight(line, "\r\n")) == marker {
+		remaining := sess.raw
+		for {
+			line, rest, complete := bytes.Cut(remaining, []byte{'\n'})
+			if !complete {
+				break
+			}
+			if !longLine && len(line) < ptyReadSize && string(bytes.TrimRight(line, "\r")) == marker {
+				sess.consumePrefix(len(sess.raw) - len(rest))
 				return nil
 			}
 			longLine = false
-		case io.EOF:
-			return fmt.Errorf("shell closed during boot (partial: %q)", line)
-		default:
+			remaining = rest
+		}
+		// Discard long startup lines without treating their tails as complete lines.
+		if len(remaining) >= ptyReadSize {
+			longLine = true
+			remaining = nil
+		}
+		sess.consumePrefix(len(sess.raw) - len(remaining))
+		if err := sess.read(ctx); err != nil {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			if errors.Is(err, io.EOF) {
+				return fmt.Errorf("shell closed during boot (partial: %q)", sess.raw)
+			}
 			return err
 		}
 	}

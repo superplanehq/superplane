@@ -6,14 +6,16 @@ set -euo pipefail
 
 runner=$(realpath "${1:?pass the static Linux runner binary}")
 tests=$(realpath "${2:?pass the Linux agent test binary}")
-# Use the same cgroup layout as the EC2 service on systemd 254 or later.
-if ! grep -q '/supervisor$' /proc/self/cgroup; then
-  if [ "${3:-}" = delegated ]; then
-    echo "The fixture requires a delegated cgroup v2 supervisor subgroup." >&2
-    exit 1
-  fi
+# Use the EC2 service layout on systemd 254 or later. Disable swap in the
+# fixture unit so the task exceeds memory.max even on hosts with swap.
+if [ "${3:-}" != delegated ]; then
   exec sudo systemd-run --quiet --wait --pipe --collect -p Delegate=memory \
-    -p DelegateSubgroup=supervisor -p OOMPolicy=continue bash "$(realpath "$0")" "$runner" "$tests" delegated
+    -p DelegateSubgroup=supervisor -p OOMPolicy=continue -p MemorySwapMax=0 \
+    bash "$(realpath "$0")" "$runner" "$tests" delegated
+fi
+if ! grep -q '/supervisor$' /proc/self/cgroup; then
+  echo "The fixture requires a delegated cgroup v2 supervisor subgroup." >&2
+  exit 1
 fi
 fixture_path=/usr/sbin:/usr/bin:/sbin:/bin
 # Check the tools in the runner's host task sandbox before pulling the image.
