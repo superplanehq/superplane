@@ -39,6 +39,8 @@ type WorkspaceUsageEvent struct {
 	ID                   uuid.UUID
 	OrganizationID       uuid.UUID
 	FactoryID            *uuid.UUID
+	MetricAutomationID   *uuid.UUID
+	MetricTaskID         *uuid.UUID
 	WorkOrderID          *uuid.UUID
 	LineID               *uuid.UUID
 	LineDispatchID       *uuid.UUID
@@ -242,6 +244,9 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 }
 
 func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *FactoryWorkOrderExecution) error {
+	if err := event.captureMetricAttribution(tx); err != nil {
+		return err
+	}
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "idempotency_key"}},
 		DoNothing: true,

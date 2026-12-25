@@ -189,10 +189,62 @@ func TestFactoryLoadSpend(t *testing.T) {
 	}, retained.Usage)
 }
 
+func TestFactoryMetricsKeepNewChargesAfterRetention(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "charge-retention")
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	run := CanvasRun{WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID, State: CanvasRunStateStarted}
+	require.NoError(t, db.Create(&run).Error)
+	task, err := f.CreateWorkOrder(db, "Check deployment", "", &user, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&FactoryWorkOrderAttachedRun{RunID: run.ID, WorkOrderID: task.ID, StageKey: "check"}).Error)
+	charge := func(cost int64) {
+		t.Helper()
+		require.NoError(t, RecordUsage(db, WorkspaceUsageEventInput{
+			OrganizationID: org.ID, CanvasRunID: run.ID, NodeExecutionID: uuid.New(),
+			NodeID: node, Provider: UsageProviderCustom, Model: "test-model", CostMicros: &cost,
+		}))
+	}
+	charge(100)
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryMetrics))
+	charge(200)
+	require.NoError(t, RecordComputeUsage(db, ComputeUsageEventInput{
+		OrganizationID: org.ID, CanvasRunID: run.ID, NodeExecutionID: uuid.New(), NodeID: node,
+		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 300,
+	}))
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	report, err := f.LoadSpend(db, now.Add(-time.Hour), now.Add(time.Hour), false)
+	require.NoError(t, err)
+	require.Len(t, report.Usage, 3)
+	var attached int64
+	for _, row := range report.Usage {
+		if row.ModelMicros == 100 {
+			require.Nil(t, row.TaskID)
+			require.Equal(t, uuid.Nil, row.AutomationID)
+			continue
+		}
+		require.Equal(t, &task.ID, row.TaskID)
+		require.Equal(t, canvas.ID, row.AutomationID)
+		attached += row.ComputeMicros + row.ModelMicros
+	}
+	require.Greater(t, attached, int64(200))
+	later, err := f.LoadSpend(db, now.Add(time.Hour), now.Add(2*time.Hour), false)
+	require.NoError(t, err)
+	require.Len(t, later.Tasks, 1)
+	require.Equal(t, attached, later.Tasks[0].OpeningMicros)
+	var billed int64
+	require.NoError(t, db.Model(&WorkspaceUsageEvent{}).Where("work_order_id = ?", task.ID).Count(&billed).Error)
+	require.Zero(t, billed)
+}
+
 func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "source-retention")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryMetrics))
 	from := time.Now().UTC().Add(-time.Hour)
 	until := from.Add(2 * time.Hour)
 	want := make(map[uuid.UUID]string)
@@ -211,10 +263,8 @@ func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 		want[task.ID] = name
 		_, err = run.DeleteChain(db)
 		require.NoError(t, err)
-		if source == "" {
-			require.NoError(t, canvas.SoftDeleteInTransaction(db))
-			want[task.ID] = name + " (deleted)"
-		}
+		require.NoError(t, DeleteFactoryIntakesByCanvas(db, canvas.ID))
+		require.NoError(t, canvas.SoftDeleteInTransaction(db))
 	}
 	spend, err := f.LoadSpend(db, from, until, false)
 	require.NoError(t, err)

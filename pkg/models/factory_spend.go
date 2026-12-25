@@ -150,7 +150,8 @@ func (f *Factory) metricAutomations(tx *gorm.DB, from time.Time, charged ...uuid
 // Older charges can still resolve to a dispatch step after run retention.
 const factorySpendUsageSQL = `
 SELECT to_char(scope.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
-	` + spendUsageAutomationSQL + ` AS automation_id, ` + spendUsageTaskSQL + ` AS task_id,
+	COALESCE(scope.metric_automation_id, ` + spendUsageAutomationSQL + `) AS automation_id,
+	` + spendUsageTaskSQL + ` AS task_id,
 	CASE WHEN scope.usage_kind = @model THEN scope.model ELSE '' END AS model,
 	SUM(CASE WHEN scope.usage_kind = @model THEN scope.cost_micros ELSE 0 END) AS model_micros,
 	SUM(CASE WHEN scope.usage_kind = @compute THEN scope.cost_micros ELSE 0 END) AS compute_micros
@@ -193,7 +194,9 @@ const workOrderAttachmentFromSQL = `
 
 const firstWorkOrderAttachmentSQL = "a.created_at, a.work_order_id"
 
-const spendUsageTaskSQL = `COALESCE(scope.work_order_id, (
+const spendUsageTaskSQL = `COALESCE(scope.work_order_id, scope.metric_task_id, ` + spendRunTaskSQL + `)`
+
+const spendRunTaskSQL = `COALESCE((
 	SELECT a.work_order_id ` + workOrderAttachmentFromSQL + `
 	WHERE a.run_id = r.id AND o.organization_id = scope.organization_id AND o.factory_id = scope.factory_id
 	ORDER BY ` + firstWorkOrderAttachmentSQL + ` LIMIT 1
@@ -383,13 +386,13 @@ const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
 	COALESCE(NULLIF(source.app_name, ''), NULLIF(` + metricAutomationNameSQL + `, ''),
 		'Automation ' || source.app_id::text) AS automation,
-	i.source AS intake,
+	COALESCE(NULLIF(source.intake_source, ''), i.source) AS intake,
 	` + metricTaskOwnersSQL + `, ` + metricTaskLabelsSQL
 
 const metricTaskJoinsSQL = `
 LEFT JOIN workflow_runs r ON r.id = t.source_run_id
 LEFT JOIN LATERAL (
-	SELECT e.data#>>'{app,name}' AS app_name,
+	SELECT e.data#>>'{app,name}' AS app_name, e.data#>>'{app,intakeSource}' AS intake_source,
 		CASE WHEN pg_input_is_valid(e.data#>>'{app,id}', 'uuid') THEN (e.data#>>'{app,id}')::uuid END AS app_id
 	FROM factory_work_order_events e
 	WHERE e.work_order_id = t.id AND e.type = @status AND e.data->>'fromState' = '' AND e.data->>'toState' = 'draft'
@@ -436,7 +439,7 @@ FROM tasks t
 LEFT JOIN (
 	SELECT ` + spendUsageTaskSQL + ` AS task_id, SUM(scope.cost_micros) AS cost_micros
 	FROM workspace_usage_events scope
-	JOIN workflow_runs r ON r.id = scope.canvas_run_id
+	LEFT JOIN workflow_runs r ON r.id = scope.canvas_run_id
 	WHERE scope.organization_id = @organization AND scope.factory_id = @workspace
 		AND scope.occurred_at < @start AND scope.work_order_id IS NULL
 	GROUP BY 1
