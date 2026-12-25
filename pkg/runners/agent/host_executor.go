@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -29,9 +30,20 @@ type HostExecutor struct {
 	Isolation     *TaskIsolation
 }
 
+type taskMemoryError struct {
+	peak, limit uint64
+}
+
+func (e *taskMemoryError) Error() string {
+	if e.peak == 0 {
+		return fmt.Sprintf("Task exceeded its memory limit (limit %d MiB)", e.limit>>20)
+	}
+	return fmt.Sprintf("Task exceeded its memory limit (peak %d MiB, limit %d MiB)", e.peak>>20, e.limit>>20)
+}
+
 var isolatedTaskID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
-func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live io.Writer, resultHostPath string) (int, string, error) {
+func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live io.Writer, resultHostPath string) (exitCode int, output string, runErr error) {
 	max := h.MaxOutputBytes
 	if max <= 0 {
 		max = 512 * 1024
@@ -62,6 +74,14 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 			return 1, "", err
 		}
 		defer cleanup()
+		defer func() {
+			err := sandbox.memoryResult(task.ID)
+			if _, ok := errors.AsType[*taskMemoryError](err); ok {
+				exitCode, runErr = 137, err
+			} else if err != nil && runErr == nil {
+				exitCode, runErr = 1, err
+			}
+		}()
 		workDir = sandbox.work
 		env = withHomeEnv(env, workDir)
 		if resultHostPath != "" {
@@ -158,14 +178,7 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	}
 	defer cleanup()
 	var buf bytes.Buffer
-	if live != nil {
-		mw := io.MultiWriter(&buf, live)
-		cmd.Stdout = mw
-		cmd.Stderr = mw
-	} else {
-		cmd.Stdout = &buf
-		cmd.Stderr = &buf
-	}
+	captureHostOutput(cmd, &buf, max, live)
 	startedAt := time.Now()
 	writeLiveLogCommandStart(live, 0, strings.Join(task.Command, " "), "", "", startedAt)
 	err = cmd.Run()
@@ -183,4 +196,34 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	}
 	writeLiveLogCommandEnd(live, 0, exit, time.Since(startedAt))
 	return exit, out, nil
+}
+
+// Limit the supervisor's copy while streaming the complete output to the log spool.
+func captureHostOutput(cmd *exec.Cmd, buf *bytes.Buffer, max int, live io.Writer) {
+	var writer io.Writer = &cappedShellWriter{buf: buf, max: max}
+	if live != nil {
+		writer = io.MultiWriter(writer, live)
+	}
+	cmd.Stdout, cmd.Stderr = writer, writer
+}
+
+type cappedShellWriter struct {
+	buf *bytes.Buffer
+	max int
+}
+
+func (w *cappedShellWriter) Write(p []byte) (int, error) {
+	if w.max <= 0 {
+		return w.buf.Write(p)
+	}
+	if w.buf.Len() >= w.max {
+		return len(p), nil
+	}
+	room := w.max - w.buf.Len()
+	if len(p) <= room {
+		return w.buf.Write(p)
+	}
+	_, _ = w.buf.Write(p[:room])
+	_, _ = w.buf.WriteString("\n…(truncated)\n")
+	return len(p), nil
 }
