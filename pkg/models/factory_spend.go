@@ -116,7 +116,8 @@ func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[stri
 		"status": factory.EventTypeOrderStatusUpdated, "closed": FactoryWorkOrderStateClosed,
 		"model": UsageKindModel, "compute": UsageKindCompute,
 		"finished": CanvasRunStateFinished, "passed": CanvasRunResultPassed, "failed": CanvasRunResultFailed,
-		"maxDepth": maxFactoryExecutionRunAncestors - 1,
+		"maxDepth":    maxFactoryExecutionRunAncestors - 1,
+		"onTaskEvent": workOrderCreatedPayloadType,
 	}
 }
 
@@ -207,7 +208,7 @@ const factoryMetricRunsSQL = factoryMetricFinishedRunsSQL + factoryMetricRunAttr
 
 const factoryMetricFinishedRunsSQL = `
 WITH finished AS (
-	SELECT r.id, r.parent_run_id, r.created_at, r.finished_at, r.workflow_id, r.version_id, r.result,
+	SELECT r.id, r.parent_run_id, r.created_at, r.finished_at, r.workflow_id, r.node_id, r.version_id, r.result,
 		r.factory_context->>'workOrderId' AS task
 	FROM workflows w
 	JOIN workflow_runs r ON r.workflow_id = w.id
@@ -248,7 +249,8 @@ SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed A
 		 WHERE o.source_run_id = r.id AND o.factory_id = @workspace AND o.organization_id = @organization
 		 ORDER BY o.created_at, o.id LIMIT 1),
 		attached.work_order_id,
-		CASE WHEN r.parent_run_id IS NOT NULL THEN (` + metricAncestorTaskSQL + `) END
+		CASE WHEN r.parent_run_id IS NOT NULL THEN (` + metricAncestorTaskSQL + `) END,
+		(` + metricOnTaskRootEventSQL + `)
 	) AS task_id
 FROM finished r
 CROSS JOIN (SELECT CAST(@organization AS uuid) AS organization_id, CAST(@workspace AS uuid) AS factory_id) scope
@@ -259,6 +261,17 @@ LEFT JOIN charged c ON c.canvas_run_id = r.id
 LEFT JOIN pull_request_tasks pr ON pr.run_id = r.id
 LEFT JOIN factory_work_order_refinement_runs ref ON ref.run_id = r.id
 LEFT JOIN attached_tasks attached ON attached.run_id = r.id
+`
+
+const metricOnTaskRootEventSQL = `
+SELECT t.id
+FROM workflow_events e
+CROSS JOIN LATERAL (SELECT e.data#>>'{data,workOrder,id}' AS task_id) payload
+JOIN factory_work_orders t ON t.id = CASE WHEN pg_input_is_valid(payload.task_id, 'uuid') THEN payload.task_id::uuid END
+	AND t.organization_id = @organization AND t.factory_id = @workspace AND t.created_at < @end
+WHERE e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
+	AND e.execution_id IS NULL AND e.data->>'type' = @onTaskEvent
+ORDER BY e.created_at, e.id LIMIT 1
 `
 
 // Resolve child runs before task filters and pagination. Keep the inspector's

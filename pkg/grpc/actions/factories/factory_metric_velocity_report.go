@@ -199,15 +199,16 @@ type velocityBucket struct {
 }
 
 func (b *velocityBucket) closeTask(event models.FactoryMetricVelocityEvent, started time.Time) {
+	startedByClosure := !started.IsZero() && !event.At.Before(started)
 	switch event.Result {
 	case models.FactoryWorkOrderResultCompleted:
 		b.totals.Completed++
-		if !started.IsZero() && !event.At.Before(started) {
+		if startedByClosure {
 			b.cycles = append(b.cycles, event.At.Sub(started).Minutes())
 		}
 	case models.FactoryWorkOrderResultManualRejected, models.FactoryWorkOrderResultPRClosed:
 		b.totals.Rejected++
-		if !started.IsZero() {
+		if startedByClosure {
 			b.totals.RejectedAfterStart++
 		}
 	case models.FactoryWorkOrderResultFailed:

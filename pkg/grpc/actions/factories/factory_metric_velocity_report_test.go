@@ -51,7 +51,8 @@ func TestFactoryMetricVelocityCycles(t *testing.T) {
 
 func TestFactoryMetricVelocityOutcomes(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
-	until := from.AddDate(0, 0, 1)
+	secondDay := from.AddDate(0, 0, 1)
+	until := from.AddDate(0, 0, 2)
 	closed := func(result string, started bool) models.FactoryMetricVelocityTask {
 		task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: from}
 		if started {
@@ -62,19 +63,26 @@ func TestFactoryMetricVelocityOutcomes(t *testing.T) {
 		})
 		return task
 	}
+	rejectedThenStarted := closed(models.FactoryWorkOrderResultManualRejected, false)
+	rejectedThenStarted.Events = append(rejectedThenStarted.Events, models.FactoryMetricVelocityEvent{
+		At: secondDay, State: models.FactoryWorkOrderStateOpen,
+	})
 	data := &models.FactoryMetricVelocityData{Tasks: []models.FactoryMetricVelocityTask{
 		closed(models.FactoryWorkOrderResultArchived, false),
 		closed(models.FactoryWorkOrderResultFailed, true),
 		closed(models.FactoryWorkOrderResultRejected, false),
 		closed(models.FactoryWorkOrderResultManualRejected, true),
 		closed(models.FactoryWorkOrderResultPRClosed, true),
+		rejectedThenStarted,
 	}}
 	report := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{})
 	totals := report.Current.Totals
 	assert.EqualValues(t, 2, totals.Archived)
 	assert.EqualValues(t, 1, totals.FailedTasks)
-	assert.EqualValues(t, 2, totals.Rejected)
+	assert.EqualValues(t, 3, totals.Rejected)
 	assert.EqualValues(t, 2, totals.RejectedAfterStart)
+	assert.EqualValues(t, 3, report.Current.Days[0].Totals.Rejected)
+	assert.EqualValues(t, 2, report.Current.Days[0].Totals.RejectedAfterStart)
 	assert.Zero(t, totals.TimedTasks)
 	require.Len(t, report.Current.People, 1)
 	assert.Equal(t, "unassigned", report.Current.People[0].Id)

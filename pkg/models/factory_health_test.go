@@ -196,30 +196,43 @@ func TestFactoryLoadHealth(t *testing.T) {
 		require.Empty(t, page)
 	})
 
-	t.Run("charge a separately reported failure to the child even on a one-row page", func(t *testing.T) {
-		handled := run(CanvasRunResultFailed, from.Add(400*time.Millisecond), &independent, false)
+	t.Run("charge nested usage to the nearest failure even across pages", func(t *testing.T) {
+		outer := run(CanvasRunResultFailed, from.Add(420*time.Millisecond), &independent, false)
+		handled := run(CanvasRunResultFailed, from.Add(400*time.Millisecond), &outer, false)
+		paid := run(CanvasRunResultPassed, from.Add(300*time.Millisecond), &handled, false)
 		beforeChild := from.Add(-2 * time.Hour)
 		require.NoError(t, db.Model(&CanvasRun{}).Where("id = ?", independent).
 			UpdateColumn("created_at", beforeChild.Add(-time.Minute)).Error)
 		require.NoError(t, db.Model(&CanvasRun{}).Where("id = ?", handled).UpdateColumn("created_at", beforeChild).Error)
 		charge(handled, beforeChild, 30, &independentExecution.ID)
 		charge(handled, from, 20, &independentExecution.ID)
+		charge(paid, from, 70, &independentExecution.ID)
 		report, err := f.LoadHealth(db, from, until, false)
 		require.NoError(t, err)
 		costs := make(map[uuid.UUID]int64)
 		for _, r := range report.Runs {
 			costs[r.ID] = r.CostMicros
 		}
-		require.EqualValues(t, 50, costs[handled])
+		require.EqualValues(t, 120, costs[handled])
+		require.Zero(t, costs[outer])
+		require.Zero(t, costs[paid])
 		require.EqualValues(t, 650, costs[independent])
 
-		page, err := f.ListHealthFailures(db, from, until, FactoryHealthFailureFilter{
+		filters := FactoryHealthFailureFilter{
 			Now: until, Limit: 1, BeforeTime: from.Add(time.Minute), BeforeID: failed,
-		})
+		}
+		page, err := f.ListHealthFailures(db, from, until, filters)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, outer, page[0].ID)
+		require.Zero(t, page[0].CostMicros)
+
+		filters.BeforeTime, filters.BeforeID = page[0].FinishedAt, page[0].ID
+		page, err = f.ListHealthFailures(db, from, until, filters)
 		require.NoError(t, err)
 		require.Len(t, page, 1)
 		require.Equal(t, handled, page[0].ID)
-		require.EqualValues(t, 50, page[0].CostMicros)
+		require.EqualValues(t, 120, page[0].CostMicros)
 	})
 }
 
@@ -299,6 +312,64 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 			require.Equal(t, &followUp.ID, row.TaskID)
 		}
 	}
+}
+
+func TestFactoryHealthAttributesOnTaskRootEvent(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "health-on-task")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
+	task, err := f.CreateWorkOrder(db, "Trigger a run", "", &user, []uuid.UUID{user}, nil)
+	require.NoError(t, err)
+	_, err = task.UpdateLabels(db, []string{"Tests"}, nil, TaskLabelActor{UserID: user})
+	require.NoError(t, err)
+	other, err := CreateFactory(db, org.ID, "Another workspace", "", "")
+	require.NoError(t, err)
+	foreignTask, err := other.CreateWorkOrder(db, "Unrelated task", "", &user, nil, nil)
+	require.NoError(t, err)
+	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	failed := func(taskID string, at time.Time) uuid.UUID {
+		t.Helper()
+		run := CanvasRun{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID,
+			State: CanvasRunStateFinished, Result: CanvasRunResultFailed, FinishedAt: &at,
+		}
+		require.NoError(t, db.Create(&run).Error)
+		require.NoError(t, db.Create(&CanvasEvent{
+			ID: uuid.New(), WorkflowID: canvas.ID, NodeID: node, RunID: run.ID, Channel: "default",
+			State: CanvasEventStateRouted, CreatedAt: &at,
+			Data: NewJSONValue(map[string]any{"type": "workOrder.created", "data": map[string]any{
+				"workOrder": map[string]any{"id": taskID},
+			}}),
+		}).Error)
+		return run.ID
+	}
+	matched := failed(task.ID.String(), now)
+	foreign := failed(foreignTask.ID.String(), now.Add(time.Second))
+	invalid := failed("invalid", now.Add(2*time.Second))
+	explicit := failed(task.ID.String(), now.Add(3*time.Second))
+	linked, err := f.CreateWorkOrder(db, "Explicit link", "", &user, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, linked.RecordRefinementRun(db, explicit))
+
+	from, until := now.Add(-time.Minute), now.Add(time.Minute)
+	report, err := f.LoadHealth(db, from, until, true)
+	require.NoError(t, err)
+	attributions := make(map[uuid.UUID]*uuid.UUID)
+	for _, run := range report.Runs {
+		attributions[run.ID] = run.TaskID
+	}
+	require.Equal(t, map[uuid.UUID]*uuid.UUID{
+		matched: &task.ID, foreign: nil, invalid: nil, explicit: &linked.ID,
+	}, attributions)
+	page, err := f.ListHealthFailures(db, from, until, FactoryHealthFailureFilter{
+		Now: until, Limit: 1, OwnerIDs: []string{user.String()}, Labels: []string{"Tests"},
+	})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, matched, page[0].ID)
+	assert.Equal(t, f.WorkOrderKey(task.Number), page[0].TaskKey)
 }
 
 func TestFactoryLoadHealthFailureReasons(t *testing.T) {

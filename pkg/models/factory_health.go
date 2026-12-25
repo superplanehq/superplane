@@ -200,36 +200,49 @@ WITH RECURSIVE runs AS (` + factoryMetricRunsSQL + `),` + factoryHealthRunDetail
 ORDER BY r.finished_at DESC, r.id DESC
 `
 
-// Reported failures own their direct charges. Check the full report window
-// before rolling charges into the line run; a page might omit the failed child.
+// A line charge belongs to its nearest reportable failure up to the billed
+// line run. Resolve ownership in the full window even if the page omits that run.
 const factoryHealthRunDetailsSQL = `
 direct_runs AS (
-	SELECT id, id AS root_id, failed, 0 AS depth FROM runs
+	SELECT id, id AS root_id, 0 AS depth FROM runs
 	UNION ALL
-	SELECT c.id, r.root_id, false, r.depth + 1
+	SELECT c.id, r.root_id, r.depth + 1
 	FROM direct_runs r JOIN workflow_runs c ON c.parent_run_id = r.id
 	JOIN workflows w ON w.id = c.workflow_id
 	WHERE r.depth < @maxDepth AND w.factory_id IS NULL AND w.organization_id = @organization
-), charges AS (
-	SELECT r.id AS root_id, e.organization_id, e.factory_id, e.occurred_at, e.cost_micros
+), failure_descendants AS (
+	SELECT id, 0 AS depth FROM runs WHERE failed
+	UNION
+	SELECT c.id, r.depth + 1
+	FROM failure_descendants r JOIN workflow_runs c ON c.parent_run_id = r.id
+	JOIN workflows w ON w.id = c.workflow_id
+	WHERE r.depth < @maxDepth AND w.organization_id = @organization
+		AND (w.factory_id = @workspace OR w.factory_id IS NULL)
+), line_charge_candidates AS (
+	SELECT e.id, e.canvas_run_id, x.run_id AS line_run_id, e.occurred_at, e.cost_micros
 	FROM runs r JOIN factory_work_order_executions x ON x.run_id = r.id
 	JOIN workspace_usage_events e ON e.work_order_execution_id = x.id
 	WHERE x.organization_id = @organization AND x.factory_id = @workspace
-		AND NOT EXISTS (
-			SELECT 1 FROM workflow_runs billed JOIN workflows w ON w.id = billed.workflow_id
-			WHERE billed.id = e.canvas_run_id AND w.organization_id = @organization AND w.factory_id = @workspace
-				AND billed.state = @finished AND billed.result = @failed
-				AND billed.finished_at >= @start AND billed.finished_at < @end
-		)
+		AND e.organization_id = @organization AND e.factory_id = @workspace AND e.occurred_at < @end
+	UNION
+	SELECT e.id, e.canvas_run_id, x.run_id, e.occurred_at, e.cost_micros
+	FROM failure_descendants r JOIN workspace_usage_events e ON e.canvas_run_id = r.id
+	LEFT JOIN factory_work_order_executions x ON x.id = e.work_order_execution_id
+	WHERE e.work_order_execution_id IS NOT NULL
+		AND (x.id IS NULL OR (x.organization_id = @organization AND x.factory_id = @workspace))
+		AND e.organization_id = @organization AND e.factory_id = @workspace AND e.occurred_at < @end
+), charges AS (
+	SELECT COALESCE(failure.id, e.line_run_id) AS root_id, e.occurred_at, e.cost_micros
+	FROM line_charge_candidates e LEFT JOIN LATERAL (` + factoryHealthChargeFailureSQL + `) failure ON TRUE
 	UNION ALL
-	SELECT r.root_id, e.organization_id, e.factory_id, e.occurred_at, e.cost_micros
+	SELECT r.root_id, e.occurred_at, e.cost_micros
 	FROM direct_runs r JOIN workspace_usage_events e ON e.canvas_run_id = r.id
-	WHERE e.work_order_execution_id IS NULL OR r.failed
+	WHERE e.work_order_execution_id IS NULL
+		AND e.organization_id = @organization AND e.factory_id = @workspace AND e.occurred_at < @end
 ), costs AS (
 	SELECT root_id, SUM(cost_micros) AS cost_micros
 	FROM charges JOIN runs billed ON billed.id = root_id
-	WHERE organization_id = @organization AND factory_id = @workspace AND occurred_at < @end
-		AND occurred_at >= LEAST(@start, billed.started_at AT TIME ZONE 'UTC')
+	WHERE occurred_at >= LEAST(@start, billed.started_at AT TIME ZONE 'UTC')
 	GROUP BY root_id
 )
 SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,
@@ -260,6 +273,25 @@ LEFT JOIN LATERAL (
 		AND NULLIF(n.value->>'name', '') IS NOT NULL
 	ORDER BY x.updated_at DESC, x.id LIMIT 1
 ) node ON TRUE
+`
+
+const factoryHealthChargeFailureSQL = `
+WITH RECURSIVE ancestors AS (
+	SELECT r.id, r.workflow_id, r.parent_run_id, r.state, r.result, r.finished_at, 0 AS depth
+	FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+	WHERE r.id = e.canvas_run_id AND w.organization_id = @organization
+		AND (w.factory_id = @workspace OR w.factory_id IS NULL)
+	UNION ALL
+	SELECT r.id, r.workflow_id, r.parent_run_id, r.state, r.result, r.finished_at, a.depth + 1
+	FROM ancestors a JOIN workflow_runs r ON r.id = a.parent_run_id
+	JOIN workflows w ON w.id = r.workflow_id
+	WHERE a.id IS DISTINCT FROM e.line_run_id AND a.depth < @maxDepth AND w.organization_id = @organization
+		AND (w.factory_id = @workspace OR w.factory_id IS NULL)
+)
+SELECT a.id FROM ancestors a JOIN workflows w ON w.id = a.workflow_id
+WHERE w.factory_id = @workspace AND a.state = @finished AND a.result = @failed
+	AND a.finished_at >= @start AND a.finished_at < @end
+ORDER BY a.depth LIMIT 1
 `
 
 // Health and Velocity need the state at the comparison period boundary
