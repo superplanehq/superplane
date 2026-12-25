@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/gorm"
 )
 
@@ -40,7 +41,7 @@ type FactoryMetricVelocityPR struct {
 	// CreatedAt is when the workspace linked the PR.
 	CreatedAt time.Time
 	MergedAt  *time.Time
-	ClosedAt  *time.Time
+	Closures  []time.Time `gorm:"serializer:json"`
 }
 
 // LoadMetricVelocity reads activity in [from, until) and the earlier task
@@ -48,6 +49,9 @@ type FactoryMetricVelocityPR struct {
 func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
 	args := f.metricArgs(from, until, includeLabels)
 	args["open"] = FactoryWorkOrderStateOpen
+	args["prAdded"] = factory.EventTypeOrderPullRequestAdded
+	args["prUpdated"] = factory.EventTypeOrderPullRequestUpdated
+	args["prClosed"] = FactoryPullRequestStateClosed
 	data := &FactoryMetricVelocityData{}
 	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
@@ -127,16 +131,38 @@ WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.crea
 `
 
 // Both manual and automated PR imports set the task origin to the PR URL.
-// A second PR attached to the same task has its own origin classification.
+// Use the stored first closure, which can have a provider timestamp. Later
+// closures come from state changes, not edits to an already closed PR.
 const metricVelocityPullRequestsSQL = `
 SELECT p.work_order_id AS task_id, p.created_at,
 	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(p.url), false) AS imported,
 	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
-	CASE WHEN p.closed_at < @end THEN p.closed_at END AS closed_at
+	closures.times AS closures
 FROM factory_pull_requests p
 JOIN factory_work_orders t ON t.id = p.work_order_id
 	AND t.organization_id = p.organization_id AND t.factory_id = p.factory_id
+LEFT JOIN LATERAL (
+	SELECT json_agg(at ORDER BY at) AS times
+	FROM (
+		SELECT p.closed_at AS at
+		UNION ALL
+		SELECT created_at FROM (
+			SELECT created_at, row_number() OVER (ORDER BY created_at, id) AS closure_number
+			FROM (
+				SELECT e.id, e.created_at, e.data#>>'{pullRequest,state}' AS state,
+					lag(e.data#>>'{pullRequest,state}') OVER (ORDER BY e.created_at, e.id) AS previous_state
+				FROM factory_work_order_events e
+				WHERE e.work_order_id = p.work_order_id AND e.type IN (@prAdded, @prUpdated)
+					AND e.data#>>'{pullRequest,id}' = p.id::text AND e.created_at < @end
+					AND NULLIF(e.data#>>'{pullRequest,state}', '') IS NOT NULL
+			) snapshots
+			WHERE state = @prClosed AND previous_state IS DISTINCT FROM @prClosed
+		) transitions
+		WHERE p.closed_at IS NULL OR closure_number > 1
+	) activity
+	WHERE at >= @start AND at < @end
+) closures ON TRUE
 WHERE p.organization_id = @organization AND p.factory_id = @workspace AND p.created_at < @end
 	AND (p.created_at >= @start OR (p.merged_at >= @start AND p.merged_at < @end)
-		OR (p.closed_at >= @start AND p.closed_at < @end))
+		OR closures.times IS NOT NULL)
 `

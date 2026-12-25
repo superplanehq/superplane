@@ -192,8 +192,11 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, f := setupFactoryWithUser(t, "health-initiator")
+	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	former := createOrgUser(t, org.ID, "former")
 	task, err := f.CreateWorkOrder(db, "Initiating task", "", &user, []uuid.UUID{former.ID}, nil)
+	require.NoError(t, err)
+	_, err = task.UpdateLabels(db, []string{"Tests"}, nil, TaskLabelActor{UserID: user})
 	require.NoError(t, err)
 	canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -205,6 +208,15 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	require.NoError(t, db.Create(&run).Error)
 	followUp, err := f.CreateWorkOrder(db, "Follow-up task", "", &user, nil, &run.ID)
 	require.NoError(t, err)
+	require.NoError(t, task.RecordRefinementRun(db, run.ID))
+	childAt := now.Add(time.Minute)
+	childCanvas, childNode := createPlanningCanvas(t, org.ID, f.ID, user)
+	child := CanvasRun{
+		ID: uuid.New(), WorkflowID: childCanvas.ID, NodeID: childNode, VersionID: *childCanvas.LiveVersionID,
+		State: CanvasRunStateFinished, Result: CanvasRunResultFailed, FinishedAt: &childAt,
+		ParentRunID: &run.ID, ParentWorkflowID: &canvas.ID,
+	}
+	require.NoError(t, db.Create(&child).Error)
 	require.NoError(t, db.Create(&WorkspaceUsageEvent{
 		ID: uuid.New(), OrganizationID: org.ID, FactoryID: &f.ID, WorkOrderID: &followUp.ID,
 		CanvasRunID: run.ID, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
@@ -213,8 +225,11 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	from, until := now.Add(-time.Hour), now.Add(time.Hour)
 	report, err := f.LoadHealth(db, from, until, false)
 	require.NoError(t, err)
-	require.Len(t, report.Runs, 1)
-	assert.Equal(t, &task.ID, report.Runs[0].TaskID)
+	require.Len(t, report.Runs, 2)
+	require.Equal(t, child.ID, report.Runs[0].ID)
+	for _, row := range report.Runs {
+		assert.Equal(t, &task.ID, row.TaskID)
+	}
 
 	require.NoError(t, former.SoftDelete(db, now, ""))
 	spend, err := f.LoadSpend(db, from, until, false)
@@ -222,12 +237,15 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 	index := slices.IndexFunc(spend.Tasks, func(row FactorySpendTask) bool { return row.ID == task.ID })
 	require.NotEqual(t, -1, index)
 	require.Equal(t, []FactoryMetricOwner{{ID: former.ID, Name: former.Name + " (former member)"}}, spend.Tasks[index].Owners)
-	filters := FactoryHealthFailureFilter{Now: until, Limit: 10, OwnerIDs: []string{former.ID.String()}}
+	filters := FactoryHealthFailureFilter{Now: until, Limit: 10, OwnerIDs: []string{former.ID.String()}, Labels: []string{"Tests"}}
 	page, err := f.ListHealthFailures(db, from, until, filters)
 	require.NoError(t, err)
-	require.Len(t, page, 1)
-	require.Equal(t, f.WorkOrderKey(task.Number), page[0].TaskKey)
+	require.Len(t, page, 2)
+	for _, failure := range page {
+		require.Equal(t, f.WorkOrderKey(task.Number), failure.TaskKey)
+	}
 	filters.OwnerIDs = []string{"unassigned"}
+	filters.Labels = nil
 	page, err = f.ListHealthFailures(db, from, until, filters)
 	require.NoError(t, err)
 	require.Empty(t, page)
@@ -241,8 +259,10 @@ func TestFactoryHealthKeepsInitiatingTaskAndFormerOwner(t *testing.T) {
 		require.NoError(t, db.Model(&run).UpdateColumn("factory_context", runContext).Error)
 		report, err := f.LoadHealth(db, from, until, false)
 		require.NoError(t, err)
-		require.Len(t, report.Runs, 1)
-		require.Equal(t, &followUp.ID, report.Runs[0].TaskID)
+		require.Len(t, report.Runs, 2)
+		for _, row := range report.Runs {
+			require.Equal(t, &followUp.ID, row.TaskID)
+		}
 	}
 }
 
@@ -279,6 +299,12 @@ func TestFactoryLoadHealthFailureReasons(t *testing.T) {
 	}
 
 	want := make(map[uuid.UUID]string)
+	nodeFailure := failedRun("default", "", nil)
+	require.NoError(t, db.Model(&CanvasNodeExecution{}).Where("run_id = ?", nodeFailure).
+		UpdateColumn("result", CanvasNodeExecutionResultFailed).Error)
+	require.NoError(t, db.Model(&CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, node).
+		UpdateColumn("name", "Renamed planning").Error)
+	want[nodeFailure] = "Planning failed"
 	want[failedRun("failed", "runnerSuperPlane.finished", map[string]any{
 		"exit_code": 1, "error": "private command",
 	})] = "Runner exited with code 1"

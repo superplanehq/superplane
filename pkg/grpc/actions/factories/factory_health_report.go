@@ -233,16 +233,21 @@ func (p *healthPeriod) addRunDetail(row *pb.FactoryHealthAutomation, day int, ru
 	row.FailedRuns++
 	row.DailyFailed[day]++
 	row.FailedCostMicros += run.CostMicros
-	key := failureKey{row.Id, cmp.Or(run.Failure, "Run failed")}
+	reason := cmp.Or(run.Failure, "Run failed")
+	key := failureKey{automationID: row.Id, nodeID: run.FailureNodeID}
+	if key.nodeID == "" {
+		key.reason = reason
+	}
 	group := p.failures[key]
 	if group == nil {
 		group = &recurringFailure{
-			summary: &pb.FactoryHealthRecurringFailure{AutomationId: row.Id, Reason: key.reason, FirstFailureAt: at},
+			summary: &pb.FactoryHealthRecurringFailure{AutomationId: row.Id, FirstFailureAt: at},
 			tasks:   make(map[string]int32),
 		}
 		p.failures[key] = group
 	}
 	group.summary.Count++
+	group.summary.Reason = reason
 	group.summary.LastFailureAt = at
 	group.latest = run
 	if task != nil && task.CreatedAt.Before(p.cutoff) {
@@ -250,9 +255,9 @@ func (p *healthPeriod) addRunDetail(row *pb.FactoryHealthAutomation, day int, ru
 	}
 }
 
-// Names can change and two automations can share a name.
+// Node names can change or be shared. Non-node failures group by their reason.
 type failureKey struct {
-	automationID, reason string
+	automationID, nodeID, reason string
 }
 
 type recurringFailure struct {

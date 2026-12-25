@@ -85,6 +85,7 @@ func TestFactoryMetricVelocityFilters(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	until := from.AddDate(0, 0, 1)
 	prior := from.Add(-time.Hour)
+	secondClose := from.Add(time.Hour)
 	match, other, automatic, owner := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	task := func(id uuid.UUID) models.FactoryMetricVelocityTask {
 		return models.FactoryMetricVelocityTask{
@@ -102,8 +103,8 @@ func TestFactoryMetricVelocityFilters(t *testing.T) {
 			{AutomationID: uuid.New(), FinishedAt: from, TaskID: &other},
 		},
 		PullRequests: []models.FactoryMetricVelocityPR{
-			{TaskID: match, CreatedAt: prior, ClosedAt: &from, MergedAt: &from},
-			{TaskID: match, Imported: true, CreatedAt: from, ClosedAt: &from},
+			{TaskID: match, CreatedAt: prior, Closures: []time.Time{from}, MergedAt: &from},
+			{TaskID: match, Imported: true, CreatedAt: from, Closures: []time.Time{from, secondClose}},
 			{TaskID: match, Imported: true, CreatedAt: from, MergedAt: &until},
 			{TaskID: other, CreatedAt: from, MergedAt: &from},
 		},

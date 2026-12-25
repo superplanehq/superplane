@@ -168,7 +168,7 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 	linked := p.contains(pr.CreatedAt)
 	merged := pr.MergedAt != nil && p.contains(*pr.MergedAt)
-	closed := pr.ClosedAt != nil && p.contains(*pr.ClosedAt) && (pr.MergedAt == nil || !pr.MergedAt.Before(p.end))
+	closed := (pr.MergedAt == nil || !pr.MergedAt.Before(p.end)) && slices.ContainsFunc(pr.Closures, p.contains)
 	if !linked && !merged && !closed {
 		return
 	}

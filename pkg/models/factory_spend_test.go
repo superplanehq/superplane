@@ -161,6 +161,48 @@ func TestFactoryLoadSpend(t *testing.T) {
 	require.ElementsMatch(t, report.Usage, retained.Usage)
 }
 
+func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	org, user, f := setupFactoryWithUser(t, "source-retention")
+	from := time.Now().UTC().Add(-time.Hour)
+	until := from.Add(2 * time.Hour)
+	want := make(map[uuid.UUID]string)
+	for _, source := range []string{"", FactoryIntakeSourceWebhook} {
+		canvas, node := createPlanningCanvas(t, org.ID, f.ID, user)
+		name := canvas.Name
+		if source != "" {
+			_, err := f.CreateIntake(db, canvas.ID, source)
+			require.NoError(t, err)
+			name = "Webhook"
+		}
+		run := CanvasRun{WorkflowID: canvas.ID, NodeID: node, VersionID: *canvas.LiveVersionID, State: CanvasRunStateStarted}
+		require.NoError(t, db.Create(&run).Error)
+		task, err := f.CreateWorkOrder(db, "Automation task", "", nil, nil, &run.ID)
+		require.NoError(t, err)
+		want[task.ID] = name
+		_, err = run.DeleteChain(db)
+		require.NoError(t, err)
+		if source != "" {
+			require.NoError(t, DeleteFactoryIntakesByCanvas(db, canvas.ID))
+		}
+		require.NoError(t, canvas.SoftDeleteInTransaction(db))
+	}
+	spend, err := f.LoadSpend(db, from, until, false)
+	require.NoError(t, err)
+	velocity, err := f.LoadMetricVelocity(db, from, until, false)
+	require.NoError(t, err)
+	spendSources, velocitySources := make(map[uuid.UUID]string), make(map[uuid.UUID]string)
+	for _, task := range spend.Tasks {
+		spendSources[task.ID] = task.Source
+	}
+	for _, task := range velocity.Tasks {
+		velocitySources[task.ID] = task.Source
+	}
+	require.Equal(t, want, spendSources)
+	require.Equal(t, want, velocitySources)
+}
+
 func TestFactoryLoadSpendUsesActualClosureTime(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())

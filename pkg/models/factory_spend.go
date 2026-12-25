@@ -197,7 +197,8 @@ const factoryMetricRunsSQL = factoryMetricFinishedRunsSQL + factoryMetricRunAttr
 
 const factoryMetricFinishedRunsSQL = `
 WITH finished AS (
-	SELECT r.id, r.parent_run_id, r.created_at, r.finished_at, r.workflow_id, r.result, r.factory_context->>'workOrderId' AS task
+	SELECT r.id, r.parent_run_id, r.created_at, r.finished_at, r.workflow_id, r.version_id, r.result,
+		r.factory_context->>'workOrderId' AS task
 	FROM workflows w
 	JOIN workflow_runs r ON r.workflow_id = w.id
 	WHERE w.organization_id = @organization AND w.factory_id = @workspace
@@ -230,7 +231,7 @@ const factoryMetricRunAttributionSQL = `
 	AND a.run_id IN (SELECT id FROM finished)
 	` + metricAttachmentOrderSQL + `)
 SELECT r.id, r.finished_at, r.workflow_id AS automation_id, r.result = @failed AS failed,
-	r.created_at AS started_at, r.result, x.failure_reason,
+	r.created_at AS started_at, r.version_id, r.result, x.failure_reason,
 	COALESCE(
 		x.work_order_id, initiating.id, c.work_order_id, pr.work_order_id, ref.work_order_id,
 		(SELECT o.id FROM factory_work_orders o
@@ -254,10 +255,10 @@ LEFT JOIN attached_tasks attached ON attached.run_id = r.id
 // task links ahead of waiting-run attachments, then prefer the nearest ancestor.
 const metricAncestorTaskSQL = `
 WITH RECURSIVE ancestors AS (
-	SELECT p.id, p.parent_run_id, 1 AS depth
+	SELECT p.id, p.parent_run_id, p.factory_context->>'workOrderId' AS task, 1 AS depth
 	FROM workflow_runs p WHERE p.id = r.parent_run_id
 	UNION ALL
-	SELECT p.id, p.parent_run_id, a.depth + 1
+	SELECT p.id, p.parent_run_id, p.factory_context->>'workOrderId', a.depth + 1
 	FROM ancestors a JOIN workflow_runs p ON p.id = a.parent_run_id
 	WHERE a.depth < @maxDepth
 )
@@ -266,16 +267,18 @@ FROM ancestors ancestor
 JOIN LATERAL (
 	SELECT x.work_order_id, 1 AS priority FROM factory_work_order_executions x WHERE x.run_id = ancestor.id
 	UNION ALL
-	SELECT pr.work_order_id, 2 FROM factory_pull_request_runs p
+	SELECT CASE WHEN pg_input_is_valid(ancestor.task, 'uuid') THEN ancestor.task::uuid END, 2
+	UNION ALL
+	SELECT pr.work_order_id, 3 FROM factory_pull_request_runs p
 	JOIN factory_pull_requests pr ON pr.id = p.pull_request_id WHERE p.run_id = ancestor.id
 	UNION ALL
-	SELECT t.id, 3 FROM factory_work_orders t WHERE t.source_run_id = ancestor.id
+	SELECT t.id, 4 FROM factory_work_orders t WHERE t.source_run_id = ancestor.id
 	UNION ALL
-	SELECT ref.work_order_id, 4 FROM factory_work_order_refinement_runs ref WHERE ref.run_id = ancestor.id
+	SELECT ref.work_order_id, 5 FROM factory_work_order_refinement_runs ref WHERE ref.run_id = ancestor.id
 	UNION ALL
-	SELECT s.draft_work_order_id, 4 FROM factory_planning_sessions s WHERE s.canvas_run_id = ancestor.id
+	SELECT s.draft_work_order_id, 5 FROM factory_planning_sessions s WHERE s.canvas_run_id = ancestor.id
 	UNION ALL (
-		SELECT a.work_order_id, 5 ` + workOrderAttachmentFromSQL + `
+		SELECT a.work_order_id, 6 ` + workOrderAttachmentFromSQL + `
 		WHERE a.run_id = ancestor.id AND o.organization_id = scope.organization_id AND o.factory_id = scope.factory_id
 		ORDER BY ` + firstWorkOrderAttachmentSQL + ` LIMIT 1
 	)
@@ -348,13 +351,22 @@ const metricTaskOwnersSQL = `(
 
 const metricTaskFieldsSQL = `
 	t.id, t.created_at, t.origin_url, t.mcp_client_name,
-	` + metricAutomationNameSQL + ` AS automation,
-	i.source AS intake,
+	COALESCE(NULLIF(source.app->>'name', ''), NULLIF(` + metricAutomationNameSQL + `, ''),
+		CASE WHEN source.app_id IS NOT NULL THEN 'Automation' END) AS automation,
+	COALESCE(NULLIF(source.app->>'intakeSource', ''), i.source) AS intake,
 	` + metricTaskOwnersSQL + `, ` + metricTaskLabelsSQL
 
 const metricTaskJoinsSQL = `
 LEFT JOIN workflow_runs r ON r.id = t.source_run_id
-LEFT JOIN workflows w ON w.id = r.workflow_id AND w.factory_id = @workspace AND w.organization_id = @organization
+LEFT JOIN LATERAL (
+	SELECT e.data->'app' AS app,
+		CASE WHEN pg_input_is_valid(e.data#>>'{app,id}', 'uuid') THEN (e.data#>>'{app,id}')::uuid END AS app_id
+	FROM factory_work_order_events e
+	WHERE e.work_order_id = t.id AND e.type = @status AND e.data->>'fromState' = '' AND e.data->>'toState' = 'draft'
+	ORDER BY e.created_at, e.id LIMIT 1
+) source ON TRUE
+LEFT JOIN workflows w ON w.id = COALESCE(r.workflow_id, source.app_id)
+	AND w.factory_id = @workspace AND w.organization_id = @organization
 LEFT JOIN factory_intakes i ON i.canvas_id = w.id AND i.factory_id = @workspace AND i.organization_id = @organization
 `
 

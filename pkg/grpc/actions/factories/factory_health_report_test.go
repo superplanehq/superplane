@@ -190,6 +190,23 @@ func TestFactoryHealthRanksRecurringFailures(t *testing.T) {
 	assert.EqualValues(t, 13, report.Current.Totals.FailedRuns)
 }
 
+func TestFactoryHealthGroupsRenamedNodesByID(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	until := from.AddDate(0, 0, 1)
+	automation := uuid.New()
+	data := &models.FactoryHealthData{Runs: []models.FactoryHealthRun{
+		{AutomationID: automation, FinishedAt: from.Add(3 * time.Minute), Failed: true, FailureNodeID: "other", Failure: "Verify failed"},
+		{AutomationID: automation, FinishedAt: from.Add(2 * time.Minute), Failed: true, FailureNodeID: "check", Failure: "Verify failed"},
+		{AutomationID: automation, FinishedAt: from.Add(time.Minute), Failed: true, FailureNodeID: "check", Failure: "Check failed"},
+	}}
+	report := buildFactoryHealthReport(data, from, until, until, &pb.DescribeFactoryHealthRequest{})
+	require.Len(t, report.Current.RecurringFailures, 1)
+	group := report.Current.RecurringFailures[0]
+	assert.EqualValues(t, 2, group.Count)
+	assert.Equal(t, "Verify failed", group.Reason)
+	assert.True(t, group.FirstFailureAt.AsTime().Equal(from.Add(time.Minute)))
+}
+
 func TestFactoryHealthReportTaskActivity(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	until := from.AddDate(0, 0, 1)

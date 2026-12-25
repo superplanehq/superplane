@@ -36,13 +36,14 @@ type FactoryHealthEvent struct {
 }
 
 type FactoryHealthRun struct {
-	ID           uuid.UUID
-	FinishedAt   time.Time
-	AutomationID uuid.UUID
-	TaskID       *uuid.UUID
-	Failed       bool
-	Failure      string
-	CostMicros   int64
+	ID            uuid.UUID
+	FinishedAt    time.Time
+	AutomationID  uuid.UUID
+	TaskID        *uuid.UUID
+	Failed        bool
+	Failure       string
+	FailureNodeID string
+	CostMicros    int64
 }
 
 type FactoryHealthFailure struct {
@@ -218,21 +219,32 @@ charged_runs AS (
 )
 SELECT r.id, r.finished_at, r.automation_id, r.task_id, r.failed, COALESCE(c.cost_micros, 0) AS cost_micros,
 	CASE WHEN r.failed THEN COALESCE(
-		CASE r.failure_reason
-			WHEN 'no_hosted_credit' THEN 'No hosted credits'
-			WHEN 'hosted_subscription_required' THEN 'Hosted subscription required'
-			WHEN 'payment_past_due' THEN 'Payment past due'
-			WHEN 'subscription_paused' THEN 'Subscription paused'
-			WHEN 'workspace_budget_empty' THEN 'Workspace budget exhausted'
-		END,
-		(SELECT n.name || ' failed' FROM workflow_node_executions x
-		 JOIN workflow_nodes n ON n.workflow_id = x.workflow_id AND n.node_id = x.node_id
-		 WHERE x.run_id = r.id AND x.workflow_id = r.automation_id AND x.result = @nodeFailed
-		 ORDER BY x.updated_at DESC, x.id LIMIT 1),
+		billing.reason,
+		node.name || ' failed',
 		(` + factoryHealthFailureEventSQL + `),
 		'Run failed'
-	) END AS failure
+	) END AS failure,
+	node.node_id AS failure_node_id
 FROM runs r LEFT JOIN costs c ON c.root_id = r.id
+CROSS JOIN LATERAL (
+	SELECT CASE r.failure_reason
+		WHEN 'no_hosted_credit' THEN 'No hosted credits'
+		WHEN 'hosted_subscription_required' THEN 'Hosted subscription required'
+		WHEN 'payment_past_due' THEN 'Payment past due'
+		WHEN 'subscription_paused' THEN 'Subscription paused'
+		WHEN 'workspace_budget_empty' THEN 'Workspace budget exhausted'
+	END AS reason
+) billing
+LEFT JOIN LATERAL (
+	SELECT x.node_id, n.value->>'name' AS name
+	FROM workflow_versions v
+	CROSS JOIN LATERAL jsonb_array_elements(v.nodes) AS n(value)
+	JOIN workflow_node_executions x ON x.run_id = r.id AND x.workflow_id = v.workflow_id
+		AND x.node_id = n.value->>'id' AND x.result = @nodeFailed
+	WHERE r.failed AND billing.reason IS NULL AND v.id = r.version_id AND v.workflow_id = r.automation_id
+		AND NULLIF(n.value->>'name', '') IS NOT NULL
+	ORDER BY x.updated_at DESC, x.id LIMIT 1
+) node ON TRUE
 `
 
 // Health and Velocity need the state at the comparison period boundary

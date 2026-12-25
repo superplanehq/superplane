@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/models/factory"
 )
 
 func TestFactoryLoadMetricVelocity(t *testing.T) {
@@ -70,8 +71,8 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 			require.NotNil(t, pr.MergedAt)
 			require.True(t, pr.MergedAt.Equal(from))
 		} else {
-			require.NotNil(t, pr.ClosedAt)
-			require.True(t, pr.ClosedAt.Equal(closed))
+			require.Len(t, pr.Closures, 1)
+			require.True(t, pr.Closures[0].Equal(closed))
 		}
 	}
 
@@ -82,7 +83,44 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	require.Len(t, before.PullRequests, 3)
 	for _, pr := range before.PullRequests {
 		require.Nil(t, pr.MergedAt)
-		require.Nil(t, pr.ClosedAt)
+		require.Empty(t, pr.Closures)
+	}
+}
+
+func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	_, user, f := setupFactoryWithUser(t, "velocity-reclosure")
+	task, err := f.CreateWorkOrder(db, "Update docs", "", &user, nil, nil)
+	require.NoError(t, err)
+	pr, err := task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/7"})
+	require.NoError(t, err)
+	linkedAt := pr.CreatedAt
+	closed, open := FactoryPullRequestStateClosed, FactoryPullRequestStateOpen
+	first := linkedAt.Add(time.Minute)
+	require.NoError(t, pr.Update(db, FactoryPullRequestPatch{State: &closed, ClosedAt: &first}))
+	require.NoError(t, pr.Update(db, FactoryPullRequestPatch{State: &open}))
+	require.NoError(t, pr.Update(db, FactoryPullRequestPatch{State: &closed}))
+	title := "New title"
+	require.NoError(t, pr.Update(db, FactoryPullRequestPatch{Title: &title}))
+	require.True(t, pr.ClosedAt.Equal(first))
+
+	var updates []FactoryWorkOrderEvent
+	require.NoError(t, db.Where("work_order_id = ? AND type = ?", task.ID, factory.EventTypeOrderPullRequestUpdated).
+		Order("created_at, id").Find(&updates).Error)
+	require.Len(t, updates, 4)
+	second := linkedAt.Add(2 * time.Hour).Truncate(time.Microsecond)
+	for i, at := range []time.Time{linkedAt.Add(time.Second), first.Add(time.Second), second, second.Add(time.Minute)} {
+		require.NoError(t, db.Model(&updates[i]).UpdateColumn("created_at", at).Error)
+	}
+	for _, closure := range []time.Time{first, second} {
+		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false)
+		require.NoError(t, err)
+		require.Len(t, data.PullRequests, 1)
+		row := data.PullRequests[0]
+		require.True(t, row.CreatedAt.Equal(linkedAt))
+		require.Len(t, row.Closures, 1)
+		require.True(t, row.Closures[0].Equal(closure))
 	}
 }
 
