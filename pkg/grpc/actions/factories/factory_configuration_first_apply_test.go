@@ -262,13 +262,28 @@ stages:
 			apply := &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken}
 
 			support.SetHostedDefaultModel(t, "sonnet")
+			backlog := "example/backlog"
+			updated, err := UpdateFactoryOnboarding(ctx, IntakeDependencies{}, org, &pb.UpdateFactoryOnboardingRequest{
+				Id: factory.ID.String(), BacklogRepository: &backlog,
+			})
+			require.NoError(t, err)
+			require.Equal(t, backlog, updated.Factory.Onboarding.BacklogRepository)
+			_, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Open Models in workspace settings")
 			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
 			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 			require.ErrorContains(t, err, "Open Models in workspace settings")
-			_, err = PlanFactoryConfiguration(ctx, deps, org, request)
-			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+
+			disabled := false
+			_, err = UpdateFactoryOnboarding(ctx, IntakeDependencies{}, org, &pb.UpdateFactoryOnboardingRequest{
+				Id: factory.ID.String(), CodexSubscription: &disabled,
+			})
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 			pending, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 			require.NoError(t, err)
+			require.Equal(t, tc.provider, pending.SubscriptionProvider())
+			require.Equal(t, tc.harness, pending.OnboardingConfigValue().AgentHarness)
 			require.True(t, pending.IsAwaitingFirstApply())
 			require.False(t, pending.IsOnboardingComplete())
 			lines, err := pending.ListLines(db)
@@ -276,6 +291,9 @@ stages:
 			require.Empty(t, lines)
 
 			support.SetHostedDefaultModel(t, "")
+			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			apply.BaseStateToken = plan.BaseStateToken
 			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
 			require.NoError(t, err)
 

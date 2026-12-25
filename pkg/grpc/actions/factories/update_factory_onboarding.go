@@ -54,6 +54,10 @@ func UpdateFactoryOnboarding(
 			return err
 		}
 		wasComplete = factory.IsOnboardingComplete()
+		// Keep the saved source so first apply can reject it if it is no longer available.
+		if factory.IsAwaitingFirstApply() && !req.GetComplete() && !updatesOnboardingModelSettings(req, patch) {
+			return factory.UpdateOnboarding(tx, patch)
+		}
 		if err := setOnboardingSubscriptionChoice(tx, factory, &patch); err != nil {
 			return err
 		}
@@ -156,6 +160,11 @@ func UpdateFactoryOnboarding(
 
 const onboardingHostedOrAPIKeyRequired = "Choose hosted models or an API key during workspace setup"
 
+func updatesOnboardingModelSettings(req *pb.UpdateFactoryOnboardingRequest, patch models.FactoryOnboardingPatch) bool {
+	return patch.AgentHarness != nil || patch.AgentIntegrationID != nil || patch.CodexSubscription != nil ||
+		req.DefaultOwnerId != nil || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil
+}
+
 func hasOnboardingHostedDefault(tx *gorm.DB) (bool, error) {
 	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	return defaultModel.IsSet(), err
@@ -191,6 +200,12 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 		}
 		subscription := false
 		patch.CodexSubscription = &subscription
+		if factory.IsAwaitingFirstApply() && current.CodexSubscription && current.SubscriptionProvider() != models.SubscriptionProviderCursor {
+			if !selectsOnboardingHostedOrAPIKey(*patch) {
+				return invalidArgument(onboardingHostedOrAPIKeyRequired)
+			}
+			return nil
+		}
 		if current.CodexSubscription && patch.AgentHarness == nil {
 			patch.AgentHarness = &unset
 			patch.AgentIntegrationID = &unset
@@ -221,6 +236,14 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 		}
 	}
 	return nil
+}
+
+func selectsOnboardingHostedOrAPIKey(patch models.FactoryOnboardingPatch) bool {
+	if patch.AgentHarness != nil && *patch.AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
+		return true
+	}
+	return (patch.AgentHarness == nil || *patch.AgentHarness != "") &&
+		patch.AgentIntegrationID != nil && strings.TrimSpace(*patch.AgentIntegrationID) != ""
 }
 
 func requireOnboardingAgentBYOK(tx *gorm.DB, orgID uuid.UUID, integrationID string) error {
