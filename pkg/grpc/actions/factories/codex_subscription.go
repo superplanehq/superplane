@@ -422,8 +422,8 @@ func serializeCodexConnection(
 	if connection.LoginLease != nil {
 		view.ActiveTaskId = connection.LoginLease.TaskID.String()
 	}
-	if eligible && callerID == connection.OwnerUserID && view.Status == models.CodexConnectionStatusPending {
-		view.VerificationUrl = connection.VerificationURL
+	if eligible && callerID == connection.OwnerUserID && view.Status == models.CodexConnectionStatusPending && connection.VerificationCode != "" {
+		view.VerificationUrl = runner.CodexDeviceSignInURL
 		view.VerificationCode = connection.VerificationCode
 	}
 	return view

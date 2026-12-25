@@ -36,6 +36,53 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestCodexProgressStoresOfficialDeviceSignInURL(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	now := time.Now()
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, now)
+	require.NoError(t, err)
+	taskID := uuid.New()
+	require.NoError(t, connection.BeginLogin(db, taskID, now))
+	signer := jwt.NewSigner("test-codex-progress")
+	token, err := runneraction.MintCodexSubscriptionToken(signer, runneraction.CodexSubscriptionScope{
+		OrganizationID: r.Organization.ID,
+		ConnectionID:   connection.ID,
+		TaskID:         taskID,
+		Generation:     connection.ReservationGeneration,
+	}, time.Hour)
+	require.NoError(t, err)
+	server := &Server{jwt: signer}
+
+	const officialURL = "https://auth.openai.com/codex/device"
+	for _, test := range []struct {
+		name string
+		url  string
+		code string
+	}{
+		{name: "provider URL", url: officialURL, code: "CODE-1234"},
+		{name: "unrelated URL", url: "https://example.invalid/device", code: "CODE-5678"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{
+				"verificationUrl":  test.url,
+				"verificationCode": test.code,
+			})
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/progress", bytes.NewReader(body))
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			server.handleRunnerCodexSubscriptionProgress(response, request)
+
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			saved, err := models.FindCodexConnection(db, r.Organization.ID, r.User)
+			require.NoError(t, err)
+			assert.Equal(t, officialURL, saved.VerificationURL)
+			assert.Equal(t, test.code, saved.VerificationCode)
+		})
+	}
+}
+
 func TestCodexCheckpointStoresQuotaWithoutBlockingCredentials(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

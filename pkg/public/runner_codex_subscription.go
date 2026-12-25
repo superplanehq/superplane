@@ -41,7 +41,6 @@ type codexCheckpointRequest struct {
 }
 
 type codexProgressRequest struct {
-	VerificationURL  string `json:"verificationUrl"`
 	VerificationCode string `json:"verificationCode"`
 }
 
@@ -247,9 +246,8 @@ func (s *Server) handleRunnerCodexSubscriptionProgress(w http.ResponseWriter, r 
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	verificationURL := strings.TrimSpace(request.VerificationURL)
 	verificationCode := strings.TrimSpace(request.VerificationCode)
-	if !strings.HasPrefix(verificationURL, "https://") || len(verificationURL) > 2048 || verificationCode == "" || len(verificationCode) > 64 {
+	if verificationCode == "" || len(verificationCode) > 64 {
 		http.Error(w, "Invalid device sign-in details", http.StatusBadRequest)
 		return
 	}
@@ -261,7 +259,7 @@ func (s *Server) handleRunnerCodexSubscriptionProgress(w http.ResponseWriter, r 
 		if _, err := scopedCodexLease(tx, connection, scope); err != nil {
 			return err
 		}
-		return connection.RecordDeviceCode(tx, scope.TaskID, scope.Generation, verificationURL, verificationCode, time.Now())
+		return connection.RecordDeviceCode(tx, scope.TaskID, scope.Generation, runneraction.CodexDeviceSignInURL, verificationCode, time.Now())
 	})
 	if err != nil {
 		writeCodexSubscriptionError(w, err)
