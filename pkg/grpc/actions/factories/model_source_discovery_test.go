@@ -43,17 +43,19 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	response, err := ListModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, "hosted", response.GetDefaultSource())
-	for _, want := range []struct{ id, connection, creation string }{
-		{"hosted", "not_applicable", "eligible"},
-		{"subscription", "connected", "ineligible"},
-		{"cursor-subscription", "connected", "ineligible"},
-		{"claude-subscription", "disconnected", "ineligible"},
+	for _, want := range []struct{ id, connection, creation, reason string }{
+		{"hosted", "not_applicable", "eligible", ""},
+		{"subscription", "connected", "ineligible", "hosted default"},
+		{"cursor-subscription", "connected", "ineligible", ""},
+		{"claude-subscription", "disconnected", "ineligible", "hosted default"},
 	} {
 		t.Run(want.id, func(t *testing.T) {
 			source := findDiscoveredModelSource(t, response, want.id)
 			require.Equal(t, want.connection, source.GetConnectionStatus())
 			require.Equal(t, want.creation, source.GetWorkspaceCreation())
-			if want.creation == "ineligible" {
+			if want.reason != "" {
+				require.Contains(t, source.GetReason(), want.reason)
+			} else if want.creation == "ineligible" {
 				require.NotEmpty(t, source.GetReason())
 			}
 		})
