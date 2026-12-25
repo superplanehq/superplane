@@ -875,7 +875,8 @@ describe("LinesPage board", () => {
 
       fireEvent.click(popup.getByRole("button", { name: "Archive" }));
 
-      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") === null).toBe(true));
+      await waitFor(() => expect(screen.getByTestId("lines-test-location").textContent).not.toContain("/task/"));
+      expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
       expect(firstCard).not.toBeInTheDocument();
       expect(screen.getByTestId("work-order-card-draft-2")).toBeVisible();
       expect(list).not.toHaveBeenCalled();
