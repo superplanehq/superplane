@@ -65,9 +65,13 @@ type workspaceRunAttempt struct {
 }
 
 func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
-	ref, err := workspaces.ScopedWorkspaceRef(ctx, c.workspace)
-	if err != nil {
-		return err
+	var ref string
+	if c.trace || ctx.Cmd.Flags().Changed("workspace") || c.hasExplicitAutomation() {
+		var err error
+		ref, err = workspaces.ScopedWorkspaceRef(ctx, c.workspace)
+		if err != nil {
+			return err
+		}
 	}
 	id, err := uuid.Parse(strings.TrimSpace(ctx.Args[0]))
 	if err != nil {
@@ -78,10 +82,8 @@ func (c *DescribeRunCommand) describeWorkspace(ctx core.CommandContext) error {
 		return err
 	}
 	detail := projectWorkspaceRun(ref, response)
-	if c.AppID != nil {
-		if automationID := strings.TrimSpace(*c.AppID); automationID != "" && !strings.EqualFold(automationID, detail.AutomationID) {
-			return fmt.Errorf("run or queue item %q does not belong to automation %q", id, automationID)
-		}
+	if c.hasExplicitAutomation() && !strings.EqualFold(strings.TrimSpace(*c.AppID), detail.AutomationID) {
+		return fmt.Errorf("run or queue item %q does not belong to automation %q", id, strings.TrimSpace(*c.AppID))
 	}
 	if c.trace && detail.ID != "" && detail.OrganizationID != "" {
 		detail.Link = workspaces.ExactStageRunLink(workspaces.WorkspaceLinkForOrganization(ctx, detail.OrganizationID, detail.WorkspaceID), detail.ID)

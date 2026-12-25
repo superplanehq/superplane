@@ -21,7 +21,7 @@ type DescribeRunCommand struct {
 }
 
 func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
-	if c.trace || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
+	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
 		return c.describeWorkspace(ctx)
 	}
 	appID, err := core.ResolveAppID(ctx, *c.AppID)
@@ -108,6 +108,10 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 
 		return executionWriter.Flush()
 	})
+}
+
+func (c *DescribeRunCommand) hasExplicitAutomation() bool {
+	return c.AppID != nil && strings.TrimSpace(*c.AppID) != ""
 }
 
 func formatTimestamp(value time.Time) string {

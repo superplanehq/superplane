@@ -22,13 +22,18 @@ func TraceStageRun(ctx core.CommandContext, workspaceID, runID string) (*openapi
 }
 
 func describeStageRun(ctx core.CommandContext, workspaceID, runID string, trace bool) (*openapi_client.FactoriesDescribeFactoryStageRunResponse, *http.Response, error) {
-	request := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID)
-	if trace {
-		request = request.IncludeQueued(true).IncludeTrace(true)
-	} else {
-		request = request.ExactRun(true)
+	var response *openapi_client.FactoriesDescribeFactoryStageRunResponse
+	var httpResponse *http.Response
+	var err error
+	switch {
+	case !trace:
+		response, httpResponse, err = ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID).ExactRun(true).Execute()
+	case workspaceID == "":
+		response, httpResponse, err = ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRunById(ctx.Context, runID).Execute()
+	default:
+		response, httpResponse, err = ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, runID).
+			IncludeQueued(true).IncludeTrace(true).Execute()
 	}
-	response, httpResponse, err := request.Execute()
 	if err != nil {
 		return nil, httpResponse, err
 	}

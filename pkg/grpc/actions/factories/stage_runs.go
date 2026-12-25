@@ -110,6 +110,22 @@ func ListFactoryStageRunSummaries(ctx context.Context, organizationID string, re
 	return response, nil
 }
 
+func ResolveStageRunFactoryID(ctx context.Context, organizationID, runID string) (uuid.UUID, error) {
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
+		return uuid.Nil, factoryErrorToStatus(err, "failed to load stage run")
+	}
+	id, err := uuid.Parse(runID)
+	if err != nil {
+		return uuid.Nil, factoryErrorToStatus(invalidArgument("invalid run id"), "failed to load stage run")
+	}
+	factoryID, err := models.FindFactoryIDForStageRun(database.DB(ctx), orgID, id)
+	if err != nil {
+		return uuid.Nil, factoryErrorToStatus(err, "failed to load stage run")
+	}
+	return factoryID, nil
+}
+
 func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb.DescribeFactoryStageRunRequest, access StageRunReadAccess) (*pb.DescribeFactoryStageRunResponse, error) {
 	db, factory, err := stageRunFactory(ctx, organizationID, req.FactoryId, "")
 	if err != nil {

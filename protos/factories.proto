@@ -42,6 +42,9 @@ service Factories {
   rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
   }
+  rpc DescribeFactoryStageRunById(DescribeFactoryStageRunByIdRequest) returns (DescribeFactoryStageRunResponse) {
+    option (google.api.http) = { get: "/api/v1/runs/{run_id}" };
+  }
   // The gateway matches the last registered route first. Keep the literal after the run wildcard.
   rpc ListFactoryStageRunSummaries(ListFactoryStageRunSummariesRequest) returns (ListFactoryStageRunSummariesResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/summary" };
@@ -4323,6 +4326,11 @@ message DescribeFactoryStageRunResponse {
   // Set instead of run while the item waits for admission.
   string queued_automation_id = 2;
   FactoryStageRunTrace trace = 3;
+}
+
+message DescribeFactoryStageRunByIdRequest {
+  // The exact run or queue item ID in the caller's organization.
+  string run_id = 1;
 }
 
 message FactoryStageRunTrace {

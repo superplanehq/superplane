@@ -304,6 +304,33 @@ func FindFactoryStageRunForTrace(tx *gorm.DB, factory *Factory, runID uuid.UUID)
 	return &run, err
 }
 
+func FindFactoryIDForStageRun(tx *gorm.DB, organizationID, id uuid.UUID) (uuid.UUID, error) {
+	// Check the queue first because admission removes the queue item as it creates the run.
+	var queued FactoryWorkOrderQueueItem
+	err := tx.Select("factory_id").Where("id = ? AND organization_id = ?", id, organizationID).Take(&queued).Error
+	if err == nil {
+		return queued.FactoryID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return uuid.Nil, err
+	}
+
+	var owner struct{ FactoryID string }
+	err = tx.Model(&CanvasRun{}).
+		Joins("JOIN workflows w ON w.id = workflow_runs.workflow_id").
+		Select("COALESCE(NULLIF(workflow_runs.factory_context->>'factoryId', ''), w.factory_id::text, '') AS factory_id").
+		Where("workflow_runs.id = ? AND w.organization_id = ?", id, organizationID).
+		Take(&owner).Error
+	if err != nil {
+		return uuid.Nil, err
+	}
+	factoryID, err := uuid.Parse(owner.FactoryID)
+	if err != nil || factoryID == uuid.Nil {
+		return uuid.Nil, gorm.ErrRecordNotFound
+	}
+	return factoryID, nil
+}
+
 func ListFactoryStageRunTaskIDs(tx *gorm.DB, factory *Factory, runID uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	scope := factoryRunScope(tx, factory.ID, true).Select("id, parent_run_id, factory_context").

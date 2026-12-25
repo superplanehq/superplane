@@ -682,3 +682,17 @@ func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.De
 	}
 	return actions.DescribeFactoryStageRun(ctx, organizationID, req, access)
 }
+
+func (s *FactoryService) DescribeFactoryStageRunById(ctx context.Context, req *pb.DescribeFactoryStageRunByIdRequest) (*pb.DescribeFactoryStageRunResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	if organizationID == "" {
+		return nil, grpcerrors.NotFound(nil, "workspace run not found")
+	}
+	factoryID, err := actions.ResolveStageRunFactoryID(ctx, organizationID, req.GetRunId())
+	if err != nil {
+		return nil, err
+	}
+	return s.DescribeFactoryStageRun(ctx, &pb.DescribeFactoryStageRunRequest{
+		FactoryId: factoryID.String(), RunId: req.GetRunId(), IncludeQueued: true, IncludeTrace: true,
+	})
+}

@@ -636,6 +636,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
 	).Methods(http.MethodPost)
 	s.Router.PathPrefix("/api/v1/factories").Handler(protectedGRPCHandler)
+	s.Router.PathPrefix("/api/v1/runs/").Handler(protectedGRPCHandler)
 
 	return nil
 }

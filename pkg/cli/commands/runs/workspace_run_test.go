@@ -114,9 +114,16 @@ func TestWorkspaceRunList(t *testing.T) {
 
 func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/factories/DEMO/stage-runs/"+fixtureRun, r.URL.Path)
-		assert.Equal(t, "true", r.URL.Query().Get("includeTrace"))
-		assert.Equal(t, "true", r.URL.Query().Get("includeQueued"))
+		switch r.URL.Path {
+		case "/api/v1/factories/DEMO/stage-runs/" + fixtureRun:
+			assert.Equal(t, "true", r.URL.Query().Get("includeTrace"))
+			assert.Equal(t, "true", r.URL.Query().Get("includeQueued"))
+		case "/api/v1/runs/" + fixtureRun:
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
 			"run":{"status":"failed","stageKey":"verify","run":{"id":%q,"canvasId":"automation-1",
@@ -131,21 +138,25 @@ func TestWorkspaceRunDescribeAndTrace(t *testing.T) {
 	_, err := executeRuns(t, server, target, "describe", fixtureRun, "--attempts", "--automation", "different-automation")
 	require.ErrorContains(t, err, "does not belong to automation")
 	for _, command := range []struct {
-		name string
-		args []string
+		name   string
+		args   []string
+		target savedRunTarget
 	}{
-		{"attempts", []string{"describe", fixtureRun, "--attempts"}},
-		{"full", []string{"describe", fixtureRun, "--full"}},
-		{"trace", []string{"trace", fixtureRun}},
+		{"default", []string{"describe", fixtureRun}, savedRunTarget{testing: t}},
+		{"different saved target", []string{"describe", fixtureRun}, savedRunTarget{testing: t, workspace: "OTHER", automation: "canvas-001"}},
+		{"attempts", []string{"describe", fixtureRun, "--attempts"}, savedRunTarget{testing: t}},
+		{"full", []string{"describe", fixtureRun, "--full"}, savedRunTarget{testing: t, workspace: "OTHER", automation: "canvas-001"}},
+		{"explicit workspace", []string{"describe", fixtureRun, "--workspace", "DEMO"}, target},
+		{"trace", []string{"trace", fixtureRun}, target},
 	} {
 		t.Run(command.name, func(t *testing.T) {
-			stdout, err := executeRuns(t, server, target, command.args...)
+			stdout, err := executeRuns(t, server, command.target, command.args...)
 			require.NoError(t, err)
 			require.Contains(t, stdout, "No model is available")
 			require.Contains(t, stdout, "Tests failed")
 			require.Contains(t, stdout, "runner-task-1")
 			require.Contains(t, stdout, "check (attempt 2)")
-			stdout, err = executeRuns(t, server, target, append(command.args, "-o", "json")...)
+			stdout, err = executeRuns(t, server, command.target, append(command.args, "-o", "json")...)
 			require.NoError(t, err)
 			var result workspaceRunDetail
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result))

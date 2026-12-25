@@ -534,6 +534,9 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	queueItems, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{queuedDispatch.ID})
 	require.NoError(t, err)
 	require.Equal(t, queueItems[queuedDispatch.ID].ID.String(), queuedResponse.QueueItemId)
+	owner, err := ResolveStageRunFactoryID(ctx, r.Organization.ID.String(), queuedResponse.QueueItemId)
+	require.NoError(t, err)
+	require.Equal(t, factory.ID, owner)
 	lookup := &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true, IncludeTrace: true}
 	queued, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup, StageRunReadAccess{Tasks: true})
 	require.NoError(t, err)

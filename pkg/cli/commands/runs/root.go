@@ -40,13 +40,16 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	describeCmd := &cobra.Command{
 		Use:   "describe RUN_ID",
 		Short: "Show run details and step attempts",
-		Args:  cobra.ExactArgs(1),
-		Example: "  superplane runs describe RUN_ID --attempts\n" +
+		Long: "Show run details and step attempts. Pass the run UUID to find its workspace in the current organization.\n" +
+			"To limit the lookup to a workspace or automation, pass --workspace or --automation.",
+		Args: cobra.ExactArgs(1),
+		Example: "  superplane runs describe RUN_ID\n" +
+			"  superplane runs describe RUN_ID --attempts\n" +
 			"  superplane runs describe RUN_ID --full -o json",
 	}
 	describe := &DescribeRunCommand{AppID: new(string)}
 	core.BindAutomationFlag(describeCmd, describe.AppID, "automation ID")
-	bindWorkspaceFlag(describeCmd, &describe.workspace)
+	describeCmd.Flags().StringVar(&describe.workspace, "workspace", "", "limit the lookup to a workspace key or UUID")
 	describeCmd.Flags().BoolVar(&describe.attempts, "attempts", false, "show workspace run attempts")
 	describeCmd.Flags().BoolVar(&describe.full, "full", false, "include run context, event, and queue details")
 	core.Bind(describeCmd, describe, options)
