@@ -103,6 +103,7 @@ type workOrderLineDispatchResult struct {
 	factory      *models.Factory
 	order        *models.FactoryWorkOrder
 	startedSteps []*models.FactoryLineStepResult
+	retriedStep  *models.FactoryLineStepResult
 	planningStop *models.RunCancellationResult
 	fromState    string
 	leftColumn   string
@@ -122,12 +123,18 @@ func DispatchWorkOrderOnLine(
 	var result *workOrderLineDispatchResult
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, options)
+		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, options, nil)
 		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	result.publish(db, actor)
+	startImplementColumnAutomations(db, result.logger, result.factory, result.order, startIndex)
+	return result.factory, result.order, nil
+}
+
+func (result *workOrderLineDispatchResult) publish(db *gorm.DB, actor *uuid.UUID) {
 	if result.planningStop != nil && result.planningStop.Run != nil {
 		messages.PublishRunCancellationDrain(result.planningStop.Run.WorkflowID, result.planningStop.Drain)
 		if result.planningStop.NewlyCancelling {
@@ -147,8 +154,6 @@ func DispatchWorkOrderOnLine(
 		result.startedSteps,
 	)
 	startColumnLeaveAfterDispatch(db, result)
-	startImplementColumnAutomations(db, result.logger, result.factory, result.order, startIndex)
-	return result.factory, result.order, nil
 }
 
 func startColumnLeaveAfterDispatch(db *gorm.DB, result *workOrderLineDispatchResult) {
@@ -204,6 +209,7 @@ func dispatchWorkOrderOnLineTx(
 	startIndex int,
 	replaceActive bool,
 	options models.FactoryLineStartOptions,
+	source *models.FactoryWorkOrderExecution,
 ) (*workOrderLineDispatchResult, error) {
 	if factory == nil || line == nil || orderID == uuid.Nil {
 		return nil, invalidArgument("work order dispatch is incomplete")
@@ -225,6 +231,13 @@ func dispatchWorkOrderOnLineTx(
 	}
 	if err := order.LockForUpdate(tx); err != nil {
 		return nil, err
+	}
+	var retryTarget *models.FactoryWorkOrderLineDispatch
+	if source != nil {
+		retryTarget, err = order.LockLineStepRetry(tx, source)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	logger := logging.WithWorkOrder(logging.ForFactory(*factory), *order).
@@ -282,7 +295,7 @@ func dispatchWorkOrderOnLineTx(
 		}
 		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
 	}
-	retryStep := replaceActive && startIndex > 0
+	retryStep := retryTarget != nil || (replaceActive && startIndex > 0)
 	if !retryStep {
 		steps, err := currentLine.ExecutionPlan(tx)
 		if err != nil {
@@ -317,9 +330,19 @@ func dispatchWorkOrderOnLineTx(
 	}
 
 	if retryStep {
-		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{
+		retryOptions := models.FactoryLineStartOptions{
 			Model: model, ThinkingLevel: normalizedThinking, CursorVariant: options.CursorVariant, ValidatePlan: validatePlan,
-		})
+		}
+		var step *models.FactoryLineStepResult
+		var started []*models.FactoryLineStepResult
+		if retryTarget != nil {
+			step, started, err = retryTarget.RetryLockedLineStep(tx, order, source.StepIndex, retryOptions)
+			if err == nil && (step == nil || (step.Run == nil && step.QueueItem == nil)) {
+				return nil, grpcFailedPrecondition("The task step could not start. Check the task before you retry it.")
+			}
+		} else {
+			_, started, err = order.RetryLineStep(tx, currentLine, startIndex, retryOptions)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -327,6 +350,7 @@ func dispatchWorkOrderOnLineTx(
 			factory:      factory,
 			order:        order,
 			startedSteps: started,
+			retriedStep:  step,
 			planningStop: planningStop,
 			fromState:    fromState,
 			leftColumn:   leftColumn,

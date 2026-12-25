@@ -12,6 +12,20 @@ const (
 	ValidateAutomationPath = AutomationsPath + ":validate"
 )
 
+func dispatchWorkOrderRule() AuthorizationRule {
+	return AuthorizationRule{
+		Resource: "work_orders", Action: "update", DomainType: models.DomainTypeOrganization,
+		RequiredExperimentalFeatures: []string{features.FeatureFactories},
+	}
+}
+
+func reemitTriggerEventRule() AuthorizationRule {
+	return AuthorizationRule{
+		Resource: "canvases", Action: "update", DomainType: models.DomainTypeOrganization,
+		ResourcePathParams: []string{CanvasIDPathParam},
+	}
+}
+
 func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 	return map[HTTPRoute]AuthorizationRule{
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/configuration/source"}: {
@@ -421,6 +435,9 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
+		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/stage-runs/{run_id}/retry"}: {
+			DomainType: models.DomainTypeOrganization, ResolveTargetInHandler: true,
+		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/intakes/{intake_id}/runs"}: {
 			Resource:                     "factories",
 			Action:                       "read",
@@ -744,12 +761,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:                   models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
-		{Method: "PATCH", Pattern: "/api/v1/factories/{factory_id}/orders/{order_id}/dispatch"}: {
-			Resource:                     "work_orders",
-			Action:                       "update",
-			DomainType:                   models.DomainTypeOrganization,
-			RequiredExperimentalFeatures: []string{features.FeatureFactories},
-		},
+		{Method: "PATCH", Pattern: "/api/v1/factories/{factory_id}/orders/{order_id}/dispatch"}: dispatchWorkOrderRule(),
 		{Method: "PATCH", Pattern: "/api/v1/factories/{factory_id}/orders/{order_id}/close"}: {
 			Resource:                     "work_orders",
 			Action:                       "update",
@@ -921,12 +933,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{CanvasIDPathParam},
 		},
-		{Method: "POST", Pattern: "/api/v1/canvases/{canvas_id}/triggers/{node_id}/events/{event_id}/reemit"}: {
-			Resource:           "canvases",
-			Action:             "update",
-			DomainType:         models.DomainTypeOrganization,
-			ResourcePathParams: []string{CanvasIDPathParam},
-		},
+		{Method: "POST", Pattern: "/api/v1/canvases/{canvas_id}/triggers/{node_id}/events/{event_id}/reemit"}: reemitTriggerEventRule(),
 		{Method: "POST", Pattern: "/api/v1/canvases/{canvas_id}/triggers/{node_id}/hooks/{hook_name}"}: {
 			Resource:           "canvases",
 			Action:             "update",
