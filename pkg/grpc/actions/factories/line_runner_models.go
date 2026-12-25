@@ -3,7 +3,6 @@ package factories
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -185,14 +184,8 @@ func resolveModelCatalogLine(tx *gorm.DB, factory *models.Factory, lineName stri
 		return line, "", err
 	}
 	intent := order.PendingHandOff.Data()
-	line, err := factory.FindLine(tx, intent.LineID)
-	if err != nil {
-		return nil, "", err
-	}
-	if line.Name != lineName {
-		return nil, "", invalidArgument(fmt.Sprintf("The pending handoff uses line %q.", line.Name))
-	}
-	return line, intent.Column, nil
+	line, err := resolveSavedHandOffLine(tx, factory, intent, lineName)
+	return line, intent.Column, err
 }
 
 // Verify does not run line steps, so a model need not work on every runner.

@@ -4017,6 +4017,8 @@ message ResumeHandOffWorkOrderRequest {
   string model = 3;
   string thinking_level = 4;
   string cursor_variant = 5;
+  // If supplied, this name must match the saved handoff line.
+  string line_name = 6;
 }
 
 message ResumeHandOffWorkOrderResponse {

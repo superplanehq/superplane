@@ -10,6 +10,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
@@ -34,13 +35,6 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
-	orderID := resolvedOrder.ID
-	hasPriorDispatch, priorErr := resolvedOrder.HasLineDispatch(db)
-	runKind := "initial"
-	if hasPriorDispatch {
-		runKind = "rerun"
-	}
-
 	lineName := strings.TrimSpace(req.GetLineName())
 	if lineName == "" {
 		return nil, factoryErrorToStatus(invalidArgument("line_name is required"), "failed to dispatch work order")
@@ -52,11 +46,21 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	}
 	actor := &callerID
 
+	if resolvedOrder.PendingHandOff != nil {
+		return nil, pendingHandOffDispatchError()
+	}
+
 	line, err := resolvedFactory.FindLineByName(db, lineName)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
 	}
 
+	orderID := resolvedOrder.ID
+	hasPriorDispatch, priorErr := resolvedOrder.HasLineDispatch(db)
+	runKind := "initial"
+	if hasPriorDispatch {
+		runKind = "rerun"
+	}
 	factory, order, err := DispatchWorkOrderOnLine(
 		db,
 		resolvedFactory,
@@ -96,6 +100,10 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 	return &pb.DispatchWorkOrderResponse{
 		Order: serialized,
 	}, nil
+}
+
+func pendingHandOffDispatchError() error {
+	return grpcerrors.FailedPreconditionWithReason("Use Start to resume this pending handoff.", "PENDING_HANDOFF")
 }
 
 type workOrderLineDispatchResult struct {
@@ -229,7 +237,7 @@ func dispatchWorkOrderOnLineTx(
 	logger := logging.WithWorkOrder(logging.ForFactory(*factory), *order).
 		WithField("organization_id", factory.OrganizationID)
 	if order.PendingHandOff != nil {
-		return nil, grpcFailedPrecondition("Use Start to resume this pending handoff.")
+		return nil, pendingHandOffDispatchError()
 	}
 	if !order.IsDispatchable() {
 		return nil, models.ErrFactoryWorkOrderNotDispatchable

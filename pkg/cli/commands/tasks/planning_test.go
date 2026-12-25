@@ -21,6 +21,7 @@ const (
 	taskTestPath    = "/api/v1/factories/WORK"
 	taskTestLookup  = taskTestPath + "/work-orders/" + taskTestUUID + "/planning-session"
 	taskTestSession = taskTestPath + "/planning-sessions/session-1"
+	pendingHandoff  = `{"code":9,"message":"Use Start to resume this pending handoff.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PENDING_HANDOFF","domain":"superplane.com"}]}`
 	staleAgent      = `{"id":"old","role":"agent","text":"Old reply"}`
 	acceptedUser    = `{"id":"posted","role":"user","text":"Write the plan"}`
 	earlierReply    = `{"id":"earlier-reply","role":"agent","text":"An earlier turn's reply","inReplyToMessageId":"earlier"}`
@@ -201,7 +202,8 @@ func TestTaskModelsAndDispatchUseTheSameTaskAndLine(t *testing.T) {
 			assert.Equal(t, "Build", r.URL.Query().Get("lineName"))
 			_, _ = fmt.Fprint(w, `{"models":[{"id":"catalog/model","name":"Model"}]}`)
 		case "GET " + taskTestPath + "/orders/WORK-42":
-			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT"}}`)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"code":7,"message":"task read permission required"}`)
 		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -244,15 +246,14 @@ func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + taskTestPath + "/orders/WORK-42":
-			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT","pendingHandoff":{"lineId":"saved-line","column":"implement"}}}`)
-		case "GET " + taskTestPath:
-			_, _ = fmt.Fprint(w, `{"factory":{"id":"workspace-id","lines":[{"id":"saved-line","name":"Ship"},{"id":"other-line","name":"Build"}]}}`)
+		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, pendingHandoff)
 		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
 			resumes.Add(1)
 			var body map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			assert.Equal(t, map[string]string{"model": "catalog/model"}, body)
+			assert.Equal(t, map[string]string{"lineName": "Ship", "model": "catalog/model"}, body)
 			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]},"column":"implement"}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
@@ -260,15 +261,9 @@ func TestTaskDispatchResumesPendingHandoffWithSelectedModel(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	for _, line := range []string{"Build", "Missing"} {
-		output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", line, "--model", "catalog/model")
-		require.ErrorContains(t, err, `"Ship"`)
-		assert.Empty(t, output)
-	}
-	require.Zero(t, resumes.Load())
-
 	output, err := runTaskJSON(t, server.URL, "dispatch", "--task", "WORK-42", "--line", "Ship", "--model", "catalog/model")
 	require.NoError(t, err)
+	require.EqualValues(t, 1, resumes.Load())
 	assert.JSONEq(t, `{"state":"STATE_OPEN","lineDispatches":[{"line":{"id":"saved-line"},"model":"catalog/model"}]}`, string(output))
 }
 
@@ -276,10 +271,9 @@ func TestTaskDispatchFailsWhenHandoffReturnsToBacklog(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + taskTestPath + "/orders/WORK-42":
-			_, _ = fmt.Fprint(w, `{"order":{"state":"STATE_DRAFT","pendingHandoff":{"lineId":"saved-line","column":"verify"}}}`)
-		case "GET " + taskTestPath:
-			_, _ = fmt.Fprint(w, `{"factory":{"id":"workspace-id","lines":[{"id":"saved-line","name":"Ship"}]}}`)
+		case "PATCH " + taskTestPath + "/orders/WORK-42/dispatch":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, pendingHandoff)
 		case "POST " + taskTestPath + "/work-orders/WORK-42:resume-handoff":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"WORK-42","state":"STATE_DRAFT"},"column":"backlog"}`)
 		default:

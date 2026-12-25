@@ -22,7 +22,9 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -1055,7 +1057,7 @@ func assertResumeVerifyHandOffRecordsOwnerModel(t *testing.T, unpublishedStage b
 	useGitHub(t, openHandOffPullRequest("acme/app", 42, "feature"))
 
 	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), Model: "opus", ThinkingLevel: "high",
+		FactoryId: factory.ID.String(), OrderId: handoff.Order.GetId(), LineName: line.Name, Model: "opus", ThinkingLevel: "high",
 	})
 	require.NoError(t, err)
 	assert.Nil(t, resumed.GetOrder().GetPendingHandoff())
@@ -1167,7 +1169,28 @@ func TestResumeHandOffDiscardsVerifyHandOffWhenPullRequestIsNoLongerOpen(t *test
 	merged.State = github.Ptr("closed")
 	useGitHub(t, merged)
 
-	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.ResumeHandOffWorkOrderRequest{FactoryId: f.ID.String(), OrderId: order.ID.String()})
+	_, err := DispatchWorkOrder(ctx, r.Organization.ID.String(), &pb.DispatchWorkOrderRequest{
+		FactoryId: f.ID.String(), OrderId: order.ID.String(), LineName: "wrong-line",
+	})
+	st := status.Convert(err)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	details := st.Details()
+	require.Len(t, details, 1)
+	info, ok := details[0].(*errdetails.ErrorInfo)
+	require.True(t, ok)
+	assert.Equal(t, "PENDING_HANDOFF", info.GetReason())
+	assert.Equal(t, "superplane.com", info.GetDomain())
+
+	req := &pb.ResumeHandOffWorkOrderRequest{FactoryId: f.ID.String(), OrderId: order.ID.String(), LineName: "wrong-line"}
+	_, err = ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), req)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.ErrorContains(t, err, `"ship"`)
+	stored, err := f.FindWorkOrder(database.DB(ctx), order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.PendingHandOff)
+
+	req.LineName = "ship"
+	resumed, err := ResumeHandOffWorkOrder(ctx, IntakeDependencies{}, r.Organization.ID.String(), req)
 	require.NoError(t, err)
 	requireHandOffDiscarded(t, f, order, resumed)
 }

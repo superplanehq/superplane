@@ -5,7 +5,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -37,19 +36,7 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	described, _, err := ctx.API.FactoryAPI.FactoriesDescribeWorkOrder(ctx.Context, workspaceID, taskID).Execute()
-	if err != nil {
-		return err
-	}
-	current := described.GetOrder()
 	model := strings.TrimSpace(stringValue(c.model))
-	if current.HasPendingHandoff() {
-		handoff := current.GetPendingHandoff()
-		if err := validateHandoffLine(ctx, workspaceID, lineName, handoff.GetLineId()); err != nil {
-			return err
-		}
-		return resumeTaskHandoff(ctx, workspaceID, taskID, model)
-	}
 
 	body := openapi_client.NewFactoriesDispatchWorkOrderBody()
 	body.SetLineName(lineName)
@@ -61,6 +48,9 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 		FactoriesDispatchWorkOrder(ctx.Context, workspaceID, taskID).
 		Body(*body).
 		Execute()
+	if core.HasErrorReason(err, "PENDING_HANDOFF") {
+		return resumeTaskHandoff(ctx, workspaceID, taskID, lineName, model)
+	}
 	if err != nil {
 		return err
 	}
@@ -82,25 +72,9 @@ func (c *taskDispatchCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
-func validateHandoffLine(ctx core.CommandContext, workspaceID, requestedName, savedLineID string) error {
-	workspace, err := workspaces.DescribeWorkspace(ctx, workspaceID)
-	if err != nil {
-		return err
-	}
-	for _, line := range workspace.GetLines() {
-		if line.GetId() != savedLineID {
-			continue
-		}
-		if line.GetName() != requestedName {
-			return fmt.Errorf("the pending handoff uses line %q; pass --line %q", line.GetName(), line.GetName())
-		}
-		return nil
-	}
-	return fmt.Errorf("the saved handoff line is no longer available")
-}
-
-func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, model string) error {
+func resumeTaskHandoff(ctx core.CommandContext, workspaceID, taskID, lineName, model string) error {
 	body := openapi_client.NewFactoriesResumeHandOffWorkOrderBody()
+	body.SetLineName(lineName)
 	if model != "" {
 		body.SetModel(model)
 	}
