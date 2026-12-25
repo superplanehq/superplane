@@ -245,7 +245,7 @@ func (c *FactoryCodexConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now t
 		if err := c.relock(tx); err != nil {
 			return err
 		}
-		if busy, err := c.busyLease(tx); err != nil {
+		if busy, err := c.FindBlockingLease(tx); err != nil {
 			return err
 		} else if busy != nil {
 			return &CodexConnectionBusyError{TaskID: busy.TaskID}
@@ -305,14 +305,14 @@ func (c *FactoryCodexConnection) BeginCatalogRefresh(tx *gorm.DB, taskID uuid.UU
 			return err
 		}
 		if c.Status != CodexConnectionStatusReady || c.CredentialVersion < 1 || len(c.BundleCiphertext) == 0 {
-			if busy, err := c.busyLease(tx); err != nil {
+			if busy, err := c.FindBlockingLease(tx); err != nil {
 				return err
 			} else if busy != nil {
 				return &CodexConnectionBusyError{TaskID: busy.TaskID}
 			}
 			return ErrCodexConnectionNotReady
 		}
-		if busy, err := c.busyLease(tx); err != nil {
+		if busy, err := c.FindBlockingLease(tx); err != nil {
 			return err
 		} else if busy != nil {
 			return &CodexConnectionBusyError{TaskID: busy.TaskID}

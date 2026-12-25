@@ -218,13 +218,61 @@ func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup stri
 	}
 }
 
+func TestListModelSourcesWaitsForAllCodexRunLeasesBeforeReconnecting(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	support.SetHostedDefaultModel(t, "")
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("codex-run")
+	require.NoError(t, fleet.Create(db))
+	now := time.Now()
+	connection, err := models.CreateCodexConnection(db, org, r.User, now)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("test-bundle"),
+	}).Error)
+	workspace, err := models.CreateFactory(db, org, support.RandomName("workspace"), "", "")
+	require.NoError(t, err)
+	var tasks [2]models.RunnerTask
+	for i := range tasks {
+		task := &tasks[i]
+		*task = models.RunnerTask{
+			ID: uuid.New(), OrganizationID: org, FleetID: fleet.ID,
+			Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+			QueuedAt: now, PayloadCiphertext: []byte("encrypted"),
+		}
+		require.NoError(t, db.Create(task).Error)
+		run := support.CreateCodexOwnedRunInWorkspace(t, db, connection, workspace.ID, task.ID)
+		_, err := models.ReserveFactoryCodexConnection(db, org, workspace.ID, run, task.ID, now, r.Encryptor)
+		require.NoError(t, err)
+	}
+	require.NoError(t, connection.MarkReconnectRequired(db, now))
+	assertReconnectReason := func(want string) {
+		t.Helper()
+		response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+		require.NoError(t, err)
+		source := findDiscoveredModelSource(t, response, "subscription")
+		require.Equal(t, "reconnect_required", source.GetConnectionStatus())
+		require.Contains(t, source.GetReason(), want)
+	}
+	for i := range tasks {
+		assertReconnectReason("Wait for active Codex runs")
+		require.NoError(t, tasks[i].RequestCancel(db, now))
+		require.NoError(t, models.ReleaseCodexReservationForTask(db, tasks[i].ID, now))
+	}
+	assertReconnectReason("Reconnect your subscription")
+}
+
 func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {
 	r := support.Setup(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	org := r.Organization.ID
 	support.AssignOpenSystemTrial(t, org)
-	upsertHostedOnboardingProvider(t, db)
+	support.SetHostedDefaultModel(t, "")
 	fleet := models.DefaultInstallationRunnerFleets("test")[0]
 	fleet.Slug = support.RandomName("claude-login")
 	require.NoError(t, fleet.Create(db))
@@ -240,20 +288,36 @@ func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {
 	_, err = connection.BeginLogin(db, task.ID, now)
 	require.NoError(t, err)
 
-	assertStatus := func(want string) {
+	assertStatus := func(want string) string {
 		t.Helper()
 		response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
 		require.NoError(t, err)
 		claude := findDiscoveredModelSource(t, response, "claude-subscription")
 		require.Equal(t, want, claude.GetConnectionStatus())
+		return claude.GetReason()
 	}
 	assertStatus("pending")
 	require.NoError(t, db.Model(connection).Update("login_started_at", now.Add(-models.ClaudeLoginTimeout-time.Minute)).Error)
 	assertStatus("disconnected")
 	require.NoError(t, db.Model(connection).Update("login_started_at", now).Error)
-	require.NoError(t, task.FailUnassigned(db, "Sign-in stopped", now))
+	runner := &models.Runner{
+		ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle,
+		RunnerVersion: "test", Ephemeral: true,
+	}
+	require.NoError(t, db.Create(runner).Error)
+	require.NoError(t, task.Reserve(db, runner.ID))
+	require.NoError(t, task.Start(db, runner, "test", now))
+	require.NoError(t, connection.RecordAuthorizeURL(db, task.ID, connection.LoginGeneration, 1, "https://example.com", "", now))
+	require.NoError(t, connection.SubmitCode(db, []byte("encrypted-code"), now))
+	require.NoError(t, task.RequestCancel(db, now))
+	require.Contains(t, assertStatus("canceling"), "Wait for cleanup to finish")
+	completed, err := task.Complete(db, runner, "canceled", datatypes.JSON([]byte(`{}`)), 1, "Sign-in stopped", true, now)
+	require.NoError(t, err)
+	require.True(t, completed)
 	assertStatus("disconnected")
 
+	_, err = connection.CancelLogin(db, now)
+	require.NoError(t, err)
 	connectClaudeForTest(t, db, org, r.User)
 	connection, err = models.FindClaudeConnection(db, org, r.User)
 	require.NoError(t, err)
