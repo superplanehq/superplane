@@ -728,19 +728,31 @@ export function SettingsTab({
                   <>
                     <p className="py-2 text-xs text-gray-500">Connection</p>
                     {(() => {
-                      const hasIntegrationError =
-                        selectedIntegrationFull.status?.state === "error" &&
-                        !!selectedIntegrationFull.status?.stateDescription;
+                      const { state, stateDescription } = selectedIntegrationFull.status ?? {};
+                      const integrationId = selectedIntegrationFull.metadata?.id;
+                      const isError = state === "error";
+                      const { cardClass, badgeClass } =
+                        state === "ready"
+                          ? {
+                              cardClass: "bg-green-100 dark:bg-green-950/30",
+                              badgeClass:
+                                "border border-green-950/15 bg-green-100 text-green-800 dark:border-green-950/15 dark:bg-green-900/30 dark:text-green-400",
+                            }
+                          : isError
+                            ? {
+                                cardClass: "bg-red-100 dark:bg-red-950/30",
+                                badgeClass:
+                                  "border border-red-950/15 bg-red-100 text-red-800 dark:border-red-950/15 dark:bg-red-900/30 dark:text-red-400",
+                              }
+                            : {
+                                cardClass: "bg-orange-100 dark:bg-orange-950/30",
+                                badgeClass:
+                                  "border border-orange-950/15 bg-orange-100 text-yellow-800 dark:border-orange-950/15 dark:bg-orange-950/30 dark:text-yellow-400",
+                              };
 
                       const integrationStatusCard = (
                         <div
-                          className={`border border-gray-300 dark:border-gray-700 rounded-md bg-stripe-diagonal p-3 flex items-center justify-between gap-4 ${
-                            selectedIntegrationFull.status?.state === "ready"
-                              ? "bg-green-100 dark:bg-green-950/30"
-                              : selectedIntegrationFull.status?.state === "error"
-                                ? "bg-red-100 dark:bg-red-950/30"
-                                : "bg-orange-100 dark:bg-orange-950/30"
-                          }`}
+                          className={`border border-gray-300 dark:border-gray-700 rounded-md bg-stripe-diagonal p-3 flex items-center justify-between gap-4 ${cardClass}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <IntegrationIcon
@@ -759,25 +771,16 @@ export function SettingsTab({
                           </div>
                           <div className="flex items-center gap-2 flex-shrink-0">
                             <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                                selectedIntegrationFull.status?.state === "ready"
-                                  ? "border border-green-950/15 bg-green-100 text-green-800 dark:border-green-950/15 dark:bg-green-900/30 dark:text-green-400"
-                                  : selectedIntegrationFull.status?.state === "error"
-                                    ? "border border-red-950/15 bg-red-100 text-red-800 dark:border-red-950/15 dark:bg-red-900/30 dark:text-red-400"
-                                    : "border border-orange-950/15 bg-orange-100 text-yellow-800 dark:border-orange-950/15 dark:bg-orange-950/30 dark:text-yellow-400"
-                              }`}
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${badgeClass}`}
                             >
-                              {selectedIntegrationFull.status?.state
-                                ? selectedIntegrationFull.status.state.charAt(0).toUpperCase() +
-                                  selectedIntegrationFull.status.state.slice(1)
-                                : "Unknown"}
+                              {state ? state.charAt(0).toUpperCase() + state.slice(1) : "Unknown"}
                             </span>
-                            {selectedIntegrationFull.metadata?.id && onOpenConfigureIntegrationDialog && (
+                            {integrationId && onOpenConfigureIntegrationDialog && (
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="text-sm py-1.5"
-                                onClick={() => onOpenConfigureIntegrationDialog(selectedIntegrationFull.metadata!.id!)}
+                                onClick={() => onOpenConfigureIntegrationDialog(integrationId)}
                                 disabled={!allowUpdateIntegrations}
                               >
                                 Configure...
@@ -787,12 +790,9 @@ export function SettingsTab({
                         </div>
                       );
 
-                      if (hasIntegrationError) {
+                      if (isError && stateDescription) {
                         return (
-                          <SimpleTooltip
-                            content={selectedIntegrationFull.status?.stateDescription || ""}
-                            interactive={true}
-                          >
+                          <SimpleTooltip content={stateDescription} interactive={true}>
                             {integrationStatusCard}
                           </SimpleTooltip>
                         );
