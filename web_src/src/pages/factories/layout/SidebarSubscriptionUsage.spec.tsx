@@ -15,7 +15,6 @@ import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data: T };
 
 const state = vi.hoisted(() => ({
-  cursorEnabled: false,
   supportSession: false,
   claude: undefined as unknown,
   codex: undefined as unknown,
@@ -24,9 +23,6 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ currentUserId: "member-1" }) }));
 vi.mock("@/hooks/useSupportSession", () => ({ useIsSupportSession: () => state.supportSession }));
-vi.mock("@/hooks/useCursorSubscriptionAccess", () => ({
-  useCursorSubscriptionAccess: () => ({ enabled: state.cursorEnabled }),
-}));
 vi.mock("../claude/useClaudeConnection", () => ({
   useClaudeConnection: () => ({ query: state.claude }),
   claudeConnectionReady: (connection?: { status?: string; eligible?: boolean }) =>
@@ -68,7 +64,6 @@ function renderUsage(queryClient = new QueryClient()) {
 }
 
 beforeEach(() => {
-  state.cursorEnabled = false;
   state.supportSession = false;
   state.claude = loaded(undefined);
   state.codex = loaded(undefined);
@@ -163,7 +158,6 @@ describe("Grok Build usage", () => {
   let connectedAccount: { credentialRevision: string; grokModelsUsedPercent: number };
 
   beforeEach(() => {
-    state.cursorEnabled = true;
     connectedAccount = { credentialRevision: "1", grokModelsUsedPercent: 25 };
     client.setConfig({
       baseUrl: "http://localhost",
@@ -240,13 +234,12 @@ describe("Grok Build usage", () => {
     );
   });
 
-  it.each(["disabled", "support session"])("hides a cached plan when access changes to %s", async (access) => {
+  it("hides a cached plan when a support session starts", async () => {
     state.codex = readyCodex;
     const rerender = renderUsage();
     const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
     await waitFor(() => expect(trigger).toHaveAccessibleDescription(/75% remaining/));
-    state.cursorEnabled = access !== "disabled";
-    state.supportSession = access === "support session";
+    state.supportSession = true;
     rerender();
     expect(screen.queryByRole("button", { name: "Grok Build usage" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "ChatGPT usage" })).toBeVisible();

@@ -178,6 +178,12 @@ func Test__Get(t *testing.T) {
 		assert.False(t, ok)
 		assert.Equal(t, Feature{}, feature)
 	})
+
+	t.Run("retired Grok Build flag is absent", func(t *testing.T) {
+		feature, ok := Get("cursor")
+		assert.False(t, ok)
+		assert.Equal(t, Feature{}, feature)
+	})
 }
 
 func Test__Exists(t *testing.T) {
@@ -210,6 +216,7 @@ func Test__Exists(t *testing.T) {
 	assert.False(t, Exists("factory_bitbucket"))
 	assert.False(t, Exists("github_enterprise"))
 	assert.False(t, Exists("codex_subscriptions"))
+	assert.False(t, Exists("cursor"))
 	assert.False(t, Exists("does-not-exist"))
 	assert.False(t, Exists(""))
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
@@ -19,7 +18,6 @@ func TestCursorLeaseReservationRollsBackAndRetainsLostRunnerEvidence(t *testing.
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	org := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	now := time.Now()
 	connection, _, err := models.BeginCursorLogin(db, org, r.User, now)
 	require.NoError(t, err)

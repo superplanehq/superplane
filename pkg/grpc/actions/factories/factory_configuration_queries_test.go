@@ -79,7 +79,6 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 	t.Run("Grok Build variants", func(t *testing.T) {
 		f := newConfigurationFixture(t)
 		orgID := f.r.Organization.ID
-		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 		variant := cursor.Variant{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}
 		connectCursorForTest(t, db, orgID, f.r.User, cursor.Model{ID: "grok-model", Default: true, Variants: []cursor.Variant{variant}})
 		_, _, err := SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, orgID.String(), f.factory.ID.String(), "cursor-subscription", "", "", "", f.r.User.String())

@@ -22,11 +22,9 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	canvasactions "github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
-	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	actionspb "github.com/superplanehq/superplane/pkg/protos/actions"
@@ -51,7 +49,6 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	db := database.DB(t.Context())
 	org := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	second := support.CreateUser(t, r, org)
 	firstKey, secondKey := "test-cursor-credential-first", "test-cursor-credential-second"
 	first := readyCursorConnection(t, db, r, r.User, firstKey)
@@ -394,20 +391,6 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		server.Handler().ServeHTTP(out, proxy)
 		require.Equal(t, http.StatusNoContent, out.Code)
 	})
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
-	deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
-	require.ErrorIs(t, queued.Reserve(db, queuedRunner.ID), models.ErrCursorFeatureDisabled)
-	response = request(admitted.ID, firstToken)
-	require.Equal(t, http.StatusOK, response.Code)
-	require.Contains(t, response.Body.String(), "cursor_subscription_token")
-	orderForDeniedDispatch, err := factory.CreateWorkOrder(db, "Denied Cursor dispatch", "", &r.User, []uuid.UUID{r.User}, nil)
-	require.NoError(t, err)
-	_, err = factoryactions.DispatchWorkOrder(authentication.SetUserIdInMetadata(t.Context(), r.User.String()), org.String(), &factoriespb.DispatchWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: orderForDeniedDispatch.ID.String(), LineName: line.Name,
-	})
-	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-	require.Contains(t, err.Error(), models.ErrCursorFeatureDisabled.Error())
 	require.NoError(t, first.Disconnect(db, time.Now()))
 	deny(admitted.ID, firstToken, http.StatusForbidden)
 	require.NoError(t, second.SoftDelete(db, time.Now(), ""))

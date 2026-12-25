@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,11 +43,9 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   const { switcher } = settings;
   const dialog = switcher.dialog;
   const choosing = dialog?.step === "choose";
-  const revoked = switcher.revokedCursorSetup;
   const cursorStep = isCursorSetup(dialog);
-  const cursor = useCursorConnectionSetup(settings.organizationId, revoked || cursorStep, false, undefined, cursorStep);
+  const cursor = useCursorConnectionSetup(settings.organizationId, cursorStep, false, undefined, cursorStep);
   const setup = useWorkspaceSubscriptionSetup(settings, cursor);
-  const retryCleanup = useRevokedCursorCleanup(cursor, revoked, switcher.clearRevokedCursorSetup);
   const closeDialog = async () => {
     if (switcher.saving || setup.busy) return;
     if (dialog?.step === "connect") {
@@ -59,14 +56,6 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   };
   return (
     <>
-      {retryCleanup && (
-        <div role="alert" className="text-sm text-muted-foreground">
-          SuperPlane could not cancel the Grok Build sign-in.
-          <Button variant="link" disabled={cursor.change.isPending} onClick={() => void retryCleanup()}>
-            Retry cancellation
-          </Button>
-        </div>
-      )}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
@@ -90,29 +79,6 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
       </Dialog>
     </>
   );
-}
-
-function useRevokedCursorCleanup(
-  cursor: ReturnType<typeof useCursorConnectionSetup>,
-  revoked: boolean,
-  clear: () => void,
-) {
-  const [cleanupFailed, setCleanupFailed] = useState(false);
-  const busy = cursor.change.isPending;
-  const cancel = async () => {
-    if (!(await cursor.cancelSetup())) {
-      setCleanupFailed(true);
-      return;
-    }
-    clear();
-    setCleanupFailed(false);
-  };
-  const autoCancel = useEffectEvent(cancel);
-  useEffect(() => {
-    // Wait for Start to settle so cleanup does not overlap the mutation.
-    if (revoked && !busy && !cleanupFailed) void autoCancel();
-  }, [revoked, busy, cleanupFailed]);
-  return revoked && cleanupFailed ? cancel : undefined;
 }
 
 type ConnectionSetup = ReturnType<typeof useWorkspaceSubscriptionSetup>;
@@ -324,11 +290,6 @@ const SUBSCRIPTION_STEP_COPY = {
   },
 } as const;
 
-function subscriptionEnabled(settings: Settings, target: SubscriptionSwitchTarget) {
-  if (target === "cursor-subscription") return settings.subscription.cursorEnabled;
-  return true;
-}
-
 function SubscriptionOwnerStep({ settings, target }: { settings: Settings; target: SubscriptionSwitchTarget }) {
   const { organizationId, factoryId, switcher } = settings;
   const copy = SUBSCRIPTION_STEP_COPY[target];
@@ -338,7 +299,6 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
   const connect = () => switcher.setDialog({ step: "connect", source: target });
   const changingOwner = settings.source === target;
   const canSave =
-    subscriptionEnabled(settings, target) &&
     !switcher.saving &&
     !eligibility.isFetching &&
     Boolean(confirmedEligibleOwner(eligibility, switcher.defaultOwnerId));

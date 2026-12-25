@@ -54,23 +54,18 @@ func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, erro
 		return nil, err
 	}
 	var connection *models.CursorConnection
-	var enabled bool
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := models.CheckCursorMemberForRead(tx, organizationID, userID); err != nil {
 			return err
 		}
 		var err error
-		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
-		if err != nil {
-			return err
-		}
 		connection, err = models.FindCursorConnection(tx, organizationID, userID)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, cursorConnectionError(err)
 	}
-	return l.status(connection, enabled), nil
+	return l.status(connection), nil
 }
 
 func (l *CursorLogins) Cancel(ctx context.Context, attemptID string) (*pb.CursorConnection, error) {
@@ -94,16 +89,11 @@ func (l *CursorLogins) cleanConnection(ctx context.Context, attemptID *uuid.UUID
 		return nil, err
 	}
 	var connection *models.CursorConnection
-	var enabled bool
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := models.ActiveCursorMember(tx, organizationID, userID); err != nil {
 			return err
 		}
 		var err error
-		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
-		if err != nil {
-			return err
-		}
 		connection, err = models.FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, userID)
 		if err != nil {
 			return err
@@ -131,7 +121,7 @@ func (l *CursorLogins) cleanConnection(ctx context.Context, attemptID *uuid.UUID
 	if err != nil {
 		return nil, cursorConnectionError(err)
 	}
-	return l.status(connection, enabled), nil
+	return l.status(connection), nil
 }
 
 func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor, requestedID string) (*pb.StartCursorConnectionResponse, error) {
@@ -250,9 +240,9 @@ func (l *CursorLogins) endLogin(connection *models.CursorConnection) {
 	_ = connection.EndLogin(database.DB(ctx), time.Now())
 }
 
-func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.CursorConnection {
+func (l *CursorLogins) status(c *models.CursorConnection) *pb.CursorConnection {
 	now := time.Now()
-	result := &pb.CursorConnection{Status: c.Status(now), Available: enabled && l.available()}
+	result := &pb.CursorConnection{Status: c.Status(now), Available: l.available()}
 	if c == nil {
 		return result
 	}
@@ -269,7 +259,7 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 		revision := sha256.Sum256(c.CredentialCiphertext)
 		result.CredentialRevision = hex.EncodeToString(revision[:])
 	}
-	if usage := c.CurrentPlanUsage(now); enabled && usage != nil {
+	if usage := c.CurrentPlanUsage(now); usage != nil {
 		result.Usage = &pb.DescribeCursorUsageResponse{
 			PlanUsedPercent:        usage.PlanUsedPercent,
 			GrokModelsUsedPercent:  usage.GrokModelsUsedPercent,
@@ -303,7 +293,7 @@ func cursorConnectionError(err error) error {
 	if errors.Is(err, models.ErrCursorAttemptIDLimit) {
 		return grpcerrors.ResourceExhaustedWithReason("Too many recent Grok Build sign-in requests. Try again later.", "CURSOR_ATTEMPT_ID_LIMIT")
 	}
-	if errors.Is(err, models.ErrCursorFeatureDisabled) || errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
+	if errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
 		return grpcerrors.PermissionDenied(nil, "Grok Build requires an active member and organization access.")
 	}
 	return grpcerrors.Internal(errors.New("Cursor connection storage failed"), "Could not access the Grok Build connection.")
