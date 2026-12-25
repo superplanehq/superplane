@@ -444,6 +444,7 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 		"description": order.GetDescription(),
 		"state":       protoStateName(order.GetState()),
 		"assignees":   assigneeRefs(order.GetAssignees()),
+		"source_url":  order.GetOrigin().GetUrl(),
 		"url":         links.url(order.GetNumber()),
 	}
 	if order.Labels != nil {
