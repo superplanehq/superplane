@@ -534,14 +534,21 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	queueItems, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{queuedDispatch.ID})
 	require.NoError(t, err)
 	require.Equal(t, queueItems[queuedDispatch.ID].ID.String(), queuedResponse.QueueItemId)
-	lookup := &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true}
-	queued, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup)
+	owner, err := ResolveStageRunFactoryID(ctx, r.Organization.ID.String(), queuedResponse.QueueItemId)
+	require.NoError(t, err)
+	require.Equal(t, factory.ID, owner)
+	lookup := &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true, IncludeTrace: true}
+	queued, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup, StageRunReadAccess{Tasks: true})
 	require.NoError(t, err)
 	require.Nil(t, queued.GetRun())
 	require.Equal(t, created.ID.String(), queued.GetQueuedAutomationId())
+	require.Equal(t, queuedResponse.QueueItemId, queued.GetTrace().GetQueueItemId())
+	require.Equal(t, factory.ID.String(), queued.GetTrace().GetWorkspaceId())
+	require.Equal(t, []string{queuedOrder.ID.String()}, queued.GetTrace().GetTaskIds())
+	require.Empty(t, queued.GetTrace().GetAttempts())
 	_, err = DescribeFactoryStageRun(ctx, r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
 		FactoryId: foreignFactory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true,
-	})
+	}, StageRunReadAccess{})
 	require.Error(t, err)
 
 	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
@@ -551,7 +558,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 		_, err := models.AdmitQueuedForStep(tx, line.ID, created.ID, stageKey)
 		return err
 	}))
-	admitted, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup)
+	admitted, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup, StageRunReadAccess{Tasks: true})
 	require.NoError(t, err)
 	require.Empty(t, admitted.GetQueuedAutomationId())
 	require.Equal(t, queuedResponse.QueueItemId, admitted.GetRun().GetRun().GetId())
