@@ -31,19 +31,11 @@ export function useModelSourceSwitch(
   organizationId: string,
   factoryId: string,
   onSaved: (target: LLMModelsSwitchTarget | SubscriptionSwitchTarget) => void,
-  cursorEnabled?: boolean,
   savedDefaultOwnerId = "",
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const [requestedDialog, setDialog] = useState<ModelSourceDialog>(null);
-  const [revokedCursorSetup, setRevokedCursorSetup] = useState(false);
-  const source = requestedDialog?.step === "connect" ? requestedDialog.source : requestedDialog?.step;
-  const revoked = source === "cursor-subscription" && cursorEnabled === false;
-  if (revoked) {
-    if (source === "cursor-subscription" && requestedDialog?.step === "connect") setRevokedCursorSetup(true);
-    setDialog(null);
-  }
   const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
   const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
 
@@ -51,7 +43,6 @@ export function useModelSourceSwitch(
     target: LLMModelsSwitchTarget | SubscriptionSwitchTarget,
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
-    if (target === "cursor-subscription" && !cursorEnabled) return false;
     try {
       await switchSource.mutateAsync({
         source: target,
@@ -73,12 +64,9 @@ export function useModelSourceSwitch(
   };
 
   return {
-    dialog: revoked ? null : requestedDialog,
-    revokedCursorSetup,
-    clearRevokedCursorSetup: () => setRevokedCursorSetup(false),
+    dialog: requestedDialog,
     setDialog,
     openDialog: (step: "choose" | SubscriptionSwitchTarget = "choose", ownerId?: string) => {
-      if (revokedCursorSetup && step === "cursor-subscription") return;
       setDefaultOwnerId(ownerId ?? savedDefaultOwnerId);
       setSubscriptionError(null);
       setDialog({ step });

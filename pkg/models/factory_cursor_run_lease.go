@@ -328,11 +328,6 @@ func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID, admission bool) (*
 		}
 		return nil, err
 	}
-	if admission {
-		if err := RequireCursorAdmission(tx, orgID); err != nil {
-			return nil, err
-		}
-	}
 	connection, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "SHARE"}), orgID, owner)
 	if err != nil {
 		return nil, err

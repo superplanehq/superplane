@@ -1,11 +1,7 @@
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { MemoryRouter, Route, Routes } from "react-router";
-
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
-import { organizationKeys } from "@/hooks/useOrganizationData";
-import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
+import { MemoryRouter } from "react-router";
 
 import type { MeCursorConnection, MeDescribeCursorUsageResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
@@ -47,7 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function page({ member = "ada", org = "org-1", workspace = "factory-1", support = false, throughRoute = false } = {}) {
+function page({ member = "ada", org = "org-1", workspace = "factory-1", support = false } = {}) {
   return (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[`/${org}/workspaces/${workspace}/settings/account/cursor`]}>
@@ -80,14 +76,7 @@ function page({ member = "ada", org = "org-1", workspace = "factory-1", support 
             <FactorySettingsLayoutContext.Provider
               value={{ organizationId: org, factoryId: workspace, factory: REFUND_FACTORY }}
             >
-              {throughRoute ? (
-                <Routes>
-                  <Route path="/:organizationId" element={<div>Organization home</div>} />
-                  <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
-                </Routes>
-              ) : (
-                <FactorySettingsAccountCursorPage />
-              )}
+              <FactorySettingsAccountCursorPage />
             </FactorySettingsLayoutContext.Provider>
           </PermissionsContext.Provider>
         </AccountContext.Provider>
@@ -135,36 +124,6 @@ describe("Grok Build account settings", () => {
     render(page());
     fireEvent.click(await button("Connect Grok Build"));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
-  });
-
-  it("retries a failed access check before offering sign-in", async () => {
-    queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor" }] });
-    let available = false;
-    requests.mockImplementation(async (request) => {
-      if (request.url.endsWith("/cursor-connection")) return connectionResponse(disconnected);
-      return Response.json(available ? { organization: { spec: { enabledExperimentalFeatures: ["cursor"] } } } : {});
-    });
-    render(page({ throughRoute: true }));
-    const retry = await button("Try again");
-    expect(screen.queryByText(/New Grok Build sign-ins are unavailable/)).not.toBeInTheDocument();
-    available = true;
-    fireEvent.click(retry);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Connect Grok Build" })).toBeEnabled());
-  });
-
-  it("offers cancellation without a sign-in link after Grok Build is disabled", async () => {
-    queryClient.setQueryData(organizationKeys.details("org-1"), { spec: { enabledExperimentalFeatures: [] } });
-    queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor" }] });
-    requests.mockImplementation(async (request) =>
-      connectionResponse(request.method === "POST" ? disconnected : pending),
-    );
-    render(page({ throughRoute: true }));
-    fireEvent.click(await button("View sign-in"));
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText(/unavailable/i)).toBeVisible();
-    expect(dialog.queryByRole("link")).not.toBeInTheDocument();
-    fireEvent.click(dialog.getByRole("button", { name: "Cancel sign-in" }));
-    await waitFor(() => expect(writes()).toEqual(["POST /api/v1/me/cursor-connection:cancel"]));
   });
 
   it("drops the previous account's percentage when a different Grok Build connection becomes ready", async () => {
@@ -256,32 +215,6 @@ describe("Grok Build account settings", () => {
     expect(await screen.findByText(/plan usage unavailable/i)).toBeVisible();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
   });
-
-  it.each([false, true])(
-    "keeps disconnect available through the route when Grok Build is enabled: %s",
-    async (enabled) => {
-      queryClient.setQueryDefaults(organizationKeys.details("org-1"), { staleTime: Infinity });
-      queryClient.setQueryDefaults(experimentalFeaturesKeys.registry(), { staleTime: Infinity });
-      queryClient.setQueryData(organizationKeys.details("org-1"), {
-        spec: { enabledExperimentalFeatures: enabled ? ["cursor"] : [] },
-      });
-      queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor", released: false }] });
-      let connection = ready;
-      requests.mockImplementation(async (request) => {
-        if (request.method === "DELETE") connection = disconnected;
-        return connectionResponse(connection);
-      });
-      render(page({ throughRoute: true }));
-      const disconnect = await button("Disconnect Grok Build");
-      if (!enabled) {
-        expect(screen.queryByRole("button", { name: "Refresh usage" })).not.toBeInTheDocument();
-        expect(requests.mock.calls.some(([request]) => request.url.endsWith("/cursor-usage"))).toBe(false);
-      }
-      fireEvent.click(disconnect);
-      expect((await button("Connect Grok Build")).hasAttribute("disabled")).toBe(!enabled);
-      expect(writes()).toEqual(["DELETE /api/v1/me/cursor-connection"]);
-    },
-  );
 
   it("refreshes the member's models across workspaces without another sign-in", async () => {
     const ownCatalog = ["factories", "org-1", "factory-2", "line-runner-models"];

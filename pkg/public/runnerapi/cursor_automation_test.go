@@ -17,7 +17,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -37,7 +36,6 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	db := database.DB(t.Context())
 	org := r.Organization.ID
 	support.AssignOpenSystemTrial(t, org)
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	other := support.CreateUser(t, r, org)
 	disconnected := support.CreateUser(t, r, org)
 	actorConnection := readyCursorConnection(t, db, r, r.User, "test-connected-actor")
@@ -250,11 +248,7 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	require.Equal(t, http.StatusOK, renew().Code)
 	_, queued := dispatch(t, "onWebhook", other.ID.String())
 	claim := start(t, queued)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
-	require.Equal(t, http.StatusForbidden, claim().Code)
 	require.Equal(t, http.StatusOK, renew().Code)
-	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	require.NoError(t, connection.Disconnect(db, time.Now()))
 	require.Equal(t, http.StatusForbidden, claim().Code)
 	require.Equal(t, http.StatusForbidden, renew().Code)

@@ -74,11 +74,6 @@ func UpdateFactoryOnboarding(
 				return err
 			}
 		}
-		if !wasComplete || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
-			if err := requireWorkspaceSubscriptionAccess(tx, orgID, config.SubscriptionProvider()); err != nil {
-				return err
-			}
-		}
 		if patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil {
 			if err := validateCodexAssignmentSettings(tx, factory, config); err != nil {
 				return err

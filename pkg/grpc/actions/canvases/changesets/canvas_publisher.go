@@ -152,9 +152,6 @@ func NewCanvasPublisher(tx *gorm.DB, canvas *models.Canvas, draft *models.Canvas
 
 func (p *CanvasPublisher) Publish(ctx context.Context) error {
 	if err := models.ValidateCursorAutomationNodes(p.tx, p.canvas, p.live.Nodes, p.draft.Nodes); err != nil {
-		if errors.Is(err, models.ErrCursorFeatureDisabled) {
-			return grpcerrors.PermissionDenied(err, err.Error())
-		}
 		if models.IsPermanentSubscriptionAdmissionError(err) {
 			return grpcerrors.InvalidArgument(err, err.Error())
 		}

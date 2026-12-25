@@ -10,7 +10,7 @@ import { getApiErrorReason } from "@/lib/errors";
 export type SubscriptionAccess = { enabled?: boolean; message?: string; retry?: () => void };
 
 export const CursorSubscriptionAccessContext = createContext<SubscriptionAccess>({
-  enabled: false,
+  enabled: true,
 });
 
 export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding): SubscriptionProvider | undefined {

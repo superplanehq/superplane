@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -190,11 +189,10 @@ func Test__NewCanvasPublisher(t *testing.T) {
 	require.ErrorContains(t, err, "no changes between live and draft version being applied")
 }
 
-func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
+func TestCanvasPublisherAllowsUnrelatedCursorEdits(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	subscription, provider, owner := true, string(models.SubscriptionProviderCursor), r.User.String()
@@ -212,8 +210,6 @@ func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	}, nil)
 	canvas.FactoryID = &factory.ID
 	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
@@ -228,13 +224,6 @@ func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, draft.ID, published.ID)
 	require.Equal(t, configuration, findVersionNode(t, published.Nodes, agent.ID).Configuration)
-
-	agent.Configuration["cursorVariant"] = "fast=true"
-	edited, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Change variant", []models.Node{agent, other}, nil)
-	require.NoError(t, err)
-	publisher, err = NewCanvasPublisher(db, canvas, edited, published, canvasPublisherOptions(r))
-	require.NoError(t, err)
-	require.ErrorIs(t, publisher.Publish(t.Context()), models.ErrCursorFeatureDisabled)
 }
 
 func TestCanvasPublisherRejectsCursorNodeWithoutFactory(t *testing.T) {

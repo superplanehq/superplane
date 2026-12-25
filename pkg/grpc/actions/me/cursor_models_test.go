@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -53,7 +52,6 @@ func TestCursorCatalogRefreshSharesLeaseAndFencesDisconnect(t *testing.T) {
 	ctx := meContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connectCursorCatalogMember(t, r, r.User)
 	other := support.CreateUser(t, r, orgID)
 	connectCursorCatalogMember(t, r, other.ID)
@@ -142,11 +140,6 @@ func TestCursorCatalogRefreshSharesLeaseAndFencesDisconnect(t *testing.T) {
 	_, err = replica.Refresh(ctx)
 	require.NoError(t, err)
 	read("cursor-model")
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
-	read("")
-	_, err = replica.Refresh(ctx)
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	require.EqualValues(t, 3, calls.Load())
 	require.EqualValues(t, 1, otherCalls.Load())
 	_, err = NewCursorLogins().Disconnect(ctx)
@@ -158,7 +151,6 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 	ctx := meContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
 	connection := connectCursorCatalogMember(t, r, r.User)
 	var calls int
 	mode := "outage"
@@ -248,7 +240,6 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 
 func TestCursorCatalogRefreshLimitsProviderConcurrencyAcrossServices(t *testing.T) {
 	r := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	const maxActive = 8
 	contexts := make([]context.Context, maxActive+1)
 	for i := range contexts {

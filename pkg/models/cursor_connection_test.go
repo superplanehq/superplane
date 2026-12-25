@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 )
@@ -15,7 +14,6 @@ import (
 func TestCursorStartsShareOneDurableAttempt(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	now := time.Now()
 	var connections [2]*models.CursorConnection
 	var started [2]bool
@@ -54,7 +52,6 @@ func TestCursorStartsShareOneDurableAttempt(t *testing.T) {
 func TestCursorStartReplacesAnAttemptOnlyAfterItsHeartbeatExpires(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	now := time.Now()
 	old, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, now)
 	require.NoError(t, err)
@@ -80,11 +77,10 @@ func TestCursorStartReplacesAnAttemptOnlyAfterItsHeartbeatExpires(t *testing.T) 
 }
 
 func TestCursorInvalidationRejectsLateResults(t *testing.T) {
-	for _, reason := range []string{"cancel", "disconnect", "timeout", "flag disabled", "removed", "blocked", "deleted account"} {
+	for _, reason := range []string{"cancel", "disconnect", "timeout", "removed", "blocked", "deleted account"} {
 		t.Run(reason, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 			now := time.Now()
 			old, started, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, now)
 			require.NoError(t, err)
@@ -96,9 +92,6 @@ func TestCursorInvalidationRejectsLateResults(t *testing.T) {
 				require.NoError(t, old.Disconnect(db, now))
 			case "timeout":
 				now = now.Add(6 * time.Minute)
-			case "flag disabled":
-				support.SetHostedDefaultModel(t, "hosted-model")
-				require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 			case "removed":
 				require.NoError(t, r.UserModel.SoftDelete(db, now, ""))
 			case "blocked":
@@ -117,7 +110,6 @@ func TestCursorInvalidationRejectsLateResults(t *testing.T) {
 			if reason == "deleted account" {
 				require.NoError(t, db.Unscoped().Model(r.Account).Update("deleted_at", nil).Error)
 			}
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 			// Expired or invalidated work cannot interfere with the next attempt.
 			now = now.Add(6 * time.Minute)
 			next, created, err := models.BeginCursorLogin(db, r.Organization.ID, r.User, now)

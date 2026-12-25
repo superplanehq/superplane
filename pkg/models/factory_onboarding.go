@@ -356,11 +356,6 @@ func (f *Factory) completeOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch, 
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		if config.SubscriptionProvider() == SubscriptionProviderCursor && f.SubscriptionProvider() != SubscriptionProviderCursor {
-			if err := RequireCursorAdmission(tx, f.OrganizationID); err != nil {
-				return err
-			}
-		}
 		saveRotation := config.CodexAssignmentMode != "" || len(config.CodexAssignmentMemberIDs) > 0 || len(f.OnboardingConfigValue().CodexAssignmentMemberIDs) > 0
 		now := time.Now()
 		updates := map[string]any{
