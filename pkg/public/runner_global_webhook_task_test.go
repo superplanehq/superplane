@@ -83,13 +83,25 @@ func TestRunnerMoveTaskFromWebhookRunMovesOnlyTasksWaitingInItsStage(t *testing.
 	waitInStage(t, dispatch, "custom-wait")
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/move", `{"stage":"custom-review"}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	other := noTaskRunnerToken(t, order, "custom-review")
-	rec = runnerRequest(t, server, http.MethodPost, other, "/api/v1/runner/task/move", `{"task":"`+key+`","stage":"custom-review"}`)
-	assert.Equal(t, http.StatusConflict, rec.Code, "another stage cannot move the task: %s", rec.Body.String())
 	stranger, err := factory.CreateWorkOrder(db, "Other task", "", nil, nil, nil)
 	require.NoError(t, err)
 	rec = runnerRequest(t, server, http.MethodPost, taskToken, "/api/v1/runner/task/move", `{"task":"`+stranger.ID.String()+`","next":true}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, "a task run cannot move another task: %s", rec.Body.String())
+
+	// A retry can finish on the older traversal after a newer one has parked.
+	newer := *dispatch
+	newer.ID = uuid.New()
+	newer.CurrentStageKey = "custom-review"
+	newer.CreatedAt = time.Now()
+	newer.UpdatedAt = newer.CreatedAt
+	newer.FinishedAt = &newer.UpdatedAt
+	require.NoError(t, db.Create(&newer).Error)
+	require.NoError(t, dispatch.Reactivate(db))
+	waitInStage(t, dispatch, "custom-wait")
+
+	other := noTaskRunnerToken(t, order, "custom-review")
+	rec = runnerRequest(t, server, http.MethodPost, other, "/api/v1/runner/task/move", `{"task":"`+key+`","stage":"custom-review"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, "another stage cannot move the task: %s", rec.Body.String())
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/move", `{"task":"`+key+`","stage":"custom-review"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

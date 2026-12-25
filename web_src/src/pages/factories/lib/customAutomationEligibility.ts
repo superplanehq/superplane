@@ -2,11 +2,12 @@ import type { ManualCustomAutomation } from "./customAutomation";
 import type { SplitRunFixture } from "../pages/work-order-split-run/splitRunMocks";
 import { isClosedWorkOrderDisplayStatus } from "../pages/work-order-split-run/splitRunFooter";
 import type { FactoriesWorkOrder, FactoriesWorkOrderExecution, FactoriesWorkOrderLineDispatch } from "@/api-client";
+import { currentLineDispatch } from "./currentLineDispatch";
 
 export type ManualAutomationTask = Pick<FactoriesWorkOrder, "state" | "result" | "lineDispatches" | "pullRequests">;
 
 export function eligibleTaskAutomations(automations: readonly ManualCustomAutomation[], task: ManualAutomationTask) {
-  const dispatch = task.lineDispatches?.at(-1);
+  const dispatch = currentLineDispatch(task.lineDispatches);
   const inVerify = task.state === "STATE_OPEN" && dispatchIsInVerify(dispatch);
   return automations.filter((automation) => {
     const column = automation.columnKey ?? "verify";
@@ -67,8 +68,25 @@ function dispatchIsInVerify(dispatch?: FactoriesWorkOrderLineDispatch) {
       dispatch.result === "RESULT_PASSED"
     );
   if (executions.some(executionIsActive)) return false;
+  if (!dispatch.currentStageKey) {
+    return legacyDispatchReachedVerify(dispatch, executions);
+  }
   const furthest = furthestExecution(executions);
   return furthest?.state === "STATE_FINISHED" && furthest.result === "RESULT_PASSED";
+}
+
+function legacyDispatchReachedVerify(
+  dispatch: FactoriesWorkOrderLineDispatch,
+  executions: FactoriesWorkOrderExecution[],
+) {
+  // The API returns attempts in order. A retry can return to an earlier step.
+  const latestAttempt = executions.at(-1);
+  return (
+    dispatch.state === "STATE_FINISHED" &&
+    dispatch.result === "RESULT_PASSED" &&
+    latestAttempt?.state === "STATE_FINISHED" &&
+    latestAttempt.result === "RESULT_PASSED"
+  );
 }
 
 export function eligibleColumnAutomations(
