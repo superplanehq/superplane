@@ -44,32 +44,27 @@ beforeEach(() => {
 
 function buildWorkspaceModelSources(
   hosted: boolean,
-  providerKeys: boolean,
   claudeConnection: MeClaudeConnection | undefined,
 ): FactoriesWorkspaceModelSources {
-  const claudeSource = { id: "claude-subscription" };
-  if (hosted) {
-    const claudeReady = claudeConnection?.status === "ready";
-    return {
-      ...HOSTED_AND_KEYS,
-      ready: [...HOSTED_AND_KEYS.ready, ...(claudeReady ? [claudeSource] : [])],
-      connectable: [...(providerKeys ? HOSTED_AND_KEYS.connectable : []), ...(claudeReady ? [] : [claudeSource])],
-    };
-  }
+  if (hosted) return HOSTED_AND_KEYS;
 
-  const sources =
-    claudeConnection?.eligible === false
-      ? CONNECT_AGENT
-      : { showConnectAgent: true, ready: [claudeSource], connectable: [] };
-  return { ...sources, connectable: [...sources.connectable, { id: "cursor-subscription" }] };
+  const claudeReady = claudeConnection?.eligible === true;
+  return {
+    ...CONNECT_AGENT,
+    browserSetupRequired: !claudeReady,
+    ready: claudeReady ? [{ id: "claude-subscription" }] : [],
+    connectable: [
+      ...CONNECT_AGENT.connectable.filter((source) => !claudeReady || source.id !== "claude-subscription"),
+      { id: "cursor-subscription" },
+    ],
+  };
 }
 
 function mountAgentStep({
   hosted = false,
-  providerKeys = hosted,
   cursor,
   savedCursorOwnerId,
-}: { hosted?: boolean; providerKeys?: boolean; cursor?: "ready" | "pending"; savedCursorOwnerId?: string } = {}) {
+}: { hosted?: boolean; cursor?: "ready" | "pending"; savedCursorOwnerId?: string } = {}) {
   const answers = savedCursorOwnerId
     ? {
         ...SETUP_ANSWERS.issues,
@@ -82,8 +77,8 @@ function mountAgentStep({
   const fixture = factoriesFixtureWithSetupAnswers(answers, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
-  fixture.workspaceModelSources = buildWorkspaceModelSources(hosted, providerKeys, claudeConnection);
-  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: providerKeys } };
+  fixture.workspaceModelSources = buildWorkspaceModelSources(hosted, claudeConnection);
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
   if (savedCursorOwnerId) fixture.cursorMembers = [{ userId: savedCursorOwnerId }];
   if (cursor)
     fixture.cursorConnection = {
@@ -100,7 +95,7 @@ function mountAgentStep({
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={[...(providerKeys ? ["organization_byok"] : []), ...(hosted ? ["cursor"] : [])]}
+      experimentalFeatures={hosted ? ["organization_byok", "cursor"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -300,10 +295,10 @@ it.each(["disconnected", "ready"] as const)(
   20000,
 );
 
-it("finishes setup with a Claude subscription when a hosted default is set", async () => {
+it("finishes setup with a Claude subscription without a hosted default", async () => {
   const user = userEvent.setup();
-  claudeConnection = { status: "ready" };
-  mountAgentStep({ hosted: true });
+  claudeConnection = { status: "ready", eligible: true };
+  mountAgentStep();
 
   const claude = await screen.findByRole("button", { name: /Claude Code subscription/ }, { timeout: 8000 });
   await user.click(claude);
@@ -328,31 +323,13 @@ it("finishes setup with a Claude subscription when a hosted default is set", asy
   );
 }, 20000);
 
-it("offers Claude alongside hosted models and still hides Codex and Grok Build", async () => {
-  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "cursor-subscription");
+it("restores hosted models when a saved Claude choice is no longer offered", async () => {
+  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "claude-subscription");
+  claudeConnection = { status: "ready", eligible: true };
   mountAgentStep({ hosted: true, cursor: "ready" });
   expect(await screen.findByRole("button", { name: /Use your own key/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("button", { name: /Codex subscription/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Claude Code subscription/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Grok Build subscription/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
-});
-
-it("lets users return to hosted models from Claude without provider keys", async () => {
-  const user = userEvent.setup();
-  mountAgentStep({ hosted: true, providerKeys: false });
-
-  await user.click(await screen.findByRole("button", { name: /Claude Code subscription/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Connect Claude Code" });
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(dialog).not.toBeInTheDocument());
-  const finish = screen.getByTestId("first-run-finish-setup");
-  expect(finish).toBeDisabled();
-
-  const hosted = screen.getByRole("button", { name: /SuperPlane-hosted models/ });
-  expect(screen.queryByRole("button", { name: /Use your own key/ })).not.toBeInTheDocument();
-  await user.click(hosted);
-  expect(hosted).toHaveAttribute("aria-pressed", "true");
-  expect(finish).toBeEnabled();
 });

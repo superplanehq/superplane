@@ -13,6 +13,20 @@ import (
 	"gorm.io/gorm"
 )
 
+func validateFirstApplyModelSource(tx *gorm.DB, factory *models.Factory) error {
+	if !factory.IsAwaitingFirstApply() {
+		return nil
+	}
+	blocked, err := onboardingSubscriptionBlockedByHostedDefault(tx, factory, factory.SubscriptionProvider())
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return unsupportedConfigurationTarget("The saved subscription is no longer available for workspace setup. Open Models in workspace settings. Under Model source, select hosted models or an API key. Run plan again before apply.")
+	}
+	return nil
+}
+
 func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lines []models.FactoryLine, lineRef string) (*factoryConfigurationTarget, error) {
 	if strings.TrimSpace(lineRef) != "" {
 		return nil, unsupportedConfigurationTarget("Omit the line ID for the first apply. The workspace has no delivery line yet.")
