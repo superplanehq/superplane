@@ -152,7 +152,8 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 			return nil, factoryErrorToStatus(err, "failed to load queued automation")
 		}
 	}
-	run, err := findStageRun(db, factory, id, req.IncludeTrace || req.ExactRun)
+	exact := req.IncludeTrace || req.ExactRun
+	run, err := findStageRun(db, factory, id, exact)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to load stage run")
 	}
@@ -165,7 +166,7 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 		snapshot := datatypes.NewJSONType(models.FactoryRunContext{FactoryID: factory.ID.String(), AutomationName: canvas.Name, Trigger: "Unknown"})
 		run.FactoryContext = &snapshot
 	}
-	detail, err := canvases.DescribeRun(ctx, db, canvas, run.ID.String(), access.Tasks)
+	detail, err := canvases.DescribeRun(ctx, db, canvas, run.ID.String(), access.Tasks && !exact)
 	if err != nil {
 		return nil, err
 	}
@@ -175,16 +176,41 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 	}
 	serialized[0].Run = detail.Run
 	response := &pb.DescribeFactoryStageRunResponse{Run: serialized[0]}
+	var taskIDs []uuid.UUID
+	if access.Tasks && exact {
+		taskIDs, err = models.ListFactoryStageRunTaskIDs(db, factory, run.ID)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load run tasks")
+		}
+		if err := attachExactStageRunTask(db, run.ID, detail.Run, taskIDs); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load run task label")
+		}
+	}
 	if !access.Tasks {
 		HideStageRunTasks(response.Run)
 	}
 	if req.IncludeTrace {
-		response.Trace, err = traceStageRun(db, factory, run, response.Run, access)
+		response.Trace, err = traceStageRun(db, factory, run, response.Run, access, taskIDs)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load run trace")
 		}
 	}
 	return response, nil
+}
+
+func attachExactStageRunTask(db *gorm.DB, runID uuid.UUID, run *canvaspb.CanvasRun, taskIDs []uuid.UUID) error {
+	// A singular label must not pick an arbitrary task when multiple tasks match.
+	if len(taskIDs) != 1 {
+		return nil
+	}
+	labels, err := models.CanvasRunTaskLabelsForOrders(db, map[uuid.UUID]uuid.UUID{runID: taskIDs[0]})
+	if err != nil {
+		return err
+	}
+	if label, ok := labels[runID]; ok {
+		run.Task = &canvaspb.CanvasRunTask{Id: label.ID.String(), Key: label.Key, Title: label.Title}
+	}
+	return nil
 }
 
 func findStageRun(db *gorm.DB, factory *models.Factory, id uuid.UUID, exact bool) (*models.CanvasRun, error) {

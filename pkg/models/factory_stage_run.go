@@ -552,8 +552,16 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		JOIN factory_work_orders o ON o.id = e.work_order_id
 		JOIN linked_runs r ON r.id::text = e.data#>>'{run,id}'
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
-		-- The initial status event repeats the source-run link above.
-		AND (o.source_run_id IS DISTINCT FROM r.id OR e.type <> @statusUpdated OR e.data->>'fromState' IS DISTINCT FROM '')
+		-- Creation and copied promotion references repeat the source-run link above.
+		-- Older promotions did not record attribution, but automation events identify the actor.
+		AND NOT (
+			o.source_run_id IS NOT DISTINCT FROM r.id AND e.type = @statusUpdated AND (
+				e.data->>'fromState' IS NOT DISTINCT FROM '' OR (
+					e.data->>'fromState' IS NOT DISTINCT FROM @draft AND e.data->>'toState' IS NOT DISTINCT FROM @open
+					AND NOT COALESCE(e.data->>'runAttributed' = 'true', e.data->>'automation' IS NOT NULL)
+				)
+			)
+		)
 		UNION ALL
 		SELECT r.id, o.id, true FROM linked_runs r
 		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
@@ -578,6 +586,7 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
 	`, sql.Named("factory", factoryID), sql.Named("task", taskID), sql.Named("nil", uuid.Nil),
 		sql.Named("statusUpdated", factorymodel.EventTypeOrderStatusUpdated),
+		sql.Named("draft", FactoryWorkOrderStateDraft), sql.Named("open", FactoryWorkOrderStateOpen),
 		sql.Named("taskCreated", workOrderCreatedPayloadType), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
 }
 

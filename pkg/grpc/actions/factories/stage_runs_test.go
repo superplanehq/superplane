@@ -105,6 +105,29 @@ func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
 	require.NoError(t, db.Create(&linked).Error)
 	require.NoError(t, db.Create(&models.FactoryWorkOrderAttachedRun{WorkOrderID: first.ID, RunID: linked.ID, StageKey: "backlog", CreatedAt: time.Now()}).Error)
 
+	t.Run("exact detail uses verified links while tasks are drafts", func(t *testing.T) {
+		request := &pb.DescribeFactoryStageRunRequest{FactoryId: workspace.ID.String(), RunId: unlinked.ID.String(), ExactRun: true}
+		response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), request, StageRunReadAccess{Tasks: true})
+		require.NoError(t, err)
+		require.Nil(t, response.GetRun().GetRun().GetTask())
+
+		request.RunId = linked.ID.String()
+		response, err = DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), request, StageRunReadAccess{Tasks: true})
+		require.NoError(t, err)
+		task := response.GetRun().GetRun().GetTask()
+		require.Equal(t, first.ID.String(), task.GetId())
+		require.Equal(t, workspace.WorkOrderKey(first.Number), task.GetKey())
+		require.Equal(t, first.Title, task.GetTitle())
+
+		response, err = DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), request, StageRunReadAccess{})
+		require.NoError(t, err)
+		require.Nil(t, response.GetRun().GetRun().GetTask())
+	})
+
+	changed, err := first.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen, Actor: &r.User})
+	require.NoError(t, err)
+	require.True(t, changed)
+
 	for taskID, want := range map[uuid.UUID][]string{
 		first.ID:  {creator.ID.String(), linked.ID.String()},
 		second.ID: {creator.ID.String()},
@@ -130,6 +153,18 @@ func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
 		require.NoError(t, err)
 		require.ElementsMatch(t, want, response.GetTrace().GetTaskIds())
 	}
+
+	// The same run ID can also be explicitly attributed to a promotion.
+	changed, err = second.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
+		ToState: models.FactoryWorkOrderStateOpen, Run: &factorymodel.RunRef{ID: creator.ID},
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+	response, err := DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+		FactoryId: workspace.ID.String(), RunId: unlinked.ID.String(), IncludeTrace: true,
+	}, StageRunReadAccess{Tasks: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{second.ID.String()}, response.GetTrace().GetTaskIds())
 }
 
 func TestStageRuns_TaskHistoryIncludesRecordedDecisionsAndTimelineEvents(t *testing.T) {

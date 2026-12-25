@@ -52,14 +52,10 @@ func describeQueuedStageRun(db *gorm.DB, factory *models.Factory, item *models.F
 	return response, nil
 }
 
-func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, stage *pb.FactoryStageRun, access StageRunReadAccess) (*pb.FactoryStageRunTrace, error) {
+func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, stage *pb.FactoryStageRun, access StageRunReadAccess, taskIDs []uuid.UUID) (*pb.FactoryStageRunTrace, error) {
 	trace := stageRunTraceScope(factory)
 	if access.Tasks {
-		ids, err := models.ListFactoryStageRunTaskIDs(db, factory, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
+		for _, id := range taskIDs {
 			trace.TaskIds = append(trace.TaskIds, id.String())
 		}
 		for _, task := range stage.GetCreatedTasks() {

@@ -144,6 +144,10 @@ type WorkOrderStatusUpdated struct {
 	ToState    string         `json:"toState"`
 	FromResult string         `json:"fromResult,omitempty"`
 	ToResult   string         `json:"toResult,omitempty"`
+
+	// RunAttributed distinguishes an explicit run from a copied creator run
+	// on draft-to-open transitions. Older events do not record this field.
+	RunAttributed *bool `json:"runAttributed,omitempty"`
 }
 
 // AutomationRef snapshots the canvas node + app + factory line/step
