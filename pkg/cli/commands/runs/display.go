@@ -48,6 +48,8 @@ func formatExecutionState(state openapi_client.CanvasesCanvasNodeExecutionState)
 		return "Started"
 	case openapi_client.CANVASESCANVASNODEEXECUTIONSTATE_STATE_FINISHED:
 		return "Finished"
+	case openapi_client.CANVASESCANVASNODEEXECUTIONSTATE_STATE_CANCELLING:
+		return "Cancelling"
 	default:
 		return "-"
 	}

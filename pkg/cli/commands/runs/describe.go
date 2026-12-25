@@ -13,10 +13,17 @@ import (
 )
 
 type DescribeRunCommand struct {
-	AppID *string
+	AppID     *string
+	workspace string
+	attempts  bool
+	full      bool
+	trace     bool
 }
 
 func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
+	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
+		return c.describeWorkspace(ctx)
+	}
 	appID, err := core.ResolveAppID(ctx, *c.AppID)
 	if err != nil {
 		return err
@@ -103,12 +110,16 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
+func (c *DescribeRunCommand) hasExplicitAutomation() bool {
+	return c.AppID != nil && strings.TrimSpace(*c.AppID) != ""
+}
+
 func formatTimestamp(value time.Time) string {
 	if value.IsZero() {
 		return ""
 	}
 
-	return value.Format(time.RFC3339)
+	return value.Format(time.RFC3339Nano)
 }
 
 func describeExecutionRefs(executions []openapi_client.CanvasesCanvasNodeExecutionRef) []map[string]any {

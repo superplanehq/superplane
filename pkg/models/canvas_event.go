@@ -40,6 +40,12 @@ type ExecutionOutputChannel struct {
 	Channel     string
 }
 
+type ExecutionCompletionOutput struct {
+	ExecutionID    uuid.UUID
+	CreatedAt      *time.Time
+	FailureMessage string
+}
+
 func (e *CanvasEvent) TableName() string {
 	return "workflow_events"
 }
@@ -484,4 +490,20 @@ func ListExecutionOutputChannels(tx *gorm.DB, canvasID uuid.UUID, executionIDs [
 		Where("workflow_id = ? AND execution_id IN ?", canvasID, executionIDs).
 		Scan(&channels).Error
 	return channels, err
+}
+
+// ListRunnerCompletionOutputs reads the recorded summary without loading the result payload.
+func ListRunnerCompletionOutputs(tx *gorm.DB, canvasID uuid.UUID, executionIDs []uuid.UUID) ([]ExecutionCompletionOutput, error) {
+	var outputs []ExecutionCompletionOutput
+	if len(executionIDs) == 0 {
+		return outputs, nil
+	}
+	err := tx.Model(&CanvasEvent{}).
+		Select(`DISTINCT ON (execution_id) execution_id, created_at,
+			CASE WHEN channel = 'failed' AND jsonb_typeof(data->'data'->'error') = 'string'
+			THEN data->'data'->>'error' ELSE '' END AS failure_message`).
+		Where("workflow_id = ? AND execution_id IN ?", canvasID, executionIDs).
+		Where("channel IN ('passed', 'failed') AND data->>'type' LIKE ?", "runner%.finished").
+		Order("execution_id, created_at DESC NULLS LAST, id DESC").Scan(&outputs).Error
+	return outputs, err
 }
