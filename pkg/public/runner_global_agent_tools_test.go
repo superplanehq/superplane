@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,9 +14,13 @@ import (
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestRunnerListMembers(t *testing.T) {
@@ -60,17 +65,29 @@ func TestRunnerChecks(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	legacyToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	db := database.DB(t.Context())
-	_, err := order.ReportCheck(db, models.FactoryWorkOrderCheckParams{Key: "coverage", Name: "Coverage", Score: 5, MaxScore: 5})
-	require.NoError(t, err)
 	check := func(key string) string {
 		return `{"key":"` + key + `","name":"API latency","score":2,"max_score":5,"level":"caution","reason":"p99 grew."}`
 	}
 
-	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/checks", `{"checks":[`+check("api-latency")+`]}`)
+	body := `{"checks":[` + check("api-latency") + `]}`
+	rec := runnerRequest(t, server, http.MethodPost, legacyToken, "/api/v1/runner/task/checks", body)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	checks, err := order.ListChecks(db)
+	require.NoError(t, err)
+	require.Empty(t, checks)
+
+	token := bindPublicationTask(t, r, legacyToken, api.TaskPayload{})
+	_, err = order.ReportCheck(db, models.FactoryWorkOrderCheckParams{Key: "coverage", Name: "Coverage", Score: 5, MaxScore: 5})
+	require.NoError(t, err)
+	rec = runnerRequest(t, server, http.MethodPost, legacyToken, "/api/v1/runner/task/checks", body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"checks":[{"key":"api-latency","name":"API latency","score":2,"max_score":5,"level":"caution","reason":"p99 grew."}]}`, rec.Body.String())
+
+	bindPublicationTask(t, r, legacyToken, api.TaskPayload{})
+	rec = runnerRequest(t, server, http.MethodPost, legacyToken, "/api/v1/runner/task/checks", `{"checks":[`+check("ambiguous")+`]}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/checks?task="+url.QueryEscape(factory.WorkOrderKey(order.Number)), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -87,7 +104,7 @@ func TestRunnerChecks(t *testing.T) {
 	rec = runnerRequest(t, server, http.MethodDelete, token, "/api/v1/runner/task/checks", `{"keys":["api-latency","coverage"]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"removed":["api-latency"]}`, rec.Body.String())
-	checks, err := order.ListChecks(db)
+	checks, err = order.ListChecks(db)
 	require.NoError(t, err)
 	require.Len(t, checks, 1)
 	assert.Equal(t, "coverage", checks[0].Key)
@@ -160,17 +177,14 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderArtifactTypeMarkdown, artifacts[0].Type)
 }
 
-func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
+func TestRunnerPlanningRunPublishesToTheDraft(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
-	token := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
+	token := bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, planningToken))
 
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/links", `{"url":"https://design.example","title":"Design","key":"design"}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/checks",
-		`{"checks":[{"key":"scope","name":"Scope","score":3,"max_score":5,"level":"caution","reason":"Two services change."}]}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
@@ -178,10 +192,64 @@ func TestRunnerPlanningRunAttachesArtifactsToTheDraft(t *testing.T) {
 	require.NoError(t, err)
 	_, err = findRunnerArtifactByKey(db, draft, "design")
 	require.NoError(t, err)
+
+	const credential = "fixture-provider-credential"
+	const checkPath = "/api/v1/runner/task/checks"
+	const check = `{"key":"scope","name":"Scope (` + credential + `)","score":3,"max_score":5,"level":"caution","reason":"Two services change. (` + credential + `)"}`
+	badKey := `{"key":"` + credential + `","name":"Risk","score":2,"max_score":5,"level":"caution","reason":"Confirm service dependencies."}`
+	rec = runnerRequest(t, server, http.MethodPost, token, checkPath, `{"checks":[`+check+`,`+badKey+`]}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.NotContains(t, rec.Body.String(), credential)
 	checks, err := draft.ListChecks(db)
 	require.NoError(t, err)
+	require.Empty(t, checks)
+
+	rec = runnerRequest(t, server, http.MethodPost, token, checkPath,
+		`{"checks":[{"key":"scope","name":"Scope","score":4,"max_score":5,"level":"positive","reason":"One service changes."}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	checks, err = draft.ListChecks(db)
+	require.NoError(t, err)
 	require.Len(t, checks, 1)
-	assert.Equal(t, models.FactoryWorkOrderCheckSourceAgent, checks[0].Source)
+	checkID := checks[0].ID
+
+	rec = runnerRequest(t, server, http.MethodPost, token, checkPath, `{"checks":[`+check+`]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"checks":[{"key":"scope","name":"Scope ([REDACTED])","score":3,"max_score":5,"level":"caution","reason":"Two services change. ([REDACTED])"}]}`, rec.Body.String())
+	checks, err = draft.ListChecks(db)
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+	stored := checks[0]
+	assert.Equal(t, checkID, stored.ID)
+	assert.Equal(t, models.FactoryWorkOrderCheckSourceAgent, stored.Source)
+	assert.Equal(t, session.CanvasRunID, stored.RunID)
+	assert.Equal(t, "Scope ([REDACTED])", stored.Name)
+	assert.Equal(t, "Two services change. ([REDACTED])", stored.Summary)
+	assert.Equal(t, 3.0, stored.Score)
+	assert.Equal(t, 5.0, stored.MaxScore)
+	assert.Equal(t, models.FactoryWorkOrderCheckLevelCaution, stored.Level)
+
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	orgID := r.Organization.ID.String()
+	reader, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+		Subject: r.User.String(), OrgID: orgID, Purpose: "check-read-test", Scopes: []string{"work_orders:read"},
+	}, time.Hour)
+	require.NoError(t, err)
+	resp := execRequest(server, requestParams{
+		method: http.MethodGet, path: fmt.Sprintf("/api/v1/factories/%s/orders/%s", factoryModel.ID, draft.ID),
+		authToken: reader, headers: map[string]string{"x-organization-id": orgID},
+	})
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.NotContains(t, resp.Body.String(), credential)
+	var detail factorypb.DescribeWorkOrderResponse
+	require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &detail))
+	require.Len(t, detail.GetOrder().GetChecks(), 1)
+	published := detail.GetOrder().GetChecks()[0]
+	assert.Equal(t, "scope", published.GetKey())
+	assert.Equal(t, "Scope ([REDACTED])", published.GetName())
+	assert.Equal(t, "Two services change. ([REDACTED])", published.GetSummary())
+	assert.Equal(t, 3.0, published.GetScore())
+	assert.Equal(t, 5.0, published.GetMaxScore())
+	assert.Equal(t, factorypb.WorkOrderCheck_LEVEL_CAUTION, published.GetLevel())
 }
 
 func runnerTokenWithScopes(t *testing.T, token string, scopes ...runner.RunnerToolScope) string {

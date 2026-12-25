@@ -77,7 +77,11 @@ func (s *Server) handleRunnerListChecks(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.runnerOwnerTarget(runneraction.ScopeChecksWrite)(w, r)
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChecksWrite)
+	if !ok {
+		return
+	}
+	target, ok := s.runnerTaskTarget(w, r, scope)
 	if !ok {
 		return
 	}
@@ -85,7 +89,17 @@ func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 	if err := decodeRunnerJSON(w, r, &request, runnerChecksBodyMaxBytes); err != nil {
 		return
 	}
-	params, err := models.AgentCheckParams(agentCheckInputs(request.Checks), &factoryevents.RunRef{ID: target.canvasRunID})
+	redact := s.loadCheckRedactor(r, scope)
+	if redact == nil {
+		http.Error(w, "Cannot verify credential protection for this run", http.StatusForbidden)
+		return
+	}
+	inputs, err := redactAgentCheckInputs(request.Checks, redact)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	params, err := models.AgentCheckParams(inputs, &factoryevents.RunRef{ID: target.canvasRunID})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -126,19 +140,23 @@ func (s *Server) handleRunnerRemoveChecks(w http.ResponseWriter, r *http.Request
 	_ = writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
-func agentCheckInputs(inputs []runnerCheckInput) []models.AgentCheckInput {
+func redactAgentCheckInputs(inputs []runnerCheckInput, redact func(string) string) ([]models.AgentCheckInput, error) {
 	result := make([]models.AgentCheckInput, 0, len(inputs))
 	for _, input := range inputs {
+		// Reject keys that need redaction so they cannot collide with other keys.
+		if redact(input.Key) != input.Key {
+			return nil, errors.New("check keys cannot contain credentials")
+		}
 		result = append(result, models.AgentCheckInput{
 			Key:      input.Key,
-			Name:     input.Name,
+			Name:     redact(input.Name),
 			Score:    input.Score,
 			MaxScore: input.MaxScore,
 			Level:    input.Level,
-			Reason:   input.Reason,
+			Reason:   redact(input.Reason),
 		})
 	}
-	return result
+	return result, nil
 }
 
 func runnerCheckViews(checks []models.FactoryWorkOrderCheck) []runnerCheckView {
