@@ -68,6 +68,34 @@ func TestRunShellPTYSessionEcho(t *testing.T) {
 	}
 }
 
+func TestWaitForBootMarkerHonorsDeadlineWithPartialLine(t *testing.T) {
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = reader.Close() })
+	go func() { _, _ = io.WriteString(writer, "starting...") }()
+	// Close the pipe if the boot wait stops checking the deadline.
+	fallback := time.AfterFunc(time.Second, func() { _ = writer.Close() })
+	t.Cleanup(func() {
+		fallback.Stop()
+		_ = writer.Close()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	sess := &shellSession{reads: readPTYOutput(t.Context(), reader)}
+	require.ErrorIs(t, waitForBootMarker(ctx, sess, "bootready"), context.DeadlineExceeded)
+}
+
+func TestWaitForBootMarkerPreservesOutputAfterCompleteMarkerLine(t *testing.T) {
+	reads := make(chan ptyRead, 3)
+	reads <- ptyRead{data: bytes.Repeat([]byte{'x'}, ptyReadSize)}
+	reads <- ptyRead{data: []byte("bootready\r\necho 'bootready'\r\nboot")}
+	reads <- ptyRead{data: []byte("ready\r\nnext output")}
+	close(reads)
+
+	sess := &shellSession{reads: reads}
+	require.NoError(t, waitForBootMarker(t.Context(), sess, "bootready"))
+	require.Equal(t, "next output", string(sess.raw))
+}
+
 func TestPTYProbeMinimal(t *testing.T) {
 	skipPTYIntegrationOnCI(t)
 	bash, err := exec.LookPath("bash")
@@ -244,6 +272,7 @@ func TestEndMarkerStreamHoldback(t *testing.T) {
 		{name: "no marker prefix", data: "hello world\n", want: 0},
 		{name: "partial SOH", data: "out\n\x01", want: 1},
 		{name: "partial marker line", data: "out\n\x01 " + endMark[:8], want: len("\x01 " + endMark[:8])},
+		{name: "partial nonzero exit", data: "out\n\x01 " + endMark + " 13", want: len("\x01 " + endMark + " 13")},
 		{name: "complete marker withheld", data: "out\n" + tmpl, want: len(tmpl)},
 	}
 	for _, tc := range tests {
@@ -319,6 +348,62 @@ func TestRunShellPTYSessionLiveStreamsIncrementally(t *testing.T) {
 	if !strings.Contains(live.String(), "line3") {
 		t.Fatalf("expected all lines in live log; live=%q", live.String())
 	}
+}
+
+type pausedPTYLog struct {
+	bytes.Buffer
+	blocked chan struct{}
+	resume  <-chan struct{}
+}
+
+func (w *pausedPTYLog) Write(p []byte) (int, error) {
+	if w.blocked != nil && bytes.Contains(p, []byte("        ")) {
+		close(w.blocked)
+		w.blocked = nil
+		<-w.resume
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestRunShellPTYSessionBackpressuresTaskUntilLogResumes(t *testing.T) {
+	skipPTYIntegrationOnCI(t)
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	cmd := exec.Command(bash, "--norc", "--noprofile", "+m", "-i")
+	cmd.Dir = t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	blocked, resume := make(chan struct{}), make(chan struct{})
+	live := &pausedPTYLog{blocked: blocked, resume: resume}
+	resumed := sync.OnceFunc(func() { close(resume) })
+	defer resumed()
+	const outputSize = 1024 * 1024
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runShellPTYSession(ctx, 128, cmd, directivesFromStrings([]string{
+			fmt.Sprintf(`printf 'BEGIN:'; printf '%%*s' %d ''; printf ':END\n'; : > finished`, outputSize),
+		}), live, "")
+		done <- err
+	}()
+
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("PTY output did not reach the log writer")
+	}
+	assert.Never(t, func() bool {
+		_, err := os.Stat(filepath.Join(cmd.Dir, "finished"))
+		return err == nil
+	}, time.Second, 10*time.Millisecond, "task finished while its log writer was blocked")
+	resumed()
+	require.NoError(t, <-done)
+	_, output, found := strings.Cut(live.String(), "BEGIN: ")
+	require.True(t, found, "missing start of streamed output")
+	payload, _, found := strings.Cut(output, ":END\r\n")
+	require.True(t, found, "missing end of streamed output")
+	require.Len(t, payload, outputSize-1)
+	require.Empty(t, strings.Trim(payload, " "))
 }
 
 func TestRunShellPTYSessionWritesCommandEndWhenContextCanceled(t *testing.T) {

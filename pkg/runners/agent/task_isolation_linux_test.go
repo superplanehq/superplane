@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,9 +21,138 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
+	"github.com/superplanehq/superplane/pkg/runners/logspool"
 	"github.com/superplanehq/superplane/pkg/runners/models"
 	"golang.org/x/net/dns/dnsmessage"
 )
+
+func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
+	const mib = 1 << 20
+	root := t.TempDir()
+	ancestor := filepath.Join(root, "slice")
+	parent := filepath.Join(ancestor, "runner")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	writeCounter := func(dir, name string, value uint64) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(strconv.FormatUint(value*mib, 10)+"\n"), 0o600))
+	}
+	writeCounter(ancestor, "memory.max", 1536)
+	writeCounter(parent, "memory.max", 1024)
+	writeCounter(parent, "memory.current", 256)
+	for _, tc := range []struct {
+		name                 string
+		available, sliceUsed uint64
+		want                 uint64
+	}{
+		{name: "ceiling on idle host", available: 2048, sliceUsed: 256, want: 512},
+		{name: "host under pressure", available: 384, sliceUsed: 256, want: 256},
+		{name: "shared ancestor under pressure", available: 2048, sliceUsed: 1152, want: 256},
+		{name: "ancestor at its limit", available: 2048, sliceUsed: 1536},
+		{name: "ancestor above its limit", available: 2048, sliceUsed: 1600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeCounter(ancestor, "memory.current", tc.sliceUsed)
+			limit, err := taskMemoryLimit(parent, root, 512*mib, tc.available*mib)
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "insufficient available memory")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want*mib, limit)
+		})
+	}
+}
+
+func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
+	for _, tc := range []struct {
+		name, localEvents, message string
+	}{
+		{"task limit", "max 2\noom 1\noom_kill 1\n", "Task exceeded its memory limit"},
+		{"external pressure despite hitting task limit", "max 2\noom 0\noom_kill 1\n", "The kernel killed the task due to an out-of-memory condition"},
+		{"local events unavailable", "", "The kernel killed the task due to an out-of-memory condition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			group, err := os.Open(dir)
+			require.NoError(t, err)
+			defer group.Close()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.events"), []byte("oom 1\noom_kill 1\n"), 0o600))
+			if tc.localEvents != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.events.local"), []byte(tc.localEvents), 0o600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.peak"), []byte("33554432\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.max"), []byte("67108864\n"), 0o600))
+			sandbox := hostSandbox{memory: group, isolation: &TaskIsolation{memoryLimit: 128 << 20}}
+			err = sandbox.memoryResult("fixture")
+			require.ErrorAs(t, err, new(*taskMemoryError))
+			require.EqualError(t, err, tc.message+" (peak 32 MiB, limit 64 MiB)")
+		})
+	}
+}
+
+func TestEC2HostMemoryLimit(t *testing.T) {
+	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
+		t.Skip("requires the disposable EC2 isolation fixture")
+	}
+	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
+	require.NoError(t, err)
+	isolation.memoryLimit = 64 << 20
+	agent := Agent{Config: Config{TaskIsolation: isolation}}
+	var uploaded atomic.Bool
+	cancellations := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err == nil && bytes.Contains(body, []byte(`"text":"check completed"`)) {
+			uploaded.Store(true)
+		}
+		if bytes.Contains(body, []byte(`"text":"ready-to-cancel"`)) {
+			cancellations <- "cancel"
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	task := &api.TaskPayload{
+		ID: "memory-limit",
+		Commands: models.CommandList{
+			{Command: `echo "check completed"; echo '{"risk":"low"}' > "$SUPERPLANE_RESULT_FILE"`},
+			{Command: `python3 -c 'print(len(bytearray(96 * 1024 * 1024)))'`},
+		},
+	}
+	execute := func(task *api.TaskPayload) taskExecutionResult {
+		t.Helper()
+		spool, err := logspool.New(logspool.Config{
+			Directory: t.TempDir(), TaskID: task.ID, BaseURL: server.URL, AccessToken: "fixture",
+			FlushInterval: 50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+		result := agent.execute(t.Context(), task, spool, cancellations)
+		require.NoError(t, spool.Close())
+		require.NoError(t, spool.Wait(t.Context()))
+		return result
+	}
+	result := execute(task)
+	require.True(t, uploaded.Load())
+	require.JSONEq(t, `{"risk":"low"}`, string(result.Result))
+	require.False(t, result.UserCanceled)
+	require.ErrorContains(t, result.RunErr, "Task exceeded its memory limit (peak ")
+	require.ErrorContains(t, result.RunErr, "limit 64 MiB)")
+	require.Equal(t, 137, result.ExitCode)
+
+	executor := HostExecutor{Isolation: isolation}
+	task = &api.TaskPayload{ID: "after-oom", Command: []string{"bash", "-c", "exit 137"}}
+	exit, _, err := executor.Execute(t.Context(), task, nil, "")
+	require.Equal(t, 137, exit)
+	require.Error(t, err)
+	require.NotErrorAs(t, err, new(*taskMemoryError))
+
+	canceled := execute(&api.TaskPayload{ID: "cancel", Command: []string{"bash", "-c", "echo ready-to-cancel; exec sleep 30"}})
+	require.True(t, canceled.UserCanceled)
+	require.NotErrorAs(t, canceled.RunErr, new(*taskMemoryError))
+
+	groups, err := filepath.Glob(filepath.Join(isolation.memoryParent, "task-*"))
+	require.NoError(t, err)
+	require.Empty(t, groups)
+}
 
 func TestEC2HostToolPreflight(t *testing.T) {
 	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
