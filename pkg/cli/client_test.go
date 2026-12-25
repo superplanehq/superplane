@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,3 +74,63 @@ func TestMethodSafeRedirectPolicyAllowsMethodPreservingRedirect(t *testing.T) {
 	resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
+
+func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
+	const baseURL = "http://example.test:80"
+	const secureURL = "https://example.test:443/api/v1/test"
+	for _, tc := range []struct {
+		name      string
+		target    string
+		status    int
+		downgrade bool
+		wantCalls int
+		wantError string
+	}{
+		{name: "upgrade", target: secureURL, status: http.StatusPermanentRedirect, wantCalls: 2},
+		{name: "host change", target: "https://other.example.test/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
+		{name: "unrelated port", target: "https://example.test:8443/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
+		{name: "method change", target: secureURL, status: http.StatusFound, wantCalls: 1, wantError: "changes method"},
+		{name: "downgrade after upgrade", target: secureURL, status: http.StatusPermanentRedirect, downgrade: true, wantCalls: 2, wantError: "refusing to redirect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, err := clientForContext(ConfigContext{URL: baseURL, APIToken: "test-token"})
+			require.NoError(t, err)
+			config := api.GetConfig()
+			calls := 0
+			config.HTTPClient.Transport = redirectTestTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				defer r.Body.Close()
+				require.Equal(t, http.MethodPost, r.Method)
+				require.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.Equal(t, `{}`, string(body))
+				response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}
+				if calls == 1 {
+					response.StatusCode = tc.status
+					response.Header.Set("Location", tc.target)
+				} else if tc.downgrade && calls == 2 {
+					response.StatusCode = http.StatusPermanentRedirect
+					response.Header.Set("Location", baseURL+"/api/v1/test")
+				}
+				return response, nil
+			})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/api/v1/test", strings.NewReader(`{}`))
+			require.NoError(t, err)
+			req.Header.Set("Authorization", config.DefaultHeader["Authorization"])
+			response, err := config.HTTPClient.Do(req)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				response.Body.Close()
+				require.Equal(t, http.StatusOK, response.StatusCode)
+			} else {
+				require.ErrorContains(t, err, tc.wantError)
+			}
+			require.Equal(t, tc.wantCalls, calls)
+		})
+	}
+}
+
+type redirectTestTransport func(*http.Request) (*http.Response, error)
+
+func (f redirectTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

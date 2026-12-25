@@ -158,7 +158,7 @@ func executeOrganizationCLI(t *testing.T, args ...string) (string, error) {
 		flag.Changed = false
 	}
 	if cmd, _, findErr := RootCmd.Find(args); findErr == nil {
-		for _, name := range []string{"workspace", "user", "automation", "status", "name", "url", "with-token", "token", "audience"} {
+		for _, name := range []string{"workspace", "user", "automation", "status", "name", "url", "with-token", "token", "audience", "local", "task", "full", "attempts"} {
 			if flag := cmd.Flags().Lookup(name); flag != nil {
 				require.NoError(t, flag.Value.Set(flag.DefValue))
 				flag.Changed = false

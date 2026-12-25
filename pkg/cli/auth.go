@@ -453,7 +453,8 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	}
 	if deviceSession && !localOnly {
 		if err := revokeCLISession(cmd.Context(), selected); err != nil {
-			return fmt.Errorf("%w. Use superplane auth logout --local to remove only the local credential", err)
+			args := " --hostname " + core.QuoteShellArgument(selected.URL) + core.ConfigFlagArgs(cmd)
+			return fmt.Errorf("%w. Use superplane auth logout --local%s to remove only the local credential", err, args)
 		}
 	}
 	if err := removeCredentialContext(cmd.Context(), selected); err != nil {
