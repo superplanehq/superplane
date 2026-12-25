@@ -3,13 +3,19 @@ package public
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,108 +25,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	mepb "github.com/superplanehq/superplane/pkg/protos/me"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
 )
 
 func TestHandleGitHubAppSetup(t *testing.T) {
-	setGitHubAppEnvironment(t)
 	previousRequestRefresh := requestGitHubAppInstallRequestRefresh
-	previousInstallationReconciliation := enqueueGitHubAppInstallationReconciliation
-	previousHasInstallationRequest := hasGitHubAppInstallationRequest
-	organizationID := uuid.New()
-	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", organizationID)
-	require.NoError(t, err)
-	var installationIDs []int64
-	var organizationIDs []uuid.UUID
-	installationRequested := true
 	var refreshDeadlines []time.Time
 	var requestRefreshError error
 	requestGitHubAppInstallRequestRefresh = func(_ context.Context, until time.Time) error {
 		refreshDeadlines = append(refreshDeadlines, until)
 		return requestRefreshError
 	}
-	enqueueGitHubAppInstallationReconciliation = func(
-		_ context.Context,
-		installationID int64,
-		requestedOrganizationID uuid.UUID,
-		_ time.Time,
-	) error {
-		installationIDs = append(installationIDs, installationID)
-		organizationIDs = append(organizationIDs, requestedOrganizationID)
-		return nil
-	}
-	hasGitHubAppInstallationRequest = func(_ context.Context, _ int64) (bool, error) {
-		return installationRequested, nil
-	}
 	t.Cleanup(func() {
 		requestGitHubAppInstallRequestRefresh = previousRequestRefresh
-		enqueueGitHubAppInstallationReconciliation = previousInstallationReconciliation
-		hasGitHubAppInstallationRequest = previousHasInstallationRequest
-	})
-
-	t.Run("direct installation returns to the app", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		(&Server{}).HandleGitHubAppSetup(recorder, httptest.NewRequest(
-			http.MethodGet,
-			"/api/v1/github/app/setup?installation_id=159131070&setup_action=install&state="+state,
-			nil,
-		))
-
-		assert.Equal(t, http.StatusFound, recorder.Code)
-		assert.Equal(t, "/", recorder.Header().Get("Location"))
-		assert.Equal(t, []int64{159131070}, installationIDs)
-		assert.Equal(t, []uuid.UUID{organizationID}, organizationIDs)
-		assert.Empty(t, refreshDeadlines)
-	})
-
-	t.Run("direct listing installation returns to the app", func(t *testing.T) {
-		installationRequested = false
-		recorder := httptest.NewRecorder()
-		(&Server{}).HandleGitHubAppSetup(recorder, httptest.NewRequest(
-			http.MethodGet,
-			"/api/v1/github/app/setup?installation_id=159131070&setup_action=install",
-			nil,
-		))
-
-		assert.Equal(t, http.StatusFound, recorder.Code)
-		assert.Equal(t, "/", recorder.Header().Get("Location"))
-		assert.Equal(t, []int64{159131070, 159131070}, installationIDs)
-		assert.Equal(t, []uuid.UUID{organizationID, uuid.Nil}, organizationIDs)
-		assert.Empty(t, refreshDeadlines)
-	})
-
-	t.Run("approved request opens the confirmation page", func(t *testing.T) {
-		installationRequested = true
-		recorder := httptest.NewRecorder()
-		(&Server{}).HandleGitHubAppSetup(recorder, httptest.NewRequest(
-			http.MethodGet,
-			"/api/v1/github/app/setup?installation_id=159131070&setup_action=install",
-			nil,
-		))
-
-		assert.Equal(t, http.StatusFound, recorder.Code)
-		assert.Equal(t, "/github/approved", recorder.Header().Get("Location"))
-		assert.Equal(t, []int64{159131070, 159131070, 159131070}, installationIDs)
-		assert.Equal(t, []uuid.UUID{organizationID, uuid.Nil, uuid.Nil}, organizationIDs)
-		assert.Empty(t, refreshDeadlines)
-	})
-
-	t.Run("repository update returns to the app", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		(&Server{}).HandleGitHubAppSetup(recorder, httptest.NewRequest(
-			http.MethodGet,
-			"/api/v1/github/app/setup?installation_id=159131070&setup_action=update&state="+state,
-			nil,
-		))
-
-		assert.Equal(t, http.StatusFound, recorder.Code)
-		assert.Equal(t, "/", recorder.Header().Get("Location"))
-		assert.Equal(t, []int64{159131070, 159131070, 159131070, 159131070}, installationIDs)
-		assert.Equal(t, []uuid.UUID{organizationID, uuid.Nil, uuid.Nil, organizationID}, organizationIDs)
-		assert.Empty(t, refreshDeadlines)
 	})
 
 	t.Run("approval request asks for a short request refresh", func(t *testing.T) {
@@ -163,53 +86,58 @@ func TestHandleGitHubAppSetup(t *testing.T) {
 }
 
 func TestGitHubInstallReturnsToCLIRequest(t *testing.T) {
-	setGitHubAppEnvironment(t)
-	org, request := uuid.New(), uuid.New()
-	state, err := githubcommon.SignWorkspaceInstallState("test-webhook-secret", org, request)
+	r := support.Setup(t)
+	rejectGitHubAppSetupLookups(t)
+	onboardingID := uuid.New()
+	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+		OrganizationID: r.Organization.ID,
+		OnboardingID:   onboardingID,
+	})
 	require.NoError(t, err)
-	server := &Server{}
-	require.Equal(t, "/cli/workspace-onboarding/"+request.String(), server.githubAppSetupRedirect(githubAppSetupRequest("install", state, ""), org, state))
-	require.Equal(t, "/", server.githubAppSetupRedirect(githubAppSetupRequest("install", state+"bad", ""), uuid.Nil, state+"bad"))
+
+	recorder := httptest.NewRecorder()
+	(&Server{}).HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", state, ""))
+
+	assert.Equal(t, http.StatusFound, recorder.Code)
+	assert.Equal(t, "/cli/workspace-onboarding/"+onboardingID.String(), recorder.Header().Get("Location"))
+	assertNoGitHubAppInstallationReconciliation(t)
 }
 
 func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
-	setGitHubAppEnvironment(t)
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
+	rejectGitHubAppSetupLookups(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, "Payments", "", "PAY")
 	require.NoError(t, err)
-	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", r.Organization.ID)
-	require.NoError(t, err)
-	previousInstallationReconciliation := enqueueGitHubAppInstallationReconciliation
-	previousHasInstallationRequest := hasGitHubAppInstallationRequest
-	enqueueGitHubAppInstallationReconciliation = func(context.Context, int64, uuid.UUID, time.Time) error {
-		return nil
-	}
-	hasGitHubAppInstallationRequest = func(context.Context, int64) (bool, error) {
-		return false, nil
-	}
-	t.Cleanup(func() {
-		enqueueGitHubAppInstallationReconciliation = previousInstallationReconciliation
-		hasGitHubAppInstallationRequest = previousHasInstallationRequest
+	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+		OrganizationID: r.Organization.ID,
 	})
+	require.NoError(t, err)
 
 	setupPath := "/" + r.Organization.Slug + "/workspaces/" + factory.RouteSegment() + "/setup"
 
 	t.Run("install with state opens choose organization", func(t *testing.T) {
-		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", state, ""), setupPath)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", state, ""), setupPath, "")
 	})
 
 	t.Run("update with state opens choose organization", func(t *testing.T) {
-		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("update", state, ""), setupPath)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("update", state, token), setupPath, "")
+	})
+
+	t.Run("invalid state does not resume an install attempt", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		server.HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", state+"tampered", token))
+		assert.Equal(t, http.StatusFound, recorder.Code)
+		assert.Equal(t, "/", recorder.Header().Get("Location"))
 	})
 
 	t.Run("install without state opens the signed-in workspace", func(t *testing.T) {
-		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", "", token), setupPath)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", "", token), setupPath, "")
 	})
 
 	t.Run("update without state opens the signed-in workspace", func(t *testing.T) {
-		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("update", "", token), setupPath)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("update", "", token), setupPath, "")
 	})
 
 	t.Run("callback without state does not create a workspace", func(t *testing.T) {
@@ -221,21 +149,6 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 		require.NoError(t, db.Model(&models.Factory{}).Count(&after).Error)
 		assert.Equal(t, before, after)
 		assert.Equal(t, "/", recorder.Header().Get("Location"))
-	})
-
-	t.Run("approved install still opens the confirmation page", func(t *testing.T) {
-		hasGitHubAppInstallationRequest = func(context.Context, int64) (bool, error) {
-			return true, nil
-		}
-		t.Cleanup(func() {
-			hasGitHubAppInstallationRequest = func(context.Context, int64) (bool, error) {
-				return false, nil
-			}
-		})
-		recorder := httptest.NewRecorder()
-		server.HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", "", token))
-		assert.Equal(t, http.StatusFound, recorder.Code)
-		assert.Equal(t, "/github/approved", recorder.Header().Get("Location"))
 	})
 
 	t.Run("complete setup returns home", func(t *testing.T) {
@@ -256,6 +169,7 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 			server,
 			githubAppSetupRequest("install", state, ""),
 			"/"+r.Organization.Slug+"/workspaces/"+second.RouteSegment()+"/setup",
+			"",
 		)
 	})
 
@@ -272,23 +186,128 @@ func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 			assert.Equal(t, "/", recorder.Header().Get("Location"))
 		}
 	})
+	assertNoGitHubAppInstallationReconciliation(t)
 }
+
+func TestGitHubAppSetupReturnsToInitiatingWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	rejectGitHubAppSetupLookups(t)
+	server := &Server{}
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Payments", "", "PAY")
+	require.NoError(t, err)
+	_, err = models.CreateFactory(db, r.Organization.ID, "Billing", "", "BILL")
+	require.NoError(t, err)
+	setupPath := "/" + r.Organization.Slug + "/workspaces/" + factory.RouteSegment() + "/setup"
+
+	t.Run("workspace state returns to the initiating draft even with two drafts", func(t *testing.T) {
+		require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(
+			r.Account.ID, models.ProviderGitHub, "101", "octocat", "", "",
+		)))
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+			"x-user-id", r.User.String(), "x-organization-id", r.Organization.ID.String(),
+		))
+		service := grpc.NewMeService(r.AuthService, r.Encryptor)
+		attemptID := uuid.NewString()
+		response, err := service.StartVCSProviderInstallation(ctx, &mepb.StartVCSProviderInstallationRequest{
+			Provider:  models.ProviderGitHub,
+			FactoryId: factory.ID.String(),
+			AttemptId: attemptID,
+		})
+		require.NoError(t, err)
+		installURL, err := url.Parse(response.GetUrl())
+		require.NoError(t, err)
+		assertGitHubAppSetupRedirect(t, server, githubAppSetupRequest("install", installURL.Query().Get("state"), ""), setupPath, attemptID)
+	})
+
+	t.Run("workspace state cannot select a draft outside the signed organization", func(t *testing.T) {
+		other := support.CreateOrganization(t, r, r.User)
+		_, err := models.CreateFactory(db, other.ID, "Shipping", "", "SHIP")
+		require.NoError(t, err)
+		workspaceState, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", githubcommon.HostedAppInstallTarget{
+			OrganizationID: other.ID,
+			FactoryID:      factory.ID,
+		})
+		require.NoError(t, err)
+		recorder := httptest.NewRecorder()
+		server.HandleGitHubAppSetup(recorder, githubAppSetupRequest("install", workspaceState, ""))
+		assert.Equal(t, http.StatusFound, recorder.Code)
+		assert.Equal(t, "/", recorder.Header().Get("Location"))
+	})
+	assertNoGitHubAppInstallationReconciliation(t)
+}
+
+func TestGitHubAppSetupShowsApprovalBeforeOrAfterWebhook(t *testing.T) {
+	for _, browserFirst := range []bool{true, false} {
+		name := "webhook first"
+		if browserFirst {
+			name = "browser first"
+		}
+		t.Run(name, func(t *testing.T) {
+			support.Setup(t)
+			rejectGitHubAppSetupLookups(t)
+			db := database.DB(t.Context())
+			const accountID int64 = 301
+			require.NoError(t, models.ReplaceVCSProviderInstallRequests(db, models.ProviderGitHub, []models.VCSProviderInstallRequest{{
+				RequestID: 101, AccountID: gh.Ptr(accountID), AccountLogin: "acme", RequesterID: 42, RequestedAt: time.Now(),
+			}}))
+
+			server := &Server{}
+			callback := make(chan *httptest.ResponseRecorder, 1)
+			visitSetup := func() {
+				response := httptest.NewRecorder()
+				server.HandleGitHubAppSetup(response, githubAppSetupRequest("install", "", "").WithContext(t.Context()))
+				callback <- response
+			}
+			if browserFirst {
+				go visitSetup()
+				select {
+				case response := <-callback:
+					t.Fatalf("callback redirected before GitHub delivered the webhook: %s", response.Header().Get("Location"))
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+
+			payload := fmt.Sprintf(`{"action":"created","installation":{"id":%d,"account":{"id":%d,"login":"acme"}}}`, githubAppSetupInstallationID, accountID)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/github/app/webhook", strings.NewReader(payload))
+			request.Header.Set("Content-Type", "application/json")
+			signGitHubAppWebhookRequest(request, payload, "installation", "test-webhook-secret")
+			response := httptest.NewRecorder()
+			server.HandleGitHubAppWebhook(response, request)
+			require.Equal(t, http.StatusOK, response.Code)
+			// A catalog refresh can remove the pending row before the browser reads it.
+			require.NoError(t, models.DeleteVCSProviderInstallRequestsForAccount(db, models.ProviderGitHub, gh.Ptr(accountID), "acme"))
+			if !browserFirst {
+				visitSetup()
+			}
+			select {
+			case response := <-callback:
+				assert.Equal(t, http.StatusFound, response.Code)
+				assert.Equal(t, "/github/approved", response.Header().Get("Location"))
+			case <-time.After(5 * time.Second):
+				t.Fatal("callback did not redirect")
+			}
+		})
+	}
+}
+
+const githubAppSetupInstallationID = 159131070
 
 func githubAppSetupRequest(action, state, token string) *http.Request {
 	query := url.Values{}
-	query.Set("installation_id", "159131070")
+	query.Set("installation_id", strconv.FormatInt(githubAppSetupInstallationID, 10))
 	query.Set("setup_action", action)
 	if state != "" {
 		query.Set("state", state)
 	}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/github/app/setup?"+query.Encode(), nil)
+	request := httptest.NewRequest(http.MethodGet, "/github/app/setup?"+query.Encode(), nil)
 	if token != "" {
 		request.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	}
 	return request
 }
 
-func assertGitHubAppSetupRedirect(t *testing.T, server *Server, request *http.Request, setupPath string) {
+func assertGitHubAppSetupRedirect(t *testing.T, server *Server, request *http.Request, setupPath, attemptID string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	server.HandleGitHubAppSetup(recorder, request)
@@ -297,16 +316,36 @@ func assertGitHubAppSetupRedirect(t *testing.T, server *Server, request *http.Re
 	require.NoError(t, err)
 	assert.Equal(t, setupPath, location.Path)
 	assert.Equal(t, "repo", location.Query().Get("step"))
+	assert.Equal(t, attemptID, location.Query().Get("githubInstallReturned"))
 }
 
-func TestGitHubAppSetupOrganizationID(t *testing.T) {
+func assertNoGitHubAppInstallationReconciliation(t *testing.T) {
+	t.Helper()
+	var jobs int64
+	require.NoError(t, database.DB(t.Context()).Model(&models.VCSProviderInstallationReconcileJob{}).
+		Where("provider = ?", models.ProviderGitHub).Count(&jobs).Error)
+	assert.Zero(t, jobs, "browser returns must not queue installation reconciliation")
+}
+
+func rejectGitHubAppSetupLookups(t *testing.T) {
+	t.Helper()
 	setGitHubAppEnvironment(t)
-	organizationID := uuid.New()
-	state, err := githubcommon.SignHostedAppInstallState("test-webhook-secret", organizationID)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	assert.Equal(t, organizationID, githubAppSetupOrganizationID(state))
-	assert.Equal(t, uuid.Nil, githubAppSetupOrganizationID(state+"tampered"))
-	assert.Equal(t, uuid.Nil, githubAppSetupOrganizationID("o_"+organizationID.String()))
+	t.Setenv(githubcommon.EnvGitHubAppPrivateKey, string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
+	})))
+	previous := http.DefaultTransport
+	http.DefaultTransport = githubAppSetupTransport{t: t}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+}
+
+type githubAppSetupTransport struct{ t *testing.T }
+
+func (transport githubAppSetupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport.t.Errorf("unexpected provider request during GitHub App setup return: %s %s", r.Method, r.URL.Path)
+	return nil, errors.New("unexpected provider request")
 }
 
 func setGitHubAppEnvironment(t *testing.T) {
@@ -364,10 +403,7 @@ func TestHandleGitHubAppWebhookBodyLimit(t *testing.T) {
 			if tc.unknownLength {
 				r.ContentLength = -1
 			}
-			mac := hmac.New(sha256.New, []byte(tc.signingSecret))
-			_, _ = mac.Write([]byte(tc.body))
-			r.Header.Set(gh.SHA256SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
-			r.Header.Set(gh.EventTypeHeader, "installation")
+			signGitHubAppWebhookRequest(r, tc.body, "installation", tc.signingSecret)
 			r.Header.Set("Content-Type", tc.contentType)
 			w := httptest.NewRecorder()
 
@@ -388,6 +424,44 @@ func TestHandleGitHubAppWebhookBodyLimit(t *testing.T) {
 			assert.NoError(t, err, "rejected deliveries must leave the installation in the catalog")
 		})
 	}
+}
+
+func TestHandleGitHubAppWebhookQueuesVerifiedInstallation(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	const created = `{"action":"created","installation":{"id":101,"account":{"id":301,"login":"acme"}}}`
+	const repositoriesChanged = `{"action":"added","installation":{"id":102,"account":{"id":301,"login":"acme"}},"repository_selection":"all"}`
+	for _, tc := range []struct {
+		name, eventType, payload, signingSecret string
+		status                                  int
+		queuedInstallations                     []int64
+	}{
+		{"installation created", "installation", created, "test-webhook-secret", http.StatusOK, []int64{101}},
+		{"repository selection changed", "installation_repositories", repositoriesChanged, "test-webhook-secret", http.StatusOK, []int64{102}},
+		{"invalid signature", "installation", created, "wrong-secret", http.StatusBadRequest, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			support.Setup(t)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/github/app/webhook", strings.NewReader(tc.payload))
+			r.Header.Set("Content-Type", "application/json")
+			signGitHubAppWebhookRequest(r, tc.payload, tc.eventType, tc.signingSecret)
+			w := httptest.NewRecorder()
+
+			(&Server{}).HandleGitHubAppWebhook(w, r)
+
+			require.Equal(t, tc.status, w.Code)
+			var queuedInstallations []int64
+			require.NoError(t, database.DB(t.Context()).Model(&models.VCSProviderInstallationReconcileJob{}).
+				Where("provider = ?", models.ProviderGitHub).Pluck("installation_id", &queuedInstallations).Error)
+			assert.ElementsMatch(t, tc.queuedInstallations, queuedInstallations)
+		})
+	}
+}
+
+func signGitHubAppWebhookRequest(r *http.Request, payload, eventType, secret string) {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(payload))
+	r.Header.Set(gh.SHA256SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	r.Header.Set(gh.EventTypeHeader, eventType)
 }
 
 func TestApplyGitHubCatalogWebhook(t *testing.T) {
@@ -427,13 +501,9 @@ func TestApplyGitHubCatalogWebhook(t *testing.T) {
 		Repositories: []*gh.Repository{repository},
 	}
 
-	// Duplicate deliveries are idempotent and preserve the approval row until
-	// the browser callback can identify why the installation was created.
+	// Duplicate deliveries are idempotent.
 	require.NoError(t, applyGitHubCatalogWebhook(db, created, installationID))
 	require.NoError(t, applyGitHubCatalogWebhook(db, created, installationID))
-	approved, err := models.HasVCSProviderInstallRequestForAccount(db, models.ProviderGitHub, gh.Ptr(accountID), "acme")
-	require.NoError(t, err)
-	assert.True(t, approved)
 	requests, err := models.ListVCSProviderInstallRequests(db, models.ProviderGitHub, requesterID)
 	require.NoError(t, err)
 	assert.Empty(t, requests)
@@ -484,11 +554,6 @@ func TestApplyGitHubCatalogWebhook(t *testing.T) {
 	}, installationID))
 	_, err = models.FindVCSProviderRepository(db, models.ProviderGitHub, repositoryID)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	var refreshJobs int64
-	require.NoError(t, db.Model(&models.VCSProviderInstallationReconcileJob{}).
-		Where("provider = ? AND installation_id = ?", models.ProviderGitHub, installationID).
-		Count(&refreshJobs).Error)
-	assert.Equal(t, int64(1), refreshJobs)
 
 	// Uninstall revokes every local binding while retaining integrations and
 	// workflow references for inspection.

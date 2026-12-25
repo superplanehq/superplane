@@ -424,6 +424,10 @@ message SelectVCSProviderOnboardingIdentityResponse {}
 
 message StartVCSProviderInstallationRequest {
   string provider = 1;
+  // Workspace to return to after GitHub App setup.
+  string factory_id = 2;
+  // Browser attempt to resume after GitHub App setup.
+  string attempt_id = 3;
 }
 
 message StartVCSProviderInstallationResponse {

@@ -128,7 +128,7 @@ func (s *MeService) SelectVCSProviderOnboardingIdentity(ctx context.Context, req
 }
 
 func (s *MeService) StartVCSProviderInstallation(ctx context.Context, req *pb.StartVCSProviderInstallationRequest) (*pb.StartVCSProviderInstallationResponse, error) {
-	return me.StartVCSProviderInstallation(ctx, req.GetProvider())
+	return me.StartVCSProviderInstallation(ctx, req.GetProvider(), req.GetFactoryId(), req.GetAttemptId())
 }
 
 func (s *MeService) ConfigureVCSProviderInstallation(ctx context.Context, req *pb.ConfigureVCSProviderInstallationRequest) (*pb.ConfigureVCSProviderInstallationResponse, error) {
