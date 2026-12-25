@@ -770,6 +770,7 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	if err != nil {
 		return nil, err
 	}
+	reconcileConfigurationPublicationGenerations(templateID, installed, document.Spec.Nodes)
 	if templateID == "issue-intake" {
 		for i := range document.Spec.Nodes {
 			node := &document.Spec.Nodes[i]
@@ -779,6 +780,62 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 		}
 	}
 	return document, nil
+}
+
+func reconcileConfigurationPublicationGenerations(templateID string, installed *models.CanvasVersion, nodes []yaml.Node) {
+	if installed == nil {
+		return
+	}
+	var agentID string
+	var generationFields map[string]string
+	switch templateID {
+	case reviewRequestTemplateID:
+		agentID = reviewRequestAgentNodeID
+		generationFields = map[string]string{
+			"pr-check-pending":        "prCheckActivationGeneration",
+			reviewFindingsBodyNodeID:  "reviewFindingsBodyActivationGeneration",
+			reviewFindingsCommentNode: "reviewFindingsCommentActivationGeneration",
+		}
+	case "risk-score":
+		agentID = "assess-risk"
+		generationFields = map[string]string{
+			"start-assessment-check":   "prCheckActivationGeneration",
+			"publish-merge-confidence": "resultsBodyActivationGeneration",
+			"comment-merge-confidence": "resultsCommentActivationGeneration",
+		}
+	default:
+		return
+	}
+	agentIndex := slices.IndexFunc(nodes, func(node yaml.Node) bool { return node.ID == agentID })
+	if agentIndex < 0 {
+		return
+	}
+	var savedAgent map[string]any
+	if agent := findIntakeNode(installed.Nodes, agentID); agent != nil {
+		savedAgent = agent.Configuration
+	}
+	for _, node := range nodes {
+		field, managed := generationFields[node.ID]
+		if !managed {
+			continue
+		}
+		previous := findIntakeNode(installed.Nodes, node.ID)
+		if previous == nil {
+			continue
+		}
+		generation := max(savedActivationGeneration(savedAgent[field]), savedActivationGeneration(previous.Configuration["activationGeneration"]))
+		// The publication nodes hold the effective switches, including the master switch.
+		wasEnabled, explicit := previous.Configuration["enabled"].(bool)
+		if !explicit {
+			// Review checks opt in; the other publication components default to enabled.
+			wasEnabled = node.ID != "pr-check-pending"
+		}
+		if !wasEnabled && node.Configuration["enabled"] == true {
+			generation++
+		}
+		nodes[agentIndex].Configuration[field] = generation
+		node.Configuration["activationGeneration"] = generation
+	}
 }
 
 func configurationPreparedState(tx *gorm.DB, factory *models.Factory, binding factoryConfigurationBinding, integration *models.Integration, agent *intakeAgent, nodes []models.Node) (configurationBuiltInState, error) {

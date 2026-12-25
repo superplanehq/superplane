@@ -18,6 +18,7 @@ import (
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	canvasactions "github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -386,7 +387,7 @@ func startMergeConfidencePublication(t *testing.T, f publicationFixture, host *r
 	_, err = factorycomponent.ReportMergeConfidenceCheck(f.db, f.order, f.run.ID, &factoryevents.AutomationRef{AppID: f.canvas.ID, NodeID: "assess-risk"}, "acme/app", "security", score, "Security assessment evidence.", []string{"security"}, nil)
 	require.NoError(t, err)
 	assessment, _ := reviewRequestTestExecution(t, f, f.canvas, f.run, "assess-risk", root, root, nil)
-	require.NoError(t, workercontexts.NewFactoryExecutionStateContext(f.db, assessment, nil).Emit("passed", "runnerClaudeCode.finished", []any{map[string]any{"status": "succeeded"}}))
+	require.NoError(t, workercontexts.NewFactoryExecutionStateContext(f.db, assessment, nil).Emit("passed", assessment.FrozenComponentName()+".finished", []any{map[string]any{"status": "succeeded"}}))
 	var assessed models.CanvasEvent
 	require.NoError(t, f.db.Where("execution_id = ?", assessment.ID).First(&assessed).Error)
 	publication, action := reviewRequestTestExecution(t, f, f.canvas, f.run, "publish-merge-confidence", root, &assessed, assessment)
@@ -467,7 +468,11 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 				}
 				tasks := &contexts.RunnerTaskContext{}
 				ctx.RunnerTasks = tasks
-				ctx.Secrets = &contexts.SecretsContext{IntegrationKeys: map[string]map[string][]byte{"github": {}, "claude": {"ANTHROPIC_API_KEY": []byte("test-key")}}}
+				secrets := map[string]map[string][]byte{"github": {}, "claude": {"ANTHROPIC_API_KEY": []byte("test-key")}}
+				if vcs := f.workspace.OnboardingConfigValue().VCSIntegrationID; vcs != "" {
+					secrets[integrationName(t, canvas.OrganizationID, vcs)] = secrets["github"]
+				}
+				ctx.Secrets = &contexts.SecretsContext{IntegrationKeys: secrets}
 				ctx.Webhook = &contexts.NodeWebhookContext{}
 				if scenario == "instructions changed before dispatch" {
 					setReviewRequestInstructions(t, f, canvas, "A newer preference for future attempts.")
@@ -1032,6 +1037,103 @@ func setReviewRequestCheck(t *testing.T, f publicationFixture, canvas *models.Ca
 		require.NoError(t, f.db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, node.ID).Update("configuration", datatypes.NewJSONType(node.Configuration)).Error)
 	}
 	require.NoError(t, f.db.Save(version).Error)
+}
+
+type configurationSyncReviewCheck struct {
+	fixture  publicationFixture
+	consumer *models.Canvas
+	host     *reviewRequestHTTP
+	store    core.PublicationStore
+	key      string
+	stale    *models.CanvasEvent
+}
+
+func startReviewCheckForConfigurationSync(t *testing.T, f configurationFixture, producer, consumer *models.Canvas) *configurationSyncReviewCheck {
+	t.Helper()
+	db := database.DB(t.Context())
+	order, err := f.factory.CreateWorkOrder(db, "Review this change", "", &f.r.User, nil, nil)
+	require.NoError(t, err)
+	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/acme/app/pull/42"})
+	require.NoError(t, err)
+	fixture := publicationFixture{db: db, workspace: f.factory, order: order, pr: pr, canvas: producer, deps: testIntakeDependencies(f.r)}
+	host := &reviewRequestHTTP{}
+	setReviewRequestCheck(t, fixture, consumer, true, 2)
+	fixture, message := emitReviewRequestReport(t, fixture, host, 2)
+	root := deliverReviewRequestReport(t, fixture, consumer, message)
+	_, _, err = runReviewRequestGraph(t, fixture, consumer, root, host, "hosted agent")
+	require.NoError(t, err)
+	store := workercontexts.NewPublicationContext(db, consumer.OrganizationID, mustReviewCheckNode(t, fixture, consumer), nil)
+	records, err := store.List("github.review-check/")
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.EqualValues(t, 2, records[0].ActivationGeneration)
+	require.NotEmpty(t, host.statuses)
+	require.Equal(t, "pending", host.statuses[len(host.statuses)-1].GetState())
+	return &configurationSyncReviewCheck{fixture: fixture, consumer: consumer, host: host, store: store, key: records[0].Key}
+}
+
+func (c *configurationSyncReviewCheck) verifyApproval(t *testing.T) {
+	t.Helper()
+	current, err := models.FindCanvasInTransaction(c.fixture.db, c.consumer.OrganizationID, c.consumer.ID)
+	require.NoError(t, err)
+	c.consumer = current
+	integration := reviewRequestManagedIntegration{IntegrationContext: reviewRequestIntegration(), store: c.store}
+	refresh := func() {
+		t.Helper()
+		require.NoError(t, pulls.RefreshReviewCheck(core.IntegrationHookContext{Parameters: map[string]any{"key": c.key}, Integration: integration, HTTP: c.host}))
+		publication, err := c.store.Get(c.key)
+		require.NoError(t, err)
+		require.False(t, publication.Disabled)
+		require.EqualValues(t, 2, publication.ActivationGeneration)
+	}
+	refresh()
+	fixture, message := emitReviewRequestReport(t, c.fixture, c.host, 2)
+	root := deliverReviewRequestReport(t, fixture, c.consumer, message)
+	_, _, err = runReviewRequestGraph(t, fixture, c.consumer, root, c.host, "hosted agent")
+	require.NoError(t, err)
+	publication, err := c.store.Get(c.key)
+	require.NoError(t, err)
+	require.Equal(t, root.ID, publication.Order.AttemptRootEventID)
+	c.host.approved = true
+	writes, requests := len(c.host.statuses), len(c.host.requests)
+	refresh()
+	require.Greater(t, len(c.host.statuses), writes)
+	status := c.host.statuses[len(c.host.statuses)-1]
+	require.Equal(t, "success", status.GetState())
+	require.Equal(t, "superplane/review-request", status.GetContext())
+	require.True(t, slices.ContainsFunc(c.host.requests[requests:], func(req *http.Request) bool {
+		return req.Method == http.MethodPost && req.URL.Path == "/repos/acme/app/statuses/abc"
+	}), "publish the approval on the current commit")
+	// Admit a new attempt before disabling and leave it pending execution.
+	c.stale = deliverReviewRequestReport(t, fixture, c.consumer, message)
+	_, err = models.FindOrCreateCanvasRunForRootEventInTransaction(fixture.db, c.stale)
+	require.NoError(t, err)
+}
+
+func (c *configurationSyncReviewCheck) verifyStaleAttemptSkipped(t *testing.T) {
+	t.Helper()
+	f := c.fixture
+	current, err := models.FindCanvasInTransaction(f.db, c.consumer.OrganizationID, c.consumer.ID)
+	require.NoError(t, err)
+	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(f.db, c.stale)
+	require.NoError(t, err)
+	execution, action := reviewRequestTestExecution(t, f, current, run, "pr-check-pending", c.stale, c.stale, nil)
+	before, err := c.store.Get(c.key)
+	require.NoError(t, err)
+	writes := len(c.host.statuses)
+	require.NoError(t, action.Execute(core.ExecutionContext{
+		ID: execution.ID, WorkflowID: current.ID.String(), NodeID: execution.NodeID, RunID: run.ID,
+		Configuration: execution.Configuration.Data(), Integration: reviewRequestIntegration(), HTTP: c.host,
+		Publications:   workercontexts.NewPublicationContext(f.db, current.OrganizationID, mustReviewCheckNode(t, f, current), execution),
+		ExecutionState: workercontexts.NewExecutionStateContext(f.db, execution, nil),
+	}))
+	var output models.CanvasEvent
+	require.NoError(t, f.db.Where("execution_id = ?", execution.ID).First(&output).Error)
+	require.Equal(t, "skipped", output.Data.Data().(map[string]any)["data"].(map[string]any)["status"])
+	after, err := c.store.Get(c.key)
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+	require.Len(t, c.host.statuses, writes)
 }
 
 func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
