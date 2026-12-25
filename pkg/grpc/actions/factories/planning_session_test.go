@@ -576,14 +576,14 @@ func assertAnalysisRewindAdvancesPastUnansweredTurn(t *testing.T, taskState, exe
 	require.NoError(t, err)
 	require.NoError(t, finishCanvasRun(db, resumedRun, models.CanvasRunResultPassed))
 	require.NoError(t, models.EndPlanningSessionForFinishedRun(db, resumedRun.ID, models.CanvasRunResultPassed))
-	_, err = SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
+	checked, err := SendPlanningSessionMessage(ctx, r.Organization.ID.String(), &pb.SendPlanningSessionMessageRequest{
 		FactoryId: session.FactoryID.String(), SessionId: session.ID.String(), Text: "Check the result.",
 	})
 	require.NoError(t, err)
 	next, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, next.TurnMessageID)
-	assert.Equal(t, retried.MessageId, next.TurnMessageID.String())
+	assert.Equal(t, checked.MessageId, next.TurnMessageID.String())
 }
 
 func TestPlanningSessionReportsPlanPublicationForThePublishingTurn(t *testing.T) {
