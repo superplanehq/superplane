@@ -43,10 +43,11 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 				id, slug = denied, "denied"
 			}
 			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: slug, Email: "alice@example.com"})
-		case "/api/v1/factories", "/api/v1/factories/DEMO":
+		case "/api/v1/factories", "/api/v1/factories/DEMO", "/api/v1/factories/" + acme.String():
 			org := r.Header.Get(organizationHeader)
 			if org == denied.String() {
-				http.NotFound(w, r)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = fmt.Fprint(w, `{"code":5,"message":"Denied workspace list unavailable"}`)
 				return
 			}
 			assert.Contains(t, []string{acme.String(), ops.String()}, org)
@@ -95,7 +96,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "add", "origin", "https://github.com/acme/project.git").Run())
 	// Inference must fail if it cannot check every membership for a duplicate.
 	_, err = executeOrganizationCLI(t, "workspace", "describe")
-	require.ErrorContains(t, err, "list workspaces in denied")
+	require.ErrorContains(t, err, "Denied workspace list unavailable")
 	includeDenied.Store(false)
 	_, err = executeOrganizationCLI(t, "workspace", "describe")
 	require.ErrorContains(t, err, "Git remote matches multiple workspaces")
@@ -110,6 +111,13 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &rows))
 	require.Len(t, rows, 1)
 	require.Equal(t, "acme", rows[0].Organization)
+
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, acme.String())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "set-url", "origin", "acme/project.git").Run())
+	_, err = executeOrganizationCLI(t, "workspace", "describe")
+	require.ErrorContains(t, err, "workspace is required")
 }
 
 func TestWorkspaceTargetResolvesReassignedOrganizationSlug(t *testing.T) {
@@ -120,8 +128,15 @@ func TestWorkspaceTargetResolvesReassignedOrganizationSlug(t *testing.T) {
 		org := r.Header.Get(organizationHeader)
 		switch r.URL.Path {
 		case cliauth.SessionPath:
+			if org == oldOrg.String() || org == "team-old" {
+				_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &oldOrg, OrganizationSlug: "team-old", Email: "alice@example.com"})
+				return
+			}
 			assert.Equal(t, "team", org)
 			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &newOrg, OrganizationSlug: "team", Email: "alice@example.com"})
+		case "/api/v1/factories":
+			assert.Equal(t, oldOrg.String(), org)
+			_, _ = fmt.Fprintf(w, `{"factories":[{"id":%q,"key":"DEMO"}]}`, org)
 		case "/api/v1/factories/DEMO":
 			_, _ = fmt.Fprintf(w, `{"factory":{"id":%q,"key":"DEMO"}}`, org)
 		default:
@@ -132,7 +147,16 @@ func TestWorkspaceTargetResolvesReassignedOrganizationSlug(t *testing.T) {
 	defer server.Close()
 	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "alice@example.com", OrganizationID: oldOrg.String(), OrganizationSlug: "team"})
 	before, _ := GetCurrentContext()
-	output, err := executeOrganizationCLI(t, "workspace", "describe", "-W", "team/DEMO", "-o", "json")
+	output, err := executeOrganizationCLI(t, "workspace", "list", "-o", "json")
+	require.NoError(t, err)
+	var rows []struct{ Organization, Key string }
+	require.NoError(t, json.Unmarshal([]byte(output), &rows))
+	require.Len(t, rows, 1)
+	require.Equal(t, "team-old", rows[0].Organization)
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", rows[0].Organization+"/"+rows[0].Key, "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, oldOrg.String())
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", "team/DEMO", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, newOrg.String())
 	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", oldOrg.String()+"/DEMO", "-o", "json")
@@ -165,10 +189,11 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	for _, args := range [][]string{{}, {"--org", org}} {
 		output, err := executeOrganizationCLI(t, append([]string{"workspace", "list", "-o", "json"}, args...)...)
 		require.NoError(t, err)
-		var rows []struct{ Key, OrganizationID string }
+		var rows []struct{ Key, Organization, OrganizationID string }
 		require.NoError(t, json.Unmarshal([]byte(output), &rows))
 		require.Len(t, rows, 1)
 		require.Equal(t, "DEMO", rows[0].Key)
+		require.Equal(t, org, rows[0].Organization)
 		require.Equal(t, org, rows[0].OrganizationID)
 	}
 }
@@ -177,14 +202,17 @@ func TestWorkspaceListSelectsSavedTokenByCredentialID(t *testing.T) {
 	setupOrganizationCLI(t)
 	stageOrg, prodOrg := uuid.NewString(), uuid.NewString()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/factories", r.URL.Path)
 		assert.Equal(t, "Bearer staging-test-token", r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/stage/api/v1/factories" {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = fmt.Fprint(w, `{"factories":[{"key":"STAGE"}]}`)
 	}))
 	defer server.Close()
-	for _, account := range []struct{ org, token string }{{stageOrg, "staging-test-token"}, {prodOrg, "production-test-token"}} {
-		saved := ConfigContext{URL: server.URL, OrganizationID: account.org, CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
+	for _, account := range []struct{ path, org, token string }{{"/stage", stageOrg, "staging-test-token"}, {"/prod", prodOrg, "production-test-token"}} {
+		saved := ConfigContext{URL: server.URL + account.path, OrganizationID: account.org, CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
 		require.NoError(t, writeCredentialFile(saved.CredentialID, account.token))
 		require.NoError(t, SaveContexts(append(GetContexts(), saved)))
 		_, err := saveCurrent(saved)
@@ -198,8 +226,16 @@ func TestWorkspaceListSelectsSavedTokenByCredentialID(t *testing.T) {
 	require.Contains(t, output, "STAGE")
 	after, _ := GetCurrentContext()
 	require.Equal(t, before, after)
-	t.Setenv(EnvURL, server.URL)
+	t.Setenv(EnvURL, server.URL+"/prod")
 	t.Setenv(EnvToken, "environment-test-token")
+	for _, selector := range [][]string{nil, {"--hostname", strings.TrimPrefix(server.URL, "http://")}} {
+		output, err = executeOrganizationCLI(t, append([]string{"workspace", "list", "--credential-id", stage.CredentialID, "-o", "json"}, selector...)...)
+		require.NoError(t, err)
+		require.Contains(t, output, "STAGE")
+	}
+	_, err = executeOrganizationCLI(t, "workspace", "list", "--credential-id", stage.CredentialID, "--hostname", server.URL+"/prod")
+	require.ErrorContains(t, err, "no saved sign-in matches")
+	t.Setenv(EnvURL, server.URL+"/stage")
 	_, err = executeOrganizationCLI(t, "workspace", "list", "--credential-id", stage.CredentialID)
 	require.ErrorContains(t, err, "environment authentication")
 	require.NoError(t, os.Unsetenv(EnvURL))
@@ -220,6 +256,78 @@ func TestHostSelectorMatchesDefaultHTTPSPort(t *testing.T) {
 		_, err := executeOrganizationCLI(t, "workspace", "list", "--hostname", host)
 		require.ErrorContains(t, err, "no saved sign-in")
 	}
+}
+
+func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	stage, prod := "https://example.test/stage", "https://example.test/prod"
+	for _, account := range []ConfigContext{
+		{URL: "https://example.test:443/stage", Email: "alice@example.com"},
+		{URL: stage, Email: "bob@example.com"},
+		{URL: prod, Email: "alice@example.com"},
+	} {
+		account.APIToken, account.OrganizationID = "test-token", uuid.NewString()
+		_, err := UpsertContext(account)
+		require.NoError(t, err)
+	}
+	_, err := executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "alice")
+	require.NoError(t, err)
+	current, _ := GetCurrentContext()
+	require.Equal(t, prod, current.URL)
+	output, err := executeOrganizationCLI(t, "auth", "status", "-o", "json")
+	require.NoError(t, err)
+	var hosts map[string][]authAccount
+	require.NoError(t, json.Unmarshal([]byte(output), &hosts))
+	require.Len(t, hosts["example.test"], 3)
+	for _, account := range hosts["example.test"] {
+		require.Equal(t, account.User == "alice@example.com", account.Active, account.URL)
+	}
+}
+
+func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {
+	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
+	org := uuid.NewString()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/stage/api/v1/me", "/prod/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, org)
+		case "/stage/api/v1/organizations/" + org, "/prod/api/v1/organizations/" + org:
+			_, _ = fmt.Fprint(w, `{"organization":{"metadata":{"slug":"team"}}}`)
+		case "/stage/api/v1/factories/DEMO", "/prod/api/v1/factories/DEMO":
+			installation := strings.Split(r.URL.Path, "/")[1]
+			assert.Equal(t, "Bearer "+installation+"-test-token", r.Header.Get("Authorization"))
+			_, _ = fmt.Fprintf(w, `{"factory":{"id":%q,"key":"DEMO"}}`, installation+"-workspace")
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	stage, prod := server.URL+"/stage", server.URL+"/prod"
+	for _, account := range []ConfigContext{
+		{URL: stage, OrganizationID: org, APIToken: "stage-test-token"},
+		{URL: prod, OrganizationID: org, APIToken: "prod-test-token"},
+	} {
+		account.CredentialID = uuid.NewString()
+		account.CredentialInFile = true
+		require.NoError(t, writeCredentialFile(account.CredentialID, account.APIToken))
+		account.APIToken = ""
+		require.NoError(t, SaveContexts(append(GetContexts(), account)))
+		_, err := saveCurrent(account)
+		require.NoError(t, err)
+	}
+	t.Setenv(envWorkspace, stage+"/team/workspaces/DEMO")
+	t.Setenv(envOrg, "stage-only")
+	host := strings.TrimPrefix(server.URL, "http://")
+	output, err := executeOrganizationCLI(t, "workspace", "describe", "--hostname", host, "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, "stage-workspace")
+	_, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod)
+	require.ErrorContains(t, err, "workspace is required")
+	_, err = executeOrganizationCLI(t, "workspace", "describe", "--credential-id", GetContexts()[1].CredentialID)
+	require.ErrorContains(t, err, "workspace is required")
 }
 
 func TestWorkspaceTargetSelectsHostBeforeCredentials(t *testing.T) {

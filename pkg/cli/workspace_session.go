@@ -36,12 +36,14 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	}
 	current := *config.saved
 	selected := config.context
-	commandOrganization := selected.OrganizationID != current.OrganizationID
+	commandOrganization := config.organizationSelected
 	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, err
 	}
-	session, err := client.workspaceOrganization(ctx, selected, unattended)
+	session, err := client.workspaceOrganization(ctx.Context, selected.OrganizationID, workspaceSessionOptions{
+		unattended: unattended, organizationSelected: commandOrganization,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -178,10 +180,14 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	return session, nil
 }
 
-func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, current ConfigContext, unattended bool) (*workspaces.SetupSession, error) {
-	selected := current.OrganizationID
+type workspaceSessionOptions struct {
+	unattended           bool
+	organizationSelected bool
+}
+
+func (client *cliAuthClient) workspaceOrganization(ctx context.Context, selected string, options workspaceSessionOptions) (*workspaces.SetupSession, error) {
 	if selected != "" {
-		session, err := client.describeSession(ctx.Context, selected)
+		session, err := client.describeSession(ctx, selected)
 		if err == nil {
 			if session.OrganizationID == nil || session.OrganizationID.String() != selected {
 				return nil, fmt.Errorf("SuperPlane returned an invalid organization")
@@ -189,14 +195,14 @@ func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, cur
 			return &workspaces.SetupSession{OrganizationID: selected}, nil
 		}
 		var failure *cliAuthError
-		if !errors.As(err, &failure) || failure.code != "organization_unavailable" {
+		if options.organizationSelected || !errors.As(err, &failure) || failure.code != "organization_unavailable" {
 			return nil, err
 		}
-		if unattended {
+		if options.unattended {
 			return nil, workspaces.ErrInteractiveSetupRequired
 		}
 	}
-	organizations, err := client.listOrganizations(ctx.Context)
+	organizations, err := client.listOrganizations(ctx)
 	if err != nil {
 		return nil, err
 	}

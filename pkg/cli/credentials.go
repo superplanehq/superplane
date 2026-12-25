@@ -150,10 +150,12 @@ func removeCredentialContext(ctx context.Context, selected ConfigContext) error 
 		}
 		config.Set(ConfigKeyContexts, remaining)
 		accounts := config.GetStringMapString(activeAccountsKey)
-		if accounts[hostKey(selected.URL)] == selector {
-			delete(accounts, hostKey(selected.URL))
-			config.Set(activeAccountsKey, accounts)
+		for _, key := range []string{activeAccountKey(selected.URL), hostKey(selected.URL)} {
+			if accounts[key] == selector {
+				delete(accounts, key)
+			}
 		}
+		config.Set(activeAccountsKey, accounts)
 		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
 			config.Set(ConfigKeyCurrentContext, "")
 		}
