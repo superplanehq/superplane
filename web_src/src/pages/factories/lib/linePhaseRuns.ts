@@ -5,6 +5,7 @@ import type {
   FactoriesWorkOrderLineDispatch,
   FactoryLineStage,
 } from "@/api-client";
+import { currentLineDispatch } from "./currentLineDispatch";
 import { automationNameForLineStep, lineStepParallelism } from "./factoryLineFormShared";
 import { factoryAppPath, factoryAppRunPath, factoryHomePath } from "./factoryPagePaths";
 import { orderedLineBoardStages } from "./lineBoardStages";
@@ -126,7 +127,7 @@ export function collectCustomStageRuns(
   const runs: LinePhaseRunCard[] = [];
   for (const order of workOrders) {
     if (!order.id || order.state === "STATE_CLOSED" || order.state === "STATE_DRAFT") continue;
-    const dispatch = latestLineDispatch(order, lineId);
+    const dispatch = currentDispatchOnLine(order, lineId);
     if (!dispatch) continue;
     const executions = dispatchStepRows(dispatch);
     const current = pickCurrentLineExecution(executions) ?? stoppedBeforeFirstRun(dispatch, stageKey);
@@ -157,11 +158,6 @@ function stoppedBeforeFirstRun(
 ): WorkOrderStepRow | undefined {
   if (dispatch.currentStageKey?.trim() !== stageKey) return undefined;
   return { stageKey, state: "STATE_FINISHED", result: "RESULT_PASSED", createdAt: dispatch.createdAt };
-}
-
-/** Dispatches from before stage tracking have no current stage. */
-function latestDispatchHasCurrentStage(order: FactoriesWorkOrder, lineId: string | undefined): boolean {
-  return Boolean(lineId && latestLineDispatch(order, lineId)?.currentStageKey?.trim());
 }
 
 /**
@@ -245,12 +241,16 @@ export function collectLineVerifyOrders(
   if (line?.id) {
     for (const order of sourceOrders) {
       if (!order.id || order.state !== "STATE_OPEN" || getWorkOrderDisplayStatus(order) !== "waiting") continue;
-      if (latestLineDispatch(order, line.id)?.currentStageKey === "verify") verifyById.set(order.id, order);
+      const current = currentLineDispatch(order.lineDispatches);
+      if (current?.line?.id === line.id && current.currentStageKey === "verify") verifyById.set(order.id, order);
     }
   }
   for (const run of lastWorkStageRuns(board, sourceOrders, line)) {
-    if (!run.order.id || !isWaitingAfterPassedStage(run) || latestDispatchHasCurrentStage(run.order, line?.id)) {
-      continue;
+    if (!run.order.id || !isWaitingAfterPassedStage(run)) continue;
+    if (line?.id) {
+      // Only a legacy traversal on this line can use the last passed step as evidence of Verify.
+      const current = currentLineDispatch(run.order.lineDispatches);
+      if (current?.line?.id !== line.id || current.currentStageKey?.trim()) continue;
     }
     verifyById.set(run.order.id, run.order);
   }
@@ -522,10 +522,8 @@ function appendCurrentRunForOrder(
     return;
   }
 
-  // A line can have more than one dispatch (traversal) for this order; the
-  // board is a compact status summary, so it shows the most recent one —
-  // the full history of every dispatch lives in WorkOrderExecutionsList.
-  const currentDispatch = latestLineDispatch(order, lineId);
+  // Show the current traversal. WorkOrderExecutionsList shows the full history.
+  const currentDispatch = currentDispatchOnLine(order, lineId);
   if (!currentDispatch) {
     return;
   }
@@ -559,17 +557,8 @@ function appendCurrentRunForOrder(
   runsByStep.set(stepIndex, [card]);
 }
 
-function latestLineDispatch(order: FactoriesWorkOrder, lineId: string): FactoriesWorkOrderLineDispatch | undefined {
-  const dispatches = (order.lineDispatches ?? []).filter((dispatch) => dispatch.line?.id === lineId);
-  return dispatches.length > 0 ? pickMostRecentDispatch(dispatches) : undefined;
-}
-
-function pickMostRecentDispatch(dispatches: FactoriesWorkOrderLineDispatch[]): FactoriesWorkOrderLineDispatch {
-  return dispatches.reduce((latest, candidate) => {
-    const latestAt = Date.parse(latest.createdAt ?? "") || 0;
-    const candidateAt = Date.parse(candidate.createdAt ?? "") || 0;
-    return candidateAt >= latestAt ? candidate : latest;
-  });
+function currentDispatchOnLine(order: FactoriesWorkOrder, lineId: string) {
+  return currentLineDispatch(order.lineDispatches?.filter((dispatch) => dispatch.line?.id === lineId));
 }
 
 function executionTimestamp(execution: WorkOrderStepRow): number {

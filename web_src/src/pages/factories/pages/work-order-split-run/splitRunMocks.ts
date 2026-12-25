@@ -22,6 +22,7 @@ import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
 import type { ManualAutomationTask } from "../../lib/customAutomationEligibility";
 import { workOrderOwnerDisplay } from "../../lib/workOrderCreator";
 import { latestDispatchForLine } from "../../lib/workOrderNumberResolution";
+import { currentLineDispatch } from "../../lib/currentLineDispatch";
 import { clockLabel, providerForName } from "./splitRunFormat";
 import { canvasKeyForAutomation, lineAutomationPresentation } from "./splitRunCanvases";
 import { SPLIT_RUN_RUNNING } from "./splitRunRunningFixture";
@@ -2165,8 +2166,10 @@ function stageColumnsForStages(stages: FactoryLineStage[]): SplitRunFixture["sta
 
 function visibleDispatchForLine(order: FactoriesWorkOrder, lineId?: string | null) {
   const onLine = (order.lineDispatches ?? []).filter((dispatch) => !lineId || dispatch.line?.id === lineId);
-  const active = [...onLine].reverse().find((dispatch) => dispatch.state === "STATE_ACTIVE");
-  return active ?? latestDispatchForLine(order, lineId);
+  if (order.state === "STATE_OPEN") return currentLineDispatch(onLine);
+  return (
+    [...onLine].reverse().find((dispatch) => dispatch.state === "STATE_ACTIVE") ?? latestDispatchForLine(order, lineId)
+  );
 }
 
 function latestDispatchExecutions(order: FactoriesWorkOrder, lineId?: string | null): FactoriesWorkOrderExecution[] {
