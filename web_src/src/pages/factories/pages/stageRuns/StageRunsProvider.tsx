@@ -6,7 +6,6 @@ import { useFactoryStageRunSummaries } from "@/hooks/useFactoryStageRuns";
 import { useStageRunNotifications } from "@/hooks/useStageRunNotifications";
 import { StageRunsContext } from "./stageRunsContext";
 import { StageRunDialogs } from "./StageRunDialogs";
-import "./stageRuns.css";
 
 type StageRunsProviderProps = {
   children: ReactNode;
@@ -36,6 +35,7 @@ export function StageRunsProvider({
     (id: string) =>
       setParams((current) => {
         const next = new URLSearchParams(current);
+        next.delete("stageRunExact");
         next.set("stageRun", id);
         return next;
       }),
@@ -46,6 +46,7 @@ export function StageRunsProvider({
       const next = new URLSearchParams(current);
       next.set("stageHistory", stage);
       next.delete("stageRun");
+      next.delete("stageRunExact");
       next.set("stageRunStatus", active ? "active" : "all");
       next.delete("stageRunAutomation");
       next.delete("stageRunSearch");

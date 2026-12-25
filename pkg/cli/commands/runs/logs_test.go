@@ -36,6 +36,9 @@ func TestWorkspaceRunLogsResetToCredentialFreeArchive(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/factories/" + workspace + "/stage-runs/" + run:
+			if r.URL.Query().Get("exactRun") != "true" {
+				t.Error("run lookup must request the exact run so child runs do not resolve to their parent")
+			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"run":{"status":"failed","run":{"id":%q,"canvasId":%q,"executions":[{"id":%q,"nodeId":"check","componentName":"runnerBash"}]}}}`, run, canvas, execution)
 		case "/api/v1/canvases/" + canvas + "/node-executions/" + execution + "/runner-logs":
