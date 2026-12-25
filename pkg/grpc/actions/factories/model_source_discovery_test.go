@@ -1,0 +1,182 @@
+package factories
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cursor"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	deps := onboardingDeps(r)
+	support.AssignOpenSystemTrial(t, org)
+	upsertHostedOnboardingProvider(t, db)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
+	connectCursorForTest(t, db, org, r.User, cursor.Model{ID: "grok", Default: true})
+	other := support.CreateUser(t, r, org)
+	connectClaudeForTest(t, db, org, other.ID)
+	connection, err := models.CreateCodexConnection(db, org, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": models.CodexConnectionStatusReady, "credential_version": 1,
+		"bundle_ciphertext": []byte("private-codex-bundle"), "account_label": "private-codex-account",
+	}).Error)
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "subscription-model"}}, time.Now()))
+
+	response, err := ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, "hosted", response.GetDefaultSource())
+	for _, want := range []struct{ id, connection, creation, reason string }{
+		{"hosted", "not_applicable", "eligible", ""},
+		{"subscription", "connected", "ineligible", "hosted default"},
+		{"cursor-subscription", "connected", "ineligible", ""},
+		{"claude-subscription", "disconnected", "ineligible", "hosted default"},
+	} {
+		t.Run(want.id, func(t *testing.T) {
+			source := findDiscoveredModelSource(t, response, want.id)
+			require.Equal(t, want.connection, source.GetConnectionStatus())
+			require.Equal(t, want.creation, source.GetWorkspaceCreation())
+			if want.reason != "" {
+				require.Contains(t, source.GetReason(), want.reason)
+			} else if want.creation == "ineligible" {
+				require.NotEmpty(t, source.GetReason())
+			}
+		})
+	}
+	payload, err := protojson.Marshal(response)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "private-codex-account")
+	require.NotContains(t, string(payload), other.ID.String())
+	require.NotContains(t, string(payload), connection.ID.String())
+
+	scoped := metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", r.User.String(), authentication.TokenScopesMetadataKey, `["factories:read"]`))
+	response, err = ListModelSources(scoped, deps, org.String())
+	require.NoError(t, err)
+	require.Empty(t, response.GetDefaultSource())
+	for _, source := range response.GetSources() {
+		if source.GetId() == "subscription" || source.GetId() == "cursor-subscription" {
+			require.Equal(t, "unknown", source.GetConnectionStatus())
+		}
+		if source.GetId() == "hosted" {
+			require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+		}
+	}
+}
+
+func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	upsertHostedOnboardingProvider(t, db)
+	connectClaudeForTest(t, db, org, r.User)
+	plan := billingmodels.BillingPlan{
+		Key: "discovery_" + uuid.NewString()[:8], Name: "Card required", Category: "paid",
+		Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+	}
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	_, err := billingmodels.SetAdminOrganizationPlan(db, org, plan.Key, nil)
+	require.NoError(t, err)
+	plan.RequirePaymentMethod = true
+	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
+	t.Setenv("POLAR_ACCESS_TOKEN", "test")
+
+	for _, tc := range []struct {
+		name, creation, reason string
+		status                 int
+	}{
+		{"payment provider unavailable", "unknown", "could not verify billing", http.StatusServiceUnavailable},
+		{"payment method missing", "ineligible", "Add a payment method", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"items":[],"pagination":{"max_page":1}}`))
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("POLAR_API_BASE_URL", server.URL)
+
+			response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+			require.NoError(t, err)
+			require.Empty(t, response.GetDefaultSource())
+			hosted := findDiscoveredModelSource(t, response, "hosted")
+			require.Equal(t, tc.creation, hosted.GetWorkspaceCreation())
+			require.Contains(t, hosted.GetReason(), tc.reason)
+			claude := findDiscoveredModelSource(t, response, "claude-subscription")
+			require.Equal(t, "connected", claude.GetConnectionStatus())
+			require.Equal(t, "ineligible", claude.GetWorkspaceCreation())
+		})
+	}
+}
+
+func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	upsertHostedOnboardingProvider(t, db)
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("claude-login")
+	require.NoError(t, fleet.Create(db))
+	now := time.Now()
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: org, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+		QueuedAt: now, PayloadCiphertext: []byte("encrypted"),
+	}
+	require.NoError(t, db.Create(task).Error)
+	connection, err := models.FindOrCreateClaudeConnection(db, org, r.User, now)
+	require.NoError(t, err)
+	_, err = connection.BeginLogin(db, task.ID, now)
+	require.NoError(t, err)
+
+	assertStatus := func(want string) {
+		t.Helper()
+		response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+		require.NoError(t, err)
+		claude := findDiscoveredModelSource(t, response, "claude-subscription")
+		require.Equal(t, want, claude.GetConnectionStatus())
+	}
+	assertStatus("pending")
+	require.NoError(t, db.Model(connection).Update("login_started_at", now.Add(-models.ClaudeLoginTimeout-time.Minute)).Error)
+	assertStatus("disconnected")
+	require.NoError(t, db.Model(connection).Update("login_started_at", now).Error)
+	require.NoError(t, task.FailUnassigned(db, "Sign-in stopped", now))
+	assertStatus("disconnected")
+
+	connectClaudeForTest(t, db, org, r.User)
+	connection, err = models.FindClaudeConnection(db, org, r.User)
+	require.NoError(t, err)
+	_, err = connection.BeginLogin(db, uuid.New(), now)
+	require.NoError(t, err)
+	assertStatus("connected")
+}
+
+func findDiscoveredModelSource(t *testing.T, response *pb.ListModelSourcesResponse, id string) *pb.ModelSourceStatus {
+	t.Helper()
+	for _, source := range response.GetSources() {
+		if source.GetId() == id {
+			return source
+		}
+	}
+	t.Fatalf("missing model source %s", id)
+	return nil
+}
