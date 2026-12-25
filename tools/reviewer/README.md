@@ -68,10 +68,10 @@ A commit without the review batch trailer resets the limit. Forks and
 reviews with only repeated findings do not start automatic fixes.
 
 RoboRev checks open threads from the current series of automatic fixes.
-It receives the patch for each batch and can verify a fix in another
-file. It must cite an added line from the corresponding fix and explain
-why the change addresses the finding. Later reviews can verify earlier
-fixes if the cited code remains in the pull request.
+Each eligible batch gets a share of the patch space. RoboRev must use an
+`L` citation from the finding's fix batch and explain how it fixes the
+problem. The cited line can be in another file. Later reviews can cite
+that line if it survives subsequent fixes, even if its line number changes.
 
 The automation checks the latest pull request and thread before it
 resolves a finding. It leaves human comments, threads with replies,
