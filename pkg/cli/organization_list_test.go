@@ -149,7 +149,7 @@ func executeOrganizationCLI(t *testing.T, args ...string) (string, error) {
 		require.NoError(t, RootCmd.PersistentFlags().Set("output", ""))
 	})
 	err := RootCmd.Execute()
-	for _, name := range []string{"output", "hostname", "org"} {
+	for _, name := range []string{"output", "hostname", "org", "credential-id"} {
 		flag := RootCmd.PersistentFlags().Lookup(name)
 		require.NoError(t, flag.Value.Set(flag.DefValue))
 		flag.Changed = false

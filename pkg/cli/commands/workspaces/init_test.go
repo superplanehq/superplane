@@ -114,8 +114,10 @@ func TestInitReportsMissingOptionsBeforeCallingAPI(t *testing.T) {
 func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var requests []string
+	var installation string
 	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.URL.Path)
+		installation = "http://" + r.Host
 		if r.URL.Path == "/api/v1/workspace-setups/check" {
 			writeSetupSources(w, `{"ready":[{"id":"other"},{"id":"preferred"}],"defaultSource":"preferred","showConnectAgent":true}`)
 			return
@@ -134,7 +136,8 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	})
 	root.SetErr(os.Stderr)
 	root.PersistentFlags().StringP("output", "o", "", "Output format")
-	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "-o", "json"})
+	root.PersistentFlags().String("credential-id", "", "Saved credential ID")
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--credential-id", "staging-credential", "-o", "json"})
 
 	require.NoError(t, root.Execute())
 
@@ -146,9 +149,11 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	require.Equal(t, "pinned", result["template_revision"])
 	require.Equal(t, ".superplane/main.yml", result["manifest_path"])
 	require.NotContains(t, result, "setup_id")
+	target := installation + "/test-organization/workspaces/factory"
+	require.Equal(t, target, result["workspace_target"])
 	require.Equal(t, []any{
-		"superplane workspace plan --workspace AUDIT",
-		"superplane workspace apply --workspace AUDIT",
+		"superplane workspace plan --workspace '" + target + "' --credential-id 'staging-credential'",
+		"superplane workspace apply --workspace '" + target + "' --credential-id 'staging-credential'",
 	}, result["next_commands"])
 	require.Equal(t, []string{"/api/v1/workspace-setups/check", "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}, requests)
 	manifest, err := os.ReadFile(".superplane/main.yml")
