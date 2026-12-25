@@ -144,7 +144,7 @@ func (s *magicCodeSteps) clickBackToEmail() {
 func (s *magicCodeSteps) insertKnownMagicCode(email, code string) {
 	codeHash := crypto.HashToken(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	_, err := models.CreateAccountMagicCode(strings.ToLower(strings.TrimSpace(email)), codeHash, expiresAt)
+	_, err := models.CreateAccountMagicCode(database.DB(s.t.Context()), strings.ToLower(strings.TrimSpace(email)), codeHash, expiresAt)
 	if err != nil {
 		s.t.Fatalf("insert known magic code: %v", err)
 	}
@@ -157,7 +157,7 @@ func (s *magicCodeSteps) enterCodeAndSubmit(code string) {
 }
 
 func (s *magicCodeSteps) assertMagicCodeCount(email string, expected int64) {
-	count, err := models.CountRecentMagicCodes(strings.ToLower(strings.TrimSpace(email)), time.Now().Add(-time.Hour))
+	count, err := models.CountRecentMagicCodes(database.DB(s.t.Context()), strings.ToLower(strings.TrimSpace(email)), time.Now().Add(-time.Hour))
 	require.NoError(s.t, err)
 	assert.Equal(s.t, expected, count)
 }

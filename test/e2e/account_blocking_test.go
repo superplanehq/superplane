@@ -198,7 +198,7 @@ func (s *accountBlockingSteps) assertMagicCodeStepVisible() {
 }
 
 func (s *accountBlockingSteps) assertNoMagicCodeStored(email string) {
-	count, err := models.CountRecentMagicCodes(strings.ToLower(strings.TrimSpace(email)), time.Now().Add(-time.Hour))
+	count, err := models.CountRecentMagicCodes(database.DB(s.t.Context()), strings.ToLower(strings.TrimSpace(email)), time.Now().Add(-time.Hour))
 	require.NoError(s.t, err)
 	assert.Zero(s.t, count, "blocked accounts must not receive magic codes")
 }
@@ -206,7 +206,7 @@ func (s *accountBlockingSteps) assertNoMagicCodeStored(email string) {
 func (s *accountBlockingSteps) insertKnownMagicCode(email, code string) {
 	codeHash := crypto.HashToken(code)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	_, err := models.CreateAccountMagicCode(strings.ToLower(strings.TrimSpace(email)), codeHash, expiresAt)
+	_, err := models.CreateAccountMagicCode(database.DB(s.t.Context()), strings.ToLower(strings.TrimSpace(email)), codeHash, expiresAt)
 	require.NoError(s.t, err)
 }
 
