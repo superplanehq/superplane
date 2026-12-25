@@ -187,6 +187,16 @@ func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testin
 	limit := 1
 	dispatch.Steps[0].MaxParallelism = &limit
 	require.NoError(t, db.Save(dispatch).Error)
+	// A retry can return to this older traversal while the newer one stays in Verify.
+	require.NoError(t, dispatch.Finish(db, models.CanvasRunResultCancelled))
+	newer, results, err := line.DispatchStage(db, order)
+	require.NoError(t, err)
+	require.Empty(t, results)
+	require.NoError(t, newer.EnterStage(db, models.CanvasColumnKeyVerify))
+	require.NoError(t, newer.Finish(db, models.CanvasRunResultPassed))
+	require.NoError(t, dispatch.Reactivate(db))
+	require.NoError(t, db.Model(dispatch).UpdateColumn("updated_at", dispatch.CreatedAt).Error)
+
 	waiter, err := factory.CreateWorkOrder(db, "Wait for manual slot", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, waiter.TransitionOnDispatch(db, &r.User))
@@ -221,6 +231,10 @@ func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testin
 		result, err = dispatch.StageResult(db, 0)
 		require.NoError(t, err)
 		require.Equal(t, outcome, result)
+		if outcome == models.CanvasRunResultFailed {
+			// The failed traversal is still current when neither traversal is active.
+			require.NoError(t, dispatch.Finish(db, outcome))
+		}
 	}
 }
 

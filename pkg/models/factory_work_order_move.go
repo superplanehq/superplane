@@ -158,19 +158,6 @@ func (o *FactoryWorkOrder) MoveWaitingFromRun(tx *gorm.DB, runID uuid.UUID, stag
 	return result, nil
 }
 
-// LatestLineDispatch returns the newest line traversal of the task. Its
-// current stage is the stage that shows the task on an open task.
-func (o *FactoryWorkOrder) LatestLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
-	var latest FactoryWorkOrderLineDispatch
-	if err := tx.Where("work_order_id = ?", o.ID).Order("created_at DESC").Order("id DESC").First(&latest).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrFactoryWorkOrderLineDispatchNotFound
-		}
-		return nil, err
-	}
-	return &latest, nil
-}
-
 func (d *FactoryWorkOrderLineDispatch) moveDestination(to FactoryTaskMoveTo) (FactoryLineStage, bool) {
 	switch {
 	case to.Next:
@@ -195,21 +182,21 @@ func lockRunningCaller(tx *gorm.DB, runID uuid.UUID) error {
 	return nil
 }
 
-// lockWaitingLineDispatch locks the task and its latest line traversal. It
+// lockWaitingLineDispatch locks the task and its current line traversal. It
 // returns ErrFactoryTaskNotWaiting unless the task waits in stageKey with no
 // open stage work.
 func (o *FactoryWorkOrder) lockWaitingLineDispatch(tx *gorm.DB, stageKey string) (*FactoryWorkOrderLineDispatch, error) {
-	latest, err := o.LatestLineDispatch(tx)
-	if errors.Is(err, ErrFactoryWorkOrderLineDispatchNotFound) {
+	candidate, err := o.FindCurrentLineDispatch(tx)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrFactoryTaskNotWaiting
 	}
 	if err != nil {
 		return nil, err
 	}
-	if _, err := lockFactoryLineForStepAdmission(tx, latest.LineID); err != nil {
+	if _, err := lockFactoryLineForStepAdmission(tx, candidate.LineID); err != nil {
 		return nil, err
 	}
-	dispatch, err := LockWorkOrderLineDispatch(tx, latest.ID)
+	dispatch, err := LockWorkOrderLineDispatch(tx, candidate.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +206,8 @@ func (o *FactoryWorkOrder) lockWaitingLineDispatch(tx *gorm.DB, stageKey string)
 	if !o.IsOpen() || dispatch.State != FactoryWorkOrderLineDispatchStateFinished || dispatch.Result != CanvasRunResultPassed || dispatch.CurrentStageKey != stageKey {
 		return nil, ErrFactoryTaskNotWaiting
 	}
-	// A restart can add a newer traversal before the locks above.
-	current, err := o.LatestLineDispatch(tx)
+	// A restart or retry can change the current traversal before the locks above.
+	current, err := o.FindCurrentLineDispatch(tx)
 	if err != nil {
 		return nil, err
 	}

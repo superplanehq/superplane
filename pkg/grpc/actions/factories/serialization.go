@@ -843,6 +843,7 @@ func serializeWorkOrderLineDispatch(
 		State:           serializeLineDispatchState(dispatch.State),
 		Result:          serializeLineDispatchResult(dispatch.Result),
 		CreatedAt:       timestamppb.New(dispatch.CreatedAt),
+		UpdatedAt:       timestamppb.New(dispatch.UpdatedAt),
 		StepExecutions:  serializeWorkOrderExecutions(dispatch.Executions, dispatch.Steps, modelsByExecution),
 		Model:           dispatch.Model,
 		ThinkingLevel:   dispatch.ThinkingLevel,

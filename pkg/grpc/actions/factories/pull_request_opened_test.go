@@ -204,13 +204,26 @@ func TestCustomAutomationPullRequestUpdateRequiresTaskInStage(t *testing.T) {
 			_, admitted = emit(order.ID, "first-revision")
 			require.False(t, admitted, "a task in Backlog does not qualify for QA")
 			require.NoError(t, order.TransitionOnDispatch(db, &r.User))
-			now := time.Now()
-			require.NoError(t, db.Create(&models.FactoryWorkOrderLineDispatch{
+			olderTime := time.Now().Add(-2 * time.Minute)
+			older := models.FactoryWorkOrderLineDispatch{
 				ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
 				LineID: line.ID, LineName: line.Name, Steps: line.Steps, Stages: line.Stages,
 				State: models.FactoryWorkOrderLineDispatchStateFinished, Result: models.CanvasRunResultPassed,
-				CurrentStageKey: stage, CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
-			}).Error)
+				CurrentStageKey: models.CanvasColumnKeyVerify, CreatedAt: olderTime, UpdatedAt: olderTime, FinishedAt: &olderTime,
+			}
+			require.NoError(t, db.Create(&older).Error)
+			newerTime := olderTime.Add(time.Minute)
+			newer := older
+			newer.ID = uuid.New()
+			newer.CreatedAt, newer.UpdatedAt, newer.FinishedAt = newerTime, newerTime, &newerTime
+			require.NoError(t, db.Create(&newer).Error)
+			_, admitted = emit(order.ID, "first-revision")
+			require.False(t, admitted, "a task in Verify does not qualify for QA")
+
+			// A retry can finish in QA on the older traversal while the newer one remains in Verify.
+			require.NoError(t, older.Reactivate(db))
+			require.NoError(t, older.EnterStage(db, stage))
+			require.NoError(t, older.Finish(db, models.CanvasRunResultPassed))
 		}
 		event, admitted := emit(order.ID, "first-revision")
 		require.True(t, admitted)

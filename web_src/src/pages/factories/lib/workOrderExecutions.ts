@@ -48,6 +48,18 @@ export function dispatchStepRows(dispatch: FactoriesWorkOrderLineDispatch): Work
   return rows;
 }
 
+export function legacyDispatchReachedVerify(dispatch: FactoriesWorkOrderLineDispatch): boolean {
+  // The API returns attempts in order. A retry can return to an earlier step.
+  const latest = dispatch.stepExecutions?.at(-1);
+  return (
+    !dispatch.queueItem &&
+    dispatch.state === "STATE_FINISHED" &&
+    dispatch.result === "RESULT_PASSED" &&
+    latest?.state === "STATE_FINISHED" &&
+    latest.result === "RESULT_PASSED"
+  );
+}
+
 export interface WorkOrderExecutionDisplayMeta {
   label: string;
   className: string;
