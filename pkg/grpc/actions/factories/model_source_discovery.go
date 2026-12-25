@@ -22,6 +22,7 @@ const (
 	sourceConnected     = "connected"
 	sourceDisconnected  = "disconnected"
 	sourcePending       = "pending"
+	sourceCanceling     = models.CodexConnectionStatusCanceling
 	sourceReconnect     = "reconnect_required"
 	sourceNotApplicable = "not_applicable"
 	sourceUnknown       = "unknown"
@@ -106,7 +107,11 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		hostedReason = "No hosted model is available under the current model policy."
 	}
 	add(modelSourceHosted, "SuperPlane-hosted models", sourceNotApplicable, hostedReason)
-	add(modelSourceSubscription, "Codex subscription", connections.codex, subscriptionSetupReason(connections.codex, hosted.IsSet()))
+	codexReason := subscriptionSetupReason(connections.codex, hosted.IsSet())
+	if connections.codexRunBlocksReconnect && !hosted.IsSet() {
+		codexReason = "Wait for active Codex runs to finish or stop them before you reconnect."
+	}
+	add(modelSourceSubscription, "Codex subscription", connections.codex, codexReason)
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hosted.IsSet()))
 	cursorReason := "Select a default task owner in the browser to use Grok Build."
 	if enabled, err := models.CursorSubscriptionAvailable(db, c.organization.ID); err != nil {
@@ -147,7 +152,7 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	switch connection {
 	case models.CodexConnectionStatusFinishing:
 		cleanupReason = "Codex saved your credentials. Wait for cleanup to finish."
-	case models.CodexConnectionStatusCanceling:
+	case sourceCanceling:
 		cleanupReason = "You cannot complete this sign-in. Wait for cleanup to finish before you try again."
 	}
 	if hasHostedDefault {
@@ -176,30 +181,43 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	}
 }
 
-type memberSubscriptionConnections struct{ codex, claude, cursor string }
+type memberSubscriptionConnections struct {
+	codex, claude, cursor   string
+	codexRunBlocksReconnect bool
+}
 
 func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStatusHidden bool) (memberSubscriptionConnections, error) {
 	if !c.user.IsHuman() {
-		return memberSubscriptionConnections{sourceNotApplicable, sourceNotApplicable, sourceNotApplicable}, nil
+		return memberSubscriptionConnections{codex: sourceNotApplicable, claude: sourceNotApplicable, cursor: sourceNotApplicable}, nil
 	}
 	if personalStatusHidden {
-		return memberSubscriptionConnections{sourceUnknown, sourceUnknown, sourceUnknown}, nil
+		return memberSubscriptionConnections{codex: sourceUnknown, claude: sourceUnknown, cursor: sourceUnknown}, nil
 	}
 	org, member, now := c.organization.ID, c.user.ID, time.Now()
 	connections := memberSubscriptionConnections{codex: sourceDisconnected, claude: sourceDisconnected}
 	codex, err := models.FindCodexConnection(db, org, member)
 	switch {
 	case err == nil:
-		if codex.Status == models.CodexConnectionStatusPending || codex.Status == models.CodexConnectionStatusReconnectRequired {
+		if codex.Status == models.CodexConnectionStatusPending {
 			if err := codex.AttachLoginLease(db); err != nil {
 				return connections, err
 			}
 		}
 		connections.codex = subscriptionConnectionStatus(codexConnectionViewStatus(codex), codex.HasUsableCredentials())
 		switch {
-		case connections.codex == sourcePending && codex.LoginTaskTerminal,
-			connections.codex == sourceReconnect && codex.Reserved():
-			connections.codex = models.CodexConnectionStatusCanceling
+		case connections.codex == sourcePending && codex.LoginTaskTerminal:
+			connections.codex = sourceCanceling
+		case codex.Status == models.CodexConnectionStatusReconnectRequired:
+			lease, err := codex.FindBlockingLease(db)
+			if err != nil {
+				return connections, err
+			}
+			switch {
+			case lease.Login():
+				connections.codex = sourceCanceling
+			case lease != nil:
+				connections.codexRunBlocksReconnect = true
+			}
 		}
 	case !errors.Is(err, models.ErrCodexConnectionNotFound):
 		return connections, err
@@ -231,9 +249,15 @@ func claudeDiscoveryConnectionStatus(db *gorm.DB, connection *models.FactoryClau
 		return subscriptionConnectionStatus(connection.Status, false), nil
 	}
 	if connection.LoginActive() && connection.LoginStartedAt != nil && !connection.LoginExpired(now) {
-		task, err := models.FindRunnerTask(db.Select("state"), *connection.LoginTaskID)
+		task, err := models.FindRunnerTask(db.Select("state", "cancel_requested_at"), *connection.LoginTaskID)
 		if err == nil && !task.IsTerminal() {
-			return sourcePending, nil
+			if task.CancelRequestedAt == nil {
+				return sourcePending, nil
+			}
+			// A new sign-in can replace this attempt only if no code was submitted.
+			if connection.CodeSubmitted() {
+				return sourceCanceling, nil
+			}
 		}
 		if err != nil && !errors.Is(err, models.ErrRunnerTaskNotFound) {
 			return "", err
@@ -252,7 +276,7 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	switch status {
 	case "pending":
 		return sourcePending
-	case models.CodexConnectionStatusFinishing, models.CodexConnectionStatusCanceling:
+	case models.CodexConnectionStatusFinishing, sourceCanceling:
 		return status
 	case "ready", "reconnect_required":
 		return sourceReconnect
