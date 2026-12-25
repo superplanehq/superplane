@@ -146,24 +146,36 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
-	return loadDispatchableRunnerModelCatalog(tx, factory, steps, 0, owners)
-}
-
-func loadDispatchableRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
-	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, firstStep, owners)
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, owners.subscription)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, owners.cursor, catalogs, "")
 	if err != nil {
 		return lineRunnerModelCatalog{}, err
 	}
 	if catalog.cursorStatus == "" {
-		if err := catalog.keepDispatchableModels(tx, factory, owners.subscription); err != nil {
+		if err := catalog.keepDispatchableModels(catalogs); err != nil {
 			return lineRunnerModelCatalog{}, err
 		}
 	}
 	return catalog, nil
 }
 
+func lineAcceptsRequestedModel(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, ownerID uuid.UUID, model string) (bool, error) {
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, ownerID)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, firstStep, ownerID, catalogs, model)
+	if err != nil {
+		return false, err
+	}
+	if _, listed := catalog.names[model]; !listed {
+		return false, nil
+	}
+	if catalog.cursorStatus != "" {
+		return true, nil
+	}
+	return catalog.runnersAcceptModel(catalogs, model)
+}
+
 // Verify handoffs use the combined catalog because they do not run any steps.
-func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
+func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps []models.FactoryLineStep, firstStep int, cursorOwnerID uuid.UUID, catalogs *models.RunnerModelCatalogs, requested string) (lineRunnerModelCatalog, error) {
 	catalog := lineRunnerModelCatalog{steps: steps, names: map[string]string{}}
 	appIDs := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
@@ -203,10 +215,10 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 					// A Grok Build line offers models for its Grok Build runners.
 					clear(catalog.names)
 					catalog.cursorStatus = models.CursorCatalogUnavailable
-					if owners.cursor == uuid.Nil {
+					if cursorOwnerID == uuid.Nil {
 						continue
 					}
-					selected, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, owners.cursor, "")
+					selected, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, cursorOwnerID, "")
 					if errors.Is(err, models.ErrCursorMemberIneligible) {
 						continue
 					}
@@ -217,15 +229,18 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 					catalog.cursorStatus = selected.Status
 					catalog.variants = map[string][]cursor.Variant{}
 					for _, model := range selected.Models {
+						if requested != "" && model.Model.ID != requested {
+							continue
+						}
 						catalog.names[model.Model.ID] = model.Label
 						catalog.variants[model.Model.ID] = model.CursorVariants
 					}
 				}
-				requested, err := models.RequestedAutomationModel(node.ComponentName(), node.Configuration)
+				configured, err := models.RequestedAutomationModel(component, node.Configuration)
 				if err != nil {
 					return lineRunnerModelCatalog{}, err
 				}
-				choice, err := selection.Choice(requested, configString(node.Configuration, "cursorVariant"))
+				choice, err := selection.Choice(configured, configString(node.Configuration, "cursorVariant"))
 				if err != nil {
 					choice = models.CursorChoice{}
 				}
@@ -242,13 +257,16 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 			if catalog.cursorStatus != "" {
 				continue
 			}
-			ids, names, err := lineRunnerModelsForNode(tx, factory, node, owners)
+			ids, names, err := lineRunnerModelsForNode(catalogs, node, requested)
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}
 			_, portable := node.Configuration[models.AutomationRequestedModelKey]
 			catalog.runners = append(catalog.runners, lineModelRunner{node: node, ids: ids, portable: managed || portable})
 			for _, id := range ids {
+				if requested != "" && id != requested {
+					continue
+				}
 				if catalog.names[id] == "" {
 					catalog.names[id] = names[id]
 				}
@@ -262,22 +280,30 @@ func loadCombinedRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, steps 
 }
 
 // Dispatch applies the same override to every non-Cursor model runner.
-func (c *lineRunnerModelCatalog) keepDispatchableModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID) error {
+func (c lineRunnerModelCatalog) runnersAcceptModel(catalogs *models.RunnerModelCatalogs, id string) (bool, error) {
 	for _, runner := range c.runners {
-		for id := range c.names {
-			allowed, err := runner.acceptsModel(tx, factory, ownerID, id)
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				delete(c.names, id)
-			}
+		allowed, err := runner.acceptsModel(catalogs, id)
+		if err != nil || !allowed {
+			return allowed, err
+		}
+	}
+	return true, nil
+}
+
+func (c *lineRunnerModelCatalog) keepDispatchableModels(catalogs *models.RunnerModelCatalogs) error {
+	for id := range c.names {
+		allowed, err := c.runnersAcceptModel(catalogs, id)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			delete(c.names, id)
 		}
 	}
 	return nil
 }
 
-func (r lineModelRunner) acceptsModel(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, model string) (bool, error) {
+func (r lineModelRunner) acceptsModel(catalogs *models.RunnerModelCatalogs, model string) (bool, error) {
 	component := r.node.ComponentName()
 	if !r.portable {
 		listed := slices.Contains(r.ids, model)
@@ -285,9 +311,9 @@ func (r lineModelRunner) acceptsModel(tx *gorm.DB, factory *models.Factory, owne
 			return listed, nil
 		}
 		// The hosted catalog lists qualified keys, but a configured provider can also accept native IDs.
-		return models.RunnerAcceptsModel(tx, factory.OrganizationID, &factory.ID, component, r.node.Configuration, model)
+		return catalogs.RunnerAcceptsModel(component, r.node.Configuration, model)
 	}
-	_, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, component, r.node.Configuration, model)
+	_, err := catalogs.ResolveAutomationModel(component, r.node.Configuration, model)
 	if errors.Is(err, models.ErrAutomationModelUnavailable) || errors.Is(err, models.ErrAutomationModelAmbiguous) || errors.Is(err, models.ErrSelectableLLMModelIncomplete) {
 		return false, nil
 	}
@@ -307,17 +333,13 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 	return runnerFundingSource(node.Configuration) == models.UsageFundingSourceHosted
 }
 
-func lineRunnerModelsForNode(tx *gorm.DB, factory *models.Factory, node models.Node, owners lineRunnerModelOwners) ([]string, map[string]string, error) {
-	orgID, factoryID := factory.OrganizationID, factory.ID
+func lineRunnerModelsForNode(catalogs *models.RunnerModelCatalogs, node models.Node, requested string) ([]string, map[string]string, error) {
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
-		if owners.subscription == uuid.Nil {
-			return nil, nil, nil
-		}
-		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, owners.subscription)
+		return catalogs.SubscriptionModels(provider)
 	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
-		ids, err := hostedSelectableLineRunnerModels(tx, orgID, factoryID)
+		ids, err := hostedSelectableLineRunnerModels(catalogs, requested)
 		return ids, nil, err
 	}
 
@@ -325,48 +347,54 @@ func lineRunnerModelsForNode(tx *gorm.DB, factory *models.Factory, node models.N
 	if !ok {
 		return nil, nil, nil
 	}
-	ids, err := models.ResolveSelectableLLMModels(
-		tx,
-		orgID,
-		&factoryID,
-		provider,
-		runnerFundingSource(node.Configuration),
-	)
+	ids, err := catalogs.SelectableModels(provider, runnerFundingSource(node.Configuration))
 	if err != nil {
 		return nil, nil, err
 	}
 	stored := storedRunnerModel(node.Configuration)
 	if stored != "" {
-		include, err := storedRunnerModelIsAvailable(tx, orgID, factoryID, node)
+		include, err := catalogs.RunnerAcceptsModel(node.ComponentName(), node.Configuration, stored)
 		if err != nil {
 			return nil, nil, err
 		}
-		if include {
-			ids = append(ids, stored)
+		if include && !slices.Contains(ids, stored) {
+			ids = slices.Concat(ids, []string{stored})
 		}
+	}
+	if requested != "" {
+		if slices.ContainsFunc(ids, func(id string) bool {
+			return models.ConcreteClaudeModelID(id, ids) == requested
+		}) {
+			return []string{requested}, nil, nil
+		}
+		return nil, nil, nil
 	}
 	return concreteLineRunnerModels(ids), nil, nil
 }
 
-// storedRunnerModelIsAvailable applies the execution gate to stored BYOK
-// models and Hosted models.
-func storedRunnerModelIsAvailable(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node) (bool, error) {
-	return models.RunnerAcceptsModel(tx, orgID, &factoryID, node.ComponentName(), node.Configuration, storedRunnerModel(node.Configuration))
-}
-
-func hostedSelectableLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID) ([]string, error) {
-	selectable, err := models.ListSelectableLLMModels(tx, orgID, &factoryID)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(selectable))
-	for _, model := range selectable {
-		if model.Source.ID != models.UsageFundingSourceHosted {
-			continue
+func hostedSelectableLineRunnerModels(catalogs *models.RunnerModelCatalogs, requested string) ([]string, error) {
+	if requested != "" {
+		parsed, err := models.ParseSelectableLLMModelKey(requested)
+		if err != nil || parsed.Source.ID != models.UsageFundingSourceHosted || parsed.Key != requested {
+			return nil, nil
 		}
-		ids = append(ids, model.Key)
+		ids, err := catalogs.SelectableModels(parsed.Provider.ID, models.UsageFundingSourceHosted)
+		if err != nil || !slices.Contains(ids, parsed.Model.ID) {
+			return nil, err
+		}
+		return []string{requested}, nil
 	}
-	return concreteLineRunnerModels(ids), nil
+	var ids []string
+	for _, provider := range models.KnownHostedLLMProviders() {
+		permitted, err := catalogs.SelectableModels(provider, models.UsageFundingSourceHosted)
+		if err != nil {
+			return nil, err
+		}
+		for _, model := range permitted {
+			ids = append(ids, models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, provider, model))
+		}
+	}
+	return ids, nil
 }
 
 func concreteLineRunnerModels(ids []string) []string {

@@ -1,6 +1,8 @@
 package factories
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,6 +283,71 @@ func TestLineRunnerModelsDispatchAcrossPortableRoutes(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Order.LineDispatches, 1)
 	assert.Equal(t, hostedKey, result.Order.LineDispatches[0].Model)
+}
+
+func TestLineRunnerModelPolicyReadsDoNotGrowWithCatalogSize(t *testing.T) {
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	const model = "openai/gpt-5"
+	key := models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderOpenRouter, model)
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", key)
+	version := resetTestLiveVersion(t, app)
+	version.Nodes[1].Configuration[models.AutomationRequestedModelKey] = model
+	require.NoError(t, db.Save(version).Error)
+	for _, provider := range []string{models.UsageProviderAnthropic, models.UsageProviderOpenAI} {
+		inherit := false
+		_, err := models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, provider, models.UsageFundingSourceHosted, nil, &inherit)
+		require.NoError(t, err)
+	}
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	type counterKey struct{}
+	const callback = "test:line_runner_model_policy_reads"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if reads, ok := tx.Statement.Context.Value(counterKey{}).(*atomic.Int64); ok && tx.Statement.Table == "factory_llm_model_allowlists" {
+			reads.Add(1)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	orgID, factoryID := r.Organization.ID.String(), factory.ID.String()
+	measure := func(wantModels int) (listReads, dispatchReads int64) {
+		t.Helper()
+		order, err := factory.CreateWorkOrder(db, "Ship changes", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		orderID := order.ID.String()
+		var listing atomic.Int64
+		catalog, err := ListFactoryLineRunnerModels(context.WithValue(ctx, counterKey{}, &listing), orgID, &pb.ListFactoryLineRunnerModelsRequest{
+			FactoryId: factoryID, OrderId: orderID, LineName: line.Name,
+		})
+		require.NoError(t, err)
+		require.Len(t, catalog.Models, wantModels)
+		require.Contains(t, codexLineModelIDs(catalog.Models), key)
+
+		var dispatch atomic.Int64
+		result, err := DispatchWorkOrder(context.WithValue(ctx, counterKey{}, &dispatch), orgID, &pb.DispatchWorkOrderRequest{
+			FactoryId: factoryID, OrderId: orderID, LineName: line.Name, Model: key,
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Order.LineDispatches, 1)
+		require.Equal(t, key, result.Order.LineDispatches[0].Model)
+		return listing.Load(), dispatch.Load()
+	}
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, model)
+	singleList, singleDispatch := measure(1)
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, model, "anthropic/claude-sonnet-4-6", "google/gemini-2.5-pro")
+	manyList, manyDispatch := measure(3)
+	require.Positive(t, singleList)
+	require.Positive(t, singleDispatch)
+	assert.LessOrEqual(t, manyList, singleList, "listing policy reads must not grow with the number of models")
+	assert.LessOrEqual(t, manyDispatch, singleDispatch, "dispatch policy reads must not grow with the number of models")
 }
 
 func Test__ListLineRunnerModels__BYOKLineSkipsHostedFunding(t *testing.T) {

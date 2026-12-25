@@ -223,7 +223,8 @@ func validateVerifyHandOffModel(tx *gorm.DB, factory *models.Factory, order *mod
 		steps = line.Steps
 	}
 	ownerID := subscriptionOrderOwnerID(tx, order)
-	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, lineRunnerModelOwners{subscription: ownerID, cursor: ownerID})
+	catalogs := models.NewRunnerModelCatalogs(tx, factory.OrganizationID, factory.ID, ownerID)
+	catalog, err := loadCombinedRunnerModelCatalog(tx, factory, steps, 0, ownerID, catalogs, "")
 	if err != nil {
 		return err
 	}

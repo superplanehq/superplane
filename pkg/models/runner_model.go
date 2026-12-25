@@ -13,6 +13,12 @@ import (
 
 // RunnerAcceptsModel checks the provider and funding source of the executing node.
 func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, component string, configuration map[string]any, model string, ownerIDs ...uuid.UUID) (bool, error) {
+	catalogs := RunnerModelCatalogs{tx: tx, orgID: orgID, factoryID: factoryID}
+	return catalogs.RunnerAcceptsModel(component, configuration, model, ownerIDs...)
+}
+
+// RunnerAcceptsModel checks the node's route using the scoped policy catalogs.
+func (c *RunnerModelCatalogs) RunnerAcceptsModel(component string, configuration map[string]any, model string, ownerIDs ...uuid.UUID) (bool, error) {
 	if component == SuperPlaneRunnerComponent {
 		parsed, err := ParseHostedLLMModelKey(model)
 		if err != nil {
@@ -22,7 +28,7 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 		if err != nil || !parsed.IsSet() {
 			return false, nil
 		}
-		return ModelIsSelectable(tx, orgID, factoryID, parsed.Provider, UsageFundingSourceHosted, parsed.Model)
+		return c.modelIsSelectable(parsed.Provider, UsageFundingSourceHosted, parsed.Model)
 	}
 	provider, ok := runnerLLMProvider(component, configuration)
 	if !ok {
@@ -32,10 +38,10 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 	source, _ := credentials["source"].(string)
 	if strings.TrimSpace(source) == "subscription" {
 		provider := SubscriptionProviderForRunner(component)
-		if provider == "" || factoryID == nil || *factoryID == uuid.Nil || len(ownerIDs) != 1 {
+		if provider == "" || c.factoryID == nil || *c.factoryID == uuid.Nil || len(ownerIDs) != 1 {
 			return false, nil
 		}
-		permitted, err := FactorySubscriptionModels(tx, provider, orgID, *factoryID, ownerIDs[0])
+		permitted, err := FactorySubscriptionModels(c.tx, provider, c.orgID, *c.factoryID, ownerIDs[0])
 		return slices.Contains(permitted, strings.TrimSpace(model)), err
 	}
 	funding := UsageFundingSourceHosted
@@ -43,7 +49,7 @@ func RunnerAcceptsModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, comp
 	case "secret", "integration":
 		funding = UsageFundingSourceBYOK
 	}
-	return ModelIsSelectable(tx, orgID, factoryID, provider, funding, model)
+	return c.modelIsSelectable(provider, funding, model)
 }
 
 // ResolveBYOKRunnerModel validates the final model after overrides and alias

@@ -268,11 +268,11 @@ func dispatchWorkOrderOnLineTx(
 			}
 			if model != "" {
 				ownerID := subscriptionOrderOwnerID(tx, order)
-				catalog, err := loadDispatchableRunnerModelCatalog(tx, factory, steps, firstStep, lineRunnerModelOwners{subscription: ownerID, cursor: ownerID})
+				allowed, err := lineAcceptsRequestedModel(tx, factory, steps, firstStep, ownerID, model)
 				if err != nil {
 					return err
 				}
-				if _, allowed := catalog.names[model]; !allowed {
+				if !allowed {
 					return invalidArgument("model is not available on this line")
 				}
 			}
