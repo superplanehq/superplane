@@ -56,6 +56,9 @@ var RootCmd = &cobra.Command{
 				return fmt.Errorf("pass %s with --%s", selector.value, selector.flag)
 			}
 		}
+		if err := validateTargetFlags(cmd); err != nil {
+			return err
+		}
 		if cmd.Flags().Changed("credential-id") {
 			if err := validateCredentialSelection(cmd); err != nil {
 				return err
@@ -70,6 +73,23 @@ var RootCmd = &cobra.Command{
 		}
 		return ValidateEnvironmentContext()
 	},
+}
+
+func validateTargetFlags(cmd *cobra.Command) error {
+	var unsupported []string
+	switch cmd.CommandPath() {
+	case "superplane auth login", "superplane auth logout", "superplane auth status", "superplane auth switch",
+		"superplane context", "superplane organizations list":
+		unsupported = []string{"org"}
+	case "superplane connect", "superplane contexts", "superplane workspace validate", "superplane version", "superplane upgrade":
+		unsupported = []string{"hostname", "org"}
+	}
+	for _, flag := range unsupported {
+		if cmd.Flags().Changed(flag) {
+			return fmt.Errorf("--%s does not apply to %s", flag, cmd.CommandPath())
+		}
+	}
+	return nil
 }
 
 func validateCredentialSelection(cmd *cobra.Command) error {

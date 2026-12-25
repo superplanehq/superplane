@@ -48,6 +48,19 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 	return link
 }
 
+// WorkspaceFollowupArgs scopes a copied command to the resolved workspace.
+func WorkspaceFollowupArgs(ctx core.CommandContext, workspaceID string) string {
+	org, err := workspaceOrganizationID(ctx)
+	if err != nil {
+		return ""
+	}
+	target := WorkspaceLinkForOrganization(ctx, org, workspaceID)
+	if target == "" {
+		return ""
+	}
+	return workspaceCommandArgs(ctx, target)
+}
+
 func workspaceCommandArgs(ctx core.CommandContext, target string) string {
 	args := " --workspace " + quoteShellArgument(target)
 	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {

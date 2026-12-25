@@ -130,7 +130,7 @@ func init() {
 	status := &cobra.Command{Use: "status", Short: "List saved sign-ins by hostname", Args: cobra.NoArgs}
 	core.Bind(status, authStatusCommand{}, localBindOptions())
 	switchCmd := &cobra.Command{Use: "switch", Short: "Select the active account on a host", Args: cobra.NoArgs, RunE: switchAccount}
-	switchCmd.Flags().String("user", "", "account email, username, or credential ID")
+	switchCmd.Flags().String("user", "", "account email, username, credential ID, or inline API key organization ID")
 	auth.AddCommand(login, logout, status, switchCmd)
 	RootCmd.AddCommand(auth)
 }
