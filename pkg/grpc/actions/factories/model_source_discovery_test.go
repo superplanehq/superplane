@@ -127,7 +127,17 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 	}
 }
 
-func TestListModelSourcesReportsFailedCodexSignInUntilRunnerDeletion(t *testing.T) {
+func TestListModelSourcesReportsStoppedCodexSignInUntilRunnerDeletion(t *testing.T) {
+	t.Run("failed sign-in", func(t *testing.T) {
+		testStoppedCodexSignIn(t, models.RunnerTaskStateFailed, "disconnected")
+	})
+	t.Run("lost runner", func(t *testing.T) {
+		testStoppedCodexSignIn(t, models.RunnerTaskStateLost, "reconnect_required")
+	})
+}
+
+func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup string) {
+	t.Helper()
 	r := support.Setup(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
@@ -136,11 +146,13 @@ func TestListModelSourcesReportsFailedCodexSignInUntilRunnerDeletion(t *testing.
 	support.AssignOpenSystemTrial(t, org)
 	support.SetHostedDefaultModel(t, "")
 	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	fleet.Slug = support.RandomName("codex-login")
 	require.NoError(t, fleet.Create(db))
 	now := time.Now()
+	lastSeen := now.Add(-2 * time.Minute)
 	runner := &models.Runner{
 		ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle,
-		RunnerVersion: "test", Ephemeral: true,
+		RunnerVersion: "test", Ephemeral: true, LastSeenAt: &lastSeen,
 	}
 	require.NoError(t, db.Create(runner).Error)
 	task := &models.RunnerTask{
@@ -163,9 +175,17 @@ func TestListModelSourcesReportsFailedCodexSignInUntilRunnerDeletion(t *testing.
 	}
 	require.Equal(t, "pending", discoverCodex().GetConnectionStatus())
 
-	completed, err := task.Complete(db, runner, "failed", datatypes.JSON([]byte(`{}`)), 1, "Sign-in stopped", false, time.Now())
-	require.NoError(t, err)
-	require.True(t, completed)
+	switch terminalState {
+	case models.RunnerTaskStateFailed:
+		completed, err := task.Complete(db, runner, "failed", datatypes.JSON([]byte(`{}`)), 1, "Sign-in stopped", false, time.Now())
+		require.NoError(t, err)
+		require.True(t, completed)
+	case models.RunnerTaskStateLost:
+		lostTask, err := runner.MarkLost(db, now.Add(-time.Minute), time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, lostTask)
+		require.NoError(t, models.MarkCodexConnectionUncertain(db, lostTask.ID, time.Now()))
+	}
 	source := discoverCodex()
 	require.Equal(t, "canceling", source.GetConnectionStatus())
 	require.Equal(t, "ineligible", source.GetWorkspaceCreation())
@@ -175,7 +195,11 @@ func TestListModelSourcesReportsFailedCodexSignInUntilRunnerDeletion(t *testing.
 	require.NotNil(t, lease)
 
 	require.NoError(t, runner.MarkProviderDeleted(db, time.Now()))
-	require.Equal(t, "disconnected", discoverCodex().GetConnectionStatus())
+	source = discoverCodex()
+	require.Equal(t, statusAfterCleanup, source.GetConnectionStatus())
+	if statusAfterCleanup == "reconnect_required" {
+		require.Contains(t, source.GetReason(), "Reconnect your subscription")
+	}
 }
 
 func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {

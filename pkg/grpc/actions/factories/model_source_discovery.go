@@ -180,13 +180,15 @@ func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStat
 	codex, err := models.FindCodexConnection(db, org, member)
 	switch {
 	case err == nil:
-		if codex.Status == models.CodexConnectionStatusPending {
+		if codex.Status == models.CodexConnectionStatusPending || codex.Status == models.CodexConnectionStatusReconnectRequired {
 			if err := codex.AttachLoginLease(db); err != nil {
 				return connections, err
 			}
 		}
 		connections.codex = subscriptionConnectionStatus(codexConnectionViewStatus(codex), codex.HasUsableCredentials())
-		if connections.codex == sourcePending && codex.LoginTaskTerminal {
+		switch {
+		case connections.codex == sourcePending && codex.LoginTaskTerminal,
+			connections.codex == sourceReconnect && codex.Reserved():
 			connections.codex = models.CodexConnectionStatusCanceling
 		}
 	case !errors.Is(err, models.ErrCodexConnectionNotFound):
