@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	envHost      = "SUPERPLANE_HOST"
-	envOrg       = "SUPERPLANE_ORG"
-	envWorkspace = "SUPERPLANE_WORKSPACE"
+	envHost                 = "SUPERPLANE_HOST"
+	envOrg                  = "SUPERPLANE_ORG"
+	envWorkspace            = "SUPERPLANE_WORKSPACE"
+	ignoreWorkspaceDefaults = "ignore-workspace-defaults"
 )
 
 type workspaceTarget struct{ host, org, ref string }
@@ -108,7 +109,7 @@ type commandTarget struct {
 func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	host, org := flagTarget(ctx, "hostname"), flagTarget(ctx, "org")
 	workspace := flagTarget(ctx, "workspace")
-	workspaceCommand := ctx.Cmd.Flags().Lookup("workspace") != nil && !isWorkspaceActive(ctx)
+	workspaceCommand := usesWorkspaceDefaults(ctx) && !isWorkspaceActive(ctx)
 	if parent := ctx.Cmd.Parent(); parent != nil && parent.Name() == "workspace" &&
 		(ctx.Cmd.Name() == "describe" || ctx.Cmd.Name() == "active") && len(ctx.Args) == 1 {
 		if ctx.Cmd.Flags().Changed("workspace") {
@@ -202,6 +203,10 @@ func isWorkspaceActive(ctx core.CommandContext) bool {
 	return ctx.Cmd.Name() == "active" && ctx.Cmd.Parent() != nil && ctx.Cmd.Parent().Name() == "workspace"
 }
 
+func usesWorkspaceDefaults(ctx core.CommandContext) bool {
+	return ctx.Cmd.Flags().Lookup("workspace") != nil && ctx.Cmd.Annotations[ignoreWorkspaceDefaults] != "true"
+}
+
 func flagTarget(ctx core.CommandContext, name string) string {
 	if !ctx.Cmd.Flags().Changed(name) {
 		return ""
@@ -291,8 +296,7 @@ func configureOrganizationTarget(ctx *core.CommandContext) error {
 }
 
 func shouldInferWorkspace(ctx core.CommandContext, target commandTarget) bool {
-	if target.workspace != "" || ctx.Config == nil || ctx.Config.GetActiveWorkspace() != "" ||
-		ctx.Cmd.Flags().Lookup("workspace") == nil || flagTarget(ctx, "automation") != "" {
+	if !usesWorkspaceDefaults(ctx) || target.workspace != "" || ctx.Config == nil || ctx.Config.GetActiveWorkspace() != "" || flagTarget(ctx, "automation") != "" {
 		return false
 	}
 	parent := ctx.Cmd.Parent()
