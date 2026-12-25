@@ -222,28 +222,25 @@ func (s *FactoryPlanningSession) StartAnalysisRewind(tx *gorm.DB, runID uuid.UUI
 	return s.reloadMessages(tx)
 }
 
-func (s *FactoryPlanningSession) restoreUnstartedAnalysisTurn(tx *gorm.DB) error {
+func (s *FactoryPlanningSession) restoreCancelledAnalysisTurn(tx *gorm.DB) error {
 	if !s.IsAnalysisSession() || s.TurnMessageID == nil || s.CanvasID == nil {
 		return nil
 	}
-	turn := tx.Model(&PlanningSessionMessage{}).
-		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser)
-	// Older code requeued unanswered turns on completion. Keep them in the
-	// transcript, but do not let them take the next message's turn.
-	if s.State == PlanningSessionStateEnded {
-		if err := turn.Session(&gorm.Session{}).Where("delivered = ?", false).Update("delivered", true).Error; err != nil {
-			return err
-		}
-	}
-	// A rewind interrupted before its first execution still owes its first turn.
-	interrupted := tx.Model(&CanvasRun{}).Select("1").Where("id = ? AND (state = ? OR result = ?)",
-		*s.CanvasRunID, CanvasRunStateCancelling, CanvasRunResultCancelled)
-	executions := tx.Model(&CanvasNodeExecution{}).Select("1").Where("run_id = ?", *s.CanvasRunID)
+	interrupted := tx.Model(&CanvasRun{}).Select("1").
+		Where("workflow_id = ? AND id = ?", *s.CanvasID, *s.CanvasRunID).
+		Where("state = ? OR result = ?", CanvasRunStateCancelling, CanvasRunResultCancelled)
 	output := tx.Model(&PlanningSessionMessage{}).Select("1").
 		Where("session_id = ? AND in_reply_to_message_id = ? AND role IN ?", s.ID, *s.TurnMessageID,
 			[]string{PlanningSessionMessageRoleAgent, PlanningSessionMessageRolePlan, PlanningSessionMessageRoleSurvey})
-	return turn.Where("EXISTS (?) AND NOT EXISTS (?) AND NOT EXISTS (?)", interrupted, executions, output).
-		Update("delivered", false).Error
+	// Resume a cancelled turn in arrival order. After other exits, retain an
+	// unanswered turn as context without replaying it ahead of new messages.
+	delivered := gorm.Expr("NOT EXISTS (?) OR EXISTS (?)", interrupted, output)
+	if survey := s.CurrentSurvey(); survey.InReplyToMessageID != nil && *survey.InReplyToMessageID == *s.TurnMessageID {
+		delivered = gorm.Expr("TRUE")
+	}
+	return tx.Model(&PlanningSessionMessage{}).
+		Where("session_id = ? AND id = ? AND role = ?", s.ID, *s.TurnMessageID, PlanningSessionMessageRoleUser).
+		Update("delivered", delivered).Error
 }
 
 func (s *FactoryPlanningSession) nextUndeliveredUserMessage(tx *gorm.DB) (PlanningSessionMessage, bool, error) {
