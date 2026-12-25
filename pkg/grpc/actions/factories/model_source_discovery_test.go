@@ -167,13 +167,22 @@ func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup stri
 	require.NoError(t, task.Reserve(db, runner.ID))
 	require.NoError(t, task.Start(db, runner, "test", now))
 
-	discoverCodex := func() *pb.ModelSourceStatus {
+	discoverCodex := func(t *testing.T) *pb.ModelSourceStatus {
 		t.Helper()
 		response, err := ListModelSources(ctx, deps, org.String())
 		require.NoError(t, err)
 		return findDiscoveredModelSource(t, response, "subscription")
 	}
-	require.Equal(t, "pending", discoverCodex().GetConnectionStatus())
+	assertHostedCleanup := func(t *testing.T, status, detail string) {
+		t.Helper()
+		upsertHostedOnboardingProvider(t, db)
+		source := discoverCodex(t)
+		require.Equal(t, status, source.GetConnectionStatus())
+		require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+		require.Contains(t, source.GetReason(), detail)
+		require.Contains(t, source.GetReason(), "hosted default")
+	}
+	require.Equal(t, "pending", discoverCodex(t).GetConnectionStatus())
 
 	switch terminalState {
 	case models.RunnerTaskStateFailed:
@@ -181,12 +190,19 @@ func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup stri
 		require.NoError(t, err)
 		require.True(t, completed)
 	case models.RunnerTaskStateLost:
+		require.NoError(t, connection.StoreBundle(db, task.ID, connection.ReservationGeneration, 1, []byte("test-bundle"), "", false, now))
+		t.Run("hosted default while finishing", func(t *testing.T) {
+			assertHostedCleanup(t, "finishing", "Codex saved your credentials. Wait for cleanup to finish.")
+		})
 		lostTask, err := runner.MarkLost(db, now.Add(-time.Minute), time.Now())
 		require.NoError(t, err)
 		require.NotNil(t, lostTask)
 		require.NoError(t, models.MarkCodexConnectionUncertain(db, lostTask.ID, time.Now()))
+		t.Run("hosted default while canceling", func(t *testing.T) {
+			assertHostedCleanup(t, "canceling", "Wait for cleanup to finish before you try again.")
+		})
 	}
-	source := discoverCodex()
+	source := discoverCodex(t)
 	require.Equal(t, "canceling", source.GetConnectionStatus())
 	require.Equal(t, "ineligible", source.GetWorkspaceCreation())
 	require.Contains(t, source.GetReason(), "Wait for cleanup to finish")
@@ -195,7 +211,7 @@ func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup stri
 	require.NotNil(t, lease)
 
 	require.NoError(t, runner.MarkProviderDeleted(db, time.Now()))
-	source = discoverCodex()
+	source = discoverCodex(t)
 	require.Equal(t, statusAfterCleanup, source.GetConnectionStatus())
 	if statusAfterCleanup == "reconnect_required" {
 		require.Contains(t, source.GetReason(), "Reconnect your subscription")
