@@ -25,6 +25,32 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
+	for _, tc := range []struct {
+		name, localEvents, message string
+	}{
+		{"task limit", "max 2\noom 1\noom_kill 1\n", "Task exceeded its memory limit"},
+		{"external pressure despite hitting task limit", "max 2\noom 0\noom_kill 1\n", "The kernel killed the task due to an out-of-memory condition"},
+		{"local events unavailable", "", "The kernel killed the task due to an out-of-memory condition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			group, err := os.Open(dir)
+			require.NoError(t, err)
+			defer group.Close()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.events"), []byte("oom 1\noom_kill 1\n"), 0o600))
+			if tc.localEvents != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.events.local"), []byte(tc.localEvents), 0o600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.peak"), []byte("33554432\n"), 0o600))
+			sandbox := hostSandbox{memory: group, isolation: &TaskIsolation{memoryLimit: 64 << 20}}
+			err = sandbox.memoryResult("fixture")
+			require.ErrorAs(t, err, new(*taskMemoryError))
+			require.EqualError(t, err, tc.message+" (peak 32 MiB, limit 64 MiB)")
+		})
+	}
+}
+
 func TestEC2HostMemoryLimit(t *testing.T) {
 	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
 		t.Skip("requires the disposable EC2 isolation fixture")

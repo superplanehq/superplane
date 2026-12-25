@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -15,7 +16,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/creack/pty"
@@ -180,8 +180,15 @@ func bashSingleQuotedPath(s string) string {
 	return `'` + strings.ReplaceAll(s, `'`, `'\''`) + `'`
 }
 
+const ptyReadSize = 4096
+
+type ptyRead struct {
+	data []byte
+	err  error
+}
+
 type shellSession struct {
-	mu     sync.Mutex
+	reads  <-chan ptyRead
 	raw    []byte
 	out    bytes.Buffer
 	maxOut int
@@ -211,32 +218,51 @@ func (s *shellSession) appendOut(p []byte) {
 	s.out.Write(p)
 }
 
-func (s *shellSession) push(b []byte) {
-	if len(b) == 0 {
-		return
+func (s *shellSession) read(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.raw = append(s.raw, b...)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case chunk, ok := <-s.reads:
+		if !ok {
+			return io.EOF
+		}
+		s.raw = append(s.raw, chunk.data...)
+		return chunk.err
+	}
 }
 
 func (s *shellSession) consumePrefix(n int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n <= 0 {
-		return
-	}
-	if n >= len(s.raw) {
-		s.raw = nil
-		return
-	}
-	s.raw = append([]byte(nil), s.raw[n:]...)
+	s.raw = s.raw[:copy(s.raw, s.raw[n:])]
 }
 
-func (s *shellSession) snapshot() []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]byte(nil), s.raw...)
+func readPTYOutput(ctx context.Context, reader io.Reader) <-chan ptyRead {
+	// Queue at most 64 KiB. When the queue fills, the kernel slows the task.
+	reads := make(chan ptyRead, 16)
+	go func() {
+		defer close(reads)
+		buf := make([]byte, ptyReadSize)
+		for ctx.Err() == nil {
+			n, err := reader.Read(buf)
+			if n > 0 {
+				select {
+				case reads <- ptyRead{data: bytes.Clone(buf[:n])}:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				select {
+				case reads <- ptyRead{err: err}:
+				case <-ctx.Done():
+				}
+				return
+			}
+		}
+	}()
+	return reads
 }
 
 func (s *shellSession) writeLine(line string) error {
@@ -314,37 +340,13 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 	// Boot synchronously (no concurrent master reader): wait for a full line equal to bootMarker so
 	// we do not treat the marker as a substring inside the echoed `echo '…'` line.
 	// Alias exit→return once for the whole session (shared across all sourced commands).
-	bootDeadline := time.Now().Add(30 * time.Second)
 	bootCmd := fmt.Sprintf(`%s; echo '%s'`, ptyExitAliasBootstrap, bootMarker)
 	if err := sess.writeLine(bootCmd); err != nil {
 		return 1, truncateString(sess.out.String(), max), err
 	}
-	buf := make([]byte, 4096)
-	var post []byte
-	for {
-		if err := ctx.Err(); err != nil {
-			return 1, truncateString(sess.out.String(), max), err
-		}
-		if time.Now().After(bootDeadline) {
-			return 1, truncateString(sess.out.String(), max), fmt.Errorf("timeout waiting for boot marker (partial: %q)", post)
-		}
-		if cut := consumeThroughFirstExactLine(post, bootMarker); cut > 0 {
-			post = post[cut:]
-			break
-		}
-		n, rerr := master.Read(buf)
-		if n > 0 {
-			post = append(post, buf[:n]...)
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return 1, truncateString(sess.out.String(), max), fmt.Errorf("shell closed during boot (partial: %q)", post)
-			}
-			return 1, truncateString(sess.out.String(), max), rerr
-		}
-	}
-	if len(post) > 0 {
-		sess.push(post)
+	reader := bufio.NewReaderSize(master, ptyReadSize)
+	if err := waitForBootMarker(ctx, reader, bootMarker); err != nil {
+		return 1, truncateString(sess.out.String(), max), err
 	}
 
 	if bundle == "" {
@@ -355,24 +357,9 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 		defer os.RemoveAll(bundle)
 	}
 
-	readerErr := make(chan error, 1)
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, rerr := master.Read(buf)
-			if n > 0 {
-				sess.push(buf[:n])
-			}
-			if rerr != nil {
-				if errors.Is(rerr, io.EOF) {
-					readerErr <- io.EOF
-					return
-				}
-				readerErr <- rerr
-				return
-			}
-		}
-	}()
+	readerCtx, stopReader := context.WithCancel(ctx)
+	defer stopReader()
+	sess.reads = readPTYOutput(readerCtx, reader)
 
 	for i, dir := range directives {
 		dPath := filepath.Join(bundle, fmt.Sprintf("d%d.sh", i))
@@ -398,10 +385,10 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 		if err := sess.writeLine(instr); err != nil {
 			return 1, truncateString(sess.out.String(), max), err
 		}
-		if err := discardThroughStartMarker(ctx, sess, start, readerErr, 90*time.Second); err != nil {
+		if err := discardThroughStartMarker(ctx, sess, start, 90*time.Second); err != nil {
 			return 1, truncateString(sess.out.String(), max), err
 		}
-		code, perr := readThroughEndMarker(ctx, sess, end, readerErr)
+		code, perr := readThroughEndMarker(ctx, sess, end)
 		if perr != nil {
 			writeLiveLogCommandEnd(sess.live, i, code, time.Since(commandStart))
 			return code, truncateString(sess.out.String(), max), perr
@@ -420,91 +407,90 @@ func writePTYDirective(bundle string, index int, directive shellDirective) error
 	return os.WriteFile(path, []byte(wrapSourcedDirective(directive.Shell)+"\n"), 0o600)
 }
 
-func consumeThroughFirstExactLine(data []byte, want string) int {
-	off := 0
-	for off < len(data) {
-		nl := bytes.IndexByte(data[off:], '\n')
-		if nl < 0 {
-			return 0
+func waitForBootMarker(ctx context.Context, reader *bufio.Reader, marker string) error {
+	deadline := time.Now().Add(30 * time.Second)
+	longLine := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		lineStart := off
-		lineEnd := off + nl
-		body := strings.TrimRight(string(data[lineStart:lineEnd]), "\r")
-		if body == want {
-			return lineEnd + 1
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timeout waiting for boot marker")
 		}
-		off = lineEnd + 1
+		line, err := reader.ReadSlice('\n')
+		switch err {
+		case bufio.ErrBufferFull:
+			longLine = true
+		case nil:
+			if !longLine && string(bytes.TrimRight(line, "\r\n")) == marker {
+				return nil
+			}
+			longLine = false
+		case io.EOF:
+			return fmt.Errorf("shell closed during boot (partial: %q)", line)
+		default:
+			return err
+		}
 	}
-	return 0
 }
 
 // discardThroughStartMarker drops PTY noise up to and including the start-marker line.
 // The echoed line is SOH, optional spaces, startMark, CRLF or LF (see instr). Consuming only
 // startMark+"\n" leaves a stray \x01 prefix in raw; readThroughEndMarker then matches the wrong
 // \x01 and never sees the end marker.
-func discardThroughStartMarker(ctx context.Context, sess *shellSession, startMark string, readerErr <-chan error, deadline time.Duration) error {
+func discardThroughStartMarker(ctx context.Context, sess *shellSession, startMark string, timeout time.Duration) error {
 	withSOH := regexp.MustCompile(`\x01\s*` + regexp.QuoteMeta(startMark) + `\r?\n`)
 	plain := regexp.MustCompile(regexp.QuoteMeta(startMark) + `\r?\n`)
-	timer := time.NewTimer(deadline)
-	defer timer.Stop()
+	markerCtx, cancel := context.WithTimeoutCause(ctx, timeout, errors.New("timeout waiting for start marker"))
+	defer cancel()
+	// Keep enough bytes for a split SOH, space, marker and CRLF.
+	carry := len(startMark) + 3
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return fmt.Errorf("timeout waiting for start marker")
-		case r := <-readerErr:
-			if r == io.EOF {
+		loc := withSOH.FindIndex(sess.raw)
+		if loc == nil {
+			loc = plain.FindIndex(sess.raw)
+		}
+		if loc != nil {
+			sess.consumePrefix(loc[1])
+			return nil
+		}
+		if len(sess.raw) > carry {
+			sess.consumePrefix(len(sess.raw) - carry)
+		}
+		if err := sess.read(markerCtx); err != nil {
+			if markerCtx.Err() != nil {
+				return context.Cause(markerCtx)
+			}
+			if errors.Is(err, io.EOF) {
 				return fmt.Errorf("shell closed before start marker")
 			}
-			if r != nil {
-				return r
-			}
-		default:
-			data := sess.snapshot()
-			var loc []int
-			if loc = withSOH.FindIndex(data); loc == nil {
-				loc = plain.FindIndex(data)
-			}
-			if loc != nil {
-				sess.consumePrefix(loc[1])
-				return nil
-			}
-			time.Sleep(5 * time.Millisecond)
+			return err
 		}
 	}
 }
 
-func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark string, readerErr <-chan error) (int, error) {
+func readThroughEndMarker(ctx context.Context, sess *shellSession, endMark string) (int, error) {
 	re := regexp.MustCompile(`\x01\s*` + regexp.QuoteMeta(endMark) + `\s+(\d+)\r?\n`)
 	for {
-		select {
-		case <-ctx.Done():
-			return 1, ctx.Err()
-		case r := <-readerErr:
-			if r == io.EOF {
+		data := sess.raw
+		if loc := re.FindSubmatchIndex(data); loc != nil {
+			sess.appendOut(data[:loc[0]])
+			code, err := strconv.Atoi(string(data[loc[2]:loc[3]]))
+			sess.consumePrefix(loc[1])
+			if err != nil {
+				return 1, err
+			}
+			return code, nil
+		}
+		if safe := len(data) - endMarkerStreamHoldback(data, endMark); safe > 0 {
+			sess.appendOut(data[:safe])
+			sess.consumePrefix(safe)
+		}
+		if err := sess.read(ctx); err != nil {
+			if errors.Is(err, io.EOF) {
 				return 1, fmt.Errorf("shell closed before end marker")
 			}
-			if r != nil {
-				return 1, r
-			}
-		default:
-			data := sess.snapshot()
-			loc := re.FindSubmatchIndex(data)
-			if loc != nil {
-				sess.appendOut(data[:loc[0]])
-				code, convErr := strconv.Atoi(string(data[loc[2]:loc[3]]))
-				if convErr != nil {
-					return 1, convErr
-				}
-				sess.consumePrefix(loc[1])
-				return code, nil
-			}
-			if safe := len(data) - endMarkerStreamHoldback(data, endMark); safe > 0 {
-				sess.appendOut(data[:safe])
-				sess.consumePrefix(safe)
-			}
-			time.Sleep(5 * time.Millisecond)
+			return 1, err
 		}
 	}
 }

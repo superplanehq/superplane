@@ -30,11 +30,13 @@ controller, `memory.peak`, and `cgroup.kill`. The runner checks the sandbox
 before registration. If registration fails, check the runner journal for a
 delegation error and confirm that the service uses the bundled installer.
 
-If the kernel kills a process for exceeding the limit, the runner reports
-exit code 137 and the peak and limit in MiB. A command that returns 137 on
-its own does not trigger this message. Find the task ID in the runner log
-and check `peak_bytes`, `limit_bytes`, and `oom_kill` in `task memory usage`.
-The runner sends retained logs before it reports the failure.
+If the kernel kills a task process because of an out-of-memory condition,
+the runner reports exit code 137 and the peak and limit in MiB. The runner
+reports that the task exceeded its own limit only if task-local events
+indicate this. A command that returns 137 on its own does not trigger this
+message. Find the task ID in the runner log and check `peak_bytes`,
+`limit_bytes`, and `oom_kill` in `task memory usage`. The runner sends
+retained logs before it reports the failure.
 
 ### Roll out the memory limit
 

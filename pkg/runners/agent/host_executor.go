@@ -32,13 +32,18 @@ type HostExecutor struct {
 
 type taskMemoryError struct {
 	peak, limit uint64
+	taskLimit   bool
 }
 
 func (e *taskMemoryError) Error() string {
-	if e.peak == 0 {
-		return fmt.Sprintf("Task exceeded its memory limit (limit %d MiB)", e.limit>>20)
+	message := "The kernel killed the task due to an out-of-memory condition"
+	if e.taskLimit {
+		message = "Task exceeded its memory limit"
 	}
-	return fmt.Sprintf("Task exceeded its memory limit (peak %d MiB, limit %d MiB)", e.peak>>20, e.limit>>20)
+	if e.peak == 0 {
+		return fmt.Sprintf("%s (limit %d MiB)", message, e.limit>>20)
+	}
+	return fmt.Sprintf("%s (peak %d MiB, limit %d MiB)", message, e.peak>>20, e.limit>>20)
 }
 
 var isolatedTaskID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)

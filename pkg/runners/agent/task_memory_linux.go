@@ -139,7 +139,13 @@ func (s *hostSandbox) memoryResult(taskID string) error {
 	limit := s.isolation.memoryLimit
 	slog.Info("task memory usage", "task_id", taskID, "peak_bytes", peak, "limit_bytes", limit, "oom_kill", kills)
 	if kills > 0 {
-		return &taskMemoryError{peak: peak, limit: limit}
+		// oom_kill also counts victims of host or ancestor OOMs. Local oom
+		// events indicate that the task's own limit was reached before reclaim could satisfy an allocation.
+		localOOMs, localErr := memoryCounter(dir, "memory.events.local", "oom ")
+		if localErr != nil {
+			slog.Warn("read task-local OOM events", "task_id", taskID, "error", localErr)
+		}
+		return &taskMemoryError{peak: peak, limit: limit, taskLimit: localOOMs > 0 && localErr == nil}
 	}
 	return err
 }
