@@ -20,8 +20,11 @@ import (
 
 func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
 	acme, ops, denied := uuid.New(), uuid.New(), uuid.New()
 	var includeDenied atomic.Bool
+	var opsRepositoryHost atomic.Value
+	opsRepositoryHost.Store("acme.ghe.com")
 	includeDenied.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -43,7 +46,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 				id, slug = denied, "denied"
 			}
 			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, OrganizationSlug: slug, Email: "alice@example.com"})
-		case "/api/v1/factories", "/api/v1/factories/DEMO", "/api/v1/factories/" + acme.String():
+		case "/api/v1/factories", "/api/v1/factories/DEMO", "/api/v1/factories/" + acme.String(), "/api/v1/factories/" + ops.String():
 			org := r.Header.Get(organizationHeader)
 			if org == denied.String() {
 				w.WriteHeader(http.StatusNotFound)
@@ -51,7 +54,11 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 				return
 			}
 			assert.Contains(t, []string{acme.String(), ops.String()}, org)
-			factory := fmt.Sprintf(`{"id":%q,"key":"DEMO","name":%q,"onboarding":{"appRepository":"acme/project"}}`, org, org)
+			vcsHost := "github.com"
+			if org == ops.String() {
+				vcsHost = opsRepositoryHost.Load().(string)
+			}
+			factory := fmt.Sprintf(`{"id":%q,"key":"DEMO","name":%q,"onboarding":{"appRepository":"acme/project","vcsProvider":"github","repositoryHost":%q}}`, org, org, vcsHost)
 			if r.URL.Path == "/api/v1/factories" {
 				_, _ = fmt.Fprintf(w, `{"factories":[%s]}`, factory)
 				return
@@ -80,6 +87,21 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	var workspace struct{ ID string }
 	require.NoError(t, json.Unmarshal([]byte(output), &workspace))
 	require.Equal(t, ops.String(), workspace.ID)
+	output, err = executeOrganizationCLI(t, "workspace", "describe", "-W", "ops/DEMO", "--credential-id", before.CredentialID)
+	require.NoError(t, err)
+	for _, command := range []string{"automations list", "tasks list"} {
+		require.Contains(t, output, "superplane "+command+" --workspace '"+server.URL+"/"+ops.String()+"/workspaces/"+ops.String()+"' --credential-id '"+before.CredentialID+"'")
+	}
+	t.Setenv(envOrg, "ops")
+	t.Setenv(envWorkspace, "DEMO")
+	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme")
+	require.ErrorContains(t, err, "workspace is required")
+	for _, args := range [][]string{{"--org", ops.String()}, {"--org", "acme", "-W", "DEMO"}} {
+		_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, args...)...)
+		require.NoError(t, err)
+	}
+	t.Setenv(envOrg, "")
+	t.Setenv(envWorkspace, "")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme", "-W", "ops/DEMO")
 	require.ErrorContains(t, err, "--org conflicts")
 	output, err = executeOrganizationCLI(t, "workspace", "list", "--org", ops.String(), "-o", "yaml")
@@ -91,15 +113,29 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", denied.String())
 	require.Error(t, err)
 
-	t.Chdir(t.TempDir())
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", "-q").Run())
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "add", "origin", "https://github.com/acme/project.git").Run())
 	// Inference must fail if it cannot check every membership for a duplicate.
 	_, err = executeOrganizationCLI(t, "workspace", "describe")
 	require.ErrorContains(t, err, "Denied workspace list unavailable")
 	includeDenied.Store(false)
+	for _, origin := range []struct{ host, id string }{{"github.com", acme.String()}, {"acme.ghe.com", ops.String()}, {"bitbucket.org", ops.String()}} {
+		if origin.host == "bitbucket.org" {
+			opsRepositoryHost.Store("bitbucket.org")
+		}
+		require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "set-url", "origin", "https://"+origin.host+"/acme/project.git").Run())
+		output, err = executeOrganizationCLI(t, "workspace", "describe", "-o", "json")
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal([]byte(output), &workspace))
+		require.Equal(t, origin.id, workspace.ID)
+	}
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "set-url", "origin", "https://github.com/acme/project.git").Run())
+	opsRepositoryHost.Store("github.com")
 	_, err = executeOrganizationCLI(t, "workspace", "describe")
 	require.ErrorContains(t, err, "Git remote matches multiple workspaces")
+	opsRepositoryHost.Store("")
+	_, err = executeOrganizationCLI(t, "workspace", "describe")
+	require.ErrorContains(t, err, "cannot determine the repository host")
 
 	after, _ := GetCurrentContext()
 	require.Equal(t, before, after)
@@ -264,13 +300,15 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	for _, account := range []ConfigContext{
 		{URL: "https://example.test:443/stage", Email: "alice@example.com"},
 		{URL: stage, Email: "bob@example.com"},
-		{URL: prod, Email: "alice@example.com"},
+		{URL: prod, Email: "carol@example.com"},
 	} {
 		account.APIToken, account.OrganizationID = "test-token", uuid.NewString()
 		_, err := UpsertContext(account)
 		require.NoError(t, err)
 	}
-	_, err := executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "alice")
+	_, err := executeOrganizationCLI(t, "auth", "switch", "--hostname", "example.test", "--user", "alice")
+	require.ErrorContains(t, err, "pass a full installation URL")
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "alice")
 	require.NoError(t, err)
 	current, _ := GetCurrentContext()
 	require.Equal(t, prod, current.URL)
@@ -280,8 +318,12 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &hosts))
 	require.Len(t, hosts["example.test"], 3)
 	for _, account := range hosts["example.test"] {
-		require.Equal(t, account.User == "alice@example.com", account.Active, account.URL)
+		require.Equal(t, account.User != "bob@example.com", account.Active, account.URL)
 	}
+	t.Setenv(EnvURL, stage)
+	t.Setenv(EnvToken, "environment-test-token")
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "bob")
+	require.ErrorContains(t, err, "environment authentication takes precedence")
 }
 
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {

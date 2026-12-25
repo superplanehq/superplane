@@ -470,3 +470,80 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestUnattendedWorkspaceSetupIsResumableByOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
+	stage, prod := uuid.NewString(), uuid.NewString()
+	stageRequest, prodRequest := uuid.New(), uuid.New()
+	requests := map[string]uuid.UUID{stage: stageRequest, prod: prodRequest}
+	starts := 0
+	stageReady := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		org := r.Header.Get(organizationHeader)
+		switch r.URL.Path {
+		case cliauth.SessionPath:
+			id := uuid.MustParse(org)
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, Email: "user@example.com"})
+		case "/api/v1/workspace-setups/check":
+			if org == stage && stageReady {
+				_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"repositoryAccessRequired":true}`))
+		case "/api/v1/workspace-templates":
+			_, _ = w.Write([]byte(`{"templates":[{"handle":"@acme/audit"}]}`))
+		case "/api/v1/workspace-setups:preview":
+			assert.Equal(t, stage, org)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":3,"message":"preview reached"}`))
+		case cliauth.OnboardingPath:
+			var input cliauth.Onboarding
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
+			assert.Equal(t, "acme/project", input.Repository)
+			starts++
+			_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: requests[input.OrganizationID], Interval: 1, ExpiresIn: 60})
+		case cliauth.OnboardingPath + "/" + stageRequest.String(), cliauth.OnboardingPath + "/" + prodRequest.String():
+			result := cliauth.Onboarding{RequestID: prodRequest, Status: "pending", OrganizationID: prod, Repository: "acme/project"}
+			if strings.HasSuffix(r.URL.Path, stageRequest.String()) {
+				result.OrganizationID, result.RequestID = stage, stageRequest
+				if stageReady {
+					result.Status = "ready"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(result)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod})
+	run := func(org string) (string, error) {
+		var output strings.Builder
+		options := identityBindOptions()
+		cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
+		cmd.PersistentFlags().String("org", "", "Organization")
+		cmd.SetOut(&output)
+		cmd.SetErr(&output)
+		cmd.SetArgs([]string{"init", "--org", org, "--repo", "acme/project", "--template", "@acme/audit"})
+		err := cmd.ExecuteContext(t.Context())
+		return output.String(), err
+	}
+	assertHandoff := func(org string) {
+		t.Helper()
+		output, err := run(org)
+		require.ErrorContains(t, err, "complete workspace setup in your browser")
+		require.Contains(t, output, server.URL+cliauth.OnboardingPage+requests[org].String())
+	}
+	assertHandoff(stage)
+	assertHandoff(prod)
+	assertHandoff(stage)
+	require.Equal(t, 2, starts)
+	stageReady = true
+	_, err := run(stage)
+	require.ErrorContains(t, err, "preview reached")
+	assertHandoff(prod)
+	require.Equal(t, 2, starts)
+}

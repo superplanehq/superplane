@@ -8,6 +8,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/commands/organizations"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
 func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, bool, error) {
@@ -120,14 +121,15 @@ func (target *commandTarget) inferWorkspace(ctx core.CommandContext) error {
 	var match *workspaces.ListedWorkspace
 	for _, item := range items {
 		onboarding := item.GetOnboarding()
-		workspaceHost := onboarding.GetVcsProvider()
-		if workspaceHost == "github" {
-			workspaceHost = ""
+		if !strings.EqualFold(repository, onboarding.GetAppRepository()) {
+			continue
 		}
-		if workspaceHost == "bitbucket" {
-			workspaceHost = "bitbucket.org"
+		rawHost := onboarding.GetRepositoryHost()
+		workspaceHost, valid := workspaceconfig.WorkspaceRepositoryHost(rawHost)
+		if strings.TrimSpace(rawHost) == "" {
+			return fmt.Errorf("cannot determine the repository host for a workspace with the same repository name; pass --workspace ORG/WORKSPACE")
 		}
-		if !strings.EqualFold(host, firstTarget(workspaceHost, "github.com")) || !strings.EqualFold(repository, onboarding.GetAppRepository()) {
+		if !valid || host != workspaceHost {
 			continue
 		}
 		if match != nil {

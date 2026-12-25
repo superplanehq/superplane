@@ -20,20 +20,21 @@ const (
 )
 
 type ConfigContext struct {
-	URL                   string                 `json:"url" yaml:"url"`
-	Organization          string                 `json:"organization" yaml:"organization"`
-	OrganizationSlug      string                 `json:"organizationSlug,omitempty" yaml:"organizationSlug,omitempty"`
-	Email                 string                 `json:"email,omitempty" yaml:"email,omitempty"`
-	OrganizationID        string                 `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
-	APIToken              string                 `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
-	CredentialID          string                 `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
-	CredentialKind        string                 `json:"credentialKind,omitempty" yaml:"credentialKind,omitempty"`
-	PendingWorkspaceSetup *pendingWorkspaceSetup `json:"pendingWorkspaceSetup,omitempty" yaml:"pendingWorkspaceSetup,omitempty"`
-	CredentialInFile      bool                   `json:"credentialInFile,omitempty" yaml:"credentialInFile,omitempty"`
-	App                   *string                `json:"app,omitempty" yaml:"app,omitempty"`
-	Canvas                *string                `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
-	Factory               *string                `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
-	Workspace             *string                `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	URL                    string                            `json:"url" yaml:"url"`
+	Organization           string                            `json:"organization" yaml:"organization"`
+	OrganizationSlug       string                            `json:"organizationSlug,omitempty" yaml:"organizationSlug,omitempty"`
+	Email                  string                            `json:"email,omitempty" yaml:"email,omitempty"`
+	OrganizationID         string                            `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
+	APIToken               string                            `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
+	CredentialID           string                            `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
+	CredentialKind         string                            `json:"credentialKind,omitempty" yaml:"credentialKind,omitempty"`
+	PendingWorkspaceSetup  *pendingWorkspaceSetup            `json:"pendingWorkspaceSetup,omitempty" yaml:"pendingWorkspaceSetup,omitempty"`
+	PendingWorkspaceSetups map[string]*pendingWorkspaceSetup `json:"pendingWorkspaceSetups,omitempty" yaml:"pendingWorkspaceSetups,omitempty"`
+	CredentialInFile       bool                              `json:"credentialInFile,omitempty" yaml:"credentialInFile,omitempty"`
+	App                    *string                           `json:"app,omitempty" yaml:"app,omitempty"`
+	Canvas                 *string                           `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
+	Factory                *string                           `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
+	Workspace              *string                           `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
 func activeAppID(context ConfigContext) string {
