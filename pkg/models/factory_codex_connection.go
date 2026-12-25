@@ -80,6 +80,7 @@ type FactoryCodexConnection struct {
 	RevocationPendingAt        *time.Time
 	LoginLease                 *FactoryCodexLease `gorm:"-"`
 	LoginCancellationRequested bool               `gorm:"-"`
+	LoginTaskTerminal          bool               `gorm:"-"`
 }
 
 type CodexUsageLimit struct {

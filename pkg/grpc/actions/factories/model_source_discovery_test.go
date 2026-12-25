@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"gorm.io/datatypes"
 )
 
 func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T) {
@@ -124,6 +125,57 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 			require.Equal(t, "ineligible", claude.GetWorkspaceCreation())
 		})
 	}
+}
+
+func TestListModelSourcesReportsFailedCodexSignInUntilRunnerDeletion(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	deps := onboardingDeps(r)
+	support.AssignOpenSystemTrial(t, org)
+	support.SetHostedDefaultModel(t, "")
+	fleet := models.DefaultInstallationRunnerFleets("test")[0]
+	require.NoError(t, fleet.Create(db))
+	now := time.Now()
+	runner := &models.Runner{
+		ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle,
+		RunnerVersion: "test", Ephemeral: true,
+	}
+	require.NoError(t, db.Create(runner).Error)
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: org, FleetID: fleet.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued,
+		QueuedAt: now, PayloadCiphertext: []byte("encrypted"),
+	}
+	require.NoError(t, db.Create(task).Error)
+	connection, err := models.CreateCodexConnection(db, org, r.User, now)
+	require.NoError(t, err)
+	require.NoError(t, connection.BeginLogin(db, task.ID, now))
+	require.NoError(t, task.Reserve(db, runner.ID))
+	require.NoError(t, task.Start(db, runner, "test", now))
+
+	discoverCodex := func() *pb.ModelSourceStatus {
+		t.Helper()
+		response, err := ListModelSources(ctx, deps, org.String())
+		require.NoError(t, err)
+		return findDiscoveredModelSource(t, response, "subscription")
+	}
+	require.Equal(t, "pending", discoverCodex().GetConnectionStatus())
+
+	completed, err := task.Complete(db, runner, "failed", datatypes.JSON([]byte(`{}`)), 1, "Sign-in stopped", false, time.Now())
+	require.NoError(t, err)
+	require.True(t, completed)
+	source := discoverCodex()
+	require.Equal(t, "canceling", source.GetConnectionStatus())
+	require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+	require.Contains(t, source.GetReason(), "Wait for cleanup to finish")
+	lease, err := models.FindCodexLoginLease(db, connection.ID)
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+
+	require.NoError(t, runner.MarkProviderDeleted(db, time.Now()))
+	require.Equal(t, "disconnected", discoverCodex().GetConnectionStatus())
 }
 
 func TestListModelSourcesReportsClaudeSignInLifecycle(t *testing.T) {
