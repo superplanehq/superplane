@@ -120,6 +120,22 @@ func TestTaskConversationReadsAndMessagesWithoutPlanning(t *testing.T) {
 	}
 }
 
+func TestTaskMessageWithoutWaitRejectsBeforePlanningSessionAttaches(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != taskTestLookup {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"awaitingPlanningSession":true}`)
+	}))
+	t.Cleanup(server.Close)
+	output, err := runTaskJSON(t, server.URL, "message", "--task", taskTestUUID, "--message", "Write the plan")
+	require.ErrorContains(t, err, "retry with --wait")
+	assert.Empty(t, output)
+}
+
 func TestTaskPlanningAnswerUsesCurrentSurveyAndQuestionOrder(t *testing.T) {
 	var posts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -21,13 +21,21 @@ import (
 	"gorm.io/datatypes"
 )
 
-func TestAssigningSubscriptionDraftSchedulesItsFirstPlanningRun(t *testing.T) {
+func TestAssigningSubscriptionDraftSchedulesPlanningUnlessHandoffIsPending(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
-	require.NoError(t, err)
+	workspace := seedHandOffFactory(t, r, db)
 	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: new(true)}))
 	require.True(t, workspace.PlanningEnabled)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	orgID, workspaceID := r.Organization.ID.String(), workspace.ID.String()
+	addHandOffLine(t, r, db, workspace)
+	handoff, err := HandOffWorkOrder(ctx, IntakeDependencies{}, orgID, HandOffWorkOrderRequest{
+		FactoryID: workspaceID, Title: "Implement an imported plan", Plan: "The imported plan", Column: HandOffColumnImplement,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, handoff.Order.GetPendingHandoff())
+
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{
@@ -40,8 +48,17 @@ func TestAssigningSubscriptionDraftSchedulesItsFirstPlanningRun(t *testing.T) {
 	}}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
 
-	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
-	orgID, workspaceID := r.Organization.ID.String(), workspace.ID.String()
+	assignedHandoff, err := UpdateWorkOrderAssignees(ctx, orgID, &pb.UpdateWorkOrderAssigneesRequest{
+		FactoryId: workspaceID, OrderId: handoff.Order.Id, AssigneeIds: []string{r.User.String()},
+	})
+	require.NoError(t, err)
+	require.Len(t, assignedHandoff.Order.Assignees, 1)
+	assert.Equal(t, r.User.String(), assignedHandoff.Order.Assignees[0].Id)
+	assert.NotNil(t, assignedHandoff.Order.GetPendingHandoff())
+	handoffView, err := GetWorkOrderConversation(ctx, orgID, &pb.GetWorkOrderConversationRequest{FactoryId: workspaceID, OrderId: handoff.Order.Id})
+	require.NoError(t, err)
+	assert.False(t, handoffView.GetAwaitingPlanningSession())
+
 	created, err := CreateWorkOrder(ctx, orgID, &pb.CreateWorkOrderRequest{FactoryId: workspaceID, Title: "Plan this task", Unassigned: true})
 	require.NoError(t, err)
 	request := &pb.GetWorkOrderConversationRequest{FactoryId: workspaceID, OrderId: created.Order.Id}
@@ -59,7 +76,7 @@ func TestAssigningSubscriptionDraftSchedulesItsFirstPlanningRun(t *testing.T) {
 	assert.True(t, view.GetAwaitingPlanningSession())
 	events, err := models.ListCanvasEvents(db, canvas.ID, models.FactoryAppBacklogTriggerID, 10, nil)
 	require.NoError(t, err)
-	assert.Len(t, events, 1, "repeating an assignment must not start a second planning run")
+	assert.Len(t, events, 1, "only the ordinary draft should start one planning run")
 }
 
 func TestSubscriptionConnectionsAndCatalogsFollowTheTaskOwner(t *testing.T) {

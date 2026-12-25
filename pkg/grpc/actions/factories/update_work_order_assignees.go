@@ -115,7 +115,7 @@ func UpdateWorkOrderAssignees(
 }
 
 func scheduleInitialBacklogRefinement(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder) ([]models.CanvasEvent, error) {
-	if !factory.PlanningEnabled || order.State != models.FactoryWorkOrderStateDraft {
+	if !factory.PlanningEnabled || order.State != models.FactoryWorkOrderStateDraft || order.PendingHandOff != nil {
 		return nil, nil
 	}
 	_, err := models.LookupPlanningSessionByDraftWorkOrder(tx, factory.OrganizationID, factory.ID, order.ID)

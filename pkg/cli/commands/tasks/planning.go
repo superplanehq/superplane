@@ -162,7 +162,10 @@ func (c *taskMessageCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 	sessionID := conversation.GetPlanningSessionId()
-	if sessionID == "" && c.wait && conversation.GetAwaitingPlanningSession() {
+	if sessionID == "" && conversation.GetAwaitingPlanningSession() {
+		if !c.wait {
+			return fmt.Errorf("planning session is not ready; retry with --wait")
+		}
 		sessionID, err = task.waitForSession(ctx)
 		if err != nil {
 			return err
