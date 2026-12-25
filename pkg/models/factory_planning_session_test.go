@@ -1,6 +1,7 @@
 package models
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -182,6 +183,37 @@ func TestFactoryPlanningSession_ProposeSurveyAndSendClearsIt(t *testing.T) {
 	assert.Empty(t, session.CurrentSurvey().Questions)
 	assert.Equal(t, PlanningWaitKindMessage, session.Wait().Kind)
 	assert.Equal(t, "Priority: High\nScope: skipped", session.Wait().Text)
+}
+
+func TestPlanningSurveyHistoryMigrationPreservesAnsweredSurvey(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	session := startTestPlanningSession(t, "plan-survey-history")
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+
+	surveyID := uuid.New()
+	survey := `{"questions":[{"prompt":"Which API?","options":["REST"]}]}`
+	require.NoError(t, tx.Exec(`
+		UPDATE factory_planning_sessions SET survey_id = ?, survey = ?::jsonb, updated_at = ? WHERE id = ?
+	`, surveyID, survey, time.Now().Add(-time.Minute), session.ID).Error)
+	migration, err := os.ReadFile("../../db/migrations/20261225143646_backfill-planning-survey-history.up.sql")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, tx.Exec(string(migration)).Error)
+	}
+	answerID, err := session.StoreSurveyAnswer(tx, "REST", uuid.Nil, &surveyID)
+	require.NoError(t, err)
+	assert.Nil(t, session.SurveyID)
+
+	history, err := session.ListConversation(tx)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	assert.Equal(t, surveyID, history[0].ID)
+	assert.Equal(t, PlanningSessionMessageRoleSurvey, history[0].Role)
+	assert.JSONEq(t, survey, history[0].Text)
+	assert.Equal(t, answerID, history[1].ID)
+	assert.Equal(t, &surveyID, history[1].InReplyToMessageID)
 }
 
 func TestFactoryPlanningSession_ProposeSurveyRejectsEmptyQuestions(t *testing.T) {
