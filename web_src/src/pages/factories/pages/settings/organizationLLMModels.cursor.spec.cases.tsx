@@ -381,62 +381,81 @@ function cursorSourceSwitchCases(enableCursor: () => void, switchSource: ReturnT
   });
 }
 
+const cursorSignInCancellationActions = [
+  "back",
+  "close",
+  "revocation",
+  "lost response",
+  "unmount",
+  "unmount during reconciliation",
+] as const;
+
+async function startCursorSignInForCancellation(
+  action: (typeof cursorSignInCancellationActions)[number],
+  enableCursor: () => void,
+) {
+  enableCursor();
+  const openTab = vi
+    .spyOn(window, "open")
+    .mockImplementation(() => null)
+    .mockClear();
+  let attemptId: string | undefined;
+  const response = () =>
+    ({
+      data: {
+        connection: {
+          status: attemptId ? "pending" : "disconnected",
+          available: true,
+          attemptId,
+          loginUrl: attemptId ? "https://cursor.com/login" : undefined,
+        },
+      },
+    }) as never;
+  let releaseStart = () => {};
+  const client = new QueryClient();
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  let reconciling = false;
+  vi.mocked(meDescribeCursorConnection).mockImplementation(async (options) => {
+    if (attemptId && action === "unmount during reconciliation") {
+      reconciling = true;
+      const signal = options?.signal;
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+    }
+    return response();
+  });
+  vi.mocked(meStartCursorConnection).mockImplementation(async (options) => {
+    attemptId = options?.body?.attemptId;
+    if (action === "revocation" || action === "unmount") await startGate;
+    if (action === "lost response" || action === "unmount during reconciliation") {
+      throw new TypeError("Connection lost");
+    }
+    return response();
+  });
+  vi.mocked(meCancelCursorConnection)
+    .mockReset()
+    .mockImplementation(async () => {
+      attemptId = undefined;
+      return response();
+    });
+  const view = renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Change model source" }));
+  await user.click(screen.getByRole("button", { name: "Select Grok Build subscriptions" }));
+  await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
+  await user.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+  return { view, user, client, openTab, releaseStart, getAttemptId: () => attemptId, isReconciling: () => reconciling };
+}
+
 function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnabled: (enabled: boolean) => void) {
-  it.each(["back", "close", "revocation", "lost response", "unmount", "unmount during reconciliation"])(
+  it.each(cursorSignInCancellationActions)(
     "cancels a Grok Build sign-in started by the switch on %s",
     async (action) => {
-      enableCursor();
-      const openTab = vi
-        .spyOn(window, "open")
-        .mockImplementation(() => null)
-        .mockClear();
-      let attemptId: string | undefined;
-      const response = () =>
-        ({
-          data: {
-            connection: {
-              status: attemptId ? "pending" : "disconnected",
-              available: true,
-              attemptId,
-              loginUrl: attemptId ? "https://cursor.com/login" : undefined,
-            },
-          },
-        }) as never;
-      let releaseStart = () => {};
-      const client = new QueryClient();
-      const startGate = new Promise<void>((resolve) => {
-        releaseStart = resolve;
-      });
-      let reconciling = false;
-      vi.mocked(meDescribeCursorConnection).mockImplementation(async (options) => {
-        if (attemptId && action === "unmount during reconciliation") {
-          reconciling = true;
-          const signal = options?.signal;
-          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
-        }
-        return response();
-      });
-      vi.mocked(meStartCursorConnection).mockImplementation(async (options) => {
-        attemptId = options?.body?.attemptId;
-        if (action === "revocation" || action === "unmount") await startGate;
-        if (action === "lost response" || action === "unmount during reconciliation") {
-          throw new TypeError("Connection lost");
-        }
-        return response();
-      });
-      vi.mocked(meCancelCursorConnection)
-        .mockReset()
-        .mockImplementation(async () => {
-          attemptId = undefined;
-          return response();
-        });
-      const view = renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
-      const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: "Change model source" }));
-      await user.click(screen.getByRole("button", { name: "Select Grok Build subscriptions" }));
-      await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
-      await user.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
-      await waitFor(() => expect(attemptId).toBeDefined());
+      const { view, user, client, openTab, releaseStart, getAttemptId, isReconciling } =
+        await startCursorSignInForCancellation(action, enableCursor);
+      await waitFor(() => expect(getAttemptId()).toBeDefined());
+      const attemptId = getAttemptId();
       const cancelCalls = action === "revocation" ? [attemptId, attemptId] : [attemptId];
       if (action === "revocation") {
         vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
@@ -454,7 +473,7 @@ function cursorSignInCancellationCases(enableCursor: () => void, setCursorEnable
         });
         expect(openTab).not.toHaveBeenCalled();
       } else if (action.startsWith("unmount")) {
-        if (action === "unmount during reconciliation") await waitFor(() => expect(reconciling).toBe(true));
+        if (action === "unmount during reconciliation") await waitFor(() => expect(isReconciling()).toBe(true));
         view.unmount();
         await act(async () => releaseStart());
         expect(openTab).not.toHaveBeenCalled();
