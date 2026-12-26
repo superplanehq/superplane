@@ -280,6 +280,42 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 		assertLivePRFeedbackConcurrency(t, canvas.ID, liveVersion.Nodes)
 	})
 
+	t.Run("runs on the created canvas show up in stage run history", func(t *testing.T) {
+		for _, source := range []pb.FactoryPRFeedbackHandler_Source{
+			pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_DISCUSSION,
+			pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS,
+		} {
+			t.Run(source.String(), func(t *testing.T) {
+				factory := newFactory(t)
+				appRepo := "acme/app"
+				require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{
+					AppRepository: &appRepo,
+				}))
+				request := &pb.CreateFactoryPRFeedbackHandlerRequest{Source: source}
+				if source == pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS {
+					request.Settings = &pb.FactoryPRFeedbackHandler_Settings{
+						Checks: &pb.FactoryPRFeedbackHandler_CheckSettings{Names: []string{"lint"}},
+					}
+				}
+				handler := create(t, factory, request)
+				canvasID := uuid.MustParse(handler.GetCanvasId())
+				triggerNodeID := prFeedbackCommentTriggerNodeID
+				if source == pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS {
+					triggerNodeID = prFeedbackPullRequestTriggerNodeID
+				}
+
+				event := support.EmitCanvasEventForNode(t, canvasID, triggerNodeID, "default", nil)
+
+				response, err := ListFactoryStageRuns(context.Background(), r.Organization.ID.String(),
+					&pb.ListFactoryStageRunsRequest{FactoryId: factory.ID.String(), StageKey: "verify"})
+				require.NoError(t, err)
+				require.Len(t, response.Runs, 1)
+				assert.Equal(t, event.RunID.String(), response.Runs[0].Run.Id)
+				assert.Equal(t, "verify", response.Runs[0].StageKey)
+			})
+		}
+	})
+
 	t.Run("Bitbucket creation includes commit setup for both feedback sources", func(t *testing.T) {
 		for _, source := range []pb.FactoryPRFeedbackHandler_Source{
 			pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_DISCUSSION,

@@ -140,8 +140,10 @@ func createPRFeedbackCanvas(
 	var canvasDoc *yaml.Canvas
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		canvasDoc = buildChecksPRFeedbackCanvas(request)
+		stampFactoryTemplateMetadata(canvasDoc, prFeedbackPullRequestTriggerNodeID, prFeedbackChecksTemplateID)
 	} else {
 		canvasDoc = buildDiscussionPRFeedbackCanvas(request)
+		stampFactoryTemplateMetadata(canvasDoc, prFeedbackCommentTriggerNodeID, prFeedbackDiscussionTemplateID)
 	}
 
 	nodes, edges, err := canvasDoc.ParseInTransaction(deps.automationRegistry(), factory.OrganizationID.String(), db)
