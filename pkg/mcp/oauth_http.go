@@ -11,7 +11,7 @@ import (
 // oauthPOSTRedirects restricts POST replay to the original HTTPS origin and,
 // for resource requests, to the advertised OAuth resource.
 func oauthPOSTRedirects(ctx context.Context, client HTTPDoer, resource string) (context.Context, HTTPDoer) {
-	ctx = core.WithRedirectCheck(ctx, func(req *http.Request, via []*http.Request) error {
+	return withRedirectCheck(ctx, client, func(req *http.Request, via []*http.Request) error {
 		if req.Method != http.MethodPost || !sameHTTPSOrigin(via[0].URL, req.URL) {
 			return http.ErrUseLastResponse
 		}
@@ -20,6 +20,10 @@ func oauthPOSTRedirects(ctx context.Context, client HTTPDoer, resource string) (
 		}
 		return nil
 	})
+}
+
+func withRedirectCheck(ctx context.Context, client HTTPDoer, check func(*http.Request, []*http.Request) error) (context.Context, HTTPDoer) {
+	ctx = core.WithRedirectCheck(ctx, check)
 	if client == nil {
 		client = http.DefaultClient
 	}

@@ -14,6 +14,75 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestListToolsKeepsHeaderCredentialsOnHTTPSOrigin(t *testing.T) {
+	const endpoint = "https://service.example/mcp"
+	const canonical = "https://service.example:443/mcp/"
+	for _, test := range []struct {
+		name, method, destination string
+		wantError                 bool
+	}{
+		{"same origin", "initialize", "", false},
+		{"initialize changes host", "initialize", "https://other.example/mcp/", true},
+		{"notification changes port", "notifications/initialized", "https://service.example:8443/mcp/", false},
+		{"next page changes scheme", "tools/list", "http://service.example:443/mcp/", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var reachedCanonical bool
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				requestURL := req.URL.String()
+				require.Contains(t, []string{endpoint, canonical}, requestURL, "request left the configured origin")
+				assert.Equal(t, "dummy-key", req.Header.Get("X-MCP-Key"))
+				reachedCanonical = reachedCanonical || requestURL == canonical
+
+				var payload struct {
+					Method string `json:"method"`
+					Params struct {
+						Cursor string `json:"cursor"`
+					} `json:"params"`
+				}
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
+				if payload.Method == test.method && (test.method != "tools/list" || payload.Params.Cursor == "next") {
+					location := canonical
+					if requestURL == canonical {
+						location = test.destination
+					}
+					if location != "" {
+						return &http.Response{StatusCode: http.StatusTemporaryRedirect, Body: http.NoBody, Header: http.Header{"Location": {location}}}, nil
+					}
+				}
+
+				body := `{"jsonrpc":"2.0","result":{}}`
+				if payload.Method == "tools/list" {
+					body = `{"jsonrpc":"2.0","result":{"tools":[{"name":"search"}],"nextCursor":"next"}}`
+					if payload.Params.Cursor != "" {
+						body = `{"jsonrpc":"2.0","result":{"tools":[{"name":"read"}]}}`
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+
+			tools, err := ListTools(t.Context(), client, endpoint, map[string]string{"X-MCP-Key": "dummy-key"})
+			assert.True(t, reachedCanonical, "expected discovery to follow the same-origin redirect")
+			if test.wantError {
+				require.ErrorContains(t, err, "HTTP 307")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []Tool{{Name: "search"}, {Name: "read"}}, tools)
+		})
+	}
+}
+
+func TestListToolsRejectsHTTPBeforeSendingHeaderCredentials(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected request to %s", req.URL)
+		return nil, nil
+	})}
+	_, err := ListTools(t.Context(), client, "http://service.example/mcp", map[string]string{"X-MCP-Key": "dummy-key"})
+	require.Error(t, err)
+}
+
 func TestOAuthToolListingKeepsRedirectsWithinResource(t *testing.T) {
 	const origin = "https://service.example"
 	const query = "?tenant=a"
@@ -54,7 +123,7 @@ func TestOAuthToolListingKeepsRedirectsWithinResource(t *testing.T) {
 }
 
 func TestListToolsReturnsJSONTools(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/json, text/event-stream", r.Header.Get("Accept"))
 		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))

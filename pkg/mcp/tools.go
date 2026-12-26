@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -78,7 +79,7 @@ func ListOAuthTools(ctx context.Context, httpClient HTTPDoer, mcpURL, resource s
 		return nil, fmt.Errorf("the OAuth resource does not match the MCP URL")
 	}
 	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, resource)
-	return ListTools(ctx, httpClient, mcpURL, headers)
+	return listTools(ctx, httpClient, mcpURL, headers)
 }
 
 // ListTools initializes a Streamable HTTP MCP session and returns tools/list.
@@ -86,6 +87,30 @@ func ListTools(ctx context.Context, httpClient HTTPDoer, mcpURL string, headers 
 	if strings.TrimSpace(mcpURL) == "" {
 		return nil, fmt.Errorf("MCP URL is required")
 	}
+	if len(headers) == 0 {
+		return listTools(ctx, httpClient, mcpURL, headers)
+	}
+
+	endpoint, err := url.Parse(mcpURL)
+	if err != nil {
+		return nil, fmt.Errorf("MCP URL is not valid")
+	}
+	if _, _, ok := httpsOrigin(endpoint); !ok {
+		return nil, fmt.Errorf("MCP URL must have a valid HTTPS origin when headers are configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, httpClient = withRedirectCheck(ctx, httpClient, func(req *http.Request, _ []*http.Request) error {
+		if !sameHTTPSOrigin(endpoint, req.URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	})
+	return listTools(ctx, httpClient, mcpURL, headers)
+}
+
+func listTools(ctx context.Context, httpClient HTTPDoer, mcpURL string, headers map[string]string) ([]Tool, error) {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
