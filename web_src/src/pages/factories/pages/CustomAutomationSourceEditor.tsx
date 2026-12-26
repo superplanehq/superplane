@@ -1,6 +1,7 @@
 import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
+import type { FactoriesFactoryOnboarding } from "@/api-client";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useContext, useEffect, useId, useState } from "react";
@@ -53,17 +54,13 @@ export function CustomAutomationSourceEditor({
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const yamlId = useId();
   const definition = model.definition;
-  const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
-  const membershipWarning = live.data?.settings?.triggers?.find(
-    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
-  )?.orgMembershipWarning;
-  const cursor = useContext(CursorSubscriptionAccessContext);
-  const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
+  const { agent, customProvider, ready, blockedProvider, membershipWarning } = useAutomationSourceEditorAgent({
     organizationId,
-    factory?.onboarding,
+    factoryId,
     automationId,
-    live.isFetchedAfterMount && !live.isError ? live.data?.settings?.agent : undefined,
-  );
+    onboarding: factory?.onboarding,
+  });
+  const cursor = useContext(CursorSubscriptionAccessContext);
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
   const sourceProblem = (draft: AutomationDefinition) =>
@@ -190,6 +187,32 @@ function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: st
     return "Use the configured agent in the YAML or select Grok Build in workspace settings.";
   }
   return "Only Grok Build supports this variant. Remove cursor_variant from the YAML.";
+}
+
+function useAutomationSourceEditorAgent({
+  organizationId,
+  factoryId,
+  automationId,
+  onboarding,
+}: {
+  organizationId: string;
+  factoryId: string;
+  automationId?: string;
+  onboarding?: FactoriesFactoryOnboarding;
+}) {
+  const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
+  const settings = live.data?.settings;
+  const membershipWarning = settings?.triggers?.find(
+    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
+  )?.orgMembershipWarning;
+  const canUseSavedAgent = live.isFetchedAfterMount && !live.isError;
+  const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
+    organizationId,
+    onboarding,
+    automationId,
+    canUseSavedAgent ? settings?.agent : undefined,
+  );
+  return { agent, customProvider, ready, blockedProvider, membershipWarning };
 }
 
 function useAutomationHostedModels(
