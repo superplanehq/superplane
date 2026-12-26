@@ -13,6 +13,7 @@ import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 
 let automation: FactoriesFactoryCustomAutomation | undefined;
+let automationQueryStatus = { isFetchedAfterMount: true, isError: false };
 type SaveInput = { name: string; settings: FactoriesFactoryCustomAutomation["settings"] };
 const saveAutomation = async (input: SaveInput) => {
   automation = { automation: { id: "automation", name: input.name }, settings: input.settings };
@@ -24,7 +25,7 @@ const updateAutomation = vi.fn(saveAutomation);
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useFactoryCustomAutomation: (_org: string, _factory: string, id?: string) => ({
     data: id ? automation : undefined,
-    isFetchedAfterMount: true,
+    ...automationQueryStatus,
   }),
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: createAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: updateAutomation, isPending: false }),
@@ -42,7 +43,12 @@ vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
   }),
 }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
-  useOptionalFactoriesLayout: () => ({ factory: { onboarding: ownerSettings } }),
+  useOptionalFactoriesLayout: () => ({
+    organizationId: "org",
+    factoryId: "factory",
+    factoryKey: "workspace",
+    factory: { onboarding: ownerSettings },
+  }),
 }));
 vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
@@ -121,6 +127,7 @@ vi.mock("@monaco-editor/react", () => ({
 
 beforeEach(() => {
   automation = undefined;
+  automationQueryStatus = { isFetchedAfterMount: true, isError: false };
   ownerSettings = { codexDefaultOwnerId: "former" };
   createAutomation.mockClear();
   updateAutomation.mockClear();
@@ -265,6 +272,34 @@ it("saves a GitHub trigger that is only available in YAML", async () => {
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ triggers: [{ uses: "github_pull_request", config: { repository: "acme/app" } }] }),
   );
+});
+
+it("shows the source editor model picker only after a successful fetch after mount", () => {
+  automation = { settings: { agent: { component: "runnerCodex", credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Review",
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Review, prompt: Review the changes.}]",
+  ].join("\n");
+  const editor = () => (
+    <AutomationModalProviders>
+      <SourceEditor source={source} save={vi.fn()} automationId="saved" />
+    </AutomationModalProviders>
+  );
+
+  automationQueryStatus = { isFetchedAfterMount: false, isError: false };
+  const view = render(editor());
+  expect(screen.queryByTestId("field-model-hosted-model")).not.toBeInTheDocument();
+
+  automationQueryStatus = { isFetchedAfterMount: true, isError: true };
+  view.rerender(editor());
+  expect(screen.queryByTestId("field-model-hosted-model")).not.toBeInTheDocument();
+
+  automationQueryStatus = { isFetchedAfterMount: true, isError: false };
+  view.rerender(editor());
+  expect(screen.getByTestId("field-model-hosted-model")).toBeVisible();
 });
 
 it("saves command-only YAML with a thinking level in a Grok Build workspace", async () => {
