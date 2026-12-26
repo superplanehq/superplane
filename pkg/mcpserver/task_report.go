@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -52,11 +51,8 @@ func taskRunPageLimit(raw any) (int, error) {
 		return models.DefaultTaskRunHistoryLimit, nil
 	}
 	limit, ok := wholeNumber(raw)
-	if !ok || limit < 1 {
+	if !ok || limit < 1 || limit > models.MaxTaskRunHistoryLimit {
 		return 0, ToolError("limit must be from 1 to 200")
-	}
-	if limit > models.MaxTaskRunHistoryLimit {
-		return models.MaxTaskRunHistoryLimit, nil
 	}
 	return limit, nil
 }
@@ -99,18 +95,18 @@ func wholeNumber(raw any) (int, bool) {
 	case int32:
 		return int(value), true
 	case int64:
+		if value < int64(math.MinInt) || value > int64(math.MaxInt) {
+			return 0, false
+		}
 		return int(value), true
 	case float64:
 		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
 			return 0, false
 		}
-		return int(value), true
-	case string:
-		parsed, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil {
+		if value < float64(math.MinInt) || value > float64(math.MaxInt) {
 			return 0, false
 		}
-		return parsed, true
+		return int(value), true
 	default:
 		return 0, false
 	}
