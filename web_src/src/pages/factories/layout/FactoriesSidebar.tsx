@@ -26,6 +26,22 @@ interface FactoriesSidebarProps {
   factories: FactoriesFactory[];
 }
 
+function useSidebarPlanLabel(organizationId: string) {
+  const { data: usage } = useOrganizationWorkspaceUsage(organizationId);
+  const { data: billing } = useOrganizationBilling(organizationId);
+  const billingProductEnabled = useBillingProductEnabled();
+  if (!billingProductEnabled) return undefined;
+
+  return organizationPlanLabel({
+    purchasedCreditCents: usage?.purchasedCreditCents,
+    welcomeCreditExpiresAt: usage?.welcomeCreditExpiresAt,
+    plan: billing?.plan,
+    planName: billing?.planName,
+    planCategory: billing?.planCategory,
+    trialEndsAt: billing?.trialEndsAt,
+  });
+}
+
 /**
  * Icon rail shared by the workspace shell and workspace settings.
  * Workspace settings open from the switcher.
@@ -37,19 +53,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
   const { data: organization } = useOrganization(organizationId);
   const { has } = useExperimentalFeature(organizationId);
   const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
-  const spend = useOrganizationWorkspaceUsage(organizationId);
-  const billing = useOrganizationBilling(organizationId);
-  const billingProductEnabled = useBillingProductEnabled();
-  const planLabel = billingProductEnabled
-    ? organizationPlanLabel({
-        purchasedCreditCents: spend.data?.purchasedCreditCents,
-        welcomeCreditExpiresAt: spend.data?.welcomeCreditExpiresAt,
-        plan: billing.data?.plan,
-        planName: billing.data?.planName,
-        planCategory: billing.data?.planCategory,
-        trialEndsAt: billing.data?.trialEndsAt,
-      })
-    : undefined;
+  const planLabel = useSidebarPlanLabel(organizationId);
 
   return (
     <aside className={factoriesSidebarClassName} data-testid="factories-sidebar">
