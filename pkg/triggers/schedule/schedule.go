@@ -772,8 +772,18 @@ func nextMonthsTrigger(interval int, dayOfMonth int, hour int, minute int, now t
 
 	nowInTZ := now
 	nextTriggerMonths := interval
-	nextTrigger := nowInTZ.AddDate(0, nextTriggerMonths, 0)
-	nextTrigger = time.Date(nextTrigger.Year(), nextTrigger.Month(), dayOfMonth, hour, minute, 0, 0, nextTrigger.Location())
+	// Compute the target month from the first of the current month so that
+	// AddDate does not normalize overflowing days (e.g. Jan 31 + 1 month = Mar 3).
+	firstOfMonth := time.Date(nowInTZ.Year(), nowInTZ.Month(), 1, 0, 0, 0, 0, nowInTZ.Location())
+	targetMonth := firstOfMonth.AddDate(0, nextTriggerMonths, 0)
+
+	// Clamp the day to the last day of the target month.
+	lastDay := time.Date(targetMonth.Year(), targetMonth.Month()+1, 0, 0, 0, 0, 0, targetMonth.Location()).Day()
+	if dayOfMonth > lastDay {
+		dayOfMonth = lastDay
+	}
+
+	nextTrigger := time.Date(targetMonth.Year(), targetMonth.Month(), dayOfMonth, hour, minute, 0, 0, targetMonth.Location())
 
 	utcResult := nextTrigger.UTC()
 	return &utcResult, nil
