@@ -17,15 +17,23 @@ export function getApiErrorMessage(error: unknown, fallback = "An error occurred
 export const FIREWALL_BLOCKED_MESSAGE =
   "The SuperPlane firewall blocked this request because some text looks unsafe. Change the text and try again, or contact support.";
 
-// The load balancer firewall answers with a plain 403 HTML page before the
-// request reaches the API. API permission errors are JSON and keep their message.
 function getFirewallBlockMessage(error: unknown): string | null {
-  if (getErrorField(error, "status") !== 403) {
+  const status = getErrorField(error, "status");
+  if (status !== 403) {
     return null;
   }
 
   const body = error instanceof Error ? error.message : error;
-  return typeof body === "string" && looksLikeHtmlDocument(body.trim()) ? FIREWALL_BLOCKED_MESSAGE : null;
+  return getHtmlErrorMessage(body, status);
+}
+
+export function getHtmlErrorMessage(body: unknown, status: number | undefined): string | null {
+  if (typeof body !== "string" || !looksLikeHtmlDocument(body.trim())) {
+    return null;
+  }
+
+  // The firewall returns an HTML page before the request reaches the API.
+  return status === 403 ? FIREWALL_BLOCKED_MESSAGE : "SuperPlane could not complete the request. Try again.";
 }
 
 /**
