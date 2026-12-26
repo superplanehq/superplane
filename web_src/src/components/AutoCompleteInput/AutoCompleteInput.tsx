@@ -453,28 +453,33 @@ export const AutoCompleteInput = forwardRef<HTMLTextAreaElement, AutoCompleteInp
       [exampleObj],
     );
 
+    const renderRawExpression = (text: string) => {
+      if (!text) {
+        return [<span key={0}>{"\u200B"}</span>];
+      }
+      if (!previewMode) {
+        return tokenizeExpression(text);
+      }
+
+      const result = evaluateExpression(text);
+      if (result.error) {
+        return [
+          <span key={0} className="bg-red-100 dark:bg-red-900/50 rounded-sm">
+            <span className="text-red-600 dark:text-red-400 font-medium">{` error (${result.error}) `}</span>
+          </span>,
+        ];
+      }
+      return [
+        <span key={0} className="bg-emerald-100 dark:bg-emerald-900/50 rounded-sm">
+          <span className="text-emerald-700 dark:text-emerald-300 font-medium">{` ${result.value} `}</span>
+        </span>,
+      ];
+    };
+
     // Render content with highlighted expressions
     const renderHighlightedContent = (text: string) => {
       if (isRawExpression) {
-        if (!text) {
-          return [<span key={0}>{"\u200B"}</span>];
-        }
-        if (previewMode) {
-          const result = evaluateExpression(text);
-          if (result.error) {
-            return [
-              <span key={0} className="bg-red-100 dark:bg-red-900/50 rounded-sm">
-                <span className="text-red-600 dark:text-red-400 font-medium">{` error (${result.error}) `}</span>
-              </span>,
-            ];
-          }
-          return [
-            <span key={0} className="bg-emerald-100 dark:bg-emerald-900/50 rounded-sm">
-              <span className="text-emerald-700 dark:text-emerald-300 font-medium">{` ${result.value} `}</span>
-            </span>,
-          ];
-        }
-        return tokenizeExpression(text);
+        return renderRawExpression(text);
       }
 
       const parts: React.ReactNode[] = [];
