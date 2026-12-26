@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -1137,7 +1139,7 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 	if !deliver {
 		return
 	}
-	integration.HandleRequest(core.HTTPRequestContext{
+	requestCtx := core.HTTPRequestContext{
 		Logger:           logging.ForIntegration(*integrationInstance),
 		Request:          request,
 		Response:         response,
@@ -1155,7 +1157,28 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 			s.registry,
 			onNewEvents,
 		),
-	})
+	}
+	var githubResponse *httptest.ResponseRecorder
+	if integrationInstance.AppName == "github" {
+		if strings.HasSuffix(r.URL.Path, "/redirect") {
+			requestCtx.Creation = s.gitHubAppCreationCallbacks(r, w, integrationInstance)
+			integration.HandleRequest(requestCtx)
+			return
+		}
+		// A request that loaded the integration before App creation cannot save
+		// its snapshot over a claim or the credentials saved by finalization.
+		if !github.AppCreated(requestCtx.Integration) {
+			integration.HandleRequest(requestCtx)
+			return
+		}
+		githubResponse = httptest.NewRecorder()
+		requestCtx.Response = githubResponse
+	}
+	integration.HandleRequest(requestCtx)
+	if githubResponse != nil && githubResponse.Code >= http.StatusBadRequest {
+		_ = writeIntegrationResponse(w, githubResponse)
+		return
+	}
 
 	integrationInstance.Capabilities = capabilityCtx.States()
 	updated, err := integrationInstance.UpdateCallbackState(database.DB(r.Context()))
@@ -1163,6 +1186,9 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
+	}
+	if githubResponse != nil {
+		_ = writeIntegrationResponse(w, githubResponse)
 	}
 	if !updated {
 		return

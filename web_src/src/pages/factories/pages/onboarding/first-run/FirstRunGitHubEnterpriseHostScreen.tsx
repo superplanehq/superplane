@@ -58,11 +58,13 @@ function ConnectError({ message }: { message?: string }) {
 
 function GitHubEnterpriseAppPhase({
   connecting,
+  connectError,
   chrome,
   sphere,
   onResumeSetup,
 }: {
   connecting: boolean;
+  connectError?: string;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onResumeSetup?: () => void;
@@ -78,6 +80,7 @@ function GitHubEnterpriseAppPhase({
       >
         {connecting ? copy.opening : copy.finishAction}
       </LoadingButton>
+      <ConnectError message={connectError} />
     </GitHubEnterpriseShell>
   );
 }
@@ -238,7 +241,13 @@ export function FirstRunGitHubEnterpriseHostScreen({
   const [owner, setOwner] = useState("");
   if (phase === "app") {
     return (
-      <GitHubEnterpriseAppPhase connecting={connecting} chrome={chrome} sphere={sphere} onResumeSetup={onResumeSetup} />
+      <GitHubEnterpriseAppPhase
+        connecting={connecting}
+        connectError={connectError}
+        chrome={chrome}
+        sphere={sphere}
+        onResumeSetup={onResumeSetup}
+      />
     );
   }
   if (phase === "organization") {
