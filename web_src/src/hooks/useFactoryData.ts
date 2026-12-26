@@ -492,7 +492,7 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
         }),
       );
       if (!response.data?.order) {
-        throw new Error("Task not found");
+        throw Object.assign(new Error("Task not found"), { status: 404 });
       }
       return preserveTaskLabels(response.data.order, client.getQueryData<FactoriesWorkOrder | null>(queryKey));
     },
