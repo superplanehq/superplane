@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { FactoriesFactory } from "@/api-client";
+import type { FactoriesDescribeFactoryVelocityResponse, FactoriesFactory } from "@/api-client";
 import { useFactoryWorkOrders } from "@/hooks/useFactoryData";
 import { useFactoryVelocity, useSyncFactoryVelocity } from "@/hooks/useFactoryVelocity";
 
@@ -96,8 +96,7 @@ export function useVelocityPageModel(
 ): VelocityPageModel {
   const [periodDays, setPeriodDays] = useState<VelocityPeriodDays>(30);
 
-  const integrationId = onboarding?.vcsIntegrationId?.trim() ?? "";
-  const repository = onboarding?.appRepository?.trim() ?? "";
+  const { integrationId, repository } = readOnboardingRepository(onboarding);
   const [selection, setSelection] = useState({ workspace: factoryId, repository: "" });
   const selectedRepository = selection.workspace === factoryId ? selection.repository : "";
   const requestedRepository = selectedRepository;
@@ -124,7 +123,7 @@ export function useVelocityPageModel(
   });
 
   const syncVelocity = useSyncFactoryVelocity(organizationId, factoryId, requestedRepository);
-  const repositoryChoices = repositoriesResponse?.repositories ?? velocityResponse?.repositories ?? [];
+  const repositoryChoices = resolveRepositoryChoices(repositoriesResponse, velocityResponse);
   useEffect(() => {
     if (selectedRepository && velocityError) void refetchRepositories();
   }, [selectedRepository, velocityError, refetchRepositories]);
@@ -139,13 +138,13 @@ export function useVelocityPageModel(
     error: workOrdersError,
   } = useFactoryWorkOrders(organizationId, factoryId);
 
-  const isVelocityLoading = velocityLoading || (velocityFetching && !velocityResponse);
-  const isWorkOrdersLoading = workOrdersLoading || (workOrdersFetching && workOrders.length === 0);
+  const isVelocityLoading = isInitialDataLoading(velocityLoading, velocityFetching, Boolean(velocityResponse));
+  const isWorkOrdersLoading = isInitialDataLoading(workOrdersLoading, workOrdersFetching, workOrders.length > 0);
 
   const report = useMemo(() => (velocityResponse ? toVelocityReport(velocityResponse) : undefined), [velocityResponse]);
+  const peopleSyncPending = Boolean(velocityResponse?.peopleSyncPending);
 
   const people = useAccumulatedPeople(peopleSort.resetKey, peopleSort.offset, report, holdsPreviousReport);
-  const isLoadingMorePeople = velocityFetching && peopleSort.offset > 0;
 
   // Task time is measured from work orders, which carry the execution
   // timestamps the velocity API does not report.
@@ -182,24 +181,12 @@ export function useVelocityPageModel(
       isLoading: isVelocityLoading,
       error: velocityError,
       refetch: () => void refetchVelocity(),
-      peopleSyncPending: Boolean(velocityResponse?.peopleSyncPending),
-      isEmpty: report ? !hasVelocityOutput(report) && !velocityResponse?.peopleSyncPending : false,
+      peopleSyncPending,
+      isEmpty: isEmptyVelocityReport(report, peopleSyncPending),
       syncedAt: report?.peopleSyncedAt,
     },
 
-    people: {
-      list: people.list,
-      total: people.total,
-      sortKey: peopleSort.sortKey,
-      sortDirection: peopleSort.sortDirection,
-      onSort: peopleSort.onSort,
-      canLoadMore: people.canLoadMore && !holdsPreviousReport,
-      isLoadingMore: isLoadingMorePeople,
-      loadMore: () => {
-        if (isLoadingMorePeople || holdsPreviousReport || !people.canLoadMore) return;
-        peopleSort.loadMore();
-      },
-    },
+    people: buildPeopleView(people, peopleSort, { isFetching: velocityFetching, holdsPreviousReport }),
 
     sync: {
       start: () => void syncVelocity.mutate(),
@@ -214,6 +201,51 @@ export function useVelocityPageModel(
     },
 
     comparison,
+  };
+}
+
+function readOnboardingRepository(onboarding: FactoriesFactory["onboarding"]) {
+  return {
+    integrationId: onboarding?.vcsIntegrationId?.trim() ?? "",
+    repository: onboarding?.appRepository?.trim() ?? "",
+  };
+}
+
+function resolveRepositoryChoices(
+  repositoriesResponse: FactoriesDescribeFactoryVelocityResponse | undefined,
+  reportResponse: FactoriesDescribeFactoryVelocityResponse | undefined,
+): string[] {
+  return repositoriesResponse?.repositories ?? reportResponse?.repositories ?? [];
+}
+
+function isInitialDataLoading(isLoading: boolean, isFetching: boolean, hasData: boolean): boolean {
+  return isLoading || (isFetching && !hasData);
+}
+
+function isEmptyVelocityReport(report: VelocityReport | undefined, peopleSyncPending: boolean): boolean {
+  return report !== undefined && !hasVelocityOutput(report) && !peopleSyncPending;
+}
+
+function buildPeopleView(
+  { list, total, canLoadMore: hasMorePeople }: ReturnType<typeof useAccumulatedPeople>,
+  sort: ReturnType<typeof usePeopleSortAndPaging>,
+  { isFetching, holdsPreviousReport }: { isFetching: boolean; holdsPreviousReport: boolean },
+): VelocityPageModel["people"] {
+  const isLoadingMore = isFetching && sort.offset > 0;
+  const canLoadMore = hasMorePeople && !holdsPreviousReport;
+
+  return {
+    list,
+    total,
+    sortKey: sort.sortKey,
+    sortDirection: sort.sortDirection,
+    onSort: sort.onSort,
+    canLoadMore,
+    isLoadingMore,
+    loadMore: () => {
+      if (isLoadingMore || !canLoadMore) return;
+      sort.loadMore();
+    },
   };
 }
 
