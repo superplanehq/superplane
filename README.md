@@ -17,6 +17,8 @@
   <a href="https://docs.superplane.com/get-started/overview/">Docs</a> ·
   <a href="https://docs.superplane.com/self-hosting/overview/">Self-host</a> ·
   <a href="https://discord.superplane.com/">Discord</a>
+  <br>
+  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 ## Build your software factory
