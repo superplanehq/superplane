@@ -234,7 +234,7 @@ function AnalysisWorkOrderPopup({
   const showPullRequestReview = isPullRequestReviewFooter(fixture.footer);
   const showSidebarNote = showPullRequestReview || isTaskResultFooter(fixture.footer);
   const unified = refinePopupShowsAutomations({ footerKind: viewFixture.footer.kind, sourceOnly });
-  const draftChrome = analysisDraftChrome({
+  const { footerModelSelect, stripAnalysis } = analysisDraftChrome({
     factory,
     organizationId,
     factoryId,
@@ -267,15 +267,14 @@ function AnalysisWorkOrderPopup({
     footerBusy: footerActions.busy,
     canDispatch: startAllowed,
     compact: analysisReviewCompact(showSidebarNote, viewFixture.footer.kind, sourceOnly),
-    modelSelect: draftChrome.footerModelSelect,
+    modelSelect: footerModelSelect,
     factory,
   });
-  const review = analysisPopupReview(reviewArgs);
-  const reviewActions = showPullRequestReview ? analysisPopupReview({ ...reviewArgs, actionsOnly: true }) : undefined;
-  const panelReview = unified ? analysisPopupReview({ ...reviewArgs, compact: "stacked" }) : undefined;
-  const stripAnalysis = draftChrome.stripAnalysis;
-  const descriptionReview = !unified && !showSidebarNote ? review : undefined;
-
+  const { reviewActions, panelReview, descriptionReview, sidebarNote } = analysisReviewPlacement(reviewArgs, {
+    unified,
+    showPullRequestReview,
+    showSidebarNote,
+  });
   return (
     <LiveHeaderSpendProvider>
       <SplitRunPopupTabs
@@ -293,7 +292,7 @@ function AnalysisWorkOrderPopup({
         backlogCustomRunsStatus={backlogCustomRunsStatus}
         footerActions={footerActions}
         resultFooter={descriptionReview}
-        sidebarNote={!unified && showSidebarNote ? review : undefined}
+        sidebarNote={sidebarNote}
         analysis={stripAnalysis}
         sourceOnly={sourceOnly}
         sessionLookupError={analysis.queryError?.message}
@@ -388,23 +387,21 @@ function analysisReviewArgs(args: {
   modelSelect?: ReactNode;
   factory?: FactoriesFactory;
 }) {
+  const { viewFixture, factory, ...reviewArgs } = args;
+  return { ...reviewArgs, fixture: viewFixture, confirmUnclearStart: factoryPlanningEnabled(factory) };
+}
+
+function analysisReviewPlacement(
+  reviewArgs: ReturnType<typeof analysisReviewArgs>,
+  placement: { unified: boolean; showPullRequestReview: boolean; showSidebarNote: boolean },
+) {
+  const { unified, showPullRequestReview, showSidebarNote } = placement;
+  const review = unified ? undefined : analysisPopupReview(reviewArgs);
   return {
-    fixture: args.viewFixture,
-    organizationId: args.organizationId,
-    factoryId: args.factoryId,
-    factoryKey: args.factoryKey,
-    orderId: args.orderId,
-    orderNumber: args.orderNumber,
-    pullRequests: args.pullRequests,
-    canUpdate: args.canUpdate,
-    draftStart: args.draftStart,
-    mutations: args.mutations,
-    isDispatching: args.isDispatching,
-    footerBusy: args.footerBusy,
-    canDispatch: args.canDispatch,
-    compact: args.compact,
-    modelSelect: args.modelSelect,
-    confirmUnclearStart: factoryPlanningEnabled(args.factory),
+    reviewActions: showPullRequestReview ? analysisPopupReview({ ...reviewArgs, actionsOnly: true }) : undefined,
+    panelReview: unified ? analysisPopupReview({ ...reviewArgs, compact: "stacked" }) : undefined,
+    descriptionReview: showSidebarNote ? undefined : review,
+    sidebarNote: showSidebarNote ? review : undefined,
   };
 }
 
