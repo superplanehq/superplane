@@ -63,6 +63,29 @@ describe("VelocityPage shell", () => {
     renderShell(FACTORY_WITH_SETUP_REPO);
     expect(velocityHookCalls.at(-1)?.repository).toBeUndefined();
   });
+
+  it("uses report repositories until an empty unfiltered response clears the selection", async () => {
+    resetState();
+    velocityHookState.data = populatedResponse({ repositories: ["acme/web"] });
+    velocityHookState.repositoryChoicesQuery = {};
+    const user = userEvent.setup();
+    renderShell(FACTORY_WITH_SETUP_REPO);
+
+    await user.click(screen.getByRole("combobox", { name: "Repository" }));
+    await user.click(screen.getByRole("option", { name: "acme/web" }));
+    expect(velocityHookCalls.at(-1)?.repository).toBe("acme/web");
+
+    velocityHookState.repositoryChoicesQuery = { data: { repositories: [] } };
+    await user.click(screen.getByRole("tab", { name: "14d" }));
+
+    const picker = screen.getByRole("combobox", { name: "Repository" });
+    expect(picker).toHaveTextContent("All repositories");
+    expect(velocityHookCalls.at(-1)?.repository).toBeUndefined();
+    await user.click(picker);
+    expect(screen.getByRole("option", { name: "All repositories" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "acme/web" })).not.toBeInTheDocument();
+  });
+
   it("sets the document title from the page and workspace name", () => {
     resetState();
     renderShell();
