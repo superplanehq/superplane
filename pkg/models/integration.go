@@ -409,6 +409,19 @@ func (a *Integration) PersistCallbackBeforeRedirect(tx *gorm.DB, assignedName *s
 	return a.updateActiveCallbackFields(tx, fields).Error
 }
 
+// SaveSyncIfCurrent prevents a sync snapshot from overwriting a later callback or update.
+func (a *Integration) SaveSyncIfCurrent(tx *gorm.DB) (bool, error) {
+	fields := a.callbackFields()
+	fields["configuration"] = a.Configuration
+	fields["installation_name"] = a.InstallationName
+	result := a.updateActiveCallbackFields(tx.Where("updated_at IS NOT DISTINCT FROM ?", a.UpdatedAt), fields)
+	return result.RowsAffected > 0, result.Error
+}
+
+func (a *Integration) DeleteSecret(tx *gorm.DB, name string) error {
+	return tx.Where("installation_id = ? AND name = ?", a.ID, name).Delete(&IntegrationSecret{}).Error
+}
+
 func (a *Integration) GetRequest(ID string) (*IntegrationRequest, error) {
 	var request IntegrationRequest
 
