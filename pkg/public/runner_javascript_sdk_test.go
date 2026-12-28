@@ -100,7 +100,8 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	// The executor consumes the runner's credential file; issuance has its own HTTP test.
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(runnerTokenFrom(environment)), 0600))
+	token := bindPublicationTask(t, r, runnerTokenFrom(environment), api.TaskPayload{Environment: environment})
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0600))
 	environment = append(environment, runner.TaskEnvironmentVariable{Name: "SUPERPLANE_RUNNER_TOKEN_FILE", Value: tokenFile})
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {

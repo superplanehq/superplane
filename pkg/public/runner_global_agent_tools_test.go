@@ -1,6 +1,7 @@
 package public
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -114,6 +115,42 @@ func TestRunnerChecks(t *testing.T) {
 	readOnly := runnerTokenWithScopes(t, token, runner.ScopeChecksRead)
 	rec = runnerRequest(t, server, http.MethodPost, readOnly, "/api/v1/runner/task/checks", `{"checks":[`+check("other")+`]}`)
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+func TestRunnerChecksUseTaskLogSecrets(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	legacyToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	const email, token = "runner@example.test", "fixture-bitbucket-token"
+	basic := base64.StdEncoding.EncodeToString([]byte(email + ":" + token))
+	const path = "/api/v1/runner/task/checks"
+	body := `{"checks":[{"key":"checkout","name":"Checkout","score":1,"max_score":1,"level":"positive","reason":"Basic ` + basic + `"}]}`
+	caller := bindPublicationTask(t, r, legacyToken, api.TaskPayload{
+		Files: []api.TaskFile{{Path: api.AttachmentManifestPath, Content: `{`}},
+	})
+	rec := runnerRequest(t, server, http.MethodPost, caller, path, body)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	db := database.DB(t.Context())
+	checks, err := order.ListChecks(db)
+	require.NoError(t, err)
+	assert.Empty(t, checks)
+
+	caller = bindPublicationTask(t, r, legacyToken, api.TaskPayload{Environment: []api.EnvironmentVariable{
+		{Name: "BITBUCKET_EMAIL", Value: email},
+		{Name: "BITBUCKET_TOKEN", Value: token},
+	}})
+	rec = runnerRequest(t, server, http.MethodPost, caller, path, strings.Replace(body, `"checkout"`, `"`+basic+`"`, 1))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.NotContains(t, rec.Body.String(), basic)
+	rec = runnerRequest(t, server, http.MethodPost, caller, path, body)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), basic)
+	checks, err = order.ListChecks(db)
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+	assert.Equal(t, "Basic [REDACTED]", checks[0].Summary)
 }
 
 func TestRunnerArtifactsByKey(t *testing.T) {
@@ -250,6 +287,38 @@ func TestRunnerPlanningRunPublishesToTheDraft(t *testing.T) {
 	assert.Equal(t, 3.0, published.GetScore())
 	assert.Equal(t, 5.0, published.GetMaxScore())
 	assert.Equal(t, factorypb.WorkOrderCheck_LEVEL_CAUTION, published.GetLevel())
+}
+
+func TestRunnerPlanningChecksFitAfterRedaction(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
+	token := bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, planningToken))
+	const path = "/api/v1/runner/task/checks"
+	name := "1 " + strings.Repeat("界", 84) + "."               // 255 bytes before redaction.
+	reason := "1 " + strings.Repeat("界", 986) + " 1 finishing" // 1,000 characters before redaction.
+	body := func(name, reason string) string {
+		return fmt.Sprintf(`{"checks":[{"key":"scope","name":%q,"score":1,"max_score":1,"level":"positive","reason":%q}]}`, name, reason)
+	}
+	const longCredential = "fixture-provider-credential "
+	for _, oversized := range []string{
+		body(longCredential+strings.Repeat("a", 256-len(longCredential)), "Valid reason"),
+		body("Valid name", longCredential+strings.Repeat("a", 1001-len(longCredential))),
+	} {
+		rec := runnerRequest(t, server, http.MethodPost, token, path, oversized)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	rec := runnerRequest(t, server, http.MethodPost, token, path, body(name, reason))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	db := database.DB(t.Context())
+	require.NotNil(t, session.DraftWorkOrderID)
+	draft, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
+	require.NoError(t, err)
+	checks, err := draft.ListChecks(db)
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+	assert.Equal(t, "[REDACTED] "+strings.Repeat("界", 81), checks[0].Name)
+	assert.Equal(t, "[REDACTED] "+strings.Repeat("界", 986), checks[0].Summary)
 }
 
 func runnerTokenWithScopes(t *testing.T, token string, scopes ...runner.RunnerToolScope) string {
