@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -49,8 +48,9 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		return nil, err
 	}
 	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
-		skipSubscriptions: personalStatusHidden,
-		skipProviderKeys:  !canReadIntegrations,
+		skipSubscriptions:              personalStatusHidden,
+		includeSubscriptionConnections: true,
+		skipProviderKeys:               !canReadIntegrations,
 	})
 	if err != nil {
 		return nil, err
@@ -66,7 +66,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		return nil, blocker
 	}
 
-	connections, err := c.subscriptionConnections(db, personalStatusHidden)
+	connections, err := c.subscriptionStatuses(db, setup.subscriptions, personalStatusHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -189,38 +189,30 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	}
 }
 
-type memberSubscriptionConnections struct{ codex, claude, cursor string }
+type memberSubscriptionStatuses struct{ codex, claude, cursor string }
 
-func (c *workspaceSetupCaller) subscriptionConnections(db *gorm.DB, personalStatusHidden bool) (memberSubscriptionConnections, error) {
+func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, connections workspaceSubscriptionConnections, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
 	if !c.user.IsHuman() {
-		return memberSubscriptionConnections{sourceNotApplicable, sourceNotApplicable, sourceNotApplicable}, nil
+		return memberSubscriptionStatuses{sourceNotApplicable, sourceNotApplicable, sourceNotApplicable}, nil
 	}
 	if personalStatusHidden {
-		return memberSubscriptionConnections{sourceUnknown, sourceUnknown, sourceUnknown}, nil
+		return memberSubscriptionStatuses{sourceUnknown, sourceUnknown, sourceUnknown}, nil
 	}
-	org, member, now := c.organization.ID, c.user.ID, time.Now()
-	connections := memberSubscriptionConnections{codex: sourceDisconnected, claude: sourceDisconnected}
-	codex, err := models.FindCodexConnection(db, org, member)
-	switch {
-	case err == nil:
-		connections.codex = subscriptionConnectionStatus(codex.Status, codex.HasUsableCredentials())
-	case !errors.Is(err, models.ErrCodexConnectionNotFound):
-		return connections, err
+	now := time.Now()
+	statuses := memberSubscriptionStatuses{codex: sourceDisconnected, claude: sourceDisconnected}
+	if codex := connections.codex; codex != nil {
+		statuses.codex = subscriptionConnectionStatus(codex.Status, codex.HasUsableCredentials())
 	}
-	claude, err := models.FindClaudeConnection(db, org, member)
-	switch {
-	case err == nil:
-		connections.claude = subscriptionConnectionStatus(claude.Status, claude.HasUsableToken(now))
-	case !errors.Is(err, models.ErrClaudeConnectionNotFound):
-		return connections, err
+	if claude := connections.claude; claude != nil {
+		statuses.claude = subscriptionConnectionStatus(claude.Status, claude.HasUsableToken(now))
 	}
-	cursor, err := models.FindCursorConnection(db, org, member)
+	cursor, err := models.FindCursorConnection(db, c.organization.ID, c.user.ID)
 	if err != nil {
-		return connections, err
+		return statuses, err
 	}
 	status := cursor.Status(now)
-	connections.cursor = subscriptionConnectionStatus(status, status == "ready")
-	return connections, nil
+	statuses.cursor = subscriptionConnectionStatus(status, status == "ready")
+	return statuses, nil
 }
 
 func subscriptionConnectionStatus(status string, usable bool) string {
