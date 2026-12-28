@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +33,8 @@ const (
 	PlanningConfidenceCheckName = "Confidence score"
 	PlanningScoreMax            = 5
 
-	// Rewinds keep a contiguous recent suffix. When history exceeds the hard
-	// limit, retain 80 percent so the next turn has room for new output.
+	// When history exceeds the hard limit, retain the current turn input and
+	// recent history within 80 percent of the limit to leave room for new output.
 	analysisRewindMessageCharacterLimit = 24_000
 	analysisRewindRetentionPercent      = 80
 	analysisRewindTruncationMarker      = "\n… middle omitted from this rewind …\n"
@@ -276,7 +277,7 @@ func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact fu
 	if markdown == "" {
 		return fmt.Errorf("%w: spec body is required", ErrFactoryPlanningSessionInvalid)
 	}
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -288,7 +289,21 @@ func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact fu
 		if err != nil {
 			return err
 		}
-		return upsertPlanningSpecArtifact(inner, order, redact(stored), s.CanvasRunID, nil)
+		if err := upsertPlanningSpecArtifact(inner, order, redact(stored), s.CanvasRunID, nil); err != nil {
+			return err
+		}
+		if s.TurnMessageID == nil {
+			return nil
+		}
+		return inner.Create(&PlanningSessionMessage{
+			ID:                 uuid.New(),
+			SessionID:          s.ID,
+			Role:               PlanningSessionMessageRolePlan,
+			Text:               "Published the plan.",
+			Delivered:          true,
+			InReplyToMessageID: s.TurnMessageID,
+			CreatedAt:          time.Now(),
+		}).Error
 	})
 }
 
@@ -502,6 +517,11 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 		}
 		messages = loaded
 	}
+	// A follow-up belongs to a later turn until the runner takes it from the queue.
+	messages = slices.DeleteFunc(slices.Clone(messages), func(message PlanningSessionMessage) bool {
+		return message.Role == PlanningSessionMessageRoleUser &&
+			(!message.Delivered || (session.WaitMessageID != nil && message.ID == *session.WaitMessageID))
+	})
 	artifacts, err := analysisContinuationArtifacts(tx, session)
 	if err != nil {
 		return "", err
@@ -509,7 +529,7 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 	if artifacts.spec == "" && artifacts.clarity.score == "" && artifacts.confidence.score == "" && artifacts.complexity.score == "" && artifacts.verifiability.score == "" && len(messages) == 0 {
 		return "", nil
 	}
-	window := analysisConversationWindow(messages, analysisRewindMessageCharacterLimit)
+	window := analysisConversationWindow(messages, analysisRewindMessageCharacterLimit, session.TurnMessageID)
 
 	var b strings.Builder
 	b.WriteString("Continue this SuperPlane analysis session. Do not greet as if the session is new. Follow the task prompt for tone, Clarity and Confidence rules, and specification shape. ")
@@ -529,7 +549,7 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 		if window.Omitted > 0 {
 			fmt.Fprintf(
 				&b,
-				"\n%d older messages are not in this rewind. The current specification and scores above contain the durable task state.\n",
+				"\n%d messages are not in this rewind. The current specification and scores above contain the durable task state.\n",
 				window.Omitted,
 			)
 		}
@@ -541,7 +561,7 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 	return b.String(), nil
 }
 
-func analysisConversationWindow(messages []PlanningSessionMessage, hardLimit int) analysisMessageWindow {
+func analysisConversationWindow(messages []PlanningSessionMessage, hardLimit int, turnID *uuid.UUID) analysisMessageWindow {
 	messages = filterPlanningRewindMessages(messages)
 	if len(messages) == 0 || hardLimit <= 0 {
 		return analysisMessageWindow{Omitted: len(messages)}
@@ -551,26 +571,44 @@ func analysisConversationWindow(messages []PlanningSessionMessage, hardLimit int
 	}
 
 	target := max(1, hardLimit*analysisRewindRetentionPercent/100)
+	turnIndex := -1
+	if turnID != nil {
+		turnIndex = slices.IndexFunc(messages, func(message PlanningSessionMessage) bool {
+			return message.Role == PlanningSessionMessageRoleUser && message.ID == *turnID
+		})
+	}
+	// A reply to the previous turn may be newer than the queued turn input.
+	if turnIndex >= 0 {
+		turn := &messages[turnIndex]
+		turn.Text = truncateAnalysisMessageForRewind(turn.Text, target-analysisMessageEnvelopeCharacters(*turn))
+		target -= analysisMessageContextCharacters(*turn)
+	}
+
 	selected := make([]PlanningSessionMessage, 0, len(messages))
 	used := 0
 	for index := len(messages) - 1; index >= 0; index-- {
 		message := messages[index]
+		if index == turnIndex {
+			selected = append(selected, message)
+			continue
+		}
 		cost := analysisMessageContextCharacters(message)
 		if used+cost <= target {
 			selected = append(selected, message)
 			used += cost
 			continue
 		}
-		if len(selected) == 0 {
+		if used == 0 && target > analysisMessageEnvelopeCharacters(message) {
 			message.Text = truncateAnalysisMessageForRewind(message.Text, target-analysisMessageEnvelopeCharacters(message))
 			selected = append(selected, message)
-			index--
 		}
-		reversePlanningMessages(selected)
-		return analysisMessageWindow{Messages: selected, Omitted: index + 1}
+		if turnIndex >= 0 && turnIndex < index {
+			selected = append(selected, messages[turnIndex])
+		}
+		break
 	}
 	reversePlanningMessages(selected)
-	return analysisMessageWindow{Messages: selected}
+	return analysisMessageWindow{Messages: selected, Omitted: len(messages) - len(selected)}
 }
 
 func filterPlanningRewindMessages(messages []PlanningSessionMessage) []PlanningSessionMessage {
@@ -894,6 +932,18 @@ func FindPlanningSessionByDraftWorkOrder(
 	tx *gorm.DB,
 	organizationID, factoryID, workOrderID uuid.UUID,
 ) (*FactoryPlanningSession, error) {
+	session, err := LookupPlanningSessionByDraftWorkOrder(tx, organizationID, factoryID, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if err := session.reloadMessages(tx); err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+// LookupPlanningSessionByDraftWorkOrder loads the session without its messages.
+func LookupPlanningSessionByDraftWorkOrder(tx *gorm.DB, organizationID, factoryID, workOrderID uuid.UUID) (*FactoryPlanningSession, error) {
 	if workOrderID == uuid.Nil {
 		return nil, ErrFactoryPlanningSessionNotFound
 	}
@@ -912,9 +962,6 @@ func FindPlanningSessionByDraftWorkOrder(
 		return nil, ErrFactoryPlanningSessionNotFound
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := session.reloadMessages(tx); err != nil {
 		return nil, err
 	}
 	return &session, nil

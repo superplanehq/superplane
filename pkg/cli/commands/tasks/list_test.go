@@ -19,7 +19,7 @@ import (
 func TestTaskListTruncatedMessage(t *testing.T) {
 	message := taskListTruncatedMessage()
 	assert.Contains(t, message, "first 100 matching tasks")
-	assert.Contains(t, message, "--user, --state, --result, or --unassigned")
+	assert.Contains(t, message, "--assignee")
 	assert.Contains(t, message, "--all")
 }
 
@@ -107,6 +107,37 @@ func TestTaskList_CompleteFirstPageHasNoHint(t *testing.T) {
 	assert.Equal(t, 1, server.requestCount)
 	assert.Contains(t, stdout.String(), "First")
 	assert.NotContains(t, stdout.String(), taskListTruncatedMessage())
+}
+
+func TestTaskListAssigneeMeUsesSignedInMember(t *testing.T) {
+	var meRequests, listRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/me":
+			meRequests++
+			_, _ = fmt.Fprintf(w, `{"user":{"id":%q,"organizationId":"org"}}`, taskTestUUID)
+		case taskTestPath + "/orders":
+			listRequests++
+			assert.Equal(t, taskTestUUID, r.URL.Query().Get("assigneeId"))
+			assert.Empty(t, r.URL.Query().Get("userId"))
+			_, _ = fmt.Fprint(w, `{"orders":[{"id":"owned","currentStage":"Verify"}]}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	output, err := runTaskJSON(t, server.URL, "list", "--assignee", "me")
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"id":"owned","currentStage":"Verify"}]`, string(output))
+	for _, conflict := range [][]string{{"--user", taskTestUUID}, {"--unassigned"}} {
+		output, err := runTaskJSON(t, server.URL, append([]string{"list", "--assignee", "me"}, conflict...)...)
+		require.Error(t, err)
+		assert.Empty(t, output)
+	}
+	assert.Equal(t, 1, meRequests)
+	assert.Equal(t, 1, listRequests)
 }
 
 type taskListServer struct {

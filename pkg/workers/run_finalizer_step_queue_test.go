@@ -510,6 +510,7 @@ func Test__StepQueue_InvalidNextStagePreservesCompletionAndAllowsCorrection(t *t
 		ID: "agent", Type: models.NodeTypeComponent, Ref: models.NodeRef{Component: &models.ComponentRef{Name: "runnerCodex"}},
 		Configuration: map[string]any{"credentials": map[string]any{"source": "subscription"}, "model": "stage-model"},
 	})
+	version.Edges = append(version.Edges, models.Edge{SourceID: fixture.line.Steps[1].Entrypoint, TargetID: "agent", Channel: "default"})
 	require.NoError(t, db.Save(version).Error)
 	dispatch, first := fixture.dispatchLine(t, order)
 	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "other-model"}}, time.Now()))

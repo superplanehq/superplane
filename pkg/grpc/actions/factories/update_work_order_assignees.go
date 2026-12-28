@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -12,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
 
@@ -53,6 +55,7 @@ func UpdateWorkOrderAssignees(
 		return nil, factoryErrorToStatus(err, "failed to update work order assignees")
 	}
 
+	var planningEvents []models.CanvasEvent
 	err = tx.Transaction(func(tx *gorm.DB) error {
 		factory, err := models.FindFactory(tx, orgID, factoryID)
 		if err != nil {
@@ -69,11 +72,19 @@ func UpdateWorkOrderAssignees(
 			return err
 		}
 
-		return updateInteractiveWorkOrderAssignees(tx, factory, order, assigneeIDs, updatedBy)
+		if err := updateInteractiveWorkOrderAssignees(tx, factory, order, assigneeIDs, updatedBy); err != nil {
+			return err
+		}
+		if len(assigneeIDs) != 1 || !factory.OnboardingConfigValue().CodexSubscription {
+			return nil
+		}
+		planningEvents, err = scheduleInitialBacklogRefinement(tx, factory, order)
+		return err
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update work order assignees")
 	}
+	workersctx.PublishWorkOrderCreatedEvents(orgID, planningEvents)
 
 	if err := messages.PublishFactoryWorkOrderUpdated(
 		factoryID.String(),
@@ -101,4 +112,26 @@ func UpdateWorkOrderAssignees(
 	return &pb.UpdateWorkOrderAssigneesResponse{
 		Order: serialized,
 	}, nil
+}
+
+func scheduleInitialBacklogRefinement(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder) ([]models.CanvasEvent, error) {
+	if !factory.PlanningEnabled || order.State != models.FactoryWorkOrderStateDraft || order.PendingHandOff != nil {
+		return nil, nil
+	}
+	_, err := models.LookupPlanningSessionByDraftWorkOrder(tx, factory.OrganizationID, factory.ID, order.ID)
+	if err == nil {
+		return nil, nil
+	}
+	if !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
+		return nil, err
+	}
+	backlogIDs, err := backlogRefinementCanvases(tx, factory)
+	if err != nil || len(backlogIDs) != 1 {
+		return nil, err
+	}
+	run, err := order.LatestBacklogRefinementRun(tx, backlogIDs)
+	if err != nil || run != nil {
+		return nil, err
+	}
+	return workersctx.CreateWorkOrderEventsOnCanvas(tx, factory, order, backlogIDs[0])
 }

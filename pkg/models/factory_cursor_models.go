@@ -327,7 +327,7 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 	hasSkippedCursorRunner := false
 	for i := range steps {
 		step := &steps[i]
-		nodes := specs[step.AppID].Nodes
+		nodes := specs[step.AppID].NodesFromEntrypoint(step.Entrypoint)
 		if i < first {
 			// The model picker uses the whole line, even when Start skips earlier steps.
 			step.SkippedCursorRunner = slices.ContainsFunc(nodes, func(node Node) bool {

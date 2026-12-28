@@ -17,6 +17,7 @@ export function factoryLineRunnerModelsQueryKey(
   factoryId: string,
   lineName: string,
   context: TaskModelCatalogContext = {},
+  implementHandoff = false,
 ) {
   return [
     "factories",
@@ -27,6 +28,7 @@ export function factoryLineRunnerModelsQueryKey(
     context.orderId ?? "",
     context.ownerId ?? "",
     context.memberId ?? "",
+    ...(implementHandoff ? ["implement"] : []),
   ] as const;
 }
 
@@ -35,7 +37,11 @@ export function useFactoryLineRunnerModels(
   factoryId: string | undefined,
   lineName: string | undefined,
   enabled = true,
-  { orderId, initialOwnerIds }: { orderId?: string; initialOwnerIds?: string[] } = {},
+  {
+    orderId,
+    initialOwnerIds,
+    implementHandoff,
+  }: { orderId?: string; initialOwnerIds?: string[]; implementHandoff?: boolean } = {},
 ) {
   const context = useTaskModelCatalogContext(organizationId, factoryId, orderId, initialOwnerIds);
   const org = organizationId ?? "";
@@ -43,7 +49,7 @@ export function useFactoryLineRunnerModels(
   const line = lineName?.trim() ?? "";
 
   return useQuery({
-    queryKey: factoryLineRunnerModelsQueryKey(org, factory, line, context),
+    queryKey: factoryLineRunnerModelsQueryKey(org, factory, line, context, implementHandoff),
     queryFn: async (): Promise<FactoryLineRunnerModels> => {
       const response = await factoriesListFactoryLineRunnerModels(
         withOrganizationHeader({

@@ -273,7 +273,13 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, session.RecordAgentMessage(db, "I found the retry seam in billing/retry.go."))
-	require.NoError(t, session.SendUserMessage(db, "Keep the existing retry helper.", uuid.Nil))
+	const followUp = "Keep the existing retry helper."
+	messageID, err := session.StoreUserMessage(db, followUp, userID)
+	require.NoError(t, err)
+	history, err := ListPlanningSessionMessages(db, session.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, history)
+	assert.Equal(t, messageID, history[len(history)-1].ID)
 
 	text, err := AnalysisContinuationText(db, session)
 	require.NoError(t, err)
@@ -295,12 +301,23 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	assert.Contains(t, text, "Current Clarity: 4/5\nOne decision is still open.")
 	assert.Contains(t, text, "Current Confidence: 3/5\nThis issue is a mixed fit for an agent.")
 	assert.Contains(t, text, "I found the retry seam in billing/retry.go.")
-	assert.Contains(t, text, "Keep the existing retry helper.")
-	assert.Equal(t, 1, strings.Count(text, "Keep the existing retry helper."))
+	assert.NotContains(t, text, followUp)
+
+	require.NoError(t, session.BeginWait(db))
+	waiting, err := FindPlanningSessionByRun(db, run.ID)
+	require.NoError(t, err)
+	text, err = AnalysisContinuationText(db, waiting)
+	require.NoError(t, err)
+	assert.NotContains(t, text, followUp)
+	wait, err := session.ConsumeWait(db)
+	require.NoError(t, err)
+	require.NotNil(t, wait.MessageID)
+	assert.Equal(t, messageID, *wait.MessageID)
 
 	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: true, Confidence: false}))
 	text, err = AnalysisContinuationText(db, session)
 	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(text, followUp))
 	assert.Contains(t, text, "Publish scores and any updated spec in one call")
 	assert.Contains(t, text, "When every required score is 3, publish each required score on that plan turn")
 	assert.NotContains(t, text, "Publish the Clarity score when the plan changes")
@@ -318,7 +335,7 @@ func TestAnalysisConversationWindowKeepsRecentMessagesWithHeadroom(t *testing.T)
 		analysisMessageContextCharacters(messages[2]) +
 		analysisMessageContextCharacters(messages[3]) + 1
 
-	window := analysisConversationWindow(messages, hardLimit)
+	window := analysisConversationWindow(messages, hardLimit, nil)
 
 	require.NotEmpty(t, window.Messages)
 	assert.Equal(t, messages[len(messages)-len(window.Messages):], window.Messages)
@@ -332,7 +349,7 @@ func TestAnalysisConversationWindowKeepsAllStoredMessagesWhenTheyFit(t *testing.
 		{Role: PlanningSessionMessageRoleAgent, Text: "second"},
 	}
 
-	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages))
+	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages), nil)
 
 	assert.Equal(t, messages, window.Messages)
 	assert.Zero(t, window.Omitted)
@@ -342,12 +359,34 @@ func TestAnalysisConversationWindowTruncatesOnlyTheRewindCopyOfAnOversizedLatest
 	message := PlanningSessionMessage{Role: PlanningSessionMessageRoleUser, Text: strings.Repeat("context ", 100)}
 	messages := []PlanningSessionMessage{message}
 
-	window := analysisConversationWindow(messages, 120)
+	window := analysisConversationWindow(messages, 120, nil)
 
 	require.Len(t, window.Messages, 1)
 	assert.Contains(t, window.Messages[0].Text, analysisRewindTruncationMarker)
 	assert.Equal(t, message.Text, messages[0].Text)
 	assert.LessOrEqual(t, analysisMessagesContextCharacters(window.Messages), 120)
+}
+
+func TestAnalysisContinuationTextKeepsSelectedTurnWhenLaterReplyFillsWindow(t *testing.T) {
+	turnID := uuid.New()
+	const selected = "Focus on the refund handler."
+	const queued = "Then check the invoice handler."
+	previousReply := strings.Repeat("Earlier reply. ", analysisRewindMessageCharacterLimit/10)
+	session := &FactoryPlanningSession{
+		TurnMessageID: &turnID,
+		Messages: []PlanningSessionMessage{
+			{ID: turnID, Role: PlanningSessionMessageRoleUser, Text: selected, Delivered: true},
+			{Role: PlanningSessionMessageRoleAgent, Text: previousReply, Delivered: true},
+			{ID: uuid.New(), Role: PlanningSessionMessageRoleUser, Text: queued},
+		},
+	}
+
+	rewind, err := AnalysisContinuationText(nil, session)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(rewind, selected))
+	assert.Contains(t, rewind, "Earlier reply.")
+	assert.NotContains(t, rewind, strings.TrimSpace(previousReply))
+	assert.NotContains(t, rewind, queued)
 }
 
 func TestAnalysisContinuationTextBoundsRewindWithoutDeletingHistory(t *testing.T) {
@@ -369,7 +408,10 @@ func TestAnalysisContinuationTextBoundsRewindWithoutDeletingHistory(t *testing.T
 	for index := range 30 {
 		message := fmt.Sprintf("message-%02d %s", index, strings.Repeat("context ", 300))
 		if index%2 == 0 {
+			require.NoError(t, session.BeginWait(db))
 			require.NoError(t, session.SendUserMessage(db, message, uuid.Nil))
+			_, err := session.ConsumeWait(db)
+			require.NoError(t, err)
 			continue
 		}
 		require.NoError(t, session.RecordAgentMessage(db, message))
@@ -382,7 +424,7 @@ func TestAnalysisContinuationTextBoundsRewindWithoutDeletingHistory(t *testing.T
 	require.NoError(t, err)
 	assert.NotContains(t, rewind, "message-00")
 	assert.Contains(t, rewind, "message-29")
-	assert.Contains(t, rewind, "older messages are not in this rewind")
+	assert.Contains(t, rewind, "messages are not in this rewind")
 
 	historyAfterRewind, err := ListPlanningSessionMessages(db, session.ID)
 	require.NoError(t, err)
@@ -523,7 +565,7 @@ func TestAnalysisConversationWindowSkipsPlanBanners(t *testing.T) {
 		{Role: PlanningSessionMessageRoleAgent, Text: "I updated the plan."},
 	}
 
-	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages))
+	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages), nil)
 
 	assert.Equal(t, []PlanningSessionMessage{messages[0], messages[2]}, window.Messages)
 	assert.Zero(t, window.Omitted)

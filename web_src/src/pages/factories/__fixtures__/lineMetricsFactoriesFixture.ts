@@ -86,7 +86,7 @@ function withWaitingPrReview(order: FactoriesWorkOrder): FactoriesWorkOrder {
     lineDispatches: [
       {
         ...dispatch,
-        result: "RESULT_UNKNOWN",
+        result: "RESULT_PASSED",
         stepExecutions: [
           ...(dispatch.stepExecutions ?? []).map((execution) =>
             execution.step === "Implement" ? { ...execution, result: "RESULT_PASSED" as const } : execution,

@@ -29,12 +29,17 @@ type lineThinkingRunners struct {
 
 func loadLineThinkingRunners(tx *gorm.DB, steps []models.FactoryLineStep) (lineThinkingRunners, error) {
 	var runners lineThinkingRunners
-	seen := make(map[uuid.UUID]bool)
+	type entrypoint struct {
+		appID  uuid.UUID
+		nodeID string
+	}
+	seen := make(map[entrypoint]bool)
 	for _, step := range steps {
-		if step.AppID == uuid.Nil || seen[step.AppID] {
+		entry := entrypoint{step.AppID, step.Entrypoint}
+		if step.AppID == uuid.Nil || seen[entry] {
 			continue
 		}
-		seen[step.AppID] = true
+		seen[entry] = true
 		canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(tx, step.AppID)
 		if err != nil {
 			return lineThinkingRunners{}, err
@@ -43,9 +48,10 @@ func loadLineThinkingRunners(tx *gorm.DB, steps []models.FactoryLineStep) (lineT
 		if err != nil {
 			return lineThinkingRunners{}, err
 		}
-		for _, node := range version.Nodes {
+		spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
+		for _, node := range spec.NodesFromEntrypoint(step.Entrypoint) {
 			component := node.ComponentName()
-			if !models.IsAgentRunnerComponent(component) {
+			if !models.IsAgentRunnerComponent(component) || models.IsScriptOnlyRunner(component, node.Configuration) {
 				continue
 			}
 			credentials, _ := node.Configuration["credentials"].(map[string]any)
