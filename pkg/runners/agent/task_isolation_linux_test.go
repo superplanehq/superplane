@@ -63,6 +63,19 @@ func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
 	}
 }
 
+func TestTaskMemoryLimitRejectsReadsOutsideCgroupRoot(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "runner")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "memory.max"), []byte("1073741824\n"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "memory.max"), filepath.Join(parent, "memory.max")))
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "memory.current"), []byte("0\n"), 0o600))
+
+	_, err := taskMemoryLimit(parent, root, 512<<20, 1024<<20)
+	require.Error(t, err)
+}
+
 func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
 	for _, tc := range []struct {
 		name, localEvents, message string

@@ -55,10 +55,21 @@ type memoryAncestor struct {
 }
 
 func limitedMemoryAncestors(parent, root string) ([]memoryAncestor, error) {
+	cgroups, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer cgroups.Close()
+	dir, err := filepath.Rel(root, parent)
+	if err != nil {
+		return nil, err
+	}
+
 	var ancestors []memoryAncestor
-	for dir := parent; ; dir = filepath.Dir(dir) {
-		value, err := os.ReadFile(filepath.Join(dir, "memory.max")) // #nosec G304 -- kernel cgroup path.
-		if dir == root && errors.Is(err, os.ErrNotExist) {
+	for ; ; dir = filepath.Dir(dir) {
+		name := filepath.Join(dir, "memory.max")
+		value, err := cgroups.ReadFile(name)
+		if dir == "." && errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		if err != nil {
@@ -67,11 +78,11 @@ func limitedMemoryAncestors(parent, root string) ([]memoryAncestor, error) {
 		if limit := strings.TrimSpace(string(value)); limit != "max" {
 			n, err := strconv.ParseUint(limit, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("parse %s: %w", filepath.Join(dir, "memory.max"), err)
+				return nil, fmt.Errorf("parse %s: %w", filepath.Join(root, name), err)
 			}
-			ancestors = append(ancestors, memoryAncestor{dir, n})
+			ancestors = append(ancestors, memoryAncestor{filepath.Join(root, dir), n})
 		}
-		if dir == root {
+		if dir == "." {
 			break
 		}
 	}
