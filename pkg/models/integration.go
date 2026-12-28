@@ -93,6 +93,17 @@ type IntegrationSecret struct {
 	UpdatedAt      *time.Time
 }
 
+// IntegrationConnectionVersion contains connection state and version timestamps.
+// A checked integration has one row per secret, or one row with a nil SecretID.
+type IntegrationConnectionVersion struct {
+	ID              uuid.UUID
+	AppName         string
+	State           string
+	UpdatedAt       *time.Time
+	SecretID        *uuid.UUID
+	SecretUpdatedAt *time.Time
+}
+
 func (a *IntegrationSecret) TableName() string {
 	return "app_installation_secrets"
 }
@@ -136,6 +147,19 @@ func ListIntegrations(db *gorm.DB, orgID uuid.UUID) ([]Integration, error) {
 		return nil, err
 	}
 	return integrations, nil
+}
+
+func ListIntegrationConnectionVersions(tx *gorm.DB, orgID uuid.UUID, apps []string, checkedKeys []uuid.UUID) ([]IntegrationConnectionVersion, error) {
+	columns := "app_installations.id, app_installations.app_name, app_installations.state, app_installations.updated_at"
+	query := tx.Model(&Integration{}).
+		Where("app_installations.organization_id = ? AND app_installations.app_name IN ?", orgID, apps)
+	if len(checkedKeys) > 0 {
+		columns += ", secrets.id AS secret_id, secrets.updated_at AS secret_updated_at"
+		query = query.Joins("LEFT JOIN app_installation_secrets AS secrets ON secrets.installation_id = app_installations.id AND app_installations.id IN ?", checkedKeys)
+	}
+	var versions []IntegrationConnectionVersion
+	err := query.Select(columns).Find(&versions).Error
+	return versions, err
 }
 
 // ListIntegrationsPage returns one page of connections for an organization.
