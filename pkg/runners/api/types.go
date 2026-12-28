@@ -4,9 +4,30 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/superplanehq/superplane/pkg/runners/models"
 )
+
+const RunnerTokenRotationCapability = "runner_token_rotation_v1"
+const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
+const RunnerWholeLogLinesCapability = "runner_whole_log_lines_v1"
+const RefinementEnvironmentCapability = "refinement_environment_v2"
+const CodexRefinementCapability = "codex_subscription_refinement_v1"
+const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
+const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
+const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"
+const CursorSubscriptionPath = "/runner/v1/cursor-subscription"
+const CursorSubscriptionProxyEnvironment = "SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY"
+const CursorSubscriptionCapability = "cursor_subscription_proxy_v1"
+
+type RunnerAccessToken struct {
+	Token                   string    `json:"token"`
+	CursorSubscriptionToken string    `json:"cursor_subscription_token,omitempty"`
+	ClaudeSubscriptionToken string    `json:"claude_subscription_token,omitempty"`
+	ExpiresAt               time.Time `json:"expires_at"`
+	ExecutionDeadline       time.Time `json:"execution_deadline"`
+}
 
 const (
 	DefaultExecutionTimeoutSeconds       = 3600
@@ -65,23 +86,34 @@ func NormalizeLogUploadPolicy(policy *LogUploadPolicy) LogUploadPolicy {
 	return normalized
 }
 
+const (
+	CodexSubscriptionTokenEnvironment = "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN"
+	CodexRefreshTokenURLEnvironment   = "CODEX_REFRESH_TOKEN_URL_OVERRIDE"
+)
+
 // TaskPayload is the encrypted task specification delivered through the v1
 // runner WebSocket.
 type TaskPayload struct {
-	ID                      string                `json:"id"`
-	RunMode                 string                `json:"run_mode,omitempty"`
-	Script                  string                `json:"script,omitempty"`
-	MessageChain            json.RawMessage       `json:"message_chain,omitempty"`
-	Command                 []string              `json:"command,omitempty"`
-	Commands                models.CommandList    `json:"commands,omitempty"`
-	SetupCommands           []string              `json:"setup_commands,omitempty"`
-	Environment             []EnvironmentVariable `json:"environment,omitempty"`
-	Files                   []TaskFile            `json:"files,omitempty"`
-	ExecutionMode           string                `json:"execution_mode"`
-	DockerImage             string                `json:"docker_image,omitempty"`
-	ExecutionTimeoutSeconds *int                  `json:"execution_timeout_seconds,omitempty"`
-	WebhookPayloadSizeLimit int                   `json:"webhook_payload_size_limit,omitempty"`
-	LogUploadPolicy         *LogUploadPolicy      `json:"log_upload_policy,omitempty"`
+	ID            string                `json:"id"`
+	RunMode       string                `json:"run_mode,omitempty"`
+	Script        string                `json:"script,omitempty"`
+	MessageChain  json.RawMessage       `json:"message_chain,omitempty"`
+	Command       []string              `json:"command,omitempty"`
+	Commands      models.CommandList    `json:"commands,omitempty"`
+	SetupCommands []string              `json:"setup_commands,omitempty"`
+	Environment   []EnvironmentVariable `json:"environment,omitempty"`
+	// Authorization is server-authored scope metadata, never a bearer credential.
+	Authorization           json.RawMessage  `json:"authorization,omitempty"`
+	IsolateRefinementEnv    bool             `json:"isolate_refinement_env,omitempty"`
+	ClaudeSubscription      bool             `json:"claude_subscription,omitempty"`
+	CursorSubscription      bool             `json:"cursor_subscription,omitempty"`
+	CredentialDirectory     string           `json:"-"`
+	Files                   []TaskFile       `json:"files,omitempty"`
+	ExecutionMode           string           `json:"execution_mode"`
+	DockerImage             string           `json:"docker_image,omitempty"`
+	ExecutionTimeoutSeconds *int             `json:"execution_timeout_seconds,omitempty"`
+	WebhookPayloadSizeLimit int              `json:"webhook_payload_size_limit,omitempty"`
+	LogUploadPolicy         *LogUploadPolicy `json:"log_upload_policy,omitempty"`
 }
 
 func RunModeForTask(task *TaskPayload) models.RunMode {

@@ -33,11 +33,11 @@ func (c *GetDailyUsageData) Label() string {
 }
 
 func (c *GetDailyUsageData) Description() string {
-	return "Fetches daily team usage metrics from Cursor's Admin API."
+	return "Fetches daily team usage metrics from the Cursor Admin API."
 }
 
 func (c *GetDailyUsageData) Documentation() string {
-	return `The Get Daily Usage Data component fetches team usage metrics from Cursor's Admin API.
+	return `The Get Daily Usage Data component fetches team usage metrics from the Cursor Admin API.
 
 ## Use Cases
 
@@ -47,7 +47,7 @@ func (c *GetDailyUsageData) Documentation() string {
 
 ## How It Works
 
-1. Fetches usage data for the specified date range from Cursor's Admin API
+1. Fetches usage data for the specified date range from the Cursor Admin API
 2. Returns detailed metrics per user including lines added/deleted, requests, and model usage
 
 ## Configuration
@@ -189,7 +189,7 @@ func (c *GetDailyUsageData) Execute(ctx core.ExecutionContext) error {
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create cursor client: %w", err)
+		return fmt.Errorf("failed to create Cursor client: %w", err)
 	}
 
 	if client.AdminKey == "" {

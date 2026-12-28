@@ -19,7 +19,7 @@ describe("workspaceMCPClientConfig", () => {
     expect(workspaceMCPServerURL("https://app.example.com/")).toBe("https://app.example.com/mcp");
   });
 
-  it("builds a Cursor mcp.json snippet", () => {
+  it("builds a Grok Build mcp.json snippet", () => {
     expect(workspaceMCPCursorConfig(ORIGIN)).toBe(
       JSON.stringify({ mcpServers: { superplane: { url: URL } } }, null, 2),
     );

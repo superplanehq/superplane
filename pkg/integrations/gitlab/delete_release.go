@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -152,48 +151,48 @@ func (c *DeleteRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *DeleteRelease) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.release", c.perform)
+}
+
+func (c *DeleteRelease) perform(ctx core.ActionCallContext) (any, error) {
 	var config DeleteReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if config.ReleaseStrategy == ReleaseStrategySpecific && config.TagName == "" {
-		return errors.New("tag name is required")
+		return nil, invalidGitLabInput("tag name is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	tagName, err := resolveReleaseTagName(client, config.Project, config.ReleaseStrategy, config.TagName)
+	tagName, err := resolveReleaseTagName(ctx.Context, client, config.Project, config.ReleaseStrategy, config.TagName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	release, err := client.DeleteRelease(context.Background(), config.Project, tagName)
+	release, err := client.DeleteRelease(ctx.Context, config.Project, tagName)
 	if err != nil {
-		return fmt.Errorf("failed to delete release: %w", err)
+		return nil, fmt.Errorf("failed to delete release: %w", err)
 	}
 
 	output, err := releaseWithTagDeletionStatus(release)
 	if err != nil {
-		return fmt.Errorf("failed to encode release: %w", err)
+		return nil, fmt.Errorf("failed to encode release: %w", err)
 	}
 
 	if config.DeleteTag {
-		if err := client.DeleteTag(context.Background(), config.Project, tagName); err != nil {
-			ctx.Logger.Warnf("Release deleted successfully, but failed to delete tag %s: %v", tagName, err)
-		} else {
+		if err := client.DeleteTag(ctx.Context, config.Project, tagName); err == nil {
 			output["tag_deleted"] = true
+		} else if ctx.Logger != nil {
+			ctx.Logger.Warn("Release deleted, but GitLab did not confirm tag deletion")
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.release",
-		[]any{output},
-	)
+	return output, nil
 }
 
 // releaseWithTagDeletionStatus flattens a release into a map with tag_deleted defaulted to false, so the field can be added without dropping any of GitLab's own release fields.

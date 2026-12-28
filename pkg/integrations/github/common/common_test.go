@@ -16,6 +16,59 @@ import (
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
 )
 
+func TestFindRepositoryInScopeUsesExactEnterpriseLookup(t *testing.T) {
+	integration := mocks.IntegrationContextForNewSetupFlow()
+	integration.CurrentProperties[PropertyHost] = "acme.ghe.com"
+	integration.CurrentProperties[PropertyOwner] = "acme"
+	integration.CurrentProperties[PropertyOwnerType] = OwnerTypeOrganization
+	httpCtx := &contexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
+		"/repos/ACME/api": {mocks.GitHubResponse(http.StatusOK, `{"id":42,"full_name":"acme/api","default_branch":"main"}`)},
+	}}
+	client, err := NewClient(integration, httpCtx)
+	require.NoError(t, err)
+	repository, err := client.FindRepositoryInScope(t.Context(), "ACME/api")
+	require.NoError(t, err)
+	require.EqualValues(t, 42, repository.GetID())
+
+	repository, err = client.FindRepositoryInScope(t.Context(), "other/api")
+	require.NoError(t, err)
+	require.Nil(t, repository)
+	require.Len(t, httpCtx.Requests, 1)
+}
+
+func TestFindRepositoryInScopeChecksGitHubAppGrants(t *testing.T) {
+	key := testPrivateKeyPEM(t)
+	host, err := ParseHost("acme.ghe.com")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name           string
+		installationID int64
+		grantedRepoIDs []int64
+		allowed        bool
+	}{
+		{name: "installed repository", installationID: 67890, allowed: true},
+		{name: "different installation", installationID: 12},
+		{name: "outside the workspace grants", installationID: 67890, grantedRepoIDs: []int64{17}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpCtx := &contexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
+				"/repos/acme/api/installation":           {mocks.GitHubResponse(http.StatusOK, fmt.Sprintf(`{"id":%d}`, tc.installationID))},
+				"/app/installations/67890/access_tokens": {mocks.GitHubResponse(http.StatusCreated, fmt.Sprintf(`{"token":"test-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339)))},
+				"/repos/acme/api":                        {mocks.GitHubResponse(http.StatusOK, `{"id":42,"full_name":"acme/api"}`)},
+			}}
+			client, err := newAppClient(httpCtx, host, "acme", OwnerTypeOrganization, 12345, 67890, key, tc.grantedRepoIDs)
+			require.NoError(t, err)
+			repository, err := client.FindRepositoryInScope(t.Context(), "acme/api")
+			require.NoError(t, err)
+			if tc.allowed {
+				require.EqualValues(t, 42, repository.GetID())
+			} else {
+				require.Nil(t, repository)
+			}
+		})
+	}
+}
+
 func Test__EnsureRepoInMetadata__NewSetupFlow(t *testing.T) {
 	t.Run("repository is required", func(t *testing.T) {
 		integrationCtx := mocks.IntegrationContextForNewSetupFlow()

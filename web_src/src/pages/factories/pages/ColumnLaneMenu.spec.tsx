@@ -29,7 +29,11 @@ describe("ColumnLaneMenu", () => {
     expect(onDeleteStage).toHaveBeenCalledTimes(1);
   });
 
-  it("offers colour swatches and applies a selection", async () => {
+  it.each([
+    ["Mint", "lime"],
+    ["Teal", "teal"],
+    ["Purple", "purple"],
+  ])("applies the %s swatch selection", async (label, color) => {
     const onColorChange = vi.fn();
     const user = userEvent.setup();
 
@@ -46,11 +50,8 @@ describe("ColumnLaneMenu", () => {
     );
 
     await user.click(screen.getByTestId("lines-backlog-menu"));
-    expect(screen.getByText("Set color")).toBeInTheDocument();
-    expect(screen.getByTestId("lines-backlog-menu-color-lime")).toHaveAttribute("aria-label", "Mint");
-
-    await user.click(screen.getByTestId("lines-backlog-menu-color-lime"));
-    expect(onColorChange).toHaveBeenCalledWith("lime");
+    await user.click(screen.getByRole("option", { name: label, selected: false }));
+    expect(onColorChange).toHaveBeenCalledWith(color);
   });
 
   it("removes the colour when requested", async () => {

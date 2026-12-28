@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
@@ -8,12 +9,13 @@ import { JiraIntakeSetupDialog } from "./JiraIntakeSetupDialog";
 import { JIRA_INTAKE_SETUP_COPY } from "./jiraIntakeSetupCopy";
 
 export function JiraIntakeSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const layout = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(layout.factory);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const model = resolveJiraIntakeSetupModel(layout, canAct("factories", "update"), lineId);
+  const model = resolveJiraIntakeSetupModel(layout, canAct("factories", "update") && !configurationReadOnly, lineId);
 
   usePageTitle(model.titleParts);
 

@@ -7,13 +7,24 @@ import (
 )
 
 func Test__Get(t *testing.T) {
-	t.Run("factory as code is available and disabled by default", func(t *testing.T) {
+	t.Run("workspace metrics requires organization opt-in", func(t *testing.T) {
+		f, ok := Get("factory_metrics")
+		assert.True(t, ok)
+		assert.False(t, f.Hidden)
+		assert.False(t, IsReleased(f.ID))
+	})
+
+	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
+		assert.True(t, IsReleased("factory_stage_runs"))
+	})
+
+	t.Run("factory as code is released", func(t *testing.T) {
 		f, ok := Get("factory-as-code")
 		assert.True(t, ok)
 		assert.False(t, Exists("automations-as-code"))
 		assert.False(t, Exists("factory_as_code"))
 		assert.False(t, f.Hidden)
-		assert.False(t, IsReleased(f.ID))
+		assert.True(t, IsReleased(f.ID))
 	})
 
 	t.Run("model status is visible and unreleased", func(t *testing.T) {
@@ -33,6 +44,11 @@ func Test__Get(t *testing.T) {
 
 	t.Run("retired Productive intake flag is absent", func(t *testing.T) {
 		_, ok := Get("factory_productive_intake")
+		assert.False(t, ok)
+	})
+
+	t.Run("retired webhook intake flag is absent", func(t *testing.T) {
+		_, ok := Get("factory_webhook_intake")
 		assert.False(t, ok)
 	})
 
@@ -95,7 +111,7 @@ func Test__Get(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, FeatureSuperPlaneMCPServer, f.ID)
 		assert.Equal(t, "MCP Server", f.Label)
-		assert.Equal(t, "Allow Cursor and other MCP clients to connect to workspaces in this organization", f.Description)
+		assert.Equal(t, "Allow Grok Build and other MCP clients to connect to workspaces in this organization", f.Description)
 		assert.True(t, IsReleased(FeatureSuperPlaneMCPServer))
 	})
 
@@ -184,6 +200,9 @@ func Test__Exists(t *testing.T) {
 	assert.True(t, Exists(FeatureWorkspaceSkills))
 	assert.True(t, Exists(FeatureFactoryPullRequestMerge))
 	assert.True(t, Exists(FeatureSuperPlaneMCPServer))
+	assert.True(t, Exists(FeatureFactoryTaskLabels))
+	assert.False(t, IsReleased(FeatureFactoryTaskLabels))
+	assert.False(t, IsHidden(FeatureFactoryTaskLabels))
 	assert.True(t, Exists(FeatureFactoryStepActions))
 	assert.False(t, IsReleased(FeatureFactoryStepActions))
 	assert.False(t, Exists("mobile_factory_board"))

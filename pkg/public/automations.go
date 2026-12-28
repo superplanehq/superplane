@@ -46,9 +46,10 @@ func (s *Server) registerAutomationRoutes(authenticate mux.MiddlewareFunc, autho
 }
 
 type automationWriteRequest struct {
-	FactoryID string `json:"factory_id"`
-	Stage     string `json:"stage"`
-	YAML      string `json:"yaml"`
+	FactoryID        string `json:"factory_id"`
+	Stage            string `json:"stage"`
+	YAML             string `json:"yaml"`
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 }
 
 func serveAutomation(w http.ResponseWriter, r *http.Request, route authorization.HTTPRoute, service automations.Service) {
@@ -103,7 +104,7 @@ func serveAutomation(w http.ResponseWriter, r *http.Request, route authorization
 			writeAutomationError(w, r, grpcerrors.InvalidArgument(nil, "Omit factory_id and stage when you update an automation."))
 			return
 		}
-		result, err := service.Update(ctx, orgID, id, actor, input.YAML)
+		result, err := service.Update(ctx, orgID, id, actor, input.YAML, input.ExpectedRevision)
 		writeAutomationResponse(w, r, http.StatusOK, result, err)
 		return
 	}

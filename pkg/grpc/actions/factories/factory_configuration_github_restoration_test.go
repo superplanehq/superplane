@@ -24,7 +24,6 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
-	"google.golang.org/protobuf/proto"
 )
 
 // Restore a UI-created intake using existing hosted grants. The real GitHub
@@ -78,21 +77,15 @@ func TestFactoryConfigurationRestoresHostedGitHubIntake(t *testing.T) {
 	require.NoError(t, err)
 	before := configurationResourceCounts(t)
 	client.tokenGrants = nil
-	ungranted := proto.Clone(bundle).(*pb.FactoryConfigurationBundle)
-	editConfigurationManifest(t, ungranted, func(m *factoryConfigurationManifest) {
-		for i := range m.Stages {
-			for j := range m.Stages[i].Automations {
-				automation := &m.Stages[i].Automations[j]
-				if automation.Uses == "@superplane/intake/github-issues" {
-					automation.Binding.ResourceID = "acme/ungranted"
-				}
-			}
-		}
-	})
-	denied := f.plan(t, ungranted)
+	ungranted := "acme/ungranted"
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{BacklogRepository: &ungranted}))
+	denied := f.plan(t, bundle)
 	require.Len(t, denied.Diagnostics, 1, "restoration must use an existing repository grant")
-	require.Contains(t, denied.Diagnostics[0].Field, "binding.resource_id")
+	require.Contains(t, denied.Diagnostics[0].Field, ".uses")
+	require.Contains(t, denied.Diagnostics[0].Message, "unavailable to this connection")
 	require.Empty(t, denied.BaseStateToken)
+	backlog := "acme/backlog"
+	require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{BacklogRepository: &backlog}))
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Len(t, plan.Changes, 1)

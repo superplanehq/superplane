@@ -17,6 +17,8 @@ export function FirstRunHostScreen({
   selectedHost,
   githubEnterpriseSelected = false,
   githubEnterpriseLicensed = false,
+  hideGitHubEnterprise = false,
+  loading = false,
   chrome,
   sphere,
   onChooseHost,
@@ -24,12 +26,14 @@ export function FirstRunHostScreen({
   selectedHost: VcsHostId | null;
   githubEnterpriseSelected?: boolean;
   githubEnterpriseLicensed?: boolean;
+  hideGitHubEnterprise?: boolean;
+  loading?: boolean;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onChooseHost: (host: FirstRunHostChoice) => void;
 }) {
   const options: FirstRunHostOption[] = [...VCS_OPTIONS];
-  options.splice(1, 0, GITHUB_ENTERPRISE_VCS_OPTION);
+  if (!hideGitHubEnterprise) options.splice(1, 0, GITHUB_ENTERPRISE_VCS_OPTION);
 
   return (
     <FirstRunShell testId="first-run-host" chrome={chrome} sphere={sphere} visual="preview">
@@ -38,30 +42,32 @@ export function FirstRunHostScreen({
       </FirstRunHeading>
 
       <div className="mt-8 space-y-3">
-        {options.map((option) => (
-          <div key={option.id} data-testid={`first-run-host-${option.id}`}>
-            <ConnectOptionRow
-              icon={<IntegrationChoiceIcon name={option.id === "github-enterprise" ? "github" : option.id} />}
-              title={option.label}
-              detail={
-                option.id === "github-enterprise" && !githubEnterpriseLicensed
-                  ? copy.githubEnterpriseRequiresLicense
-                  : option.detail
-              }
-              selected={
-                option.id === "github-enterprise"
-                  ? githubEnterpriseSelected
-                  : selectedHost === option.id && !githubEnterpriseSelected
-              }
-              soon={option.soon}
-              disabled={option.id === "github-enterprise" && !githubEnterpriseLicensed}
-              badge={
-                option.id === "github-enterprise" && !githubEnterpriseLicensed ? copy.githubEnterpriseBadge : undefined
-              }
-              onSelect={() => onChooseHost(option.id)}
-            />
-          </div>
-        ))}
+        {loading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {copy.loading}
+          </p>
+        ) : (
+          options.map((option) => {
+            const isEnterprise = option.id === "github-enterprise";
+            const requiresLicense = isEnterprise && !githubEnterpriseLicensed;
+            return (
+              <div key={option.id} data-testid={`first-run-host-${option.id}`}>
+                <ConnectOptionRow
+                  icon={<IntegrationChoiceIcon name={option.id === "github-enterprise" ? "github" : option.id} />}
+                  title={option.label}
+                  detail={requiresLicense ? copy.githubEnterpriseRequiresLicense : option.detail}
+                  selected={
+                    isEnterprise ? githubEnterpriseSelected : selectedHost === option.id && !githubEnterpriseSelected
+                  }
+                  soon={option.soon}
+                  disabled={requiresLicense}
+                  badge={requiresLicense ? copy.githubEnterpriseBadge : undefined}
+                  onSelect={() => onChooseHost(option.id)}
+                />
+              </div>
+            );
+          })
+        )}
       </div>
     </FirstRunShell>
   );

@@ -229,6 +229,35 @@ func Test_NodeConfigurationBuilder_AppFunction(t *testing.T) {
 	})
 }
 
+func Test_NodeConfigurationBuilder_WorkspaceAutomationURLs(t *testing.T) {
+	t.Setenv("BASE_URL", "https://superplane.example")
+	r := support.Setup(t)
+	defer r.Close()
+
+	db := database.DB(t.Context())
+	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "WK")
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "trigger",
+		Type:   models.NodeTypeTrigger,
+		Ref:    datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "start"}}),
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+	root := support.EmitCanvasEventForNodeWithData(t, canvas.ID, "trigger", "default", nil, map[string]any{})
+	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, root)
+	require.NoError(t, err)
+
+	builder := NewNodeConfigurationBuilder(db, canvas.ID).WithRootEvent(&root.ID)
+	result, err := builder.Build(map[string]any{
+		"appURL": "{{ app().url }}",
+		"runURL": "{{ run().url }}",
+	})
+	require.NoError(t, err)
+	appURL := fmt.Sprintf("https://superplane.example/%s/workspaces/wk-%s/automations/%s", canvas.OrganizationID, workspace.URLID, canvas.ID)
+	assert.Equal(t, appURL, result["appURL"])
+	assert.Equal(t, appURL+"?run="+run.ID.String(), result["runURL"])
+}
+
 func Test_NodeConfigurationBuilder_WorkspaceFunction(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -757,7 +786,11 @@ func Test_NodeConfigurationBuilder_OrderSpecReadsStoredArtifact(t *testing.T) {
 
 	spec, err := builder.ResolveExpression(`task().spec`)
 	require.NoError(t, err)
-	assert.Equal(t, "# Retry refunds\n\n## Executive summary\n\nStop double charges.", spec)
+	assert.Empty(t, spec)
+	artifacts, err := builder.ResolveExpression(`task().artifacts`)
+	require.NoError(t, err)
+	assert.NotContains(t, fmt.Sprint(artifacts), "Stop double charges.")
+	require.NoError(t, order.StorePlanningSpec(database.Conn(), "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", r.User))
 
 	_, err = order.CreateArtifact(database.Conn(), models.FactoryWorkOrderArtifactParams{
 		Type: models.FactoryWorkOrderArtifactTypeMarkdown,

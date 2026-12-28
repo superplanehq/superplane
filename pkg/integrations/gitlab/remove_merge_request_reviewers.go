@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -146,33 +145,29 @@ func (c *RemoveMergeRequestReviewers) Setup(ctx core.SetupContext) error {
 }
 
 func (c *RemoveMergeRequestReviewers) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequest", c.perform)
+}
+
+func (c *RemoveMergeRequestReviewers) perform(ctx core.ActionCallContext) (any, error) {
 	var config RemoveMergeRequestReviewersConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	mergeRequest, err := client.GetMergeRequest(context.Background(), config.Project, config.MergeRequestIID)
+	mergeRequest, err := client.GetMergeRequest(ctx.Context, config.Project, config.MergeRequestIID)
 	if err != nil {
-		return fmt.Errorf("failed to get merge request: %w", err)
+		return nil, err
 	}
 
 	reviewerIDs := removeReviewerIDs(reviewerIDsOf(mergeRequest), parseUserIDs(config.Reviewers))
 
-	updated, err := client.UpdateMergeRequestReviewers(context.Background(), config.Project, config.MergeRequestIID, reviewerIDs)
-	if err != nil {
-		return fmt.Errorf("failed to remove merge request reviewers: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequest",
-		[]any{updated},
-	)
+	updated, err := client.UpdateMergeRequestReviewers(ctx.Context, config.Project, config.MergeRequestIID, reviewerIDs)
+	return describeGitLabResult(updated, err, "remove merge request reviewers")
 }
 
 func (c *RemoveMergeRequestReviewers) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

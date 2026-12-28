@@ -1908,6 +1908,29 @@ func TestAdminDeleteAccount(t *testing.T) {
 		assert.Equal(t, "admin", events[0].Properties["deletion_source"])
 	})
 
+	t.Run("preserves the account while checkout is pending", func(t *testing.T) {
+		db := database.DB(t.Context())
+		target, err := models.CreateAccount("Checkout Owner", "checkout-owner@example.com")
+		require.NoError(t, err)
+		org, err := models.CreateOrganization(support.RandomName("org"), "")
+		require.NoError(t, err)
+		require.NoError(t, models.SetOrganizationCreatedByAccount(db, org.ID, target.ID))
+		owner, err := models.CreateUserInTransaction(db, org.ID, target.ID, target.Email, target.Name)
+		require.NoError(t, err)
+		require.NoError(t, models.SetUserIsOwner(db, owner.ID, true))
+		useAccountDeletionPolar(t, func(http.ResponseWriter, string) { t.Error("checkout is still being created") })
+		_, claimed, err := billingmodels.ClaimOrganizationBillingCheckout(db, org.ID, "team", "prod_team", new(3))
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		response := execRequest(server, requestParams{method: "DELETE", path: "/admin/api/accounts/" + target.ID.String(), authCookie: token})
+		require.Equal(t, http.StatusConflict, response.Code)
+		_, err = models.FindAccountByID(target.ID.String())
+		require.NoError(t, err)
+		_, err = models.FindOrganizationByID(org.ID.String())
+		require.NoError(t, err)
+	})
+
 	t.Run("keeps organizations that have another owner", func(t *testing.T) {
 		target := support.CreateUser(t, r, r.Organization.ID)
 
@@ -1983,6 +2006,7 @@ func TestAdminListInstallationAdmins(t *testing.T) {
 		{"all accounts", "search=Filter%20Admin", 3, []string{first.ID.String(), second.ID.String()}},
 		{"admins only", "search=Filter%20Admin&installation_admin=true", 2, []string{first.ID.String(), second.ID.String()}},
 		{"filtered pagination", "search=Filter%20Admin&installation_admin=true&limit=1&offset=1", 2, []string{second.ID.String()}},
+		{"account link", "search=" + first.ID.String(), 1, []string{first.ID.String()}},
 		{"email search", "search=filter-b%40example.com&installation_admin=true", 1, []string{second.ID.String()}},
 		{"no matches", "search=filter-regular%40example.com&installation_admin=true", 0, nil},
 	} {

@@ -145,6 +145,13 @@ func Test__FactoryResourceCleaner__HardDeletesFactoryDomain(t *testing.T) {
 	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	run := createRunForRootEvent(t, rootEvent)
 
+	const purpose = "review_assignment"
+	require.NoError(t, models.SaveFactoryAssignmentRotation(db, factory.ID, purpose, []uuid.UUID{r.User}))
+	pinnedRun, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "trigger", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	assignment := models.FactoryRunAssignment{RunID: pinnedRun.ID, Purpose: purpose, FactoryID: factory.ID, OwnerUserID: r.User}
+	require.NoError(t, assignment.Create(db))
+
 	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, factory.ID, order.ID, line.ID, line.Name, nil)
 
 	now := time.Now()
@@ -197,6 +204,11 @@ func Test__FactoryResourceCleaner__HardDeletesFactoryDomain(t *testing.T) {
 	var factoryCount int64
 	require.NoError(t, db.Unscoped().Model(&models.Factory{}).Where("id = ?", factory.ID).Count(&factoryCount).Error)
 	assert.Equal(t, int64(0), factoryCount)
+
+	_, err = models.FindFactoryAssignmentRotation(db, factory.ID, purpose)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = models.FindFactoryRunAssignment(db, pinnedRun.ID, purpose)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 	var orderCount int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrder{}).Where("factory_id = ?", factory.ID).Count(&orderCount).Error)
@@ -501,34 +513,24 @@ func Test__FactoryResourceCleaner__LargeFactoryStaysWithinBudget(t *testing.T) {
 	require.NoError(t, factory.SoftDelete(db))
 
 	const limit = 500
-	start := time.Now()
-	var deleted int64
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		var complete bool
-		var cleanErr error
-		deleted, complete, cleanErr = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
-		require.NoError(t, cleanErr)
-		assert.False(t, complete)
-		assert.LessOrEqual(t, deleted, int64(limit))
-		assert.Greater(t, deleted, int64(0))
-		return nil
-	}))
-	// A 500-row delete can take several seconds on a loaded CI runner.
-	assert.Less(t, time.Since(start), 10*time.Second, "single budgeted tick should stay fast on large factory")
-
-	start = time.Now()
-	for {
-		var complete bool
+	// The fixture contains only the factory, its orders, and their events.
+	// Every incomplete tick must delete at least one row.
+	totalRows := int64(1 + len(orders) + len(events))
+	var totalDeleted int64
+	var complete bool
+	for !complete && totalDeleted < totalRows {
+		var deleted int64
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-			_, complete, err = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
-			return err
+			var cleanErr error
+			deleted, complete, cleanErr = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
+			return cleanErr
 		}))
-		if complete {
-			break
-		}
-		require.Less(t, time.Since(start), 30*time.Second, "large factory cleanup should finish across ticks quickly")
+		require.Positive(t, deleted, "each cleanup tick must make progress")
+		require.LessOrEqual(t, deleted, int64(limit), "each cleanup tick must respect the row budget")
+		totalDeleted += deleted
 	}
-	assert.Less(t, time.Since(start), 30*time.Second)
+	require.True(t, complete, "cleanup must finish after deleting the fixture rows")
+	assert.Equal(t, totalRows, totalDeleted)
 
 	var remainingOrders int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrder{}).Where("factory_id = ?", factory.ID).Count(&remainingOrders).Error)

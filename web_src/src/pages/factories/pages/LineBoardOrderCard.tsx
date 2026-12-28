@@ -1,11 +1,9 @@
 import type { FactoriesWorkOrderCheckScore, FactoriesWorkOrderSummary } from "@/api-client";
+import { Button } from "@/components/ui/button";
 import { useRevealAfterPending } from "@/hooks/useRevealAfterPending";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/ui/skeleton";
-import { useContext, useMemo, type ComponentProps, type ReactNode, type Ref } from "react";
-import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
-import { eligibleTaskAutomations } from "../lib/customAutomationEligibility";
-import { CustomAutomationRunAction } from "./CustomAutomationRunAction";
+import { useMemo, type ComponentProps, type ReactNode, type Ref } from "react";
 
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import {
@@ -42,6 +40,7 @@ export function LineBoardColumnCardList({
   testId,
   onScroll,
   children,
+  onRetryFromStart,
   ref,
 }: {
   pending: boolean;
@@ -49,6 +48,7 @@ export function LineBoardColumnCardList({
   testId?: string;
   onScroll?: (element: HTMLElement) => void;
   children: ReactNode;
+  onRetryFromStart?: () => void;
   ref?: Ref<HTMLUListElement>;
 }) {
   const reveal = useRevealAfterPending(pending);
@@ -71,6 +71,13 @@ export function LineBoardColumnCardList({
             </li>
           ))
         : children}
+      {!pending && onRetryFromStart && (
+        <li className="flex justify-center p-2">
+          <Button type="button" variant="outline" size="sm" onClick={onRetryFromStart}>
+            Load more tasks
+          </Button>
+        </li>
+      )}
     </ul>
   );
 }
@@ -122,8 +129,6 @@ export function LineBoardWorkOrderCard({
   showMergeConfidence?: boolean;
 }) {
   const { factory } = useFactoriesLayout();
-  const { automations, canUpdate } = useContext(LineBoardAutomationContext);
-  const eligibleAutomations = canUpdate ? eligibleTaskAutomations(automations, order) : [];
   const entry = useMemo(() => buildWorkOrderListEntry(order, factory), [factory, order]);
   const showConfidence = boardCardLoadsConfidenceChecks(entry.displayStatus);
   const session = order.planningSession;
@@ -134,24 +139,14 @@ export function LineBoardWorkOrderCard({
   });
 
   return (
-    <div>
-      <WorkOrderCard
-        {...workOrderCardContext}
-        entry={entry}
-        {...scores}
-        hasAgentQuestion={showConfidence && planningSessionHasPendingSurvey(session)}
-        creditLabel={creditLabel}
-        onOpen={onOpen}
-      />
-      {order.id && workOrderCardContext.factoryId && eligibleAutomations.length > 0 ? (
-        <CustomAutomationRunAction
-          organizationId={workOrderCardContext.organizationId}
-          factoryId={workOrderCardContext.factoryId}
-          workOrderId={order.id}
-          automations={eligibleAutomations}
-        />
-      ) : null}
-    </div>
+    <WorkOrderCard
+      {...workOrderCardContext}
+      entry={entry}
+      {...scores}
+      hasAgentQuestion={showConfidence && planningSessionHasPendingSurvey(session)}
+      creditLabel={creditLabel}
+      onOpen={onOpen}
+    />
   );
 }
 

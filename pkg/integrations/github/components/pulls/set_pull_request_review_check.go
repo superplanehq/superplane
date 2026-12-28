@@ -24,6 +24,7 @@ type SetPullRequestReviewCheck struct{}
 
 type reviewCheckConfiguration struct {
 	CheckRun                   bool               `json:"checkRun,omitempty" mapstructure:"-"`
+	FollowStep                 string             `json:"followStep,omitempty" mapstructure:"followStep"`
 	ActivationNodeID           string             `json:"activationNodeId,omitempty" mapstructure:"activationNodeId"`
 	Enabled                    *bool              `json:"enabled,omitempty" mapstructure:"enabled"`
 	Repository                 string             `json:"repository" mapstructure:"repository"`
@@ -55,10 +56,16 @@ type reviewRequestActivity struct {
 }
 
 type verifiedReviewActivity struct {
-	ID       int64            `json:"id"`
-	Reviewer ReviewerIdentity `json:"reviewer"`
-	SHA      string           `json:"sha"`
-	State    string           `json:"state"`
+	ID          int64            `json:"id"`
+	Reviewer    ReviewerIdentity `json:"reviewer"`
+	SHA         string           `json:"sha"`
+	State       string           `json:"state"`
+	SubmittedAt time.Time        `json:"submittedAt,omitzero"`
+}
+
+type reviewVerification struct {
+	Result string `json:"result"`
+	Reason string `json:"reason"`
 }
 
 type reviewCheckState struct {
@@ -71,6 +78,7 @@ type reviewCheckState struct {
 	SHA             string                   `json:"sha"`
 	State           string                   `json:"state"`
 	Description     string                   `json:"description"`
+	Verification    *reviewVerification      `json:"verification,omitempty"`
 	Delivered       string                   `json:"delivered,omitempty"`
 	Delivery        *reviewCheckDelivery     `json:"delivery,omitempty"`
 	Error           string                   `json:"error,omitempty"`
@@ -331,6 +339,9 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 	if status == "superseded" {
 		return emitReviewCheck(ctx.ExecutionState, status, nil, &reviewCheckState{Configuration: config})
 	}
+	if config.followsFeedbackStep() {
+		return emitReviewCheck(ctx.ExecutionState, "registered", nil, &reviewCheckState{Configuration: config})
+	}
 	if config.Phase == "pending_selection" {
 		return emitReviewCheck(ctx.ExecutionState, "registered", nil, nil)
 	}
@@ -416,7 +427,7 @@ func (*SetPullRequestReviewCheck) Cleanup(ctx core.SetupContext) error {
 	return releaseReviewChecks(store, uuid.MustParse(ctx.WorkflowID), ctx.NodeID)
 }
 func (*SetPullRequestReviewCheck) ExampleOutput() map[string]any {
-	return map[string]any{"type": "github.pullRequestReviewCheck", "timestamp": "2026-11-13T09:00:00Z", "data": map[string]any{"status": "applied", "state": "pending", "sha": "abc", "phase": "required_reviewers", "context": "team/review", "generation": 2, "activationGeneration": 1, "sourceRunId": "source-run-id", "attemptRootEventId": "attempt-root-event-id"}}
+	return map[string]any{"type": "github.pullRequestReviewCheck", "timestamp": "2026-11-13T09:00:00Z", "data": map[string]any{"status": "applied", "state": "pending", "phase": "required_reviewers", "sha": "abc", "context": "team/review", "generation": 2, "activationGeneration": 1, "sourceRunId": "source-run-id", "attemptRootEventId": "attempt-root-event-id", "verification": map[string]any{"result": "pending", "reason": "Waiting for one qualifying human approval"}}}
 }
 
 func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
@@ -424,11 +435,11 @@ func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
 	if err != nil {
 		return c, err
 	}
-	if c.State != "" || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
+	if c.State != "" || c.followsFeedbackStep() || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
 		return c, fmt.Errorf("invalid review check phase")
 	}
 	if c.Phase == "required_reviewers" {
-		if err := validateDesiredReviewers(c.Reviewers); err != nil {
+		if err := ValidateDesiredReviewers(c.Reviewers); err != nil {
 			return c, err
 		}
 		if _, err := uuid.Parse(c.ReviewerRequestExecutionID); err != nil {
@@ -443,7 +454,10 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 	if err := mapstructure.Decode(raw, &c); err != nil {
 		return c, err
 	}
-	c.Repository, c.Context, c.AssessedSHA = strings.TrimSpace(c.Repository), strings.ToLower(strings.TrimSpace(c.Context)), strings.TrimSpace(c.AssessedSHA)
+	c.Repository, c.Context, c.AssessedSHA = strings.TrimSpace(c.Repository), strings.TrimSpace(c.Context), strings.TrimSpace(c.AssessedSHA)
+	if !c.followsFeedbackStep() {
+		c.Context = strings.ToLower(c.Context)
+	}
 	number, err := parsePullNumber(c.PullNumber)
 	if err != nil {
 		return c, err
@@ -455,14 +469,14 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 	if c.ActivationGeneration < 1 {
 		return c, fmt.Errorf("activation generation must be positive")
 	}
-	if c.Repository == "" || c.Context == "" || c.AssessedSHA == "" || strings.TrimSpace(c.Reason) == "" {
+	if c.Repository == "" || c.Context == "" || (c.AssessedSHA == "" && !c.followsFeedbackStep()) || strings.TrimSpace(c.Reason) == "" {
 		return c, fmt.Errorf("repository, assessed SHA, context, and reason are required")
 	}
 	return c, nil
 }
 func (c reviewCheckConfiguration) key() string {
 	number, _ := parsePullNumber(c.PullNumber)
-	return fmt.Sprintf("%s%s/%d/%s", reviewCheckPrefix, strings.ToLower(c.Repository), number, c.Context)
+	return fmt.Sprintf("%s%s/%d/%s", reviewCheckPrefix, strings.ToLower(c.Repository), number, strings.ToLower(c.Context))
 }
 func optionalPublicationID(raw string) (uuid.UUID, error) {
 	if raw == "" {
@@ -534,6 +548,9 @@ func emitReviewCheck(execution core.ExecutionStateContext, status string, record
 			out["checkRunId"] = state.CheckRun.ID
 		}
 		out["state"], out["sha"], out["phase"], out["context"] = state.State, state.SHA, state.Configuration.Phase, state.Configuration.Context
+		if state.Configuration.State == "" && state.Verification != nil {
+			out["verification"] = map[string]any{"result": state.Verification.Result, "reason": state.Verification.Reason}
+		}
 	}
 	payloadType := "github.pullRequestReviewCheck"
 	if state != nil && state.Configuration.State != "" {

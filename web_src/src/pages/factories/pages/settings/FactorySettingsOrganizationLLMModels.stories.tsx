@@ -4,9 +4,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { FactoriesCodexUsageLimit, FactoriesFactoryCodexConnection } from "@/api-client";
 import { PermissionsContext } from "@/contexts/permissionsContextState";
 import { usePermissions } from "@/contexts/usePermissions";
-import { FEATURE_ORGANIZATION_BYOK } from "@/lib/experimentalFeatures";
+import { FEATURE_CURSOR, FEATURE_ORGANIZATION_BYOK } from "@/lib/experimentalFeatures";
 
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
+import { ORGANIZATION_USERS, STORYBOOK_ME_USER_ID, daysFromNow, minutesAgo } from "../../__fixtures__/factoryPageIds";
 import {
   defaultFactoriesFixture,
   PRIMARY_FACTORY_KEY,
@@ -153,6 +154,52 @@ export const AllConnected: Story = {
   name: "Provider switching",
   render: () => renderFixture(fixture("byok", { byokConnectedProviders: ["anthropic", "openai", "openrouter"] })),
 };
+export const CursorSubscription: Story = {
+  name: "Grok Build subscription",
+  render: () => renderCursorSubscription(true),
+};
+
+export const CursorSubscriptionDisconnectedAdmin: Story = {
+  name: "Grok Build subscription with a disconnected admin",
+  render: () => renderCursorSubscription(false),
+};
+
+function renderCursorSubscription(viewerConnected: boolean) {
+  const cursorUsage = { grokModelsUsedPercent: 25, otherModelsUsedPercent: 10, planPeriodEnd: daysFromNow(12) };
+  const connectedMembers = ORGANIZATION_USERS.filter(({ id }) => viewerConnected || id !== STORYBOOK_ME_USER_ID);
+  const state = fixture("subscription", {
+    cursorConnection: { status: viewerConnected ? "ready" : "disconnected", available: true },
+    workspaceCursorCatalogIds: ["auto", "composer-2"],
+    cursorUsage,
+    cursorMembers: connectedMembers.map(({ id, name, email }, index) => ({
+      userId: id,
+      displayName: name,
+      email,
+      ...(index < 3 && {
+        ...cursorUsage,
+        grokModelsUsedPercent: 25 * (index + 1),
+        observedAt: minutesAgo(index + 1),
+      }),
+    })),
+  });
+  state.factories = state.factories.map((factory) => ({
+    ...factory,
+    onboarding: {
+      ...factory.onboarding,
+      agentHarness: "AGENT_HARNESS_CURSOR",
+      subscriptionProvider: "cursor",
+      codexDefaultOwnerId: viewerConnected ? STORYBOOK_ME_USER_ID : connectedMembers[0]?.id,
+    },
+  }));
+  return (
+    <FactoriesHarness
+      pathSuffix={modelsPath}
+      experimentalFeatures={[...features, FEATURE_CURSOR]}
+      factoriesFixture={state}
+    />
+  );
+}
+
 export const Subscription: Story = {
   render: () =>
     renderFixture(fixture("subscription", { workspaceModelPolicies: policy("subscription", "openai", ["gpt-5.4"]) })),
@@ -273,6 +320,20 @@ export const UnavailableSubscriptionModels: Story = {
         ]),
       }),
     ),
+};
+export const RoundRobin: Story = {
+  render: () => {
+    const state = fixture("subscription");
+    state.factories = state.factories.map((factory) => ({
+      ...factory,
+      onboarding: {
+        ...factory.onboarding,
+        codexAssignmentMode: "round_robin",
+        codexAssignmentMemberIds: ["ada", "grace", "disconnected-member"],
+      },
+    }));
+    return renderFixture(state);
+  },
 };
 export const NoConnectedMembers: Story = {
   render: () => renderFixture(fixture("subscription", { codexMembers: [] })),

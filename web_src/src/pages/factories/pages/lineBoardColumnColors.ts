@@ -40,9 +40,9 @@ export const LINE_BOARD_COLUMN_COLORS: LineBoardColumnColor[] = [
   {
     id: "teal",
     label: "Teal",
-    className: "bg-teal-300 dark:bg-teal-800",
-    laneClassName: "bg-teal-100 dark:bg-teal-950/40",
-    borderClassName: "border-teal-400 dark:border-teal-800/45",
+    className: "line-board-color-teal line-board-column-vivid bg-[var(--board-column-vivid)]",
+    laneClassName: "line-board-color-teal line-board-column-soft bg-[var(--board-column-soft)]",
+    borderClassName: "line-board-color-teal line-board-column-bordered border-[var(--board-column-border)]",
   },
   {
     id: "sky",
@@ -54,9 +54,9 @@ export const LINE_BOARD_COLUMN_COLORS: LineBoardColumnColor[] = [
   {
     id: "purple",
     label: "Purple",
-    className: "bg-violet-300 dark:bg-violet-800",
-    laneClassName: "bg-violet-100 dark:bg-violet-950/40",
-    borderClassName: "border-violet-400 dark:border-violet-800/45",
+    className: "line-board-color-purple line-board-column-vivid bg-[var(--board-column-vivid)]",
+    laneClassName: "line-board-color-purple line-board-column-soft bg-[var(--board-column-soft)]",
+    borderClassName: "line-board-color-purple line-board-column-bordered border-[var(--board-column-border)]",
   },
   {
     id: "slate",

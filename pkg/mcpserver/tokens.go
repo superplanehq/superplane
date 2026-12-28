@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,15 +14,18 @@ import (
 
 const AccessTokenTTL = time.Hour
 const ConsentTTL = 10 * time.Minute
+const mcpCredentialsVersionClaim = "mcp_credentials_version"
 
 type AccessClaims struct {
-	UserID     uuid.UUID
-	OrgID      uuid.UUID
-	FactoryID  uuid.UUID
-	FactoryIDs []uuid.UUID
-	ClientID   string
-	Resource   string
-	Scopes     []string
+	MCPCredentialsVersion int64
+	PasswordVersion       string
+	UserID                uuid.UUID
+	OrgID                 uuid.UUID
+	FactoryID             uuid.UUID
+	FactoryIDs            []uuid.UUID
+	ClientID              string
+	Resource              string
+	Scopes                []string
 }
 
 func (c AccessClaims) WorkspaceIDs() []uuid.UUID {
@@ -56,7 +60,7 @@ func MintAccessToken(signer *jwt.Signer, claims AccessClaims, ttl time.Duration)
 	if ttl <= 0 {
 		ttl = AccessTokenTTL
 	}
-	return signer.GenerateWithClaims(ttl, map[string]string{
+	values := map[string]string{
 		"purpose":     AccessTokenPurpose,
 		"sub":         claims.UserID.String(),
 		"org_id":      claims.OrgID.String(),
@@ -65,7 +69,14 @@ func MintAccessToken(signer *jwt.Signer, claims AccessClaims, ttl time.Duration)
 		"client_id":   clientID,
 		"aud":         resource,
 		"scope":       strings.Join(normalizeScopes(claims.Scopes), " "),
-	})
+	}
+	if claims.PasswordVersion != "" {
+		values["password_version"] = claims.PasswordVersion
+	}
+	if claims.MCPCredentialsVersion != 0 {
+		values[mcpCredentialsVersionClaim] = strconv.FormatInt(claims.MCPCredentialsVersion, 10)
+	}
+	return signer.GenerateWithClaims(ttl, values)
 }
 
 func ParseAccessToken(signer *jwt.Signer, token, resource string) (*AccessClaims, error) {
@@ -105,14 +116,34 @@ func ParseAccessToken(signer *jwt.Signer, token, resource string) (*AccessClaims
 		return nil, fmt.Errorf("invalid client_id")
 	}
 	scope, _ := claims["scope"].(string)
+	version := ""
+	if raw, present := claims["password_version"]; present {
+		var ok bool
+		version, ok = raw.(string)
+		if !ok || version == "" {
+			return nil, fmt.Errorf("invalid password version")
+		}
+		if version != "never" {
+			parsed, err := time.Parse("2006-01-02T15:04:05.000000Z", version)
+			if err != nil || parsed.Format("2006-01-02T15:04:05.000000Z") != version {
+				return nil, fmt.Errorf("invalid password version")
+			}
+		}
+	}
+	mcpVersion, err := parseMCPCredentialsVersion(claims)
+	if err != nil {
+		return nil, err
+	}
 	return &AccessClaims{
-		UserID:     userID,
-		OrgID:      orgID,
-		FactoryID:  factoryIDs[0],
-		FactoryIDs: factoryIDs,
-		ClientID:   clientID,
-		Resource:   audience,
-		Scopes:     strings.Fields(scope),
+		MCPCredentialsVersion: mcpVersion,
+		PasswordVersion:       version,
+		UserID:                userID,
+		OrgID:                 orgID,
+		FactoryID:             factoryIDs[0],
+		FactoryIDs:            factoryIDs,
+		ClientID:              clientID,
+		Resource:              audience,
+		Scopes:                strings.Fields(scope),
 	}, nil
 }
 
@@ -121,13 +152,18 @@ func (c AccessClaims) HasScope(scope string) bool {
 }
 
 type ConsentClaims struct {
-	ClientID            string
-	RedirectURI         string
-	State               string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	Resource            string
-	ResponseType        string
+	ReviewedMCPCredentialsVersion int64
+	ClientID                      string
+	RedirectURI                   string
+	State                         string
+	CodeChallenge                 string
+	CodeChallengeMethod           string
+	Resource                      string
+	ResponseType                  string
+	RequestedScopes               []string
+	ReviewedOrgID                 string
+	ReviewedMembershipID          string
+	ReviewedScopes                []string
 }
 
 func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) {
@@ -135,14 +171,19 @@ func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) 
 		return "", fmt.Errorf("jwt signer is required")
 	}
 	return signer.GenerateWithClaims(ConsentTTL, map[string]string{
-		"purpose":               ConsentPurpose,
-		"client_id":             claims.ClientID,
-		"redirect_uri":          claims.RedirectURI,
-		"state":                 claims.State,
-		"code_challenge":        claims.CodeChallenge,
-		"code_challenge_method": claims.CodeChallengeMethod,
-		"resource":              claims.Resource,
-		"response_type":         claims.ResponseType,
+		"purpose":                  ConsentPurpose,
+		"client_id":                claims.ClientID,
+		"redirect_uri":             claims.RedirectURI,
+		"state":                    claims.State,
+		"code_challenge":           claims.CodeChallenge,
+		"code_challenge_method":    claims.CodeChallengeMethod,
+		"resource":                 claims.Resource,
+		"response_type":            claims.ResponseType,
+		"requested_scope":          strings.Join(claims.RequestedScopes, " "),
+		"reviewed_org_id":          claims.ReviewedOrgID,
+		"reviewed_membership_id":   claims.ReviewedMembershipID,
+		"reviewed_scope":           strings.Join(claims.ReviewedScopes, " "),
+		mcpCredentialsVersionClaim: strconv.FormatInt(claims.ReviewedMCPCredentialsVersion, 10),
 	})
 }
 
@@ -158,15 +199,42 @@ func ParseConsentToken(signer *jwt.Signer, token string) (*ConsentClaims, error)
 	if purpose != ConsentPurpose {
 		return nil, fmt.Errorf("invalid consent token purpose")
 	}
+	requested, scopeErr := parseScopes([]string{stringClaim(claims, "requested_scope")})
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	state, _ := claims["state"].(string)
+	version, err := parseMCPCredentialsVersion(claims)
+	if err != nil {
+		return nil, err
+	}
 	return &ConsentClaims{
-		ClientID:            stringClaim(claims, "client_id"),
-		RedirectURI:         stringClaim(claims, "redirect_uri"),
-		State:               stringClaim(claims, "state"),
-		CodeChallenge:       stringClaim(claims, "code_challenge"),
-		CodeChallengeMethod: stringClaim(claims, "code_challenge_method"),
-		Resource:            stringClaim(claims, "resource"),
-		ResponseType:        stringClaim(claims, "response_type"),
+		ReviewedMCPCredentialsVersion: version,
+		ClientID:                      stringClaim(claims, "client_id"),
+		RedirectURI:                   stringClaim(claims, "redirect_uri"),
+		State:                         state,
+		CodeChallenge:                 stringClaim(claims, "code_challenge"),
+		CodeChallengeMethod:           stringClaim(claims, "code_challenge_method"),
+		Resource:                      stringClaim(claims, "resource"),
+		ResponseType:                  stringClaim(claims, "response_type"),
+		RequestedScopes:               requested,
+		ReviewedOrgID:                 stringClaim(claims, "reviewed_org_id"),
+		ReviewedMembershipID:          stringClaim(claims, "reviewed_membership_id"),
+		ReviewedScopes:                strings.Fields(stringClaim(claims, "reviewed_scope")),
 	}, nil
+}
+
+func parseMCPCredentialsVersion(claims map[string]any) (int64, error) {
+	raw, present := claims[mcpCredentialsVersionClaim]
+	if !present {
+		return 0, nil
+	}
+	value, _ := raw.(string)
+	version, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || version < 0 || strconv.FormatInt(version, 10) != value {
+		return 0, fmt.Errorf("invalid MCP credentials version")
+	}
+	return version, nil
 }
 
 func (c AccessClaims) accessFactoryIDs() ([]uuid.UUID, error) {

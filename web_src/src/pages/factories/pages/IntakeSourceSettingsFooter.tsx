@@ -1,3 +1,4 @@
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
+  intakeSourceSupportsDefaultOwner,
   linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
@@ -22,6 +24,7 @@ import {
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingMissing } from "./slackIntakeScope";
 
 type IntakeSourceSettingsFooterProps = {
   sourceId: LineIntakeSourceId;
@@ -68,9 +71,7 @@ export function IntakeSourceSettingsFooter({
   }
 
   const deleteControls = Boolean(onDelete);
-  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
-  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const scopeMissing = linearScopeMissing || sentryProjectsMissing;
+  const { scopeMissing, linearScopeMissing, sentryProjectsMissing } = intakeFooterScope(sourceId, draft);
   const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (
@@ -124,6 +125,17 @@ export function IntakeSourceSettingsFooter({
   );
 }
 
+function intakeFooterScope(sourceId: LineIntakeSourceId, draft: IntakeSourceSettings) {
+  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
+  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
+  const slackScopeMissing = sourceId === "slack-mentions" && slackBindingMissing(draft.slackBinding);
+  return {
+    scopeMissing: linearScopeMissing || sentryProjectsMissing || slackScopeMissing,
+    linearScopeMissing,
+    sentryProjectsMissing,
+  };
+}
+
 function intakeFooterError(
   saveError: string | undefined,
   deleteError: string | undefined,
@@ -163,7 +175,12 @@ function IntakeSaveButtons({
   | "onClose"
 > & { scopeMissing: boolean }) {
   const layout = useOptionalFactoriesLayout();
-  const ownerMissing = layout?.factory?.onboarding?.codexSubscription === true && !draft.defaultOwnerId;
+  const onboarding = layout?.factory?.onboarding;
+  const ownerMissing =
+    onboarding?.codexSubscription &&
+    !usesSubscriptionRoundRobin(onboarding) &&
+    intakeSourceSupportsDefaultOwner(sourceId) &&
+    !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,

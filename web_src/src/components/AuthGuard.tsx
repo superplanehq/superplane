@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { useAccount } from "../contexts/useAccount";
 import { useNavigate, useLocation } from "react-router";
+import { AuthLoadingScreen } from "./AuthLoadingScreen";
 import { useWorkspaceLoading } from "../hooks/useWorkspaceLoading";
 import { WORKSPACE_LOADING_COPY } from "../lib/workspaceLoadingCopy";
 
@@ -24,22 +25,8 @@ const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
     navigate(`/login?redirect=${redirectParam}`, { replace: true });
   }, [location.pathname, location.search, navigate, shouldRedirectToLogin]);
 
-  if (loading) {
-    if (overlayHandles) {
-      return null;
-    }
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="animate-spin rounded-full h-8 w-8 border-b border-blue-600"></div>
-          <p className="text-sm text-gray-500 dark:text-gray-400">Loading...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (shouldRedirectToLogin) {
-    return null;
+  if (loading || shouldRedirectToLogin) {
+    return overlayHandles ? null : <AuthLoadingScreen />;
   }
 
   // Account is authenticated, render the protected content

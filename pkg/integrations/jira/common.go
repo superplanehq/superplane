@@ -56,6 +56,18 @@ func SiteURLFromMetadata(raw any) string {
 	return strings.TrimSpace(metadata.SiteURL)
 }
 
+func validateIssueProject(issue *Issue, project string) error {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return nil
+	}
+	_, _, _, actual := extractIssueTypeAndProject(issue)
+	if !strings.EqualFold(actual, project) {
+		return &core.ActionInputError{Err: fmt.Errorf("issue does not belong to project %s", project)}
+	}
+	return nil
+}
+
 func requireProject(httpCtx core.HTTPContext, integration core.IntegrationContext, projectKey string) (*Project, error) {
 	if httpCtx != nil {
 		client, err := NewClient(httpCtx, integration)

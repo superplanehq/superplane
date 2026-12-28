@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -219,23 +218,27 @@ func (c *UpdateRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateRelease) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.release", c.perform)
+}
+
+func (c *UpdateRelease) perform(ctx core.ActionCallContext) (any, error) {
 	var config UpdateReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if err := validateUpdateRelease(ctx.Configuration, config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	tagName, err := resolveReleaseTagName(client, config.Project, config.ReleaseStrategy, config.TagName)
+	tagName, err := resolveReleaseTagName(ctx.Context, client, config.Project, config.ReleaseStrategy, config.TagName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	raw, _ := ctx.Configuration.(map[string]any)
@@ -262,16 +265,7 @@ func (c *UpdateRelease) Execute(ctx core.ExecutionContext) error {
 		req.ReleasedAt = &config.ReleasedAt
 	}
 
-	release, err := client.UpdateRelease(context.Background(), config.Project, tagName, req)
-	if err != nil {
-		return fmt.Errorf("failed to update release: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.release",
-		[]any{release},
-	)
+	return client.UpdateRelease(ctx.Context, config.Project, tagName, req)
 }
 
 func validateUpdateRelease(rawConfig any, config UpdateReleaseConfiguration) error {

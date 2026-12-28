@@ -38,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -58,17 +59,52 @@ function hangAfterOpen(onReady?: (handlers: StreamHandlers) => void) {
 }
 
 function renderStream() {
-  return renderHook(() =>
-    useAgentActivityStream({
-      organizationId: "organization-1",
-      canvasId: "canvas-1",
-      executionId: "execution-1",
-      active: true,
-    }),
+  return renderHook(
+    ({ executionId }) =>
+      useAgentActivityStream({
+        organizationId: "organization-1",
+        canvasId: "canvas-1",
+        executionId,
+        active: true,
+      }),
+    { initialProps: { executionId: "execution-1" } },
   );
 }
 
 describe("useAgentActivityStream", () => {
+  it("delivers records in arrival order per frame and cancels pending delivery on execution change", () => {
+    let nextFrame = 1;
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => nextFrame++);
+    const cancelFrame = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    pumpMock.mockImplementation(hangAfterOpen());
+
+    const { result, rerender } = renderStream();
+    const initialStream: StreamHandlers = pumpMock.mock.calls[0][0];
+
+    act(() => {
+      initialStream.onRecord?.(activityRecord);
+      initialStream.onRecord?.({ ...activityRecord, activity_id: "activity-2", event_id: "event-2" });
+    });
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+    expect(result.current.activities).toEqual([]);
+
+    act(() => requestFrame.mock.calls[0][0](performance.now()));
+    expect(result.current.activities.map(({ id }) => id)).toEqual(["activity-1", "activity-2"]);
+
+    act(() => {
+      initialStream.onRecord?.({ ...activityRecord, activity_id: "pending", event_id: "event-3" });
+    });
+    expect(requestFrame).toHaveBeenCalledTimes(2);
+    rerender({ executionId: "execution-2" });
+    expect(cancelFrame).toHaveBeenCalledWith(2);
+    expect(result.current.activities).toEqual([]);
+
+    const replacementStream: StreamHandlers = pumpMock.mock.calls[1][0];
+    act(() => replacementStream.onRecord?.({ ...activityRecord, activity_id: "replacement" }));
+    act(() => requestFrame.mock.calls[2][0](performance.now()));
+    expect(result.current.activities.map(({ id }) => id)).toEqual(["replacement"]);
+  });
+
   it("stops a silent open feed after 15 seconds and starts another session", async () => {
     vi.useFakeTimers();
     pumpMock.mockImplementation(hangAfterOpen());

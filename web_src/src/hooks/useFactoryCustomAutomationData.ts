@@ -7,6 +7,7 @@ import {
   type FactoriesFactoryCustomAutomation,
   type FactoriesFactoryCustomAutomationSettings,
 } from "@/api-client";
+import { getApiErrorReason } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -33,17 +34,33 @@ async function fetchFactoryCustomAutomation(
   return response.data.customAutomation;
 }
 
+function factoryCustomAutomationOptions(organizationId: string, factoryId: string, automationId: string) {
+  return {
+    queryKey: factoryCustomAutomationKey(organizationId, factoryId, automationId),
+    queryFn: () => fetchFactoryCustomAutomation(organizationId, factoryId, automationId),
+    enabled: Boolean(organizationId && factoryId && automationId),
+    retry: (failures: number, error: unknown) =>
+      failures < 1 && getApiErrorReason(error) !== "UNSUPPORTED_AUTOMATION_GRAPH",
+  };
+}
+
 export function useFactoryCustomAutomation(
   organizationId: string,
   factoryId: string,
   automationId: string | undefined,
 ) {
   return useQuery({
-    queryKey: factoryCustomAutomationKey(organizationId, factoryId, automationId ?? ""),
-    queryFn: () => fetchFactoryCustomAutomation(organizationId, factoryId, automationId ?? ""),
-    enabled: Boolean(organizationId && factoryId && automationId),
+    ...factoryCustomAutomationOptions(organizationId, factoryId, automationId ?? ""),
     refetchOnMount: "always",
   });
+}
+
+function cachedFactoryCustomAutomationOptions(organizationId: string, factoryId: string, automationId: string) {
+  return { ...factoryCustomAutomationOptions(organizationId, factoryId, automationId), staleTime: 30_000 };
+}
+
+export function useCachedFactoryCustomAutomation(organizationId: string, factoryId: string, automationId: string) {
+  return useQuery(cachedFactoryCustomAutomationOptions(organizationId, factoryId, automationId));
 }
 
 export function useFactoryCustomAutomations(
@@ -52,12 +69,9 @@ export function useFactoryCustomAutomations(
   automationIds: readonly string[],
 ) {
   const queries = useQueries({
-    queries: automationIds.map((automationId) => ({
-      queryKey: factoryCustomAutomationKey(organizationId, factoryId, automationId),
-      queryFn: () => fetchFactoryCustomAutomation(organizationId, factoryId, automationId),
-      enabled: Boolean(organizationId && factoryId && automationId),
-      staleTime: 30_000,
-    })),
+    queries: automationIds.map((automationId) =>
+      cachedFactoryCustomAutomationOptions(organizationId, factoryId, automationId),
+    ),
   });
 
   return automationIds.flatMap((automationId, index) => {
@@ -127,7 +141,7 @@ export function useRunFactoryCustomAutomation(organizationId: string, factoryId:
         withOrganizationHeader({
           organizationId,
           path: { factoryId, automationId },
-          body: { workOrderId },
+          body: workOrderId ? { workOrderId } : {},
         }),
       );
       if (!response.data?.runId && !response.data?.queueItemId) {

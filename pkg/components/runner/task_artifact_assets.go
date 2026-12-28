@@ -27,7 +27,7 @@ func AppendTaskArtifactMCP(environment []TaskEnvironmentVariable, files []TaskFi
 	if !HasPublishLinks(environment) {
 		return files
 	}
-	return appendUniqueTaskFiles(files, PublishMarkdownScriptFile())
+	return appendUniqueTaskFiles(files, RunnerCredentialFile(), PublishMarkdownScriptFile())
 }
 
 func PublishMarkdownScriptFile() TaskFile {

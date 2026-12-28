@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate } from "react-router";
 
@@ -17,13 +18,14 @@ export function ChecksPRFeedbackSetupPage() {
 }
 
 function PRFeedbackSetupPage({ kind }: { kind: "comments" | "checks" }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const layout = useFactoriesLayout();
   const { canAct } = usePermissions();
   const navigate = useNavigate();
   const model = resolvePRFeedbackSetupModel(
     kind,
     layout,
-    canAct("factories", "update"),
+    canAct("factories", "update") && !configurationReadOnly,
     firstFactoryLineId(layout.factory),
   );
 

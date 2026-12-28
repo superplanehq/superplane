@@ -8,6 +8,7 @@ import (
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/polar"
 	"github.com/superplanehq/superplane/ee/billing/pricebook"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/grpc/organizationref"
@@ -80,6 +81,7 @@ func DescribeOrganizationWorkspaceUsage(
 		ByMachineType:          serializeUsageByMachineType(byMachine),
 		DefaultHostedProvider:  defaultModel.Provider,
 		DefaultHostedModel:     defaultModel.Model,
+		SelfHosted:             config.IsSelfHosted(),
 		WelcomeCreditExpiresAt: protoTimestamp(credit.WelcomeCreditExpiresAt),
 	}, nil
 }

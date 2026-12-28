@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
@@ -97,6 +98,48 @@ func TestUserAPITokenCreationDuringMemberRemoval(t *testing.T) {
 	require.ErrorIs(t, models.CreateUserAPIToken(db, token), gorm.ErrRecordNotFound)
 	_, err = models.FindUserAPITokenByHash(db, token.TokenHash)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestUserAPITokenCreationDuringOrganizationDeletion(t *testing.T) {
+	r := support.Setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := database.DB(ctx)
+	deletion := db.Begin()
+	require.NoError(t, deletion.Error)
+	defer deletion.Rollback()
+	guard, err := billing.LocalDeletionGuard(deletion, r.Organization.ID)
+	require.NoError(t, err)
+	require.NoError(t, r.Organization.SoftDelete(deletion, guard))
+	var deletionPID int
+	require.NoError(t, deletion.Raw("SELECT pg_backend_pid()").Scan(&deletionPID).Error)
+
+	token := models.NewUserAPIToken(r.User, "In-flight request", uuid.NewString())
+	created := make(chan error, 1)
+	go func() { created <- models.CreateUserAPIToken(db, token) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", deletionPID).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond, "token creation must wait for organization deletion")
+	require.NoError(t, deletion.Commit().Error)
+	require.ErrorIs(t, <-created, gorm.ErrRecordNotFound)
+	_, err = models.FindUserAPITokenByHash(db, token.TokenHash)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestAPIKeyRotationRejectsDeletedOrganization(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	key, err := models.CreateAPIKey(db, r.Organization.ID, "Rotation test key", nil, r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, key.UpdateTokenHash(db, uuid.NewString()))
+	require.NoError(t, models.SoftDeleteOrganizationInTransaction(db, r.Organization.ID.String()))
+
+	require.ErrorIs(t, key.UpdateTokenHash(db, uuid.NewString()), gorm.ErrRecordNotFound)
+	stored, err := models.FindActiveUserByIDAnyOrg(db, key.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.TokenHash)
 }
 
 func Test__UserAPIToken__HardDelete(t *testing.T) {

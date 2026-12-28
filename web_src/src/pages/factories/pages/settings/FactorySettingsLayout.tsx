@@ -2,6 +2,8 @@ import type { FactoriesFactory } from "@/api-client";
 import { Input } from "@/components/ui/input";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
+import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
+import { FactoryConfigurationSyncError } from "../../components/FactoryConfigurationSyncError";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { IntegrationsBasePathProvider } from "@/lib/integrationSettingsPaths";
 import { OrganizationSettingsPathsProvider } from "@/lib/organizationSettingsPaths";
@@ -16,7 +18,12 @@ import {
   resolveFactoryByKey,
 } from "../../lib/factoryKeyResolution";
 import { FactoriesSidebar } from "../../layout/FactoriesSidebar";
-import { factoryListPath, factorySettingsPath, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
+import {
+  factoryAgentPath,
+  factoryListPath,
+  factorySettingsPath,
+  factorySettingsSectionPath,
+} from "../../lib/factoryPagePaths";
 import { useFactoriesThemeClass } from "../../lib/useFactoriesThemeClass";
 import { MobileSettingsBottomBar } from "../../mobile/MobileSettingsBottomBar";
 import { PinnedPhoneShell } from "../../mobile/PinnedPhoneShell";
@@ -106,7 +113,13 @@ function FactorySettingsLayoutContent({
   const showMobileBottomBar = isMobile;
   const { pathname } = useLocation();
   const { data: describedFactory, isLoading, error } = useFactory(organizationId, factoryId);
-  const factory = describedFactory ?? factories.find((item) => item.id === factoryId);
+  const describedWorkspace = describedFactory ?? factories.find((item) => item.id === factoryId);
+  const configurationSource = useWorkspaceConfigurationStatus(organizationId, factoryId, describedWorkspace);
+  const factory = useMemo(
+    () =>
+      describedWorkspace && configurationSource ? { ...describedWorkspace, configurationSource } : describedWorkspace,
+    [describedWorkspace, configurationSource],
+  );
   const [navQuery, setNavQuery] = useState("");
   const navGroups = useVisibleFactorySettingsNavGroups(organizationId);
   const searchIndex = useFactorySettingsSearchIndex(navGroups);
@@ -149,12 +162,18 @@ function FactorySettingsLayoutContent({
     and the panels the same color.
   */
   const main = (
-    <main
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-none bg-sidebar dark:bg-background"
-      data-testid="factory-settings-main"
-    >
-      <Outlet />
-    </main>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <FactoryConfigurationSyncError
+        source={factory.configurationSource}
+        settingsUrl={`${factoryAgentPath(organizationId, factoryKey)}#github-sync`}
+      />
+      <main
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-none bg-sidebar dark:bg-background"
+        data-testid="factory-settings-main"
+      >
+        <Outlet />
+      </main>
+    </div>
   );
 
   return (

@@ -51,6 +51,7 @@ function useDatadogIntakeFilterQueries({
 }
 
 export function DatadogIntakeFilterFields({
+  disabled = false,
   sourceId,
   settings,
   onSettingsChange,
@@ -58,6 +59,7 @@ export function DatadogIntakeFilterFields({
   integrationId,
   resourceId,
 }: {
+  disabled?: boolean;
   sourceId: LineIntakeSourceId;
   settings: IntakeSourceSettings;
   onSettingsChange: Dispatch<SetStateAction<IntakeSourceSettings>>;
@@ -91,6 +93,7 @@ export function DatadogIntakeFilterFields({
         <legend className="workspace-section-title">{DATADOG_INTAKE_SETTINGS_COPY.serviceLabel}</legend>
         <div className="mt-2">
           <DatadogServicePicker
+            disabled={disabled}
             services={services}
             serviceName={serviceName}
             loading={servicesLoading}
@@ -101,7 +104,7 @@ export function DatadogIntakeFilterFields({
           />
         </div>
       </fieldset>
-      <fieldset className="min-w-0">
+      <fieldset disabled={disabled} className="min-w-0">
         <legend className="workspace-section-title">{DATADOG_INTAKE_SETTINGS_COPY.intakeSection}</legend>
         <div className="mt-2 flex flex-col gap-2">
           <IntakeSettingsCheckbox
@@ -123,6 +126,7 @@ export function DatadogIntakeFilterFields({
         <p className="mt-1 text-[12px] text-muted-foreground">{DATADOG_INTAKE_SETTINGS_COPY.environmentsHelper}</p>
         <div className="mt-2">
           <EnvironmentPicker
+            disabled={disabled}
             environments={environmentOptions(environmentResources, settings.datadogEnvironments)}
             selected={settings.datadogEnvironments}
             loading={environmentsLoading}
@@ -139,6 +143,7 @@ export function DatadogIntakeFilterFields({
 }
 
 function EnvironmentPicker({
+  disabled,
   environments,
   selected,
   loading,
@@ -146,6 +151,7 @@ function EnvironmentPicker({
   onToggle,
   onRetry,
 }: {
+  disabled: boolean;
   environments: string[];
   selected: string[];
   loading: boolean;
@@ -187,6 +193,7 @@ function EnvironmentPicker({
                   <Button
                     type="button"
                     variant="ghost"
+                    disabled={disabled}
                     role="option"
                     aria-selected={checked}
                     onClick={() => onToggle(environment)}

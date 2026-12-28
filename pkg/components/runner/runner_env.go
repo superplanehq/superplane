@@ -2,17 +2,17 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -29,6 +29,7 @@ func AttachRunnerEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVar
 		}
 		slices.Sort(names)
 		environment = withoutEnvironmentName(environment, EnvSuperplaneRunnerToken)
+		environment = withoutEnvironmentName(environment, EnvSuperplaneRunnerAuthorization)
 		environment = withoutEnvironmentName(environment, EnvSuperplaneTaskID)
 		for _, name := range names {
 			environment = withoutEnvironmentName(environment, name)
@@ -39,9 +40,10 @@ func AttachRunnerEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVar
 	return AttachScopedRunnerEnv(database.DB(context.Background()), ctx, environment, timeoutSeconds, nil)
 }
 
-// AttachScopedRunnerEnv validates a trusted scope before minting a runner credential.
+// AttachScopedRunnerEnv attaches trusted authorization for the encrypted task payload.
 func AttachScopedRunnerEnv(db *gorm.DB, ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int, prepared *RunnerScope) []TaskEnvironmentVariable {
 	environment = withoutEnvironmentName(environment, EnvSuperplaneRunnerToken)
+	environment = withoutEnvironmentName(environment, EnvSuperplaneRunnerAuthorization)
 	environment = withoutEnvironmentName(environment, EnvSuperplaneTaskID)
 	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 	baseURL := RunnerSuperplaneBaseURL(ctx.BaseURL)
@@ -49,7 +51,6 @@ func AttachScopedRunnerEnv(db *gorm.DB, ctx core.ExecutionContext, environment [
 		return environment
 	}
 
-	signer := jwt.NewSigner(secret)
 	scope, order, err := resolveRunnerScope(db, ctx, environment, prepared)
 	if err != nil {
 		if ctx.Logger != nil {
@@ -57,14 +58,14 @@ func AttachScopedRunnerEnv(db *gorm.DB, ctx core.ExecutionContext, environment [
 		}
 		return environment
 	}
-	token, err := MintRunnerToken(signer, *scope, time.Duration(timeoutSeconds)*time.Second+artifactTokenGracePeriod)
+	authorization, err := json.Marshal(scope)
 	if err != nil {
 		return environment
 	}
 	environment = withoutEnvironmentName(environment, EnvSuperplaneBaseURL)
 	environment = append(environment,
 		TaskEnvironmentVariable{Name: EnvSuperplaneBaseURL, Value: strings.TrimRight(baseURL, "/")},
-		TaskEnvironmentVariable{Name: EnvSuperplaneRunnerToken, Value: token},
+		TaskEnvironmentVariable{Name: EnvSuperplaneRunnerAuthorization, Value: string(authorization)},
 	)
 	if order != nil {
 		environment = append(environment, TaskEnvironmentVariable{Name: EnvSuperplaneTaskID, Value: strconv.FormatInt(order.Number, 10)})
@@ -119,9 +120,26 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
+	if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
+		// Keep writes on the publication endpoints that redact subscription credentials.
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
+	} else {
+		enabled, err := models.OrganizationHasExperimentalFeatures(db, scope.OrganizationID, features.FeatureFactoryTaskLabels)
+		if err != nil {
+			return nil, nil, err
+		}
+		if enabled {
+			scope.Scopes = append(scope.Scopes, ScopeTaskLabelsWrite)
+		}
+		scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	}
+	if len(scope.IntegrationBindings) > 0 {
+		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
+	}
 	if scope.Flow == RunnerFlowTask {
 		scope.Scopes = append(scope.Scopes, TaskCapabilityScopes(environment)...)
 		scope.Scopes = append(scope.Scopes, ScopePullRequestsRead, ScopePullRequestsWrite)
+		scope.Scopes = append(scope.Scopes, publishedGitHubPullRequestScopes(db, scope)...)
 	}
 	if err := validateRunnerTokenScope(db, scope); err != nil {
 		return nil, nil, err

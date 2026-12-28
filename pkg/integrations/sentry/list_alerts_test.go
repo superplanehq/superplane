@@ -54,7 +54,7 @@ func Test__ListAlerts__Execute(t *testing.T) {
 	)
 	firstPage.Header.Set(
 		"Link",
-		`<https://sentry.io/api/0/organizations/example/alert-rules/?cursor=page2>; rel="next"; results="true"; cursor="page2"`,
+		`<https://other.example/api/0/organizations/other/alert-rules/?cursor=page2>; rel="next"; results="true"; cursor="page2"`,
 	)
 	httpCtx := &contexts.HTTPContext{
 		Responses: []*http.Response{

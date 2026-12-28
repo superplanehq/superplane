@@ -162,6 +162,8 @@ spec:
       max: 5
     configuration:
       fallbackReviewer: ''
+      reviewThreshold: caution
+      reviewChecks: []
       publishPRCheck: false
       prCheckActivationGeneration: 1
       publishReviewFindings: false
@@ -225,8 +227,13 @@ spec:
           Decide whether this pull request requires human review, then select suitable human reviewers when required.
           Evaluate factory policy for every report, including all-positive reports.
           Honor explicit instructions such as "Always require human review."
-          Permit no review only when the report is complete, has checks, and every check is positive and not missing.
-          Incomplete reports, missing checks, and concerning results always require human review.
+          Read the configured review threshold in SUPERPLANE_REVIEW_REQUEST_THRESHOLD.
+          Read the selected check IDs from the JSON list in SUPERPLANE_REVIEW_REQUEST_CHECKS. An empty list includes all checks.
+          Treat the IDs correctness and drift as the same check.
+          At critical, require review if any included check is critical.
+          At caution (the default), require review if any included check is caution or critical.
+          At positive, always require review.
+          Always require review for incomplete or empty reports, or included checks that are missing or have unrecognized levels.
           Use the immutable Merge confidence report in SUPERPLANE_REVIEW_REQUEST_REPORT.
           Use the eligible identities in SUPERPLANE_REVIEW_REQUEST_CANDIDATES.
           Current pending requests are in SUPERPLANE_REVIEW_REQUEST_CURRENT_REVIEWERS.
@@ -322,10 +329,21 @@ spec:
             throw new Error('The review decision must state review policy, include detailed and publication explanations, and contain a consistent reviewer selection.');
           }
           const report = JSON.parse(process.env.SUPERPLANE_REVIEW_REQUEST_REPORT);
-          const canWaiveReview = report && report.complete === true && Array.isArray(report.checks) &&
-            report.checks.length > 0 && report.checks.every(check => check && check.level === 'positive' && check.missing !== true);
+          const threshold = process.env.SUPERPLANE_REVIEW_REQUEST_THRESHOLD;
+          const selectedChecks = JSON.parse(process.env.SUPERPLANE_REVIEW_REQUEST_CHECKS || '[]');
+          if (!Array.isArray(selectedChecks) || !selectedChecks.every(id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,40}$/.test(id))) {
+            throw new Error('The review policy must contain a list of valid Merge confidence check IDs.');
+          }
+          const normalizeID = id => id === 'correctness' ? 'drift' : id;
+          const reportChecks = Array.isArray(report?.checks) ? report.checks : [];
+          const includedChecks = selectedChecks.length === 0
+            ? reportChecks
+            : selectedChecks.map(id => reportChecks.find(check => normalizeID(check?.id) === normalizeID(id)));
+          const levelsThatCanSkipReview = threshold === 'critical' ? ['positive', 'caution'] : ['positive'];
+          const canWaiveReview = report?.complete === true && threshold !== 'positive' && includedChecks.length > 0 &&
+            includedChecks.every(check => check && levelsThatCanSkipReview.includes(check.level) && check.missing !== true);
           if (!decision.reviewRequired && !canWaiveReview) {
-            throw new Error('Only a complete report with all checks positive can waive human review.');
+            throw new Error('The Merge confidence report requires review under the configured policy.');
           }
           const candidates = JSON.parse(process.env.SUPERPLANE_REVIEW_REQUEST_CANDIDATES);
           const ids = new Set();
@@ -445,7 +463,7 @@ spec:
       body: |-
         ## SuperPlane review withdrawal
 
-        {{ replace(markdownText($["Select reviewers"].data.result.rationale), "@", "&#64;") }}
+        **Review no longer required:** {{ replace(markdownText($["Select reviewers"].data.result.publicationSummary), "@", "&#64;") }}
 
         Withdrawn reviewer requests:
         {{ join(map($["Withdraw reviewers"].data.withdrawals, { "- " + replace(markdownText(#.reviewer.login), "@", "&#64;") + " (assessed commit: " + markdownText(#.assessedSha) + ")" }), "\n") }}

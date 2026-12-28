@@ -5,11 +5,12 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { FEATURE_WORKSPACE_SKILLS } from "@/lib/experimentalFeatures";
-import { HEADER_MCP_RESOURCE, INLINE_SKILL } from "../__fixtures__/agentResourceFixtures";
+import { HEADER_MCP_RESOURCE, INLINE_SKILL, OAUTH_NOT_CONNECTED_RESOURCE } from "../__fixtures__/agentResourceFixtures";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../__fixtures__/factoryPageResponses";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
 import { disabledAgentResourceIds } from "./disabledAgentResourceIds";
 import { PlanningReviewResourcesCard } from "./PlanningReviewResourcesCard";
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 
 const useFactoryAgentResources = vi.hoisted(() => vi.fn());
 const useFactoryAgentResourceTools = vi.hoisted(() => vi.fn());
@@ -28,24 +29,54 @@ function renderCard(
   props: Partial<Parameters<typeof PlanningReviewResourcesCard>[0]> & {
     onDisabledIdsChange?: (ids: string[]) => void;
   } = {},
+  yamlManaged = false,
 ) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <PlanningReviewResourcesCard
-          organizationId="org-1"
-          factoryId={PRIMARY_FACTORY_ID}
-          factoryKey={PRIMARY_FACTORY_KEY}
-          disabledIds={[]}
-          onDisabledIdsChange={props.onDisabledIdsChange ?? vi.fn()}
-          {...props}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org-1",
+            factoryId: PRIMARY_FACTORY_ID,
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PlanningReviewResourcesCard
+            organizationId="org-1"
+            factoryId={PRIMARY_FACTORY_ID}
+            factoryKey={PRIMARY_FACTORY_KEY}
+            disabledIds={[]}
+            onDisabledIdsChange={props.onDisabledIdsChange ?? vi.fn()}
+            {...props}
+          />
+        </FactorySettingsLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
 describe("PlanningReviewResourcesCard", () => {
+  it("saves resource and tool choices while YAML sync is enabled", async () => {
+    const user = userEvent.setup();
+    const onDisabledIdsChange = vi.fn();
+    useFactoryAgentResourceTools.mockReturnValue({
+      data: [{ name: "search", readOnly: true }],
+      isLoading: false,
+      isError: false,
+    });
+    const onDisabledToolsChange = vi.fn();
+    renderCard({ onDisabledIdsChange, onDisabledToolsChange }, true);
+    const resource = screen.getByTestId(`planning-review-resource-${HEADER_MCP_RESOURCE.id}`);
+    expect(resource).toBeChecked();
+    expect(resource).toBeEnabled();
+    await user.click(screen.getByTestId(`planning-review-resource-${INLINE_SKILL.id}`));
+    expect(onDisabledIdsChange).toHaveBeenCalledWith([INLINE_SKILL.id]);
+    await user.click(screen.getByRole("button", { name: "Tools" }));
+    await user.click(screen.getByTestId("mcp-tool-enabled-search"));
+    expect(onDisabledToolsChange).toHaveBeenCalledWith({ [HEADER_MCP_RESOURCE.id!]: ["search"] });
+    await user.click(resource);
+    expect(onDisabledIdsChange).toHaveBeenLastCalledWith([HEADER_MCP_RESOURCE.id]);
+  });
   beforeEach(() => {
     useExperimentalFeature.mockReturnValue({
       has: (feature: string) => feature === FEATURE_WORKSPACE_SKILLS,
@@ -115,10 +146,62 @@ describe("PlanningReviewResourcesCard", () => {
       isError: false,
     });
     renderCard({
+      disabledIds: [HEADER_MCP_RESOURCE.id!],
       disabledTools: { [HEADER_MCP_RESOURCE.id ?? ""]: ["create_issue"] },
     });
 
     expect(screen.getByTestId(`mcp-tools-count-${HEADER_MCP_RESOURCE.id}`)).toHaveTextContent("3/4");
+  });
+
+  it("includes a workspace-disabled tool in the count when an enable override is saved", () => {
+    useFactoryAgentResources.mockImplementation((_org: string, _factory: string, kind: string) => ({
+      data: kind === "KIND_MCP_SERVER" ? [{ ...HEADER_MCP_RESOURCE, disabledTools: ["search"] }] : [],
+      isLoading: false,
+      isError: false,
+    }));
+    useFactoryAgentResourceTools.mockReturnValue({
+      data: [{ name: "search", readOnly: true }],
+      isLoading: false,
+      isError: false,
+    });
+    renderCard({ enabledTools: { [HEADER_MCP_RESOURCE.id!]: ["search"] } });
+
+    expect(screen.getByTestId(`mcp-tools-count-${HEADER_MCP_RESOURCE.id}`)).toHaveTextContent("1/1");
+  });
+
+  it.each([
+    { status: "loading", data: [{ name: "search" }], isLoading: true, isError: false },
+    { status: "error", data: [{ name: "search" }], isLoading: false, isError: true },
+    { status: "empty", data: [], isLoading: false, isError: false },
+  ])("hides the count but lets users open and close the $status tools panel", async ({ status, ...query }) => {
+    const user = userEvent.setup();
+    useFactoryAgentResourceTools.mockReturnValue(query);
+    renderCard();
+
+    expect(screen.queryByTestId(`mcp-tools-count-${HEADER_MCP_RESOURCE.id}`)).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Tools" });
+    await user.click(button);
+    expect(screen.getByTestId(`mcp-tools-${status}`)).toBeInTheDocument();
+    await user.click(button);
+    expect(screen.queryByTestId(`mcp-tools-${status}`)).not.toBeInTheDocument();
+  });
+
+  it("hides the count and tool controls for a disconnected MCP server with cached tools", () => {
+    useFactoryAgentResources.mockImplementation((_org: string, _factory: string, kind: string) => ({
+      data: kind === "KIND_MCP_SERVER" ? [OAUTH_NOT_CONNECTED_RESOURCE] : [],
+      isLoading: false,
+      isError: false,
+    }));
+    useFactoryAgentResourceTools.mockReturnValue({
+      data: [{ name: "search" }],
+      isLoading: false,
+      isError: false,
+    });
+    renderCard();
+
+    expect(screen.getByTestId(`planning-review-resource-${OAUTH_NOT_CONNECTED_RESOURCE.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`mcp-tools-count-${OAUTH_NOT_CONNECTED_RESOURCE.id}`)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tools" })).not.toBeInTheDocument();
   });
 
   it("keeps a workspace-disabled resource listed and locked", () => {
@@ -128,10 +211,15 @@ describe("PlanningReviewResourcesCard", () => {
       }
       return { data: [{ ...HEADER_MCP_RESOURCE, enabled: false }], isLoading: false, isError: false };
     });
+    useFactoryAgentResourceTools.mockReturnValue({ data: [{ name: "search" }], isLoading: false, isError: false });
     renderCard();
 
     expect(screen.getByText("Off for the workspace.")).toBeInTheDocument();
-    expect(screen.getByTestId(`planning-review-resource-${HEADER_MCP_RESOURCE.id}`)).toBeDisabled();
+    const toggle = screen.getByTestId(`planning-review-resource-${HEADER_MCP_RESOURCE.id}`);
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(screen.queryByTestId(`mcp-tools-count-${HEADER_MCP_RESOURCE.id}`)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tools" })).not.toBeInTheDocument();
   });
 
   it("keeps system skills enabled even with a saved disabled ID", async () => {

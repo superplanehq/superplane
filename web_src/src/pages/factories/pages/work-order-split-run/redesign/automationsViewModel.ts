@@ -46,7 +46,7 @@ export interface AgentToolRow {
 }
 
 export type AgentStepEvent =
-  | { kind: "note"; id: string; text: string }
+  | { kind: "note"; id: string; text: string; at?: string }
   | { kind: "tools"; id: string; label: string; tools: AgentToolRow[] };
 
 /**
@@ -57,7 +57,7 @@ export type AgentStepEvent =
 export interface AgentStep {
   id: string;
   title: string;
-  type: "prompt" | "bash" | "node";
+  type: "prompt" | "bash" | "javascript" | "node";
   /**
    * `stopped` is an unfinished command on a finished failed run. It is not
    * still running, and it is not Failed: the failure can belong to a later step.
@@ -455,7 +455,7 @@ function stoppingStepIndex(steps: AgentStep[]): number {
     if (!step || step.status !== "failed") {
       continue;
     }
-    if (step.type === "prompt" || step.type === "bash" || step.type === "node") {
+    if (step.type === "prompt" || step.type === "bash" || step.type === "javascript" || step.type === "node") {
       return index;
     }
   }
@@ -471,7 +471,7 @@ export function settleStoppedSteps(steps: AgentStep[], status?: SplitRunPhaseSta
     if (step.status !== "running" && !(status === "cancelled" && step.status === "failed")) {
       return step;
     }
-    if (status === "failed" && step.type === "bash") {
+    if (status === "failed" && (step.type === "bash" || step.type === "javascript")) {
       return { ...step, status: "stopped" };
     }
     return { ...step, status };
@@ -483,7 +483,12 @@ function agentStepFromGroup(group: ClaudeStepGroup): AgentStep {
   return {
     id: group.line.id,
     title: group.line.componentName,
-    type: group.line.componentType === "bash" ? "bash" : "prompt",
+    type:
+      group.line.componentType === "bash"
+        ? "bash"
+        : group.line.componentType === "javascript"
+          ? "javascript"
+          : "prompt",
     status: group.line.status,
     promptStatus: group.line.promptStatus,
     duration: group.line.duration,
@@ -494,7 +499,7 @@ function agentStepFromGroup(group: ClaudeStepGroup): AgentStep {
     commandStdout: group.line.commandStdout,
     events: group.events.map((event) =>
       event.kind === "note"
-        ? { kind: "note", id: event.line.id, text: event.line.componentName }
+        ? { kind: "note", id: event.line.id, text: event.line.componentName, at: event.line.at }
         : {
             kind: "tools",
             id: event.id,

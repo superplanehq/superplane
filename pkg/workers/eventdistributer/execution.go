@@ -116,6 +116,14 @@ func handleExecutionState(workflowID string, executionID string, wsHub *ws.Hub) 
 				workflowID,
 			)
 		}
+		return nil
+	}
+
+	// Factory stage boards show step progress, so they need every execution change.
+	if execution.RunID != uuid.Nil {
+		if err := broadcastFactoryStageRun(database.Conn(), wsHub, execution.RunID); err != nil {
+			log.WithError(err).Warnf("Failed to broadcast factory stage run for execution %s", execution.ID)
+		}
 	}
 
 	return nil

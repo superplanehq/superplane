@@ -12,58 +12,32 @@ import (
 // version. Event input and agent-supplied owner IDs cannot authorize intake.
 // An unrelated automation returns gorm.ErrRecordNotFound.
 func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID) (uuid.UUID, error) {
+	return findSubscriptionIntakeOwnerForRun(tx, organizationID, factoryID, runID, "")
+}
+
+func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID, provider SubscriptionProvider) (uuid.UUID, error) {
 	run, err := FindUnscopedCanvasRun(tx, runID)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	canvas, err := FindCanvasInTransaction(tx, organizationID, run.WorkflowID)
+	nodes, provider, err := subscriptionIntakeNodes(tx, organizationID, factoryID, run, provider)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if canvas.FactoryID == nil || *canvas.FactoryID != factoryID {
-		return uuid.Nil, ErrSubscriptionTaskAssociation
-	}
-	version, err := FindCanvasVersionInTransaction(tx, canvas.ID, run.VersionID)
+	ownerID, err := subscriptionIntakeDefaultOwner(nodes)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
-	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {
-		return uuid.Nil, err
-	}
-	if intake != nil {
-		if intake.OrganizationID != organizationID || intake.FactoryID != factoryID || !ValidFactoryIntakeSource(intake.Source) {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
-		}
-	} else {
-		if FactoryAppTemplateID(version.Nodes) != "scheduled-intake" {
-			return uuid.Nil, gorm.ErrRecordNotFound
-		}
-		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
-		}
-		var schedules, agents, markers int
-		for _, node := range version.Nodes {
-			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
-				markers++
-				if node.ID != "schedule" || metadata["id"] != "scheduled-intake" {
-					return uuid.Nil, ErrSubscriptionTaskAssociation
-				}
+	// Cursor admission locks the account before the member. Do not take a
+	// shared member lock here and then try to upgrade it during admission.
+	if provider == SubscriptionProviderCursor {
+		if err := CheckCursorMemberForRead(tx, organizationID, ownerID); err != nil {
+			if errors.Is(err, ErrCursorMemberIneligible) {
+				return uuid.Nil, ErrCursorSubscriptionOwner
 			}
-			if node.ID == "schedule" && node.ComponentName() == "schedule" {
-				schedules++
-			}
-			if node.ID == "scheduled-agent" && node.ComponentName() == "runnerCodex" {
-				agents++
-			}
+			return uuid.Nil, err
 		}
-		if schedules != 1 || agents != 1 || markers != 1 {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
-		}
-	}
-	ownerID, err := subscriptionIntakeDefaultOwner(version.Nodes)
-	if err != nil {
-		return uuid.Nil, err
+		return ownerID, nil
 	}
 	if _, err := ActiveCodexMember(tx, organizationID, ownerID); err != nil {
 		if errors.Is(err, ErrCodexConnectionNotEligible) {
@@ -72,6 +46,69 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 		return uuid.Nil, err
 	}
 	return ownerID, nil
+}
+
+// Verify the intake independently of its default owner. A rotating intake
+// can have no default, or a saved default outside the rotation.
+func subscriptionIntakeNodes(tx *gorm.DB, organizationID, factoryID uuid.UUID, run *CanvasRun, provider SubscriptionProvider) ([]Node, SubscriptionProvider, error) {
+	canvas, err := FindCanvasInTransaction(tx, organizationID, run.WorkflowID)
+	if err != nil {
+		return nil, "", err
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != factoryID {
+		return nil, "", ErrSubscriptionTaskAssociation
+	}
+	version, err := FindCanvasVersionInTransaction(tx, canvas.ID, run.VersionID)
+	if err != nil {
+		return nil, "", err
+	}
+	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
+	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {
+		return nil, "", err
+	}
+	if intake != nil {
+		if intake.OrganizationID != organizationID || intake.FactoryID != factoryID || !ValidFactoryIntakeSource(intake.Source) {
+			return nil, "", ErrSubscriptionTaskAssociation
+		}
+	} else {
+		if FactoryAppTemplateID(version.Nodes) != "scheduled-intake" {
+			return nil, "", gorm.ErrRecordNotFound
+		}
+		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
+			return nil, "", ErrSubscriptionTaskAssociation
+		}
+		// A source switch publishes a new live version. Queued executions still use
+		// their saved agent, even when the new version uses a different provider.
+		if provider == "" && canvas.LiveVersionID != nil && *canvas.LiveVersionID == run.VersionID {
+			factory, err := FindFactory(tx, organizationID, factoryID)
+			if err != nil {
+				return nil, "", err
+			}
+			provider = factory.SubscriptionProvider()
+		}
+		var schedules, agents, markers int
+		for _, node := range version.Nodes {
+			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
+				markers++
+				if node.ID != "schedule" || metadata["id"] != "scheduled-intake" {
+					return nil, "", ErrSubscriptionTaskAssociation
+				}
+			}
+			if node.ID == "schedule" && node.ComponentName() == "schedule" {
+				schedules++
+			}
+			if node.ID == "scheduled-agent" {
+				nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
+				if nodeProvider != "" && (provider == "" || nodeProvider == provider) {
+					agents++
+				}
+			}
+		}
+		if schedules != 1 || agents != 1 || markers != 1 {
+			return nil, "", ErrSubscriptionTaskAssociation
+		}
+	}
+	return version.Nodes, provider, nil
 }
 
 // RunUsesSupersededVersion reports whether a newer live version replaced the
@@ -92,11 +129,19 @@ func RunUsesSupersededVersion(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 // CreateIntakeWorkOrder preserves a configured active owner after their Codex
 // disconnects. Interactive creation continues to require a connected owner.
 func (f *Factory) CreateIntakeWorkOrder(tx *gorm.DB, title, description string, sourceRunID uuid.UUID, origin *WorkOrderOrigin) (*FactoryWorkOrder, error) {
-	ownerID, err := FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
-	if err != nil {
-		return nil, err
-	}
-	return f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+	var order *FactoryWorkOrder
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, sourceRunID, true)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
+		}
+		if err != nil {
+			return err
+		}
+		order, err = f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+		return err
+	})
+	return order, err
 }
 
 // ValidateSubscriptionIntakeOwners protects settings saved through the canvas
@@ -108,6 +153,9 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 	f, err := FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
 	if err != nil || !f.OnboardingConfigValue().CodexSubscription {
 		return err
+	}
+	if f.UsesSubscriptionRoundRobin() {
+		return nil
 	}
 	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
 	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {
@@ -133,12 +181,12 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 			return nil
 		}
 	}
-	eligible, err := SubscriptionOwnerEligible(tx, canvas.OrganizationID, *canvas.FactoryID, ownerID)
+	eligible, err := SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), canvas.OrganizationID, *canvas.FactoryID, ownerID)
 	if err != nil {
 		return err
 	}
 	if !eligible {
-		return ErrSubscriptionOwnerInvalid
+		return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 	}
 	return nil
 }

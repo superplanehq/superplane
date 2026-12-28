@@ -39,7 +39,7 @@ func TestUploadTaskLogChunk(t *testing.T) {
 		FleetID:           fleet.ID,
 		Backend:           models.RunnerTaskBackendIntegrated,
 		State:             models.RunnerTaskStateQueued,
-		PayloadCiphertext: []byte("{}"),
+		PayloadCiphertext: []byte(`{"environment":[{"name":"SUPERPLANE_SECRET_ENV_NAMES","value":"[\"IMPORTED_KEY\"]"},{"name":"IMPORTED_KEY","value":"fixture<&credential"}]}`),
 		QueuedAt:          time.Now(),
 		CreatedAt:         time.Now(),
 		UpdatedAt:         time.Now(),
@@ -125,7 +125,7 @@ func TestUploadTaskLogChunk(t *testing.T) {
 	oversized := strings.Repeat("x", int(maxUploadBytes)+1)
 	assertUploadStatus(t, chunkURL+"0", accessToken, oversized, http.StatusRequestEntityTooLarge)
 	assertUploadStatus(t, chunkURL+"1", accessToken, "out of order\n", http.StatusConflict)
-	assertUploadStatus(t, chunkURL+"0", accessToken, "first\n", http.StatusNoContent)
+	assertUploadStatus(t, chunkURL+"0", accessToken, `{"type":"line","text":"first fixture\u003c\u0026credential"}`+"\n", http.StatusNoContent)
 	assertUploadStatus(t, chunkURL+"0", accessToken, "duplicate\n", http.StatusNoContent)
 
 	read, err := store.ReadAfter(t.Context(), task.ID, "")
@@ -133,8 +133,9 @@ func TestUploadTaskLogChunk(t *testing.T) {
 	defer read.Content.Close()
 	content, err := io.ReadAll(read.Content)
 	require.NoError(t, err)
-	assert.Equal(t, "first\n", string(content))
-	assert.Equal(t, "6", read.Cursor)
+	assert.JSONEq(t, `{"type":"line","text":"first [REDACTED]"}`, string(content))
+	assert.Equal(t, strconv.Itoa(len(content)), read.Cursor)
+	assertRetainedLogRedaction(t, task, crypto.NewNoOpEncryptor(), "fixture<&credential")
 
 	for sequence := int64(1); sequence < 3; sequence++ {
 		assertUploadStatus(
@@ -146,7 +147,7 @@ func TestUploadTaskLogChunk(t *testing.T) {
 		)
 	}
 
-	paddingSize := int(runnerlogs.MaxRetainedBytes) - 1024 - len("first\nnext\nnext\n")
+	paddingSize := int(runnerlogs.MaxRetainedBytes) - 1024 - len(content) - len("next\nnext\n")
 	padding := strings.Repeat("x", paddingSize-1) + "\n"
 	appendResult, err := store.Append(t.Context(), task.ID, 3, []byte(padding))
 	require.NoError(t, err)
@@ -161,6 +162,18 @@ func TestUploadTaskLogChunk(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, stopped.StatusCode)
 	assert.Equal(t, runnerclientapi.LogUploadActionStop, stopped.Header.Get(runnerclientapi.HeaderLogUploadAction))
 	require.NoError(t, stopped.Body.Close())
+}
+
+func assertRetainedLogRedaction(t *testing.T, task *models.RunnerTask, encryptor crypto.Encryptor, secret string) {
+	t.Helper()
+	lifecycle, err := task.FindLifecycle(database.DB(t.Context()))
+	require.NoError(t, err)
+	redactor, err := runnerlogs.OpenRedaction(t.Context(), encryptor, task.ID, lifecycle.RedactionCiphertext)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	_, err = redactor.WriteNDJSON(&output, strings.NewReader("earlier log: "+secret+"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "earlier log: [REDACTED]\n", output.String())
 }
 
 func TestUploadTaskLogChunkDoesNotStoreForgedModelCalls(t *testing.T) {

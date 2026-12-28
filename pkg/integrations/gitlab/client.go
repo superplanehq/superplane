@@ -53,7 +53,7 @@ func NewClient(httpClient core.HTTPContext, ctx core.IntegrationContext) (*Clien
 
 func (c *Client) do(req *http.Request) (*http.Response, error) {
 	setAuthHeaders(req, c.authType, c.token)
-	return c.httpClient.Do(req)
+	return c.httpClient.Do(req.WithContext(core.WithCredentialRedirectPolicy(req.Context())))
 }
 
 // T is the type of the resource item (e.g. Project, Milestone, User).

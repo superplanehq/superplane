@@ -309,17 +309,18 @@ func TestDeleteRejectsResourceIDWithoutZone(t *testing.T) {
 
 func TestNewRejectsInvalidLabels(t *testing.T) {
 	tests := map[string]func(*Config){
-		"reserved label":         func(config *Config) { config.Labels = map[string]string{LabelFleetID: "x"} },
-		"uppercase label key":    func(config *Config) { config.Labels = map[string]string{"Environment": "x"} },
-		"invalid label value":    func(config *Config) { config.Labels = map[string]string{"environment": "Prod 1"} },
-		"invalid fleet manager":  func(config *Config) { config.FleetManagerID = "GKE" },
-		"missing zones":          func(config *Config) { config.Zones = nil },
-		"unsupported arch":       func(config *Config) { config.Architecture = "386" },
-		"missing subnetwork":     func(config *Config) { config.Subnetwork = "" },
-		"missing source image":   func(config *Config) { config.Image = "" },
-		"missing machine type":   func(config *Config) { config.MachineType = "" },
-		"missing project":        func(config *Config) { config.ProjectID = "" },
-		"too many custom labels": func(config *Config) { config.Labels = tooManyLabels() },
+		"reserved label":           func(config *Config) { config.Labels = map[string]string{LabelFleetID: "x"} },
+		"uppercase label key":      func(config *Config) { config.Labels = map[string]string{"Environment": "x"} },
+		"invalid label value":      func(config *Config) { config.Labels = map[string]string{"environment": "Prod 1"} },
+		"invalid fleet manager":    func(config *Config) { config.FleetManagerID = "GKE" },
+		"missing zones":            func(config *Config) { config.Zones = nil },
+		"unsupported arch":         func(config *Config) { config.Architecture = "386" },
+		"missing subnetwork":       func(config *Config) { config.Subnetwork = "" },
+		"missing source image":     func(config *Config) { config.Image = "" },
+		"missing machine type":     func(config *Config) { config.MachineType = "" },
+		"missing project":          func(config *Config) { config.ProjectID = "" },
+		"logging without identity": func(config *Config) { config.CloudLogging = true },
+		"too many custom labels":   func(config *Config) { config.Labels = tooManyLabels() },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -333,41 +334,54 @@ func TestNewRejectsInvalidLabels(t *testing.T) {
 }
 
 func TestBuildBootstrapRendersValidShellScript(t *testing.T) {
-	gcpProvider := newTestProvider(t, &fakeCompute{}, nil)
-	sha := strings.Repeat("a", 64)
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			gcpProvider := newTestProvider(t, &fakeCompute{}, func(config *Config) {
+				config.CloudLogging = enabled
+				config.ServiceAccountEmail = "runner@my-project.iam.gserviceaccount.com"
+			})
+			sha := strings.Repeat("a", 64)
 
-	body, err := gcpProvider.BuildBootstrap(provider.RunnerBootstrap{
-		RunnerID:          testRunnerID,
-		FleetID:           "e1-large-amd64",
-		RunnerAPIURL:      "https://superplane.example",
-		RegistrationToken: "registration-token",
-		Tags:              map[string]string{"fleet_manager_id": "manager-a"},
-		Artifact: artifact.Artifact{
-			URL:    "https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
-			SHA256: sha,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+			body, err := gcpProvider.BuildBootstrap(provider.RunnerBootstrap{
+				RunnerID:          testRunnerID,
+				FleetID:           "e1-large-amd64",
+				RunnerAPIURL:      "https://superplane.example",
+				RegistrationToken: "registration-token",
+				Tags:              map[string]string{"fleet_manager_id": "manager-a"},
+				Artifact: artifact.Artifact{
+					URL:    "https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
+					SHA256: sha,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	script := string(body)
-	for _, expected := range []string{
-		`'https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz'`,
-		sha + "  $bundle_dir/runner.tar.gz",
-		`RUNNER_API_URL='https://superplane.example'`,
-		`RUNNER_REGISTRATION_TOKEN='registration-token'`,
-		`RUNNER_TAGS='fleet_manager_id=manager-a'`,
-		`RUNNER_TAGS_FROM_GCP_METADATA=true`,
-	} {
-		if !strings.Contains(script, expected) {
-			t.Fatalf("bootstrap is missing %q:\n%s", expected, script)
-		}
-	}
-	command := exec.Command("bash", "-n")
-	command.Stdin = strings.NewReader(script)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
+			script := string(body)
+			for _, expected := range []string{
+				`'https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz'`,
+				sha + "  $bundle_dir/runner.tar.gz",
+				`RUNNER_API_URL='https://superplane.example'`,
+				`RUNNER_REGISTRATION_TOKEN='registration-token'`,
+				`RUNNER_TAGS='fleet_manager_id=manager-a'`,
+				`RUNNER_TAGS_FROM_GCP_METADATA=true`,
+			} {
+				if !strings.Contains(script, expected) {
+					t.Fatalf("bootstrap is missing %q:\n%s", expected, script)
+				}
+			}
+			command := exec.Command("bash", "-n")
+			command.Stdin = strings.NewReader(script)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
+			}
+			if strings.Contains(script, "google-cloud-ops-agent.service") != enabled {
+				t.Fatalf("Cloud Logging activation does not match configuration: %s", script)
+			}
+			if enabled && strings.Index(script, "google-cloud-ops-agent.service") > strings.Index(script, "curl --fail") {
+				t.Fatal("Ops Agent must start before the runner download")
+			}
+		})
 	}
 }
 

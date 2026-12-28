@@ -18,6 +18,7 @@ import { MobileMorePage } from "./MobileMorePage";
 
 let permissionsLoading = false;
 let canUpdateFactories = true;
+let canReadFactories = true;
 let enabledFeatures = new Set<string>();
 
 const accountRef = vi.hoisted(() => ({
@@ -30,8 +31,11 @@ vi.mock("@/contexts/useAccount", () => ({
 
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => {
-    const canAct = (resource: string, action: string) =>
-      resource === "factories" && action === "update" ? canUpdateFactories : true;
+    const canAct = (resource: string, action: string) => {
+      if (resource === "factories" && action === "read") return canReadFactories;
+      if (resource === "factories" && action === "update") return canUpdateFactories;
+      return true;
+    };
     return { canAct, hasPermission: canAct, isLoading: permissionsLoading };
   },
 }));
@@ -94,11 +98,12 @@ describe("MobileMorePage", () => {
   beforeEach(() => {
     permissionsLoading = false;
     canUpdateFactories = true;
+    canReadFactories = true;
     enabledFeatures = new Set();
     accountRef.current = { id: "account-1", name: "Ada", billing_enabled: true };
   });
 
-  it("opens Agent when the user can update factories", () => {
+  it("opens Agent when the user can read factories", () => {
     renderMore();
 
     expect(screen.getByRole("link", { name: "Agent" })).toHaveAttribute(
@@ -114,8 +119,15 @@ describe("MobileMorePage", () => {
     expect(screen.queryByRole("link", { name: "Agent" })).not.toBeInTheDocument();
   });
 
-  it("hides Agent without update permission", () => {
+  it("shows Agent without update permission", () => {
     canUpdateFactories = false;
+    renderMore();
+
+    expect(screen.getByRole("link", { name: "Agent" })).toBeInTheDocument();
+  });
+
+  it("hides Agent without read permission", () => {
+    canReadFactories = false;
     renderMore();
 
     expect(screen.queryByRole("link", { name: "Agent" })).not.toBeInTheDocument();

@@ -16,7 +16,7 @@ import {
 } from "./lineIntakeModel";
 
 describe("lineIntakeModel", () => {
-  it("defines GitHub, Jira, Sentry, PagerDuty, and Datadog as automations that feed Backlog", () => {
+  it("lists the intake sources that feed Backlog", () => {
     expect(LINE_INTAKE_SOURCES.map((source) => source.id)).toEqual([
       "github-issues",
       "dependabot-alerts",
@@ -25,6 +25,7 @@ describe("lineIntakeModel", () => {
       "pagerduty-incidents",
       "datadog",
       "linear-issues",
+      "slack-mentions",
       "webhook",
     ]);
 

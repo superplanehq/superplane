@@ -19,6 +19,10 @@ export function isVelocityPath(pathname: string): boolean {
   return pathname.includes("/velocity");
 }
 
+export function isMetricsPath(pathname: string): boolean {
+  return workspacePageSegment(pathname) === "metrics";
+}
+
 /** Path segments after the workspace key, or undefined outside a workspace. */
 function workspacePageSegments(pathname: string): string[] | undefined {
   const segments = pathname.split("/").filter(Boolean);
@@ -40,12 +44,12 @@ export function isAgentPath(pathname: string): boolean {
 
 export function isWorkspaceAgentNavVisible({
   permissionsLoading,
-  canUpdateFactories,
+  canReadFactories,
 }: {
   permissionsLoading: boolean;
-  canUpdateFactories: boolean;
+  canReadFactories: boolean;
 }): boolean {
-  return !permissionsLoading && canUpdateFactories;
+  return !permissionsLoading && canReadFactories;
 }
 
 /** One or two letters from a display name, for the icon rail. */

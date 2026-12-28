@@ -157,6 +157,7 @@ func (c *FactoryResourceCleaner) factoryDomainEmpty() (bool, error) {
 		&FactoryPullRequest{},
 		&FactoryAgentResource{},
 		&FactoryCodexLease{},
+		&FactoryClaudeRunLease{}, // Wait for the runner cleanup worker to drain active task credentials.
 		&File{},
 	}
 	for _, model := range tables {

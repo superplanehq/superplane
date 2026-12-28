@@ -156,6 +156,7 @@ describe("MobileTaskActivity console cards", () => {
   it("lists collapsible agent steps with their prompts", async () => {
     const user = userEvent.setup();
     renderActivity(transcriptFixture());
+    await user.click(screen.getByRole("button", { name: "Show run details" }));
 
     for (const title of ["Clone Repo", "Commit and Push", "Generate PR title and description"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
@@ -170,7 +171,8 @@ describe("MobileTaskActivity console cards", () => {
     expect(screen.getByText(/Cloning into/)).toBeInTheDocument();
   });
 
-  it("shows the run footer with spend, model, and Stop", () => {
+  it("shows the run footer with spend, model, and Stop", async () => {
+    const user = userEvent.setup();
     const onStopRun = vi.fn();
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -193,6 +195,8 @@ describe("MobileTaskActivity console cards", () => {
       </QueryClientProvider>,
     );
 
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Show run details" }));
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent("24.6k");
     expect(footer).toHaveTextContent("deepseek-v4-flash");

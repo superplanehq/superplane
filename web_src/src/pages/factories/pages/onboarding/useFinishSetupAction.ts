@@ -4,8 +4,7 @@ import type { FactoriesFactory } from "@/api-client";
 
 import { firstFactoryLineId } from "../../lib/factoryPagePaths";
 import type { OnboardingRepo } from "./onboardingMocks";
-import type { IssuesChoiceId } from "./onboardingFixtures";
-import { afterOnboardingPath } from "./useFinishOnboarding";
+import { afterOnboardingPath, type useFinishOnboarding } from "./useFinishOnboarding";
 import type { OnboardingSetupApi } from "./useOnboardingSetupState";
 import { useOnboardingStorybook } from "./useOnboardingStorybook";
 
@@ -32,8 +31,8 @@ export function useFinishSetupAction(args: {
   factoryKey: string;
   factory: FactoriesFactory | null;
   setup: OnboardingSetupApi;
-  finish: (issuesChoice?: IssuesChoiceId) => void | Promise<void>;
-}): (issuesChoice?: IssuesChoiceId) => void | Promise<void> {
+  finish: ReturnType<typeof useFinishOnboarding>;
+}): ReturnType<typeof useFinishOnboarding> {
   const onboarding = useOnboardingStorybook();
   const navigate = useNavigate();
 
@@ -41,7 +40,7 @@ export function useFinishSetupAction(args: {
     return args.finish;
   }
 
-  return () => {
+  return async () => {
     onboarding.completeOnboarding(args.factoryId, storybookRepos(args.setup));
     const lineId = firstFactoryLineId(args.factory) ?? args.factory?.onboarding?.provisionedLineId;
     if (!lineId) {

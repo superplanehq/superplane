@@ -5,6 +5,7 @@ import { useFactoryLLMModels, useUpdateFactoryLLMModels } from "@/hooks/useLLMMo
 import { getApiErrorMessage } from "@/lib/errors";
 import { displayModelName } from "@/lib/hostedLLMModels";
 
+import { claudeModelLabel } from "./claudeModelLabel";
 import { ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
 
 export type WorkspaceModelPolicyScope = {
@@ -19,7 +20,7 @@ function idsOf(models: FactoriesFactoryLlmModel[]) {
   return models.map((model) => model.id ?? "").filter(Boolean);
 }
 
-function modelCatalog(response: FactoriesListFactoryLlmModelsResponse) {
+function modelCatalog(response: FactoriesListFactoryLlmModelsResponse, fallbackName: (id: string) => string) {
   const parent = response.parent ?? [];
   const configured = response.configuredModels ?? response.selected ?? [];
   const availableIds = idsOf(parent);
@@ -29,7 +30,7 @@ function modelCatalog(response: FactoriesListFactoryLlmModelsResponse) {
   const labels = Object.fromEntries(
     modelIds.map((id) => {
       const name = models.find((model) => model.id === id)?.name;
-      return [id, name && name !== id ? name : displayModelName(id)];
+      return [id, name && name !== id ? name : fallbackName(id)];
     }),
   );
   return { availableIds, configuredIds, modelIds, labels };
@@ -49,7 +50,8 @@ export function useWorkspaceModelPolicy(scope: WorkspaceModelPolicyScope) {
   const [confirmed, setConfirmed] = useState<{ base: string; policy: ModelPolicy } | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
   const response = query.data ?? {};
-  const catalog = modelCatalog(response);
+  const isClaudeSubscription = scope.provider === "anthropic" && scope.fundingSource === "subscription";
+  const catalog = modelCatalog(response, isClaudeSubscription ? claudeModelLabel : displayModelName);
   const serverPolicy = {
     inheritParent: response.inheritParent === true,
     ids: response.inheritParent ? catalog.availableIds : catalog.configuredIds,

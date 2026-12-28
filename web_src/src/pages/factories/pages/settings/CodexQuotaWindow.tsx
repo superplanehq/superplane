@@ -1,19 +1,11 @@
 import type { FactoriesCodexUsageWindow } from "@/api-client";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
+import { remainingPercent, usageWindowStatus, windowDurationLabel } from "@/lib/subscriptionUsage";
 
 function useQuotaWindowStatus(window: FactoriesCodexUsageWindow, fallbackLabel: string) {
   const expired = useTimeHasPassed(window.resetsAt);
-  const minutes = Number(window.windowDurationMins);
-  const windowLabel =
-    minutes > 0
-      ? minutes % 1440 === 0
-        ? `${minutes / 1440}-day window`
-        : minutes % 60 === 0
-          ? `${minutes / 60}-hour window`
-          : `${minutes}-minute window`
-      : fallbackLabel;
-  const remaining = window.usedPercent === undefined ? undefined : Math.max(0, Math.min(100, 100 - window.usedPercent));
-  const status = expired ? "Update needed" : remaining === undefined ? "Usage unavailable" : `${remaining}% remaining`;
+  const windowLabel = windowDurationLabel(Number(window.windowDurationMins)) ?? fallbackLabel;
+  const status = usageWindowStatus(expired, remainingPercent(window.usedPercent));
 
   return { windowLabel, expired, status };
 }

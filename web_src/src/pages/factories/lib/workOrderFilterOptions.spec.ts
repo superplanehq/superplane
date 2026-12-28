@@ -88,13 +88,14 @@ describe("buildSourceFilterOptions", () => {
         order({ id: "wo-slack", origin: { url: "https://acme.slack.com/archives/C1/p1" } }),
         order({ id: "wo-hand" }),
         order({ id: "wo-mcp", mcpClient: { name: "Cursor" } }),
+        order({ id: "wo-build", mcpClient: { name: "Grok Build" } }),
       ],
       factory,
     );
 
     expect(buildSourceFilterOptions(intakes, entries)).toEqual([
-      { value: "mcp:Cursor", label: "Cursor" },
       { value: "github-issues", label: "GitHub issues" },
+      { value: "mcp:Cursor", label: "Grok Build" },
       { value: "jira-issues", label: "Jira issues" },
       { value: "slack", label: "Slack" },
       { value: MANUAL_FILTER_VALUE, label: "Created manually" },
@@ -196,17 +197,18 @@ describe("buildWorkOrderFilterChips", () => {
       {
         statuses: ["running"],
         labels: ["review", "mergeable"],
+        taskLabelIds: [],
         lineIds: ["line-a"],
         sourceIds: ["github-issues", MANUAL_FILTER_VALUE],
         assigneeIds: ["u1", UNASSIGNED_FILTER_VALUE],
       },
-      { ...options, showPullRequestMerge: true },
+      { ...options, taskLabels: [], showPullRequestMerge: true },
     );
 
     expect(chips.map((chip) => chip.label)).toEqual([
       "Status is Running",
-      "Label is Review",
-      "Label is Mergeable",
+      "Pull request · Review",
+      "Pull request · Mergeable",
       "Line is hotfix",
       "Source is GitHub issues",
       "Created manually",

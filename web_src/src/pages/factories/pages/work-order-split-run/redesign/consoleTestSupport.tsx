@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- shared test renderer and telemetry fixture */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { TooltipProvider } from "@/ui/tooltip";
 import { LiveHeaderSpendProvider, useReportLiveHeaderSpend } from "../liveHeaderSpendContext";
@@ -18,12 +18,17 @@ export function renderConsole(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (next: typeof fixture) => (
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/org-1/workspaces/sp/tasks/1?lineId=line-1"]}>
         <ThemeProvider>
           <TooltipProvider>
             <LiveHeaderSpendProvider>
               {liveSpend ? <ReportFooterSpend spend={liveSpend} /> : null}
-              <AutomationsConsoleVariant fixture={next} source={next.source} {...extra} />
+              <Routes>
+                <Route
+                  path="/:organizationId/workspaces/:factoryKey/*"
+                  element={<AutomationsConsoleVariant fixture={next} source={next.source} {...extra} />}
+                />
+              </Routes>
             </LiveHeaderSpendProvider>
           </TooltipProvider>
         </ThemeProvider>
@@ -31,7 +36,7 @@ export function renderConsole(
     </QueryClientProvider>
   );
   const view = render(ui(fixture));
-  return { ...view, rerenderConsole: (next: typeof fixture) => view.rerender(ui(next)) };
+  return { ...view, client, rerenderConsole: (next: typeof fixture) => view.rerender(ui(next)) };
 }
 
 function ReportFooterSpend({ spend }: { spend: [string, number, number] }) {

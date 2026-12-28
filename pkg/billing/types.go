@@ -2,6 +2,9 @@ package billing
 
 import "time"
 
+// SignupCreditCents is the hosted credit available once per account after plan activation.
+const SignupCreditCents int64 = 1000
+
 // OrganizationPlanSummary identifies the resolved current catalog plan.
 type OrganizationPlanSummary struct {
 	Key  string

@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { ModelAllowlistEditor } from "@/pages/organization/settings/ModelAllowlistEditor";
 
+import type { SubscriptionSwitchTarget } from "./useModelSourceSwitch";
 import { renderModelSourceSwitchHeader } from "./modelSourceSwitchHeader";
 import { ProviderKeyStep } from "./ModelSourceProviderKeyForm";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
@@ -31,6 +32,7 @@ export type CustomProviderConnection = {
 };
 
 export type LLMModelsSwitchTarget = "hosted" | LLMModelsSwitchProvider;
+export type LLMModelsSwitchSource = LLMModelsSwitchTarget | SubscriptionSwitchTarget | "unavailable";
 
 export type LLMModelsSwitchDialog = {
   target: LLMModelsSwitchTarget;
@@ -292,7 +294,7 @@ function ProviderModelChecklist({ provider }: { provider: LLMModelsSwitchProvide
 type SwitchDialogProps = {
   saving?: boolean;
   providerSelector?: ReactNode;
-  source: "hosted" | "subscription" | LLMModelsSwitchProvider;
+  source: LLMModelsSwitchSource;
   dialog: LLMModelsSwitchDialog;
   onCancel: () => void;
   onContinueToKey: () => void;

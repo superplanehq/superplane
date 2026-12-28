@@ -123,6 +123,7 @@ func mustRunnerLiveLogServer(t *testing.T, r *support.ResourceRegistry) (*Server
 		"test",
 		"/app/templates",
 		r.AuthService, false,
+		nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -166,7 +167,7 @@ func createExecutionForCanvasRun(
 		RootEventID:   rootEventID,
 		RunID:         run.ID,
 		EventID:       rootEventID,
-		State:         models.CanvasNodeExecutionStatePending,
+		State:         models.CanvasNodeExecutionStateStarted,
 		Configuration: datatypes.NewJSONType(map[string]any{}),
 		CreatedAt:     &now,
 		UpdatedAt:     &now,

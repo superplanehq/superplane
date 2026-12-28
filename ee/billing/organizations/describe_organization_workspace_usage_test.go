@@ -20,6 +20,8 @@ import (
 )
 
 func Test__DescribeOrganizationWorkspaceUsage(t *testing.T) {
+	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "kubernetes")
+	t.Setenv("SUPERPLANE_SELF_HOSTED", "yes")
 	_, err := billingmodels.UpdateInstallationLLMSettings(database.Conn(), billingmodels.InstallationLLMSettings{
 		WelcomeGrantCents:   billingmodels.DefaultWelcomeGrantCents,
 		MarkupBPS:           billingmodels.DefaultMarkupBPS,
@@ -87,6 +89,7 @@ func Test__DescribeOrganizationWorkspaceUsage(t *testing.T) {
 		&pb.DescribeOrganizationWorkspaceUsageRequest{},
 	)
 	require.NoError(t, err)
+	assert.True(t, resp.SelfHosted)
 	assert.Equal(t, int32(30), resp.PeriodDays)
 	assert.Equal(t, int64(1_000_000), resp.TotalTokens)
 	require.Len(t, resp.ByMachineType, 1)

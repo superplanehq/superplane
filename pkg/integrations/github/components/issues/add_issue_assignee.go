@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -130,31 +129,35 @@ func (c *AddIssueAssignee) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddIssueAssignee) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issue", []any{result})
+}
+
+func (c *AddIssueAssignee) Call(ctx core.ActionCallContext) (any, error) {
 	var config AddIssueAssigneeConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	issue, _, err := client.AddIssueAssignees(context.Background(), config.Repository, issueNumber, common.SanitizeAssignees(config.Assignees))
+	issue, _, err := client.AddIssueAssignees(ctx.Context, config.Repository, issueNumber, common.SanitizeAssignees(config.Assignees))
 	if err != nil {
-		return fmt.Errorf("failed to add assignees to issue: %w", err)
+		return nil, fmt.Errorf("failed to add assignees to issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issue",
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *AddIssueAssignee) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
