@@ -38,6 +38,14 @@ export function comparison() {
   return { head, target, base };
 }
 
+function resolvedByReviewer(thread, root) {
+  return (
+    thread.isResolved &&
+    root.author?.login &&
+    thread.resolvedBy?.login?.replace(/\[bot\]$/, "") === root.author.login.replace(/\[bot\]$/, "")
+  );
+}
+
 // Track only roots written by this installation. Keep human dismissals across pushes.
 export function threads() {
   const query =
@@ -71,12 +79,6 @@ export function threads() {
       if (!root?.viewerDidAuthor) continue;
       const verification =
         root.body.match(/\n<!-- superplane-reviewer:v1 verified=[a-f0-9]{40} -->$/)?.[0] ?? "";
-      if (
-        thread.isResolved &&
-        root.author?.login &&
-        thread.resolvedBy?.login?.replace(/\[bot\]$/, "") === root.author.login.replace(/\[bot\]$/, "")
-      )
-        continue;
       const match = root.body.match(
         /^<!-- superplane-reviewer:v1 finding=(roborev-[a-f0-9]{24}) priority=(P[0-3]) head=([a-f0-9]{40}) -->\r?\n/,
       );
@@ -91,6 +93,7 @@ export function threads() {
         body: root.body.slice(0, root.body.length - verification.length),
         verification,
         resolved: thread.isResolved,
+        fixed: thread.isResolved ? resolvedByReviewer(thread, root) : Boolean(verification),
       });
     }
   }
@@ -172,13 +175,19 @@ export function updateThread(revision, item, fixed) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
-      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved viewerCanResolve comments(first:1){totalCount nodes{id body viewerDidAuthor viewerCanUpdate}}}}}",
+      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){totalCount nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
     variables: { id: item.thread },
   });
   const live = result.data?.node;
   const root = live?.comments.nodes[0];
-  if (live?.isResolved || !root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
+  if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
   if (!current(revision)) throw new Error("Review revision changed.");
+  if (live.isResolved) {
+    // Only undo a resolution made by this bot. A human dismissal wins.
+    if (fixed || !resolvedByReviewer(live, root)) return;
+    if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
+    return setResolved(item.thread, false);
+  }
   // Preserve discussions. Remember the verification on our own root so a
   // later run cannot count it again when the old diff is unavailable.
   if (!fixed || !live.viewerCanResolve || live.comments.totalCount !== 1) {
@@ -198,12 +207,17 @@ export function updateThread(revision, item, fixed) {
       throw new Error("Review verification could not be recorded.");
     return;
   }
+  setResolved(item.thread, true);
+}
+
+function setResolved(id, resolved) {
+  const action = resolved ? "resolveReviewThread" : "unresolveReviewThread";
   const response = api("graphql", {
-    query: "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}",
-    variables: { id: item.thread },
+    query: "mutation($id:ID!){" + action + "(input:{threadId:$id}){thread{id isResolved}}}",
+    variables: { id },
   });
-  const thread = response.data?.resolveReviewThread?.thread;
-  if (thread?.id !== item.thread || !thread.isResolved) throw new Error("Review thread resolution failed.");
+  const thread = response.data?.[action]?.thread;
+  if (thread?.id !== id || thread.isResolved !== resolved) throw new Error("Review thread update failed.");
 }
 
 export function safe(value) {

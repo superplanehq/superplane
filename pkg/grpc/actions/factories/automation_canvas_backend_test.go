@@ -1029,12 +1029,25 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	require.NoError(t, err)
 	document, err := automationspec.Parse(other)
 	require.NoError(t, err)
+	settings, err := automationCanvasSettings(placement.Stage, document, &intakeAgent{Component: models.CursorRunnerComponent}, nil)
+	require.NoError(t, err)
+	_, err = buildCustomAutomationCanvas(db, factory, document.Name, settings)
+	require.ErrorContains(t, err, "Grok Build")
 	_, err = applyFactoryConfigurationCustom(ctx, db, onboardingDeps(r), &factoryConfigurationTarget{factory: factory},
 		&factoryConfigurationAutomationTarget{canvas: canvas, version: version},
 		factoryConfigurationAutomation{placement: placement.Stage, document: document}, other, r.User)
 	require.ErrorContains(t, err, "already")
-	_, err = service.Update(ctx, r.Organization.ID, id, r.User, disable(exported), nil)
+	disabled, err := automationspec.Parse(disable(exported))
 	require.NoError(t, err)
+	changes := []factoryConfigurationAutomation{
+		{ID: second.ID.String(), document: document},
+		{ID: id.String(), document: disabled},
+	}
+	sources := map[string]string{second.ID.String(): other, id.String(): disable(exported)}
+	for _, change := range configurationPublishOrder(changes) {
+		_, err = service.Update(ctx, r.Organization.ID, uuid.MustParse(change.ID), r.User, sources[change.ID], nil)
+		require.NoError(t, err)
+	}
 	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	agent = selectCustomAutomationAgent(live.Nodes)

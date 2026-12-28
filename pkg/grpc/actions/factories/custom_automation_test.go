@@ -999,6 +999,13 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 			require.Equal(t, want, created)
 		}
 	}
+	// Returning to the same head and base after another push starts a fresh review.
+	payload["pull_request"].(map[string]any)["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	for _, want := range []bool{true, false} {
+		_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+		require.NoError(t, err)
+		require.Equal(t, want, created)
+	}
 	for _, action := range []string{"ready_for_review", "edited"} {
 		payload["action"] = action
 		if action == "edited" {

@@ -86,12 +86,12 @@ export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   // There is already a thread for this exact location on this commit.
   candidates = candidates.filter(
-    (f) => !prior.some((p) => !p.verification && p.head === revision.head && matches(p, f)),
+    (f) => !prior.some((p) => !p.fixed && p.head === revision.head && matches(p, f)),
   );
   // A retrigger on the same head cannot supply evidence of a fix.
-  const open = prior.filter((p) => !p.resolved && !p.verification && p.head !== revision.head);
+  const open = prior.filter((p) => !p.resolved && !p.fixed && p.head !== revision.head);
   const refs = evidence(open, revision.head);
-  const history = prior.map(({ key, head, file, line, body, resolved, verification }) => ({
+  const history = prior.map(({ key, head, file, line, body, resolved, fixed }) => ({
     key,
     head,
     file,
@@ -102,9 +102,10 @@ export async function decide({ revision, candidates }, policy) {
       .replace(/<img [^>]+>/, "")
       .replace(/!\[P[0-3]\]\([^)]+\)/, "")
       .trim(),
-    status: resolved ? "dismissed" : verification ? "fixed" : head === revision.head ? "unchanged" : "verify",
+    status: fixed ? "fixed" : resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
-  if (!candidates.length && !open.length) return { publish: [], fixed: [], restored: [], unplaced: [] };
+  if (!candidates.length && !open.length)
+    return { publish: [], fixed: [], restored: [], active: {}, unplaced: [] };
   const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const prompt = [
     isolation,
@@ -124,7 +125,7 @@ export async function decide({ revision, candidates }, policy) {
     .filter(Boolean)
     .join("\n");
   const decisions = await classify(revision, prompt, keys);
-  const active = new Set();
+  const active = new Map();
   const publish = [],
     fixed = [],
     unplaced = [];
@@ -135,7 +136,7 @@ export async function decide({ revision, candidates }, policy) {
     if (action === "SAME" && fields.length === 1) {
       const previous = prior.find((p) => p.key === fields[0]);
       if (!previous) throw new Error("RoboRev referenced an unknown thread.");
-      active.add(previous.id);
+      active.set(previous.id, { file: candidate.file, line: candidate.line });
       continue;
     }
     const [title, problem] = fields;
@@ -157,7 +158,7 @@ export async function decide({ revision, candidates }, policy) {
       continue;
     }
     const previous = prior.find((p) => matches(p, finding) || matches(p, candidate));
-    if (previous) active.add(previous.id);
+    if (previous) active.set(previous.id, { file: candidate.file, line: candidate.line });
     else if (
       !publish.some(
         (f) =>
@@ -182,8 +183,8 @@ export async function decide({ revision, candidates }, policy) {
     fixed.push(item);
   }
   // A revert can reintroduce a problem whose discussion was left open.
-  const restored = prior.filter((p) => p.verification && !p.resolved && active.has(p.id));
-  return { publish, fixed, restored, unplaced };
+  const restored = prior.filter((p) => p.fixed && active.has(p.id));
+  return { publish, fixed, restored, active: Object.fromEntries(active), unplaced };
 }
 
 export function publish(revision, plan) {
@@ -220,9 +221,10 @@ export function publish(revision, plan) {
   for (const item of final) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
     if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
-    // Retargeting can put a finding from any earlier commit into the base.
-    if (!changed.has(item.file)) changed.set(item.file, additions(revision.base, revision.head, item.file));
-    if (!changed.get(item.file).has(item.line)) continue;
+    // The defect can move while the original discussion stays in place.
+    const { file, line } = plan.active[item.id] ?? item;
+    if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
+    if (!changed.get(file).has(line)) continue;
     counted.add(item.id);
     totals[item.priority.toLowerCase()]++;
   }
