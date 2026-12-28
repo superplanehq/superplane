@@ -67,7 +67,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		integration.Ready()
 		require.NoError(t, db.Save(instance).Error)
 
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+		_, err = UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientId": "app-b", "clientSecret": "secret-b",
 		}, "")
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
@@ -75,7 +75,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		assert.Equal(t, instance.Configuration.Data(), unchanged.Configuration.Data())
 		assert.Equal(t, models.IntegrationStateReady, unchanged.State)
 
-		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+		updated, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientSecret": "rotated-secret-a",
 		}, "")
 		require.NoError(t, err)
@@ -112,7 +112,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update the integration configuration
 		//
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2", "new_key": "new_value"}, "")
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2", "new_key": "new_value"}, "")
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 		require.NotNil(t, updateResponse.Integration)
@@ -169,7 +169,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update the integration configuration (this should fail)
 		//
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2"}, "")
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2"}, "")
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 
@@ -204,14 +204,14 @@ func Test__UpdateIntegration(t *testing.T) {
 		created, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "dummy", support.RandomName("integration"), nil)
 		require.NoError(t, err)
 		id := created.GetIntegration().GetMetadata().GetId()
-		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, nil, "")
+		updated, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id, nil, "")
 		require.NoError(t, err)
 		status := updated.GetIntegration().GetStatus()
 		assert.Equal(t, models.IntegrationStateError, status.GetState())
 		assert.Equal(t, reason, status.GetStateDescription())
 		assert.True(t, status.GetBrowserAction().GetOpenInNewTab())
 
-		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{"retry": true}, "")
+		updated, err = UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id, map[string]any{"retry": true}, "")
 		require.NoError(t, err)
 		assert.Equal(t, models.IntegrationStatePending, updated.GetIntegration().GetStatus().GetState())
 	})
@@ -220,7 +220,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Try to update with an invalid integration ID
 		//
-		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "invalid-uuid", map[string]any{"key": "value"}, "")
+		_, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), "invalid-uuid", map[string]any{"key": "value"}, "")
 		require.Error(t, err)
 		code, msg, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
@@ -232,7 +232,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Try to update a non-existent integration
 		//
-		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), uuid.NewString(), map[string]any{"key": "value"}, "")
+		_, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), uuid.NewString(), map[string]any{"key": "value"}, "")
 		require.Error(t, err)
 		code, msg, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
@@ -265,7 +265,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update only one key
 		//
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key2": "updated_value2"}, "")
+		_, err = UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key2": "updated_value2"}, "")
 		require.NoError(t, err)
 
 		//
@@ -296,7 +296,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		integrationID := createResponse.Integration.Metadata.Id
 
 		updatedName := support.RandomName("integration")
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, nil, updatedName)
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, nil, updatedName)
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 		require.NotNil(t, updateResponse.Integration)
@@ -329,7 +329,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		secondIntegration, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", secondName, appConfig)
 		require.NoError(t, err)
 
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), secondIntegration.Integration.Metadata.Id, nil, firstName)
+		_, err = UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, r.Organization.ID.String(), secondIntegration.Integration.Metadata.Id, nil, firstName)
 		require.Error(t, err)
 
 		code, msg, ok := grpcerrors.HandlerStatus(err)
@@ -359,6 +359,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		updateResponse, err := UpdateIntegration(
 			ctx,
 			r.Registry,
+			r.AuthService,
 			nil,
 			baseURL,
 			baseURL,
