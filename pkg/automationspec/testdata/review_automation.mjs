@@ -35,6 +35,7 @@ let mode, fixHistory = [], rejectInline = false, previousTips = [];
 let summary = "Review complete.";
 let verificationPatches, verify;
 const resolutions = [];
+const oldHistory = new Map();
 let reviewerEnv;
 
 function execute(bin, args, opts) {
@@ -131,6 +132,13 @@ function execute(bin, args, opts) {
     const pullRequest = { timelineItems: { nodes: previousTips }, reviews: { nodes: reviews.filter(r => r.number === prNumber) },
       reviewThreads: { nodes: threads.filter(t => t.number === prNumber) } };
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  }
+  const comparison = args.find(arg => arg.includes("/compare/"));
+  if (comparison) {
+    const tip = comparison.split("...")[1].split("?")[0];
+    const keys = oldHistory.get(tip);
+    if (!keys) throw new Error("Previous branch history unavailable");
+    return keys.map(key => "SuperPlane-Review-Batch: " + key).join("\n");
   }
   if (args.some(a => a.endsWith("/reviews"))) {
     const prNumber = args[3].split("/").at(-2);
@@ -576,13 +584,16 @@ assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");
 
 // Recognize older fixes across intervening manual commits, then retain the count after a rebase.
 number = "813";
-const legacy = ["1", "2", "3"].map(c => {
-  const sha = c.repeat(40);
-  const key = createHash("sha256").update(repo.full_name + "#" + number + ":" + sha).digest("hex");
-  reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: sha },
-    body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->` });
-  return "a".repeat(40) + " " + key;
-});
+function legacyReviews() {
+  return ["1", "2", "3"].map(c => {
+    const sha = c.repeat(40);
+    const key = createHash("sha256").update(repo.full_name + "#" + number + ":" + sha).digest("hex");
+    reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: sha },
+      body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->` });
+    return key;
+  });
+}
+const legacy = legacyReviews().map(key => "a".repeat(40) + " " + key);
 fixHistory = [pr.head.sha, legacy[0], head, legacy[1], head, legacy[2]];
 findings = [local];
 await review();
@@ -592,3 +603,28 @@ pr.head.sha = "4".repeat(40);
 findings = [{ ...local, problem: "Another new defect" }];
 await review();
 assert.match(reviews.at(-1).body, /:v1 verification=/);
+
+// The first upgraded review runs after the original commits have been rewritten.
+const earlierTip = "a".repeat(40), laterTip = "b".repeat(40);
+previousTips = [{ beforeCommit: { oid: earlierTip } }, { beforeCommit: { oid: laterTip } }];
+for (const scenario of ["three fixes", "two fixes", "missing history"]) {
+  number = String(Number(number) + 1);
+  const keys = legacyReviews();
+  reviews.at(-1).commit = null;
+  oldHistory.set(earlierTip, [keys[0], keys[1], "f".repeat(64)]);
+  oldHistory.set(laterTip, scenario === "three fixes" ? [keys[1], keys[2]] : [keys[1]]);
+  if (scenario === "missing history") oldHistory.delete(laterTip);
+  findings = [local];
+  await review();
+  const result = reviews.at(-1);
+  assert.equal(result.comments.length, 1, scenario);
+  if (scenario === "two fixes") {
+    assert.match(result.body, /:v1 batch=/, "duplicate and unrelated trailers do not use a round");
+    assert.equal((result.body.match(/:v1 fixed=/g) || []).length, 2);
+    continue;
+  }
+  assert.match(result.body, /:v1 verification=/, scenario);
+  if (scenario === "three fixes") {
+    for (const key of keys) assert.ok(result.body.includes("fixed=" + key));
+  }
+}

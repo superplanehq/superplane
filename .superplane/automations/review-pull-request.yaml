@@ -93,12 +93,17 @@ steps:
       function completedBatches(reviews, base) {
         const completed = new Set();
         const submitted = new Set();
+        const legacy = new Set();
         const pending = new Map();
         for (const { body, commit } of reviews) {
           for (const [, key] of body.matchAll(/^<!-- superplane-reviewer:v1 fixed=([a-f0-9]{64}) -->$/gm)) completed.add(key);
-          if (!commit || body.split("\n", 1)[0] !== batchFor(commit.oid)) continue;
-          const key = hash(scope + ":" + commit.oid);
+          const header = body.split(/\r?\n/, 1)[0];
+          // GitHub can drop the commit reference after a force push.
+          const sha = commit?.oid ?? header.match(/ head=([a-f0-9]{40}) -->$/)?.[1];
+          if (!sha || header !== batchFor(sha)) continue;
+          const key = hash(scope + ":" + sha);
           submitted.add(key);
+          if (!body.includes(tag + "auto=")) legacy.add(key);
           const attempt = body.match(/^<!-- superplane-reviewer:v1 pending=([a-f0-9]{64}) commit=([a-f0-9]{40}) -->$/m);
           if (attempt?.[1] === key) pending.set(key, attempt[2]);
         }
@@ -108,18 +113,41 @@ steps:
             if (submitted.has(key)) completed.add(key);
           }
         }
-        // A runner can stop after pushing but before updating its review. If the
-        // branch was rewritten too, check the old tips before granting another fix.
-        for (const [key, sha] of pending) {
-          if (completed.has(key) || completed.size >= maxFixes) continue;
-          if (reviews.some(r => r.commit?.oid === sha) || wasPushedBeforeRewrite(sha)) completed.add(key);
+        let pushes;
+        const oldTips = () => pushes ??= nodes("timelineItems", "... on HeadRefForcePushedEvent { beforeCommit { oid } }",
+          ", itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]");
+        try {
+          // Older fixers only wrote commit trailers. Search the PR before each
+          // rewrite until all matching batches or three distinct fixes are found.
+          for (const key of completed) legacy.delete(key);
+          if (legacy.size && completed.size < maxFixes) {
+            for (const { beforeCommit } of oldTips()) {
+              if (!beforeCommit) throw new Error("Missing previous pull request head.");
+              for (const key of historicalBatches(beforeCommit.oid)) {
+                if (legacy.delete(key)) completed.add(key);
+              }
+              if (!legacy.size || completed.size >= maxFixes) break;
+            }
+          }
+          for (const [key, sha] of pending) {
+            if (completed.has(key) || completed.size >= maxFixes) continue;
+            if (reviews.some(r => r.commit?.oid === sha) || wasPushedBeforeRewrite(sha, oldTips())) completed.add(key);
+          }
+        } catch {
+          console.warn("RoboRev could not verify the previous fix count. Publish findings without automatic fixes.");
+          return null;
         }
         return [...completed].slice(0, maxFixes);
       }
 
-      function wasPushedBeforeRewrite(sha) {
-        const pushes = nodes("timelineItems", "... on HeadRefForcePushedEvent { beforeCommit { oid } }",
-          ", itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]");
+      function historicalBatches(tip) {
+        const endpoint = "repos/" + repo + "/compare/" + pr.base.sha + "..." + tip + "?per_page=100";
+        const trailers = execFileSync("gh", ["api", "--paginate", endpoint, "--jq",
+          '.commits[].commit.message | split("\\n")[] | select(startswith("SuperPlane-Review-Batch: "))'], options);
+        return trailers.split("\n").map(line => line.slice("SuperPlane-Review-Batch: ".length));
+      }
+
+      function wasPushedBeforeRewrite(sha, pushes) {
         for (const { beforeCommit } of pushes) {
           if (!beforeCommit) continue;
           if (beforeCommit.oid === sha) return true;
@@ -639,13 +667,13 @@ steps:
       function submit(findings, newFindings, completed) {
         if (!current()) return;
         const automatic = newFindings.filter(f => f.automatic);
-        const verify = !automatic.length || pr.head.repo?.id !== pr.base.repo.id || completed.length >= maxFixes ||
+        const verify = !completed || !automatic.length || pr.head.repo?.id !== pr.base.repo.id || completed.length >= maxFixes ||
           completed.includes(hash(scope + ":" + head));
         const summary = ["**SuperPlane Review · RoboRev**"];
         if (!findings.length) summary.push("No actionable findings.");
         else if (!newFindings.length) summary.push("All actionable findings appear in earlier reviews.");
         const body = [verify ? verification : batch, comparison, summary.join("\n\n"),
-          ...completed.map(key => tag + "fixed=" + key + " -->"),
+          ...(completed ?? []).map(key => tag + "fixed=" + key + " -->"),
           ...(verify ? [] : automatic.map(f => tag + `auto=${f.root} path=${Buffer.from(f.file).toString("base64url")} -->`)),
           ...findings.map(f => tag + `result=${f.root} priority=${f.priority} area=${f.area} -->`)].join("\n");
         const comments = newFindings.map(f => ({ path: f.file, line: f.line, side: "RIGHT", body: finding(f, false) }));
