@@ -50,7 +50,7 @@ function reviewBudget() {
     for (const [, key] of r.body.matchAll(/^<!-- superplane-reviewer:v1 fixed=([a-f0-9]{64}) -->$/gm)) used.add(key);
   }
   if (used.size >= limit || used.has(REVIEW_BATCH)) throw new Error("No automatic fix available for this review.");
-  return { review, round: used.size + 1 };
+  return review;
 }
 
 function readThreads() {
@@ -59,7 +59,7 @@ function readThreads() {
     reviewThreads(first:100, after:$endCursor) {
       pageInfo { hasNextPage endCursor }
       nodes { isResolved isOutdated comments(first:1) {
-        nodes { viewerDidAuthor body path line url pullRequestReview { id } }
+        nodes { viewerDidAuthor body path line pullRequestReview { id } }
       } }
     }`);
   const threads = [];
@@ -136,7 +136,7 @@ function updateReview(body) {
 
 // The feedback activity holds exclusive access to this PR. Reserve the batch before
 // pushing, so a subsequent review can recover a lost response from the commit trailer.
-function pushFix(review, round) {
+function pushFix(review) {
   const tree = git("write-tree");
   git("commit", "-s", "-m", "fix: Address SuperPlane review findings", "-m", "SuperPlane-Review-Batch: " + REVIEW_BATCH);
   const sha = git("rev-parse", "HEAD");
@@ -156,37 +156,14 @@ function pushFix(review, round) {
     }
   }
   updateReview(body + "\n" + tag + "fixed=" + REVIEW_BATCH + " -->");
-  return round === limit;
 }
 
-function publish(review, findings) {
-  const file = path.join(SUPERPLANE_TASK_DIR, "review-completion.md");
-  if (!fs.lstatSync(file).isFile()) throw new Error("Missing fix summary.");
-  const summary = fs.readFileSync(file, "utf8").trim();
+function publish(findings) {
   git("add", "-A");
-  const parts = [summary];
-  if (git("diff", "--cached", "--name-only", "-z")) {
-    if (!summary) throw new Error("Empty fix summary.");
-    checkPatch(findings);
-    currentPull();
-    const latest = reviewBudget();
-    if (pushFix(latest.review, latest.round)) {
-      const mention = process.env.REVIEW_MENTION;
-      const guidance = /^@[a-zA-Z0-9-]+$/.test(mention)
-        ? "Mention `" + mention + "` to address specific findings."
-        : "Use the workspace review trigger to request a fix for specific findings.";
-      parts.push("**Automatic fix limit reached**\n\nSuperPlane has completed 3 automatic fix rounds. Reviews will continue, but further changes require a request.\n\n" + guidance);
-    }
-  }
-  if (!summary) return;
-  try {
-    const ids = new Set([...review.body.matchAll(/^<!-- superplane-reviewer:v1 result=(roborev-[a-f0-9]{24}) /gm)].map(m => m[1]));
-    const links = readThreads().threads.filter(t => ids.has(t.id)).map(t => "- [" + t.id + "](" + t.url + ")");
-    if (links.length) parts.push("### Open inline findings at publication\n\n" + links.join("\n"));
-  } catch {
-    parts.push("SuperPlane could not list the open inline findings. Check the original review.");
-  }
-  execFileSync("gh", ["pr", "comment", PR_NUMBER, "--repo", REPO, "--body-file", "-"], { ...options, input: parts.join("\n\n") });
+  if (!git("diff", "--cached", "--name-only", "-z")) return;
+  checkPatch(findings);
+  currentPull();
+  pushFix(reviewBudget());
 }
 
 if (!/^\d+$/.test(REVIEW_ID) || !/^[0-9a-f]{40}$/.test(REVIEW_SHA) || !/^[0-9a-f]{64}$/.test(REVIEW_BATCH)) {
@@ -194,7 +171,7 @@ if (!/^\d+$/.test(REVIEW_ID) || !/^[0-9a-f]{40}$/.test(REVIEW_SHA) || !/^[0-9a-f
 }
 const pr = currentPull();
 const reviewID = api(endpoint).node_id;
-const { review } = reviewBudget();
+const review = reviewBudget();
 const { threads, issues } = readThreads();
 const findings = eligibleFindings(review, threads);
 if (process.argv[2] === "prepare") {
@@ -203,5 +180,5 @@ if (process.argv[2] === "prepare") {
     description: pr.body, task, plan, issues, findings,
   }));
 } else if (process.argv[2] === "publish") {
-  publish(review, findings);
+  publish(findings);
 }
