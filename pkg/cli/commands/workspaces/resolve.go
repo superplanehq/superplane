@@ -1,7 +1,9 @@
 package workspaces
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/google/uuid"
@@ -10,6 +12,9 @@ import (
 )
 
 func ResolveWorkspaceID(ctx core.CommandContext, workspaceFlag string) (string, error) {
+	if ctx.Workspace != "" {
+		return ctx.Workspace, nil
+	}
 	trimmed := strings.TrimSpace(workspaceFlag)
 	if trimmed == "" {
 		if ctx.Config == nil {
@@ -21,6 +26,14 @@ func ResolveWorkspaceID(ctx core.CommandContext, workspaceFlag string) (string, 
 		return "", errWorkspaceRequired()
 	}
 	return trimmed, nil
+}
+
+func LocalRepository(ctx context.Context) (string, string) {
+	output, err := exec.CommandContext(ctx, "git", "remote", "get-url", "origin").Output()
+	if err != nil {
+		return "", ""
+	}
+	return workspaceRepositoryReference(string(output), "")
 }
 
 // ScopedWorkspaceRef uses the active workspace only when --workspace was omitted.
