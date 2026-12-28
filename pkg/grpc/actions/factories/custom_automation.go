@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/yaml"
@@ -34,6 +35,7 @@ const (
 	customAutomationTaskTriggerID      = "on-task"
 	customAutomationColumnStartID      = "column-start"
 	customAutomationRunnerID           = "verify"
+	reviewCheckNodeID                  = "code-review-check"
 	customAutomationScheduleRunnerID   = "schedule-run"
 	customAutomationLeaveRunnerID      = "leave-run"
 	customStageRunnerID                = "stage-run"
@@ -251,6 +253,9 @@ func UpdateFactoryCustomAutomation(
 		if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, live) {
 			return invalidArgument("automation is not a custom automation")
 		}
+		if findIntakeNode(live.Nodes, reviewCheckNodeID) != nil {
+			return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep the GitHub code review check.")
+		}
 		if err := checkCustomStageFormGraph(tx, factory, canvas, live); err != nil {
 			return err
 		}
@@ -381,6 +386,7 @@ type customAutomationSettings struct {
 	Triggers                []customAutomationTrigger
 	RunsOnTask              *bool
 	EnableReviewer          bool
+	PublishReviewCheck      bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
 }
@@ -861,6 +867,16 @@ func buildCustomAutomationCanvas(
 	name string,
 	settings *customAutomationSettings,
 ) (*yaml.Canvas, error) {
+	if settings.PublishReviewCheck {
+		if settings.MaxSimultaneousRuns > 1 {
+			return nil, invalidArgument("Run one review at a time for each pull request.")
+		}
+		if !settings.EnableReviewer || settings.ColumnKey != models.CanvasColumnKeyVerify ||
+			factory.OnboardingConfigValue().EffectiveVCSProvider() != models.ProviderGitHub ||
+			!settings.hasTrigger(pb.FactoryCustomAutomation_START_MODE_PR_UPDATED) {
+			return nil, invalidArgument("To publish a review check, enable the reviewer and use pull_request_updated in the GitHub Verify stage.")
+		}
+	}
 	if settings.hasPullRequestTrigger() {
 		if !customAutomationListensOnWorkspace(factory) || strings.TrimSpace(factory.OnboardingConfigValue().VCSIntegrationID) == "" {
 			return nil, invalidArgument("Pull request triggers require a GitHub or Bitbucket workspace connection.")
@@ -907,7 +923,11 @@ func buildCustomAutomationCanvas(
 	}
 	if settings.hasPullRequestTrigger() || len(settings.Triggers) > 1 || settings.hasWebhookTrigger() ||
 		(boardManual && (settings.ColumnKey == models.CanvasColumnKeyImplement || settings.manualTriggerSupportsTask(manual))) {
-		return buildMultiTriggerCustomAutomationCanvas(tx, factory, name, settings, repository, integrationID, provider, workspaceScope)
+		doc, err := buildMultiTriggerCustomAutomationCanvas(tx, factory, name, settings, repository, integrationID, provider, workspaceScope)
+		if err == nil && settings.PublishReviewCheck {
+			attachCodeReviewCheck(doc, integrationID)
+		}
+		return doc, err
 	}
 	mode := customAutomationStartModeName(settings.StartMode)
 	metadata := models.FactoryAppTemplateMetadataFor(
@@ -1014,7 +1034,43 @@ func buildCustomAutomationCanvas(
 		}
 		runnerConfiguration["environment"] = taskColumnCheckoutEnvironment()
 	}
+	if settings.PublishReviewCheck {
+		attachCodeReviewCheck(doc, integrationID)
+	}
 	return doc, nil
+}
+
+func attachCodeReviewCheck(doc *yaml.Canvas, integrationID string) {
+	const head = "{{ root().data.pull_request.head.sha }}"
+	for i := range doc.Spec.Nodes {
+		node := &doc.Spec.Nodes[i]
+		if node.ID == customAutomationTriggerID {
+			node.Configuration["actions"] = []any{"opened", "reopened", "synchronize", "ready_for_review"}
+		}
+		if node.ID == customAutomationRunnerID {
+			node.Concurrency = &yaml.ConcurrencySpec{Key: prFeedbackEventRepositoryExpression + "-" + prFeedbackConcurrencyKey, Max: new(1)}
+			env, _ := node.Configuration["environment"].([]any)
+			node.Configuration["environment"] = append(env, checkoutEnvironmentVar("REVIEW_HEAD", head))
+		}
+	}
+	for i, edge := range doc.Spec.Edges {
+		if edge.SourceID != customAutomationTriggerID || edge.TargetID != customAutomationRunnerID {
+			continue
+		}
+		doc.Spec.Edges[i].TargetID = reviewCheckNodeID
+		doc.Spec.Edges = append(doc.Spec.Edges, yaml.Edge{SourceID: reviewCheckNodeID, TargetID: customAutomationRunnerID, Channel: "default"})
+		doc.Spec.Nodes = append(doc.Spec.Nodes, yaml.Node{
+			ID: reviewCheckNodeID, Name: "Publish code review check", Type: yaml.NodeTypeAction,
+			Component: prFeedbackCheckComponent, Integration: &yaml.IntegrationRef{ID: integrationID},
+			Configuration: map[string]any{
+				"repository": prFeedbackEventRepositoryExpression, "pullNumber": prFeedbackPRNumberExpression(),
+				"assessedSha": head, "context": pulls.CodeReviewCheckName,
+				"state": "pending", "reason": "SuperPlane is reviewing this commit.", "resultUrl": "{{ run().url }}",
+				"followStep": customAutomationRunnerID,
+			}, Position: yaml.Position{X: 320, Y: 240},
+		})
+		return
+	}
 }
 
 func customAutomationColumnAllowed(column string) bool {
@@ -1779,6 +1835,10 @@ func preserveCustomRunnerQueues(live *models.CanvasVersion, doc *yaml.Canvas, ke
 		if previous == nil || !isFactoryAgentHarness(previous.ComponentName()) {
 			continue
 		}
+		if node.Concurrency != nil && node.Concurrency.Key != "" {
+			// The reviewer must serialize publication even when it replaces an unkeyed queue.
+			continue
+		}
 		if keepLimits {
 			node.Concurrency = nil
 			if previous.Concurrency != nil {
@@ -1829,6 +1889,12 @@ func preserveCustomAutomationRunnerIdentity(nodes []models.Node, doc *yaml.Canva
 			return
 		}
 		node.ID = targetID
+		for j := range doc.Spec.Nodes {
+			check := &doc.Spec.Nodes[j]
+			if check.ID == reviewCheckNodeID && check.Configuration["followStep"] == baseID {
+				check.Configuration["followStep"] = targetID
+			}
+		}
 		for j := range doc.Spec.Edges {
 			if doc.Spec.Edges[j].TargetID == baseID {
 				doc.Spec.Edges[j].TargetID = targetID

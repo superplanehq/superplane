@@ -2,6 +2,7 @@ package pulls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -16,10 +17,11 @@ import (
 // SetPullRequestCheckRun uses the ordered status lifecycle with Checks API delivery.
 type SetPullRequestCheckRun struct{ SetPullRequestCheck }
 
+const CodeReviewCheckName = "SuperPlane / Code review"
 const FeedbackCheckName = "SuperPlane / Addressing comments"
 
-func (c reviewCheckConfiguration) followsFeedbackStep() bool {
-	return c.Context == FeedbackCheckName && c.FollowStep != ""
+func (c reviewCheckConfiguration) followsRunnerStep() bool {
+	return (c.Context == FeedbackCheckName || c.Context == CodeReviewCheckName) && c.FollowStep != ""
 }
 
 type checkRunActivationConfiguration struct {
@@ -37,11 +39,11 @@ func (*SetPullRequestCheckRun) Configuration() []configuration.Field {
 	for i := range fields {
 		if fields[i].Name == "assessedSha" {
 			fields[i].Required = false
-			fields[i].Description = "The commit to check. The managed feedback check uses the current PR head when this field is empty."
+			fields[i].Description = "The commit to check. The managed pull request check uses the current PR head when this field is empty."
 		}
 	}
 	return append(fields,
-		configuration.Field{Name: "followStep", Label: "Feedback step ID", Type: configuration.FieldTypeString, Description: "Managed PR discussion step to monitor for this attempt."},
+		configuration.Field{Name: "followStep", Label: "Runner step ID", Type: configuration.FieldTypeString, Description: "Managed PR discussion or code review step to monitor for this attempt."},
 		configuration.Field{Name: "enabled", Label: "Enabled", Type: configuration.FieldTypeBool, Default: true, Description: "Disabling this node releases its managed checks."},
 		configuration.Field{Name: "activationNodeId", Label: "Activation node ID", Type: configuration.FieldTypeString, Description: "Optional node whose enabled state and activation generation govern this check."})
 }
@@ -87,9 +89,9 @@ func (*SetPullRequestCheckRun) Execute(ctx core.ExecutionContext) error {
 	if config.Enabled != nil && !*config.Enabled {
 		return emitReviewCheck(ctx.ExecutionState, "skipped", nil, nil)
 	}
-	if config.followsFeedbackStep() {
+	if config.followsRunnerStep() {
 		if config.State != "pending" || config.ActivationNodeID != "" || config.SourceRunID != "" || config.AttemptRootEventID != "" || config.FollowStep == ctx.NodeID {
-			return fmt.Errorf("invalid managed feedback check configuration")
+			return fmt.Errorf("invalid managed pull request check configuration")
 		}
 		return startFeedbackCheck(ctx, config)
 	}
@@ -146,7 +148,12 @@ func startFeedbackCheck(ctx core.ExecutionContext, config reviewCheckConfigurati
 	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.VerifyCheckRunPermissions(requestCtx); err != nil {
-		return skipFeedbackCheck(ctx, "Could not publish the feedback check. Give the GitHub App Checks write and Pull requests read permissions, then accept the update in GitHub installation settings.", err)
+		// Leave temporary token failures to the durable check publisher.
+		if config.Context == CodeReviewCheckName && config.AssessedSHA != "" &&
+			!errors.Is(err, common.ErrCheckRunPermissions) && !errors.Is(err, common.ErrCheckRunAppRequired) {
+			return executePullRequestCheck(ctx, config)
+		}
+		return skipFeedbackCheck(ctx, "Could not publish the pull request check. Give the GitHub App Checks write and Pull requests read permissions, then accept the update in GitHub installation settings.", err)
 	}
 	if config.AssessedSHA == "" {
 		number, _ := parsePullNumber(config.PullNumber)
