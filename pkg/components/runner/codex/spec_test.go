@@ -76,7 +76,7 @@ func TestCodexReviewerUsesTheTaskSubscription(t *testing.T) {
 			"enableReviewer": true,
 			"model":          "gpt-5.4",
 			"thinkingLevel":  "xhigh",
-			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review"}},
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "roborev review --local"}},
 			"credentials":    map[string]any{"source": runner.CredentialsSourceSubscription},
 		},
 		RunnerTasks:       tasks,
