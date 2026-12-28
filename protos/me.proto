@@ -469,6 +469,7 @@ message User {
   repeated string groups = 9;
   bool is_owner = 10;
   BrowserNotificationPreferences browser_notification_preferences = 11;
+  string organization_slug = 12;
 }
 
 message RegenerateTokenResponse {

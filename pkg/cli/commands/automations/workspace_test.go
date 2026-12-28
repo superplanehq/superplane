@@ -80,6 +80,12 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 	}
 }
 
+type savedRunOrganization struct {
+	core.ConfigContext
+}
+
+func (savedRunOrganization) GetOrganizationID() string { return "org" }
+
 func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *testing.T) {
 	const pay = "11111111-1111-1111-1111-111111111111"
 	const ops = "22222222-2222-2222-2222-222222222222"
@@ -93,7 +99,7 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 		case "/api/v1/factories/OPS":
 			fmt.Fprintf(w, `{"factory":{"id":%q,"key":"OPS"}}`, ops)
 		case "/api/v1/me":
-			fmt.Fprint(w, `{"user":{"organizationId":"org"}}`)
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case "/api/v1/factories/" + pay + "/automations":
 			fmt.Fprint(w, `{"automations":[{"id":"pay-canvas","name":"Scan","columnKey":"backlog","templateId":"custom-verification","manifestId":"scan"}]}`)
 		case "/api/v1/factories/" + ops + "/automations":
@@ -122,7 +128,14 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	defer server.Close()
 	ctx, stdout := clitest.NewCommandContext(t, server, "json")
 	var progress strings.Builder
-	root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient { return ctx.API }, DefaultOutputFormat: func() string { return "json" }})
+	var config core.ConfigContext = savedRunOrganization{}
+	root := NewCommand(core.BindOptions{
+		NewAPIClient:        func() *openapi_client.APIClient { return ctx.API },
+		NewConfigContext:    func() core.ConfigContext { return config },
+		DefaultOutputFormat: func() string { return "json" },
+	})
+	root.PersistentFlags().String("credential-id", "", "")
+	root.PersistentFlags().String("config", "", "")
 	root.SetOut(stdout)
 	root.SetErr(&progress)
 	root.SilenceErrors, root.SilenceUsage = true, true
@@ -141,7 +154,7 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	root.SetArgs([]string{"run", id, "--workspace", "OPS"})
 	require.ErrorContains(t, root.Execute(), "requires a task")
 	stdout.Reset()
-	root.SetArgs([]string{"run", id, "--workspace", "PAY", "--watch"})
+	root.SetArgs([]string{"run", id, "--workspace", "PAY", "--watch", "--credential-id", "staging-id", "--config", "stage config.yaml"})
 	require.ErrorContains(t, root.Execute(), "run failed")
 	require.EqualValues(t, 1, starts.Load())
 	var result struct {
@@ -155,8 +168,16 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	require.Len(t, result.CreatedTasks, 1)
 	require.Contains(t, result.CreatedTasks[0].Link, "/org/workspaces/pay-abcdefgh/task/42")
 	require.Equal(t, "check", result.FailedStep)
-	require.Equal(t, "superplane runs logs "+run+" --workspace PAY", result.LogsCommand)
+	require.Equal(t, "superplane runs logs "+run+" --workspace '"+server.URL+"/org/workspaces/"+pay+"' --credential-id 'staging-id' --config 'stage config.yaml'", result.LogsCommand)
 	require.Contains(t, progress.String(), run)
+
+	config = nil
+	stdout.Reset()
+	require.ErrorContains(t, root.Execute(), "run failed")
+	require.EqualValues(t, 2, starts.Load())
+	result.LogsCommand = ""
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, "superplane runs logs "+run+" --hostname '"+server.URL+"' --workspace '"+pay+"' --credential-id 'staging-id' --config 'stage config.yaml'", result.LogsCommand)
 }
 
 func TestTaskAutomationRun(t *testing.T) {
