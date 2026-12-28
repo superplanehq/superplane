@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -530,6 +531,25 @@ func Test__HTTPContext__PolicyResolver(t *testing.T) {
 
 	ctx.InvalidatePolicyCache()
 	require.NoError(t, ctx.validateURL(parsed))
+}
+
+func TestHTTPContextPolicyRefreshErrorDoesNotExposeRequestURL(t *testing.T) {
+	lookupErr := errors.New("policy lookup failed")
+	var resolverErr error
+	ctx, err := NewHTTPContext(HTTPOptions{
+		PolicyResolver: func() (HTTPPolicy, error) { return HTTPPolicy{}, resolverErr },
+		PolicyCacheTTL: time.Hour,
+	})
+	require.NoError(t, err)
+
+	resolverErr = lookupErr
+	ctx.InvalidatePolicyCache()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.invalid/conversion/test-setup-code", nil)
+	require.NoError(t, err)
+
+	_, err = ctx.Do(req)
+	require.ErrorIs(t, err, lookupErr)
+	assert.NotContains(t, err.Error(), "test-setup-code")
 }
 
 func TestHTTPContextRefreshesBothConnectionPools(t *testing.T) {

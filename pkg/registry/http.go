@@ -129,6 +129,8 @@ type sharedHTTPTransport struct {
 	long    bool
 }
 
+type sharedPolicyRefreshError struct{ error }
+
 func (t sharedHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	transport, err := t.transportFor(req)
 	if err != nil {
@@ -144,7 +146,7 @@ func (t sharedHTTPTransport) transportFor(req *http.Request) (*http.Transport, e
 	// Each round trip, including a redirect, selects its policy and pool together.
 	state, err := t.httpCtx.activeSharedPolicy()
 	if err != nil {
-		return nil, err
+		return nil, sharedPolicyRefreshError{err}
 	}
 	if err := t.httpCtx.validateURLWithPolicy(state.policy, req.URL); err != nil {
 		if req.Response != nil {
@@ -378,6 +380,12 @@ func (c *HTTPContext) do(request *http.Request, tx *gorm.DB) (*http.Response, er
 
 	resp, err := client.Do(request) // #nosec G704 -- URL and dial-time checks enforce the network policy.
 	if err != nil {
+		// Policy refresh errors do not need the URL that http.Client adds.
+		if urlErr, ok := err.(*url.Error); ok {
+			if refreshErr, ok := urlErr.Err.(sharedPolicyRefreshError); ok {
+				return nil, refreshErr.error
+			}
+		}
 		return nil, err
 	}
 
