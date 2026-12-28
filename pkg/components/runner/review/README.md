@@ -71,7 +71,8 @@ A clean model response alone cannot resolve a thread. The reviewer
 respects human dismissals and leaves discussions open. A verified fix
 clears the defect from the check even if the discussion stays open.
 When the bot can edit its own comment, it records the verification
-in a hidden marker so that future runs can skip that discussion.
+in a hidden marker. If a defect returns, the reviewer reuses the
+discussion. It can reopen a thread only if it resolved that thread.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for

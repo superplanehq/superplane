@@ -54,6 +54,7 @@ function execute(bin, args, opts) {
     if (mode === "shallow" && args.includes("cat-file")) throw new Error("missing commit");
     if (mode === "shallow" && args.includes("fetch") && args.at(-1) === head) mode = undefined;
     if (mode === "shallow" && args.includes("diff")) throw new Error("missing commit");
+    if (mode === "moved" && args.at(-1) === "service.go") return "";
     if (args.includes("--unified=0")) return patch;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
@@ -131,6 +132,12 @@ function execute(bin, args, opts) {
     const root = threads.flatMap((t) => t.comments.nodes).find((c) => c.id === body.variables.id);
     root.body = body.variables.body;
     return JSON.stringify({ data: { updatePullRequestReviewComment: { pullRequestReviewComment: root } } });
+  }
+  if (body?.query?.includes("unresolveReviewThread")) {
+    const thread = threads.find((t) => t.id === body.variables.id);
+    assert.ok(thread.isResolved && thread.resolvedBy.login === "bot[bot]");
+    thread.isResolved = false;
+    return JSON.stringify({ data: { unresolveReviewThread: { thread } } });
   }
   if (body?.query?.includes("resolveReviewThread")) {
     const thread = threads.find((t) => t.id === body.variables.id);
@@ -356,8 +363,20 @@ assert.equal((await review()).p0, 0);
 assert.equal(mode, undefined);
 assert.deepEqual(resolutions, ["thread-0"]);
 threads[0].resolvedBy = { login: "bot[bot]" };
+threads[0].viewerCanUnresolve = true;
+pr.head.sha = "d".repeat(40);
+patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
+mode = "moved";
+findings = [{ ...issues[1], file: "new.go" }];
+summary = "C1|SAME|R1";
+assert.equal((await review()).p0, 1, "The defect now affects a different file.");
+assert.equal(threads[0].isResolved, false);
+assert.equal(threads[1].isResolved, true);
 assert.equal(reviews.length, 1);
 
+// Independent PR with an invalid review position.
+mode = undefined;
+threads.length = 0;
 pr.head.sha = "e".repeat(40);
 patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 findings = [issues[1], issues[0], { ...issues[2], start_line: 20 }];
