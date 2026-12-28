@@ -749,7 +749,7 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	publish += `
 if [[ -f "$SUPERPLANE_TASK_DIR/feedback-reply.txt" ]]; then
-node - <<'FEEDBACK_REPLY' || exit $?
+node - "$FACTORY_CHECKOUT_HEAD" "$head" <<'FEEDBACK_REPLY' || exit $?
 const source = "` + prFeedbackReplySource + `";
 ` + prFeedbackReplyScript + `
 FEEDBACK_REPLY

@@ -27,7 +27,16 @@ function reply() {
   if (!text || text.length > 280 || /[\r\n@]|^#|roborev-[a-f0-9]{24}/i.test(text)) return;
   const { redactSensitiveText } = require(path.join(SUPERPLANE_TASK_DIR, "activity_stream.js"));
   if (redactSensitiveText(text) !== text) return;
-  execFileSync("gh", ["api", "repos/" + REPO + "/" + target, "-f", "body=@" + author.login + " " + text]);
+  try {
+    execFileSync("gh", ["api", "repos/" + REPO + "/" + target, "-f", "body=@" + author.login + " " + text], {
+      stdio: "ignore",
+    });
+  } catch {
+    console.error("Could not post the reply to GitHub.");
+    // Preserve the result of a successful push. A reply-only run must fail.
+    const [checkout, head] = process.argv.slice(2);
+    if (checkout === head) process.exitCode = 1;
+  }
 }
 
 reply();

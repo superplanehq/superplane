@@ -1033,6 +1033,10 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	require.NoError(t, err)
 	_, err = buildCustomAutomationCanvas(db, factory, document.Name, settings)
 	require.ErrorContains(t, err, "Grok Build")
+	publisher, err := models.FindCanvasInTransaction(db, r.Organization.ID, id)
+	require.NoError(t, err)
+	_, err = rewriteCanvasAgents(db, publisher, r.User, workspaceAgentRewrite{Component: models.CursorRunnerComponent})
+	require.ErrorContains(t, err, "Grok Build")
 	_, err = applyFactoryConfigurationCustom(ctx, db, onboardingDeps(r), &factoryConfigurationTarget{factory: factory},
 		&factoryConfigurationAutomationTarget{canvas: canvas, version: version},
 		factoryConfigurationAutomation{placement: placement.Stage, document: document}, other, r.User)

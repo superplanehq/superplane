@@ -126,6 +126,9 @@ export async function decide({ revision, candidates }, policy) {
     .join("\n");
   const decisions = await classify(revision, prompt, keys);
   const active = new Map();
+  function confirm(id, { file, line, priority }) {
+    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority });
+  }
   const publish = [],
     fixed = [],
     unplaced = [];
@@ -136,7 +139,7 @@ export async function decide({ revision, candidates }, policy) {
     if (action === "SAME" && fields.length === 1) {
       const previous = prior.find((p) => p.key === fields[0]);
       if (!previous) throw new Error("RoboRev referenced an unknown thread.");
-      active.set(previous.id, { file: candidate.file, line: candidate.line });
+      confirm(previous.id, candidate);
       continue;
     }
     const [title, problem] = fields;
@@ -158,7 +161,7 @@ export async function decide({ revision, candidates }, policy) {
       continue;
     }
     const previous = prior.find((p) => matches(p, finding) || matches(p, candidate));
-    if (previous) active.set(previous.id, { file: candidate.file, line: candidate.line });
+    if (previous) confirm(previous.id, candidate);
     else if (
       !publish.some(
         (f) =>
@@ -222,11 +225,11 @@ export function publish(revision, plan) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
     if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
     // The defect can move while the original discussion stays in place.
-    const { file, line } = plan.active[item.id] ?? item;
+    const { file, line, priority } = plan.active[item.id] ?? item;
     if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
     if (!changed.get(file).has(line)) continue;
     counted.add(item.id);
-    totals[item.priority.toLowerCase()]++;
+    totals[priority.toLowerCase()]++;
   }
   if (!current(revision)) throw new Error("Review revision changed.");
   return totals;
