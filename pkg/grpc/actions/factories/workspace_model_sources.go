@@ -230,6 +230,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		return err
 	}
 	var candidates []workspaceModelCandidate
+	var providers []string
 	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
@@ -258,29 +259,37 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 			}
 			continue
 		}
-		keys, err := models.ListReadyBYOKIntegrations(tx, org, source.id)
-		if err != nil {
-			return err
-		}
-		if len(keys) == 0 {
+		candidates = append(candidates, candidate)
+		providers = append(providers, source.id)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	keys, err := models.ListReadyBYOKIntegrationsByProvider(tx, org, providers)
+	if err != nil {
+		return err
+	}
+	connected := candidates[:0]
+	for _, candidate := range candidates {
+		candidate.keys = keys[candidate.source.id]
+		if len(candidate.keys) == 0 {
 			if canConnect {
-				s.offer(source, false)
+				s.offer(candidate.source, false)
 			}
 			continue
 		}
-		candidate.keys = keys
-		candidates = append(candidates, candidate)
+		connected = append(connected, candidate)
 	}
 	// Independent providers share the request budget. No provider runs under
 	// the creation transaction, which receives the checked catalog instead.
 	group, check := errgroup.WithContext(ctx)
-	for i := range candidates {
-		group.Go(func() error { return candidates[i].checkConnections(check, tx, deps) })
+	for i := range connected {
+		group.Go(func() error { return connected[i].checkConnections(check, tx, deps) })
 	}
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range connected {
 		s.offerProvider(candidate.source)
 	}
 
