@@ -26,11 +26,10 @@ function taskOutcome(task: FactoriesFactoryHealthTaskActivity) {
     case "RESULT_ARCHIVED":
       return "Archived";
     case "RESULT_REJECTED":
+    case "RESULT_PR_CLOSED":
       return "Rejected";
     case "RESULT_FAILED":
       return "Failed";
-    case "RESULT_PR_CLOSED":
-      return "PR closed";
     default:
       return task.state === "STATE_CLOSED" ? "Closed" : undefined;
   }

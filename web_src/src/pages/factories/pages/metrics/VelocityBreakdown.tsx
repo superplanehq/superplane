@@ -18,8 +18,7 @@ const outcomes = [
   { key: "completed", label: "Completed", color: "bg-emerald-500" },
   { key: "open", label: "Open", color: "bg-sky-400" },
   { key: "draft", label: "Draft", color: "bg-indigo-400" },
-  { key: "prClosed", label: "PR closed", color: "bg-amber-500" },
-  { key: "rejected", label: "Rejected", color: "bg-rose-400" },
+  { key: "rejected", label: "Rejected", color: "bg-red-400" },
   { key: "failed", label: "Failed", color: "bg-red-600" },
   { key: "archived", label: "Archived", color: "bg-slate-400" },
 ] as const;
@@ -91,11 +90,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityR
                   Created
                 </th>
                 {columns.map(({ key, color, label }) => (
-                  <th
-                    scope="col"
-                    key={key}
-                    title={key === "prClosed" ? "The linked PR closed without a merge." : undefined}
-                  >
+                  <th scope="col" key={key}>
                     <span className={cn("mr-1.5 inline-block size-2 rounded-xs", color)} />
                     {label}
                   </th>

@@ -86,7 +86,15 @@ it("links each recurring failure to its available tasks and the matching success
     ],
     tasks: [
       { key: "SP-12", title: "Fix timeout", state: "STATE_OPEN", finishedRuns: 3, failedRuns: 2 },
-      { key: "SP-13", title: "Fix tests", state: "STATE_OPEN", archived: true, finishedRuns: 2, failedRuns: 2 },
+      {
+        key: "SP-13",
+        title: "Fix tests",
+        state: "STATE_CLOSED",
+        result: "RESULT_PR_CLOSED",
+        archived: true,
+        finishedRuns: 2,
+        failedRuns: 2,
+      },
     ],
   });
   expect(screen.getByRole("article", { name: "Tasks with repeated failures" })).toHaveTextContent("1");
@@ -100,6 +108,7 @@ it("links each recurring failure to its available tasks and the matching success
   expect(tasks.getAllByRole("link")).toHaveLength(1);
   expect(tasks.getByRole("link", { name: /Fix timeout/ })).toHaveAttribute("href", "/org/workspaces/sp-abcd/task/12");
   expect(tasks.getByText("Fix tests")).toBeVisible();
+  expect(tasks.getByText(/SP-13.*Rejected/)).toBeVisible();
   expect(tasks.getByText("2 failures")).toBeVisible();
 });
 
@@ -211,10 +220,13 @@ it("flags only the anomalous values and keeps the baseline when closed tasks are
   expect(screen.getByRole("link", { name: /Task 1\b/ })).toHaveAttribute("href", "/org/workspaces/sp-abcd/task/1");
   expect(screen.getByText(/Runs outlier/)).toHaveTextContent("4.7×");
   expect(screen.queryByText(/Failures outlier/)).toBeNull();
-  expect(screen.queryByText(/Spend outlier/)).toBeNull();
-  await user.click(screen.getByRole("checkbox", { name: "Open only" }));
+  const openOnly = screen.getByRole("checkbox", { name: "Open only" });
+  expect(openOnly).not.toBeChecked();
   expect(screen.getByText(/Spend outlier/)).toHaveTextContent("5.3×");
   expect(screen.getByText("Task 2")).toBeVisible();
   expect(screen.queryByRole("link", { name: /Task 2\b/ })).toBeNull();
+  await user.click(openOnly);
+  expect(screen.queryByText("Task 2")).toBeNull();
+  expect(screen.queryByText(/Spend outlier/)).toBeNull();
   expect(screen.getByText(/Runs outlier/)).toHaveTextContent("4.7×");
 });

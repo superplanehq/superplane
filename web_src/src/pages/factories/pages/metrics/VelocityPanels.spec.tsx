@@ -40,6 +40,19 @@ it("compares completion rates for tasks created in each period and counts overla
   expect(screen.getByRole("table", { name: "Velocity by source" })).toBeVisible();
 });
 
+it("counts tasks with PRs closed without a merge as rejected in each row and the total", () => {
+  const totals = { createdTasks: { total: 5, completed: 2, prClosed: 2, rejected: 1 } };
+  const current = { hasTaskActivity: true, totals, sources: [{ id: "api", name: "API", totals }] };
+  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  const table = within(screen.getByRole("table", { name: "Velocity by source" }));
+  expect(table.getByRole("columnheader", { name: "Rejected" })).toBeVisible();
+  for (const name of [/API/, /Total/]) {
+    const row = within(table.getByRole("row", { name }));
+    expect(row.getByRole("cell", { name: "3" })).toBeVisible();
+  }
+  expect(table.queryByRole("columnheader", { name: "PR closed" })).toBeNull();
+});
+
 it("shows failed tasks and unassigned owners in the people breakdown", async () => {
   const user = userEvent.setup();
   const current = {
