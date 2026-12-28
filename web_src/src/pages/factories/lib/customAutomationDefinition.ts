@@ -1,5 +1,6 @@
 import { automationTimeoutSeconds } from "./customAutomationTimeout";
 export { automationTimeout } from "./customAutomationTimeout";
+import { validatePROpenedYamlRepositories } from "./prOpenedRepositories";
 import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
@@ -191,11 +192,9 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
 function parsePullRequestOpenedConfig(value: unknown, path: string) {
   if (value === undefined) return undefined;
   const keys = ["include_drafts", "only_org_members"];
-  const config = mapping(value, `${path}.config`, keys);
-  for (const key of keys) {
-    if (config[key] !== undefined && typeof config[key] !== "boolean")
-      problem(`${path}.config.${key}`, "Use true or false.");
-  }
+  const config = mapping(value, `${path}.config`, [...keys, "repositories"]);
+  for (const key of keys) optionalBoolean(config[key], `${path}.config.${key}`);
+  validatePROpenedYamlRepositories(config.repositories, `${path}.config.repositories`, problem);
   return config as PROpenedConfig;
 }
 
@@ -477,7 +476,11 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
     ...(trigger.uses === "pull_request_opened"
-      ? { includeDrafts: trigger.config?.include_drafts, onlyOrgMembers: trigger.config?.only_org_members }
+      ? {
+          includeDrafts: trigger.config?.include_drafts,
+          onlyOrgMembers: trigger.config?.only_org_members,
+          repositories: trigger.config?.repositories,
+        }
       : {}),
   };
 }

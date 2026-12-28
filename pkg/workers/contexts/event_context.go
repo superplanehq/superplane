@@ -130,10 +130,7 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 		return payload, "", false, nil
 	}
 	if startMode == models.FactoryCustomAutomationPROpenedMode {
-		includeDrafts, _ := template["includeDrafts"].(bool)
-		// Retain the saved key for existing automations; the filter now checks repository access.
-		onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
-		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, accessCheck)
+		return admitPullRequestOpened(tx, node, payloadType, payload, template, accessCheck)
 	}
 	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil
