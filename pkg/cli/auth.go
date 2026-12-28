@@ -336,6 +336,9 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
+	if environment, ok := GetEnvironmentContext(); ok && compatibleHosts(client.baseURL, environment.URL) {
+		fmt.Fprintf(out, "  Unset %s and %s to use this sign-in for the commands below.\n", EnvURL, EnvToken)
+	}
 	args := " --hostname " + core.QuoteShellArgument(client.baseURL) + core.ConfigFlagArgs(cmd)
 	fmt.Fprintf(out, "  Run superplane workspace list%s to see your workspaces.\n", args)
 	fmt.Fprintf(out, "  Run superplane workspace init%s to set up a workspace.\n", args)

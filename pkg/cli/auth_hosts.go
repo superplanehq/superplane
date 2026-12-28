@@ -238,7 +238,8 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 	}
 	accounts := make(map[string][]authAccount)
 	activeByInstallation := make(map[string]string)
-	for _, saved := range GetContexts() {
+	contexts := GetContexts()
+	for _, saved := range contexts {
 		if host != "" && !compatibleHosts(host, saved.URL) {
 			continue
 		}
@@ -271,12 +272,17 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 		sort.Strings(hosts)
 		for _, host := range hosts {
 			fmt.Fprintln(out, host)
+			showInstallation := validateUnambiguousInstallation(host, contexts) != nil
 			for _, account := range accounts[host] {
 				active := " "
 				if account.Active {
 					active = "*"
 				}
-				fmt.Fprintf(out, "  %s %s\n", active, strings.Join(nonemptyAccountFields(account), "  "))
+				fields := nonemptyAccountFields(account)
+				if showInstallation {
+					fields = append(fields, installationURL(account.URL))
+				}
+				fmt.Fprintf(out, "  %s %s\n", active, strings.Join(fields, "  "))
 			}
 		}
 		return nil

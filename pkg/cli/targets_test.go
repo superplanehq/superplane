@@ -352,7 +352,7 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	for _, account := range []ConfigContext{
 		{URL: "https://example.test:443/stage", Email: "alice@example.com"},
 		{URL: stage, Email: "bob@example.com"},
-		{URL: prod, Email: "carol@example.com"},
+		{URL: prod, Email: "alice@example.com"},
 	} {
 		account.APIToken, account.OrganizationID = "test-token", uuid.NewString()
 		_, err := UpsertContext(account)
@@ -372,6 +372,11 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	for _, account := range hosts["example.test"] {
 		require.Equal(t, account.User != "bob@example.com", account.Active, account.URL)
 	}
+	output, err = executeOrganizationCLI(t, "auth", "status", "-o", "text")
+	require.NoError(t, err)
+	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/stage`, output)
+	require.Regexp(t, `(?m)^ +bob@example\.com[^\n]*https://example\.test/stage`, output)
+	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/prod`, output)
 	t.Setenv(EnvURL, stage)
 	t.Setenv(EnvToken, "environment-test-token")
 	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "bob")
@@ -583,7 +588,9 @@ func TestRunsListInfersWorkspaceForHistoryWithAutomation(t *testing.T) {
 func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 	setupOrganizationCLI(t)
 	savedOrg, team := uuid.New(), uuid.New()
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case cliauth.SessionPath:
@@ -618,9 +625,17 @@ func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 	}))
 	defer server.Close()
 	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "alice@example.com", OrganizationID: savedOrg.String()})
-	t.Setenv(envWorkspace, "https://stage.example.test/team/workspaces/DEMO")
 	t.Setenv(envOrg, "team")
-	output, err := executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--name", "Renamed", "-o", "json")
+	t.Setenv(envWorkspace, "https://stage.example.test/team/workspaces")
+	_, err := executeOrganizationCLI(t, "organizations", "update", "--name", "Renamed")
+	require.ErrorContains(t, err, envWorkspace)
+	require.Zero(t, requests.Load())
+	output, err := executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--org", "team", "--name", "Renamed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, team.String())
+
+	t.Setenv(envWorkspace, "https://stage.example.test/team/workspaces/DEMO")
+	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--name", "Renamed", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, savedOrg.String())
 	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", server.URL, "--org", "team", "--name", "Renamed", "-o", "json")

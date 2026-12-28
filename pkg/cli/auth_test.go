@@ -269,14 +269,19 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	cmd.Flags().String("config", "", "")
 	require.NoError(t, cmd.Flags().Set("config", "stage 'account'.yaml"))
 	t.Setenv(envHost, "production.example.test")
+	t.Setenv(EnvURL, server.URL)
+	t.Setenv(EnvToken, "environment-test-token")
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
+	unsetInstructions := strings.Index(output.String(), "Unset "+EnvURL+" and "+EnvToken)
+	require.NotEqual(t, -1, unsetInstructions)
 	for _, command := range []string{"list", "init"} {
-		require.Contains(t, output.String(), "superplane workspace "+command+" --hostname '"+server.URL+`' --config 'stage '"'"'account'"'"'.yaml'`)
+		nextCommand := "superplane workspace " + command + " --hostname '" + server.URL + `' --config 'stage '"'"'account'"'"'.yaml'`
+		require.Greater(t, strings.Index(output.String(), nextCommand), unsetInstructions)
 	}
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)

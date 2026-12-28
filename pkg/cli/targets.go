@@ -135,14 +135,16 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	}
 	var environmentWorkspaceHost string
 	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
+	usesEnvironmentOrg := !installation && org == "" && explicit.org == "" && envOrganization != ""
+	usesWorkspaceDefault := workspace == "" && workspaceCommand && usesEnvironmentWorkspace(ctx)
 	if raw := strings.TrimSpace(os.Getenv(envWorkspace)); raw != "" {
 		parsed, parseErr := parseWorkspaceTarget(raw)
+		if parseErr != nil && (usesWorkspaceDefault || usesEnvironmentOrg) {
+			return commandTarget{}, fmt.Errorf("invalid %s: %w", envWorkspace, parseErr)
+		}
 		// Even an unused workspace can scope the environment organization default.
 		environmentWorkspaceHost = parsed.host
-		if workspace == "" && workspaceCommand && usesEnvironmentWorkspace(ctx) {
-			if parseErr != nil {
-				return commandTarget{}, parseErr
-			}
+		if usesWorkspaceDefault {
 			environment = parsed
 		}
 	}
@@ -150,7 +152,6 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	explicitHost := mostSpecificHost(explicit.host, host)
 	envHostname := strings.TrimSpace(os.Getenv(envHost))
 	environmentTargetHost := environment.host
-	usesEnvironmentOrg := !installation && org == "" && explicit.org == "" && envOrganization != ""
 	if usesEnvironmentOrg {
 		// Select the installation that scopes SUPERPLANE_ORG, even without a workspace flag.
 		environmentTargetHost = environmentWorkspaceHost
