@@ -579,3 +579,17 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 		require.EqualError(t, err, "Not found")
 	}
 }
+
+func TestParseScopesHandlesExtraSpaces(t *testing.T) {
+	scopes, oauthErr := parseScopes([]string{"  " + scopeRead + "   " + scopeCreate + "  "})
+	require.Nil(t, oauthErr)
+	require.Equal(t, []string{scopeRead, scopeCreate}, scopes)
+
+	_, oauthErr = parseScopes([]string{"   "})
+	require.NotNil(t, oauthErr)
+	require.Equal(t, "invalid_scope", oauthErr.Code)
+
+	_, oauthErr = parseScopes([]string{" " + scopeRead + " unknown "})
+	require.NotNil(t, oauthErr)
+	require.Equal(t, "invalid_scope", oauthErr.Code)
+}
