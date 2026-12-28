@@ -477,8 +477,9 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		EnableReviewer:    source.Agent != nil && source.Agent.EnableReviewer,
-		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
+		PublishReviewCheck: source.PublishReviewCheck,
+		EnableReviewer:     source.Agent != nil && source.Agent.EnableReviewer,
+		SkipSetupCommands:  skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }
 

@@ -180,8 +180,8 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Component:     "github.onPRReview",
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
-			// The publisher merges metadata. Clear the old version when fixes are disabled.
-			Metadata: map[string]any{prFeedbackFixVersionKey: ""},
+			// Refresh saved discussion prompts once, including workspaces with automatic fixes off.
+			Metadata: map[string]any{prFeedbackFixVersionKey: "2"},
 		},
 		FindID:       prFeedbackReviewFindNodeID,
 		FindName:     "Find Pull Request For Review",
@@ -437,7 +437,6 @@ func prFeedbackDiscussionFlowNodes(
 	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
 	if request.FixSuperPlaneReviews {
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
-		flow.Trigger.Metadata[prFeedbackFixVersionKey] = "1"
 	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
 	request.PublishCheck = request.PublishCheck && prFeedbackVCSProvider(request) == models.ProviderGitHub
@@ -860,6 +859,9 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"",
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not report a work-order check or add a work-order comment.",
+		"For a requested fix to a SuperPlane or RoboRev finding, finish silently after a successful push.",
+		"Reply in the requesting thread only if you need a human decision. Exclude these findings from completion comments.",
+		"Apply the following instructions only to other requests.",
 		prFeedbackCompletionInstructions,
 		"Stop after current feedback is addressed.",
 		"Keep the change focused. Add tests where they are needed.",
