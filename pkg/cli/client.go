@@ -47,16 +47,27 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
-func clientConfigForURL(baseURL string) *ClientConfig {
+func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
 	return &ClientConfig{BaseURL: baseURL, HTTPClient: &http.Client{
 		Timeout: 30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) != 0 && (req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host)) {
-				return fmt.Errorf("refusing to redirect a SuperPlane API request to another host")
+			if len(via) != 0 && !sameAPIOrigin(via[len(via)-1].URL, req.URL, allowHTTPSUpgrade) {
+				return fmt.Errorf("refusing to redirect a SuperPlane API request outside the selected origin")
 			}
 			return methodSafeRedirectPolicy()(req, via)
 		},
 	}}
+}
+
+func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
+	if from.Scheme == to.Scheme {
+		return strings.EqualFold(from.Host, to.Host)
+	}
+	if !allowHTTPSUpgrade || from.Scheme != "http" || to.Scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(from.Host, to.Host) ||
+		strings.EqualFold(hostWithDefaultPortOmitted(from, "http"), hostWithDefaultPortOmitted(to, "https"))
 }
 
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {

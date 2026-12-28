@@ -519,7 +519,10 @@ func TestUnattendedWorkspaceSetupIsResumableByOrganization(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod})
+	saveDeviceContextForTest(t, ConfigContext{
+		URL: server.URL, Email: "user@example.com", OrganizationID: stage,
+		PendingWorkspaceSetup: &pendingWorkspaceSetup{ID: stageRequest.String(), Repository: "acme/project"},
+	})
 	run := func(org string) (string, error) {
 		var output strings.Builder
 		options := identityBindOptions()
@@ -537,13 +540,17 @@ func TestUnattendedWorkspaceSetupIsResumableByOrganization(t *testing.T) {
 		require.ErrorContains(t, err, "complete workspace setup in your browser")
 		require.Contains(t, output, server.URL+cliauth.OnboardingPage+requests[org].String())
 	}
-	assertHandoff(stage)
+	// Trying another organization must leave the legacy staging request available.
 	assertHandoff(prod)
+	saved, _ := GetCurrentContext()
+	require.Equal(t, stageRequest.String(), saved.PendingWorkspaceSetup.requestID())
 	assertHandoff(stage)
-	require.Equal(t, 2, starts)
+	saved, _ = GetCurrentContext()
+	require.Nil(t, saved.PendingWorkspaceSetup)
+	require.Equal(t, 1, starts)
 	stageReady = true
 	_, err := run(stage)
 	require.ErrorContains(t, err, "preview reached")
 	assertHandoff(prod)
-	require.Equal(t, 2, starts)
+	require.Equal(t, 1, starts)
 }

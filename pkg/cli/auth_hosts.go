@@ -103,6 +103,11 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 		}
 		return environment, true, nil
 	}
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return ConfigContext{}, false, err
+		}
+	}
 	saved, ok := savedAccountForHost(host)
 	if ok {
 		return saved, false, nil
@@ -111,6 +116,27 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 		return ConfigContext{}, false, fmt.Errorf("no saved sign-in for %s; run superplane auth login --hostname %s", host, host)
 	}
 	return ConfigContext{URL: DefaultAPIURL}, false, nil
+}
+
+func savedInlineTokenForOrganization(active ConfigContext, org string) (ConfigContext, error) {
+	if active.credentialType() != apiTokenCredential || active.CredentialID != "" {
+		return active, nil
+	}
+	var selected ConfigContext
+	for _, account := range GetContexts() {
+		if account.CredentialID != "" || account.credentialType() != apiTokenCredential ||
+			!compatibleHosts(active.URL, account.URL) || !strings.EqualFold(account.OrganizationID, org) {
+			continue
+		}
+		if selected.URL != "" {
+			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization ID %q on the selected installation", org)
+		}
+		selected = account
+	}
+	if selected.URL == "" {
+		return active, nil
+	}
+	return selected, nil
 }
 
 func savedAccountForHost(host string) (ConfigContext, bool) {
@@ -191,13 +217,14 @@ func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent b
 }
 
 type authAccount struct {
-	Hostname     string `json:"hostname"`
-	URL          string `json:"url"`
-	User         string `json:"user"`
-	Kind         string `json:"kind"`
-	CredentialID string `json:"credentialId,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Active       bool   `json:"active"`
+	Hostname       string `json:"hostname"`
+	URL            string `json:"url"`
+	User           string `json:"user"`
+	Kind           string `json:"kind"`
+	CredentialID   string `json:"credentialId,omitempty"`
+	OrganizationID string `json:"organizationId,omitempty"`
+	Organization   string `json:"organization,omitempty"`
+	Active         bool   `json:"active"`
 }
 
 type authStatusCommand struct{}
@@ -225,6 +252,7 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByInstallation[installation]}
 		if account.Kind == apiTokenCredential {
 			account.Organization = firstTarget(saved.OrganizationSlug, saved.OrganizationID, saved.Organization)
+			account.OrganizationID = saved.OrganizationID
 		}
 		accounts[key] = append(accounts[key], account)
 	}
@@ -263,7 +291,29 @@ func nonemptyAccountFields(account authAccount) []string {
 	if account.CredentialID != "" {
 		fields = append(fields, account.CredentialID)
 	}
+	if account.Kind == apiTokenCredential && account.CredentialID == "" && account.OrganizationID != "" && account.OrganizationID != account.Organization {
+		fields = append(fields, account.OrganizationID)
+	}
 	return fields
+}
+
+func validateUnambiguousInstallation(host string, contexts []ConfigContext) error {
+	selector, err := hostSelector(host)
+	if err != nil || selector.Scheme != "" {
+		return err
+	}
+	var installation string
+	for _, account := range contexts {
+		if !compatibleHosts(host, account.URL) {
+			continue
+		}
+		candidate := installationURL(account.URL)
+		if installation != "" && candidate != installation {
+			return fmt.Errorf("multiple installations match %s; pass a full installation URL with --hostname", host)
+		}
+		installation = candidate
+	}
+	return nil
 }
 
 func switchAccount(cmd *cobra.Command, _ []string) error {
@@ -278,23 +328,9 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 	if user == "" || host == "" {
 		return fmt.Errorf("pass --hostname and --user to select an account")
 	}
-	selector, err := hostSelector(host)
-	if err != nil {
-		return err
-	}
 	contexts := GetContexts()
-	if selector.Scheme == "" {
-		var installation string
-		for _, account := range contexts {
-			if !compatibleHosts(host, account.URL) {
-				continue
-			}
-			candidate := installationURL(account.URL)
-			if installation != "" && candidate != installation {
-				return fmt.Errorf("multiple installations match %s; pass a full installation URL with --hostname", host)
-			}
-			installation = candidate
-		}
+	if err := validateUnambiguousInstallation(host, contexts); err != nil {
+		return err
 	}
 	if environment, ok := GetEnvironmentContext(); ok && compatibleHosts(host, environment.URL) {
 		return fmt.Errorf("environment authentication takes precedence; unset %s and %s to switch saved accounts", EnvURL, EnvToken)
@@ -310,14 +346,15 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 			break
 		}
 		login, _, _ := strings.Cut(account.Email, "@")
-		if !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
+		inlineOrganizationMatch := account.credentialType() == apiTokenCredential && account.CredentialID == "" && strings.EqualFold(account.OrganizationID, user)
+		if !inlineOrganizationMatch && !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
 			continue
 		}
 		if selected.URL == "" {
 			selected = account
 			continue
 		}
-		if !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
+		if inlineOrganizationMatch || !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
 			(account.credentialType() == apiTokenCredential && selected.OrganizationID != account.OrganizationID) {
 			return fmt.Errorf("multiple sign-ins match %q; run superplane auth status and pass a full email or credential ID", user)
 		}
@@ -336,6 +373,6 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, installationURL(selected.URL))
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, installationURL(selected.URL))
 	return err
 }

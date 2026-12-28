@@ -48,16 +48,25 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 	return link
 }
 
-func workspaceCommandArgs(ctx core.CommandContext, target string) string {
-	args := " --workspace " + quoteShellArgument(target)
-	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
-		args += " --credential-id " + quoteShellArgument(strings.TrimSpace(id))
+// WorkspaceLinkAndFollowupArgs resolves both targets with the same organization lookup.
+func WorkspaceLinkAndFollowupArgs(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) (link, args string) {
+	org, err := workspaceOrganizationID(ctx)
+	if err != nil {
+		return "", ""
 	}
-	return args
+	link = WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
+	if target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId()); target != "" {
+		args = workspaceCommandArgs(ctx, target)
+	}
+	return link, args
 }
 
-func quoteShellArgument(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+func workspaceCommandArgs(ctx core.CommandContext, target string) string {
+	args := " --workspace " + core.QuoteShellArgument(target)
+	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
+		args += " --credential-id " + core.QuoteShellArgument(strings.TrimSpace(id))
+	}
+	return args + core.ConfigFlagArgs(ctx.Cmd)
 }
 
 func TaskLink(workspaceLink, number string) string {

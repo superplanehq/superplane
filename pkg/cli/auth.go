@@ -86,9 +86,6 @@ func init() {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			host := flagTarget(core.CommandContext{Cmd: cmd}, "hostname")
-			if host != "" && cmd.Flags().Changed("url") && !compatibleHosts(host, baseURL) {
-				return fmt.Errorf("--hostname conflicts with --url")
-			}
 			installation := baseURL
 			if !cmd.Flags().Changed("url") {
 				host = firstTarget(host, strings.TrimSpace(os.Getenv(envHost)))
@@ -97,12 +94,15 @@ func init() {
 					if err != nil {
 						return err
 					}
+					if parsed.Scheme == "" {
+						if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+							return err
+						}
+						parsed.Scheme = "https"
+					}
 					if saved, ok := savedAccountForHost(host); ok {
 						installation = saved.URL
 					} else {
-						if parsed.Scheme == "" {
-							parsed.Scheme = "https"
-						}
 						installation = parsed.String()
 					}
 				}
@@ -130,7 +130,7 @@ func init() {
 	status := &cobra.Command{Use: "status", Short: "List saved sign-ins by hostname", Args: cobra.NoArgs}
 	core.Bind(status, authStatusCommand{}, localBindOptions())
 	switchCmd := &cobra.Command{Use: "switch", Short: "Select the active account on a host", Args: cobra.NoArgs, RunE: switchAccount}
-	switchCmd.Flags().String("user", "", "account email, username, or credential ID")
+	switchCmd.Flags().String("user", "", "account email, username, credential ID, or inline API key organization ID")
 	auth.AddCommand(login, logout, status, switchCmd)
 	RootCmd.AddCommand(auth)
 }
@@ -336,8 +336,9 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
-	fmt.Fprintln(out, "  Run superplane workspace list to see your workspaces.")
-	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace.")
+	args := " --hostname " + core.QuoteShellArgument(client.baseURL) + core.ConfigFlagArgs(cmd)
+	fmt.Fprintf(out, "  Run superplane workspace list%s to see your workspaces.\n", args)
+	fmt.Fprintf(out, "  Run superplane workspace init%s to set up a workspace.\n", args)
 	return nil
 }
 
@@ -425,15 +426,11 @@ func importAPIToken(cmd *cobra.Command, client *cliAuthClient) error {
 }
 
 func logoutCLI(cmd *cobra.Command, _ []string) error {
-	host := commandHost(core.CommandContext{Cmd: cmd})
-	if environment, ok := GetEnvironmentContext(); ok && (host == "" || compatibleHosts(host, environment.URL)) {
-		return fmt.Errorf("unset SUPERPLANE_URL and SUPERPLANE_TOKEN to sign out of a saved context")
-	}
-	selected, ok := savedAccountForHost(host)
-	if !ok {
-		return fmt.Errorf("there is no active CLI context")
-	}
 	localOnly, err := cmd.Flags().GetBool("local")
+	if err != nil {
+		return err
+	}
+	selected, err := logoutAccount(core.CommandContext{Cmd: cmd})
 	if err != nil {
 		return err
 	}
@@ -447,7 +444,12 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	}
 	if deviceSession && !localOnly {
 		if err := revokeCLISession(cmd.Context(), selected); err != nil {
-			return fmt.Errorf("%w. Use superplane auth logout --local to remove only the local credential", err)
+			if selected.CredentialID == "" {
+				return fmt.Errorf("%w. This sign-in has no saved credential ID for a targeted local retry", err)
+			}
+			args := " --hostname " + core.QuoteShellArgument(selected.URL) +
+				" --credential-id " + core.QuoteShellArgument(selected.CredentialID) + core.ConfigFlagArgs(cmd)
+			return fmt.Errorf("%w. Use superplane auth logout --local%s to remove only the local credential", err, args)
 		}
 	}
 	if err := removeCredentialContext(cmd.Context(), selected); err != nil {
@@ -460,6 +462,27 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Signed out of SuperPlane.")
 	return nil
+}
+
+func logoutAccount(ctx core.CommandContext) (ConfigContext, error) {
+	host, credentialID := commandHost(ctx), flagTarget(ctx, "credential-id")
+	if credentialID != "" {
+		selected, _, err := credentialForTarget(host, credentialID)
+		return selected, err
+	}
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return ConfigContext{}, err
+		}
+	}
+	if environment, ok := GetEnvironmentContext(); ok && (host == "" || compatibleHosts(host, environment.URL)) {
+		return ConfigContext{}, fmt.Errorf("unset SUPERPLANE_URL and SUPERPLANE_TOKEN to sign out of a saved context")
+	}
+	selected, ok := savedAccountForHost(host)
+	if !ok {
+		return ConfigContext{}, fmt.Errorf("there is no active CLI context")
+	}
+	return selected, nil
 }
 
 func revokeCLISession(ctx context.Context, selected ConfigContext) error {
