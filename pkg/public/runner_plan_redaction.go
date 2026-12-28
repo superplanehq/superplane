@@ -100,6 +100,44 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, 
 	return spec.OutputRedactor(token)
 }
 
+func (s *Server) loadCheckRedactor(r *http.Request, scope *runner.RunnerScope) func(string) string {
+	if planning, ok := scope.PlanningSessionScope(); ok {
+		return s.loadPlanningRedactor(r, planning)
+	}
+
+	db := database.DB(r.Context())
+	var task *models.RunnerTask
+	var err error
+	if scope.RunnerTaskID != uuid.Nil {
+		task, err = models.FindRunnerTask(db, scope.RunnerTaskID)
+	} else {
+		task, err = models.FindActiveRunnerTaskForExecution(db, scope.OrganizationID, scope.CanvasRunID, scope.NodeExecutionID)
+	}
+	if err != nil {
+		return nil
+	}
+	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
+	if spec == nil {
+		return nil
+	}
+	var stored runner.RunnerScope
+	if json.Unmarshal(spec.Authorization, &stored) != nil || stored.RunnerTaskID != task.ID ||
+		stored.OrganizationID != scope.OrganizationID || stored.FactoryID != scope.FactoryID || stored.Flow != scope.Flow ||
+		stored.WorkOrderID != scope.WorkOrderID || stored.CanvasID != scope.CanvasID || stored.CanvasRunID != scope.CanvasRunID ||
+		stored.NodeExecutionID != scope.NodeExecutionID || stored.NodeID != scope.NodeID || !stored.HasScope(runner.ScopeChecksWrite) {
+		return nil
+	}
+
+	token := bearerToken(r.Header.Get("Authorization"))
+	if spec.CodexImplement != nil {
+		return spec.ImplementPublicationRedactor(db, task, scope, token)
+	}
+	if !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+		return nil
+	}
+	return spec.OutputRedactor(token)
+}
+
 func redactPlanningSurvey(questions []models.PlanningSessionSurveyQuestion, redact func(string) string) {
 	for i := range questions {
 		q := &questions[i]

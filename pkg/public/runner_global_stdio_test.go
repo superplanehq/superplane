@@ -24,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -42,7 +43,8 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	member := mustTaskOwnerMember(t, r, "contract-dev")
 	env := runner.AttachRunnerEnv(ctx, nil, 60)
-	mcp := startGlobalMCP(t, server, runnerTokenFrom(env), runner.AppendGlobalMCP(env, nil))
+	token := bindPublicationTask(t, r, runnerTokenFrom(env), api.TaskPayload{})
+	mcp := startGlobalMCP(t, server, token, runner.AppendGlobalMCP(env, nil))
 
 	assert.ElementsMatch(t, globalRunnerToolsWith("list_task_labels", "update_task_labels", "open_pull_request", "list_pull_requests", "move_task"), mcp.toolNames())
 
