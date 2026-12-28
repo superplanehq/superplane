@@ -526,7 +526,9 @@ func (g *GitHub) handleInstallationDeletion(ctx core.HTTPRequestContext, install
 		return
 	}
 
-	err = ctx.IntegrationSetup.SetStep(core.SetupStep{
+	// Reinstallation does not confirm permission changes that were still pending.
+	ctx.Capabilities.Available(ctx.Capabilities.Requested()...)
+	ctx.IntegrationSetup.ReplaceStep(core.SetupStep{
 		Type:         core.SetupStepTypeRedirectPrompt,
 		Name:         SetupStepInstallApp,
 		Label:        "Install the GitHub app",
@@ -536,12 +538,6 @@ func (g *GitHub) handleInstallationDeletion(ctx core.HTTPRequestContext, install
 			Method: "GET",
 		},
 	})
-
-	if err != nil {
-		ctx.Logger.Errorf("failed to set setup step: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
 }
 
 func (g *GitHub) handleInstallationRepositoriesEvent(ctx core.HTTPRequestContext, event *github.InstallationRepositoriesEvent) {

@@ -3,14 +3,19 @@ package public
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
+	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -167,6 +172,76 @@ func TestIntegrationCallbackPersistsChangesToActiveIntegration(t *testing.T) {
 	require.Equal(t, models.IntegrationStateReady, stored.State)
 	require.Empty(t, stored.StateDescription)
 	require.Nil(t, stored.BrowserAction)
+}
+
+func TestGitHubAppUninstallReplacesPendingPermissionUpdate(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _ := creationTestServer(t)
+	i := seedGitHubCreation(t, r.Organization.ID, false)
+	db := database.DB(t.Context())
+	properties := contexts.NewIntegrationPropertyStorage(i)
+	require.NoError(t, properties.Delete(common.PropertyAppState))
+	for name, value := range map[string]string{
+		common.PropertyAppID:              "123",
+		common.PropertyAppSlug:            "dummy-app",
+		common.PropertyAppInstallationID:  "99",
+		common.PropertyAppInstallationURL: "https://github.com/settings/installations/99",
+	} {
+		require.NoError(t, properties.Create(core.IntegrationPropertyDefinition{Name: name, Type: core.IntegrationPropertyTypeString, Value: value}))
+	}
+	setup := datatypes.NewJSONType(models.SetupState{
+		CurrentStep:   &core.SetupStep{Name: github.SetupStepAcceptAppPermissionUpdate, Type: core.SetupStepTypeInputs},
+		PreviousSteps: []core.SetupStep{{Name: github.SetupStepUpdateAppPermissions, Type: core.SetupStepTypeInputs}},
+	})
+	i.SetupState = &setup
+	i.State = models.IntegrationStateReady
+	i.Capabilities = datatypes.NewJSONSlice([]models.CapabilityState{
+		{Name: "github.getIssue", State: core.IntegrationCapabilityStateEnabled},
+		{Name: "github.createIssue", State: core.IntegrationCapabilityStateRequested},
+	})
+	require.NoError(t, db.Save(i).Error)
+	const webhookSecret = "dummy-webhook-secret"
+	secrets := contexts.NewIntegrationSecretStorage(db, server.encryptor, i)
+	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: common.SecretAppWebhookSecret, Value: webhookSecret}))
+
+	body := []byte(`{"action":"deleted","installation":{"id":99}}`)
+	response := execRequest(server, requestParams{
+		method:      http.MethodPost,
+		path:        "/api/v1/integrations/" + i.ID.String() + "/webhook",
+		contentType: "application/json",
+		body:        body,
+		headers: map[string]string{
+			"X-GitHub-Event":      "installation",
+			"X-Hub-Signature-256": "sha256=" + crypto.Sign([]byte(webhookSecret), body),
+		},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+	stored, err := models.FindIntegrationInTransaction(db, i.OrganizationID, i.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.IntegrationStateError, stored.State)
+	require.Contains(t, stored.StateDescription, "uninstalled")
+	require.ElementsMatch(t, []models.CapabilityState{
+		{Name: "github.getIssue", State: core.IntegrationCapabilityStateEnabled},
+		{Name: "github.createIssue", State: core.IntegrationCapabilityStateAvailable},
+	}, []models.CapabilityState(stored.Capabilities))
+	storedProperties := contexts.NewIntegrationPropertyStorage(stored)
+	_, err = storedProperties.GetString(common.PropertyAppInstallationID)
+	require.Error(t, err)
+	_, err = storedProperties.GetString(common.PropertyAppInstallationURL)
+	require.Error(t, err)
+	state, err := storedProperties.GetString(common.PropertyAppState)
+	require.NoError(t, err)
+	require.NotEmpty(t, state)
+	require.NotNil(t, stored.SetupState)
+	require.Empty(t, stored.SetupState.Data().PreviousSteps)
+	step := stored.SetupState.Data().CurrentStep
+	require.NotNil(t, step)
+	require.Equal(t, github.SetupStepInstallApp, step.Name)
+	require.NotNil(t, step.RedirectPrompt)
+	require.Equal(t, http.MethodGet, step.RedirectPrompt.Method)
+	require.Equal(t, "https://github.com/apps/dummy-app/installations/new?state="+url.QueryEscape(state), step.RedirectPrompt.URL)
 }
 
 func integrationCallbackRequest(t *testing.T, id uuid.UUID) *http.Request {

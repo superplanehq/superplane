@@ -21,31 +21,37 @@ import (
 	"gorm.io/gorm"
 )
 
-// savedGitHubAppInstallURL identifies creation prompts left by older manifest callbacks.
-func savedGitHubAppInstallURL(instance *models.Integration) string {
+var (
+	legacyGitHubAppSecretNames = []string{common.GitHubAppPEM, common.GitHubAppWebhookSecret, common.GitHubAppClientSecret}
+	wizardGitHubAppSecretNames = []string{common.SecretAppPEM, common.SecretAppWebhookSecret, common.SecretAppClientSecret}
+)
+
+func hasPendingGitHubAppCreationPrompt(instance *models.Integration) bool {
 	if instance.AppName != models.ProviderGitHub || instance.State != models.IntegrationStatePending || hostedGitHubIntegration(instance) {
-		return ""
+		return false
 	}
+	if instance.IsLegacy() {
+		return instance.BrowserAction != nil && instance.BrowserAction.Data().Method == "POST"
+	}
+	if instance.SetupState == nil {
+		return false
+	}
+	step := instance.SetupState.Data().CurrentStep
+	return step != nil && step.Name == github.SetupStepCreateApp
+}
+
+// savedGitHubAppInstallURL recovers the install link for a pending creation prompt.
+func savedGitHubAppInstallURL(instance *models.Integration) string {
 	host := common.HostFromModel(instance)
 	if instance.IsLegacy() {
-		if instance.BrowserAction == nil || instance.BrowserAction.Data().Method != "POST" {
-			return ""
-		}
 		var metadata common.Metadata
 		if err := mapstructure.Decode(instance.Metadata.Data(), &metadata); err != nil {
 			return ""
 		}
-		if metadata.InstallationID != "" || metadata.GitHubApp.ID <= 0 || metadata.GitHubApp.Slug == "" || metadata.State == "" {
+		if metadata.InstallationID != "" || metadata.GitHubApp.ID <= 0 || strings.TrimSpace(metadata.GitHubApp.Slug) == "" || strings.TrimSpace(metadata.State) == "" {
 			return ""
 		}
 		return host.InstallAppURLForOwner(metadata.Owner, metadata.GitHubApp.Slug, metadata.State)
-	}
-	if instance.SetupState == nil {
-		return ""
-	}
-	step := instance.SetupState.Data().CurrentStep
-	if step == nil || step.Name != github.SetupStepCreateApp {
-		return ""
 	}
 	properties := contexts.NewIntegrationPropertyStorage(instance)
 	rawID, _ := properties.GetString(common.PropertyAppID)
@@ -53,7 +59,7 @@ func savedGitHubAppInstallURL(instance *models.Integration) string {
 	slug, _ := properties.GetString(common.PropertyAppSlug)
 	state, _ := properties.GetString(common.PropertyAppState)
 	installationID, _ := properties.GetString(common.PropertyAppInstallationID)
-	if id <= 0 || slug == "" || state == "" || installationID != "" {
+	if id <= 0 || strings.TrimSpace(slug) == "" || strings.TrimSpace(state) == "" || installationID != "" {
 		return ""
 	}
 	owner, _ := properties.GetString(common.PropertyOwner)
@@ -61,11 +67,14 @@ func savedGitHubAppInstallURL(instance *models.Integration) string {
 }
 
 func replaceSavedGitHubAppCreationPrompt(reg *registry.Registry, instance *models.Integration, status *pb.Integration_Status, secrets []models.IntegrationSecret) {
-	installURL := savedGitHubAppInstallURL(instance)
-	if installURL == "" {
+	if !hasPendingGitHubAppCreationPrompt(instance) {
 		return
 	}
-	if !hasSavedGitHubAppCredentials(reg, instance, secrets) {
+	installURL := savedGitHubAppInstallURL(instance)
+	if installURL == "" && !hasAnyGitHubAppSecret(secrets) {
+		return
+	}
+	if installURL == "" || !hasSavedGitHubAppCredentials(reg, instance, secrets) {
 		status.State = models.IntegrationStateError
 		status.StateDescription = "GitHub App credentials are incomplete. Remove this integration. Set up a new GitHub integration."
 		status.BrowserAction = nil
@@ -87,10 +96,16 @@ func replaceSavedGitHubAppCreationPrompt(reg *registry.Registry, instance *model
 	status.SetupState = &pb.Integration_SetupState{CurrentStep: serializeStep(*step)}
 }
 
+func hasAnyGitHubAppSecret(secrets []models.IntegrationSecret) bool {
+	return slices.ContainsFunc(secrets, func(secret models.IntegrationSecret) bool {
+		return slices.Contains(legacyGitHubAppSecretNames, secret.Name) || slices.Contains(wizardGitHubAppSecretNames, secret.Name)
+	})
+}
+
 func hasSavedGitHubAppCredentials(reg *registry.Registry, instance *models.Integration, secrets []models.IntegrationSecret) bool {
-	required := []string{common.SecretAppPEM, common.SecretAppWebhookSecret, common.SecretAppClientSecret}
+	required := wizardGitHubAppSecretNames
 	if instance.IsLegacy() {
-		required = []string{common.GitHubAppPEM, common.GitHubAppWebhookSecret, common.GitHubAppClientSecret}
+		required = legacyGitHubAppSecretNames
 	}
 	encryptor := encryption.ForDB(database.Conn(), reg.Encryptor)
 	for _, name := range required {

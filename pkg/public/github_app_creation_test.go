@@ -217,6 +217,32 @@ func TestGitHubAppCreationResumesInstallForAppSavedBeforeUpgrade(t *testing.T) {
 	assert.Zero(t, provider.calls.Load())
 }
 
+func TestGitHubAppCreationShowsRecoveryWhenLegacyAppIdentityWasLost(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, provider := creationTestServer(t)
+	i := seedGitHubCreation(t, r.Organization.ID, true)
+
+	described, err := organizations.DescribeIntegration(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+	require.NoError(t, err)
+	require.Equal(t, http.MethodPost, described.Integration.Status.GetBrowserAction().GetMethod())
+
+	// Older renames could reset the App metadata and form without removing these credentials.
+	secrets := contexts.NewIntegrationSecretStorage(database.DB(t.Context()), server.encryptor, i)
+	require.NoError(t, secrets.CreateMany([]core.IntegrationSecretDefinition{
+		{Name: common.GitHubAppClientSecret, Value: "dummy-client-secret"},
+		{Name: common.GitHubAppWebhookSecret, Value: "dummy-webhook-secret"},
+		{Name: common.GitHubAppPEM, Value: provider.privateKey},
+	}))
+
+	described, err = organizations.DescribeIntegration(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+	require.NoError(t, err)
+	status := described.Integration.Status
+	assert.Equal(t, models.IntegrationStateError, status.GetState())
+	assert.Contains(t, status.GetStateDescription(), "Remove this integration. Set up a new GitHub integration.")
+	assert.Nil(t, status.GetBrowserAction())
+}
+
 func TestGitHubAppCreationClaimsOnce(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "wizard", true: "legacy"}[legacy], func(t *testing.T) {

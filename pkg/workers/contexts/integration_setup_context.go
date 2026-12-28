@@ -1,8 +1,6 @@
 package contexts
 
 import (
-	"fmt"
-
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/datatypes"
@@ -18,16 +16,11 @@ func NewIntegrationSetupContext(integration *models.Integration) *IntegrationSet
 	}
 }
 
-func (c *IntegrationSetupContext) SetStep(step core.SetupStep) error {
-	if c.Integration.SetupState != nil {
-		return fmt.Errorf("setup state already set")
-	}
-
+func (c *IntegrationSetupContext) ReplaceStep(step core.SetupStep) {
 	setupState := datatypes.NewJSONType(models.SetupState{
 		CurrentStep:   &step,
 		PreviousSteps: []core.SetupStep{},
 	})
 
 	c.Integration.SetupState = &setupState
-	return nil
 }
