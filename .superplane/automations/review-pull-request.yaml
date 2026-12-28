@@ -8,6 +8,7 @@ max_simultaneous_runs: 10
 agent:
   # Request Factory model routing and credentials for the script.
   enable_reviewer: true
+  model: gpt-6.2-sol
   skip_repository_checkout: false
   skip_setup_commands: true
 triggers:
