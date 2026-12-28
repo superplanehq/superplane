@@ -105,7 +105,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	t.Setenv(envOrg, "ops")
 	t.Setenv(envWorkspace, "DEMO")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme")
-	require.ErrorContains(t, err, "workspace is required")
+	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
 	for _, args := range [][]string{{"--org", ops.String()}, {"--org", "acme", "-W", "DEMO"}} {
 		_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, args...)...)
 		require.NoError(t, err)
@@ -215,14 +215,21 @@ func TestWorkspaceTargetResolvesReassignedOrganizationSlug(t *testing.T) {
 func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	setupOrganizationCLI(t)
 	org := uuid.NewString()
+	var identityUnavailable atomic.Bool
+	var lists atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/me":
+			if identityUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"team"}}`, org)
 		case "/api/v1/organizations/" + org:
 			w.WriteHeader(http.StatusForbidden)
 		case "/api/v1/factories":
+			lists.Add(1)
 			_, _ = fmt.Fprint(w, `{"factories":[{"key":"DEMO"}]}`)
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
@@ -231,8 +238,22 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv(EnvURL, server.URL)
+	t.Setenv(EnvToken, "unsaved-test-token")
+	identityUnavailable.Store(true)
+	output, err := executeOrganizationCLI(t, "workspace", "list", "-o", "json")
+	require.NoError(t, err)
+	var rows []struct{ Key, Organization, OrganizationID string }
+	require.NoError(t, json.Unmarshal([]byte(output), &rows))
+	require.Len(t, rows, 1)
+	require.Equal(t, "DEMO", rows[0].Key)
+	require.Empty(t, rows[0].Organization)
+	require.Empty(t, rows[0].OrganizationID)
+	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "team")
+	require.Error(t, err)
+	require.EqualValues(t, 1, lists.Load())
+	identityUnavailable.Store(false)
 	t.Setenv(EnvToken, "factories-only-test-token")
-	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "factories-only-test-token", OrganizationID: org, OrganizationSlug: "old-team"})
+	_, err = UpsertContext(ConfigContext{URL: server.URL, APIToken: "factories-only-test-token", OrganizationID: org, OrganizationSlug: "old-team"})
 	require.NoError(t, err)
 	for _, args := range [][]string{{}, {"--org", org}, {"--org", "team"}} {
 		output, err := executeOrganizationCLI(t, append([]string{"workspace", "list", "-o", "json"}, args...)...)
@@ -655,7 +676,7 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 		assert.Equal(t, http.MethodPatch, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/stage/api/v1/factories/STAGE/orders/42/close":
+		case "/stage/api/v1/factories/STAGE/orders/42/close", "/prod/api/v1/factories/STAGE/orders/42/close":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
 		case "/prod/api/v1/factories/RELEASE/orders/42/close":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"RELEASE-42","result":"RESULT_COMPLETED"}}`)
@@ -667,17 +688,17 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	defer server.Close()
 	stage, prod := server.URL+"/stage", server.URL+"/prod"
 	org := uuid.NewString()
-	for _, account := range []ConfigContext{
-		{URL: stage, APIToken: "stage-test-token", OrganizationID: org},
-		{URL: prod, APIToken: "prod-test-token", OrganizationID: org, Workspace: new("PROD")},
-	} {
-		_, err := UpsertContext(account)
-		require.NoError(t, err)
-	}
+	staging, err := UpsertContext(ConfigContext{URL: stage, APIToken: "stage-test-token", OrganizationID: org})
+	require.NoError(t, err)
+	production := ConfigContext{URL: prod, OrganizationID: org, CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
+	require.NoError(t, writeCredentialFile(production.CredentialID, "prod-test-token"))
+	require.NoError(t, SaveContexts(append(GetContexts(), production)))
+	_, err = saveCurrent(production)
+	require.NoError(t, err)
 	t.Setenv(envHost, prod)
 	t.Setenv(envWorkspace, stage+"/"+org+"/workspaces/STAGE")
 	args := []string{"tasks", "close", "--task", "42"}
-	_, err := executeOrganizationCLI(t, args...)
+	_, err = executeOrganizationCLI(t, args...)
 	require.ErrorContains(t, err, "SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE")
 	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
 	require.ErrorContains(t, err, "pass --workspace")
@@ -689,6 +710,61 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, output, "RELEASE-42")
 	require.EqualValues(t, 2, requests.Load())
+
+	_, err = saveCurrent(staging)
+	require.NoError(t, err)
+	t.Setenv(envHost, "")
+	t.Setenv(envWorkspace, "STAGE")
+	for _, selector := range [][]string{{"--hostname", prod}, {"--credential-id", production.CredentialID}} {
+		_, err = executeOrganizationCLI(t, append(args, selector...)...)
+		require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
+	}
+	require.EqualValues(t, 2, requests.Load())
+	output, err = executeOrganizationCLI(t, args...)
+	require.NoError(t, err)
+	require.Contains(t, output, "STAGE-42")
+}
+
+func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	staging, production := uuid.New(), uuid.New()
+	var closes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == cliauth.SessionPath && r.Header.Get(organizationHeader) == "staging" {
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &staging, OrganizationSlug: "staging", Email: "user@example.com"})
+			return
+		}
+		if r.Method == http.MethodPatch {
+			closes.Add(1)
+			switch r.Header.Get(organizationHeader) {
+			case staging.String():
+				assert.Equal(t, "/api/v1/factories/DEMO/orders/42/close", r.URL.Path)
+				_, _ = fmt.Fprint(w, `{"order":{"key":"DEMO-42"}}`)
+			case production.String():
+				assert.Equal(t, "/api/v1/factories/RELEASE/orders/42/close", r.URL.Path)
+				_, _ = fmt.Fprint(w, `{"order":{"key":"RELEASE-42"}}`)
+			default:
+				t.Errorf("unexpected close organization: %s", r.Header.Get(organizationHeader))
+			}
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, OrganizationID: production.String(), Email: "user@example.com", Workspace: new("RELEASE")})
+	t.Setenv(envWorkspace, "staging/DEMO")
+	args := []string{"tasks", "close", "--task", "42", "--org"}
+	_, err := executeOrganizationCLI(t, append(args, production.String())...)
+	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
+	require.Zero(t, closes.Load())
+	output, err := executeOrganizationCLI(t, append(args, staging.String())...)
+	require.NoError(t, err)
+	require.Contains(t, output, "DEMO-42")
+	output, err = executeOrganizationCLI(t, append(args, production.String(), "--workspace", "RELEASE")...)
+	require.NoError(t, err)
+	require.Contains(t, output, "RELEASE-42")
 }
 
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {

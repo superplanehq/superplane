@@ -8,15 +8,20 @@ import (
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
-func workspaceOrganizationID(ctx core.CommandContext) (string, error) {
+func configuredWorkspaceOrganizationID(ctx core.CommandContext) string {
 	config := ctx.API.GetConfig()
 	if org := config.DefaultHeader["x-organization-id"]; org != "" {
-		return org, nil
+		return org
 	}
 	if config, ok := ctx.Config.(interface{ GetOrganizationID() string }); ok {
-		if org := strings.TrimSpace(config.GetOrganizationID()); org != "" {
-			return org, nil
-		}
+		return strings.TrimSpace(config.GetOrganizationID())
+	}
+	return ""
+}
+
+func workspaceOrganizationID(ctx core.CommandContext) (string, error) {
+	if org := configuredWorkspaceOrganizationID(ctx); org != "" {
+		return org, nil
 	}
 	return core.ResolveOrganizationID(ctx)
 }
@@ -57,7 +62,11 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 func WorkspaceLinkAndFollowupArgs(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) (link, args string) {
 	org, err := workspaceOrganizationID(ctx)
 	if err != nil {
-		return "", ""
+		base, err := ctx.API.GetConfig().ServerURL(0, nil)
+		if err != nil || base == "" || workspace.GetId() == "" {
+			return "", ""
+		}
+		return "", " --hostname " + core.QuoteShellArgument(base) + workspaceCommandArgs(ctx, workspace.GetId())
 	}
 	link = WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
 	if target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId()); target != "" {

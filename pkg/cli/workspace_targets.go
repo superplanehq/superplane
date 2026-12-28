@@ -23,30 +23,28 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 		items, err := listAccountWorkspaces(*ctx, target.credential, true)
 		return items, true, err
 	}
-	org, err := target.workspaceOrganization(*ctx)
-	if err != nil {
-		return nil, false, err
-	}
+	org := target.workspaceOrganization(*ctx)
 	items, _, err := fetchWorkspaces(*ctx, org)
 	return items, false, err
 }
 
-func (target commandTarget) workspaceOrganization(ctx core.CommandContext) (organizations.ListItem, error) {
+func (target commandTarget) workspaceOrganization(ctx core.CommandContext) organizations.ListItem {
 	id, err := target.workspaceOrganizationID(ctx)
 	if err != nil {
-		return organizations.ListItem{}, err
+		// The token scopes the list even when its organization label is unavailable.
+		return organizations.ListItem{}
 	}
 	if target.selected.credentialType() == deviceCredential {
 		if org, err := describeDeviceOrganization(ctx.Context, target.selected, id); err == nil && org.OrganizationID == id {
-			return organizations.ListItem{ID: id, Slug: org.OrganizationSlug}, nil
+			return organizations.ListItem{ID: id, Slug: org.OrganizationSlug}
 		}
-		return organizations.ListItem{ID: id}, nil
+		return organizations.ListItem{ID: id}
 	}
 	// A token can list workspaces without permission to describe its organization.
 	if described, err := describeOrganization(ctx.Context, ctx.API, id); err == nil {
-		return described, nil
+		return described
 	}
-	return organizations.ListItem{ID: id}, nil
+	return organizations.ListItem{ID: id}
 }
 
 func (target commandTarget) workspaceOrganizationID(ctx core.CommandContext) (string, error) {

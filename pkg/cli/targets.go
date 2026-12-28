@@ -168,6 +168,15 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		// Use the credential's full installation URL to scope unqualified defaults.
 		environmentHost = mostSpecificHost(environmentHost, environmentURL)
 	}
+	installationOverride := explicitHost != "" || credentialID != ""
+	if installationOverride && environment.ref != "" && environment.host == "" && !strings.Contains(environmentHost, "://") {
+		// Scope the workspace to the installation selected without command overrides.
+		defaultCredential, _, err := credentialForTarget(environmentHost, "")
+		if err != nil {
+			return commandTarget{}, fmt.Errorf("could not resolve the installation for SUPERPLANE_WORKSPACE; pass --workspace: %w", err)
+		}
+		environmentHost = defaultCredential.URL
+	}
 	credentialHost := explicitHost
 	if credentialID == "" && (explicitHost == "" || compatibleHosts(explicitHost, environmentHost)) {
 		credentialHost = mostSpecificHost(explicitHost, environmentHost)
@@ -216,8 +225,11 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	workspaceOrg := firstTarget(environment.org, envOrganization)
 	if environment.ref != "" && org != "" && workspaceOrg != "" && !strings.EqualFold(org, workspaceOrg) {
 		envOrg, err := resolveOrganization(ctx.Context, result.selected, workspaceOrg)
-		if err != nil || envOrg.OrganizationID != result.selected.OrganizationID {
-			result.workspace = explicit.ref
+		if err != nil {
+			return commandTarget{}, fmt.Errorf("could not verify --org against the SUPERPLANE_WORKSPACE organization; pass --workspace: %w", err)
+		}
+		if envOrg.OrganizationID != result.selected.OrganizationID {
+			return commandTarget{}, errors.New("--org conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
 		}
 	}
 	if result.selected.OrganizationID != credential.OrganizationID {

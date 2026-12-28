@@ -3,6 +3,7 @@ package workspaces
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
+	clitest "github.com/superplanehq/superplane/test/support/cli"
 )
 
 func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
@@ -159,6 +161,42 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	manifest, err := os.ReadFile(".superplane/main.yml")
 	require.NoError(t, err)
 	require.Equal(t, configurationManifest, string(manifest))
+}
+
+func TestInitUsesCreatedWorkspaceRouteWithoutIdentity(t *testing.T) {
+	t.Chdir(t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prefix/api/v1/me":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/prefix/api/v1/workspace-setups/check":
+			writeSetupSources(w, singleSetupSource)
+		case "/prefix/api/v1/workspace-setups:preview", "/prefix/api/v1/workspace-setups":
+			writeInitFixture(t, w, r.URL.Path == "/prefix/api/v1/workspace-setups", "only", map[string]string{
+				"workspaceUrl": "https://public.example.test/team/workspaces/audit-abcdefgh",
+			})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, stdout := clitest.NewCommandContext(t, server, "json")
+	ctx.API.GetConfig().Servers[0].URL = server.URL + "/prefix"
+	options := core.BindOptions{
+		NewAPIClient:        func() *openapi_client.APIClient { return ctx.API },
+		NewConfigContext:    func() core.ConfigContext { return &clitest.FakeConfig{} },
+		DefaultOutputFormat: func() string { return "json" },
+	}
+	root := NewCommand(options, InitOptions{BindOptions: options}, nil)
+	root.SetOut(stdout)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+	require.NoError(t, root.Execute())
+	var result workspaceSetupOutput
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, server.URL+"/prefix/team/workspaces/factory", result.WorkspaceTarget)
+	require.FileExists(t, ".superplane/main.yml")
 }
 
 func TestInitConfirmsThePreviewedEnterpriseRepositoryID(t *testing.T) {
@@ -531,15 +569,15 @@ func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source 
 		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
 		"workspaceName": "Audit", "organizationName": "acme", "modelSource": source,
 	}
-	for _, identity := range repositoryIdentity {
-		for field, id := range identity {
-			result[field] = id
-		}
-	}
 	if created {
 		result["workspaceKey"] = "AUDIT"
 		result["factoryId"] = "factory"
 		result["workspaceUrl"] = "https://example.test/workspaces/factory"
+	}
+	for _, identity := range repositoryIdentity {
+		for field, id := range identity {
+			result[field] = id
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(result))
