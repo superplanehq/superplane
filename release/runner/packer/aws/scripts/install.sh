@@ -184,7 +184,7 @@ aws --version
     --setenv PATH "$codex_sandbox_dir:/usr/local/bin:/usr/bin:/bin" \
     -- /usr/bin/setpriv --reuid 65534 --regid 65534 --clear-groups \
     --no-new-privs --bounding-set=-all -- \
-    codex sandbox linux -c 'default_permissions="review"' \
+    codex sandbox -c 'default_permissions="review"' \
       -c 'permissions.review.filesystem={":minimal"="read",":workspace_roots"="read"}' \
       -c 'permissions.review.network.enabled=false' -- sh -eu -c '
         test "$(cat readable)" = "review fixture"
