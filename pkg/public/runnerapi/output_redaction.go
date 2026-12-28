@@ -44,7 +44,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 		return withheldTaskCompletion(complete)
 	}
 	if len(complete.Result) == 0 {
-		return nil, redact(complete.Error)
+		return nil, redact.RedactText(complete.Error)
 	}
 	var result any
 	decoder := json.NewDecoder(bytes.NewReader(complete.Result))
@@ -52,11 +52,11 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	if decoder.Decode(&result) != nil {
 		return withheldTaskCompletion(complete)
 	}
-	encoded, err := json.Marshal(redactResultStrings(result, redact))
+	encoded, err := json.Marshal(redactResultStrings(result, redact.RedactText))
 	if err != nil {
 		return withheldTaskCompletion(complete)
 	}
-	return encoded, redact(complete.Error)
+	return encoded, redact.RedactText(complete.Error)
 }
 
 func withheldTaskCompletion(complete completeMessage) (json.RawMessage, string) {

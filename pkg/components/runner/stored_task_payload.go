@@ -127,7 +127,7 @@ func (c CodexImplementCoverage) validateHistory() error {
 	return nil
 }
 
-func (p StoredRunnerTaskPayload) ImplementCompletionRedactor(tx *gorm.DB, task *models.RunnerTask) func(string) string {
+func (p StoredRunnerTaskPayload) ImplementCompletionRedactor(tx *gorm.DB, task *models.RunnerTask) *OutputRedactor {
 	if _, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID); err != nil {
 		return nil
 	}
@@ -135,7 +135,7 @@ func (p StoredRunnerTaskPayload) ImplementCompletionRedactor(tx *gorm.DB, task *
 	return p.implementOutputRedactor()
 }
 
-func (p StoredRunnerTaskPayload) ImplementPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string) func(string) string {
+func (p StoredRunnerTaskPayload) ImplementPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string) *OutputRedactor {
 	stored, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID)
 	if err != nil || !p.CodexImplement.Restored {
 		return nil
@@ -147,7 +147,7 @@ func (p StoredRunnerTaskPayload) ImplementPublicationRedactor(tx *gorm.DB, task 
 	return p.implementOutputRedactor(token)
 }
 
-func (p StoredRunnerTaskPayload) implementOutputRedactor(secrets ...string) func(string) string {
+func (p StoredRunnerTaskPayload) implementOutputRedactor(secrets ...string) *OutputRedactor {
 	secrets = append(secrets, p.CodexImplement.Offers...)
 	return NewOutputRedactor(p.TaskPayload, append(secrets, p.CodexImplement.Credentials...)...)
 }
@@ -160,7 +160,7 @@ func UsesCodexSubscription(environment []api.EnvironmentVariable) bool {
 	})
 }
 
-func (p StoredRunnerTaskPayload) OutputRedactor(secrets ...string) func(string) string {
+func (p StoredRunnerTaskPayload) OutputRedactor(secrets ...string) *OutputRedactor {
 	if p.CodexImplement != nil {
 		return nil
 	}

@@ -11,52 +11,78 @@ import (
 
 var credentialName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|password|credential|private[_-]?key`)
 
+type OutputRedactor struct {
+	exact       *strings.Replacer
+	shortValues []string
+}
+
 // NewOutputRedactor uses credentials from the encrypted task payload. A nil
 // result means that the caller cannot verify credential coverage.
-func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) string {
-	credentials, err := spec.LogSecrets()
+func NewOutputRedactor(spec api.TaskPayload, secrets ...string) *OutputRedactor {
+	credentials, err := spec.PublicationSecrets()
 	if err != nil {
 		return nil
 	}
-	for _, value := range credentials {
-		secrets = append(secrets, value, strings.TrimSpace(value))
-	}
+	credentials = append(credentials, secrets...)
 	// Publication also covers short values with credential names and private keys.
 	for _, variable := range spec.Environment {
-		if variable.Name != EnvSecretNames && credentialName.MatchString(variable.Name) {
-			secrets = append(secrets, variable.Value, strings.TrimSpace(variable.Value))
+		if variable.Name != api.EnvSecretNames && credentialName.MatchString(variable.Name) {
+			credentials = append(credentials, variable.Value)
 		}
 	}
-	return newCredentialRedactor(secrets)
-}
-
-func newCredentialRedactor(secrets []string) func(string) string {
-	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	var pairs []string
-	var shortValues []string
-	for _, value := range secrets {
+	var patterns []string
+	for _, value := range credentials {
 		if value == "" {
 			continue
 		}
+		patterns = append(patterns, value)
+		patterns = append(patterns, redaction.URLEscapedForms(value)...)
+		if trimmed := strings.TrimSpace(value); trimmed != "" && trimmed != value {
+			patterns = append(patterns, trimmed)
+			patterns = append(patterns, redaction.URLEscapedForms(trimmed)...)
+		}
+	}
+	slices.SortFunc(patterns, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	var pairs []string
+	var shortValues []string
+	for _, value := range slices.Compact(patterns) {
 		if len(value) <= 8 {
 			shortValues = append(shortValues, value)
 			continue
 		}
 		pairs = append(pairs, value, "[REDACTED]")
 	}
-	exact := strings.NewReplacer(pairs...)
-	return func(text string) string {
-		text = exact.Replace(text)
-		for _, value := range shortValues {
-			text = redactStandaloneValue(text, value)
-		}
-		return redaction.CredentialForms(text)
-	}
+	return &OutputRedactor{exact: strings.NewReplacer(pairs...), shortValues: shortValues}
 }
 
-// Short values still need protection when quoted on their own. Do not replace
-// a matching substring inside an identifier or a file reference.
-func redactStandaloneValue(text, value string) string {
+func (r *OutputRedactor) RedactText(text string) string {
+	// Keep short matches inside identifiers and file names intact.
+	return r.redact(text, func(b byte) bool {
+		return credentialWordByte(b) || b == '_' || b == '-'
+	})
+}
+
+// ContainsCredential checks structured metadata, where hyphens and underscores
+// separate parts of an origin URL or label name.
+func (r *OutputRedactor) ContainsCredential(text string) bool {
+	return r.redact(text, credentialWordByte) != text
+}
+
+func (r *OutputRedactor) redact(text string, wordByte func(byte) bool) string {
+	text = r.exact.Replace(text)
+	for _, value := range r.shortValues {
+		text = redactStandaloneValue(text, value, wordByte)
+	}
+	return redaction.CredentialForms(text)
+}
+
+// Short values still need protection when quoted on their own.
+func redactStandaloneValue(text, value string, wordByte func(byte) bool) string {
 	var result strings.Builder
 	written := 0
 	for offset := 0; offset < len(text); {
@@ -67,7 +93,7 @@ func redactStandaloneValue(text, value string) string {
 		start := offset + match
 		end := start + len(value)
 		offset = end
-		if (start > 0 && credentialWordByte(text[start-1])) || (end < len(text) && credentialWordByte(text[end])) {
+		if (start > 0 && wordByte(text[start-1])) || (end < len(text) && wordByte(text[end])) {
 			continue
 		}
 		result.WriteString(text[written:start])
@@ -82,5 +108,5 @@ func redactStandaloneValue(text, value string) string {
 }
 
 func credentialWordByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b >= 0x80
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
 }

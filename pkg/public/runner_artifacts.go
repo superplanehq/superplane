@@ -80,7 +80,7 @@ func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, 
 		// Legacy tokens identify the execution, not its runner task.
 		task, err := models.FindActiveRunnerTaskForExecution(db, target.OrganizationID, target.CanvasRunID, target.NodeExecutionID)
 		if errors.Is(err, models.ErrRunnerTaskNotFound) {
-			return runneraction.NewOutputRedactor(api.TaskPayload{}, token), true
+			return runneraction.NewOutputRedactor(api.TaskPayload{}, token).RedactText, true
 		}
 		if err != nil {
 			http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
@@ -95,7 +95,7 @@ func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
 		return nil, false
 	}
-	return redact, true
+	return redact.RedactText, true
 }
 
 func artifactUploadTarget(scope *runneraction.ArtifactUploadScope) *runnerArtifactTarget {

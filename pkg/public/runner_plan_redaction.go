@@ -46,7 +46,11 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 		(scope.NodeExecutionID != uuid.Nil && stored.NodeExecutionID != scope.NodeExecutionID) || runner.ValidateRunnerScope(db, &stored) != nil {
 		return nil
 	}
-	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
+	redactor := spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
+	if redactor == nil {
+		return nil
+	}
+	return redactor.RedactText
 }
 
 func (s *Server) loadPublicationPayload(db *gorm.DB, task *models.RunnerTask, orgID uuid.UUID) *runner.StoredRunnerTaskPayload {
@@ -77,10 +81,10 @@ func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, sco
 		http.Error(w, "Cannot verify credential protection for this pull request publication", http.StatusForbidden)
 		return nil, false
 	}
-	return redact, true
+	return redact.RedactText, true
 }
 
-func (s *Server) loadRunnerRedactor(db *gorm.DB, scope *runner.RunnerScope, token string, kind publicationKind) func(string) string {
+func (s *Server) loadRunnerRedactor(db *gorm.DB, scope *runner.RunnerScope, token string, kind publicationKind) *runner.OutputRedactor {
 	var task *models.RunnerTask
 	var err error
 	switch {

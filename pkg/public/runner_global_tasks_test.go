@@ -243,12 +243,14 @@ func TestRunnerRedactsNewTaskContentBeforePublication(t *testing.T) {
 	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	const secret = "fixture-opaque-task-value"
+	const urlSecret = "fixture+opaque/task value"
 	const bitbucketEmail = "runner@example.com"
 	const bitbucketToken = "fixture-bitbucket-task-value"
 	basic := base64.StdEncoding.EncodeToString([]byte(bitbucketEmail + ":" + bitbucketToken))
 	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{
 		Environment: []api.EnvironmentVariable{
 			{Name: "EXAMPLE_API_KEY", Value: secret},
+			{Name: "DIAGNOSTIC_API_KEY", Value: urlSecret},
 			{Name: "BITBUCKET_EMAIL", Value: bitbucketEmail},
 			{Name: "BITBUCKET_TOKEN", Value: bitbucketToken},
 		},
@@ -260,21 +262,26 @@ func TestRunnerRedactsNewTaskContentBeforePublication(t *testing.T) {
 	line, err := factory.CreateLine(db, "Public line", nil)
 	require.NoError(t, err)
 
-	body := fmt.Sprintf(`{"title":%q,"description":%q}`, "Remove Authorization: Basic "+basic+" from logs", "Rotate "+secret+" and "+bitbucketToken+" after this run.")
+	encodedQuery := url.QueryEscape(urlSecret)
+	encodedPath := url.PathEscape(urlSecret)
+	body := fmt.Sprintf(`{"title":%q,"description":%q}`,
+		"Check https://example.com/report?reference="+encodedQuery+" and remove Authorization: Basic "+basic+" from logs",
+		"Rotate "+secret+" and "+bitbucketToken+" after checking https://example.com/report/"+encodedPath+" and https://example.com/status.")
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	created := decodeRunnerTask(t, rec.Body.Bytes())
-	const wantTitle = "Remove Authorization: Basic [REDACTED] from logs"
+	const wantTitle = "Check https://example.com/report?reference=[REDACTED] and remove Authorization: Basic [REDACTED] from logs"
 	assert.Equal(t, wantTitle, created.Title)
 	order, err := factory.FindWorkOrder(db, uuid.MustParse(created.ID))
 	require.NoError(t, err)
 	assert.Equal(t, wantTitle, order.Title)
-	assert.Equal(t, "Rotate [REDACTED] and [REDACTED] after this run.", order.Description)
+	assert.Equal(t, "Rotate [REDACTED] and [REDACTED] after checking https://example.com/report/[REDACTED] and https://example.com/status.", order.Description)
 
 	rec = execRequest(server, requestParams{method: http.MethodGet, path: publicBoardPath(r, factory, line)})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), basic)
 	assert.NotContains(t, rec.Body.String(), secret)
+	assert.NotContains(t, rec.Body.String(), encodedQuery)
 	var board publicBoard
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &board))
 	var draftTitles []string
@@ -295,12 +302,15 @@ func TestRunnerRejectsCredentialsInNewTaskMetadata(t *testing.T) {
 	ctx, factory, source := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	const secret = "fixture-opaque-task-metadata"
+	const shortSecret = "rMq8kf27"
 	const derivedLabel = "example/repo#fixture-issue"
 	const displayLabel = "fixture Café label"
 	encoded := "%66" + secret[1:]
 	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{
 		Environment: []api.EnvironmentVariable{
 			{Name: "EXAMPLE_API_KEY", Value: secret},
+			{Name: "CUSTOM_LLM_API_TYPE", Value: "openai"},
+			{Name: "CUSTOM_LLM_API_KEY", Value: shortSecret},
 			{Name: "EXAMPLE_LABEL_SECRET", Value: derivedLabel},
 			{Name: "EXAMPLE_DISPLAY_SECRET", Value: displayLabel},
 		},
@@ -312,6 +322,7 @@ func TestRunnerRejectsCredentialsInNewTaskMetadata(t *testing.T) {
 		label  string
 	}{
 		{name: "raw origin", origin: "https://example.com/" + secret + "/issue"},
+		{name: "hyphenated origin", origin: "https://example.com/repo/openai-" + shortSecret + "-issue"},
 		{name: "decoded path", origin: "https://example.com/" + encoded + "/issue"},
 		{name: "decoded query", origin: "https://example.com/issue?reference=" + encoded},
 		{name: "decoded query key", origin: "https://example.com/issue?%74oken=fixture-untracked-value"},
@@ -319,6 +330,7 @@ func TestRunnerRejectsCredentialsInNewTaskMetadata(t *testing.T) {
 		{name: "user info", origin: "https://fixture-username@example.com/issue"},
 		{name: "derived origin label", origin: "https://github.com/example/repo/issues/fixture-issue"},
 		{name: "label", label: "Triage " + secret},
+		{name: "hyphenated label", label: "triage-" + shortSecret + "-issue"},
 		{name: "normalized label", label: "fixture  Cafe\u0301 label"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -331,6 +343,7 @@ func TestRunnerRejectsCredentialsInNewTaskMetadata(t *testing.T) {
 			rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", string(body))
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.NotContains(t, rec.Body.String(), secret)
+			assert.NotContains(t, rec.Body.String(), shortSecret)
 			for _, value := range []string{test.origin, test.label, derivedLabel, displayLabel} {
 				if value != "" {
 					assert.NotContains(t, rec.Body.String(), value)
@@ -470,10 +483,13 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	// Keep the legacy token to exercise lookup by execution.
 	const secret = "fixture-opaque-origin-task-value"
 	payload := api.TaskPayload{
-		Environment: []api.EnvironmentVariable{{Name: "EXAMPLE_API_KEY", Value: secret}},
+		Environment: []api.EnvironmentVariable{
+			{Name: "CUSTOM_LLM_API_KEY", Value: secret},
+			{Name: "CUSTOM_LLM_API_TYPE", Value: "openai"},
+		},
 	}
 	bindPublicationTask(t, r, token, payload)
-	origin := "https://app.datadoghq.com/monitors/ALERT-%31?view=alert%20details"
+	origin := "https://github.com/openai/openai-python/issues/%31?view=issue%20details"
 	body := fmt.Sprintf(`{"title":%q,"description":%q,"origin":%q,"labels":["alert"]}`, "Fix latency in "+secret, "Check "+secret+" first.", origin)
 
 	invalid := strings.Replace(body, `["alert"]`, `["alert"," "]`, 1)

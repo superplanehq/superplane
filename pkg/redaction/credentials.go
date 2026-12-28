@@ -1,6 +1,14 @@
 package redaction
 
-import "regexp"
+import (
+	"net/url"
+	"regexp"
+)
+
+// URLEscapedForms returns the standard query and path encodings of a credential.
+func URLEscapedForms(value string) []string {
+	return []string{url.QueryEscape(value), url.PathEscape(value)}
+}
 
 var credentialForms = []struct {
 	pattern     *regexp.Regexp

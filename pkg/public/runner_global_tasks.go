@@ -184,20 +184,20 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 				return nil
 			}
 		}
-		redact := s.loadRunnerRedactor(tx, scope, bearerToken(r.Header.Get("Authorization")), taskPublication)
-		if redact == nil {
+		redactor := s.loadRunnerRedactor(tx, scope, bearerToken(r.Header.Get("Authorization")), taskPublication)
+		if redactor == nil {
 			return errRunnerTaskCredentialCoverage
 		}
-		if origin != "" && !runnerTaskOriginIsSafe(origin, redact) {
+		if origin != "" && !runnerTaskOriginIsSafe(origin, redactor.ContainsCredential) {
 			return errRunnerTaskOriginCredential
 		}
 		for _, name := range request.Labels {
 			display := models.TaskLabelDisplayName(name)
-			if redact(name) != name || redact(display) != display {
+			if redactor.ContainsCredential(name) || redactor.ContainsCredential(display) {
 				return errRunnerTaskLabelCredential
 			}
 		}
-		title, description := redact(title), redact(description)
+		title, description := redactor.RedactText(title), redactor.RedactText(description)
 		if err := validateRunnerTaskContent(title, description); err != nil {
 			return err
 		}
@@ -236,15 +236,13 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 	_ = writeJSON(w, http.StatusCreated, runnerCreateTaskView{runnerTaskViewFrom(s.BaseURL, factoryModel, order), true})
 }
 
-func runnerTaskOriginIsSafe(origin string, redact func(string) string) bool {
+func runnerTaskOriginIsSafe(origin string, containsCredential func(string) bool) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.User != nil {
 		return false
 	}
 	values := []string{origin, parsed.Host, parsed.Path, "?" + parsed.Fragment, models.OriginLabelFromURL(origin)}
-	if slices.ContainsFunc(values, func(value string) bool {
-		return redact(value) != value
-	}) {
+	if slices.ContainsFunc(values, containsCredential) {
 		return false
 	}
 	for param := range strings.SplitSeq(parsed.RawQuery, "&") {
@@ -253,7 +251,7 @@ func runnerTaskOriginIsSafe(origin string, redact func(string) string) bool {
 		decodedValue, valueErr := url.QueryUnescape(value)
 		// Apply the query key rules before decoded value delimiters change its shape.
 		query := "?" + decodedKey + "=" + value
-		if keyErr != nil || valueErr != nil || redact(query) != query || redact(decodedKey) != decodedKey || redact(decodedValue) != decodedValue {
+		if keyErr != nil || valueErr != nil || containsCredential(query) || containsCredential(decodedKey) || containsCredential(decodedValue) {
 			return false
 		}
 	}
