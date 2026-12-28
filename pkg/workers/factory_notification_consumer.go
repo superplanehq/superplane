@@ -20,7 +20,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const FactoryNotificationServiceName = "superplane" + "." + messages.CanvasExchange + "." + messages.FactoryWorkOrderNotificationRoutingKey + ".worker-consumer"
 const FactoryNotificationConnectionName = "superplane"
 
 const workOrderNotificationDetailMaxRunes = 280
@@ -57,7 +56,7 @@ func (c *FactoryNotificationConsumer) Start() error {
 	options := tackle.Options{
 		URL:            c.RabbitMQURL,
 		ConnectionName: FactoryNotificationConnectionName,
-		Service:        FactoryNotificationServiceName,
+		Service:        messages.FactoryNotificationServiceName,
 		RemoteExchange: messages.CanvasExchange,
 		RoutingKey:     messages.FactoryWorkOrderNotificationRoutingKey,
 	}
@@ -177,10 +176,13 @@ func (c *FactoryNotificationConsumer) process(db *gorm.DB, message messages.Fact
 	}
 
 	actorName := c.actorDisplayName(db, orgID, message)
-	executions := loadWorkOrderExecutionsForEmail(db, order.ID)
 	c.publishBrowserNotifications(factoryModel, order, message, actorName, plan.browserRecipients)
 	if len(plan.emailRecipients) == 0 {
 		return false, nil
+	}
+	var executions []workOrderEmailExecution
+	if message.EventType != factory.EventTypeOrderRunFailed {
+		executions = loadWorkOrderExecutionsForEmail(db, order.ID)
 	}
 	return c.sendWorkOrderNotificationEmails(organizationSlug, factoryModel, order, message, actorName, executions, plan.emailRecipients), nil
 }
@@ -223,6 +225,9 @@ func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
 				actorName,
 			)
 			applyWorkOrderEmailCard(&content.Data, order, executions, time.Now())
+			if message.EventType == factory.EventTypeOrderRunFailed {
+				applyWorkOrderEmailStatus(&content.Data, models.CanvasRunResultFailed)
+			}
 			content.Data.WorkOrderLink = taskURL
 			contentByType[recipient.notificationType] = content
 		}
@@ -291,7 +296,7 @@ func (c *FactoryNotificationConsumer) resolveRecipients(
 	plan := workOrderNotificationPlan{}
 	candidates := workOrderNotificationCandidates(order, message)
 	delete(candidates, uuid.Nil)
-	if actorID, err := uuid.Parse(message.ActorUserID); err == nil {
+	if actorID, err := uuid.Parse(message.ActorUserID); err == nil && message.EventType != factory.EventTypeOrderRunFailed {
 		delete(candidates, actorID)
 	}
 	if len(candidates) == 0 {
@@ -388,10 +393,10 @@ func workOrderNotificationCandidates(
 	}
 
 	switch message.EventType {
-	case factory.EventTypeOrderStatusUpdated:
+	case factory.EventTypeOrderStatusUpdated, factory.EventTypeOrderRunFailed:
 		// The initial `"" → draft` transition is work order creation,
 		// not a change anyone needs an email about.
-		if message.FromState == "" {
+		if message.EventType == factory.EventTypeOrderStatusUpdated && message.FromState == "" {
 			return candidates
 		}
 		for _, assignee := range order.Assignees {
@@ -487,6 +492,9 @@ func buildWorkOrderNotificationContent(
 	case factory.EventTypeOrderPlanReady:
 		content.Subject = fmt.Sprintf("[%s] Plan is ready", orderKey)
 		content.Data.Summary = fmt.Sprintf("Refinement finished and the plan is ready for %s.", orderKey)
+	case factory.EventTypeOrderRunFailed:
+		content.Subject = fmt.Sprintf("[%s] Task run failed", orderKey)
+		content.Data.Summary = fmt.Sprintf("The %s run failed for %s. Open the task to review the run logs.", message.AutomationName, orderKey)
 	default:
 		content.Subject = fmt.Sprintf("[%s] Task update", orderKey)
 		content.Data.Summary = fmt.Sprintf("%s updated %s.", actorName, orderKey)

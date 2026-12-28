@@ -71,6 +71,7 @@ func (w *RunFinalizer) Start(ctx context.Context) {
 	go w.startExecutionFinishedConsumer(ctx)
 	go w.startEventTerminalConsumer(ctx)
 	go w.startQueueItemDeletedConsumer(ctx)
+	go w.runFailureNotificationPoller(ctx)
 
 	//
 	// The database poller is supposed to catch runs that weren't finalized properly,
@@ -370,15 +371,16 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 		executionUpdates = append(executionUpdates, executions...)
 	}
 
-	var finalized bool
+	var finishedRun *models.CanvasRun
 	var skippedAsFinished bool
 	var nextFactoryLineRuns []factoryLinePendingRun
 	var factoryOrderUpdates []factoryWorkOrderUpdate
 	var mergeabilityRefresh *factoryPullRequestMergeabilityRefresh
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
+	db := database.DB(context.Background())
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var skipReason string
 		var err error
-		finalized, skipReason, err = w.maybeFinalizeRun(tx, runID, trigger, eventCollector, executionCollector)
+		finishedRun, skipReason, err = w.maybeFinalizeRun(tx, runID, trigger, eventCollector, executionCollector)
 		if skipReason != "" {
 			outcome = executorOutcomeSkipped
 			reason = skipReason
@@ -387,7 +389,7 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			return err
 		}
 		skippedAsFinished = skipReason == runFinalizerReasonAlreadyFinished
-		if !finalized {
+		if finishedRun == nil {
 			return nil
 		}
 
@@ -404,7 +406,7 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			factoryOrderUpdates = append(factoryOrderUpdates, *activityUpdate)
 		}
 		mergeabilityRefresh = activityMergeability
-		return nil
+		return messages.EnqueueFactoryRunFailure(tx, finishedRun)
 	})
 
 	if err != nil {
@@ -417,11 +419,11 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	// Retry cached spend after the finish transaction. A rollup error must not
 	// block the factory line, but a later pass still has to fill total_tokens
 	// and cost_cents from ledger rows.
-	if finalized || skippedAsFinished {
-		rollUpFactoryUsageBestEffort(logger, database.Conn(), runID)
+	if finishedRun != nil || skippedAsFinished {
+		rollUpFactoryUsageBestEffort(logger, db, runID)
 	}
 
-	if !finalized {
+	if finishedRun == nil {
 		return nil
 	}
 
@@ -545,19 +547,19 @@ func (w *RunFinalizer) startAutomaticCustomAutomationsForRun(runID uuid.UUID) {
 	}
 }
 
-func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger string, eventCollector func([]models.CanvasEvent), executionCollector func([]models.CanvasNodeExecution)) (bool, string, error) {
+func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger string, eventCollector func([]models.CanvasEvent), executionCollector func([]models.CanvasNodeExecution)) (*models.CanvasRun, string, error) {
 	run, err := models.LockCanvasRunInTransaction(tx, runID)
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 
 	if run.State == models.CanvasRunStateFinished {
-		return false, runFinalizerReasonAlreadyFinished, nil
+		return nil, runFinalizerReasonAlreadyFinished, nil
 	}
 
 	openWork, err := run.FindOpenWork(tx)
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 
 	if openWork.HasActiveExecutions || openWork.HasQueueItems || openWork.HasPendingEvents {
@@ -566,24 +568,24 @@ func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger st
 			// LIMIT N. Bump updated_at here so a run that is still open is pushed to
 			// the back of the queue instead of being retried on every tick.
 			now := time.Now()
-			return false, runFinalizerReasonOpenWork, tx.Model(run).Update("updated_at", &now).Error
+			return nil, runFinalizerReasonOpenWork, tx.Model(run).Update("updated_at", &now).Error
 		}
 
-		return false, runFinalizerReasonOpenWork, nil
+		return nil, runFinalizerReasonOpenWork, nil
 	}
 
 	result, err := run.CalculateResult(tx)
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 	if result == models.CanvasRunResultPassed {
 		missing, err := run.MissingPlanningScores(tx)
 		if err != nil {
-			return false, "", err
+			return nil, "", err
 		}
 		if missing {
 			if err := run.AddError(tx, "The planning agent did not publish the required scores.", config.MaxPayloadSize()); err != nil {
-				return false, "", err
+				return nil, "", err
 			}
 			result = models.CanvasRunResultFailed
 		}
@@ -604,11 +606,11 @@ func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger st
 		Error
 
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 
 	if err := models.EndPlanningSessionForFinishedRun(tx, run.ID, result); err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 
 	err = NewRunCallbackDispatcher(tx, w.registry, run).
@@ -617,10 +619,10 @@ func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger st
 		DispatchFinished()
 
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 
-	return true, "", nil
+	return run, "", nil
 }
 
 type factoryLinePendingRun struct {
