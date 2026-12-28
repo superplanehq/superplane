@@ -45,9 +45,10 @@ until you verify delivery on the installation.
 ## Read or repeat a review
 
 A linked pull request starts a review when it opens, reopens, leaves
-draft status, or receives commits. Runs for one pull request execute
-in sequence. Other pull requests can run concurrently. A retry on
-the same commit updates its existing code review check.
+draft status, changes its base branch, or receives commits. Runs for
+one pull request execute in sequence. Other pull requests can run
+concurrently. A retry or reset to a previous commit updates the
+existing check for that commit.
 
 Open **SuperPlane / Code review** on the assessed commit. A successful
 check means the review completed with no active defects. A failed check
@@ -62,9 +63,10 @@ permission error.
 
 The reviewer compares each candidate with previous findings by cause.
 A change to the wording or line number does not establish a new defect.
-The reviewer groups new inline defects in one review without a preamble. It leaves the PR description unchanged. A clean run
-adds no conversation items. A verified fix can
-resolve an unchanged thread that the bot started and nobody replied to.
+The reviewer groups new inline defects in one review without a
+preamble. It leaves the PR description unchanged. A clean run adds
+no conversation items. The reviewer can resolve a verified fix
+if the bot started the thread and nobody replied.
 A clean model response alone cannot resolve a thread. The reviewer
 respects human dismissals and leaves discussions open. A verified fix
 clears the defect from the check even if the discussion stays open.

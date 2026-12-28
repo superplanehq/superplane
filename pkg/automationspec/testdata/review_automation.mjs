@@ -240,7 +240,7 @@ pr.head.sha = head;
 mode = undefined;
 findings = [
   issues[3],
-  { ...issues[0], kind: "suggestion" },
+  { ...issues[0], kind: "improvement" },
   { ...issues[1], nit: true },
   { ...issues[2], unlikely: true },
 ];
@@ -378,6 +378,8 @@ summary = "C1|KEEP|One|First trigger.\nC2|KEEP|Two|Second trigger.";
 assert.equal((await review()).p0, 2);
 assert.equal(reviews[2].comments.length, 2);
 
+findings = [{ ...issues[0], kind: "defcet" }];
+await assert.rejects(review(), /invalid finding kind/);
 findings = [{ ...issues[0], severity: "High", nit: true }];
 await assert.rejects(review(), /invalid defect severity/);
 
