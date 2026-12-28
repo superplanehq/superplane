@@ -24,7 +24,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
-	"github.com/superplanehq/superplane/pkg/utils"
 	"golang.org/x/net/idna"
 	"gorm.io/gorm"
 )
@@ -286,7 +285,7 @@ func (s *Server) writeConsentPage(
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
-		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes)
+		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes, mcpserver.TaskLabelsEnabled(member.OrganizationID))
 	}
 	token, err := mcpserver.MintConsentToken(s.jwt, consent)
 	if err != nil {
@@ -384,7 +383,7 @@ func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "invalid_client_metadata", Description: "request body is not valid", Status: http.StatusBadRequest})
 		return
 	}
-	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body, utils.TrustedClientIP(r), s.mcpRegistrationLimit)
+	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body, trustedClientIP(r), s.mcpRegistrationLimit)
 	if oauthErr != nil {
 		switch oauthErr.Status {
 		case http.StatusTooManyRequests:

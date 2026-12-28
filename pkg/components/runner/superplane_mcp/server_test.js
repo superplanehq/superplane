@@ -39,6 +39,27 @@ test("tools/list shows only the tools that the backend allows", async () => {
   );
 });
 
+test("task label inputs follow current read and write grants across discovery refreshes", async () => {
+  const allowed = ["list_tasks", "create_task"];
+  const transport = recorder();
+  const handle = createHandler({ client: fakeClient(allowed) });
+  async function schemas() {
+    await handle({ id: 1, method: "tools/list" }, transport);
+    return Object.fromEntries(transport.replies.pop().result.tools.map((tool) => [tool.name, tool.inputSchema.properties]));
+  }
+  const disabled = await schemas();
+  assert.equal(disabled.list_tasks.labels, undefined);
+  assert.equal(disabled.create_task.labels, undefined);
+  allowed.push("list_task_labels");
+  const read = await schemas();
+  assert.equal(read.list_tasks.labels.type, "array");
+  assert.equal(read.create_task.labels, undefined);
+  allowed.push("update_task_labels");
+  assert.equal((await schemas()).create_task.labels.type, "array");
+  allowed.splice(2);
+  assert.deepEqual(await schemas(), disabled);
+});
+
 test("integration tools expose typed inputs and wrap array and null results", async () => {
   const transport = recorder();
   const calls = [];

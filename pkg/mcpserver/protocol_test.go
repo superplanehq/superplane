@@ -153,3 +153,24 @@ func TestInitializeIncludesServerIcons(t *testing.T) {
 	assert.True(t, strings.HasPrefix(src, "data:image/png;base64,"))
 	assert.Greater(t, len(src), 64)
 }
+
+func TestTaskLabelsToolDiscovery(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		index := map[string]Tool{}
+		for _, tool := range Tools(enabled) {
+			index[tool.Name] = tool
+		}
+		for _, name := range []string{"list_task_labels", "update_task_labels"} {
+			tool, exists := index[name]
+			require.Equal(t, enabled, exists, name)
+			if exists {
+				require.Equal(t, name == "list_task_labels", tool.Annotations.ReadOnlyHint)
+				require.Equal(t, name == "update_task_labels", tool.Annotations.DestructiveHint)
+			}
+		}
+		for _, name := range []string{"list_tasks", "create_task", "hand_off_task"} {
+			_, exposed := index[name].InputSchema["properties"].(map[string]any)["labels"]
+			require.Equal(t, enabled, exposed, name)
+		}
+	}
+}

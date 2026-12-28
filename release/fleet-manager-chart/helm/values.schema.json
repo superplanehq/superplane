@@ -177,9 +177,12 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "mode": {"type": "string", "enum": ["public", "allowlist", "offline"]},
             "destinations": {"type": "array", "items": {"type": "string"}},
             "images": {"type": "array", "items": {"type": "string"}}
-          }
+          },
+          "if": {"required": ["mode"], "properties": {"mode": {"enum": ["public", "offline"]}}},
+          "then": {"properties": {"destinations": {"maxItems": 0}}}
         }
       }
     },

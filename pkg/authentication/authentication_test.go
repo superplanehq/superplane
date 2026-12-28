@@ -1122,6 +1122,33 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 	})
 }
 
+func TestMagicLinkRedirect(t *testing.T) {
+	const token = "synthetic+credential/with=reserves"
+	for _, authPath := range []string{"/login", "/signup"} {
+		t.Run(authPath, func(t *testing.T) {
+			query := url.Values{"token": {token}, "redirect": {"/invitations/synthetic-invite"}}
+			if authPath == "/signup" {
+				query.Set("signup", "true")
+			}
+			request := httptest.NewRequest(http.MethodGet, "/auth/magic-code/verify?"+query.Encode(), nil)
+			recorder := httptest.NewRecorder()
+			(&Handler{}).handleMagicLinkRedirect(recorder, request)
+
+			require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
+			require.Equal(t, "no-referrer", recorder.Header().Get("Referrer-Policy"))
+			require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+			location, err := url.Parse(recorder.Header().Get("Location"))
+			require.NoError(t, err)
+			require.Equal(t, authPath, location.Path)
+			query.Del("token")
+			require.Equal(t, query, location.Query())
+			fragment, err := url.ParseQuery(location.EscapedFragment())
+			require.NoError(t, err)
+			require.Equal(t, token, fragment.Get("magic_link_token"))
+		})
+	}
+}
+
 func TestHandler_handleMagicCodeVerify_AutomaticSignup(t *testing.T) {
 	handler, _ := setupAuthHandler(t, false)
 	handler.magicCodeEnabled = true

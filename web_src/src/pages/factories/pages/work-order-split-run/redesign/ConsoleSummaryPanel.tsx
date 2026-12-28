@@ -55,6 +55,7 @@ type ConsoleSummaryPanelProps = {
   onStopLiveRun?: () => void;
   organizationId?: string;
   assigneeIds?: string[];
+  labelControl?: ReactNode;
   owner?: OrgUserDisplay;
   canEditOwner?: boolean;
   ownerBusy?: boolean;
@@ -73,6 +74,7 @@ export function ConsoleSummaryPanel({
   onStopLiveRun,
   organizationId,
   assigneeIds,
+  labelControl,
   owner,
   canEditOwner = false,
   ownerBusy = false,
@@ -152,6 +154,7 @@ export function ConsoleSummaryPanel({
               </FramePanel>
             ) : null}
             <ConsoleSummaryContext
+              labelControl={labelControl}
               fixture={fixture}
               duration={panel.duration}
               spend={spend}

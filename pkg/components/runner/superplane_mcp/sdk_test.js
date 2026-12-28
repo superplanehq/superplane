@@ -69,6 +69,26 @@ test("the SDK uses the run identity and returns the task API response", async (t
   );
 });
 
+test("disabling task labels rejects labeled operations without retrying an unfiltered request", async (t) => {
+  runEnvironment(t);
+  const requests = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/tasks") && !JSON.parse(init.body || "{}").labels) {
+      return new Response("{}");
+    }
+    return new Response("Not found", { status: 404 });
+  });
+  const labels = ["security"];
+  for (const request of [
+    () => superplane.tasks.listLabels(),
+    () => superplane.tasks.updateLabels({ add: labels }),
+    () => superplane.tasks.list({ labels }),
+    () => superplane.tasks.create({ title: "Triage", labels }),
+  ]) {
+    await assert.rejects(request, { code: "not_found", retryable: false });
+  }
+  assert.equal(requests.mock.callCount(), 4);
+});
+
 test("all linked PR methods preserve selectors and concurrency inputs", async (t) => {
   runEnvironment(t);
   const requests = [];

@@ -18,20 +18,16 @@ type whoamiCommand struct{}
 func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
 	_, environment := GetEnvironmentContext()
 	if selected, ok := GetCurrentContext(); ok && !environment && selected.credentialType() == deviceCredential {
-		client, err := newCLIAuthClient(selected.URL)
+		client, err := newDeviceAuthClient(selected)
 		if err != nil {
 			return err
 		}
-		token, err := selected.loadCredential()
-		if err != nil {
-			return fmt.Errorf("could not read the local CLI credential: %w", err)
-		}
-		session, err := describeCLISession(ctx.Context, client, token, selected.OrganizationID)
+		session, err := client.describeSession(ctx.Context, selected.OrganizationID)
 		var rejection *cliAuthError
 		if errors.As(err, &rejection) && rejection.code == "organization_unavailable" {
 			// The account is still signed in after its membership ends.
 			fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Warning: your account is no longer a member of the selected organization.\n")
-			session, err = describeCLISession(ctx.Context, client, token, "")
+			session, err = client.describeSession(ctx.Context, "")
 		}
 		if err != nil {
 			return err
@@ -68,15 +64,15 @@ func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
 	return renderCLIIdentity(ctx, response.User.GetId(), response.User.GetEmail(), orgID, organizationLabel, organizationSlug)
 }
 
-// describeCLISession asks the server who owns the credential. With an
+// describeSession asks the server who owns the credential. With an
 // organization, the server also checks the account's current membership.
-func describeCLISession(ctx context.Context, client *cliAuthClient, token, organization string) (cliauth.Session, error) {
+func (client *cliAuthClient) describeSession(ctx context.Context, organization string) (cliauth.Session, error) {
 	var session cliauth.Session
 	var headers map[string]string
 	if organization != "" {
 		headers = map[string]string{organizationHeader: organization}
 	}
-	err := client.requestWithHeaders(ctx, http.MethodGet, cliauth.SessionPath, token, headers, nil, &session)
+	err := client.requestWithHeaders(ctx, http.MethodGet, cliauth.SessionPath, "", headers, nil, &session)
 	return session, err
 }
 

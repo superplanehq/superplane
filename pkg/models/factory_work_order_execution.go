@@ -400,6 +400,12 @@ func loadCursorExecutionResults(tx *gorm.DB, records []FactoryWorkOrderExecution
 }
 
 func factoryWorkOrderRunInput(tx *gorm.DB, order *FactoryWorkOrder) (map[string]any, error) {
+	// Dispatch can reload the task under a lock without its associations.
+	if order.Labels == nil {
+		if err := loadTaskLabels(tx, order); err != nil {
+			return nil, err
+		}
+	}
 	workOrder := map[string]any{
 		"id":          order.ID.String(),
 		"title":       order.Title,
@@ -407,6 +413,7 @@ func factoryWorkOrderRunInput(tx *gorm.DB, order *FactoryWorkOrder) (map[string]
 		"factory_id":  order.FactoryID.String(),
 	}
 
+	order.AddLabelsToPayload(workOrder)
 	if order.SourceRunID != nil {
 		rootEvent, err := FindRootEventForRun(tx, *order.SourceRunID)
 		if err != nil {

@@ -121,6 +121,10 @@ func (f *fakeOIDC) claims() jwtLib.MapClaims {
 		}
 	}
 	for key, value := range f.extraClaims {
+		if value == nil {
+			delete(claims, key)
+			continue
+		}
 		claims[key] = value
 	}
 	return claims

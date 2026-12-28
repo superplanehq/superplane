@@ -270,6 +270,19 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.Equal(t, 0, events.Count())
 	})
 
+	t.Run("disconnected hosted integration skips a signed review", func(t *testing.T) {
+		body := []byte(reviewBody)
+		events := &contexts.EventContext{}
+		client := reviewCommentsHTTPContext("[]")
+		ctx := reviewWebhookContext(body, signedHeaders(body, "test-secret", eventType), events, client, map[string]any{"repository": "hello"})
+		ctx.Integration = &contexts.IntegrationContext{Metadata: common.Metadata{HostedApp: true}}
+		code, _, err := trigger.HandleWebhook(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, code)
+		assert.Empty(t, client.Requests)
+		assert.Zero(t, events.Count())
+	})
+
 	t.Run("comment loading failure is retriable", func(t *testing.T) {
 		body := []byte(reviewBody)
 		headers := signedHeaders(body, "test-secret", eventType)

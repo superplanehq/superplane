@@ -37,9 +37,26 @@ const COMMANDS = [
   {
     words: ["task", "list"],
     usage: "superplane task list [--state STATE] [--limit N]",
-    flags: ["state", "limit"],
-    repeat: ["state"],
+    labelGrant: "list_task_labels",
+    flags: ["state", "label", "limit"],
+    repeat: ["state", "label"],
+    alias: { label: "labels" },
     tool: "list_tasks",
+  },
+  {
+    words: ["task", "label", "list"],
+    requiresGrant: true,
+    usage: "superplane task label list [--search TEXT] [--limit N] [--offset N]",
+    flags: ["search", "limit", "offset"],
+    tool: "list_task_labels",
+  },
+  {
+    words: ["task", "label", "update"],
+    requiresGrant: true,
+    usage: "superplane task label update [--task TASK] [--add NAME] [--remove NAME]",
+    flags: ["task", "add", "remove"],
+    repeat: ["add", "remove"],
+    tool: "update_task_labels",
   },
   {
     words: ["task", "get"],
@@ -51,7 +68,10 @@ const COMMANDS = [
   {
     words: ["task", "create"],
     usage: "superplane task create --title TITLE [--description TEXT] [--origin URL]",
-    flags: ["title", "description", "origin"],
+    labelGrant: "update_task_labels",
+    flags: ["title", "description", "origin", "label"],
+    repeat: ["label"],
+    alias: { label: "labels" },
     required: ["title"],
     tool: "create_task",
   },
@@ -243,8 +263,12 @@ const COMMANDS = [
   },
 ];
 
-function usage() {
-  return ["usage:", ...COMMANDS.map((command) => `  ${command.usage}`),
+function usage(grants = []) {
+  const commands = COMMANDS.filter((command) => !command.requiresGrant || grants.includes(command.tool));
+  return ["usage:", ...commands.map((command) => {
+    const labelFlag = grants.includes(command.labelGrant) ? " [--label NAME]" : "";
+    return `  ${command.usage}${labelFlag}`;
+  }),
     "  superplane integrations list",
     "  superplane integrations describe PROVIDER.METHOD",
     "  superplane integrations call PROVIDER.METHOD [--json JSON | --file PATH|-]",
@@ -393,7 +417,11 @@ async function integrationCommand(argv, client) {
 
 async function main(argv, env = process.env, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr) {
   if (Array.isArray(argv) && ["task", "integrations"].includes(argv[0]) && ["help", "--help", "-h"].includes(argv[1])) {
-    stdout.write(`${usage()}\n`);
+    const grants = await createClient(env, fetchImpl, { request: 2000 })
+      .request("GET", "/api/v1/runner/tools")
+      .then((result) => Array.isArray(result.tools) ? result.tools : [])
+      .catch(() => []);
+    stdout.write(`${usage(grants)}\n`);
     return 0;
   }
   try {

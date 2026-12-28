@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/renderedtext/go-tackle"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -574,6 +575,18 @@ func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger st
 	result, err := run.CalculateResult(tx)
 	if err != nil {
 		return false, "", err
+	}
+	if result == models.CanvasRunResultPassed {
+		missing, err := run.MissingPlanningScores(tx)
+		if err != nil {
+			return false, "", err
+		}
+		if missing {
+			if err := run.AddError(tx, "The planning agent did not publish the required scores.", config.MaxPayloadSize()); err != nil {
+				return false, "", err
+			}
+			result = models.CanvasRunResultFailed
+		}
 	}
 
 	now := time.Now()

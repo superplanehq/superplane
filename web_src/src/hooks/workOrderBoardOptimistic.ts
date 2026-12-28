@@ -12,7 +12,7 @@ import {
   nextBoardCountVersion,
   type BoardPages,
 } from "./workOrderBoardRepair";
-import { isNewerTimestamp } from "./workOrderListSummary";
+import { isNewerTimestamp, newerSnapshot, preserveTaskLabels } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
 export type OptimisticBoardMove = Move & {
@@ -99,7 +99,8 @@ export function observeOptimisticBoardMoves(
     const current = snapshots.get(move.order.id);
     if (!current) return move;
     if (move.confirmed) {
-      if (!isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt)) return move;
+      const confirmed = newerSnapshot(move.confirmed, current);
+      if (!confirmed || confirmed === move.confirmed) return move;
       const membershipVersions = new Map(move.membershipVersions);
       for (const { queryKey, queryHash } of client.getQueryCache().findAll({
         queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
@@ -107,18 +108,18 @@ export function observeOptimisticBoardMoves(
         const states = workOrdersPageStatesFromKey(queryKey);
         const filters = workOrdersPageQueryFromKey(queryKey);
         const wasMember = describedOrderBelongsOnPage(move.confirmed, states, filters);
-        if (describedOrderBelongsOnPage(current, states, filters) !== wasMember) {
+        if (describedOrderBelongsOnPage(confirmed, states, filters) !== wasMember) {
           membershipVersions.set(queryHash, nextBoardCountVersion());
         }
       }
-      return { ...move, confirmed: current, membershipVersions };
+      return { ...move, confirmed, membershipVersions };
     }
     const latest = move.latest ?? move.previous;
-    if (isNewerTimestamp(latest.updatedAt, current.updatedAt)) return move;
-    if (confirmsBoardMove(current, move)) {
-      return { ...move, confirmed: current, confirmedAtVersion: nextBoardCountVersion() };
+    if (!isNewerTimestamp(latest.updatedAt, current.updatedAt) && confirmsBoardMove(current, move)) {
+      return { ...move, confirmed: preserveTaskLabels(current, latest), confirmedAtVersion: nextBoardCountVersion() };
     }
-    if (isNewerTimestamp(current.updatedAt, latest.updatedAt)) return { ...move, latest: current };
+    const next = newerSnapshot(latest, current);
+    if (next !== latest) return { ...move, latest: next };
     return move;
   });
   if (next.some((move, index) => move !== moves[index])) client.setQueryData(key, next);

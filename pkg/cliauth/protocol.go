@@ -2,6 +2,8 @@
 package cliauth
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,9 +14,12 @@ const (
 	TokenPath        = DevicePath + "/token"
 	CancelPath       = DevicePath + "/cancel"
 	SessionPath      = "/api/v1/cli/session"
+	RefreshPath      = SessionPath + "/refresh"
+	RevokePath       = SessionPath + "/revoke"
 	AuthorizePath    = "/cli/authorize/"
 	ApprovalAPIPath  = "/account/cli/authorize/"
 	CredentialPrefix = "sp_cli_"
+	RefreshPrefix    = "sp_cli_refresh_"
 
 	Pending      = "authorization_pending"
 	SlowDown     = "slow_down"
@@ -26,6 +31,25 @@ const (
 func IsCredential(token string) bool {
 	// A 32-byte secret is 43 characters in unpadded Base64.
 	return len(token) == len(CredentialPrefix)+43 && strings.HasPrefix(token, CredentialPrefix)
+}
+
+func ValidSecret(token, prefix string) bool {
+	secret, ok := strings.CutPrefix(token, prefix)
+	if !ok || len(secret) != 43 {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(secret)
+	return err == nil && len(decoded) == 32
+}
+
+func NewSecret(prefix string) string {
+	var secret [32]byte
+	rand.Read(secret[:])
+	return prefix + base64.RawURLEncoding.EncodeToString(secret[:])
+}
+
+type DeviceStart struct {
+	Refresh bool `json:"refresh"`
 }
 
 type DeviceGrant struct {
@@ -50,8 +74,19 @@ type Session struct {
 }
 
 type TokenGrant struct {
-	AccessToken string `json:"access_token"`
+	AccessToken      string `json:"access_token"`
+	ExpiresIn        int    `json:"expires_in,omitempty"`
+	RefreshToken     string `json:"refresh_token,omitempty"`
+	RefreshExpiresIn int    `json:"refresh_expires_in,omitempty"`
 	Session
+}
+
+// RefreshExchange carries the exact successor secrets the CLI saved before
+// sending the request. The server stores only hashes of these values.
+type RefreshExchange struct {
+	RefreshToken     string `json:"refresh_token"`
+	NextAccessToken  string `json:"next_access_token"`
+	NextRefreshToken string `json:"next_refresh_token"`
 }
 
 type Error struct {

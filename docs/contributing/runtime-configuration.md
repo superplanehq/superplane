@@ -27,10 +27,10 @@ Set `START_RUNNER_TASK_SCHEDULER=yes` on runner-worker processes.
 
 ## Password sign-in limits
 
-Password sign-in limits apply per email address and client network. Each IPv4 address or IPv6 `/64` network has a separate limit for that email address.
-If the API is behind a reverse proxy, set `TRUSTED_PROXIES` on the API to the proxy addresses or CIDRs.
-Otherwise, clients behind the same proxy share one limit per email address.
-For Coolify, see [Trusted proxy](../../deploy/coolify/README.md#trusted-proxy).
+SuperPlane allows five failed password sign-in attempts per email address in a fixed ten-minute window.
+The limit applies across networks and ignores letter case. Rejected attempts do not extend the window.
+Someone who knows the email address can block new password sign-ins if they keep submitting wrong passwords.
+The limit does not affect existing sessions or other sign-in methods.
 
 ## MCP client registration retention
 

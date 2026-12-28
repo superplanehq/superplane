@@ -16,7 +16,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/utils"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -103,7 +102,7 @@ func TestCLICredentialCannotOpenProtectedWebSockets(t *testing.T) {
 
 func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) string {
 	t.Helper()
-	token := cliauth.CredentialPrefix + cliRandomSecret()
+	token := cliauth.NewSecret(cliauth.CredentialPrefix)
 	now := time.Now()
 	expires := now.Add(time.Hour)
 	require.NoError(t, database.DB(t.Context()).Create(&models.CLIDeviceSession{
@@ -118,7 +117,7 @@ func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) st
 func TestCLIDeviceStartUsesTrustedClientRateLimitBuckets(t *testing.T) {
 	r := support.Setup(t)
 	server, _, _ := setupTestServer(r, t)
-	t.Setenv(utils.TrustedProxiesEnv, "192.0.2.10, 192.0.2.11")
+	t.Setenv(TrustedProxiesEnv, "192.0.2.10, 192.0.2.11")
 
 	start := func(forwarded string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, cliauth.DevicePath, nil)

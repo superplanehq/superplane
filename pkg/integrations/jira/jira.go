@@ -60,8 +60,15 @@ type Metadata struct {
 	// HostedOAuth is true when this connection uses SuperPlane's Atlassian OAuth app.
 	HostedOAuth bool `json:"hostedOAuth,omitempty" mapstructure:"hostedOAuth,omitempty"`
 
+	// OAuthClientID identifies the app that granted the connection's tokens.
+	OAuthClientID string `json:"oauthClientId,omitempty" mapstructure:"oauthClientId,omitempty"`
+
 	// SetupReturnPath is the in-app path to open after Atlassian authorization.
 	SetupReturnPath string `json:"setupReturnPath,omitempty" mapstructure:"setupReturnPath,omitempty"`
+}
+
+func (m Metadata) hasOAuthConnection() bool {
+	return m.CloudID != "" || m.WebhookID != nil
 }
 
 const installationInstructions = `
@@ -151,6 +158,9 @@ func (j *Jira) Sync(ctx core.SyncContext) error {
 	// environment, so new connections do not paste a Client ID or Client Secret.
 	//
 	if app.ClientID == "" || app.ClientSecret == "" {
+		if readMetadata(ctx.Integration).hasOAuthConnection() {
+			return ErrMissingOAuthAppCredentials
+		}
 		ctx.Integration.NewBrowserAction(core.BrowserAction{
 			Description: appSetupInstructions(callbackURL),
 		})
@@ -432,6 +442,7 @@ func (j *Jira) HandleRequest(ctx core.HTTPRequestContext) {
 	}
 
 	metadata.State = nil
+	metadata.OAuthClientID = app.ClientID
 	metadata.CloudID = site.ID
 	metadata.SiteURL = site.URL
 	metadata.SiteName = site.Name

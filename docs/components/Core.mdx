@@ -471,7 +471,7 @@ The Webhook trigger starts a new workflow execution when an HTTP request is rece
 
 The webhook payload includes:
 - **body**: Parsed request body (JSON if possible, otherwise raw data)
-- **headers**: All HTTP headers from the request
+- **headers**: HTTP headers from the request. SuperPlane masks the header it uses to verify the token or HMAC signature before it stores the event.
 
 ### Security
 

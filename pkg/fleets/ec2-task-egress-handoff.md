@@ -7,20 +7,65 @@ Source: Strix run `0ab9808a-01bb-4298-b686-8be654851d5f`, execution `e2688bb6-cc
 
 ## Configure the fleet
 
-Set `fleets[].aws.taskEgress` in the Fleet Manager configuration. The policy is fleet-wide. Use separate fleets for workloads that need different destinations. An empty policy permits no task network destinations or Docker images.
+Set `fleets[].aws.taskEgress` in Fleet Manager. All tasks in a fleet use
+the same policy. Task definitions cannot change it.
 
-| Key | Approved source and behavior |
+| Mode | Task access |
 | --- | --- |
-| `destinations` | Use exact `host:port` pairs from the staging workload inventory. Include the task API origin only for tasks that need it. Include required VCS, package, and model service origins. The task can use HTTP forwarding or CONNECT. There is no direct route or general DNS access. |
-| `images` | Use fully qualified, reviewed image references with SHA-256 digests. The trusted runner pulls only this list before registration. Include registry authentication and documented redirect, authentication, and storage endpoints in the daemon's operator-managed egress policy. Docker tasks use `--pull=never`. |
+| `offline` | No outbound proxy. |
+| `allowlist` | HTTP and CONNECT to the exact public DNS names and ports in `destinations`. |
+| `public` | HTTP forwarding on port 80 and CONNECT tunnels on ports 80 and 443 to public DNS names. |
 
-Approve public service origins that cannot relay traffic into the worker network. Exclude runner and peer public addresses, reflecting that EC2 public NAT addresses are not local interfaces. Keep private subnet and VPC routes out of the task namespace. Do not allow arbitrary wildcard domains, generic network gateways, or open proxies.
+Omit `mode` to retain the previous behavior. A nonempty list selects
+`allowlist`. An empty list disables internet access. Only `allowlist` accepts
+a nonempty list. An empty policy also disables Docker images.
+
+For public access, use a runner with an EC2 public IPv4 address and no inbound
+security group rules. Use a dedicated VPC with only VPC-local and internet
+routes. Do not enable public mode on fleets with private routes outside the VPC,
+such as peering, transit gateways, or VPN routes. The runner does not discover
+those routes. Replace the runners after changes to VPC address ranges.
+
+The runner reads its public address and VPC address ranges through IMDSv2 before
+registration. The proxy rejects the entire DNS result if any address is in a VPC
+range, is private or special-purpose, or belongs to the runner. It dials only
+the addresses it checked. Tasks have no direct route or general DNS access.
+Clients must support the proxy.
+
+Public mode uses Cloudflare DNS over HTTPS at `https://1.1.1.1/dns-query`. Permit
+outbound TCP port 443 to `1.1.1.1` from the runner. Keep the system CA trust store
+available. The proxy does not fall back to the host resolver. Allowlist mode
+continues to use the host resolver.
+
+CONNECT permits opaque TCP tunnels on both ports. The proxy does not inspect TLS. A task can send any credential
+it can read to a public service. Limit the secrets and permissions available
+to untrusted code. Use a separate restricted fleet when required.
+
+The public proxy permits 128 concurrent requests or tunnels per task and
+50 new requests per second with a burst of 100. Check runner logs for
+`Task egress request failed` and the task ID. The proxy reports policy
+denials (403), limits (429), DNS or upstream failures (502), and timeouts
+(504). Upstream services can also return these codes.
+
+The `images` list is independent of network mode. Use fully qualified image
+references with SHA-256 digests. The trusted runner pulls approved images
+before registration. Docker tasks use `--pull=never`. Configure registry,
+authentication, redirect, and storage access for the daemon separately.
+
+## Enable public access on existing isolated fleets
+
+1. Publish runner and Fleet Manager releases with mode support. Keep the existing policy while upgrading both components.
+2. Verify the runner version, EC2 public address, IMDSv2 access, and all attached security groups. Confirm the subnet route tables and access to the public DNS endpoint.
+3. Set `taskEgress: {mode: public, images: []}` in staging. Drain and replace workers because policy changes apply at bootstrap.
+4. Verify an unlisted public API and a PR repair. Use the disposable fixture below for protected destinations.
+5. Replace one production fleet. Check proxy errors, connection limits, and task completion before replacing the other fleets.
+6. To roll back, restore the previous destination list and omit `mode`. Replace workers before downgrading either component. Keep task isolation enabled.
 
 Host tasks use Bubblewrap with a fresh network and PID namespace, a limited filesystem, UID/GID `65534`, no supplementary groups, and no new privileges. The runner uses a separate, trusted root service to configure those namespaces. Other providers keep their existing installer identity. Docker tasks use the daemon's built-in seccomp profile and UID/GID `65534`. In both modes, the only network interface inside the sandbox is loopback. The optional relay can connect only to runner-owned Unix sockets. Claude and Cursor use separate fixed-purpose handlers for authorized host tasks.
 
 The installer writes the trusted `RUNNER_EC2_TASK_POLICY` into `/etc/default/superplane-runner`. It requires `bubblewrap` and `setpriv` on the AMI. The runner uses the local Docker daemon if the policy names Docker images. Trusted metadata tag discovery, registration, CloudWatch, and Session Manager run outside the task namespace. No new secret or server configuration is required. Keep IMDSv2 required. The IMDS response hop limit is not the task boundary.
 
-## Replace staging workers
+## Replace legacy staging workers
 
 1. Disable tenant dispatch to the affected fleets. Cancel or drain running tenant work, then remove the old workers. A disabled fleet does not stop busy runners. Compare pending, idle, and busy runner records with EC2 instances and confirm that no old worker can receive or continue tenant work.
 2. Publish the runner release through `.semaphore/prepare-runner-release.yml` and `.semaphore/publish-runner-release.yml`. Record the published `runner/vX.Y.Z` and source commit. Verify the selected release source serves the architecture bundle and matching `checksums.txt` before changing bootstrap. Publish a Fleet Manager image that includes this change and record its version and digest. Build a new AWS runner AMI with the updated Packer template and record the regional AMI ID.
@@ -76,7 +121,7 @@ Coordinate revocation with the incident owner. Revoke any still-valid role sessi
 
 ## Verify on disposable Linux
 
-Use a disposable Linux host with Bubblewrap, Docker, `iproute2`, and Python 3.
+Use a disposable Linux host with Bubblewrap, Docker, `iproute2`, OpenSSL, and Python 3.
 Install Git and Node.js where the host task sandbox can run them with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`.
 Use Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.
 The online check needs `fetch` support for `NODE_USE_ENV_PROXY`.

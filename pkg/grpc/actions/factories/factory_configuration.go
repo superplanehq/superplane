@@ -17,6 +17,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func ExportFactoryConfiguration(ctx context.Context, organizationID string, req *pb.ExportFactoryConfigurationRequest) (*pb.ExportFactoryConfigurationResponse, error) {
@@ -67,6 +68,9 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		target, err := loadFactoryConfigurationTarget(tx, orgID, req.GetFactoryId(), req.GetLineId())
 		if err != nil {
+			return err
+		}
+		if err := validateFirstApplyModelSource(tx, target.factory); err != nil {
 			return err
 		}
 		target.reads.readOnly = true
@@ -146,6 +150,10 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
+	// Keep the hosted default stable until the first apply commits.
+	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}), application.target.factory); err != nil {
+		return nil, nil, err
+	}
 	manifest, err := application.validatedManifest(ctx, tx, deps)
 	if err != nil {
 		return nil, nil, err
@@ -308,8 +316,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding &&
-					!factoryConfigurationReviewSourceChanged(current, automation) && !factoryConfigurationFeedbackCheckAvailabilityChanged(current, automation) {
+				if current != nil && !factoryConfigurationBuiltInChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err

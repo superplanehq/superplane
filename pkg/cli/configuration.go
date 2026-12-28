@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 )
 
 const (
@@ -133,6 +134,9 @@ func environmentContext() (ConfigContext, bool, error) {
 	token := strings.TrimSpace(rawToken)
 	if url == "" || token == "" {
 		return ConfigContext{}, false, fmt.Errorf("%s and %s must both be set to use environment CLI authentication", EnvURL, EnvToken)
+	}
+	if strings.HasPrefix(token, cliauth.RefreshPrefix) {
+		return ConfigContext{}, false, fmt.Errorf("%s requires an API token", EnvToken)
 	}
 
 	return ConfigContext{

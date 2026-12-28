@@ -36,7 +36,6 @@ import (
 	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
 	organizationpb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/services"
-	"github.com/superplanehq/superplane/pkg/utils"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
@@ -1116,7 +1115,7 @@ func TestMCPRegisterLimitsSourceAcrossServers(t *testing.T) {
 	second, _, _ := setupTestServer(r, t)
 	first.mcpRegistrationLimit = 4
 	second.mcpRegistrationLimit = 4
-	t.Setenv(utils.TrustedProxiesEnv, "192.0.2.10")
+	t.Setenv(TrustedProxiesEnv, "192.0.2.10")
 	register := func(server *Server, peer, forwarded string, want int) {
 		t.Helper()
 		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
@@ -1671,7 +1670,7 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 			now := time.Now()
 			claims := map[string]string{}
 			if tc.connectionID != uuid.Nil {
-				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", tc.connectionID, now.Unix())
+				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: tc.connectionID, AuthUnix: now.Unix()})
 			}
 			token, err := authentication.GenerateAccountToken(server.jwt, member.AccountID.String(), now, time.Hour, claims)
 			require.NoError(t, err)

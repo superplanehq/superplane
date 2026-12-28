@@ -44,6 +44,16 @@ test("list_tasks sends state and limit", async () => {
   assert.equal(calls[0].url, "https://superplane.example/api/v1/runner/tasks?state=open&state=draft&limit=5");
 });
 
+test("task label inputs reject a single string instead of splitting it into labels", async () => {
+  const calls = [];
+  const client = createClient(env, recordingFetch(calls));
+  await assert.rejects(() => call("list_tasks", { labels: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("create_task", { title: "Fix", labels: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("update_task_labels", { add: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("update_task_labels", { add: [], remove: [] }, client), /at least one/);
+  assert.equal(calls.length, 0);
+});
+
 test("create_task posts the title", async () => {
   const calls = [];
   const client = createClient(env, recordingFetch(calls, '{"id":"1","state":"draft"}'));

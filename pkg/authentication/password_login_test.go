@@ -35,11 +35,13 @@ func TestPasswordLoginAttemptLimit(t *testing.T) {
 	}
 
 	for i := range 5 {
+		remoteAddr := "198.51.100.1:1234"
 		if i == 4 {
 			// A successful login must not consume a slot or clear the four failures.
 			assertSuccess(postPasswordLogin(secondRouter, email, fixtureLoginPassword))
+			remoteAddr = "203.0.113.2:1234"
 		}
-		response := postPasswordLogin(router, email, "incorrect")
+		response := postPasswordLoginFrom(router, remoteAddr, email, "incorrect")
 		require.Equal(t, http.StatusUnauthorized, response.Code)
 		require.Equal(t, "Invalid email or password\n", response.Body.String())
 	}
@@ -53,7 +55,7 @@ func TestPasswordLoginAttemptLimit(t *testing.T) {
 	requirePasswordLoginThrottled(t, throttled)
 	requirePasswordLoginThrottled(t, postPasswordLogin(router, email, fixtureLoginPassword))
 	require.Zero(t, passwordQueries)
-	assertSuccess(postPasswordLoginFrom(secondRouter, "198.51.100.2:1234", email, fixtureLoginPassword))
+	requirePasswordLoginThrottled(t, postPasswordLoginFrom(secondRouter, "203.0.113.2:1234", email, fixtureLoginPassword))
 	var afterRejections models.PasswordLoginAttempt
 	require.NoError(t, db.First(&afterRejections, "id = ?", window.ID).Error)
 	require.Equal(t, window.ExpiresAt, afterRejections.ExpiresAt)
@@ -66,13 +68,13 @@ func TestPasswordLoginAttemptLimit(t *testing.T) {
 			require.Equal(t, http.StatusUnauthorized, response.Code)
 			require.Equal(t, "Invalid email or password\n", response.Body.String())
 		}
-		response := postPasswordLogin(secondRouter, otherEmail, "incorrect")
+		response := postPasswordLoginFrom(secondRouter, "203.0.113.2:1234", strings.ToUpper(otherEmail), "incorrect")
 		requirePasswordLoginThrottled(t, response)
 		require.Equal(t, throttled.Body.String(), response.Body.String())
 	}
 	require.NoError(t, db.Model(&window).Update("expires_at", time.Now().Add(-time.Second)).Error)
 	queriesBeforeRetry := passwordQueries
-	assertSuccess(postPasswordLogin(secondRouter, email, fixtureLoginPassword))
+	assertSuccess(postPasswordLoginFrom(secondRouter, "203.0.113.2:1234", email, fixtureLoginPassword))
 	require.Equal(t, queriesBeforeRetry+1, passwordQueries)
 }
 

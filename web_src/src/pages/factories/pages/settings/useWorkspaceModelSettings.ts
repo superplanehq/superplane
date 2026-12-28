@@ -8,6 +8,7 @@ import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
+import { isFactoryOnboardingComplete } from "../onboarding/onboardingStatus";
 import type {
   LLMModelsSwitchProvider,
   LLMModelsSwitchTarget,
@@ -36,6 +37,7 @@ function useModelProviderConnections(organizationId: string, factoryId: string, 
     providers,
     byokQueries,
     connected,
+    noHostedDefault: access.noHostedDefault,
     planRestrictsKeys: access.planRestrictsKeys,
     planRestrictsCustom: access.planRestrictsCustom,
   };
@@ -97,6 +99,7 @@ export function useWorkspaceModelSettings() {
   const cursorAccess = useCursorSubscriptionAccess(organizationId);
   const subscription = {
     offered: canRead,
+    claudeAndCodexOffered: canRead && (isFactoryOnboardingComplete(factory) || providers.noHostedDefault),
     cursorEnabled: cursorAccess.enabled === true,
   };
   const switcher = useModelSourceSwitch(
