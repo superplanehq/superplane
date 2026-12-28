@@ -412,10 +412,7 @@ func serializeCodexConnection(
 	}
 	view.Id = connection.ID.String()
 	view.RevocationPending = connection.RevocationPendingAt != nil
-	view.Status = connection.Status
-	if connection.Status == models.CodexConnectionStatusPending && connection.LoginCancellationRequested {
-		view.Status = models.CodexConnectionStatusCanceling
-	}
+	view.Status = codexConnectionViewStatus(connection)
 	view.AccountLabel = connection.AccountLabel
 	view.ReservationHeld = connection.Reserved()
 	view.AvailableModels = models.CompactModelIDs(codexModelIDs(connection.AvailableModels))
@@ -427,6 +424,13 @@ func serializeCodexConnection(
 		view.VerificationCode = connection.VerificationCode
 	}
 	return view
+}
+
+func codexConnectionViewStatus(connection *models.FactoryCodexConnection) string {
+	if connection.Status == models.CodexConnectionStatusPending && connection.LoginCancellationRequested {
+		return models.CodexConnectionStatusCanceling
+	}
+	return connection.Status
 }
 
 func codexModelIDs(available []models.CodexModel) []string {
