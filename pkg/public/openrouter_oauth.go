@@ -53,6 +53,9 @@ func (s *Server) authorizeOpenRouterBrowserRequest(w http.ResponseWriter, r *htt
 		http.Error(w, "A signed-in account is required", http.StatusUnauthorized)
 		return "", false
 	}
+	if !middleware.AdmitAccount(w, r, account.ID) {
+		return "", false
+	}
 	ctx := r.Context()
 	member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), orgID, account.ID)
 	if err != nil {

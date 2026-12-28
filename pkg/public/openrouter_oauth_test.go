@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,6 +44,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	baseURL := "http://localhost"
 	const publicAPIPath = "/custom-api"
 	t.Setenv("PUBLIC_API_BASE_PATH", publicAPIPath)
+	t.Setenv("ACCOUNT_ABUSE_RULES", `{"failedEndpoints":2}`)
 	signer := jwt.NewSigner("test-openrouter-session")
 	keys := openRouterTestKeys{crypto.DataKey{ID: uuid.New(), Material: bytes.Repeat([]byte{1}, 32)}}
 	encryptor := crypto.NewVersionedEncryptor(keys)
@@ -60,6 +62,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	server, err := NewServer(encryptor, integrations, signer, oidc, publicAPIPath, baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, integrations, encryptor, oidc)
+	registerUnknownAPINotFound(server.Router)
 
 	const readerRole, creatorRole = "integration-reader", "integration-creator"
 	for _, role := range []struct{ name, action string }{{readerRole, "read"}, {creatorRole, "create"}} {
@@ -433,6 +436,31 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 			require.EqualValues(t, 5, exchanges.Load())
 		})
 	}
+
+	t.Run("scan restriction stops consent before exchange", func(t *testing.T) {
+		result := request(http.MethodPost, orgPath, otherToken, `{"integrationName":"openrouter","name":"openrouter-restricted"}`)
+		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+		var created pb.CreateIntegrationResponse
+		require.NoError(t, protojson.Unmarshal(result.Body.Bytes(), &created))
+		path := openrouter.AuthorizePath(publicAPIPath, created.GetIntegration().GetMetadata().GetId())
+		started := request(http.MethodGet, path, otherToken, "")
+		require.Equal(t, http.StatusSeeOther, started.Code, started.Body.String())
+		location, err := url.Parse(started.Header().Get("Location"))
+		require.NoError(t, err)
+
+		for _, missing := range []string{"/api/missing-one", "/api/missing-two"} {
+			require.Equal(t, http.StatusNotFound, request(http.MethodGet, missing, otherToken, "").Code)
+		}
+		before := exchanges.Load()
+		for _, deniedPath := range []string{path, providerReturn(location.Query())} {
+			denied := request(http.MethodGet, deniedPath, otherToken, "")
+			assert.Equal(t, http.StatusTooManyRequests, denied.Code, denied.Body.String())
+			delay, err := strconv.Atoi(denied.Header().Get("Retry-After"))
+			assert.NoError(t, err)
+			assert.Positive(t, delay)
+		}
+		require.Equal(t, before, exchanges.Load())
+	})
 }
 
 func openRouterFixtureExchange(req *http.Request, challenge, key string) (*http.Response, error) {
