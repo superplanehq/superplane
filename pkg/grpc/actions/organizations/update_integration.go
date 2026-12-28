@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -74,16 +75,6 @@ func UpdateIntegration(
 		configuration = map[string]any{}
 	}
 
-	existingConfig := instance.Configuration.Data()
-	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
-	if err != nil {
-		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
-	}
-
-	maps.Copy(existingConfig, configuration)
-	instance.Configuration = datatypes.NewJSONType(existingConfig)
-
 	integrationCtx := contexts.NewIntegrationContext(
 		database.Conn(),
 		nil,
@@ -92,6 +83,21 @@ func UpdateIntegration(
 		registry,
 		nil,
 	)
+
+	existingConfig := instance.Configuration.Data()
+	if instance.AppName == models.ProviderGitHub && !hostedGitHubIntegration(instance) &&
+		changesGitHubOrganization(existingConfig, configuration) && github.AppCreated(integrationCtx) {
+		return nil, grpcerrors.InvalidArgument(nil, "The GitHub App already exists. Connect a new GitHub integration to use a different organization.")
+	}
+
+	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
+	if err != nil {
+		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
+		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
+	}
+
+	maps.Copy(existingConfig, configuration)
+	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
@@ -136,4 +142,19 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func changesGitHubOrganization(existing, update map[string]any) bool {
+	requested, present := update["organization"]
+	if !present {
+		return false
+	}
+
+	current, _ := existing["organization"].(string)
+	if requested == nil {
+		return current != ""
+	}
+
+	next, ok := requested.(string)
+	return !ok || next != current
 }

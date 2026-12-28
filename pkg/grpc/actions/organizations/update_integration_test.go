@@ -17,12 +17,57 @@ import (
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
+	"gorm.io/datatypes"
 )
 
 func Test__UpdateIntegration(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	baseURL := "http://localhost"
+
+	t.Run("GitHub organization can only change before App creation", func(t *testing.T) {
+		db := database.DB(ctx)
+		orgID := r.Organization.ID.String()
+		instance := models.NewIntegration(uuid.New(), r.Organization.ID, models.ProviderGitHub, support.RandomName("github"), map[string]any{
+			"organization": "first-org",
+			"privateApp":   true,
+		})
+		require.NoError(t, db.Create(instance).Error)
+
+		ownerConfig := map[string]any{"organization": "second-org"}
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, instance.ID.String(), ownerConfig, "")
+		require.NoError(t, err)
+		assert.Contains(t, updated.GetIntegration().GetStatus().GetBrowserAction().GetUrl(), "/organizations/second-org/")
+
+		// Represent the persisted state after the App creation callback.
+		instance, err = models.FindIntegrationInTransaction(db, r.Organization.ID, instance.ID)
+		require.NoError(t, err)
+		instance.Metadata = datatypes.NewJSONType(map[string]any{
+			"owner":     "second-org",
+			"state":     "install-state",
+			"githubApp": map[string]any{"id": 123, "slug": "example-app"},
+		})
+		installURL := "https://github.com/apps/example-app/installations/new?state=install-state"
+		action := datatypes.NewJSONType(models.BrowserAction{URL: installURL, Method: "GET"})
+		instance.BrowserAction = &action
+		require.NoError(t, db.Save(instance).Error)
+
+		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, instance.ID.String(), map[string]any{"organization": "third-org"}, "")
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+		assert.Contains(t, err.Error(), "Connect a new GitHub integration")
+
+		stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, instance.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "second-org", stored.Configuration.Data()["organization"])
+		assert.Equal(t, models.IntegrationStatePending, stored.State)
+
+		updatedName := support.RandomName("github")
+		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, instance.ID.String(), ownerConfig, updatedName)
+		require.NoError(t, err)
+		assert.Equal(t, updatedName, updated.GetIntegration().GetMetadata().GetName())
+		assert.Equal(t, installURL, updated.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
+	})
 
 	t.Run("update configuration with successful sync -> integration updated", func(t *testing.T) {
 		//
