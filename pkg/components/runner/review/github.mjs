@@ -183,12 +183,9 @@ export function safe(value) {
 function comment(f, head) {
   const marker =
     "<!-- superplane-reviewer:v1 finding=" + f.id + " priority=" + f.priority + " head=" + head + " -->";
-  const badge =
-    "![" +
-    f.priority +
-    "](https://raw.githubusercontent.com/superplanehq/superplane/main/tools/reviewer/badges/" +
-    f.priority +
-    ".svg)";
+  const assets =
+    "https://raw.githubusercontent.com/superplanehq/superplane/main/pkg/components/runner/review/assets";
+  const badge = `<img src="${assets}/${f.priority}.svg" alt="${f.priority}" width="30" height="18" align="absmiddle">`;
   return {
     path: f.file,
     line: f.line,
