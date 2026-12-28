@@ -156,6 +156,20 @@ type runResult struct {
 	Detached     bool      `json:"detached,omitempty"`
 }
 
+// WatchRun follows a workspace run, including a run that is waiting for admission.
+// It returns the latest identity and status even if the watch fails or detaches.
+func WatchRun(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, workspaceLink, runID, queueItemID string, progress io.Writer) (string, string, bool, error) {
+	watchCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt)
+	defer stop()
+	ctx.Context = watchCtx
+	result := runResult{RunID: runID, QueueItemID: queueItemID, TaskOutcome: "unknown"}
+	if runID == "" {
+		result.Status = "queued"
+	}
+	err := result.watch(ctx, workspaceID, workspaceKey, canvasID, workspaceLink, progress)
+	return result.RunID, result.Status, result.Detached, err
+}
+
 type runResults []runResult
 
 func newRunResults(started *openapi_client.FactoriesRunFactoryCustomAutomationResponse, workspaceLink string) runResults {
@@ -235,6 +249,9 @@ func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, ca
 	}
 	if r.RunID != "" {
 		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
+	}
+	if r.Status == "failed" {
+		_, _ = fmt.Fprintln(progress, "Retry: superplane runs retry "+r.RunID)
 	}
 	r.Error = err.Error()
 	return err
@@ -358,7 +375,7 @@ func (r *runResult) readWatchedRun(ctx core.CommandContext, workspaceID, canvasI
 		return workspaces.DescribeStageRun(ctx, workspaceID, r.RunID)
 	}
 	response, httpResponse, err := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, r.QueueItemID).
-		IncludeQueued(true).Execute()
+		IncludeQueued(true).ExactRun(true).Execute()
 	if err != nil {
 		return openapi_client.FactoriesFactoryStageRun{}, httpResponse, err
 	}

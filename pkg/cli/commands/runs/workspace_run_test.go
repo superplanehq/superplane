@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,18 +42,125 @@ func (c savedRunTarget) SetActiveWorkspace(string) error {
 
 func executeRuns(t *testing.T, server *httptest.Server, target savedRunTarget, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := executeRunsWithProgress(t, server, target, args...)
+	return stdout, err
+}
+
+func executeRunsWithProgress(t *testing.T, server *httptest.Server, target savedRunTarget, args ...string) (string, string, error) {
+	t.Helper()
 	configuration := openapi_client.NewConfiguration()
 	configuration.Servers = openapi_client.ServerConfigurations{{URL: server.URL}}
+	configuration.AddDefaultHeader("x-organization-id", "org")
 	api := openapi_client.NewAPIClient(configuration)
 	root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient { return api }, NewConfigContext: func() core.ConfigContext { return target }})
 	root.PersistentFlags().StringP("output", "o", "", "output format")
 	root.SilenceErrors, root.SilenceUsage = true, true
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
+	root.SetErr(&stderr)
 	root.SetIn(bytes.NewReader(nil))
 	root.SetArgs(args)
 	err := root.Execute()
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
+}
+
+func TestWorkspaceRunRetry(t *testing.T) {
+	const replacement = "33333333-3333-3333-3333-333333333333"
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		queued bool
+	}{
+		{name: "text uses active workspace"},
+		{name: "json uses explicit workspace", args: []string{"--workspace", "DEMO", "-o", "json"}},
+		{name: "watch follows queued replacement", args: []string{"--watch", "-o", "json"}, queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, polls, resolves atomic.Int32
+			base := "/api/v1/factories/" + fixtureWorkspace + "/stage-runs/"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/factories/DEMO":
+					resolves.Add(1)
+					fmt.Fprintf(w, `{"factory":{"id":%q}}`, fixtureWorkspace)
+				case r.Method == http.MethodPost && r.URL.Path == base+fixtureRun+"/retry":
+					posts.Add(1)
+					if tc.queued {
+						fmt.Fprintf(w, `{"retriedRunId":%q,"queueItemId":%q,"automationId":"canvas"}`, fixtureRun, replacement)
+						return
+					}
+					fmt.Fprintf(w, `{"retriedRunId":%q,"runId":%q,"link":"https://example.com/retry"}`, fixtureRun, replacement)
+				case r.Method == http.MethodGet && r.URL.Path == base+replacement && tc.queued:
+					switch polls.Add(1) {
+					case 1:
+						assert.Equal(t, "true", r.URL.Query().Get("includeQueued"))
+						fmt.Fprint(w, `{"queuedAutomationId":"canvas"}`)
+					case 2:
+						fmt.Fprintf(w, `{"run":{"status":"running","run":{"id":%q,"canvasId":"canvas"}}}`, replacement)
+					default:
+						assert.Equal(t, "true", r.URL.Query().Get("exactRun"))
+						fmt.Fprintf(w, `{"run":{"status":"failed","run":{"id":%q,"canvasId":"canvas"}}}`, replacement)
+					}
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			target := savedRunTarget{testing: t, workspace: fixtureWorkspace}
+			if len(tc.args) > 0 && tc.args[0] == "--workspace" {
+				target.workspace = "OTHER"
+			}
+			stdout, stderr, err := executeRunsWithProgress(t, server, target, append([]string{"retry", fixtureRun}, tc.args...)...)
+			require.EqualValues(t, 1, posts.Load())
+			if target.workspace == "OTHER" {
+				require.EqualValues(t, 1, resolves.Load())
+			}
+			if len(tc.args) == 0 {
+				require.NoError(t, err)
+				require.Contains(t, stdout, "Retried run: "+fixtureRun)
+				require.Contains(t, stdout, "Run: "+replacement)
+				require.Contains(t, stdout, "https://example.com/retry")
+				return
+			}
+			var receipt retryReceipt
+			require.NoError(t, json.Unmarshal([]byte(stdout), &receipt))
+			require.Equal(t, fixtureRun, receipt.RetriedRunID)
+			require.Equal(t, replacement, receipt.RunID)
+			if tc.queued {
+				require.ErrorContains(t, err, "run failed")
+				require.EqualValues(t, 3, polls.Load())
+				require.Equal(t, replacement, receipt.QueueItemID)
+				require.Equal(t, "failed", receipt.Status)
+				require.Contains(t, receipt.Link, "stageRunExact="+replacement)
+				require.Contains(t, stderr, "superplane runs retry "+replacement+"\n")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "https://example.com/retry", receipt.Link)
+			require.Empty(t, stderr)
+		})
+	}
+}
+
+func TestWorkspaceRunRetryDoesNotFollowWriteRedirect(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		if r.URL.Path == "/redirected" {
+			t.Error("retry followed a redirect")
+			return
+		}
+		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	stdout, err := executeRuns(t, server, savedRunTarget{testing: t, workspace: fixtureWorkspace}, "retry", fixtureRun, "-o", "json")
+	require.ErrorContains(t, err, "check the workspace run history before trying again")
+	require.Empty(t, stdout)
+	require.EqualValues(t, 1, posts.Load())
 }
 
 func TestWorkspaceRunList(t *testing.T) {
