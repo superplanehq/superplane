@@ -128,10 +128,13 @@ func savedInlineTokenForOrganization(active ConfigContext, org string) (ConfigCo
 			!compatibleHosts(active.URL, account.URL) || !strings.EqualFold(account.OrganizationID, org) {
 			continue
 		}
-		if selected.URL != "" {
+		if selected.URL == "" {
+			selected = account
+			continue
+		}
+		if selected.APIToken != account.APIToken {
 			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization ID %q on the selected installation", org)
 		}
-		selected = account
 	}
 	if selected.URL == "" {
 		return active, nil

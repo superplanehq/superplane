@@ -427,6 +427,7 @@ func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 	defer server.Close()
 	for _, account := range []ConfigContext{
 		{URL: server.URL, APIToken: "stage-test-token", OrganizationID: stage},
+		{URL: strings.Replace(server.URL, "http://", "HTTP://", 1), APIToken: "stage-test-token", OrganizationID: stage},
 		{URL: server.URL, APIToken: "prod-test-token", OrganizationID: prod},
 	} {
 		_, err := UpsertContext(account)
@@ -675,7 +676,14 @@ func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
 	}))
 	defer server.Close()
 	stage, prod := server.URL+"/stage", server.URL+"/prod"
-	_, err := UpsertContext(ConfigContext{URL: prod, APIToken: "test-token", OrganizationID: uuid.NewString()})
+	savedArgs := []string{"oidc", "verify", "--token", "example", "--audience", "build"}
+	_, err := executeOrganizationCLI(t, append(savedArgs, "--hostname", stage)...)
+	require.ErrorContains(t, err, "fetch OIDC discovery document: unexpected status 404")
+	require.EqualValues(t, 1, requests.Swap(0))
+	_, err = executeOrganizationCLI(t, append(savedArgs, "--hostname", stage, "--credential-id", "missing")...)
+	require.ErrorContains(t, err, "no saved sign-in matches --credential-id")
+
+	_, err = UpsertContext(ConfigContext{URL: prod, APIToken: "test-token", OrganizationID: uuid.NewString()})
 	require.NoError(t, err)
 	args := []string{"oidc", "verify", "--url", stage, "--token", "example", "--audience", "build"}
 	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
@@ -684,7 +692,6 @@ func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
 		_, err = executeOrganizationCLI(t, append(args, flag, "example")...)
 		require.ErrorContains(t, err, flag+" does not apply")
 	}
-	savedArgs := []string{"oidc", "verify", "--token", "example", "--audience", "build"}
 	_, err = executeOrganizationCLI(t, append(savedArgs, "--org", "example")...)
 	require.ErrorContains(t, err, "use --claim org_id=ID")
 	require.Zero(t, requests.Load())

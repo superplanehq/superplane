@@ -3,6 +3,7 @@ package factories
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func TestListFactoriesIncludesConfirmedRepositoryHosts(t *testing.T) {
 		if test.provider != "" {
 			integration, err := models.CreateIntegration(uuid.New(), org, test.provider, support.RandomName("vcs"), map[string]any{"host": test.host})
 			require.NoError(t, err)
-			integrationID = integration.ID.String()
+			integrationID = strings.ToUpper(integration.ID.String())
 		}
 		require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 			AppRepository: &repository, VCSProvider: &test.provider, VCSIntegrationID: &integrationID,

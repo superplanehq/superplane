@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/mitchellh/go-homedir"
 	"github.com/spf13/cobra"
@@ -205,7 +206,15 @@ func oidcBindOptions() core.BindOptions {
 			// Discovery against an explicit URL does not need a saved sign-in.
 			return nil
 		}
-		selected, _, err := credentialForTarget(commandHost(*ctx), flagTarget(*ctx, "credential-id"))
+		credentialID := flagTarget(*ctx, "credential-id")
+		if host := flagTarget(*ctx, "hostname"); credentialID == "" && strings.Contains(host, "://") {
+			if _, err := hostSelector(host); err != nil {
+				return err
+			}
+			ctx.Config = NewCurrentContext(ConfigContext{URL: host})
+			return nil
+		}
+		selected, _, err := credentialForTarget(commandHost(*ctx), credentialID)
 		if err != nil {
 			return err
 		}

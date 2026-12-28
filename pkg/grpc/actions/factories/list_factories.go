@@ -54,13 +54,17 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Failed to list VCS connections.")
 		}
-		byID := make(map[string]*models.Integration, len(connections))
+		connectionsByID := make(map[uuid.UUID]*models.Integration, len(connections))
 		for i := range connections {
-			byID[connections[i].ID.String()] = &connections[i]
+			connectionsByID[connections[i].ID] = &connections[i]
 		}
 		for _, factory := range serialized {
-			if factory.Onboarding.GetAppRepository() != "" {
-				factory.Onboarding.RepositoryHost = workspaceRepositoryHost(byID[factory.Onboarding.GetVcsIntegrationId()])
+			if factory.Onboarding.GetAppRepository() == "" {
+				continue
+			}
+			integrationID, err := uuid.Parse(factory.Onboarding.GetVcsIntegrationId())
+			if err == nil {
+				factory.Onboarding.RepositoryHost = workspaceRepositoryHost(connectionsByID[integrationID])
 			}
 		}
 	}
