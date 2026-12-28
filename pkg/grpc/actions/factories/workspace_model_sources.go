@@ -120,13 +120,22 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			return nil, err
 		}
 	}
-	view := sources.view
+	sources.finalizeView()
+	return sources, nil
+}
+
+func (s *workspaceModelSources) finalizeView() {
+	view := s.view
 	view.BrowserSetupRequired = len(view.Ready) == 0
-	if len(view.Ready) == 1 {
+	view.DefaultSource = ""
+	_, hostedReady := s.ready[modelSourceHosted]
+	switch {
+	case hostedReady:
+		view.DefaultSource = modelSourceHosted
+	case len(view.Ready) == 1:
 		view.DefaultSource = view.Ready[0].Id
 	}
 	view.ShowConnectAgent = view.DefaultSource != modelSourceHosted || len(view.Ready) > 1 || len(view.Connectable) > 0
-	return sources, nil
 }
 
 func (s *workspaceModelSources) offer(source workspaceModelSource, ready bool) {
@@ -152,7 +161,6 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 		return err
 	}
 	s.offer(workspaceModelSource{id: modelSourceHosted, name: "SuperPlane-hosted models", harness: models.FactoryOnboardingAgentHarnessSuperPlane}, true)
-	s.view.DefaultSource = modelSourceHosted
 	return nil
 }
 
