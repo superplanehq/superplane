@@ -634,6 +634,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workspace-templates").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workspace-setups").Handler(protectedGRPCHandler)
+	s.Router.Handle("/api/v1/model-sources", protectedGRPCHandler).Methods(http.MethodGet)
 	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
 		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
 	).Methods(http.MethodPost)
