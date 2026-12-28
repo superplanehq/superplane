@@ -13,6 +13,11 @@ func workspaceOrganizationID(ctx core.CommandContext) (string, error) {
 	if org := config.DefaultHeader["x-organization-id"]; org != "" {
 		return org, nil
 	}
+	if config, ok := ctx.Config.(interface{ GetOrganizationID() string }); ok {
+		if org := strings.TrimSpace(config.GetOrganizationID()); org != "" {
+			return org, nil
+		}
+	}
 	return core.ResolveOrganizationID(ctx)
 }
 
