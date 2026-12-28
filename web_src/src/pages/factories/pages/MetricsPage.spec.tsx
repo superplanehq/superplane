@@ -33,6 +33,7 @@ describe("Workspace Metrics", () => {
     await user.click(metrics);
     expect(await screen.findByRole("heading", { name: "Metrics" })).toBeVisible();
     expect(metrics).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Velocity", pressed: true })).toBeVisible();
     expect(await screen.findByRole("heading", { name: "No activity in this period" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Last 30 days" }));
     await user.click(screen.getByRole("button", { name: "Last 7 days" }));
@@ -95,7 +96,7 @@ describe("Workspace Metrics", () => {
       render(
         <FactoriesHarness
           mode="app"
-          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?from=${today}&to=${today}&owner=alex&automation=scan&automation=patch&label=Security&label=Tests`}
+          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend&from=${today}&to=${today}&owner=alex&automation=scan&automation=patch&label=Security&label=Tests`}
           experimentalFeatures={["factory_metrics", "factory_task_labels"]}
           factoriesFixture={{
             ...defaultFactoriesFixture,
@@ -168,7 +169,7 @@ describe("Workspace Metrics", () => {
     render(
       <FactoriesHarness
         mode="app"
-        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?automation=scan`}
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend&automation=scan`}
         experimentalFeatures={["factory_metrics"]}
         factoriesFixture={{ ...defaultFactoriesFixture, spendByFactoryId: { [PRIMARY_FACTORY_ID]: report } }}
       />,
