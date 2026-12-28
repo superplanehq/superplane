@@ -77,6 +77,65 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 			require.Equal(t, "ineligible", source.GetWorkspaceCreation())
 		}
 	}
+
+	support.SetHostedDefaultModel(t, "")
+	response, err = ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	grok := findDiscoveredModelSource(t, response, "cursor-subscription")
+	require.Equal(t, "connected", grok.GetConnectionStatus())
+	require.Equal(t, "ineligible", grok.GetWorkspaceCreation())
+	require.Contains(t, grok.GetReason(), "Select the Grok Build subscription")
+	require.Contains(t, grok.GetReason(), "uses your connection")
+}
+
+func TestListModelSourcesRequiresIntegrationReadForDisabledProviderStatus(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	ctx := onboardingContext(r)
+	support.AssignOpenSystemTrial(t, org)
+	upsertHostedOnboardingProvider(t, database.DB(ctx))
+	createReadyOnboardingIntegration(t, org, "openai")
+	operator := support.CreateUser(t, r, org)
+
+	for _, tc := range []struct {
+		name, memberID, scopes, connection string
+	}{
+		{"operator", operator.ID.String(), "", "unknown"},
+		{"admin", r.User.String(), "", "connected"},
+		{"admin with discovery scope", r.User.String(), `["factories:read"]`, "unknown"},
+		{"admin with integration scope", r.User.String(), `["factories:read","integrations:read"]`, "connected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := metadata.Pairs("x-user-id", tc.memberID)
+			if tc.scopes != "" {
+				md.Set(authentication.TokenScopesMetadataKey, tc.scopes)
+			}
+			response, err := ListModelSources(metadata.NewIncomingContext(t.Context(), md), onboardingDeps(r), org.String())
+			require.NoError(t, err)
+			provider := findDiscoveredModelSource(t, response, "openai")
+			require.Equal(t, tc.connection, provider.GetConnectionStatus())
+			require.Equal(t, "ineligible", provider.GetWorkspaceCreation())
+			require.Contains(t, provider.GetReason(), "not enabled")
+		})
+	}
+}
+
+func TestListModelSourcesReportsModelPolicyBeforeMissingProviderKey(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	support.SetHostedDefaultModel(t, "")
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(database.DB(ctx), org, models.UsageProviderOpenAI, []string{})
+	require.NoError(t, err)
+
+	response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+	require.NoError(t, err)
+	openAI := findDiscoveredModelSource(t, response, "openai")
+	require.Equal(t, "disconnected", openAI.GetConnectionStatus())
+	require.Equal(t, "ineligible", openAI.GetWorkspaceCreation())
+	require.Contains(t, openAI.GetReason(), "Ask an administrator to allow a model")
+	require.Equal(t, "Connect a provider key.", findDiscoveredModelSource(t, response, "anthropic").GetReason())
 }
 
 func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testing.T) {

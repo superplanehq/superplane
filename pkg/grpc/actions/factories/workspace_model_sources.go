@@ -32,8 +32,9 @@ type workspaceModelSource struct {
 }
 
 type workspaceModelSources struct {
-	view  *pb.WorkspaceModelSources
-	ready map[string]workspaceModelSource
+	view                      *pb.WorkspaceModelSources
+	ready                     map[string]workspaceModelSource
+	providersExcludedByPolicy []string
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -85,7 +86,7 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			return nil, err
 		}
 		if options.webOnboarding {
-			// Grok Build needs the owner selected in the browser before it can run.
+			// Browser setup checks and uses the signed-in member's Grok Build connection.
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
@@ -199,6 +200,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		}
 		ids, saved := policies[source.id]
 		if saved && len(ids) == 0 {
+			s.providersExcludedByPolicy = append(s.providersExcludedByPolicy, source.id)
 			continue
 		}
 		source.needsCatalog = !saved
@@ -207,6 +209,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 			return err
 		}
 		if candidate.restricted && len(candidate.permitted) == 0 {
+			s.providersExcludedByPolicy = append(s.providersExcludedByPolicy, source.id)
 			continue
 		}
 		if options.checked != nil {

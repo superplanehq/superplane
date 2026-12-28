@@ -121,7 +121,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
-	cursorReason := "Select a default task owner in the browser to use Grok Build."
+	cursorReason := "Select the Grok Build subscription during workspace setup in your browser. Setup uses your connection."
 	switch {
 	case !cursorEnabled:
 		cursorReason = "Grok Build is not enabled for this organization."
@@ -130,8 +130,15 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
+	canReadIntegrations := false
+	if discoveryTokenAllows(ctx, "integrations", "read") {
+		canReadIntegrations, err = deps.AuthService.CheckOrganizationPermission(ctx, c.user.ID.String(), c.organization.ID.String(), "integrations", "read")
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, source := range workspaceProviderSources() {
-		connection, reason, err := c.providerSourceStatus(db, setup, source.id)
+		connection, reason, err := c.providerSourceStatus(db, setup, source.id, canReadIntegrations)
 		if err != nil {
 			return nil, err
 		}
@@ -144,16 +151,21 @@ func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context,
 	if supportSession {
 		return grpcerrors.PermissionDenied(nil, "Sign in as yourself to create a workspace.")
 	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	for _, scopes := range md.Get(authentication.TokenScopesMetadataKey) {
-		for _, action := range []string{"create", "update"} {
-			rule := authorization.AuthorizationRule{Resource: "factories", Action: action}
-			if scopes == "" || !authorization.HasRequiredScopedTokenPermissionForScopes(scopes, nil, rule) {
-				return grpcerrors.PermissionDenied(nil, "The credential does not allow workspace creation.")
-			}
-		}
+	if !discoveryTokenAllows(ctx, "factories", "create") || !discoveryTokenAllows(ctx, "factories", "update") {
+		return grpcerrors.PermissionDenied(nil, "The credential does not allow workspace creation.")
 	}
 	return c.requireCreate(ctx, db, deps)
+}
+
+func discoveryTokenAllows(ctx context.Context, resource, action string) bool {
+	md, _ := metadata.FromIncomingContext(ctx)
+	rule := authorization.AuthorizationRule{Resource: resource, Action: action}
+	for _, scopes := range md.Get(authentication.TokenScopesMetadataKey) {
+		if scopes == "" || !authorization.HasRequiredScopedTokenPermissionForScopes(scopes, nil, rule) {
+			return false
+		}
+	}
+	return true
 }
 
 func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
@@ -303,7 +315,15 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	}
 }
 
-func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string) (string, string, error) {
+func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string, canReadIntegrations bool) (string, string, error) {
+	const disabledReason = "This provider is not enabled for the organization."
+	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
+	if err != nil {
+		return "", "", err
+	}
+	if !allowed && !canReadIntegrations {
+		return sourceUnknown, disabledReason, nil
+	}
 	app, err := models.BYOKIntegrationAppName(id)
 	if err != nil {
 		return "", "", err
@@ -319,13 +339,11 @@ func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspac
 	if slices.ContainsFunc(keys, func(key models.Integration) bool { return key.State == models.IntegrationStateReady }) {
 		connection = sourceConnected
 	}
-	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
-	if err != nil {
-		return "", "", err
-	}
 	switch {
 	case !allowed:
-		return connection, "This provider is not enabled for the organization.", nil
+		return connection, disabledReason, nil
+	case slices.Contains(setup.providersExcludedByPolicy, id):
+		return connection, "Ask an administrator to allow a model for this provider.", nil
 	case connection == sourceDisconnected:
 		return connection, "Connect a provider key.", nil
 	case connection == sourceUnknown:
