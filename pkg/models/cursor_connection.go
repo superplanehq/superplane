@@ -92,7 +92,12 @@ func CheckCursorFeature(tx *gorm.DB, organizationID uuid.UUID) error {
 
 // CursorSubscriptionAvailable allows access without opt-in when the installation has no hosted default.
 func CursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
-	return subscriptionAvailable(tx, organizationID, features.FeatureCursor)
+	return cursorSubscriptionAvailable(tx, organizationID, nil)
+}
+
+// CursorSubscriptionAvailableWithHostedDefault checks access using the loaded hosted default.
+func CursorSubscriptionAvailableWithHostedDefault(tx *gorm.DB, organizationID uuid.UUID, defaultModel DefaultHostedLLMModel) (bool, error) {
+	return cursorSubscriptionAvailable(tx, organizationID, &defaultModel)
 }
 
 // ActiveCursorMember locks account, organization, then membership to match
@@ -233,13 +238,16 @@ func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 	return tx.Model(&CursorConnection{}).Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID).Updates(cursorDisconnectUpdates(now)).Error
 }
 
-func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
+func cursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, defaultModel *DefaultHostedLLMModel) (bool, error) {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, features.FeatureCursor)
 	if err != nil || enabled {
 		return enabled, err
 	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
-	return err == nil && !defaultModel.IsSet(), err
+	if defaultModel != nil {
+		return !defaultModel.IsSet(), nil
+	}
+	hosted, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
+	return err == nil && !hosted.IsSet(), err
 }
 
 func cursorAttemptIDExpiry(tx *gorm.DB, attemptID uuid.UUID) (time.Time, time.Time, error) {
