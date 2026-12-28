@@ -313,15 +313,20 @@ function runnerOutputError(outputs: CanvasesCanvasNodeExecution["outputs"], even
       continue;
     }
     if (eventType && (output as { type?: unknown }).type !== eventType) continue;
-    const payload = output.data;
-    if (!payload || typeof payload !== "object" || !("error" in payload)) {
-      continue;
-    }
-    if (typeof payload.error === "string" && payload.error.trim()) {
-      return payload.error.trim();
+    const error = failedOutputErrorMessage(output.data);
+    if (error !== undefined) {
+      return error;
     }
   }
   return eventType ? undefined : "The agent failed without an error message.";
+}
+
+function failedOutputErrorMessage(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || !("error" in payload)) {
+    return undefined;
+  }
+  const { error } = payload;
+  return typeof error === "string" ? error.trim() || undefined : undefined;
 }
 
 export function grokPlanningOutputError(

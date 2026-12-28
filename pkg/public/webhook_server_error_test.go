@@ -25,11 +25,12 @@ import (
 )
 
 const (
-	webhookSentrySecret = "webhook-secret-must-stay-out-of-sentry"
-	webhookSentryBody   = `{"payload":"webhook-body-must-stay-out-of-sentry"}`
-	webhookSentryCause  = "node rejected the delivery"
-	webhookSentryToken  = "synthetic-gitlab-webhook-token"
-	invalidDeliveryID   = "synthetic-custom-token-in-delivery-header"
+	webhookSentrySecret        = "webhook-secret-must-stay-out-of-sentry"
+	webhookSentryBody          = `{"payload":"webhook-body-must-stay-out-of-sentry"}`
+	webhookSentryCause         = "node rejected the delivery"
+	webhookSentryToken         = "synthetic-gitlab-webhook-token"
+	invalidDeliveryID          = "synthetic-custom-token-in-delivery-header"
+	webhookSentryAuthorization = "synthetic-bearer-must-stay-out-of-sentry"
 )
 
 func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
@@ -82,6 +83,7 @@ func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
 			assert.NotContains(t, string(encoded), webhookSentrySecret)
 			assert.False(t, strings.Contains(string(encoded), webhookSentryToken), "Sentry event contains the provider credential")
 			assert.False(t, strings.Contains(string(encoded), invalidDeliveryID), "Sentry event contains the invalid delivery ID")
+			assert.NotContains(t, string(encoded), webhookSentryAuthorization)
 			assertEventOmitsWebhookBody(t, event, encoded)
 		})
 	}
@@ -251,6 +253,7 @@ func postFailingWebhook(t *testing.T, nodeType string, status int, deliveryID st
 	headers := map[string]string{
 		"X-Hub-Signature-256": "sha256=not-the-secret",
 		"X-Gitlab-Token":      webhookSentryToken,
+		"Authorization":       "Bearer " + webhookSentryAuthorization,
 	}
 	if deliveryID != "" {
 		headers["X-GitHub-Delivery"] = deliveryID

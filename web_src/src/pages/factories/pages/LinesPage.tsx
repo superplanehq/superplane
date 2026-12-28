@@ -118,6 +118,7 @@ import {
 } from "../lib/automationPlacement";
 
 type BoardColumnPaging = {
+  totalCount?: number | null;
   hasMore: boolean;
   canRetryFromStart?: boolean;
   isLoading: boolean;
@@ -148,6 +149,7 @@ import {
   collectLineDoneOrders,
   collectCustomStageRuns,
   collectLineVerifyOrders,
+  doneColumnTotalCount,
   findBacklogAutomationApp,
   findClosureAutomationApp,
   isDoneLineColumn,
@@ -176,13 +178,15 @@ import {
   boardWorkOrderScopeQuery,
   buildWorkOrderListEntries,
   countWorkOrderFilters,
+  hasBoardClientFilters,
   visibleWorkOrderFilters,
   WORK_ORDER_SCOPES,
   type WorkOrderScope,
 } from "../lib/workOrderListModel";
 import { boardDoneResultsForStatuses, uniqueWorkOrdersById } from "../lib/workOrderListPagination";
 import { pullRequestsFromWorkOrders } from "../lib/workOrderPullRequest";
-import { useWorkOrderListState, type WorkOrderListState } from "../lib/useWorkOrderListState";
+import type { WorkOrderListState } from "../lib/useWorkOrderListState";
+import { useWorkspaceWorkOrderListState } from "@/hooks/useWorkspaceWorkOrderListState";
 import { useWorkOrdersHeaderShortcuts } from "../lib/useWorkOrdersHeaderShortcuts";
 import { buildAssigneeFilterOptions, buildSourceFilterOptions } from "../lib/workOrderFilterOptions";
 import { FilterChips } from "../workOrders/header/FilterChips";
@@ -323,6 +327,7 @@ function boardWorkOrdersPageOptions(
 ): FactoryBoardWorkOrdersOptions {
   return {
     ...boardWorkOrderScopeQuery(lineBoardWorkOrderScope(state.scope), state.filters.assigneeIds, currentUserId),
+    ...(state.filters.taskLabelIds.length ? { labelIds: state.filters.taskLabelIds } : {}),
     done: {
       lineId,
       results: boardDoneResultsForStatuses(state.filters.statuses),
@@ -420,7 +425,7 @@ export function LinesPage() {
   const planningSettingsTab = planningSettingsTabFromSearch(search);
   const prFeedbackSettingsTab = prFeedbackSettingsTabFromSearch(search);
   const prFeedbackHandlerId = prFeedbackHandlerIdFromSearch(search);
-  const listState = useWorkOrderListState(factoryId);
+  const listState = useWorkspaceWorkOrderListState(organizationId, factoryId);
   const lines = useMemo(() => factory?.lines ?? [], [factory?.lines]);
   const navigationLineId = boardLineIdFromNavigationState(locationState);
   const lineSources = { queryLineId: boardLineId, navigationLineId, lines };
@@ -464,6 +469,7 @@ export function LinesPage() {
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
   const factoryEditorEnabled = hasExperimentalFeature(FEATURE_FACTORY_EDITOR);
   const showPullRequestMerge = hasExperimentalFeature(FEATURE_FACTORY_PULL_REQUEST_MERGE);
+  const usePageTotals = !isPlaceholderData && !hasBoardClientFilters(listState, showPullRequestMerge);
   const takenIntakeSourceIds = useMemo(
     (): string[] => configuredIntakes.map((intake) => intake.source.id),
     [configuredIntakes],
@@ -1043,6 +1049,7 @@ export function LinesPage() {
             colorView={columnColorView}
             columnPaging={{
               backlog: {
+                totalCount: usePageTotals ? backlogPage.totalCount : undefined,
                 hasMore: !isPlaceholderData && backlogPage.hasNextPage,
                 canRetryFromStart: !isPlaceholderData && backlogPage.canRetryFromStart,
                 isLoading: backlogPage.isFetching,
@@ -1055,6 +1062,7 @@ export function LinesPage() {
                 onLoadMore: openPage.fetchNextPage,
               },
               done: {
+                totalCount: usePageTotals ? donePage.totalCount : undefined,
                 hasMore: !isPlaceholderData && donePage.hasNextPage,
                 canRetryFromStart: !isPlaceholderData && donePage.canRetryFromStart,
                 isLoading: donePage.isFetching,
@@ -2957,7 +2965,7 @@ function DoneColumn({
       canRename={canRename}
       onRename={onRename}
       titleTestId="lines-column-title-done"
-      count={orders.length}
+      count={doneColumnTotalCount(paging.totalCount, orders) ?? orders.length}
       tone="done"
       surfaceClassName={lane.surfaceClassName}
       emptyDescription="No tasks in Done."

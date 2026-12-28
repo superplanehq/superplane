@@ -35,6 +35,8 @@ const lookupState = vi.hoisted(() => ({
   claudeThinkingLevels: undefined as string[] | undefined,
 }));
 
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
+
 vi.mock("@/hooks/useFactoryData", () => {
   const actual = unmockedSrc<typeof FactoryData>("hooks/useFactoryData");
   return {
@@ -79,6 +81,7 @@ const listTaskRuns = vi.fn<() => Promise<{ data: { runs: FactoriesFactoryStageRu
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<typeof ApiClient>("api-client"),
   factoriesListFactoryStageRuns: () => listTaskRuns(),
+  factoriesListTaskLabels: async () => ({ data: { labels: [{ name: "Security" }] } }),
 }));
 
 vi.mock("./useAnalysisPlanningSession", () => ({
@@ -247,6 +250,20 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([DRAFT_WORK_ORDER, APPROVAL_WORK_ORDER])("keeps the $state popup open on picker Escape", async (order) => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderPopup(onClose, splitRunFixtureForWorkOrder({ ...order, labels: [{ name: "Security" }] }));
+    expect(screen.getByRole("button", { name: "Remove Security" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Add label" }));
+    const input = await screen.findByRole("combobox", { name: "Labels" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it("shows a task automation run without an experimental feature setting", async () => {
     listTaskRuns.mockResolvedValueOnce({

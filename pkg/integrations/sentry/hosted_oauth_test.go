@@ -142,7 +142,7 @@ func Test__afterHostedAppSetup_missingCode_rejectsUnknownInstallation(t *testing
 
 	impl.afterHostedAppSetup(hostedSetupContext(req, recorder, httpContext, integrationCtx))
 
-	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	assert.NotEqual(t, "ready", integrationCtx.State)
 	assert.Empty(t, httpContext.Requests)
 }
@@ -153,27 +153,31 @@ func Test__afterHostedAppSetup_codeExchangeFailed_doesNotMint(t *testing.T) {
 	t.Setenv("SUPERPLANE_SENTRY_APP_CLIENT_SECRET", "csecret")
 	useFakeHostedInstallGrants(t)
 
-	impl := &Sentry{}
-	integrationCtx := pendingHostedIntegration()
-	httpContext := &contexts.HTTPContext{
-		Responses: []*http.Response{
-			sentryMockResponse(http.StatusBadRequest, `{"detail":"invalid grant"}`),
-			sentryMockResponse(http.StatusCreated, `{"token":"jwt-token","refreshToken":"refresh-token"}`),
-		},
+	for _, code := range []int{http.StatusBadRequest, http.StatusNotFound} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			impl := &Sentry{}
+			integrationCtx := pendingHostedIntegration()
+			httpContext := &contexts.HTTPContext{
+				Responses: []*http.Response{
+					sentryMockResponse(code, `{"detail":"invalid grant"}`),
+					sentryMockResponse(http.StatusCreated, `{"token":"jwt-token","refreshToken":"refresh-token"}`),
+				},
+			}
+
+			recorder := httptest.NewRecorder()
+			req := hostedSetupRequest(
+				"/api/v1/sentry/app/setup?code=stale-code&installationId=install-1&orgSlug=acme",
+				"csrf-state",
+			)
+
+			impl.afterHostedAppSetup(hostedSetupContext(req, recorder, httpContext, integrationCtx))
+
+			assert.Equal(t, http.StatusBadRequest, recorder.Code)
+			assert.NotEqual(t, "ready", integrationCtx.State)
+			require.Len(t, httpContext.Requests, 1)
+			assert.Equal(t, "authorization_code", decodeGrantType(t, httpContext.Requests[0]))
+		})
 	}
-
-	recorder := httptest.NewRecorder()
-	req := hostedSetupRequest(
-		"/api/v1/sentry/app/setup?code=stale-code&installationId=install-1&orgSlug=acme",
-		"csrf-state",
-	)
-
-	impl.afterHostedAppSetup(hostedSetupContext(req, recorder, httpContext, integrationCtx))
-
-	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
-	assert.NotEqual(t, "ready", integrationCtx.State)
-	require.Len(t, httpContext.Requests, 1)
-	assert.Equal(t, "authorization_code", decodeGrantType(t, httpContext.Requests[0]))
 }
 
 func Test__afterHostedAppSetup_codeExchangeFailedWithWebhookGrant_mints(t *testing.T) {

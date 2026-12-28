@@ -98,6 +98,7 @@ func TestRunnerListsSavedTaskOrigins(t *testing.T) {
 
 func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -129,7 +130,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
-	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, listRunnerTools(t, server, token))
+	assert.Equal(t, []string{"list_tasks", "get_task", "list_task_labels", "update_task_labels", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, listRunnerTools(t, server, token))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{
@@ -287,24 +288,34 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 
 func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	origin := "https://app.datadoghq.com/monitors/ALERT-1"
-	body := `{"title":"Fix latency","origin":"` + origin + `"}`
+	body := `{"title":"Fix latency","origin":"` + origin + `","labels":["alert"]}`
 
-	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	invalid := strings.Replace(body, `["alert"]`, `["alert"," "]`, 1)
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", invalid)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	first := decodeRunnerTask(t, rec.Body.Bytes())
-	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	require.Len(t, first.Labels, 1)
+	assert.Equal(t, "alert", first.Labels[0].Name)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", strings.Replace(body, "alert", "ignored", 1))
 	require.Equal(t, http.StatusOK, rec.Code, "an open task with the origin is reused: %s", rec.Body.String())
-	assert.Equal(t, first.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID)
+	existing := decodeRunnerTask(t, rec.Body.Bytes())
+	assert.Equal(t, first.ID, existing.ID)
+	assert.Equal(t, first.Labels, existing.Labels)
 	assert.Contains(t, rec.Body.String(), `"created":false`)
 
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape(origin), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, first.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID)
+	found := decodeRunnerTask(t, rec.Body.Bytes())
+	assert.Equal(t, first.ID, found.ID)
+	assert.Equal(t, first.Labels, found.Labels)
 
 	db := database.DB(t.Context())
 	order, err := factory.FindWorkOrder(db, uuid.MustParse(first.ID))
@@ -328,6 +339,7 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 
 func TestRunnerClosesThisTaskOnce(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
@@ -352,6 +364,8 @@ func TestRunnerClosesThisTaskOnce(t *testing.T) {
 	assert.Equal(t, models.CanvasRunStateStarted, run.State)
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	rec = runnerRequest(t, server, http.MethodPatch, token, "/api/v1/runner/task/labels", `{"add":["late"]}`)
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 }
 
@@ -386,6 +400,7 @@ func TestRunnerRemovesOneArtifactByKeyOrTitle(t *testing.T) {
 
 func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	server, session, factory, planningToken := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
@@ -413,6 +428,14 @@ func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	mustMarkdownArtifact(t, draft, "", "DRAFT.md")
 	mustMarkdownArtifact(t, other, "", "OTHER.md")
 
+	restricted := runnerTokenFrom(runner.AttachRunnerEnv(ctx, append(env, runner.TaskEnvironmentVariable{Name: runner.EnvCodexSubscriptionToken, Value: "test"}), 60))
+	assert.NotContains(t, listRunnerTools(t, server, restricted), "update_task_labels")
+	labels := runnerRequest(t, server, http.MethodPatch, restricted, "/api/v1/runner/task/labels", `{"add":["triage"]}`)
+	require.Equal(t, http.StatusForbidden, labels.Code, labels.Body.String())
+	labels = runnerRequest(t, server, http.MethodPatch, token, "/api/v1/runner/task/labels", `{"add":["triage"]}`)
+	require.Equal(t, http.StatusOK, labels.Code, labels.Body.String())
+	assert.Equal(t, factory.WorkOrderKey(draft.Number), decodeRunnerTask(t, labels.Body.Bytes()).Key)
+
 	rec := runnerRequest(t, server, http.MethodDelete, token, "/api/v1/runner/task/artifacts", `{"title":"DRAFT.md"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	draftArtifacts, err := draft.ListArtifacts(db)
@@ -437,6 +460,8 @@ func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	reloadedSession, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.PlanningSessionStateEnded, reloadedSession.State)
+	labels = runnerRequest(t, server, http.MethodPatch, token, "/api/v1/runner/task/labels", `{"remove":["triage"]}`)
+	assert.Equal(t, http.StatusForbidden, labels.Code)
 	planningRun, err := models.FindUnscopedCanvasRun(db, run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunStateStarted, planningRun.State)
@@ -453,12 +478,13 @@ func mustMarkdownArtifact(t *testing.T, order *models.FactoryWorkOrder, key, tit
 }
 
 type runnerTaskJSON struct {
-	ID     string `json:"id"`
-	Key    string `json:"key"`
-	Title  string `json:"title"`
-	State  string `json:"state"`
-	Result string `json:"result"`
-	URL    string `json:"url"`
+	Labels []models.FactoryTaskLabel `json:"labels"`
+	ID     string                    `json:"id"`
+	Key    string                    `json:"key"`
+	Title  string                    `json:"title"`
+	State  string                    `json:"state"`
+	Result string                    `json:"result"`
+	URL    string                    `json:"url"`
 }
 
 func decodeRunnerTask(t *testing.T, raw []byte) runnerTaskJSON {

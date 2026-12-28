@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
 import { useHostedCreditChrome } from "../lib/useHostedCreditEmptyBanner";
-import { useWorkOrderListState } from "../lib/useWorkOrderListState";
+import { useWorkspaceWorkOrderListState } from "@/hooks/useWorkspaceWorkOrderListState";
 import { WorkOrdersLoadedView } from "../workOrders/WorkOrdersLoadedView";
 import { WorkOrdersErrorState, WorkOrdersLoadingState } from "../workOrders/WorkOrdersEmptyStates";
 import { pullRequestsFromWorkOrders } from "../lib/workOrderPullRequest";
@@ -24,7 +24,7 @@ export function WorkOrdersPage() {
 
   usePageTitle(["Tasks", factory?.name ?? "Workspace"]);
 
-  const state = useWorkOrderListState(factoryId);
+  const state = useWorkspaceWorkOrderListState(organizationId, factoryId);
 
   const {
     data: workOrders = [],

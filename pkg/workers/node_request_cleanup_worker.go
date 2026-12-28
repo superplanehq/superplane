@@ -85,6 +85,9 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	if _, err := models.DeleteExpiredCLIDeviceSessions(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
 		w.logger.Errorf("Error cleaning expired CLI sign-ins: %v", err)
 	}
+	if err := models.DeleteExpiredCLIRefreshTokens(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI refresh tokens: %v", err)
+	}
 	if config.MCPRegistrationRetentionEnabled() {
 		if _, err := models.DeleteExpiredMCPOAuthClients(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
 			w.logger.Errorf("Error cleaning expired MCP client registrations: %v", err)
@@ -225,8 +228,9 @@ func (w *NodeRequestCleanupWorker) deleteExpiredDatadogWebhookReceipts() {
 }
 
 func (w *NodeRequestCleanupWorker) deleteUnusedSSOIdentitySessions() {
-	cutoff := time.Now().Add(-authentication.AccountSessionMaxAge())
-	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, expiredRecordCleanupBatch)
+	now := time.Now()
+	cutoff := now.Add(-authentication.AccountSessionMaxAge())
+	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, now, expiredRecordCleanupBatch)
 	if err != nil {
 		w.logger.Errorf("Error cleaning SSO identity sessions: %v", err)
 		return

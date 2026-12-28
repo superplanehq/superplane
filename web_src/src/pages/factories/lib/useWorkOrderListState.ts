@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type { useTaskLabels } from "@/hooks/useTaskLabels";
 import { canonicalSourceFilterId } from "./workOrderCardSource";
 import {
   EMPTY_WORK_ORDER_FILTERS,
@@ -17,6 +18,7 @@ import { WORK_ORDER_BOARD_FILTER_STATUSES, type WorkOrderDisplayStatus } from ".
 
 /** One of the dimensions the Filter menu can narrow. */
 export type WorkOrderFilterDimension = keyof WorkOrderFilters;
+export type TaskLabelCatalog = Pick<ReturnType<typeof useTaskLabels>, "data" | "isLoading" | "isError" | "refetch">;
 
 /**
  * Title-bar and view state for the Tasks page.
@@ -32,6 +34,7 @@ export type WorkOrderFilterDimension = keyof WorkOrderFilters;
  * the user is looking for right now, not a long-term preference.
  */
 export interface WorkOrderListState {
+  taskLabels?: TaskLabelCatalog;
   layout: WorkOrderLayoutId;
   setLayout: (layout: WorkOrderLayoutId) => void;
   ordering: WorkOrderOrdering;
@@ -145,6 +148,7 @@ function readPersistedFilters(key: string): WorkOrderFilters {
     return {
       statuses: sanitizeStatuses(parsed.statuses),
       labels: sanitizeLabels(parsed.labels),
+      taskLabelIds: [...new Set(sanitizeIds(parsed.taskLabelIds).filter(Boolean))],
       lineIds: sanitizeIds(parsed.lineIds),
       sourceIds: [...new Set(sanitizeIds(parsed.sourceIds).map(canonicalSourceFilterId))],
       assigneeIds: sanitizeIds(parsed.assigneeIds),
@@ -235,7 +239,7 @@ function usePersistedScopeAndFilters(
   return { scope, setScope, filters, setFilters };
 }
 
-export function useWorkOrderListState(factoryId: string): WorkOrderListState {
+export function useWorkOrderListState(factoryId: string, taskLabelsEnabled = false): WorkOrderListState {
   const [layout, setLayoutState] = useState<WorkOrderLayoutId>(() =>
     readPersisted(LAYOUT_STORAGE_KEY, VALID_LAYOUTS, DEFAULT_LAYOUT),
   );
@@ -246,11 +250,23 @@ export function useWorkOrderListState(factoryId: string): WorkOrderListState {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
-  const { scope, setScope, filters, setFilters } = usePersistedScopeAndFilters(factoryId, () => {
+  const {
+    scope,
+    setScope,
+    filters: savedFilters,
+    setFilters,
+  } = usePersistedScopeAndFilters(factoryId, () => {
     setSearch("");
     setSearchOpen(false);
     setFilterMenuOpen(false);
   });
+
+  // Keep the selection in storage while the feature is off or its status is loading.
+  const filters = useMemo(
+    () =>
+      taskLabelsEnabled || !savedFilters.taskLabelIds.length ? savedFilters : { ...savedFilters, taskLabelIds: [] },
+    [savedFilters, taskLabelsEnabled],
+  );
 
   useEffect(() => {
     writePersisted(LAYOUT_STORAGE_KEY, layout);
@@ -300,8 +316,12 @@ export function useWorkOrderListState(factoryId: string): WorkOrderListState {
   );
 
   const clearFilters = useCallback(() => {
-    setFilters(EMPTY_WORK_ORDER_FILTERS);
-  }, [setFilters]);
+    setFilters((current) =>
+      taskLabelsEnabled
+        ? EMPTY_WORK_ORDER_FILTERS
+        : { ...EMPTY_WORK_ORDER_FILTERS, taskLabelIds: current.taskLabelIds },
+    );
+  }, [setFilters, taskLabelsEnabled]);
 
   const clearSearch = useCallback(() => {
     setSearch("");
@@ -318,9 +338,9 @@ export function useWorkOrderListState(factoryId: string): WorkOrderListState {
 
   const resetView = useCallback(() => {
     setScope(DEFAULT_SCOPE);
-    setFilters(EMPTY_WORK_ORDER_FILTERS);
+    clearFilters();
     setSearch("");
-  }, [setScope, setFilters]);
+  }, [setScope, clearFilters]);
 
   const filterCount = countWorkOrderFilters(filters);
 

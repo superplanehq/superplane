@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
@@ -200,11 +201,17 @@ func TestRefreshBacklog(t *testing.T) {
 		assert.Equal(t, int32(1), response.GetFailedSourceCount())
 	})
 
-	t.Run("archives a resolved Jira issue matched by its browse origin", func(t *testing.T) {
+	t.Run("archives a labeled Jira task matched by its resolved issue's browse origin", func(t *testing.T) {
 		factory := newFactory(t)
+		require.NoError(t, models.EnableExperimentalFeature(factory.OrganizationID, features.FeatureFactoryTaskLabels))
+		t.Cleanup(func() {
+			require.NoError(t, models.DisableExperimentalFeature(factory.OrganizationID, features.FeatureFactoryTaskLabels))
+		})
 		createIntake(t, factory, models.FactoryIntakeSourceJiraIssues)
 		resolved := createDraft(t, factory, "Resolved issue", "https://acme.atlassian.net/browse/ENG-42")
 		open := createDraft(t, factory, "Open issue", "https://acme.atlassian.net/browse/ENG-43")
+		_, err := resolved.UpdateLabels(database.DB(t.Context()), []string{"Support"}, nil, models.TaskLabelActor{UserID: r.User})
+		require.NoError(t, err)
 		source := &jiraBacklogAvailabilitySource{
 			jiraIntakeItemSource: jiraIntakeItemSource{
 				projectKey: "ENG",
@@ -226,6 +233,8 @@ func TestRefreshBacklog(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, models.FactoryWorkOrderStateClosed, reloaded.State)
 		assert.Equal(t, models.FactoryWorkOrderResultArchived, reloaded.Result)
+		require.Len(t, reloaded.Labels, 1)
+		assert.Equal(t, "Support", reloaded.Labels[0].Name)
 
 		reloaded, err = factory.FindWorkOrder(database.DB(t.Context()), open.ID)
 		require.NoError(t, err)
@@ -280,6 +289,7 @@ func TestRefreshBacklog(t *testing.T) {
 		}, orgID, request(factory))
 		require.NoError(t, err)
 		assert.Zero(t, response.GetArchivedCount())
+		assert.Zero(t, response.GetFailedItemCount())
 
 		reloaded, err := factory.FindWorkOrder(database.DB(t.Context()), order.ID)
 		require.NoError(t, err)

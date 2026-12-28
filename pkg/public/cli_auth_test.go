@@ -79,6 +79,7 @@ func TestCLIDeviceApprovalCanOnlyBeRedeemedOnce(t *testing.T) {
 		var grant cliauth.TokenGrant
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &grant))
 		require.NotEmpty(t, grant.AccessToken)
+		require.Empty(t, grant.RefreshToken)
 		require.Equal(t, account.ID, grant.AccountID)
 		require.Equal(t, account.Email, grant.Email)
 		require.Nil(t, grant.OrganizationID)
@@ -701,7 +702,7 @@ func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 		require.NoError(t, err)
 		return token
 	}
-	policy := &cliApprovalSSO{requiredClaim: authentication.MergeSSOSession("", connectionID, now.Add(-time.Minute).Unix())}
+	policy := &cliApprovalSSO{requiredClaim: authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: connectionID, AuthUnix: now.Add(-time.Minute).Unix()})}
 	server.sso = policy
 	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, ssoCookie(policy.requiredClaim)))
 	input, err := json.Marshal(cliauth.Onboarding{OrganizationID: r.Organization.ID.String()})
@@ -714,7 +715,7 @@ func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 		return cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+grant.RequestID.String(), browserCookie, "", []byte("{}"))
 	}
 	requireCLICode(t, resume(cookie), http.StatusUnauthorized, "sso_required")
-	policy.requiredClaim = authentication.MergeSSOSession("", connectionID, now.Unix())
+	policy.requiredClaim = authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: connectionID, AuthUnix: now.Unix()})
 	freshBrowserCookie := ssoCookie(policy.requiredClaim)
 	resumed := resume(freshBrowserCookie)
 	require.Equal(t, http.StatusOK, resumed.Code, resumed.Body.String())

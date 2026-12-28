@@ -59,6 +59,7 @@ type AnalysisHeaderEdits = {
 };
 
 export function AnalysisPopupHeader({
+  labelControl,
   edits,
   fixture,
   titlePrefix,
@@ -77,6 +78,7 @@ export function AnalysisPopupHeader({
   views,
 }: {
   edits: AnalysisHeaderEdits;
+  labelControl?: ReactNode;
   fixture: WorkOrderSplitRunPopupProps["fixture"];
   titlePrefix?: string;
   organizationId?: string;
@@ -137,6 +139,7 @@ export function AnalysisPopupHeader({
           usageByMachineType={fixture.usageByMachineType}
         />
       ) : null}
+      {labelControl ? <div className="mt-2 empty:hidden">{labelControl}</div> : null}
     </PopupHeader>
   );
 }

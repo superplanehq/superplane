@@ -1,10 +1,15 @@
 package azure
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -35,4 +40,29 @@ func TestIsNotFoundMapsBlob404(t *testing.T) {
 	assert.True(t, isNotFound(&azcore.ResponseError{StatusCode: http.StatusNotFound}))
 	assert.False(t, isNotFound(&azcore.ResponseError{StatusCode: http.StatusForbidden}))
 	assert.False(t, isNotFound(assert.AnError))
+}
+
+func TestGetReturnsStoredGzipBytes(t *testing.T) {
+	var stored bytes.Buffer
+	writer := gzip.NewWriter(&stored)
+	_, err := writer.Write([]byte("archived log\n"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(stored.Bytes())
+	}))
+	t.Cleanup(server.Close)
+	client, err := azblob.NewClientWithNoCredential(server.URL, nil)
+	require.NoError(t, err)
+
+	store := &Store{container: "superplane", client: client}
+	reader, err := store.Get(t.Context(), "logs/final.gz")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close() })
+
+	content, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, stored.Bytes(), content)
 }

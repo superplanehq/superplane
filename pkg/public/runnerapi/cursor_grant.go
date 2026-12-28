@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -106,6 +107,9 @@ func cursorTransaction(db *gorm.DB, check func(*gorm.DB) error) error {
 
 func cursorGrantStatus(err error) int {
 	var busy *models.CodexConnectionBusyError
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
 	if errors.As(err, &busy) {
 		return http.StatusServiceUnavailable
 	}

@@ -120,23 +120,30 @@ function ModelSourceCard({
 function SubscriptionMembers({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
   const source = settings.source;
   if (!isSubscriptionTarget(source)) return null;
+  const isCursor = source === "cursor-subscription";
+  const canEditSubscription = isCursor
+    ? settings.subscription.offered && !settings.switcher.revokedCursorSetup
+    : settings.subscription.claudeAndCodexOffered;
   const props = {
     onboarding: settings.factory.onboarding,
     organizationId: settings.organizationId,
     factoryId: settings.factoryId,
-    canUpdate:
-      settings.canUpdate &&
-      !settings.switcher.saving &&
-      !(source === "cursor-subscription" && settings.switcher.revokedCursorSetup) &&
-      settings.subscription.offered,
+    canUpdate: settings.canUpdate && !settings.switcher.saving && canEditSubscription,
     defaultOwnerId: settings.factory.onboarding?.codexDefaultOwnerId,
     onChangeDefaultOwner: (ownerId: string) => settings.switcher.openDialog(source, ownerId),
   };
-  if (source === "cursor-subscription") {
+  if (isCursor) {
     return <WorkspaceCursorMembers {...props} accountLink={<CursorAccountLink settings={settings} />} />;
   }
   const Members = source === "claude-subscription" ? WorkspaceClaudeMembers : WorkspaceCodexMembers;
-  return <Members {...props} />;
+  return (
+    <>
+      {!canEditSubscription && settings.canUpdate && (
+        <p className="text-sm text-muted-foreground">Select an available model source to finish workspace setup.</p>
+      )}
+      <Members {...props} />
+    </>
+  );
 }
 
 function CursorAccountLink({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
