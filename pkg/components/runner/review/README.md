@@ -25,6 +25,12 @@ previous findings against the current commit. It skips the model call
 when there is nothing to verify. Both steps run RoboRev without GitHub
 credentials. The final step publishes the verified results.
 
+The default policy includes P0 through P2. To include low-severity
+defects, add `export REVIEW_MIN_SEVERITY=low` before the `node`
+command in **Collect RoboRev findings**. Change the first policy
+line to include P3. The same verification rules apply. Open P3
+findings count in the check even if you restore the default policy.
+
 The worker supplies the scripts in this directory with the task.
 Deploy the API, UI, and workers before you sync the automation.
 The GitHub App needs write access to Checks and Pull requests. The
@@ -39,7 +45,7 @@ in sequence. Other pull requests can run concurrently.
 
 Open **SuperPlane / Code review** on the assessed commit. A successful
 check means the review completed with no active defects. A failed check
-shows active P0, P1, and P2 counts or explains why the review is incomplete.
+shows defect counts by priority or explains why the review is incomplete.
 If the check is missing, inspect the check step for a GitHub App
 permission error.
 
@@ -60,3 +66,11 @@ Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for
 SuperPlane reviews. Ask the feedback agent to fix a specific finding
 when necessary. The reviewer never pushes changes.
+
+## Request a fix on GitHub
+
+Mention the configured feedback agent (by default, `@superplaneagent`)
+in a review thread to get a short reply in that thread. For a request
+in the PR conversation or review body, the agent addresses the caller
+by username. Automatic fixes never post a summary. Sync the managed
+feedback automation after deployment to apply this behavior.

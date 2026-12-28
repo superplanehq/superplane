@@ -78,7 +78,7 @@ function execute(bin, args, opts) {
     );
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
     assert.equal(flag("--reasoning"), "high");
-    assert.equal(flag("--min-severity"), "medium");
+    assert.equal(flag("--min-severity"), process.env.REVIEW_MIN_SEVERITY ?? "medium");
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"])
       assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
@@ -224,7 +224,7 @@ findings = [
   { ...issues[1], nit: true },
   { ...issues[2], unlikely: true },
 ];
-assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, unplaced: 0 });
+assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, p3: 0, unplaced: 0 });
 assert.equal(reviews.length, 0);
 mode = "no-summary";
 findings = [];
@@ -245,7 +245,7 @@ summary = [
   "C1|KEEP|Critical|Fails on empty.\nC2|KEEP|High|" + issues[0].problem + "\nC3|DROP",
 ];
 mode = "lost";
-assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, unplaced: 0 });
+assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0 });
 assert.equal(reviews.length, 1);
 assert.deepEqual(
   reviews[0].comments.map((c) => c.line),
@@ -291,7 +291,15 @@ patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 findings = [issues[1], issues[0], { ...issues[2], start_line: 20 }];
 summary = "C1|KEEP|Critical|Regression.\nC2|KEEP|High|Outside.\nC3|KEEP|Medium|Invalid anchor.";
 rejectLine = 1;
-assert.deepEqual(await review(), { head: pr.head.sha, target: base, p0: 1, p1: 0, p2: 0, unplaced: 2 });
+assert.deepEqual(await review(), {
+  head: pr.head.sha,
+  target: base,
+  p0: 1,
+  p1: 0,
+  p2: 0,
+  p3: 0,
+  unplaced: 2,
+});
 assert.equal(reviews.length, 2);
 assert.equal(reviews[1].comments.length, 1);
 threads.at(-1).comments.nodes[0].viewerDidAuthor = false;
@@ -308,3 +316,20 @@ findings = [issues[1], { ...issues[1], problem: "Different failure" }];
 summary = "C1|KEEP|One|First trigger.\nC2|KEEP|Two|Second trigger.";
 assert.equal((await review()).p0, 2);
 assert.equal(reviews[2].comments.length, 2);
+
+findings = [{ ...issues[0], severity: "High" }];
+await assert.rejects(review(), /invalid defect severity/);
+
+// P3 is opt-in. A subsequent run still tracks an existing low-priority thread.
+rejectLine = undefined;
+findings = [{ ...issues[3], start_line: 3 }];
+assert.equal((await review()).p3, 0);
+assert.equal(reviews.length, 3);
+process.env.REVIEW_MIN_SEVERITY = "low";
+summary = "C1|KEEP|Low impact|A small but reproducible regression.";
+assert.equal((await review()).p3, 1);
+assert.equal(reviews.length, 4);
+assert.match(reviews[3].comments[0].body, /P3\.svg" alt="P3" .*align="absmiddle">/);
+delete process.env.REVIEW_MIN_SEVERITY;
+assert.equal((await review()).p3, 1);
+assert.equal(reviews.length, 4);
