@@ -7,6 +7,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/groups"
 	"github.com/superplanehq/superplane/test/support"
@@ -67,6 +69,27 @@ func TestUpdateGroup(t *testing.T) {
 		assert.Equal(t, models.RoleOrgAdmin, resp.Group.Spec.Role)
 		assert.Equal(t, "Full Update Display", resp.Group.Spec.DisplayName)
 		assert.Equal(t, "Full Update Description", resp.Group.Spec.Description)
+	})
+
+	t.Run("metadata update preserves an incoming-only legacy role", func(t *testing.T) {
+		const roleName = "legacy-group-role"
+		const groupName = "legacy-role-group"
+		domainType := models.DomainTypeOrganization
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
+			Name: roleName, DomainType: domainType,
+			InheritsFrom: &authorization.RoleDefinition{Name: models.RoleOrgOperator},
+		}))
+		require.NoError(t, r.AuthService.CreateGroup(orgID, domainType, groupName, roleName, "Legacy Group", ""))
+		require.NoError(t, r.AuthService.UpdateCustomRole(orgID, &authorization.RoleDefinition{Name: roleName, DomainType: domainType}))
+		// Legacy roles can have assignments without a metadata row.
+		require.NoError(t, models.DeleteRoleMetadataInTransaction(database.DB(ctx), roleName, domainType, orgID))
+
+		resp, err := updateGroup(ctx, domainType, orgID, groupName, &pb.Group_Spec{DisplayName: "Renamed Group"}, r.AuthService)
+		require.NoError(t, err)
+		assert.Equal(t, roleName, resp.Group.Spec.Role)
+		metadata, err := models.FindGroupMetadata(groupName, domainType, orgID)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed Group", metadata.DisplayName)
 	})
 
 	t.Run("update preserves group membership", func(t *testing.T) {

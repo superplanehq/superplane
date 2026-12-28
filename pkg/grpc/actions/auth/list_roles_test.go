@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 )
@@ -47,4 +48,22 @@ func Test_ListRoles(t *testing.T) {
 		}
 	})
 
+	t.Run("lists an unassigned custom role after its inheritance is cleared", func(t *testing.T) {
+		domainType := models.DomainTypeOrganization
+		role := &authorization.RoleDefinition{
+			Name: "empty-role", DomainType: domainType, DisplayName: "Empty Role",
+			InheritsFrom: &authorization.RoleDefinition{Name: models.RoleOrgOperator},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, role))
+		role.InheritsFrom = nil
+		require.NoError(t, r.AuthService.UpdateCustomRole(orgID, role))
+
+		resp, err := ListRoles(ctx, domainType, orgID, r.AuthService)
+		require.NoError(t, err)
+		var names []string
+		for _, role := range resp.Roles {
+			names = append(names, role.Metadata.Name)
+		}
+		assert.ElementsMatch(t, []string{models.RoleOrgAdmin, models.RoleOrgMaintainer, models.RoleOrgOperator, role.Name}, names)
+	})
 }
