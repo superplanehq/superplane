@@ -101,8 +101,11 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 		return finishFeedbackCheck(state, "error", incomplete)
 	}
 	counts := map[string]int{}
-	for _, key := range []string{"p0", "p1", "p2", "unplaced"} {
-		value := report[key]
+	for _, key := range []string{"p0", "p1", "p2", "p3", "unplaced"} {
+		value, present := report[key]
+		if key == "p3" && !present {
+			continue // Older runners only report P0 through P2.
+		}
 		if _, text := value.(string); text {
 			return finishFeedbackCheck(state, "error", incomplete)
 		}
@@ -118,8 +121,12 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 	if counts["unplaced"] > 0 {
 		return finishFeedbackCheck(state, "failure", fmt.Sprintf("Code review incomplete. %d findings could not be placed inline. See the run.", counts["unplaced"]))
 	}
-	if counts["p0"]+counts["p1"]+counts["p2"] == 0 {
+	if counts["p0"]+counts["p1"]+counts["p2"]+counts["p3"] == 0 {
 		return finishFeedbackCheck(state, "success", "No verified defects.")
 	}
-	return finishFeedbackCheck(state, "failure", fmt.Sprintf("Verified defects · P0: %d · P1: %d · P2: %d", counts["p0"], counts["p1"], counts["p2"]))
+	summary := fmt.Sprintf("Verified defects · P0: %d · P1: %d · P2: %d", counts["p0"], counts["p1"], counts["p2"])
+	if counts["p3"] > 0 {
+		summary += fmt.Sprintf(" · P3: %d", counts["p3"])
+	}
+	return finishFeedbackCheck(state, "failure", summary)
 }
