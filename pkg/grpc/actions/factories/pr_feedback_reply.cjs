@@ -11,7 +11,10 @@ function reply() {
   if (!/^@[a-z0-9-]+$/i.test(REVIEW_MENTION ?? "")) return;
   const mention = new RegExp("(^|[^a-z0-9_@-])" + REVIEW_MENTION + "(?![a-z0-9_-])", "i");
   const request =
-    comment ?? (inline ?? []).find((c) => c.user?.login === author.login && mention.test(c.body)) ?? review;
+    comment ??
+    (mention.test(review?.body ?? "")
+      ? review
+      : (inline ?? []).find((c) => c.user?.login === author.login && mention.test(c.body)));
   if (!mention.test(request?.body ?? "")) return;
 
   let target = "issues/" + PR_NUMBER + "/comments";
@@ -26,6 +29,8 @@ function reply() {
   if (!info.isFile() || info.size > 1200) return;
   const text = fs.readFileSync(file, "utf8").trim();
   if (!text || text.length > 280 || /[\r\n@]|^#|roborev-[a-f0-9]{24}/i.test(text)) return;
+  const { redactSensitiveText } = require(path.join(SUPERPLANE_TASK_DIR, "activity_stream.js"));
+  if (redactSensitiveText(text) !== text) return;
   execFileSync("gh", ["api", "repos/" + REPO + "/" + target, "-f", "body=@" + author.login + " " + text]);
 }
 

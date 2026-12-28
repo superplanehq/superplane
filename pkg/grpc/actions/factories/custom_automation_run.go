@@ -426,7 +426,7 @@ func startCustomAutomation(
 			return nil, err
 		}
 		// Do not consume the head's deduplication key before ready_for_review.
-		if checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
+		if findIntakeNode(version.Nodes, reviewCheckNodeID) != nil && checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
 			continue
 		}
 		starts = append(starts, customAutomationStart{

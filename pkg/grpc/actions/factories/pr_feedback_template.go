@@ -935,19 +935,37 @@ func prFeedbackPromptMention(request prFeedbackBuildRequest) string {
 }
 
 func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedbackBuildRequest) {
+	// Older managed publishers cannot read the new prompt's reply file.
+	upgrade := prFeedbackVCSProvider(request) == models.ProviderGitHub && factoryEnvironmentEntry(configuration, "FEEDBACK_URL") == nil
+	if upgrade {
+		fresh := prFeedbackRunnerConfiguration(request)
+		env, _ := configuration["environment"].([]any)
+		for _, name := range []string{"REVIEW_MENTION", "FEEDBACK_URL"} {
+			if factoryEnvironmentEntry(configuration, name) == nil {
+				env = append(env, factoryEnvironmentEntry(fresh, name))
+			}
+		}
+		configuration["environment"] = env
+	}
 	if mention := factoryEnvironmentEntry(configuration, "REVIEW_MENTION"); mention != nil {
 		mention["value"] = prFeedbackPromptMention(request)
 	}
-	steps, ok := configuration["steps"].([]any)
-	if !ok {
-		return
-	}
-	prompt := prFeedbackPromptFor(request)
-	for _, item := range steps {
-		step, ok := item.(map[string]any)
-		if !ok || step["name"] != "Address PR feedback" || step["type"] != "prompt" {
+	steps, _ := configuration["steps"].([]any)
+	for _, next := range prFeedbackRunnerStepsFor(request) {
+		managed := next.(map[string]any)
+		name := managed["name"]
+		if name != "Address PR feedback" && !(upgrade && (name == "Commit and Push" || name == "Read SuperPlane review")) {
 			continue
 		}
-		step["prompt"] = prompt
+		for _, item := range steps {
+			step, _ := item.(map[string]any)
+			if step["name"] == name && step["type"] == managed["type"] {
+				if managed["type"] == "prompt" {
+					step["prompt"] = managed["prompt"]
+				} else {
+					step["command"] = managed["command"]
+				}
+			}
+		}
 	}
 }

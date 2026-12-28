@@ -941,13 +941,20 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
 	})
-	require.ErrorContains(t, err, "draft")
-	require.Len(t, startedRepositories(), 3)
+	require.NoError(t, err)
+	require.Len(t, startedRepositories(), 4, "ordinary Verify tasks may run on drafts")
 
 	// A link from another automation cannot select a PR for this review.
 	foreignID := events[0].RunID.String()
-	api.Draft = github.Ptr(false)
 	automationID = createReviewCheckAutomation(t, r, db, factory).String()
+	web.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.ErrorContains(t, err, "draft")
+	require.Empty(t, startedRepositories())
+	api.Draft = github.Ptr(false)
+	web.Draft = github.Ptr(false)
 	started, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
 	})
@@ -980,6 +987,14 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	payload := models.RootEventSourcePayload(retry.Data.Data()).(map[string]any)
 	prior := models.RootEventSourcePayload(events[0].Data.Data()).(map[string]any)
 	require.Equal(t, prior["repository"], payload["repository"])
+	trigger, err = models.FindCanvasNode(db, uuid.MustParse(automationID), customAutomationTriggerID)
+	require.NoError(t, err)
+	payload["action"] = "ready_for_review"
+	for _, want := range []bool{true, false} {
+		_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+		require.NoError(t, err)
+		require.Equal(t, want, created)
+	}
 	repo := payload["repository"].(map[string]any)["full_name"].(string)
 	require.Equal(t, map[string]string{"acme/app": "updated-api", "acme/web": "updated-web"}[repo],
 		payload["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])

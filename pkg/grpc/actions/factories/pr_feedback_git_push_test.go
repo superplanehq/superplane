@@ -43,8 +43,10 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			"body": "@team fix", "user": map[string]any{"login": "robot", "type": "Bot"},
 		}}, reply: "No change."},
 		{name: "review", event: map[string]any{"review": request}, reply: "Fixed.", destination: "issues/7/comments"},
+		{name: "review body takes precedence", event: map[string]any{"review": request, "review_comments": review["review_comments"]}, reply: "Fixed.", destination: "issues/7/comments"},
 		{name: "inline review mention", event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
 		{name: "summary", event: issue, reply: "### Review findings\nMore findings."},
+		{name: "secret in reply", event: issue, reply: "Token: fixture-secret-key"},
 		{name: "another user", event: issue, reply: "Ask @someone."},
 		{name: "long reply", event: issue, reply: strings.Repeat("x", 281)},
 		{name: "explicit review mention bypasses automatic budget", mention: true, event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
@@ -80,6 +82,9 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/bash
 printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 `), 0755))
+			for _, file := range []agentrunner.TaskFile{agentrunner.ActivityStreamTaskFile(), agentrunner.RunnerCredentialFile()} {
+				require.NoError(t, os.WriteFile(filepath.Join(taskDir, file.Path), []byte(file.Content), 0600))
+			}
 			if testCase.reply != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "feedback-reply.txt"), []byte(testCase.reply), 0600))
 			}
@@ -88,7 +93,7 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			env := []string{
 				"PATH=" + bin + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"REPO=acme/app", "PR_NUMBER=7", "GITHUB_TOKEN=test", "PR_REVISION=" + base,
-				"REMOTE_HEAD_FIXTURE=" + base,
+				"REMOTE_HEAD_FIXTURE=" + base, "TEST_API_KEY=fixture-secret-key",
 				"SUPERPLANE_RESULT_FILE=" + resultFile,
 				"SUPERPLANE_TASK_DIR=" + taskDir,
 			}
@@ -109,6 +114,18 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 				require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 			}
 
+			if testCase.name == "review body takes precedence" {
+				// Simulate a settings edit on an installation from before targeted replies.
+				factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL")["name"] = "OLD_URL"
+				for _, value := range runner.Configuration["steps"].([]any) {
+					step := value.(map[string]any)
+					if step["name"] == "Commit and Push" {
+						step["command"] = "exit 1"
+					}
+				}
+				refreshDiscussionRunnerPrompt(runner.Configuration, prFeedbackBuildRequest{Mention: "@team", PublishCheck: true})
+				require.NotNil(t, factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL"))
+			}
 			command := runnerStepCommand(t, runner, "Commit and Push")
 			if testCase.event != nil {
 				payload, err := expr.Eval(templateExpressionSource(t, prFeedbackReplySource), map[string]any{

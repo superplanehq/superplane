@@ -17,34 +17,37 @@ function install(work) {
     throw new Error("RoboRev requires a Linux AMD64 or ARM64 runner.");
   const [arch, checksum] = target;
   const version = "0.79.0";
-  const archive = path.join(work, "roborev.tar.gz");
+  const archive = path.join(dir, "roborev.tar.gz");
   const url = `https://github.com/kenn-io/roborev/releases/download/v${version}/roborev_${version}_linux_${arch}.tar.gz`;
-  execFileSync(
-    "curl",
-    [
-      "--fail",
-      "--silent",
-      "--location",
-      "--proto",
-      "=https",
-      "--proto-redir",
-      "=https",
-      "--connect-timeout",
-      "15",
-      "--max-time",
-      "120",
-      "--output",
-      archive,
-      url,
-    ],
-    options,
-  );
+  // Share the download only within this task. Verify before every extraction.
+  if (!fs.existsSync(archive))
+    execFileSync(
+      "curl",
+      [
+        "--fail",
+        "--silent",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "120",
+        "--output",
+        archive,
+        url,
+      ],
+      options,
+    );
   try {
     execFileSync("sha256sum", ["--check", "--status"], {
       ...options,
       input: checksum + "  " + archive + "\n",
     });
   } catch {
+    fs.rmSync(archive, { force: true });
     throw new Error("RoboRev archive checksum verification failed.");
   }
   // Extract only the binary from the verified archive.

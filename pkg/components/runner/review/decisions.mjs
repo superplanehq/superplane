@@ -1,4 +1,14 @@
-import { safe, additions, evidence, identity, resolve, submit, threads, current } from "./github.mjs";
+import {
+  matches,
+  safe,
+  additions,
+  evidence,
+  identity,
+  resolve,
+  submit,
+  threads,
+  current,
+} from "./github.mjs";
 import { minimumSeverity, runReview } from "./roborev.mjs";
 
 const priority = { critical: "P0", high: "P1", medium: "P2", low: "P3" };
@@ -12,9 +22,9 @@ export async function collect(revision, policy) {
   for (const f of findings) {
     if (!f || typeof f.kind !== "string" || typeof f.severity !== "string")
       throw new Error("RoboRev returned an incomplete finding.");
-    if (f.kind !== "defect" || f.nit || f.unlikely) continue;
+    if (f.kind !== "defect") continue;
     if (!Object.hasOwn(priority, f.severity)) throw new Error("RoboRev returned an invalid defect severity.");
-    if (f.severity === "low" && minimumSeverity() !== "low") continue;
+    if (f.nit || f.unlikely || (f.severity === "low" && minimumSeverity() !== "low")) continue;
     if (
       typeof f.file !== "string" ||
       !f.file ||
@@ -31,19 +41,27 @@ export async function collect(revision, policy) {
   }
   return [...unique.values()]
     .sort((a, b) => a.priority.localeCompare(b.priority))
-    .map((item, i) => ({ ...item, key: "C" + (i + 1) }));
+    .map((item, i) => ({ ...item, id: identity(item), key: "C" + (i + 1) }));
 }
 
 function parseDecisions(summary, keys) {
   const result = new Map();
   for (const row of summary.split(/\r?\n/)) {
-    const [key, action, ...fields] = row
+    // The final free-text field can contain code such as a || b.
+    const [rawKey, action, first, ...rest] = row
       .trim()
       .replace(/^[-*] /, "")
-      .split(/\s*\|\s*/);
+      .split("|");
+    const key = rawKey.trim();
     if (!key) continue;
     if (!keys.has(key) || result.has(key)) throw new Error("RoboRev returned unexpected decisions.");
-    result.set(key, { action, fields });
+    const fields = first === undefined ? [] : [first.trim()];
+    if (rest.length) fields.push(rest.join("|").trim());
+    const kind = action?.trim();
+    const expected = key.startsWith("C") ? { KEEP: 2, SAME: 1, DROP: 0 } : { OPEN: 0, FIXED: 2 };
+    if (expected[kind] !== fields.length || fields.some((field) => !field))
+      throw new Error("RoboRev returned an incomplete decision.");
+    result.set(key, { action: kind, fields });
   }
   if (result.size !== keys.size) throw new Error("RoboRev omitted a decision.");
   return result;
@@ -66,7 +84,7 @@ async function classify(revision, prompt, keys) {
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   // There is already a thread for this exact location on this commit.
-  candidates = candidates.filter((f) => !prior.some((p) => p.head === revision.head && p.id === identity(f)));
+  candidates = candidates.filter((f) => !prior.some((p) => p.head === revision.head && matches(p, f)));
   // A retrigger on the same head cannot supply evidence of a fix.
   const open = prior.filter((p) => !p.resolved && p.head !== revision.head);
   const refs = evidence(open, revision.head);
@@ -95,7 +113,7 @@ export async function decide({ revision, candidates }, policy) {
       "For each C key use KEY|KEEP|Short factual title|Trigger and impact or KEY|DROP. Drop uncertain claims and duplicate causes.",
     candidates.length &&
       prior.length &&
-      "Use KEY|SAME|R-key for reworded or moved issues, including dismissals.",
+      "Compare every candidate to all earlier threads by cause, even across files. Use KEY|SAME|R-key for the same failure, including reworded, moved or dismissed issues. KEEP only independent defects.",
     open.length &&
       "For each requested R key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
     JSON.stringify({ candidates, history, refs }),
@@ -135,9 +153,16 @@ export async function decide({ revision, candidates }, policy) {
       unplaced.push(finding);
       continue;
     }
-    const id = identity(candidate);
-    if (prior.some((p) => p.id === id)) active.add(id);
-    else if (!publish.some((f) => f.id === id)) publish.push({ ...finding, id });
+    const previous = prior.find((p) => matches(p, finding) || matches(p, candidate));
+    if (previous) active.add(previous.id);
+    else if (
+      !publish.some(
+        (f) =>
+          f.id === finding.id ||
+          (f.file === file && f.line === line && f.title === title && f.problem === problem),
+      )
+    )
+      publish.push(finding);
   }
   for (const item of open) {
     const { action, fields } = decisions.get(item.key);
@@ -159,14 +184,9 @@ export async function decide({ revision, candidates }, policy) {
 export function publish(revision, plan) {
   const latest = threads();
   if (!current(revision)) throw new Error("Review revision changed.");
-  const fresh = plan.publish.filter((f) => !latest.some((t) => t.id === f.id));
+  const fresh = plan.publish.filter((f) => !latest.some((t) => matches(t, f)));
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
-  for (const item of plan.fixed) {
-    if (!item.eligible) continue;
-    const live = threads().find((t) => t.thread === item.thread);
-    if (!live?.eligible || live.resolved || live.body !== item.body) continue;
-    resolve(revision, item);
-  }
+  for (const item of plan.fixed) resolve(revision, item);
   for (const f of unplaced)
     console.log(
       "Cannot place finding",
@@ -189,9 +209,18 @@ export function publish(revision, plan) {
   if (fresh.some((f) => !unplaced.includes(f) && !final.some((t) => t.id === f.id))) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
+  const changed = new Map();
+  const counted = new Set();
   for (const item of final) {
+    // Retargeting can move a previously added line into the base branch.
+    if (item.head === revision.head) {
+      if (!changed.has(item.file)) changed.set(item.file, additions(revision.base, revision.head, item.file));
+      if (!changed.get(item.file).has(item.line)) continue;
+    }
     const verified = plan.fixed.some((t) => t.thread === item.thread && t.body === item.body);
-    if (!verified && !item.resolved) totals[item.priority.toLowerCase()]++;
+    if (verified || item.resolved || counted.has(item.id)) continue;
+    counted.add(item.id);
+    totals[item.priority.toLowerCase()]++;
   }
   if (!current(revision)) throw new Error("Review revision changed.");
   return totals;

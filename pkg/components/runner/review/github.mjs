@@ -43,7 +43,7 @@ export function threads() {
   const query =
     "query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {" +
     "repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){" +
-    "pageInfo{hasNextPage endCursor} nodes{id isResolved resolvedBy{login} comments(first:1){totalCount nodes{" +
+    "pageInfo{hasNextPage endCursor} nodes{id isResolved resolvedBy{login} comments(first:1){nodes{" +
     "viewerDidAuthor author{login} body path line originalLine originalCommit{oid}}}}}}}}";
   const [owner, name] = repo.split("/");
   const result = execFileSync(
@@ -68,7 +68,11 @@ export function threads() {
   for (const page of JSON.parse(result)) {
     for (const thread of page.data.repository.pullRequest.reviewThreads.nodes) {
       const root = thread.comments.nodes[0];
-      if (!root?.viewerDidAuthor) continue;
+      if (
+        !root?.viewerDidAuthor ||
+        /\n<!-- superplane-reviewer:v1 verified=[a-f0-9]{40} -->$/.test(root.body)
+      )
+        continue;
       if (
         thread.isResolved &&
         root.author?.login &&
@@ -88,7 +92,6 @@ export function threads() {
         line: root.line ?? root.originalLine,
         body: root.body,
         resolved: thread.isResolved,
-        eligible: thread.comments.totalCount === 1,
       });
     }
   }
@@ -139,6 +142,12 @@ export function evidence(prior, head) {
   const parents = new Set(prior.filter((p) => !p.resolved && p.head !== head).map((p) => p.head));
   for (const parent of parents) {
     try {
+      try {
+        git("cat-file", "-e", parent + "^{commit}");
+      } catch {
+        // A force-push can remove the original commit from the PR history.
+        git("fetch", "-q", "--no-tags", "--depth=1", "origin", parent);
+      }
       const files = git("diff", "--name-only", "--no-renames", "-z", parent, head)
         .split("\0")
         .filter(Boolean);
@@ -146,8 +155,9 @@ export function evidence(prior, head) {
       files.sort((a, b) => Number(near.has(b)) - Number(near.has(a)));
       let budget = 48000 / parents.size;
       for (const file of files.slice(0, 50)) {
-        for (const { line, text, change } of changes(parent, head, file)) {
-          if (!text.trim() || text.length > 500 || text.length + file.length + 120 > budget) continue;
+        for (const { line, text: source, change } of changes(parent, head, file)) {
+          const text = source.length > 500 ? source.slice(0, 250) + "…" + source.slice(-250) : source;
+          if (!text.trim() || text.length + file.length + 120 > budget) continue;
           refs.push({ ref: "L" + (refs.length + 1), parent, file, line, text, change });
           budget -= text.length + file.length + 120;
         }
@@ -160,7 +170,30 @@ export function evidence(prior, head) {
 }
 
 export function resolve(revision, item) {
+  // Recheck only this thread in case someone replied during verification.
+  const result = api("graphql", {
+    query:
+      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved viewerCanResolve comments(first:1){totalCount nodes{id body viewerDidAuthor viewerCanUpdate}}}}}",
+    variables: { id: item.thread },
+  });
+  const live = result.data?.node;
+  const root = live?.comments.nodes[0];
+  if (live?.isResolved || !root?.viewerDidAuthor || root.body !== item.body) return;
   if (!current(revision)) throw new Error("Review revision changed.");
+  // Preserve discussions. Remember the verification on our own root so a
+  // later run cannot count it again when the old diff is unavailable.
+  if (!live.viewerCanResolve || live.comments.totalCount !== 1) {
+    if (!root.viewerCanUpdate) return;
+    const body = item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->";
+    const result = api("graphql", {
+      query:
+        "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
+      variables: { id: root.id, body },
+    });
+    if (result.data?.updatePullRequestReviewComment?.pullRequestReviewComment?.id !== root.id)
+      throw new Error("Review verification could not be recorded.");
+    return;
+  }
   const response = api("graphql", {
     query: "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}",
     variables: { id: item.thread },
@@ -194,11 +227,19 @@ function comment(f, head) {
   };
 }
 
+// The wording from collection and the published explanation can differ.
+export function matches(t, f) {
+  if (t.id === f.id) return true;
+  if (t.file !== f.file || t.line !== f.line) return false;
+  if (t.body.endsWith("**RoboRev · " + t.priority + "**\n\n" + safe(f.problem))) return true;
+  return Boolean(f.title) && t.body.endsWith(" **" + safe(f.title) + "**\n\n" + safe(f.problem));
+}
+
 export function identity({ file, line, problem }) {
   return (
     "roborev-" +
     createHash("sha256")
-      .update(JSON.stringify([file, line, problem.trim().toLowerCase()]))
+      .update(JSON.stringify([file, line, problem.trim()]))
       .digest("hex")
       .slice(0, 24)
   );
@@ -214,7 +255,7 @@ export function submit(revision, findings) {
   } catch (error) {
     // A lost response may hide an accepted submission. Never retry an unconfirmed write.
     const live = threads();
-    const missing = findings.filter((f) => !live.some((t) => t.id === f.id));
+    const missing = findings.filter((f) => !live.some((t) => matches(t, f)));
     if (!missing.length) return [];
     if (!String(error.stderr).includes("HTTP 422")) throw error;
     if (missing.length === 1 && findings.length === 1) return missing;
