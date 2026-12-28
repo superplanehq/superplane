@@ -193,6 +193,15 @@ func (l *Linear) Triggers() []core.Trigger {
 }
 
 func (l *Linear) Sync(ctx core.SyncContext) error {
+	connected, err := l.PrepareSync(ctx)
+	if err != nil || !connected {
+		return err
+	}
+	return l.FinishSync(ctx, l.LoadWorkspaceMetadata(ctx.HTTP, ctx.Integration))
+}
+
+// PrepareSync updates authorization and credentials. Commit its writes before loading the workspace.
+func (l *Linear) PrepareSync(ctx core.SyncContext) (bool, error) {
 	app := resolveOAuthApp(ctx.Integration)
 	callbackURL := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), app.Hosted)
 
@@ -210,7 +219,7 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 			Method:       "GET",
 		})
 
-		return nil
+		return false, nil
 	}
 
 	//
@@ -218,20 +227,20 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 	//
 	accessToken, _ := findSecret(ctx.Integration, OAuthAccessToken)
 	if accessToken == "" {
-		return l.requestAuthorization(ctx, app, callbackURL)
+		return false, l.requestAuthorization(ctx, app, callbackURL)
 	}
 
-	//
-	// Linear access tokens expire after 24 hours,
-	// so refresh on every scheduled resync.
-	//
 	if err := l.refreshToken(ctx, app.ClientID, app.ClientSecret); err != nil {
 		ctx.Logger.Errorf("Failed to refresh token: %v", err)
-		return err
+		return false, err
 	}
+	return true, nil
+}
 
-	if err := l.LoadWorkspaceMetadata(ctx.HTTP, ctx.Integration); err != nil {
-		ctx.Integration.Error(err.Error())
+// FinishSync applies the workspace lookup result and reconciles webhook delivery.
+func (l *Linear) FinishSync(ctx core.SyncContext, lookupErr error) error {
+	if lookupErr != nil {
+		ctx.Integration.Error(lookupErr.Error())
 		return nil
 	}
 

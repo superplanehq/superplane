@@ -51,18 +51,21 @@ func UpdateIntegration(
 		return nil, grpcerrors.NotFound(err, "integration not found")
 	}
 	db := database.DB(ctx)
+	userID, _ := authentication.GetUserIdFromMetadata(ctx)
+	syncCtx := core.SyncContext{
+		Context:         ctx,
+		BaseURL:         baseURL,
+		WebhooksBaseURL: webhooksBaseURL,
+		OrganizationID:  org.String(),
+		ActorUserID:     userID,
+		OIDC:            oidcProvider,
+		Logger:          logging.ForIntegration(*instance),
+	}
 	if instance.AppName == "linear" {
-		writer := linearOAuthWriter(ctx, instance)
-		err = db.Transaction(func(tx *gorm.DB) error {
-			var err error
-			instance, err = models.LockActiveIntegration(tx, org, ID)
-			if err != nil {
-				return grpcerrors.NotFound(err, "integration not found")
-			}
-			return updateIntegration(ctx, tx, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, writer)
-		})
+		syncCtx.LinearOAuthSession = linearOAuthWriter(ctx, instance)
+		instance, err = updateLinearIntegration(db, registry, instance, configuration, name, syncCtx)
 	} else {
-		err = updateIntegration(ctx, db, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, nil)
+		_, err = updateIntegration(db, registry, instance, configuration, name, syncCtx)
 	}
 	if err != nil {
 		return nil, err
@@ -76,16 +79,38 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
 }
 
-func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, oidcProvider oidc.Provider, baseURL, webhooksBaseURL string, instance *models.Integration, configuration map[string]any, name string, writer *core.BrowserSessionBinding) error {
-	if !instance.IsLegacy() {
-		return grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+func updateLinearIntegration(db *gorm.DB, registry *registry.Registry, instance *models.Integration, configuration map[string]any, name string, ctx core.SyncContext) (*models.Integration, error) {
+	var snapshot *models.Integration
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, err := models.LockActiveIntegration(tx, instance.OrganizationID, instance.ID)
+		if err != nil {
+			return grpcerrors.NotFound(err, "integration not found")
+		}
+		instance = current
+		snapshot, err = updateIntegration(tx, registry, instance, configuration, name, ctx)
+		return err
+	})
+	if err != nil || snapshot == nil {
+		return instance, err
 	}
-	httpContext := registry.HTTPContext().ForRequest(ctx)
+	instance, err = contexts.FinishLinearSync(db, registry, registry.Encryptor, snapshot, ctx)
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to save integration sync result")
+	}
+	return instance, nil
+}
+
+func updateIntegration(db *gorm.DB, registry *registry.Registry, instance *models.Integration, configuration map[string]any, name string, syncCtx core.SyncContext) (*models.Integration, error) {
+	if !instance.IsLegacy() {
+		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+	}
+	syncCtx.HTTP = registry.HTTPContext().ForRequest(syncCtx.Context)
 	if instance.AppName == "linear" {
-		httpContext = registry.HTTPContextInTransaction(db)
+		syncCtx.HTTP = registry.HTTPContextInTransaction(db)
 		state, _, binding := instance.LinearOAuthAttempt()
+		writer := syncCtx.LinearOAuthSession
 		if writer == nil && (binding.SessionID != "" || instance.LinearOAuthClaim() != "") {
-			return grpcerrors.PermissionDenied(nil, "Open integration settings in a browser to update this Linear connection.")
+			return nil, grpcerrors.PermissionDenied(nil, "Open integration settings in a browser to update this Linear connection.")
 		}
 		if writer != nil && (state != "" || instance.LinearOAuthClaim() != "") {
 			instance.ClearLinearOAuthAttempt()
@@ -95,11 +120,11 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	if name != "" && name != instance.InstallationName {
 		existing, err := models.FindIntegrationByName(db, instance.OrganizationID, name)
 		if err == nil && existing.ID != instance.ID {
-			return grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
+			return nil, grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
 		}
 
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return grpcerrors.Internal(err, "failed to verify integration name uniqueness")
+			return nil, grpcerrors.Internal(err, "failed to verify integration name uniqueness")
 		}
 
 		instance.InstallationName = name
@@ -107,7 +132,7 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
-		return grpcerrors.Internal(err, "integration not found")
+		return nil, grpcerrors.Internal(err, "integration not found")
 	}
 
 	if configuration == nil {
@@ -117,53 +142,40 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	existingConfig := instance.Configuration.Data()
 	if instance.AppName == "jira" {
 		if err := validateJiraOAuthAppUpdate(instance, configuration); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	configuration, err = encryptConfigurationIfNeeded(ctx, encryption.ForDB(db, registry.Encryptor), integration, configuration, instance.ID, existingConfig)
+	configuration, err = encryptConfigurationIfNeeded(syncCtx.Context, encryption.ForDB(db, registry.Encryptor), integration, configuration, instance.ID, existingConfig)
 	if err != nil {
 		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
-		return grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
+		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
 	}
 
 	maps.Copy(existingConfig, configuration)
 	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
-	integrationCtx := contexts.NewIntegrationContext(
-		db,
-		nil,
-		instance,
-		registry.Encryptor,
-		registry,
-		nil,
-	)
+	syncCtx.DB = db
+	syncCtx.Integration = contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil)
+	syncCtx.Configuration = existingConfig
+	syncCtx.DialTCP = registry.HTTPContext().DialTCP
+	syncCtx.Logger.WithField("source", "integration_update").Info("Integration operation may write secrets")
 
-	userID, _ := authentication.GetUserIdFromMetadata(ctx)
-	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
 	previousAction := instance.BrowserAction
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
-	network := registry.HTTPContext()
-	syncErr := integration.Sync(core.SyncContext{
-		Context:            ctx,
-		DB:                 db,
-		Logger:             logging.ForIntegration(*instance),
-		HTTP:               httpContext,
-		DialTCP:            network.DialTCP,
-		Configuration:      instance.Configuration.Data(),
-		BaseURL:            baseURL,
-		WebhooksBaseURL:    webhooksBaseURL,
-		OrganizationID:     instance.OrganizationID.String(),
-		ActorUserID:        userID,
-		LinearOAuthSession: writer,
-		Integration:        integrationCtx,
-		OIDC:               oidcProvider,
-	})
-
-	if syncErr != nil {
-		instance.State = models.IntegrationStateError
-		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
+	var connected bool
+	if instance.AppName == "linear" {
+		connected, err = contexts.PrepareLinearSync(integration, instance, syncCtx)
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to prepare integration sync")
+		}
+	} else {
+		if syncErr := integration.Sync(syncCtx); syncErr != nil {
+			instance.State = models.IntegrationStateError
+			instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
+		}
+	}
+	if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
 		if instance.BrowserAction != nil && instance.BrowserAction != previousAction {
 			instance.State = models.IntegrationStatePending
 		} else {
@@ -174,9 +186,16 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 	err = db.Save(instance).Error
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
-		return grpcerrors.Internal(err, "failed to save integration")
+		return nil, grpcerrors.Internal(err, "failed to save integration")
 	}
-	return nil
+	if connected {
+		snapshot, err := models.FindIntegrationInTransaction(db, instance.OrganizationID, instance.ID)
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to load integration sync version")
+		}
+		return snapshot, nil
+	}
+	return nil, nil
 }
 
 func validateJiraOAuthAppUpdate(instance *models.Integration, configuration map[string]any) error {

@@ -85,7 +85,7 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 // LockAndProcessRequest leases a request before calling the provider.
 //
 //   - Phase 1 (short tx): Lease the request by pushing run_at past the work window
-//   - Phase 2: Run integration.Sync / HandleHook. Linear sync holds a row lock to serialize credential changes.
+//   - Phase 2: Run integration.Sync / HandleHook. Linear sync commits credential changes before loading the workspace.
 //   - Phase 3 (short tx): Persist instance state and mark the request completed
 func (w *IntegrationRequestWorker) LockAndProcessRequest(request models.IntegrationRequest) error {
 	claimed, err := w.claimRequest(request)
@@ -147,21 +147,7 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 		return fmt.Errorf("failed to find integration: %v", err)
 	}
 	if instance.AppName == "linear" {
-		// Serialize Linear sync, restart, and callback writes on the integration row.
-		return db.Transaction(func(tx *gorm.DB) error {
-			current, err := models.LockActiveIntegration(tx, instance.OrganizationID, instance.ID)
-			if err != nil {
-				return err
-			}
-			_, _, binding := current.LinearOAuthAttempt()
-			if binding.SessionID != "" || current.LinearOAuthClaim() != "" {
-				return request.Complete(tx)
-			}
-			if err := w.runIntegrationSync(tx, current); err != nil {
-				return err
-			}
-			return saveIntegrationSync(tx, current, request)
-		})
+		return w.syncLinearIntegration(db, instance, request)
 	}
 	// Other integrations do not hold the transaction during provider I/O.
 	if err := w.runIntegrationSync(db, instance); err != nil {
@@ -172,6 +158,51 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	})
 }
 
+func (w *IntegrationRequestWorker) syncLinearIntegration(db *gorm.DB, instance *models.Integration, request *models.IntegrationRequest) error {
+	provider, err := w.registry.GetIntegration(instance.AppName)
+	if err != nil {
+		return err
+	}
+	ctx := core.SyncContext{
+		Context:         context.Background(),
+		BaseURL:         w.baseURL,
+		WebhooksBaseURL: w.webhooksBaseURL,
+		OrganizationID:  instance.OrganizationID.String(),
+		Logger:          logging.ForIntegration(*instance),
+	}
+	var snapshot *models.Integration
+	err = db.Transaction(func(tx *gorm.DB) error {
+		current, err := models.LockActiveIntegration(tx, instance.OrganizationID, instance.ID)
+		if err != nil {
+			return err
+		}
+		_, _, binding := current.LinearOAuthAttempt()
+		if binding.SessionID != "" || current.LinearOAuthClaim() != "" {
+			return request.Complete(tx)
+		}
+		prepare := ctx
+		prepare.DB = tx
+		prepare.HTTP = w.registry.HTTPContextInTransaction(tx)
+		prepare.Integration = contexts.NewIntegrationContext(tx, nil, current, w.encryptor, w.registry, nil)
+		prepare.Configuration = current.Configuration.Data()
+		prepare.Logger.WithField("source", "sync").Info("Integration operation may write secrets")
+		connected, err := contexts.PrepareLinearSync(provider, current, prepare)
+		if err != nil {
+			return err
+		}
+		if err := saveIntegrationSync(tx, current, request); err != nil || !connected {
+			return err
+		}
+		snapshot, err = models.FindIntegrationInTransaction(tx, current.OrganizationID, current.ID)
+		return err
+	})
+	if err != nil || snapshot == nil {
+		return err
+	}
+	_, err = contexts.FinishLinearSync(db, w.registry, w.encryptor, snapshot, ctx)
+	return err
+}
+
 func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *models.Integration) error {
 	integration, err := w.registry.GetIntegration(instance.AppName)
 	if err != nil {
@@ -179,17 +210,13 @@ func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *mod
 	}
 
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
-	var httpContext core.HTTPContext = w.registry.HTTPContext()
-	if instance.AppName == "linear" {
-		httpContext = w.registry.HTTPContextInTransaction(db)
-	}
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
 	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
 		Context:         context.Background(),
 		DB:              db,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            httpContext,
+		HTTP:            network,
 		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   instance.Configuration.Data(),
@@ -202,7 +229,7 @@ func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *mod
 	if syncErr != nil {
 		instance.State = models.IntegrationStateError
 		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else if instance.AppName != "linear" {
+	} else {
 		instance.StateDescription = ""
 	}
 	return nil

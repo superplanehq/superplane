@@ -121,6 +121,7 @@ func (s *Server) commitLinearOAuth(r *http.Request, db *gorm.DB, integration *mo
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var authorized *models.Integration
+	var exchangeFailed bool
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current, err := models.LockActiveIntegration(tx, integration.OrganizationID, integration.ID)
 		if err != nil {
@@ -131,15 +132,24 @@ func (s *Server) commitLinearOAuth(r *http.Request, db *gorm.DB, integration *mo
 		}
 		// Keep the expected state available to Linear only until this request returns.
 		current.Metadata.Data()["linearOAuthState"] = state
+		// Leave time to persist the result before either the transaction or PostgreSQL times out.
+		deadline, _ := ctx.Deadline()
+		timeout := time.Until(deadline) / 2
+		if idleTimeout := database.LoadConfig().IdleInTransactionSessionTimeout; idleTimeout > 0 {
+			timeout = min(timeout, idleTimeout/2)
+		}
+		exchangeCtx, cancelExchange := context.WithTimeout(ctx, timeout)
+		defer cancelExchange()
 		exchanged := provider.HandleOAuthCallback(core.HTTPRequestContext{
 			Logger: logging.ForIntegration(*current), Request: r, Response: response,
 			BaseURL: s.BaseURL, OrganizationID: current.OrganizationID.String(),
-			HTTP:        integrationCallHTTP{ctx: ctx, underlying: s.registry.HTTPContextInTransaction(tx)},
+			HTTP:        integrationCallHTTP{ctx: exchangeCtx, underlying: s.registry.HTTPContextInTransaction(tx)},
 			Integration: contexts.NewIntegrationContext(tx, nil, current, s.encryptor, s.registry, nil),
 		})
 		if response.Code >= http.StatusInternalServerError {
 			return errors.New("Linear OAuth callback failed")
 		}
+		exchangeFailed = !exchanged && response.Code == http.StatusSeeOther
 		current.ClearLinearOAuthAttempt()
 		if _, err := current.UpdateCallbackState(tx); err != nil || !exchanged {
 			return err
@@ -148,6 +158,11 @@ func (s *Server) commitLinearOAuth(r *http.Request, db *gorm.DB, integration *mo
 		authorized, err = models.FindIntegrationInTransaction(tx, current.OrganizationID, current.ID)
 		return err
 	})
+	if err != nil && exchangeFailed {
+		// The attempt was already consumed. The user can restart from settings.
+		logging.ForIntegration(*integration).WithError(err).Warn("failed to clear Linear OAuth claim after exchange failure")
+		return nil, nil
+	}
 	return authorized, err
 }
 
