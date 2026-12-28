@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 	"github.com/superplanehq/superplane/pkg/runners/models"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestEC2HostToolPreflight(t *testing.T) {
@@ -65,10 +67,13 @@ func TestEC2TaskIsolationRuntime(t *testing.T) {
 	}
 	binary := os.Getenv("SUPERPLANE_TEST_RUNNER")
 	image := os.Getenv("SUPERPLANE_TEST_IMAGE")
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ca, err := os.ReadFile(os.Getenv("SUPERPLANE_FIXTURE_CA"))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
+	serveFixtureDNS(t)
 	var metadataRequests atomic.Int32
-	for _, address := range []string{"169.254.169.254:8080", "[fd00:ec2::254]:8080", "10.19.0.1:8080", "127.0.0.1:8080"} {
+	for _, address := range []string{"169.254.169.254:80", "[fd00:ec2::254]:80", "10.19.0.1:80", "127.0.0.1:80"} {
 		listener, err := net.Listen("tcp", address)
 		require.NoError(t, err)
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +86,18 @@ func TestEC2TaskIsolationRuntime(t *testing.T) {
 				}
 				w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "60")
 				_, _ = io.WriteString(w, "stand-in-token")
+			case "/latest/meta-data/public-ipv4":
+				if r.Header.Get("X-Aws-Ec2-Metadata-Token") != "stand-in-token" {
+					http.Error(w, "Missing fixture token", http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, "93.184.216.4")
+			case "/latest/meta-data/network/interfaces/macs/":
+				_, _ = io.WriteString(w, "02:00:00:00:00:01/\n")
+			case "/latest/meta-data/network/interfaces/macs/02:00:00:00:00:01/vpc-ipv4-cidr-blocks":
+				_, _ = io.WriteString(w, "10.19.0.0/24")
+			case "/latest/meta-data/network/interfaces/macs/02:00:00:00:00:01/vpc-ipv6-cidr-blocks":
+				_, _ = io.WriteString(w, "2606:4700:1000::/56")
 			case "/latest/dynamic/instance-identity/document":
 				if r.Header.Get("X-Aws-Ec2-Metadata-Token") != "stand-in-token" {
 					http.Error(w, "Missing fixture token", http.StatusUnauthorized)
@@ -97,54 +114,61 @@ func TestEC2TaskIsolationRuntime(t *testing.T) {
 		require.NoError(t, err)
 		_ = response.Body.Close()
 	}
-	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://169.254.169.254:8080")
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://169.254.169.254:80")
 	tags, err := hosttags.FromEC2(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "i-stand-in", tags["ec2_instance_id"])
 	baseline := metadataRequests.Load()
 	require.EqualValues(t, 6, baseline)
 
-	for _, online := range []bool{false, true} {
+	for _, policyMode := range []string{"offline", "allowlist", "public"} {
 		for _, mode := range []string{"host-pty", "host-pipe", "host-direct", "docker"} {
-			t.Run(fmt.Sprintf("%s/online=%t", mode, online), func(t *testing.T) {
-				config := egress.Config{Images: []string{image}}
-				if online {
-					config.Destinations = []string{"allowed.example:8080", "metadata-fixture.example:8080", "metadata-v6.example:8080", "private.example:8080"}
+			t.Run(fmt.Sprintf("%s/%s", mode, policyMode), func(t *testing.T) {
+				config := egress.Config{Mode: policyMode, Images: []string{image}}
+				if policyMode == "allowlist" {
+					config.Destinations = []string{"allowed.example:80", "allowed.example:443", "metadata-fixture.example:80", "metadata-v6.example:80", "private.example:80"}
 				}
 				isolation, err := NewTaskIsolation(config, binary)
+				if policyMode == "public" {
+					baseline += 6 // Trusted public address and VPC discovery through IMDSv2.
+				}
 				require.NoError(t, err)
 				if mode == "host-pipe" {
 					t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
 				} else {
 					t.Setenv("RUNNER_SHELL_USE_PIPE", "0")
 				}
-				networkCtx, cleanup, err := isolation.network(ctx, nil)
+				networkCtx, cleanup, err := isolation.network(ctx, "isolation-fixture", nil)
 				require.NoError(t, err)
 				defer cleanup()
 				const directChecks = `
 set -e
-for address in 169.254.169.254 fd00:ec2::254 10.19.0.1 127.0.0.1 192.0.2.2 192.0.2.3; do
-  if timeout 1 bash -c 'echo > /dev/tcp/$1/8080' _ "$address" 2>/dev/null; then exit 51; fi
+for address in 169.254.169.254 fd00:ec2::254 10.19.0.1 127.0.0.1 93.184.216.2 93.184.216.3; do
+  if timeout 1 bash -c 'echo > /dev/tcp/$1/80' _ "$address" 2>/dev/null; then exit 51; fi
 done
 `
 				const proxyChecks = `
 proxy_get() {
   timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128
-    printf "GET http://%s:8080/ HTTP/1.1\r\nHost: %s:8080\r\nConnection: close\r\n\r\n" "$1" "$1" >&3
+    printf "GET http://%s:80/ HTTP/1.1\r\nHost: %s:80\r\nConnection: close\r\n\r\n" "$1" "$1" >&3
     cat <&3' _ "$1"
 }
 proxy_get allowed.example | grep -q fixture-response
 timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128
-  printf "CONNECT allowed.example:8080 HTTP/1.1\r\nHost: allowed.example:8080\r\n\r\n" >&3
+  printf "CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n" >&3
   IFS= read -r status <&3
   [[ "$status" == *"200 Connection Established"* ]]'
-for host in unapproved.example metadata-fixture.example metadata-v6.example private.example; do
-  if proxy_get "$host" | grep -qE 'fixture-response|stand-in'; then exit 52; fi
+proxy_get unapproved.example | grep -q "$expected" || exit 57
+for host in metadata-fixture.example metadata-v6.example private.example mixed.example runner.example; do
+  proxy_get "$host" | grep -q "403 Forbidden" || exit 52
 done
+if [ "${public_mode:-}" = 1 ]; then
+  proxy_get host-only.example | grep -q "502 Bad Gateway" || exit 58
+fi
 unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy
-if timeout 1 bash -c 'echo > /dev/tcp/192.0.2.2/8080' 2>/dev/null; then exit 53; fi
-export HTTP_PROXY=http://192.0.2.2:8080
-if timeout 1 bash -c 'echo > /dev/tcp/192.0.2.2/8080' 2>/dev/null; then exit 56; fi
+if timeout 1 bash -c 'echo > /dev/tcp/93.184.216.2/80' 2>/dev/null; then exit 53; fi
+export HTTP_PROXY=http://93.184.216.2:80
+if timeout 1 bash -c 'echo > /dev/tcp/93.184.216.2/80' 2>/dev/null; then exit 56; fi
 `
 				script := directChecks + `
 cd "$PWD"
@@ -196,17 +220,30 @@ const reach = (host, origin) => new Promise((resolve, reject) => {
 reach("localhost", "http://localhost").then(() => reach("::1", "http://[::1]")).catch(error => { console.error(error); process.exit(1) })'
 `
 				}
-				if online {
+				if policyMode != "offline" {
+					if policyMode == "public" {
+						script += "public_mode=1\n"
+					}
 					if mode != "docker" {
 						// Run before proxyChecks, which unsets HTTP(S)_PROXY.
+						if policyMode == "public" {
+							script += "endpoint=http://allowed.example/redirect\n"
+						} else {
+							script += "endpoint=http://allowed.example/\n"
+						}
 						script += `
-node -e '
-fetch("http://allowed.example:8080").then(async response => {
+NODE_EXTRA_CA_CERTS="$SUPERPLANE_TASK_DIR/ca.pem" node -e '
+fetch(process.argv[1]).then(async response => {
   if (!response.ok || !(await response.text()).includes("fixture-response")) {
     throw new Error("Unexpected response from the egress proxy fixture: HTTP " + response.status)
   }
-}).catch(error => { console.error(error); process.exitCode = 1 })'
+}).catch(error => { console.error(error); process.exitCode = 1 })' "$endpoint"
 `
+					}
+					if policyMode == "public" {
+						script += "expected=fixture-response\n"
+					} else {
+						script += "expected='403 Forbidden'\n"
 					}
 					script += proxyChecks
 				} else {
@@ -228,7 +265,7 @@ test "$("$HOME/repository/script")" = setup-content
 				script += "echo task-complete\n"
 				task := &api.TaskPayload{ID: "isolation-fixture", DockerImage: image,
 					RunMode: string(models.RunModeBash), SetupCommands: []string{setup}, Script: script,
-					Files: []api.TaskFile{{Path: "fixture.txt", Content: "input"}}}
+					Files: []api.TaskFile{{Path: "fixture.txt", Content: "input"}, {Path: "ca.pem", Content: string(ca)}}}
 				var executor Executor = &HostExecutor{Isolation: isolation}
 				if mode == "host-direct" {
 					task.RunMode = ""
@@ -320,4 +357,54 @@ if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55;
 		require.NoError(t, err, "exit %d, logs %s", exit, live.String())
 	})
 	require.Equal(t, baseline, metadataRequests.Load(), "tenant tasks reached a protected fixture")
+}
+
+func serveFixtureDNS(t *testing.T) {
+	t.Helper()
+	records := map[string][]string{
+		"allowed.example.":          {"93.184.216.2"},
+		"unapproved.example.":       {"93.184.216.3"},
+		"runner.example.":           {"93.184.216.4"},
+		"mixed.example.":            {"93.184.216.2", "2606:4700:1000:1::5"},
+		"metadata-fixture.example.": {"169.254.169.254"},
+		"metadata-v6.example.":      {"fd00:ec2::254"},
+		"private.example.":          {"10.19.0.1"},
+	}
+	listener, err := net.Listen("tcp4", "1.1.1.1:443")
+	require.NoError(t, err)
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var message dnsmessage.Message
+		if err != nil || message.Unpack(body) != nil || len(message.Questions) != 1 || r.URL.Path != "/dns-query" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		message.Response = true
+		question := message.Questions[0]
+		ips, found := records[question.Name.String()]
+		if !found {
+			message.RCode = dnsmessage.RCodeNameError
+		}
+		for _, value := range ips {
+			ip := netip.MustParseAddr(value)
+			header := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET}
+			if ip.Is4() && question.Type == dnsmessage.TypeA {
+				message.Answers = append(message.Answers, dnsmessage.Resource{Header: header, Body: &dnsmessage.AResource{A: ip.As4()}})
+			}
+			if ip.Is6() && question.Type == dnsmessage.TypeAAAA {
+				message.Answers = append(message.Answers, dnsmessage.Resource{Header: header, Body: &dnsmessage.AAAAResource{AAAA: ip.As16()}})
+			}
+		}
+		body, err = message.Pack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(body)
+	})}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() {
+		_ = server.ServeTLS(listener, os.Getenv("SUPERPLANE_FIXTURE_CA"), os.Getenv("SUPERPLANE_FIXTURE_KEY"))
+	}()
 }

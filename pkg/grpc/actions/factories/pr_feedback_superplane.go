@@ -9,8 +9,20 @@ if [[ "$current" != "$REVIEW_SHA $PR_HEAD" || "$local_head" != "$REVIEW_SHA" ]];
   echo "The pull request no longer matches this review." >&2
   exit 1
 fi
-if git log -1 --format=%B | grep -Eq '^SuperPlane-Review-Batch: [0-9a-f]{64}$'; then
-  echo "A review fix cannot start another automatic fix." >&2
+# Factory checkouts can contain only the tip. Count the same first-parent
+# chain as the reviewer before accepting another automatic fix.
+shallow=$(git rev-parse --is-shallow-repository) || exit $?
+if [[ "$shallow" == true ]]; then
+  git fetch --quiet --no-tags --depth=10 origin "$REVIEW_SHA" || exit $?
+fi
+history=$(git log --first-parent -10 --format='%H %(trailers:key=SuperPlane-Review-Batch,valueonly,separator=%x2C)' "$REVIEW_SHA") || exit $?
+rounds=0
+while read -r commit batch; do
+  [[ "$batch" =~ ^[0-9a-f]{64}$ ]] || break
+  rounds=$((rounds + 1))
+done <<< "$history"
+if (( rounds >= 10 )); then
+  echo "This pull request reached the limit of 10 automatic fixes." >&2
   exit 1
 fi
 `
@@ -93,7 +105,7 @@ if [[ -n "${REVIEW_BATCH:-}" ]]; then
       | .[1][] | select(.findingID as $id | $results | index($id) != null)
       | "- [\(.findingID)](\(.url))"'); then
       if [[ -n "$open_findings" ]]; then
-        open_findings=$(printf '### Inline findings for maintainer review\n\n%s' "$open_findings")
+        open_findings=$(printf '### Open inline findings at publication\n\n%s' "$open_findings")
       fi
     else
       open_findings="SuperPlane could not list the open inline findings. Check the original review."

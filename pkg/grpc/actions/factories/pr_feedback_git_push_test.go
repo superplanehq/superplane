@@ -98,6 +98,8 @@ func TestSuperPlaneReviewFixPush(t *testing.T) {
 	}{
 		{name: "partial fix leaves same-file findings open", scenario: "partial", pushes: true},
 		{name: "retry cannot publish again", scenario: "retry", pushes: true},
+		{name: "follow-up after nine fixes", scenario: "ninth", pushes: true},
+		{name: "stop after ten fixes", scenario: "limit", fails: true},
 		{name: "failed push", scenario: "reject", fails: true},
 		{name: "stale before push", scenario: "stale", fails: true},
 		{name: "empty patch", scenario: "empty"},
@@ -119,8 +121,20 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bo
 		runGit(t, work, "commit", "-am", "seed two findings")
 		runGit(t, work, "push", "origin", "feedback")
 	}
-	head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	batch := strings.Repeat("a", 64)
+	if scenario == "ninth" || scenario == "limit" {
+		count := 9
+		if scenario == "limit" {
+			count++
+		}
+		for range count {
+			runGit(t, work, "commit", "--allow-empty", "-m", "fix: Address review", "-m", "SuperPlane-Review-Batch: "+batch)
+		}
+		runGit(t, work, "push", "origin", "feedback")
+		work = t.TempDir()
+		runGit(t, work, "clone", "--depth", "1", "--branch", "feedback", fileURL(remote), ".")
+	}
+	head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Repository: "acme/app", FixSuperPlaneReviews: true, PublishCheck: true})
 	runner := findSpecNode(t, canvas, prFeedbackReviewRunnerNodeID)
 	dir := t.TempDir()
@@ -197,6 +211,11 @@ esac
 		return err
 	}
 	require.NoError(t, run("Set Up DCO Signing", scenario))
+	if scenario == "limit" {
+		require.Error(t, run("Read SuperPlane review", scenario))
+		require.NoFileExists(t, filepath.Join(dir, "review-findings"))
+		return
+	}
 	require.NoError(t, run("Read SuperPlane review", scenario))
 	input, err := os.ReadFile(filepath.Join(dir, "review-findings"))
 	require.NoError(t, err)

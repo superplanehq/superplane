@@ -3,7 +3,8 @@ import { useEffect, useMemo } from "react";
 import { useWorkOrderEvents } from "@/hooks/useFactoryData";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
-import { FEATURE_FACTORY_STEP_ACTIONS } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_STEP_ACTIONS, FEATURE_FACTORY_TASK_LABELS } from "@/lib/experimentalFeatures";
+import { visibleTaskEvents } from "../../../lib/taskLabels";
 import { flattenWorkOrderEventsPages } from "../../../lib/workOrderEventsPagination";
 import type { ConsoleAutomation } from "./automationsViewModel";
 import { stepActionRows, type StepActionRow } from "./consoleStepActions";
@@ -21,6 +22,7 @@ export function useStepActions(
   const { data, hasNextPage, isFetchingNextPage, isError, fetchNextPage, refetch } = events;
   const { resolveUser } = useOrgUserLookup(organizationId);
   const enabled = has(FEATURE_FACTORY_STEP_ACTIONS);
+  const showLabels = has(FEATURE_FACTORY_TASK_LABELS);
 
   useEffect(() => {
     if (!enabled || isError || !hasNextPage || isFetchingNextPage) {
@@ -34,11 +36,11 @@ export function useStepActions(
       return [];
     }
     return stepActionRows(
-      flattenWorkOrderEventsPages(data?.pages),
+      visibleTaskEvents(flattenWorkOrderEventsPages(data?.pages), showLabels),
       automationRunIds(automation, phases),
       (userId) => resolveUser(userId)?.name,
     );
-  }, [automation, data?.pages, enabled, phases, resolveUser]);
+  }, [automation, data?.pages, enabled, phases, resolveUser, showLabels]);
 
   return {
     rows,

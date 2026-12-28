@@ -146,6 +146,14 @@ func TestCodexCheckpointStoresQuotaWithoutBlockingCredentials(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, checkpoint(staleToken, valid).Code)
 }
 
+func TestBusyCodexSubscriptionDoesNotExposeTheOtherTask(t *testing.T) {
+	taskID := uuid.New()
+	response := httptest.NewRecorder()
+	writeCodexSubscriptionError(response, fmt.Errorf("validate lease: %w", &models.CodexConnectionBusyError{TaskID: taskID}))
+	require.Equal(t, http.StatusConflict, response.Code)
+	assert.NotContains(t, response.Body.String(), taskID.String())
+}
+
 func TestCodexRunCheckpointDoesNotReplaceTheRefreshToken(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

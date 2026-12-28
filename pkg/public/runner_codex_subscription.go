@@ -550,7 +550,10 @@ func writeCodexSubscriptionError(w http.ResponseWriter, err error) {
 }
 
 func codexSubscriptionErrorResponse(err error) (string, int) {
+	var busy *models.CodexConnectionBusyError
 	switch {
+	case errors.As(err, &busy):
+		return "Another task is using the ChatGPT subscription", http.StatusConflict
 	case errors.Is(err, models.ErrCodexConnectionNotFound):
 		return "ChatGPT subscription connection not found", http.StatusNotFound
 	case errors.Is(err, models.ErrCodexConnectionStale):

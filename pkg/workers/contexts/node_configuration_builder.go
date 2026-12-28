@@ -1143,6 +1143,7 @@ func (b *NodeConfigurationBuilder) resolveOrderPayload(expression string) (any, 
 		"visual_evidence_enabled": false,
 	}
 
+	order.AddLabelsToPayload(payload)
 	if err := attachOrderSource(b.tx, order, payload); err != nil {
 		return nil, err
 	}

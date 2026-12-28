@@ -40,6 +40,8 @@ type HostedApp struct {
 	WebhookSecret string
 }
 
+var ErrHostedAppBindingNotFound = errors.New("global GitHub App binding not found")
+
 type HostedAppBinding struct {
 	App           HostedApp
 	Installation  *models.VCSProviderInstallation
@@ -77,6 +79,9 @@ func resolveHostedAppBinding(
 	listRepositories func(*gorm.DB, uuid.UUID) ([]models.VCSProviderRepository, error),
 ) (*HostedAppBinding, error) {
 	binding, err := models.FindVCSProviderIntegrationBinding(tx, ctx.ID())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("%w: %w", ErrHostedAppBindingNotFound, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to find global GitHub App binding: %w", err)
 	}

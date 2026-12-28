@@ -44,6 +44,7 @@ describe("CLI browser approval", () => {
     expect(approve).toBeDisabled();
     expect(screen.getByRole("link", { name: "SuperPlane home" }).getAttribute("href")).toBe("https://superplane.com");
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
+    expect(screen.queryByText(/renews automatically/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -60,6 +61,14 @@ describe("CLI browser approval", () => {
       account_id: "account-1",
       user_code: terminalCode,
     });
+  });
+
+  it("discloses the renewal deadline before approval", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...pendingApproval, renewable: true })));
+    renderApproval();
+
+    expect(await screen.findByText(/sign in again after 180 days without renewal/i)).toBeVisible();
+    expect(await approvalButton()).toBeDisabled();
   });
 
   it("links to the app when the sign-in request is already redeemed", async () => {

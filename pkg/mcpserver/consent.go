@@ -58,7 +58,7 @@ func EffectiveConsentScopes(ctx context.Context, auth authorization.PermissionCh
 	return scopes, nil
 }
 
-func ConsentCapabilities(scopes []string) []string {
+func ConsentCapabilities(scopes []string, labelsEnabled bool) []string {
 	var capabilities []string
 	if slices.Contains(scopes, scopeRead) {
 		capabilities = append(capabilities, "Read tasks in the selected workspaces.", "View organization members, including email addresses, if your role permits it.")
@@ -69,6 +69,9 @@ func ConsentCapabilities(scopes []string) []string {
 	}
 	if update {
 		capabilities = append(capabilities, "Update task assignments and send messages to task agents in the selected workspaces.")
+	}
+	if labelsEnabled && (create || update) {
+		capabilities = append(capabilities, "Create workspace labels and apply them to tasks.")
 	}
 	if create && update {
 		capabilities = append(capabilities, "Hand off tasks to start agents in the selected workspaces.")

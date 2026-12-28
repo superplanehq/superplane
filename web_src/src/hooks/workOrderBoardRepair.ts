@@ -12,7 +12,7 @@ import {
   type WorkOrdersPage,
   type WorkOrdersPageCursor,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { isNewerTimestamp } from "./workOrderListSummary";
+import { hasNewerTaskLabels, isNewerTimestamp } from "./workOrderListSummary";
 
 export type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined> & {
   countStale?: boolean;
@@ -131,9 +131,11 @@ export function reconciledBoardTotal(query: Query, data: BoardPages, repair: Boa
   const rows = new Set(flattenWorkOrdersPages(data.pages).map(({ id }) => id));
   const removed = new Set<string>();
   // A row in the same snapshot as the total was counted, even if replay removes it.
-  for (const { id, updatedAt } of countPage.orders) {
+  for (const row of countPage.orders) {
+    const { id, updatedAt } = row;
     const update = id && pending.updates.get(id);
-    if (!id || !update || rows.has(id) || !isNewerTimestamp(update.updatedAt, updatedAt)) continue;
+    if (!id || !update || rows.has(id)) continue;
+    if (!isNewerTimestamp(update.updatedAt, updatedAt) && !hasNewerTaskLabels(update, row)) continue;
     if (describedOrderBelongsOnPage(update, states, filters)) continue;
     removed.add(id);
   }

@@ -28,7 +28,7 @@ type Runtime struct {
 	BaseURL string
 }
 
-func Tools() []Tool {
+func Tools(labelsEnabled bool) []Tool {
 	tools := []Tool{
 		{
 			Name:        "list_workspaces",
@@ -40,12 +40,33 @@ func Tools() []Tool {
 			},
 		},
 		{
+			Name:        "list_task_labels",
+			Annotations: &ToolAnnotations{Title: "List task labels", ReadOnlyHint: true},
+			Description: "Search the workspace for reusable task labels by name. Returns up to 100 labels and the total match count.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"search": map[string]any{"type": "string"},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				"offset": map[string]any{"type": "integer", "minimum": 0},
+			}},
+		},
+		{
+			Name:        "update_task_labels",
+			Annotations: &ToolAnnotations{Title: "Update task labels", DestructiveHint: true},
+			Description: "Add or remove labels only when instructed. Reuse workspace names. Adding a new name creates it. Specify at least one name. Other labels stay on the task.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"task"}, "properties": map[string]any{
+				"task":   map[string]any{"type": "string", "description": "Task ID, number, or key."},
+				"add":    labelNamesSchema("Names to add."),
+				"remove": labelNamesSchema("Names to remove from this task."),
+			}},
+		},
+		{
 			Name:        "list_tasks",
 			Annotations: &ToolAnnotations{Title: "List tasks", ReadOnlyHint: true},
 			Description: "List tasks in the workspace by state, creator or owner, or source issue URL. Draft means Backlog, open means in progress, and closed means finished. The list excludes archived tasks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels": labelNamesSchema("Match any of these task label names."),
 					"states": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string", "enum": []string{"draft", "open", "closed"}},
@@ -149,6 +170,7 @@ func Tools() []Tool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels":      labelNamesSchema("Only classify tasks when instructed. Reuse workspace names. New names create labels."),
 					"title":       map[string]any{"type": "string", "description": "Short task title."},
 					"description": map[string]any{"type": "string", "description": "Task description in markdown."},
 				},
@@ -162,6 +184,7 @@ func Tools() []Tool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"labels":           labelNamesSchema("Only classify tasks when instructed. Reuse workspace names. New names create labels."),
 					"title":            map[string]any{"type": "string", "description": "Short task title."},
 					"description":      map[string]any{"type": "string", "description": "Task description in markdown."},
 					"plan":             map[string]any{"type": "string", "description": "Implementation plan stored as the task spec."},
@@ -201,7 +224,14 @@ func Tools() []Tool {
 			},
 		},
 	}
+	if !labelsEnabled {
+		tools = slices.DeleteFunc(tools, func(tool Tool) bool { return taskLabelTool(tool.Name) })
+	}
 	for i := range tools {
+		if !labelsEnabled {
+			properties, _ := tools[i].InputSchema["properties"].(map[string]any)
+			delete(properties, "labels")
+		}
 		// Older clients use annotations.title instead of the top-level title.
 		if tools[i].Annotations != nil {
 			tools[i].Title = tools[i].Annotations.Title
@@ -245,10 +275,17 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 		"action": name,
 		"object": "task",
 	})
+	if (taskLabelTool(name) || args["labels"] != nil) && !TaskLabelsEnabled(claims.OrgID) {
+		return ToolResult{}, ToolError("Not found")
+	}
 	switch name {
 	case "list_workspaces":
 		logging.AddRequestLogFields(ctx, log.Fields{"object": "workspace"})
 		return rt.listWorkspaces(ctx, claims, args)
+	case "list_task_labels":
+		return rt.listTaskLabels(ctx, claims, args)
+	case "update_task_labels":
+		return rt.updateTaskLabels(ctx, claims, args)
 	case "list_tasks":
 		return rt.listTasks(ctx, claims, args)
 	case "get_task":
@@ -334,6 +371,10 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 		return ToolResult{}, err
 	}
 	req.States = states
+	req.LabelNames, err = optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 
 	resp, err := factories.ListWorkOrders(toolContext(ctx, claims), claims.OrgID.String(), req)
 	if err != nil {
@@ -341,13 +382,14 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	type taskRow struct {
-		ID        string        `json:"id"`
-		Key       string        `json:"key"`
-		Title     string        `json:"title"`
-		State     string        `json:"state"`
-		Assignees []assigneeRef `json:"assignees"`
-		SourceURL string        `json:"source_url"`
-		URL       string        `json:"url"`
+		Labels    []*pb.TaskLabel `json:"labels,omitzero"`
+		ID        string          `json:"id"`
+		Key       string          `json:"key"`
+		Title     string          `json:"title"`
+		State     string          `json:"state"`
+		Assignees []assigneeRef   `json:"assignees"`
+		SourceURL string          `json:"source_url"`
+		URL       string          `json:"url"`
 	}
 	rows := make([]taskRow, 0, len(resp.GetOrders()))
 	for _, order := range resp.GetOrders() {
@@ -356,6 +398,7 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 			sourceURL = origin.GetUrl()
 		}
 		rows = append(rows, taskRow{
+			Labels:    order.GetLabels(),
 			ID:        order.GetId(),
 			Key:       order.GetKey(),
 			Title:     order.GetTitle(),
@@ -394,7 +437,7 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 		"object":    "task",
 		"object_id": order.GetId(),
 	})
-	return TextResult(mustJSON(map[string]any{
+	payload := map[string]any{
 		"id":          order.GetId(),
 		"key":         order.GetKey(),
 		"title":       order.GetTitle(),
@@ -402,7 +445,11 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 		"state":       protoStateName(order.GetState()),
 		"assignees":   assigneeRefs(order.GetAssignees()),
 		"url":         links.url(order.GetNumber()),
-	})), nil
+	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
+	}
+	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
@@ -526,8 +573,13 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 	if err != nil {
 		return ToolResult{}, err
 	}
+	labels, err := optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 	description, _ := args["description"].(string)
 	resp, err := factories.CreateWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.CreateWorkOrderRequest{
+		Labels:      labels,
 		FactoryId:   factory.ID.String(),
 		Title:       title,
 		Description: strings.TrimSpace(description),
@@ -541,13 +593,17 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 		"object":    "task",
 		"object_id": order.GetId(),
 	})
-	return TextResult(mustJSON(map[string]any{
+	payload := map[string]any{
 		"id":    order.GetId(),
 		"key":   order.GetKey(),
 		"title": order.GetTitle(),
 		"state": protoStateName(order.GetState()),
 		"url":   links.url(order.GetNumber()),
-	})), nil
+	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
+	}
+	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
@@ -573,16 +629,24 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 	if err != nil {
 		return ToolResult{}, err
 	}
+	labels, err := optionalStringListArg(args, "labels")
+	if err != nil {
+		return ToolResult{}, err
+	}
 	description, _ := args["description"].(string)
 	pullRequestURL, _ := args["pull_request_url"].(string)
 	pullRequestURLs, err := optionalStringListArg(args, "pull_request_urls")
 	if err != nil {
 		return ToolResult{}, err
 	}
+	for i, url := range pullRequestURLs {
+		pullRequestURLs[i] = strings.TrimSpace(url)
+	}
 	line, _ := args["line"].(string)
 
 	clientName := ClientDisplayName(database.DB(ctx), claims.ClientID)
 	result, err := factories.HandOffWorkOrder(toolContext(ctx, claims), rt.Intake, claims.OrgID.String(), factories.HandOffWorkOrderRequest{
+		Labels:          labels,
 		FactoryID:       factory.ID.String(),
 		Title:           title,
 		Description:     strings.TrimSpace(description),
@@ -623,6 +687,9 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 	}
 	if len(result.PullRequestURLs) > 0 {
 		payload["pull_request_urls"] = result.PullRequestURLs
+	}
+	if order.Labels != nil {
+		payload["labels"] = order.Labels
 	}
 	return TextResult(mustJSON(payload)), nil
 }
@@ -786,7 +853,7 @@ func optionalStringListArg(args map[string]any, name string) ([]string, error) {
 		if !ok {
 			return nil, ToolError(name + " must be a list of text values.")
 		}
-		values = append(values, strings.TrimSpace(value))
+		values = append(values, value)
 	}
 	return values, nil
 }

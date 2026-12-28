@@ -2,14 +2,18 @@ package grpc
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -88,15 +92,32 @@ func catalogAction(ctx context.Context, action core.Action, example *structpb.St
 }
 
 func catalogActionFields(ctx context.Context, action core.Action) ([]configuration.Field, error) {
-	if action.Name() != claude.ComponentName {
+	if action.Name() != claude.ComponentName && action.Name() != factory.ComponentName {
 		return action.Configuration(), nil
 	}
-	org, ok := authentication.GetOrganizationIdFromMetadata(ctx)
-	if !ok {
-		return claude.ConfigurationWithSubscription(false), nil
+	org, scoped := authentication.GetOrganizationIdFromMetadata(ctx)
+	var orgID uuid.UUID
+	if scoped {
+		var err error
+		orgID, err = uuid.Parse(org)
+		if err != nil {
+			return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
+		}
 	}
-	if _, err := uuid.Parse(org); err != nil {
-		return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
+	if action.Name() == claude.ComponentName {
+		return claude.ConfigurationWithSubscription(scoped), nil
 	}
-	return claude.ConfigurationWithSubscription(true), nil
+
+	fields := action.Configuration()
+	if scoped {
+		enabled, err := models.HasExperimentalFeature(orgID, features.FeatureFactoryTaskLabels)
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to check task labels")
+		}
+		if enabled {
+			return fields, nil
+		}
+	}
+
+	return slices.DeleteFunc(fields, func(field configuration.Field) bool { return field.Name == "labels" }), nil
 }

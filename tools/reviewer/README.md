@@ -54,8 +54,7 @@ API charges.
 The automation reviews the current head against its merge base. The GitHub
 App submits a review for each pull request, head, and base. The review records
 all open P0–P2 findings, even when there are no new inline comments. A retry
-of that comparison restores the task scores from the submitted review. It
-does not run the model or submit another review.
+of the same comparison reuses the submitted review and skips the model.
 
 Both [SuperPlane](../../.superplane/super.yml) and
 [Codex](../../.superplane/codex.yml) keep Address PR feedback enabled.
@@ -63,9 +62,24 @@ The GitHub App must have pull request write access to publish findings.
 The automation does not use GitHub commit statuses. The feedback trigger
 authenticates the review author and binds the batch to its head. The fixer
 checks the findings and pushes at most one signed-off fix commit per batch.
-Forks and review fix commits receive review feedback without starting
-another fix. The fix summary links to open inline findings. Maintainers
-verify the fixes and resolve the threads.
+New P0–P2 findings can start another fix on the same pull request.
+After 10 consecutive automatic fixes, RoboRev still reports findings.
+A commit without the review batch trailer resets the limit. Forks and
+reviews with only repeated findings do not start automatic fixes.
+
+RoboRev checks open threads from the current series of automatic fixes.
+Each eligible batch gets a share of the patch space. RoboRev must use an
+`L` citation from the finding's fix batch and explain how it fixes the
+problem. The cited line can be in another file. Later reviews can cite
+that line if it survives subsequent fixes, even if its line number changes.
+
+The automation checks the latest pull request and thread before it
+resolves a finding. It leaves human comments, threads with replies,
+and uncertain findings open. A clean review alone does not resolve a
+thread.
+
+Update the Address PR feedback built-in before you sync the new review
+automation. Older versions reject all fixes after the first round.
 
 Run a manual review in a test factory before syncing production
 configuration. Confirm the configured agent can use its selected
