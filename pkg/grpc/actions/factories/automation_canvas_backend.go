@@ -70,6 +70,30 @@ func (b CanvasAutomationBackend) Apply(
 	return b.apply(ctx, tx, placement, actor, id, previous, source, nil)
 }
 
+// Workspace sync and the YAML editor can both enable a publisher.
+// A source installed by workspace sync has a different ID from its canvas.
+func checkReviewPublisher(tx *gorm.DB, source *automationspec.Document, organizationID, factoryID uuid.UUID, live *models.CanvasVersion) error {
+	if !source.PublishReviewCheck {
+		return nil
+	}
+	factory, err := models.LockAutomationFactory(tx, organizationID, factoryID)
+	if err != nil {
+		return err
+	}
+	var current uuid.UUID
+	if live != nil {
+		current = live.WorkflowID
+	}
+	exists, err := factory.HasOtherVerifyNode(tx, current, reviewCheckNodeID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return source.Diagnostic("publish_review_check", "Another automation already publishes the code review check in this workspace.")
+	}
+	return nil
+}
+
 func (b CanvasAutomationBackend) apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
@@ -84,6 +108,9 @@ func (b CanvasAutomationBackend) apply(
 		}
 	}
 
+	if err := checkReviewPublisher(tx, source, placement.OrganizationID, placement.FactoryID, live); err != nil {
+		return automations.Artifact{}, nil, err
+	}
 	nodes, edges, err := b.compile(tx, placement, source, live, actor, resolvedInputs)
 	if err != nil {
 		return automations.Artifact{}, nil, err
@@ -225,7 +252,7 @@ func (b CanvasAutomationBackend) compile(
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
 	_, boardManual := settings.boardManualTrigger()
-	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
+	if !settings.PublishReviewCheck && legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
@@ -477,8 +504,9 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		EnableReviewer:    source.Agent != nil && source.Agent.EnableReviewer,
-		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
+		PublishReviewCheck: source.PublishReviewCheck,
+		EnableReviewer:     source.Agent != nil && source.Agent.EnableReviewer,
+		SkipSetupCommands:  skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }
 

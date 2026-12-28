@@ -213,6 +213,17 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to encode review comments: %w", err)
 	}
 	data["review_comments"] = commentMaps
+	// Give the prompt and the reply publisher the same initiating request.
+	delete(data, "review_comment")
+	if strings.HasPrefix(config.ContentFilter, "@") && !mentionMatches(config.ContentFilter, body) {
+		login := authorLogin(eventType, data)
+		for i, comment := range comments {
+			if comment.GetUser().GetLogin() == login && mentionMatches(config.ContentFilter, comment.GetBody()) {
+				data["review_comment"] = commentMaps[i]
+				break
+			}
+		}
+	}
 
 	if err := ctx.Events.Emit("github.prReview", data); err != nil {
 		ctx.Logger.Errorf("Failed to emit event: %v", err)
