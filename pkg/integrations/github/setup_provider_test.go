@@ -703,15 +703,6 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 		require.Nil(t, next)
 		assert.Contains(t, capCtx.EnabledCapabilities, "github.runWorkflow")
 	})
-
-	t.Run("setup app step submit is a no-op", func(t *testing.T) {
-		next, err := g.OnStepSubmit(core.SetupStepContext{
-			Step:   core.StepInfo{Name: SetupStepCreateApp},
-			Logger: log,
-		})
-		require.NoError(t, err)
-		require.Nil(t, next)
-	})
 }
 
 func Test__GitHub__SetupProvider__OnStepRevert(t *testing.T) {

@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { peekIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 
@@ -10,6 +10,7 @@ import { useFirstRunGitHubEnterprise } from "./useFirstRunGitHubEnterprise";
 const createMutate = vi.hoisted(() => vi.fn());
 const nextStepMutate = vi.hoisted(() => vi.fn());
 const openRedirectPrompt = vi.hoisted(() => vi.fn());
+const refetchIntegration = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => ({ data: [] as Array<{ metadata?: { id?: string; name?: string } }> }));
 const described = vi.hoisted(
   () =>
@@ -27,7 +28,7 @@ vi.mock("@/hooks/useIntegrations", () => ({
   useCreateIntegration: () => ({ mutateAsync: createMutate }),
   useConnectedIntegrations: () => connected,
   useNextIntegrationSetupStep: () => ({ mutateAsync: nextStepMutate }),
-  useIntegration: () => described,
+  useIntegration: () => ({ ...described, refetch: refetchIntegration }),
 }));
 
 vi.mock("@/lib/integrations", () => ({
@@ -40,6 +41,10 @@ const LEGACY_INTEGRATIONS = "/org-1/settings/integrations/";
 const CREATE_APP_STEP = {
   name: "createApp",
   redirectPrompt: { url: "https://acme.ghe.com/organizations/acme/settings/apps/new" },
+};
+const INSTALL_APP_STEP = {
+  name: "installApp",
+  redirectPrompt: { url: "https://acme.ghe.com/github-apps/superplane/installations/new?state=install-state" },
 };
 
 function CurrentPath() {
@@ -63,7 +68,7 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
       <button type="button" onClick={() => void submitOwner("acme", RETURN_TO)}>
         submit owner
       </button>
-      <button type="button" onClick={() => resume(RETURN_TO)}>
+      <button type="button" onClick={() => void resume(RETURN_TO)}>
         resume
       </button>
     </>
@@ -83,13 +88,30 @@ function renderEnterprise(integrationId?: string, host = "acme.ghe.com") {
 
 describe("useFirstRunGitHubEnterprise", () => {
   beforeEach(() => {
+    vi.spyOn(window, "open").mockReturnValue(null);
     sessionStorage.clear();
     window.localStorage.clear();
     createMutate.mockReset();
     nextStepMutate.mockReset();
     openRedirectPrompt.mockReset();
+    refetchIntegration.mockReset();
+    refetchIntegration.mockImplementation(async () => ({ data: described.data }));
     connected.data = [];
     described.data = null;
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("opens the installation link when onboarding still shows the creation step", async () => {
+    const user = userEvent.setup();
+    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    refetchIntegration.mockResolvedValue({ data: { status: { setupState: { currentStep: INSTALL_APP_STEP } } } });
+    renderEnterprise("int-ghe");
+
+    await user.click(screen.getByRole("button", { name: "resume" }));
+
+    expect(openRedirectPrompt).toHaveBeenCalledTimes(1);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(INSTALL_APP_STEP, null);
   });
 
   it("creates the connection and stays on onboarding", async () => {
@@ -130,14 +152,15 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
 
-  it("reopens GitHub from a pending App create step", async () => {
+  it.each([CREATE_APP_STEP, INSTALL_APP_STEP])("opens the saved GitHub prompt for $name", async (step) => {
     const user = userEvent.setup();
-    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    described.data = { status: { setupState: { currentStep: step } } };
     renderEnterprise("int-ghe");
 
     await user.click(screen.getByRole("button", { name: "resume" }));
 
-    expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(step, null);
+    expect(nextStepMutate).not.toHaveBeenCalled();
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });

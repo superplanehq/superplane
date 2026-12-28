@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -7,18 +7,22 @@ import type {
   IntegrationSetupState,
 } from "./useIntegrationSetupController";
 import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
+import { organizationsDescribeIntegration } from "@/api-client/sdk.gen";
+import { openRedirectPrompt, openSetupTab } from "@/lib/integrations";
 import { showErrorToast } from "@/lib/toast";
-import { getGroupToggleState } from "./lib";
+import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
+import { getCurrentSetupStep, getGroupToggleState } from "./lib";
 import type { IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
+  organizationId: string;
   route: IntegrationSetupRoute;
   state: IntegrationSetupState;
   progress: IntegrationSetupProgress;
   mutations: IntegrationSetupMutations;
 }
 
-export function useIntegrationSetupActions({ route, state, progress, mutations }: SetupActionsParams) {
+export function useIntegrationSetupActions({ organizationId, route, state, progress, mutations }: SetupActionsParams) {
   const handleCreateIntegration = useCreateIntegrationHandler({ route, state, mutations });
   const capabilityToggles = useCapabilitySelectionActions({
     createMutation: mutations.createMutation,
@@ -28,6 +32,7 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
   });
   const handleStepInputChange = useStepInputChange(state.setStepInputs);
   const handleSubmitCurrentStep = useSubmitCurrentStepAction({ state, progress, mutations });
+  const redirect = useSetupRedirect(organizationId, route.integrationName, state, progress.currentStep);
   const handleRevertCurrentStep = useRevertCurrentStepAction({ state, progress, mutations });
   const handleDiscardIntegration = useDiscardIntegrationAction({ route, state, mutations });
   const handleSetupStepBack = useSetupStepBackAction({
@@ -42,8 +47,47 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
     handleSubmitCurrentStep,
     handleDiscardIntegration,
     handleSetupStepBack,
+    ...redirect,
     ...capabilityToggles,
   };
+}
+
+function useSetupRedirect(
+  organizationId: string,
+  integrationName: string,
+  state: IntegrationSetupState,
+  currentStep: IntegrationSetupProgress["currentStep"],
+) {
+  const [isOpeningRedirect, setIsOpeningRedirect] = useState(false);
+  const handleOpenRedirect = async () => {
+    const integrationId = state.createdIntegration?.metadata?.id;
+    if (integrationName !== "github" || !integrationId) {
+      openRedirectPrompt(currentStep);
+      return;
+    }
+
+    const tab = openSetupTab();
+    let opened = false;
+    setIsOpeningRedirect(true);
+    try {
+      const response = await organizationsDescribeIntegration(
+        withOrganizationHeader({ organizationId, path: { id: organizationId, integrationId }, throwOnError: true }),
+      );
+      const refreshed = response.data?.integration;
+      if (!refreshed) throw new Error("Missing GitHub integration");
+      state.setCreatedIntegration(refreshed);
+      const step = getCurrentSetupStep(refreshed);
+      if (step?.type !== "REDIRECT_PROMPT" || !step.redirectPrompt?.url) return;
+      openRedirectPrompt(step, tab);
+      opened = true;
+    } catch {
+      showErrorToast("Could not load GitHub setup. Try again.");
+    } finally {
+      if (!opened) tab?.close();
+      setIsOpeningRedirect(false);
+    }
+  };
+  return { handleOpenRedirect, isOpeningRedirect };
 }
 
 interface CreateIntegrationHandlerParams {

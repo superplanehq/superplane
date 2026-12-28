@@ -60,6 +60,9 @@ func NextIntegrationSetupStep(
 	if setupState.CurrentStep == nil {
 		return nil, grpcerrors.InvalidArgument(nil, "current step is not set, cannot submit")
 	}
+	if setupState.CurrentStep.Type == core.SetupStepTypeRedirectPrompt {
+		return nil, grpcerrors.InvalidArgument(nil, "Open the setup link to continue.")
+	}
 
 	//
 	// If we submitting a "done" step, we just clear the setup state and return.

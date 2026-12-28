@@ -249,5 +249,6 @@ type Capability struct {
  * from outside the setup flow (e.g. from an HTTP request handler).
  */
 type IntegrationSetupContext interface {
-	SetStep(step SetupStep) error
+	// ReplaceStep starts a new setup flow and discards previous steps.
+	ReplaceStep(step SetupStep)
 }
