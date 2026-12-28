@@ -468,6 +468,19 @@ func (a *Integration) CreateSyncRequest(tx *gorm.DB, runAt *time.Time) error {
 	}).Error
 }
 
+func (a *Integration) CreateLinearWorkspaceSyncRequest(tx *gorm.DB, runAt time.Time) error {
+	return tx.Create(&IntegrationRequest{
+		ID:                uuid.New(),
+		AppInstallationID: a.ID,
+		State:             IntegrationRequestStatePending,
+		Type:              IntegrationRequestTypeLinearWorkspaceSync,
+		RunAt:             runAt,
+		Spec: datatypes.NewJSONType(IntegrationRequestSpec{
+			LinearWorkspaceVersion: a.UpdatedAt,
+		}),
+	}).Error
+}
+
 func (a *Integration) CreateActionRequest(tx *gorm.DB, actionName string, parameters any, runAt *time.Time) error {
 	now := time.Now()
 	return tx.Create(&IntegrationRequest{

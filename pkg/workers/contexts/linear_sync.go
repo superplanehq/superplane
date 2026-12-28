@@ -3,6 +3,7 @@ package contexts
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -11,10 +12,12 @@ import (
 	"gorm.io/gorm"
 )
 
+const linearWorkspaceRetryDelay = time.Minute
+
 type linearSyncProvider interface {
 	PrepareSync(core.SyncContext) (bool, error)
 	LoadWorkspaceMetadata(core.HTTPContext, core.IntegrationContext) error
-	FinishSync(core.SyncContext, error) error
+	FinishSync(core.SyncContext) error
 }
 
 // PrepareLinearSync runs under the integration lock. It reports whether to
@@ -33,9 +36,9 @@ func PrepareLinearSync(provider core.Integration, instance *models.Integration, 
 	return connected, nil
 }
 
-// FinishLinearSync loads the workspace outside a transaction. Recheck the
-// version under lock before applying metadata or changing webhook delivery.
-func FinishLinearSync(db *gorm.DB, r *registry.Registry, encryptor crypto.Encryptor, snapshot *models.Integration, ctx core.SyncContext) (*models.Integration, error) {
+// FinishLinearSync loads the workspace outside a transaction and checks the
+// version under lock before saving results or scheduling a workspace retry.
+func FinishLinearSync(db *gorm.DB, r *registry.Registry, encryptor crypto.Encryptor, snapshot *models.Integration, ctx core.SyncContext, retry *models.IntegrationRequest) (*models.Integration, error) {
 	provider, err := r.GetIntegration(snapshot.AppName)
 	if err != nil {
 		return nil, err
@@ -50,12 +53,26 @@ func FinishLinearSync(db *gorm.DB, r *registry.Registry, encryptor crypto.Encryp
 	current := snapshot
 	err = db.Transaction(func(tx *gorm.DB) error {
 		latest, err := models.LockActiveIntegration(tx, snapshot.OrganizationID, snapshot.ID)
+		if retry != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			return retry.Complete(tx)
+		}
 		if err != nil {
 			return err
 		}
 		current = latest
 		if !latest.UpdatedAt.Equal(*snapshot.UpdatedAt) {
+			if retry != nil {
+				return retry.Complete(tx)
+			}
 			return nil
+		}
+		if lookupErr != nil {
+			ctx.Logger.WithError(lookupErr).Warn("Linear workspace lookup failed; retrying")
+			runAt := time.Now().Add(linearWorkspaceRetryDelay)
+			if retry != nil {
+				return retry.Reschedule(tx, runAt)
+			}
+			return current.CreateLinearWorkspaceSyncRequest(tx, runAt)
 		}
 
 		current.Metadata = snapshot.Metadata
@@ -63,11 +80,14 @@ func FinishLinearSync(db *gorm.DB, r *registry.Registry, encryptor crypto.Encryp
 		ctx.HTTP = r.HTTPContextInTransaction(tx)
 		ctx.Configuration = current.Configuration.Data()
 		ctx.Integration = NewIntegrationContext(tx, nil, current, encryptor, r, nil)
-		if err := finishLinearSync(linear, ctx, lookupErr); err != nil {
+		if err := finishLinearSync(linear, ctx); err != nil {
 			markLinearSyncError(current, err)
 		}
 		_, err = current.UpdateCallbackState(tx)
-		return err
+		if err != nil || retry == nil {
+			return err
+		}
+		return retry.Complete(tx)
 	})
 	return current, err
 }
@@ -87,9 +107,9 @@ func loadLinearSyncWorkspace(provider linearSyncProvider, http core.HTTPContext,
 	return provider.LoadWorkspaceMetadata(http, integration)
 }
 
-func finishLinearSync(provider linearSyncProvider, ctx core.SyncContext, lookupErr error) (err error) {
+func finishLinearSync(provider linearSyncProvider, ctx core.SyncContext) (err error) {
 	defer recoverLinearSyncPanic(&err)
-	return provider.FinishSync(ctx, lookupErr)
+	return provider.FinishSync(ctx)
 }
 
 func recoverLinearSyncPanic(err *error) {

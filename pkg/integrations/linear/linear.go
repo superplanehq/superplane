@@ -197,7 +197,11 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 	if err != nil || !connected {
 		return err
 	}
-	return l.FinishSync(ctx, l.LoadWorkspaceMetadata(ctx.HTTP, ctx.Integration))
+	if err := l.LoadWorkspaceMetadata(ctx.HTTP, ctx.Integration); err != nil {
+		ctx.Integration.Error(err.Error())
+		return nil
+	}
+	return l.FinishSync(ctx)
 }
 
 // PrepareSync updates authorization and credentials. Commit its writes before loading the workspace.
@@ -237,13 +241,8 @@ func (l *Linear) PrepareSync(ctx core.SyncContext) (bool, error) {
 	return true, nil
 }
 
-// FinishSync applies the workspace lookup result and reconciles webhook delivery.
-func (l *Linear) FinishSync(ctx core.SyncContext, lookupErr error) error {
-	if lookupErr != nil {
-		ctx.Integration.Error(lookupErr.Error())
-		return nil
-	}
-
+// FinishSync reconciles webhook delivery after a successful workspace lookup.
+func (l *Linear) FinishSync(ctx core.SyncContext) error {
 	if err := l.reconcileWebhookDelivery(ctx); err != nil {
 		if errors.Is(err, errNeedsAdminAuthorization) {
 			return nil

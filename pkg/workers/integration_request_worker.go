@@ -130,7 +130,7 @@ func (w *IntegrationRequestWorker) claimRequest(request models.IntegrationReques
 
 func (w *IntegrationRequestWorker) processRequest(request *models.IntegrationRequest) error {
 	switch request.Type {
-	case models.IntegrationRequestTypeSync:
+	case models.IntegrationRequestTypeSync, models.IntegrationRequestTypeLinearWorkspaceSync:
 		return w.syncIntegration(request)
 	case models.IntegrationRequestTypeInvokeAction:
 		return w.invokeIntegrationAction(request)
@@ -143,6 +143,9 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	db := database.Conn()
 
 	instance, err := models.FindUnscopedIntegrationInTransaction(db, request.AppInstallationID)
+	if request.Type == models.IntegrationRequestTypeLinearWorkspaceSync && errors.Is(err, gorm.ErrRecordNotFound) {
+		return request.Complete(db)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to find integration: %v", err)
 	}
@@ -159,16 +162,24 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 }
 
 func (w *IntegrationRequestWorker) syncLinearIntegration(db *gorm.DB, instance *models.Integration, request *models.IntegrationRequest) error {
-	provider, err := w.registry.GetIntegration(instance.AppName)
-	if err != nil {
-		return err
-	}
 	ctx := core.SyncContext{
 		Context:         context.Background(),
 		BaseURL:         w.baseURL,
 		WebhooksBaseURL: w.webhooksBaseURL,
 		OrganizationID:  instance.OrganizationID.String(),
 		Logger:          logging.ForIntegration(*instance),
+	}
+	if request.Type == models.IntegrationRequestTypeLinearWorkspaceSync {
+		version := request.Spec.Data().LinearWorkspaceVersion
+		if version == nil || instance.UpdatedAt == nil || !version.Equal(*instance.UpdatedAt) {
+			return request.Complete(db)
+		}
+		_, err := contexts.FinishLinearSync(db, w.registry, w.encryptor, instance, ctx, request)
+		return err
+	}
+	provider, err := w.registry.GetIntegration(instance.AppName)
+	if err != nil {
+		return err
 	}
 	var snapshot *models.Integration
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -199,7 +210,7 @@ func (w *IntegrationRequestWorker) syncLinearIntegration(db *gorm.DB, instance *
 	if err != nil || snapshot == nil {
 		return err
 	}
-	_, err = contexts.FinishLinearSync(db, w.registry, w.encryptor, snapshot, ctx)
+	_, err = contexts.FinishLinearSync(db, w.registry, w.encryptor, snapshot, ctx, nil)
 	return err
 }
 

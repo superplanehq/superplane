@@ -278,6 +278,60 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			}
 			require.Equal(t, map[string]string{"accessToken": "dummy-access", "refreshToken": "dummy-refresh"}, storedTokens())
 
+			if !t.Run("workspace retries preserve connection and refresh schedule", func(t *testing.T) {
+				process := func(req *models.IntegrationRequest) {
+					require.NoError(t, db.Model(req).Update("run_at", due).Error)
+					require.NoError(t, worker.LockAndProcessRequest(*req))
+				}
+				pendingRequests := func() []models.IntegrationRequest {
+					var pending []models.IntegrationRequest
+					require.NoError(t, db.Where("app_installation_id = ? AND state = ?", id, models.IntegrationRequestStatePending).
+						Order("run_at").Find(&pending).Error)
+					return pending
+				}
+				before := load()
+				initial := pendingRequests()
+				require.Len(t, initial, 1)
+				require.WithinDuration(t, time.Now(), initial[0].RunAt, 2*time.Minute)
+				provider.beforeWorkspaceLookup = func() error { return context.DeadlineExceeded }
+				process(&initial[0])
+				after := pendingRequests()
+				require.Len(t, after, 2, "workspace retry must not replace the token refresh")
+				require.Greater(t, time.Until(after[1].RunAt), time.Hour)
+				refresh := after[1]
+				failed := load()
+				require.Equal(t, before.State, failed.State)
+				require.Equal(t, before.Metadata.Data()["organizationId"], failed.Metadata.Data()["organizationId"])
+				require.WithinDuration(t, time.Now().Add(time.Minute), after[0].RunAt, time.Minute)
+				provider.beforeWorkspaceLookup = func() error { return context.DeadlineExceeded }
+				process(&after[0])
+				after = pendingRequests()
+				require.Len(t, after, 2, "a second failed lookup must stay retryable")
+				require.Equal(t, before.State, load().State)
+				require.WithinDuration(t, time.Now().Add(time.Minute), after[0].RunAt, time.Minute)
+				process(&after[0])
+				require.Equal(t, models.IntegrationStateReady, load().State)
+				require.Equal(t, "dummy-workspace", load().Metadata.Data()["organizationId"])
+				require.Equal(t, map[string]string{"accessToken": "dummy-access", "refreshToken": "dummy-refresh"}, storedTokens())
+				require.Zero(t, provider.refreshes)
+				remaining := pendingRequests()
+				require.Len(t, remaining, 1)
+				require.Equal(t, refresh.ID, remaining[0].ID)
+				require.Equal(t, refresh.RunAt, remaining[0].RunAt)
+
+				provider.beforeWorkspaceLookup = func() error { return context.DeadlineExceeded }
+				process(&remaining[0])
+				queued := pendingRequests()
+				require.Len(t, queued, 2)
+				updated := request(http.MethodPatch, detail, writerCookie, `{}`)
+				require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+				callsBeforeStaleRetry := provider.calls.Load()
+				process(&queued[0])
+				require.Equal(t, callsBeforeStaleRetry, provider.calls.Load(), "a newer sync supersedes the retry")
+				require.Len(t, pendingRequests(), 1)
+			}) {
+				return
+			}
 			webhook := models.Webhook{
 				ID:                uuid.New(),
 				State:             models.WebhookStateReady,
@@ -289,7 +343,6 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 			require.NoError(t, db.Create(&webhook).Error)
 			resync, err = models.FindPendingRequestForIntegration(db, id)
 			require.NoError(t, err)
-			require.WithinDuration(t, time.Now(), resync.RunAt, 2*time.Minute)
 			require.NoError(t, db.Model(resync).Update("run_at", due).Error)
 			expectCommittedRefresh := func(generation int, afterLookupStarts func()) {
 				current := load()
@@ -313,10 +366,11 @@ func TestLinearOAuthRequiresInitiatingBrowserAndCurrentPermission(t *testing.T) 
 					return nil
 				}
 			}
+			callsBeforeRefresh := provider.calls.Load()
 			expectCommittedRefresh(1, nil)
 			require.NoError(t, worker.LockAndProcessRequest(*resync))
 			require.Nil(t, provider.beforeWorkspaceLookup)
-			require.Equal(t, callbackCalls+3, provider.calls.Load())
+			require.Equal(t, callsBeforeRefresh+3, provider.calls.Load())
 			require.Equal(t, models.IntegrationStateReady, load().State)
 			require.Equal(t, "dummy-workspace", load().Metadata.Data()["organizationId"])
 			updatedWebhook, err := models.FindWebhookInTransaction(db, webhook.ID)
@@ -360,9 +414,9 @@ func (l *offlineLinearOAuth) PrepareSync(ctx core.SyncContext) (bool, error) {
 	return l.Linear.PrepareSync(ctx)
 }
 
-func (l *offlineLinearOAuth) FinishSync(ctx core.SyncContext, lookupErr error) error {
+func (l *offlineLinearOAuth) FinishSync(ctx core.SyncContext) error {
 	ctx.HTTP = l
-	return l.Linear.FinishSync(ctx, lookupErr)
+	return l.Linear.FinishSync(ctx)
 }
 
 func (l *offlineLinearOAuth) HandleRequest(ctx core.HTTPRequestContext) {

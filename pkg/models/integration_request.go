@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	IntegrationRequestTypeSync         = "sync"
-	IntegrationRequestTypeInvokeAction = "invoke-action"
+	IntegrationRequestTypeSync                = "sync"
+	IntegrationRequestTypeInvokeAction        = "invoke-action"
+	IntegrationRequestTypeLinearWorkspaceSync = "linear-workspace-sync"
 
 	IntegrationRequestStatePending   = "pending"
 	IntegrationRequestStateCompleted = "completed"
@@ -35,9 +36,10 @@ func (r *IntegrationRequest) TableName() string {
 }
 
 type IntegrationRequestSpec struct {
-	InvokeAction *IntegrationInvokeAction `json:"invoke_action,omitempty"`
-	Attempts     int                      `json:"attempts,omitempty"`
-	LastError    string                   `json:"last_error,omitempty"`
+	InvokeAction           *IntegrationInvokeAction `json:"invoke_action,omitempty"`
+	Attempts               int                      `json:"attempts,omitempty"`
+	LastError              string                   `json:"last_error,omitempty"`
+	LinearWorkspaceVersion *time.Time               `json:"linear_workspace_version,omitempty"`
 }
 
 // Retry preserves the lease fence so an expired owner cannot change a successor.
@@ -52,6 +54,12 @@ func (r *IntegrationRequest) Retry(tx *gorm.DB, cause error) error {
 	delay := min(time.Second*time.Duration(1<<min(spec.Attempts, 8)), time.Minute)
 	return tx.Model(r).Where("state = ? AND run_at = ?", IntegrationRequestStatePending, r.RunAt).
 		Updates(map[string]any{"state": state, "spec": datatypes.NewJSONType(spec), "run_at": time.Now().Add(delay), "updated_at": time.Now()}).Error
+}
+
+// Reschedule releases the lease without limiting the number of attempts.
+func (r *IntegrationRequest) Reschedule(tx *gorm.DB, runAt time.Time) error {
+	return tx.Model(r).Where("state = ? AND run_at = ?", IntegrationRequestStatePending, r.RunAt).
+		Update("run_at", runAt).Error
 }
 
 type IntegrationInvokeAction struct {
@@ -112,11 +120,13 @@ func ListIntegrationRequests(tx *gorm.DB, integrationNames []string) ([]Integrat
 	return requests, nil
 }
 
+// FindPendingRequestForIntegration finds the next regular sync, excluding workspace retries and actions.
 func FindPendingRequestForIntegration(tx *gorm.DB, installationID uuid.UUID) (*IntegrationRequest, error) {
 	var request IntegrationRequest
 
 	err := tx.
 		Where("app_installation_id = ?", installationID).
+		Where("type = ?", IntegrationRequestTypeSync).
 		Where("state = ?", IntegrationRequestStatePending).
 		First(&request).
 		Error

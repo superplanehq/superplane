@@ -93,7 +93,7 @@ func updateLinearIntegration(db *gorm.DB, registry *registry.Registry, instance 
 	if err != nil || snapshot == nil {
 		return instance, err
 	}
-	instance, err = contexts.FinishLinearSync(db, registry, registry.Encryptor, snapshot, ctx)
+	instance, err = contexts.FinishLinearSync(db, registry, registry.Encryptor, snapshot, ctx, nil)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to save integration sync result")
 	}
