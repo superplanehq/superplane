@@ -24,6 +24,9 @@ const (
 	JiraOAuthCallbackRoute   = "jira-oauth-callback"
 	LinearOAuthCallbackRoute = "linear-oauth-callback"
 	IntegrationRequestRoute  = "integration-request"
+
+	publicBadgePathPrefix    = "/api/v1/public/badges/"
+	publicArtifactPathPrefix = "/api/v1/public/artifacts/"
 )
 
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
@@ -124,7 +127,7 @@ func redactPathCredentials(path string) string {
 	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
-		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
+		publicBadgePathPrefix, publicArtifactPathPrefix,
 	} {
 		suffix, ok := strings.CutPrefix(path, prefix)
 		if !ok {
@@ -295,7 +298,11 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
-	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r)
+	// Sentry records the query separately from the redacted path.
+	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r) ||
+		strings.HasPrefix(path, publicBadgePathPrefix) ||
+		strings.HasPrefix(path, publicArtifactPathPrefix) ||
+		path == "/auth/magic-code/verify"
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
 	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
@@ -310,7 +317,6 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.RawPath = ""
 	}
 	if redactQuery {
-		// Login redirects can carry invitation tokens. Callbacks can carry one-time codes.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 	}
