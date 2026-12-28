@@ -136,7 +136,7 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 		return nil, factoryErrorToStatus(invalidArgument("invalid run id"), "failed to load stage run")
 	}
 	if req.IncludeQueued {
-		// Read the queue first: admission deletes the item and creates the run in one transaction.
+		// Read the queue first: admission replaces the item with a run or a rejection in one transaction.
 		item, err := models.FindFactoryWorkOrderQueueItem(db, factory.ID, id)
 		if err == nil {
 			if item.OrganizationID != factory.OrganizationID {
@@ -150,6 +150,17 @@ func DescribeFactoryStageRun(ctx context.Context, organizationID string, req *pb
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, factoryErrorToStatus(err, "failed to load queued automation")
+		}
+		rejected, err := models.FindRejectedStepAdmission(db, factory.OrganizationID, id)
+		if err == nil && rejected.FactoryID == factory.ID {
+			response, err := describeRejectedStageRun(db, factory, rejected, req.IncludeTrace, access)
+			if err != nil {
+				return nil, factoryErrorToStatus(err, "failed to load rejected automation")
+			}
+			return response, nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, factoryErrorToStatus(err, "failed to load rejected automation")
 		}
 	}
 	exact := req.IncludeTrace || req.ExactRun

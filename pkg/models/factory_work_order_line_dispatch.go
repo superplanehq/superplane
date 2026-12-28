@@ -460,7 +460,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	return l.startStep(tx, order, stepIndex, &lineDispatchSubscriptions{}, uuid.New())
 }
 
-func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions, runID uuid.UUID) (*FactoryLineStepResult, error) {
+func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions, receiptID uuid.UUID) (*FactoryLineStepResult, error) {
 	steps := []FactoryLineStep(l.Steps)
 	if stepIndex < 0 || stepIndex >= len(steps) {
 		return nil, fmt.Errorf("step index %d out of range", stepIndex)
@@ -468,11 +468,11 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 
 	step := steps[stepIndex]
 	if err := subscriptions.requireExecutionOwner(tx, order); err != nil {
-		return l.rejectStepAdmission(tx, order, stepIndex, err)
+		return l.rejectStepAdmission(tx, order, stepIndex, receiptID, err)
 	}
 	if len(step.CursorChoices) == 0 {
 		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, l.subscriptionModelOverride); err != nil {
-			return l.rejectStepAdmission(tx, order, stepIndex, err)
+			return l.rejectStepAdmission(tx, order, stepIndex, receiptID, err)
 		}
 	}
 
@@ -495,7 +495,7 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 	}
 	resolvedChoices, err := subscriptions.cursorChoices(tx, order, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	if err != nil {
-		return l.rejectStepAdmission(tx, order, stepIndex, err)
+		return l.rejectStepAdmission(tx, order, stepIndex, receiptID, err)
 	}
 
 	canvas, err := FindCanvasInTransaction(tx, l.OrganizationID, step.AppID)
@@ -510,7 +510,7 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 
 	now := time.Now()
 	run := &CanvasRun{
-		ID:         runID,
+		ID:         receiptID,
 		WorkflowID: step.AppID,
 		NodeID:     step.Entrypoint,
 		VersionID:  liveVersion.ID,
@@ -808,6 +808,9 @@ func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrd
 	if source.RunID == nil || source.WorkOrderID != o.ID || source.FactoryID != o.FactoryID || source.OrganizationID != o.OrganizationID {
 		return nil, ErrFactoryWorkOrderExecutionNotFound
 	}
+	if !o.IsOpen() {
+		return nil, &LineStepRetryConflict{Message: "The task is not open. Use the task action to start it again."}
+	}
 	// The finalizer takes the run lock before the line and dispatch locks.
 	run, err := LockCanvasRunInTransaction(tx, *source.RunID)
 	if err != nil {
@@ -879,21 +882,20 @@ type LineStepRetryConflict struct{ Message string }
 func (e *LineStepRetryConflict) Error() string { return e.Message }
 
 func (l *FactoryWorkOrderLineDispatch) retryStageChanged(tx *gorm.DB, source *FactoryWorkOrderExecution) (bool, error) {
-	stepIndex := source.StepIndex
-	if stageKey := l.StepStageKey(stepIndex); stageKey != "" || l.CurrentStageKey != "" {
-		return l.CurrentStageKey != stageKey, nil
+	if l.CurrentStageKey != "" {
+		return l.CurrentStageKey != l.StepStageKey(source.StepIndex), nil
 	}
-	// In old snapshots, each index is a separate stage. Check live work and
-	// later admissions to detect advances after this attempt.
-	if l.IsActive() {
-		open, err := l.HasOpenWork(tx.Where("step_index <> ?", stepIndex).Session(&gorm.Session{}))
-		if err != nil || open {
-			return open, err
-		}
+	// Older traversals may have named stages without a current key. A step
+	// with no stage key is its own stage.
+	start, end := l.StageStepRange(source.StepIndex)
+	otherStage := tx.Where("(step_index < ? OR step_index >= ?)", start, end).Session(&gorm.Session{})
+	open, err := l.HasOpenWork(otherStage)
+	if err != nil || open {
+		return open, err
 	}
 	var newer int64
-	err := tx.Model(&FactoryWorkOrderExecution{}).
-		Where("line_dispatch_id = ? AND step_index > ? AND run_id IS NOT NULL", l.ID, stepIndex).
+	err = otherStage.Model(&FactoryWorkOrderExecution{}).
+		Where("line_dispatch_id = ? AND (run_id IS NOT NULL OR result = ?)", l.ID, CanvasRunResultFailed).
 		Where("(created_at, id) > (?, ?)", source.CreatedAt, source.ID).
 		Count(&newer).Error
 	return newer > 0, err
@@ -1512,7 +1514,7 @@ func WorkOrderBoardColumn(tx *gorm.DB, order *FactoryWorkOrder) (string, error) 
 // rejectStepAdmission records a failed attempt without a run for confirmed
 // subscription failures. Contention and database errors still abort the
 // caller's transaction so the preceding completion can retry unchanged.
-func (l *FactoryWorkOrderLineDispatch) rejectStepAdmission(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, admissionErr error) (*FactoryLineStepResult, error) {
+func (l *FactoryWorkOrderLineDispatch) rejectStepAdmission(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, receiptID uuid.UUID, admissionErr error) (*FactoryLineStepResult, error) {
 	if !IsPermanentSubscriptionAdmissionError(admissionErr) {
 		return nil, admissionErr
 	}
@@ -1522,7 +1524,7 @@ func (l *FactoryWorkOrderLineDispatch) rejectStepAdmission(tx *gorm.DB, order *F
 	}
 	now := time.Now()
 	execution := &FactoryWorkOrderExecution{
-		ID:             uuid.New(),
+		ID:             receiptID,
 		OrganizationID: l.OrganizationID,
 		FactoryID:      l.FactoryID,
 		WorkOrderID:    order.ID,

@@ -4619,7 +4619,7 @@ message ListFactoryStageRunsResponse {
 message DescribeFactoryStageRunRequest {
   string factory_id = 1;
   string run_id = 2;
-  // Accept a queue item ID before the run exists.
+  // Accept a queue item ID while it waits for admission or after admission fails.
   bool include_queued = 3;
   // Look up the exact run and include correlation IDs and recorded attempt facts.
   bool include_trace = 4;
@@ -4627,8 +4627,9 @@ message DescribeFactoryStageRunRequest {
   bool exact_run = 5;
 }
 message DescribeFactoryStageRunResponse {
+  // If admission fails, contains the failed status without a canvas run.
   FactoryStageRun run = 1;
-  // Set instead of run while the item waits for admission.
+  // Identifies the automation while a queue item waits or if admission fails.
   string queued_automation_id = 2;
   FactoryStageRunTrace trace = 3;
 }

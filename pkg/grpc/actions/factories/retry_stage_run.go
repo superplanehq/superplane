@@ -130,7 +130,7 @@ func retryFactoryLineStep(ctx context.Context, db *gorm.DB, factory *models.Fact
 }
 
 func retryFactoryRootEvent(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, receipt *pb.RetryFactoryStageRunResponse) error {
-	if err := requireStandaloneRetry(db, run); err != nil {
+	if err := requireStandaloneRetry(db, factory, run); err != nil {
 		return err
 	}
 	canvas, err := models.FindCanvasInTransaction(db, factory.OrganizationID, run.WorkflowID)
@@ -161,7 +161,7 @@ func retryFactoryRootEvent(db *gorm.DB, factory *models.Factory, run *models.Can
 	return nil
 }
 
-func requireStandaloneRetry(db *gorm.DB, run *models.CanvasRun) error {
+func requireStandaloneRetry(db *gorm.DB, factory *models.Factory, run *models.CanvasRun) error {
 	const message = "This run started for a task. Use the task action to run the automation again."
 	if run.FactoryContext != nil && run.FactoryContext.Data().WorkOrderID != "" {
 		return grpcFailedPrecondition(message)
@@ -187,6 +187,13 @@ func requireStandaloneRetry(db *gorm.DB, run *models.CanvasRun) error {
 	}
 	if !errors.Is(err, models.ErrFactoryPullRequestActivityNotFound) {
 		return err
+	}
+	onTask, err := models.IsFactoryStageRunOnTask(db, factory, run)
+	if err != nil {
+		return err
+	}
+	if onTask {
+		return grpcFailedPrecondition(message)
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,18 @@ func ReplayTriggerEvent(db *gorm.DB, canvas *models.Canvas, sourceEvent *models.
 	}
 	if err := requireReplayTrigger(db, canvas.ID, sourceEvent.NodeID); err != nil {
 		return nil, err
+	}
+	_, edges, err := models.FindLiveCanvasSpecInTransaction(db, canvas.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("the automation has no published version: %w", ErrTriggerEventNotReplayable)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(edges, func(edge models.Edge) bool {
+		return edge.SourceID == sourceEvent.NodeID && edge.Channel == sourceEvent.Channel
+	}) {
+		return nil, fmt.Errorf("the trigger has no connection for this event channel: %w", ErrTriggerEventNotReplayable)
 	}
 	return reemitRootEvent(db, canvas, sourceEvent)
 }

@@ -48,18 +48,14 @@ func (c *retryCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return fmt.Errorf("run ID must be a UUID")
 	}
-	workspaceID, err := workspaces.FindWorkspaceID(ctx, ref)
-	if err != nil {
-		return err
-	}
-	started, err := requestRunRetry(ctx, workspaceID, id.String())
+	started, err := requestRunRetry(ctx, ref, id.String())
 	if err != nil {
 		return err
 	}
 	receipt := retryReceipt{RetriedRunID: started.GetRetriedRunId(), RunID: started.GetRunId(), QueueItemID: started.GetQueueItemId(), Link: started.GetLink()}
 	var workspaceLink string
 	if receipt.Link == "" && (c.watch || receipt.RunID != "") {
-		workspaceLink = workspaces.WorkspaceLink(ctx, openapi_client.FactoriesFactory{Id: &workspaceID})
+		workspaceLink = workspaces.WorkspaceLink(ctx, openapi_client.FactoriesFactory{Id: &ref})
 		receipt.Link = workspaces.ExactStageRunLink(workspaceLink, receipt.RunID)
 	}
 	if !c.watch {
@@ -79,7 +75,7 @@ func (c *retryCommand) Execute(ctx core.CommandContext) error {
 		}
 		return err
 	}
-	receipt.RunID, receipt.Status, receipt.Detached, err = automations.WatchRun(ctx, workspaceID, ref, started.GetAutomationId(), workspaceLink, receipt.RunID, receipt.QueueItemID, progress)
+	receipt.RunID, receipt.Status, receipt.Detached, err = automations.WatchRun(ctx, ref, ref, started.GetAutomationId(), workspaceLink, receipt.RunID, receipt.QueueItemID, progress)
 	if receipt.Link == "" {
 		receipt.Link = workspaces.ExactStageRunLink(workspaceLink, receipt.RunID)
 	}

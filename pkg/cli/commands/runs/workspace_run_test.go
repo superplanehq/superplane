@@ -67,24 +67,29 @@ func executeRunsWithProgress(t *testing.T, server *httptest.Server, target saved
 func TestWorkspaceRunRetry(t *testing.T) {
 	const replacement = "33333333-3333-3333-3333-333333333333"
 	for _, tc := range []struct {
-		name   string
-		args   []string
-		queued bool
+		name     string
+		args     []string
+		queued   bool
+		rejected bool
 	}{
 		{name: "text uses active workspace"},
-		{name: "json uses explicit workspace", args: []string{"--workspace", "DEMO", "-o", "json"}},
+		{name: "workspace key works without workspace read access", args: []string{"--workspace", "DEMO", "-o", "json"}},
 		{name: "watch follows queued replacement", args: []string{"--watch", "-o", "json"}, queued: true},
 		{name: "text watch links to the admitted attempt", args: []string{"--watch"}, queued: true},
+		{name: "watch reports rejected admission", args: []string{"--watch", "-o", "json"}, queued: true, rejected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var posts, polls, resolves atomic.Int32
-			base := "/api/v1/factories/" + fixtureWorkspace + "/stage-runs/"
+			var posts, polls atomic.Int32
+			ref := fixtureWorkspace
+			if len(tc.args) > 0 && tc.args[0] == "--workspace" {
+				ref = tc.args[1]
+			}
+			base := "/api/v1/factories/" + ref + "/stage-runs/"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/factories/DEMO":
-					resolves.Add(1)
-					fmt.Fprintf(w, `{"factory":{"id":%q}}`, fixtureWorkspace)
+					http.Error(w, `{"message":"factories:read required"}`, http.StatusForbidden)
 				case r.Method == http.MethodPost && r.URL.Path == base+fixtureRun+"/retry":
 					posts.Add(1)
 					if tc.queued {
@@ -96,6 +101,10 @@ func TestWorkspaceRunRetry(t *testing.T) {
 					switch polls.Add(1) {
 					case 1:
 						assert.Equal(t, "true", r.URL.Query().Get("includeQueued"))
+						if tc.rejected {
+							fmt.Fprint(w, `{"queuedAutomationId":"canvas","run":{"status":"failed"}}`)
+							return
+						}
 						fmt.Fprint(w, `{"queuedAutomationId":"canvas"}`)
 					case 2:
 						fmt.Fprintf(w, `{"run":{"status":"running","run":{"id":%q,"canvasId":"canvas"}}}`, replacement)
@@ -115,9 +124,6 @@ func TestWorkspaceRunRetry(t *testing.T) {
 			}
 			stdout, stderr, err := executeRunsWithProgress(t, server, target, append([]string{"retry", fixtureRun}, tc.args...)...)
 			require.EqualValues(t, 1, posts.Load())
-			if target.workspace == "OTHER" {
-				require.EqualValues(t, 1, resolves.Load())
-			}
 			if len(tc.args) == 0 {
 				require.NoError(t, err)
 				require.Contains(t, stdout, "Retried run: "+fixtureRun)
@@ -134,6 +140,14 @@ func TestWorkspaceRunRetry(t *testing.T) {
 			var receipt retryReceipt
 			require.NoError(t, json.Unmarshal([]byte(stdout), &receipt))
 			require.Equal(t, fixtureRun, receipt.RetriedRunID)
+			if tc.rejected {
+				require.ErrorContains(t, err, "could not start")
+				require.Equal(t, "failed", receipt.Status)
+				require.Equal(t, replacement, receipt.QueueItemID)
+				require.Empty(t, receipt.RunID)
+				require.NotContains(t, stderr, "superplane runs retry")
+				return
+			}
 			require.Equal(t, replacement, receipt.RunID)
 			if tc.queued {
 				require.ErrorContains(t, err, "run failed")

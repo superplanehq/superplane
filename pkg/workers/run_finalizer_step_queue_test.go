@@ -210,6 +210,9 @@ func TestRetryStageRunKeepsTraversalAndAdvancesAfterPass(t *testing.T) {
 	require.Len(t, executionsForOrder(t, order.ID), 3)
 	finishRun(t, middle, models.CanvasRunResultFailed)
 	require.Empty(t, advanceFactoryLine(t, r, middle.ID))
+	// Older traversals stored named steps before they stored the current stage.
+	require.NotEmpty(t, dispatch.Steps[1].StageKey)
+	require.NoError(t, db.Model(dispatch).UpdateColumn("current_stage_key", "").Error)
 
 	receipt, err = retry(middle.ID)
 	require.NoError(t, err)
@@ -229,6 +232,25 @@ func TestRetryStageRunKeepsTraversalAndAdvancesAfterPass(t *testing.T) {
 	assertExecutionRunID(t, firstRetry.ID, history[1])
 	require.Equal(t, 2, history[4].StepIndex)
 	assertExecutionRunID(t, next[0].runID, history[4])
+}
+
+func TestRetryStageRunLeavesBacklogTaskDraft(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	f := setupStepQueueLine(t, r, []*int{nil})
+	order := f.createOpenWorkOrder(t, r, "Return a failed task to Backlog")
+	_, first := f.dispatchLine(t, order)
+	finishRun(t, first.Run, models.CanvasRunResultFailed)
+	require.Empty(t, advanceFactoryLine(t, r, first.Run.ID))
+	_, err := order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateDraft, Actor: &r.User})
+	require.NoError(t, err)
+
+	_, err = retryStageRun(t, r, f, first.Run.ID)
+	require.ErrorContains(t, err, "task is not open")
+	reloaded, err := f.factory.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.FactoryWorkOrderStateDraft, reloaded.State)
+	require.Len(t, executionsForOrder(t, order.ID), 1)
 }
 
 func TestRetryStageRunFindsNewerAttemptInEditedLine(t *testing.T) {
@@ -289,13 +311,15 @@ func TestRetryStageRunRejectsSupersededTraversal(t *testing.T) {
 
 func TestRetryStageRunRejectsAnotherStageOfTraversal(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		legacy   bool
-		queued   bool
-		finished bool
+		name           string
+		legacy         bool
+		noCurrentStage bool
+		queued         bool
+		finished       bool
 	}{
 		{name: "named stage"},
 		{name: "named stage after later step passes", finished: true},
+		{name: "named stages without a current key after a later step passes", noCurrentStage: true, finished: true},
 		{name: "legacy step with a run", legacy: true},
 		{name: "legacy step in the queue", legacy: true, queued: true},
 		{name: "legacy step after later step passes", legacy: true, finished: true},
@@ -343,6 +367,9 @@ func TestRetryStageRunRejectsAnotherStageOfTraversal(t *testing.T) {
 				require.NoError(t, err)
 				finishRun(t, laterRun, models.CanvasRunResultPassed)
 				require.Empty(t, advanceFactoryLine(t, r, laterRun.ID))
+				if tc.noCurrentStage {
+					require.NoError(t, db.Model(dispatch).UpdateColumn("current_stage_key", "").Error)
+				}
 				waiting := reloadDispatch(t, dispatch.ID)
 				require.False(t, waiting.IsActive())
 				history = executionsForOrder(t, order.ID)
@@ -481,6 +508,7 @@ func TestRetryStageRunCanRecoverFromRejectedAdmission(t *testing.T) {
 	require.Len(t, history, 2)
 	require.Nil(t, history[1].RunID)
 	require.Equal(t, models.CanvasRunResultFailed, history[1].Result)
+	queuedID := receipt.GetQueueItemId()
 
 	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)
 	receipt, err = retryStageRun(t, r, f, first.Run.ID)
@@ -491,6 +519,15 @@ func TestRetryStageRunCanRecoverFromRejectedAdmission(t *testing.T) {
 	require.Nil(t, history[1].RunID)
 	require.Equal(t, dispatch.ID, history[2].LineDispatchID)
 	assertExecutionRunID(t, uuid.MustParse(receipt.RunId), history[2])
+
+	// The rejected receipt stays failed after another retry starts on the same traversal.
+	failed, err := factoryactions.DescribeFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+		FactoryId: f.factory.ID.String(), RunId: queuedID, IncludeQueued: true, ExactRun: true,
+	}, factoryactions.StageRunReadAccess{})
+	require.NoError(t, err)
+	require.Equal(t, first.Run.WorkflowID.String(), failed.GetQueuedAutomationId())
+	require.Equal(t, "failed", failed.GetRun().GetStatus())
+	require.Nil(t, failed.GetRun().GetRun())
 }
 
 func Test__StepQueue_DispatchQueuesWhenStepAtCapacity(t *testing.T) {

@@ -140,6 +140,17 @@ func TestCustomAutomationPullRequestOpenedWebhook(t *testing.T) {
 			support.CreateCanvasNodeExecution(t, canvas.ID, node.NodeID, trackedEvent.ID, trackedEvent.ID)
 			_, err = runner.ResolveArtifactRunContext(db, trackedEvent.RunID)
 			assert.ErrorIs(t, err, runner.ErrArtifactRunScopeNotFound)
+			version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+			require.NoError(t, err)
+			require.NoError(t, db.Create(&models.CanvasNode{
+				WorkflowID: canvas.ID, NodeID: "step", Type: models.NodeTypeComponent, State: models.CanvasNodeStateReady,
+			}).Error)
+			version.Nodes = datatypes.NewJSONSlice([]models.Node{
+				{ID: node.NodeID, Type: models.NodeTypeTrigger, Ref: node.Ref.Data()},
+				{ID: "step", Type: models.NodeTypeComponent},
+			})
+			version.Edges = datatypes.NewJSONSlice([]models.Edge{{SourceID: node.NodeID, TargetID: "step", Channel: trackedEvent.Channel}})
+			require.NoError(t, db.Model(version).Select("nodes", "edges").Updates(version).Error)
 			originalRunID := trackedEvent.RunID
 			for range 2 {
 				require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", trackedEvent.RunID).

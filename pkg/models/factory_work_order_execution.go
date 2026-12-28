@@ -116,6 +116,14 @@ func FindWorkOrderExecutionByRunID(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOr
 	return &execution, nil
 }
 
+// FindRejectedStepAdmission reads a terminal step receipt that never became a run.
+func FindRejectedStepAdmission(tx *gorm.DB, organizationID, id uuid.UUID) (*FactoryWorkOrderExecution, error) {
+	var execution FactoryWorkOrderExecution
+	err := tx.Where("organization_id = ? AND id = ? AND run_id IS NULL AND status = ? AND result = ?",
+		organizationID, id, FactoryWorkOrderExecutionStatusFinished, CanvasRunResultFailed).Take(&execution).Error
+	return &execution, err
+}
+
 const maxFactoryExecutionRunAncestors = 32
 
 // FindWorkOrderExecutionForRun returns the factory step for this run or an

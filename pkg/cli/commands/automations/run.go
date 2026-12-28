@@ -261,7 +261,7 @@ func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, ca
 	if r.RunID != "" {
 		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
 	}
-	if r.Status == "failed" {
+	if r.Status == "failed" && r.RunID != "" {
 		switch {
 		case r.workspaceRestart:
 			_, _ = fmt.Fprintf(progress, "Run again in the workspace: superplane automations run %s --workspace %s\n", canvasID, workspaceKey)
@@ -354,6 +354,11 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 			delay <<= failures - 1
 		} else {
 			failures = 0
+		}
+		if err == nil && r.RunID == "" && run.GetId() == "" && stage.GetStatus() == "failed" {
+			r.Status = "failed"
+			_, _ = fmt.Fprintln(progress, "Status: failed")
+			return fmt.Errorf("queue item %s could not start", r.QueueItemID)
 		}
 		if err == nil && run.GetId() != "" {
 			if run.GetCanvasId() != canvasID {

@@ -152,7 +152,7 @@ func projectWorkspaceRun(workspaceID string, response *openapi_client.FactoriesD
 	if detail.QueueItemID != "" {
 		detail.AutomationID = response.GetQueuedAutomationId()
 		detail.CreatedAt = formatTimestamp(trace.GetQueuedAt())
-		detail.Status = "queued"
+		detail.Status = cmp.Or(detail.Status, "queued")
 	}
 	return detail
 }

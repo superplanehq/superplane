@@ -52,6 +52,28 @@ func describeQueuedStageRun(db *gorm.DB, factory *models.Factory, item *models.F
 	return response, nil
 }
 
+func describeRejectedStageRun(db *gorm.DB, factory *models.Factory, execution *models.FactoryWorkOrderExecution, includeTrace bool, access StageRunReadAccess) (*pb.DescribeFactoryStageRunResponse, error) {
+	dispatch, err := models.FindWorkOrderLineDispatch(db, execution.LineDispatchID)
+	if err != nil {
+		return nil, err
+	}
+	if execution.StepIndex < 0 || execution.StepIndex >= len(dispatch.Steps) {
+		return nil, models.ErrFactoryLineStepOutOfRange
+	}
+	response := &pb.DescribeFactoryStageRunResponse{
+		QueuedAutomationId: dispatch.Steps[execution.StepIndex].AppID.String(),
+		Run:                &pb.FactoryStageRun{Status: "failed", AutomationName: execution.StepName},
+	}
+	if includeTrace {
+		response.Trace = stageRunTraceScope(factory)
+		response.Trace.QueueItemId = execution.ID.String()
+		if access.Tasks {
+			response.Trace.TaskIds = []string{execution.WorkOrderID.String()}
+		}
+	}
+	return response, nil
+}
+
 func traceStageRun(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, stage *pb.FactoryStageRun, access StageRunReadAccess, taskIDs []uuid.UUID) (*pb.FactoryStageRunTrace, error) {
 	trace := stageRunTraceScope(factory)
 	if access.Tasks {
