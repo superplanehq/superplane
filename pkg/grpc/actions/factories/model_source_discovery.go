@@ -3,6 +3,7 @@ package factories
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -74,7 +75,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	var providerKeys providerKeySnapshot
 	var changedProviders map[string]bool
 	if canReadIntegrations {
-		providerKeys, err = c.readProviderKeys(db, providers)
+		providerKeys, err = c.readProviderKeys(db, providers, setup)
 		if err != nil {
 			return nil, err
 		}
@@ -395,15 +396,22 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 
 type providerKeySnapshot struct {
 	statuses map[string]string
-	ready    map[uuid.UUID]string
+	ready    map[uuid.UUID]*providerKeyVersion
 }
 
-func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspaceModelSource) (providerKeySnapshot, error) {
+type providerKeyVersion struct {
+	appName   string
+	updatedAt *time.Time
+	secrets   map[uuid.UUID]*time.Time
+}
+
+func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspaceModelSource, setup *workspaceModelSources) (providerKeySnapshot, error) {
 	providerByApp := make(map[string]string, len(providers))
 	apps := make([]string, 0, len(providers))
+	var checkedKeys []uuid.UUID
 	keys := providerKeySnapshot{
 		statuses: make(map[string]string, len(providers)),
-		ready:    make(map[uuid.UUID]string),
+		ready:    make(map[uuid.UUID]*providerKeyVersion),
 	}
 	for _, provider := range providers {
 		app, err := models.BYOKIntegrationAppName(provider.id)
@@ -413,8 +421,11 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 		providerByApp[app] = provider.id
 		apps = append(apps, app)
 		keys.statuses[provider.id] = sourceDisconnected
+		if checked := setup.ready[provider.id]; checked.key != nil {
+			checkedKeys = append(checkedKeys, checked.key.ID)
+		}
 	}
-	integrations, err := models.ListIntegrations(db.Select("id", "app_name", "state").Where("app_name IN ?", apps), c.organization.ID)
+	integrations, err := models.ListIntegrationConnectionVersions(db, c.organization.ID, apps, checkedKeys)
 	if err != nil {
 		return providerKeySnapshot{}, err
 	}
@@ -423,7 +434,17 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 		switch {
 		case key.State == models.IntegrationStateReady:
 			keys.statuses[provider] = sourceConnected
-			keys.ready[key.ID] = provider
+			version := keys.ready[key.ID]
+			if version == nil {
+				version = &providerKeyVersion{appName: key.AppName, updatedAt: key.UpdatedAt}
+				keys.ready[key.ID] = version
+			}
+			if key.SecretID != nil {
+				if version.secrets == nil {
+					version.secrets = make(map[uuid.UUID]*time.Time)
+				}
+				version.secrets[*key.SecretID] = key.SecretUpdatedAt
+			}
 		case keys.statuses[provider] == sourceDisconnected:
 			keys.statuses[provider] = sourceUnknown
 		}
@@ -431,11 +452,11 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 	return keys, nil
 }
 
-func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.UUID]string) map[string]bool {
+func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.UUID]*providerKeyVersion) map[string]bool {
 	changed := make(map[string]bool)
 	s.view.Ready = slices.DeleteFunc(s.view.Ready, func(option *pb.WorkspaceModelSource) bool {
 		source := s.ready[option.Id]
-		if source.key == nil || readyKeys[source.key.ID] == source.id {
+		if source.key == nil || readyKeys[source.key.ID].matches(source) {
 			return false
 		}
 		delete(s.ready, source.id)
@@ -446,6 +467,22 @@ func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.U
 		s.finalizeView()
 	}
 	return changed
+}
+
+func (v *providerKeyVersion) matches(source workspaceModelSource) bool {
+	if v == nil || v.appName != source.key.AppName || !reflect.DeepEqual(v.updatedAt, source.key.UpdatedAt) {
+		return false
+	}
+	if len(v.secrets) != len(source.secrets) {
+		return false
+	}
+	for _, secret := range source.secrets {
+		updatedAt, exists := v.secrets[secret.ID]
+		if !exists || !reflect.DeepEqual(updatedAt, secret.UpdatedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *workspaceModelSources) providerSourceReason(id, connection string) string {
