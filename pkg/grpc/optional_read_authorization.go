@@ -10,12 +10,15 @@ import (
 )
 
 func canReadOptionalFields(ctx context.Context, auth authorization.Authorization, organizationID, resource string) (bool, error) {
+	return canAccessOptionalFields(ctx, auth, organizationID, authorization.AuthorizationRule{Resource: resource, Action: "read"})
+}
+
+func canAccessOptionalFields(ctx context.Context, auth authorization.Authorization, organizationID string, rule authorization.AuthorizationRule) (bool, error) {
 	userID, err := userIDFromContext(ctx)
 	if err != nil {
 		return false, err
 	}
 
-	rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
 	for _, scopes := range metadata.ValueFromIncomingContext(ctx, authentication.TokenScopesMetadataKey) {
 		if scopes == "" || !authorization.HasRequiredScopedTokenPermissionForScopes(scopes, nil, rule) {
 			return false, nil

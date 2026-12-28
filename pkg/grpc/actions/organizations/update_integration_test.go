@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
@@ -40,6 +41,42 @@ func Test__UpdateIntegration(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	baseURL := "http://localhost"
+
+	t.Run("switching a connected GitLab integration to OAuth requires authorization", func(t *testing.T) {
+		db := database.DB(t.Context())
+		instance := models.NewIntegration(uuid.New(), r.Organization.ID, "gitlab", support.RandomName("gitlab"), map[string]any{
+			"authType": gitlab.AuthTypePersonalAccessToken,
+		})
+		instance.State = models.IntegrationStateReady
+		require.NoError(t, db.Create(instance).Error)
+		integration := contexts.NewIntegrationContext(db, nil, instance, r.Encryptor, r.Registry, nil)
+		require.NoError(t, integration.SetSecret(gitlab.OAuthAccessToken, []byte("previous-oauth-access")))
+		require.NoError(t, integration.SetSecret(gitlab.OAuthRefreshToken, []byte("previous-oauth-refresh")))
+		id := instance.ID.String()
+		orgID := r.Organization.ID.String()
+
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{
+			"authType": gitlab.AuthTypeAppOAuth,
+		}, "")
+		require.NoError(t, err)
+		status := updated.GetIntegration().GetStatus()
+		require.Equal(t, models.IntegrationStatePending, status.GetState())
+		require.Equal(t, http.MethodGet, status.GetBrowserAction().GetMethod())
+
+		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{
+			"clientId": "app-id", "clientSecret": "app-secret",
+		}, "")
+		require.NoError(t, err)
+		status = updated.GetIntegration().GetStatus()
+		require.Equal(t, models.IntegrationStatePending, status.GetState())
+		assert.Equal(t, http.MethodPost, status.GetBrowserAction().GetMethod())
+		assert.Equal(t, gitlab.OAuthStartPath(instance.ID), status.GetBrowserAction().GetUrl())
+		secrets, err := integration.GetSecrets()
+		require.NoError(t, err)
+		for _, secret := range secrets {
+			assert.Empty(t, secret.Value, secret.Name)
+		}
+	})
 
 	t.Run("connected Jira keeps its OAuth app and allows secret rotation", func(t *testing.T) {
 		r.Registry.Integrations["jira"] = &jiraWithTestHTTP{}

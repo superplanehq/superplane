@@ -410,7 +410,7 @@ func (s *Server) registerMCPBrowserRoutes(router *mux.Router) {
 	// Trust configured URLs only. The request host is not an allowlist entry.
 	for _, raw := range append(getAllowedOrigins(), s.BaseURL, s.mcpOAuthBaseURL()) {
 		if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil {
-			if origin := canonicalMCPOrigin(parsed); origin != "" {
+			if origin := canonicalBrowserOrigin(parsed); origin != "" {
 				allowedOrigins[origin] = struct{}{}
 			}
 		}
@@ -442,7 +442,7 @@ func mcpDiscoveryHandler(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func canonicalMCPOrigin(u *url.URL) string {
+func canonicalBrowserOrigin(u *url.URL) string {
 	host := u.Hostname()
 	if (u.Scheme != "https" && u.Scheme != "http") || host == "" || u.User != nil {
 		return ""
@@ -467,7 +467,7 @@ func mcpBrowserOriginAllowed(origin string, allowedOrigins map[string]struct{}) 
 	if err != nil || parsed.Path != "" || strings.ContainsAny(origin, ",?#") {
 		return false
 	}
-	_, allowed := allowedOrigins[canonicalMCPOrigin(parsed)]
+	_, allowed := allowedOrigins[canonicalBrowserOrigin(parsed)]
 	return allowed
 }
 

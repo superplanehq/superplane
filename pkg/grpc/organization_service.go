@@ -351,12 +351,39 @@ func (s *OrganizationService) AcceptInvitation(ctx context.Context, req *pb.Acce
 
 func (s *OrganizationService) ListIntegrations(ctx context.Context, req *pb.ListIntegrationsRequest) (*pb.ListIntegrationsResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
-	return organizations.ListIntegrations(ctx, s.registry, orgID, req.GetFactoryId())
+	response, err := organizations.ListIntegrations(ctx, s.registry, orgID, req.GetFactoryId())
+	if err == nil {
+		s.addGitLabOAuthSetupActions(ctx, orgID, response.GetIntegrations())
+	}
+	return response, err
 }
 
 func (s *OrganizationService) DescribeIntegration(ctx context.Context, req *pb.DescribeIntegrationRequest) (*pb.DescribeIntegrationResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
-	return organizations.DescribeIntegration(ctx, s.registry, orgID, req.IntegrationId)
+	response, err := organizations.DescribeIntegration(ctx, s.registry, orgID, req.IntegrationId)
+	if err == nil {
+		s.addGitLabOAuthSetupActions(ctx, orgID, []*pb.Integration{response.GetIntegration()})
+	}
+	return response, err
+}
+
+func (s *OrganizationService) addGitLabOAuthSetupActions(ctx context.Context, orgID string, integrations []*pb.Integration) {
+	for _, integration := range integrations {
+		if integration.GetMetadata().GetIntegrationName() != "gitlab" {
+			continue
+		}
+		if s.authorizationService == nil {
+			return
+		}
+		allowed, err := canAccessOptionalFields(ctx, s.authorizationService, orgID, authorization.AuthorizationRule{Resource: "integrations", Action: "update"})
+		if err != nil || !allowed {
+			return
+		}
+		for _, integration := range integrations {
+			organizations.AddGitLabOAuthSetupAction(integration, s.baseURL)
+		}
+		return
+	}
 }
 
 func (s *OrganizationService) ListIntegrationResources(ctx context.Context, req *pb.ListIntegrationResourcesRequest) (*pb.ListIntegrationResourcesResponse, error) {
