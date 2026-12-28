@@ -1,11 +1,13 @@
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { cn } from "@/lib/utils";
 import { Gift } from "lucide-react";
 
 import { FIRST_RUN_COPY } from "./firstRunCopy";
 import { FirstRunCardLayout, type CardPresentation } from "./FirstRunCardLayout";
 import { FirstRunHeading } from "./FirstRunShell";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
+import { creditPrimaryButton } from "./FirstRunStartingCredits";
 import type { FirstRunChrome } from "./firstRunTypes";
 
 const copy = FIRST_RUN_COPY.card;
@@ -38,6 +40,7 @@ export function FirstRunCardScreen({
 }) {
   const unavailable = !available && !busy;
   const message = error || (unavailable ? copy.unavailable : undefined);
+  const actionClassName = cn({ [creditPrimaryButton]: presentation.inline });
   return (
     <FirstRunCardLayout
       {...presentation}
@@ -61,11 +64,13 @@ export function FirstRunCardScreen({
           </p>
         )}
         {unavailable ? (
-          <Button onClick={onRetry}>{copy.retry}</Button>
+          <Button className={actionClassName} onClick={onRetry}>
+            {copy.retry}
+          </Button>
         ) : (
           <LoadingButton
             type="button"
-            className="w-full"
+            className={cn("w-full", actionClassName)}
             loading={busy}
             loadingText={cardSaved ? copy.finishing : copy.opening}
             onClick={onContinue}

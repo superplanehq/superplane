@@ -43,7 +43,11 @@ type runnerPullRequestView struct {
 }
 
 func (s *Server) handleRunnerOpenPullRequest(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.runnerOwnerTarget(runneraction.ScopePullRequestsWrite)(w, r)
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopePullRequestsWrite)
+	if !ok {
+		return
+	}
+	target, ok := s.runnerTaskTarget(w, r, scope)
 	if !ok {
 		return
 	}
@@ -51,13 +55,17 @@ func (s *Server) handleRunnerOpenPullRequest(w http.ResponseWriter, r *http.Requ
 	if err := decodeRunnerJSON(w, r, &request, runnerPullRequestBodyMaxBytes); err != nil {
 		return
 	}
+	redact, ok := s.pullRequestRedactor(w, r, scope, openPullRequestPublication)
+	if !ok {
+		return
+	}
 
-	pullRequest, err := factoryactions.OpenTaskPullRequest(r.Context(), s.ownerDeps(), s.BaseURL, target.factory, target.order, factoryactions.TaskPullRequestInput{
+	pullRequest, err := s.pullRequestPublisher.OpenTaskPullRequest(r.Context(), s.ownerDeps(), s.BaseURL, target.factory, target.order, factoryactions.TaskPullRequestInput{
 		Repository: request.Repository,
 		Head:       request.Head,
 		Base:       request.Base,
-		Title:      request.Title,
-		Body:       request.Body,
+		Title:      redact(request.Title),
+		Body:       redact(request.Body),
 		Draft:      request.Draft,
 		Run:        &factoryevents.RunRef{ID: target.canvasRunID},
 	})
@@ -135,6 +143,13 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 		if (err != nil && !errors.Is(err, io.EOF)) || (err == nil && !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF)) || len(r.URL.Query()) != 0 {
 			http.Error(w, "Invalid pull request tool input", http.StatusBadRequest)
 			return
+		}
+		if comment, ok := any(&input).(*runnerCommentRequest); ok {
+			redact, allowed := s.pullRequestRedactor(w, r, scope, commentPublication)
+			if !allowed {
+				return
+			}
+			comment.Body = redact(comment.Body)
 		}
 		task, ok := s.runnerTaskTarget(w, r, scope)
 		if !ok {

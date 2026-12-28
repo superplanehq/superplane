@@ -1,8 +1,12 @@
 package runnerapi
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -19,6 +23,78 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
+
+type registrationBodyProbe struct {
+	reads int
+}
+
+func (b *registrationBodyProbe) Read([]byte) (int, error) {
+	b.reads++
+	return 0, io.EOF
+}
+
+func TestRegisterRunnerRejectsInvalidGrantWithoutReadingBody(t *testing.T) {
+	server, err := NewServer(jwt.NewSigner("registration-secret"), &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+
+	body := &registrationBodyProbe{}
+	request := httptest.NewRequest(http.MethodPost, "/runner/v1/register", io.NopCloser(body))
+	request.Header.Set("Authorization", "Bearer invalid")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Zero(t, body.reads)
+}
+
+func TestStandaloneRegistrationClosesStalledConnections(t *testing.T) {
+	signer := jwt.NewSigner("registration-secret")
+	server, err := NewServer(signer, &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(http.HandlerFunc(server.serveStandalone))
+	defer httpServer.Close()
+
+	t.Run("invalid grant", func(t *testing.T) {
+		assertStalledRegistrationCloses(t, httpServer, "invalid", http.StatusUnauthorized)
+	})
+
+	t.Run("valid grant remains usable after timeout", func(t *testing.T) {
+		support.Setup(t)
+		runner, registration, fleet := createRegistrationFixture(t)
+		token, err := MintRegistrationToken(signer, runner, registration, fleet.Slug, nil)
+		require.NoError(t, err)
+
+		assertStalledRegistrationCloses(t, httpServer, token, http.StatusRequestTimeout)
+
+		var credentials int64
+		require.NoError(t, database.DB(t.Context()).Model(&models.RunnerCredential{}).Where("runner_id = ?", runner.ID).Count(&credentials).Error)
+		assert.Zero(t, credentials)
+		assert.Equal(t, http.StatusOK, executeRegistrationRequest(t, server, token, runner.RunnerVersion).Code)
+	})
+}
+
+func assertStalledRegistrationCloses(t *testing.T, server *httptest.Server, token string, status int) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	// Allow scheduling and connection-close overhead beyond the five-second server deadline.
+	require.NoError(t, conn.SetDeadline(time.Now().Add(7*time.Second)))
+
+	// Leave the body unfinished and small enough for net/http to try draining it.
+	_, err = fmt.Fprintf(conn, "POST /runner/v1/register HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: 32\r\n\r\n{", server.Listener.Addr(), token)
+	require.NoError(t, err)
+
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err, "server must respond without the rest of the request body")
+	defer response.Body.Close()
+	require.Equal(t, status, response.StatusCode)
+	_, err = io.Copy(io.Discard, response.Body)
+	require.NoError(t, err)
+	_, err = reader.ReadByte()
+	require.ErrorIs(t, err, io.EOF, "server must close the connection before the client deadline")
+}
 
 func TestRegisterRunnerConsumesGrantAndReturnsCredential(t *testing.T) {
 	support.Setup(t)

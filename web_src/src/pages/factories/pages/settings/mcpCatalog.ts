@@ -371,6 +371,16 @@ export const MCP_CATALOG: MCPCatalogEntry[] = [
     instruction: AGENT_RESOURCES_COPY.grafanaInstruction,
   },
   {
+    id: "logbrew",
+    name: "logbrew",
+    label: "LogBrew",
+    icon: "logbrew",
+    category: "observability",
+    url: "https://logbrew.co/mcp",
+    auth: "AUTH_OAUTH",
+    instruction: AGENT_RESOURCES_COPY.logbrewInstruction,
+  },
+  {
     id: "cloudflare",
     name: "cloudflare",
     label: "Cloudflare",

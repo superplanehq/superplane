@@ -68,10 +68,14 @@ func UpdateAPIKey(ctx context.Context, req *pb.UpdateAPIKeyRequest) (*pb.UpdateA
 		user.APIKeyExpiresAt = &expiresAt
 	}
 
-	user.UpdatedAt = time.Now()
-	err = db.Save(user).Error
-	if err != nil {
-		return nil, mapAPIKeyWriteError(err, "failed to update API key")
+	result := db.Model(user).
+		Select("name", "description", "api_key_canvas_ids", "api_key_expires_at", "updated_at").
+		Updates(user)
+	if result.Error != nil {
+		return nil, mapAPIKeyWriteError(result.Error, "failed to update API key")
+	}
+	if result.RowsAffected == 0 {
+		return nil, grpcerrors.NotFound(nil, "API key not found")
 	}
 
 	creator, err := creatorUserForAPIKey(db, orgID, user)

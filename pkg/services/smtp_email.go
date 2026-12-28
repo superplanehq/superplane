@@ -177,10 +177,9 @@ func (s *SMTPEmailService) SendMagicCodeEmail(toEmail, code, magicLink string) e
 		return fmt.Errorf("failed to render magic code HTML template: %w", err)
 	}
 
-	subject := "Your SuperPlane sign-in code"
 	return s.sendEmail(settings, outgoingMail{
 		to:       []string{toEmail},
-		subject:  subject,
+		subject:  verificationCodeEmailSubject,
 		textBody: plainTextContent,
 		htmlBody: htmlContent,
 	})

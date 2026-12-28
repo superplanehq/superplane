@@ -259,6 +259,22 @@ describe("buildColumnAutomations", () => {
     });
   });
 
+  it("shows external sources in mixed custom triggers without treating a schedule as an incoming event", () => {
+    const [automation] = buildColumnAutomations("verify", {
+      columnTitle: "Verify",
+      vcsProvider: "bitbucket",
+      apps: [
+        {
+          id: "custom",
+          columnKey: "verify",
+          templateId: "custom-verification",
+          customAutomationTriggers: [{ mode: "scheduled" }, { mode: "webhook" }, { mode: "pr_updated" }],
+        },
+      ],
+    });
+    expect(automation.externalEvents?.map((event) => event.source)).toEqual(["Webhook", "Bitbucket"]);
+  });
+
   it("builds the Done closure automation", () => {
     const automations = buildColumnAutomations("done", {
       columnTitle: "Done",

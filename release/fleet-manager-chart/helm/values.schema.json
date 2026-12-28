@@ -172,7 +172,18 @@
         "volumeIops": {"type": "integer", "minimum": 0},
         "volumeThroughputMbps": {"type": "integer", "minimum": 0},
         "resourceTags": {"type": "object", "additionalProperties": {"type": "string"}},
-        "cloudWatch": {"type": "object"}
+        "cloudWatch": {"type": "object"},
+        "taskEgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"type": "string", "enum": ["public", "allowlist", "offline"]},
+            "destinations": {"type": "array", "items": {"type": "string"}},
+            "images": {"type": "array", "items": {"type": "string"}}
+          },
+          "if": {"required": ["mode"], "properties": {"mode": {"enum": ["public", "offline"]}}},
+          "then": {"properties": {"destinations": {"maxItems": 0}}}
+        }
       }
     },
     "gcp": {

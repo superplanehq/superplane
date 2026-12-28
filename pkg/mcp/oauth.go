@@ -111,17 +111,21 @@ func Discover(ctx context.Context, httpClient HTTPDoer, mcpURL string) (*Discove
 	if err != nil {
 		return nil, err
 	}
-	canonical := canonicalResource(parsed)
+	parsed.Fragment = ""
+	configured := parsed.String()
 
-	protected, err := loadProtectedResourceMetadata(ctx, httpClient, canonical)
+	protected, err := loadProtectedResourceMetadata(ctx, httpClient, configured)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(protected.Resource) == "" {
-		protected.Resource = canonical
+		protected.Resource = configured
 	}
 	if err := ValidatePublicHTTPSURL(protected.Resource); err != nil {
 		return nil, fmt.Errorf("protected resource URL is not valid")
+	}
+	if !ResourceMatchesEndpoint(protected.Resource, mcpURL) {
+		return nil, fmt.Errorf("the protected resource does not match the MCP URL")
 	}
 	if len(protected.AuthorizationServers) == 0 {
 		return nil, fmt.Errorf("the MCP server did not list an authorization server")
@@ -154,6 +158,7 @@ func RegisterClient(ctx context.Context, httpClient HTTPDoer, registrationEndpoi
 	if err := ValidatePublicHTTPSURL(registrationEndpoint); err != nil {
 		return nil, fmt.Errorf("registration endpoint is not valid")
 	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	body := map[string]any{
 		"client_name":                ClientName,
 		"redirect_uris":              []string{redirectURI},
@@ -228,18 +233,32 @@ func RefreshAccessToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint,
 	return postToken(ctx, httpClient, tokenEndpoint, clientID, clientSecret, values)
 }
 
-func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, token string) {
-	if strings.TrimSpace(revocationEndpoint) == "" || strings.TrimSpace(token) == "" {
+func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, clientSecret, token string) {
+	if strings.TrimSpace(token) == "" {
 		return
 	}
+	endpoint, err := url.Parse(revocationEndpoint)
+	if err != nil {
+		return
+	}
+	// The HTTP client applies the installation's network policy.
+	if _, _, ok := httpsOrigin(endpoint); !ok {
+		return
+	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	values := url.Values{}
 	values.Set("token", token)
-	values.Set("client_id", clientID)
+	if clientSecret == "" {
+		values.Set("client_id", clientID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, revocationEndpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if clientSecret != "" {
+		req.SetBasicAuth(clientID, clientSecret)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return
@@ -356,12 +375,14 @@ func protectedResourceMetadataURLs(mcpURL string) ([]string, error) {
 		withPath := *parsed
 		withPath.Path = "/.well-known/oauth-protected-resource/" + path
 		withPath.RawQuery = ""
+		withPath.ForceQuery = false
 		withPath.Fragment = ""
 		candidates = append(candidates, withPath.String())
 	}
 	root := *parsed
 	root.Path = "/.well-known/oauth-protected-resource"
 	root.RawQuery = ""
+	root.ForceQuery = false
 	root.Fragment = ""
 	candidates = append(candidates, root.String())
 	for _, candidate := range candidates {
@@ -494,6 +515,7 @@ func postToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint, clientID
 	if err := ValidatePublicHTTPSURL(tokenEndpoint); err != nil {
 		return nil, fmt.Errorf("token endpoint is not valid")
 	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return nil, err
@@ -543,15 +565,6 @@ func doJSON(httpClient HTTPDoer, req *http.Request, dest any) error {
 		return fmt.Errorf("decode JSON: %w", err)
 	}
 	return nil
-}
-
-func canonicalResource(parsed *url.URL) string {
-	clone := *parsed
-	clone.Fragment = ""
-	if clone.Path == "" {
-		clone.Path = "/"
-	}
-	return strings.TrimRight(clone.String(), "/")
 }
 
 func TimeoutContext(parent context.Context) (context.Context, context.CancelFunc) {

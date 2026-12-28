@@ -1,0 +1,179 @@
+package api
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	EnvSecretNames         = "SUPERPLANE_SECRET_ENV_NAMES"
+	WorkspaceMCPConfigPath = "workspace_mcp.json"
+	AttachmentManifestPath = "attachments/manifest.json"
+)
+
+// Match the credential names covered by the agent activity redactor.
+var credentialEnvName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|password|credential`)
+
+// IsCustomLLMProviderSetting identifies configuration that the agent needs
+// during refinement and that can still be sensitive in logs.
+func IsCustomLLMProviderSetting(name string) bool {
+	return name == "CUSTOM_LLM_BASE_URL" || name == "CUSTOM_LLM_API_TYPE"
+}
+
+// LogSecrets selects resolved credentials by their server-assigned environment names.
+func (p TaskPayload) LogSecrets() ([]string, error) {
+	names := map[string]bool{
+		"BITBUCKET_TOKEN":                      true,
+		"SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN":  true,
+		"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN": true,
+		"SUPERPLANE_RUNNER_TOKEN":              true,
+		"SUPERPLANE_RUN_TOKEN":                 true,
+		"SUPERPLANE_ARTIFACT_TOKEN":            true,
+	}
+	for _, variable := range p.Environment {
+		if variable.Name != EnvSecretNames {
+			continue
+		}
+		var marked []string
+		if json.Unmarshal([]byte(variable.Value), &marked) != nil {
+			return nil, errors.New("invalid runner secret environment metadata")
+		}
+		for _, name := range marked {
+			names[name] = true
+		}
+	}
+	var values []string
+	var bitbucketEmail, bitbucketToken string
+	for _, variable := range p.Environment {
+		switch variable.Name {
+		case "BITBUCKET_EMAIL":
+			bitbucketEmail = variable.Value
+		case "BITBUCKET_TOKEN":
+			bitbucketToken = variable.Value
+		}
+		if variable.Name != EnvSecretNames && variable.Value != "" &&
+			(names[variable.Name] || IsCustomLLMProviderSetting(variable.Name) || (len(variable.Value) >= 8 && credentialEnvName.MatchString(variable.Name))) {
+			values = append(values, variable.Value)
+		}
+	}
+	if bitbucketEmail != "" && bitbucketToken != "" {
+		// The checkout script encodes the email and API token together for Basic auth.
+		values = append(values, base64.StdEncoding.EncodeToString([]byte(bitbucketEmail+":"+bitbucketToken)))
+	}
+	for _, file := range p.Files {
+		switch path.Clean(file.Path) {
+		case AttachmentManifestPath:
+			credentials, err := attachmentDownloadURLs(file.Content)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, credentials...)
+		case WorkspaceMCPConfigPath:
+			credentials, err := mcpCredentials(file.Content)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, credentials...)
+		}
+	}
+	return values, nil
+}
+
+func attachmentDownloadURLs(content string) ([]string, error) {
+	var manifest struct {
+		Files []struct {
+			URL  string `json:"url"`
+			Kind string `json:"kind"`
+		} `json:"files"`
+	}
+	if json.Unmarshal([]byte(content), &manifest) != nil {
+		return nil, errors.New("invalid runner attachment manifest")
+	}
+	var values []string
+	for _, file := range manifest.Files {
+		if url := strings.TrimSpace(file.URL); url != "" && strings.TrimSpace(file.Kind) != "hosted_video" {
+			values = append(values, url)
+		}
+	}
+	return values, nil
+}
+
+func mcpCredentials(content string) ([]string, error) {
+	var config struct {
+		Servers []struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"servers"`
+	}
+	if json.Unmarshal([]byte(content), &config) != nil {
+		return nil, errors.New("invalid runner MCP configuration")
+	}
+	var values []string
+	for _, server := range config.Servers {
+		credentials, err := MCPURLCredentials(server.URL)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, credentials...)
+		for _, value := range server.Headers {
+			if value != "" {
+				values = append(values, value)
+			}
+			if scheme, credential, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+				if credential = strings.TrimSpace(credential); credential != "" {
+					values = append(values, credential)
+				}
+			}
+		}
+	}
+	return values, nil
+}
+
+// MCPURLCredentials returns decoded and original values without exposing the URL in errors.
+func MCPURLCredentials(rawURL string) ([]string, error) {
+	endpoint, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, errors.New("invalid runner MCP URL")
+	}
+	var values []string
+	if endpoint.User != nil {
+		username, password, _ := strings.Cut(endpoint.User.String(), ":")
+		decodedPassword, _ := endpoint.User.Password()
+		values = append(values, endpoint.User.Username(), decodedPassword, username, password)
+		// The delivered URL can use noncanonical percent escapes.
+		_, authority, _ := strings.Cut(rawURL, "//")
+		if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+			authority = authority[:end]
+		}
+		if end := strings.LastIndexByte(authority, '@'); end >= 0 {
+			username, password, _ := strings.Cut(authority[:end], ":")
+			values = append(values, username, password)
+		}
+		values = slices.DeleteFunc(values, func(value string) bool { return value == "" })
+	}
+	// Any query value can carry a credential under a custom name.
+	// Escape literal semicolons for ParseQuery without changing the original URL.
+	query, err := url.ParseQuery(strings.ReplaceAll(endpoint.RawQuery, ";", "%3B"))
+	if err != nil {
+		return nil, errors.New("invalid runner MCP URL query")
+	}
+	for _, entries := range query {
+		for _, value := range entries {
+			if value != "" {
+				values = append(values, value, url.QueryEscape(value))
+			}
+		}
+	}
+	for parameter := range strings.SplitSeq(endpoint.RawQuery, "&") {
+		if _, encoded, _ := strings.Cut(parameter, "="); encoded != "" {
+			values = append(values, encoded)
+		}
+	}
+	return values, nil
+}

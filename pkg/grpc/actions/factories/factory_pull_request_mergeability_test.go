@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
@@ -415,17 +416,17 @@ func Test__FactoryPullRequestMergeability(t *testing.T) {
 		assert.Equal(t, headSHA, got.GetHeadSha())
 	})
 
-	t.Run("allows merge when only check runs passed", func(t *testing.T) {
+	t.Run("allows merge when required work passed and feedback check is still running", func(t *testing.T) {
 		factory := newFactory(t)
 		pr := createPR(t, factory)
 		useGitHub(t, &fakeFactoryGitHub{
 			pullRequest: mergeableGitHubPullRequest(headSHA),
 			combined:    emptyCombinedStatus(),
 			checkRuns: &github.ListCheckRunsResults{
-				CheckRuns: []*github.CheckRun{{
-					Status:     github.Ptr("completed"),
-					Conclusion: github.Ptr("success"),
-				}},
+				CheckRuns: []*github.CheckRun{
+					{Status: github.Ptr("completed"), Conclusion: github.Ptr("success")},
+					{Name: github.Ptr(pulls.FeedbackCheckName), Status: github.Ptr("in_progress")},
+				},
 			},
 			repository: allMethodsRepository(),
 		})

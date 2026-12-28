@@ -1,9 +1,12 @@
 package dockerprovider
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"strings"
@@ -34,13 +37,22 @@ type Config struct {
 
 type commandRunner interface {
 	Run(context.Context, ...string) ([]byte, error)
+	RunWithInput(context.Context, io.Reader, ...string) ([]byte, error)
 }
 
 type dockerCLI struct{}
 
-func (dockerCLI) Run(ctx context.Context, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, "docker", args...).CombinedOutput() // #nosec G204 -- this provider intentionally invokes the Docker CLI with structured arguments.
+func (d dockerCLI) Run(ctx context.Context, args ...string) ([]byte, error) {
+	return d.RunWithInput(ctx, nil, args...)
 }
+
+func (dockerCLI) RunWithInput(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- this provider intentionally invokes the Docker CLI with structured arguments.
+	cmd.Stdin = input
+	return cmd.CombinedOutput()
+}
+
+const tokenFile = "/tmp/superplane-bootstrap/registration-token"
 
 type Provider struct {
 	config Config
@@ -181,7 +193,7 @@ func (p *Provider) Create(
 
 	name := "superplane-runner-" + request.RunnerID
 	args := []string{
-		"run", "-d",
+		"create",
 		"--name", name,
 		"--label", labelManaged + "=true",
 		"--label", labelFleetManagerID + "=" + p.config.FleetManagerID,
@@ -217,7 +229,7 @@ func (p *Provider) Create(
 	args = append(
 		args,
 		"--url", boot.RunnerAPIURL,
-		"--registration-token", boot.RegistrationToken,
+		"--registration-token-file", tokenFile,
 	)
 	output, err := p.docker.Run(ctx, args...)
 	if err != nil {
@@ -230,6 +242,14 @@ func (p *Provider) Create(
 	containerID := strings.TrimSpace(string(output))
 	if containerID == "" {
 		return provider.Resource{}, fmt.Errorf("Docker returned an empty container ID")
+	}
+	if err := p.startRunner(ctx, containerID, boot.RegistrationToken); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if output, cleanupErr := p.docker.Run(cleanup, "rm", "-f", containerID); cleanupErr != nil {
+			p.log.Warn("remove unstarted Docker runner", slog.Any("error", dockerError("remove runner container", output, cleanupErr)))
+		}
+		return provider.Resource{}, err
 	}
 	p.log.Info(
 		"created Docker runner",
@@ -244,6 +264,33 @@ func (p *Provider) Create(
 		State:     "running",
 		CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+func (p *Provider) startRunner(ctx context.Context, containerID, token string) error {
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	// Only the runner can execute in this container at bootstrap. The directory
+	// must permit the configured runner user to unlink the file before registration.
+	if err := writer.WriteHeader(&tar.Header{Name: "superplane-bootstrap", Mode: 0777, Typeflag: tar.TypeDir}); err != nil {
+		return err
+	}
+	if err := writer.WriteHeader(&tar.Header{Name: "superplane-bootstrap/registration-token", Mode: 0444, Size: int64(len(token))}); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(writer, token); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	if _, err := p.docker.RunWithInput(ctx, &archive, "cp", "-", containerID+":/tmp"); err != nil {
+		return fmt.Errorf("copy Docker runner registration file: %w", err)
+	}
+	output, err := p.docker.Run(ctx, "start", containerID)
+	if err != nil {
+		return dockerError("start runner container", output, err)
+	}
+	return nil
 }
 
 func (p *Provider) Delete(

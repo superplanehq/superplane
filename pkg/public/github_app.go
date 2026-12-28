@@ -13,7 +13,9 @@ import (
 
 	gh "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	appcatalog "github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -116,6 +118,9 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 // one unfinished workspace. Two unfinished workspaces return home so install
 // does not open the wrong one. This does not create a workspace.
 func (s *Server) githubAppSetupRedirect(r *http.Request, organizationID uuid.UUID, state string) string {
+	if path := cliInstallReturn(r.Context(), state); path != "" {
+		return path
+	}
 	if strings.TrimSpace(state) != "" {
 		path, err := incompleteOrganizationSetupPath(r.Context(), organizationID)
 		if err != nil {
@@ -177,7 +182,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 			return "", err
 		}
 		for _, factory := range factories {
-			if factory.IsOnboardingComplete() {
+			if factory.IsOnboardingComplete() || factory.IsAwaitingFirstApply() {
 				continue
 			}
 			if path != "" {
@@ -195,7 +200,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 func onlyIncompleteFactory(factories []models.Factory) *models.Factory {
 	var incomplete *models.Factory
 	for index := range factories {
-		if factories[index].IsOnboardingComplete() {
+		if factories[index].IsOnboardingComplete() || factories[index].IsAwaitingFirstApply() {
 			continue
 		}
 		if incomplete != nil {
@@ -227,7 +232,26 @@ func (s *Server) handleGitHubAppInstallRequest(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to queue GitHub App request refresh", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	path := cliInstallReturn(r.Context(), r.URL.Query().Get("state"))
+	if path == "" {
+		path = "/"
+	}
+	http.Redirect(w, r, path, http.StatusFound) // #nosec G710 -- fixed route with a signed UUID.
+}
+
+func cliInstallReturn(ctx context.Context, state string) string {
+	if state == "" {
+		return ""
+	}
+	cfg, err := appcatalog.ResolveProcess(ctx)
+	if err != nil || !cfg.Enabled() {
+		return ""
+	}
+	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	return cliauth.OnboardingPage + id.String()
 }
 
 func githubAppSetupOrganizationID(state string) uuid.UUID {
@@ -250,14 +274,23 @@ func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID
 // global catalog. Configuration sync uses dedicated repository hooks.
 // Repository node events use their own provisioned hooks.
 func (s *Server) HandleGitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
+	s.handleGitHubAppWebhook(w, r, common.MaxAppWebhookBodyBytes)
+}
+
+func (s *Server) handleGitHubAppWebhook(w http.ResponseWriter, r *http.Request, maxBodyBytes int64) {
 	app, ok := common.ResolveHostedApp(r.Context())
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 
-	payload, err := gh.ValidatePayload(r, []byte(app.WebhookSecret))
+	payload, err := common.ValidateAppWebhookPayload(w, r, app.WebhookSecret, maxBodyBytes)
 	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Error(w, "webhook body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid webhook payload", http.StatusBadRequest)
 		return
 	}
@@ -287,9 +320,16 @@ func applyGitHubCatalogWebhook(tx *gorm.DB, event any, installationID int64) err
 	if !githubCatalogWebhookWrites(event) {
 		return nil
 	}
-	return tx.Transaction(func(tx *gorm.DB) error {
+	err := tx.Transaction(func(tx *gorm.DB) error {
 		return applyGitHubCatalogWebhookInTransaction(tx, event, installationID)
 	})
+	// A rename or deletion can arrive after a new repository claims the name.
+	// Reconcile by GitHub ID after rollback. Never move access by name.
+	var conflict *pgconn.PgError
+	if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "vcs_provider_repositories_full_name_idx" {
+		return models.EnqueueVCSProviderReconciliation(tx, models.ProviderGitHub, time.Now())
+	}
+	return err
 }
 
 // githubCatalogWebhookWrites reports whether this event can change the catalog.

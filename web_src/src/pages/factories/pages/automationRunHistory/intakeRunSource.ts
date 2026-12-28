@@ -13,15 +13,15 @@ export function intakeRunSource(
       return githubSource(payload, true);
     case "sentry-exceptions": {
       const issue = record(record(payload.data).issue ?? payload.issue);
-      return source(text(issue.shortId, issue.id) || "Sentry issue", issue.title, issue.permalink);
+      return source(text(issue.shortId, issue.id, "Sentry issue"), issue.title, issue.permalink);
     }
     case "linear-issues": {
       const issue = record(payload.data);
-      return source(text(issue.identifier) || "Linear issue", issue.title, text(payload.url, issue.url));
+      return source(text(issue.identifier, "Linear issue"), issue.title, text(payload.url, issue.url));
     }
     case "jira-issues": {
       const issue = record(payload.issue);
-      return source(text(issue.key) || "Jira issue", record(issue.fields).summary, payload.url);
+      return source(text(issue.key, "Jira issue"), record(issue.fields).summary, payload.url);
     }
     case "pagerduty-incidents": {
       const incident = record(payload.incident);
@@ -38,6 +38,8 @@ export function intakeRunSource(
       const body = record(payload.body);
       return source("Webhook", text(body.title) || "Webhook request", body.url);
     }
+    case "slack-mentions":
+      return source("Slack mention", text(payload.text, "Slack request"), undefined);
     case "scheduled-intake":
       return { reference: "Schedule", title: "Scheduled review" };
   }

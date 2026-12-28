@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -140,33 +139,33 @@ func (c *AddIssueLabel) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddIssueLabel) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.labels", c.perform)
+}
+
+func (c *AddIssueLabel) perform(ctx core.ActionCallContext) (any, error) {
 	var config AddIssueLabelConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if len(config.Labels) == 0 {
-		return errors.New("at least one label is required")
+		return nil, invalidGitLabInput("at least one label is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	addLabels := strings.Join(config.Labels, ",")
-	issue, err := client.UpdateIssue(context.Background(), config.Project, config.IssueIID, &UpdateIssueRequest{
+	issue, err := client.UpdateIssue(ctx.Context, config.Project, config.IssueIID, &UpdateIssueRequest{
 		AddLabels: &addLabels,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to add labels to issue: %w", err)
+		return nil, fmt.Errorf("failed to add labels to issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.labels",
-		[]any{issue.Labels},
-	)
+	return issue.Labels, nil
 }
 
 func (c *AddIssueLabel) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

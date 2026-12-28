@@ -123,7 +123,7 @@ func publicationStore(ctx core.IntegrationContext) (core.PublicationStore, error
 
 func newOperation(ctx core.ActionCallContext, kind string, timeout time.Duration) (core.PublicationStore, operation, error) {
 	if ctx.Execution == nil || ctx.Execution.ID == uuid.Nil || ctx.Execution.Deadline.IsZero() || !ctx.Execution.Deadline.After(time.Now()) {
-		return nil, operation{}, &APIError{http.StatusForbidden}
+		return nil, operation{}, &APIError{StatusCode: http.StatusForbidden}
 	}
 	deadline := time.Now().Add(timeout)
 	if ctx.Execution.Deadline.Before(deadline) {
@@ -160,14 +160,14 @@ func changeOperation(store core.PublicationStore, id uuid.UUID, kind string, own
 	var result operationResult
 	err := store.Update(operationPrefix+id.String(), func(record *core.OrderedPublication) error {
 		if len(record.Payload) == 0 {
-			return &APIError{http.StatusNotFound}
+			return &APIError{StatusCode: http.StatusNotFound}
 		}
 		var op operation
 		if err := json.Unmarshal(record.Payload, &op); err != nil {
 			return err
 		}
 		if op.Kind != kind || (owner != nil && (op.ExecutionID != owner.ID || op.RunID != owner.RunID || op.RunnerTask != owner.RunnerTaskID)) {
-			return &APIError{http.StatusNotFound}
+			return &APIError{StatusCode: http.StatusNotFound}
 		}
 		if op.expire(time.Now()) {
 			result = op.operationResult
@@ -191,7 +191,7 @@ func changeOperation(store core.PublicationStore, id uuid.UUID, kind string, own
 
 func operationForCall(ctx core.ActionCallContext, kind string, change operationChange) (operationResult, error) {
 	if ctx.Execution == nil {
-		return operationResult{}, &APIError{http.StatusForbidden}
+		return operationResult{}, &APIError{StatusCode: http.StatusForbidden}
 	}
 	input, _ := ctx.Configuration.(map[string]any)["operationId"].(string)
 	id, err := uuid.Parse(input)
@@ -212,7 +212,7 @@ func inspectOperation(kind string, cancel bool) func(core.ActionCallContext) (an
 				return false, nil
 			}
 			if op.State != pending || op.InFlight {
-				return false, &APIError{http.StatusConflict}
+				return false, &APIError{StatusCode: http.StatusConflict}
 			}
 			op.State, op.EarlyClick = canceled, nil
 			return true, nil

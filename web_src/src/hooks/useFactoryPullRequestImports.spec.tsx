@@ -4,7 +4,10 @@ import { createElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "bun:test";
 import { factoryQueryKeys } from "./useFactoryData";
 import { useImportFactoryPullRequest, useSearchFactoryPullRequestImports } from "./useFactoryPullRequestImports";
-import { CodexActionContext, isCodexActionCancelled } from "@/pages/factories/codex/codexActionContext";
+import {
+  SubscriptionActionContext,
+  isSubscriptionActionCancelled,
+} from "@/pages/factories/subscriptions/subscriptionActionContext";
 import type { WorkOrdersPage } from "@/pages/factories/lib/workOrderListPagination";
 
 const importPR = vi.fn();
@@ -20,7 +23,7 @@ function setup(connect = vi.fn(async () => true)) {
     return createElement(
       QueryClientProvider,
       { client },
-      createElement(CodexActionContext.Provider, { value: connect }, children),
+      createElement(SubscriptionActionContext.Provider, { value: connect }, children),
     );
   }
   return { client, ...renderHook(() => useImportFactoryPullRequest("org", "workspace"), { wrapper: Wrapper }) };
@@ -67,7 +70,7 @@ describe("Pull request import mutation", () => {
     await act(async () => {
       await result.current.mutateAsync(input);
     });
-    expect(connect).toHaveBeenCalledWith("org", "workspace");
+    expect(connect).toHaveBeenCalledWith("org", "workspace", "codex");
     expect(importPR).toHaveBeenCalledTimes(2);
   });
 
@@ -80,7 +83,7 @@ describe("Pull request import mutation", () => {
       try {
         await result.current.mutateAsync(input);
       } catch (error) {
-        canceled = isCodexActionCancelled(error);
+        canceled = isSubscriptionActionCancelled(error);
       }
     });
     expect(canceled).toBe(true);

@@ -30,6 +30,7 @@ esac
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+source "${REPO_ROOT}/release/lib/build-cache.sh"
 require_release_image_build_prerequisites
 
 if generated_release_build_inputs_missing; then
@@ -41,7 +42,9 @@ mkdir -p "$(dirname "${OUTPUT}")"
 test ! -e "${OUTPUT}"
 
 cd "${REPO_ROOT}"
+release_build_cache_flags "superplane-${ARCHITECTURE}"
 docker buildx build \
+  "${build_cache_flags[@]}" \
   --platform "linux/${ARCHITECTURE}" \
   --progress=plain \
   --provenance=mode=max \

@@ -44,6 +44,16 @@ test("list_tasks sends state and limit", async () => {
   assert.equal(calls[0].url, "https://superplane.example/api/v1/runner/tasks?state=open&state=draft&limit=5");
 });
 
+test("task label inputs reject a single string instead of splitting it into labels", async () => {
+  const calls = [];
+  const client = createClient(env, recordingFetch(calls));
+  await assert.rejects(() => call("list_tasks", { labels: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("create_task", { title: "Fix", labels: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("update_task_labels", { add: "security" }, client), /list of label names/);
+  await assert.rejects(() => call("update_task_labels", { add: [], remove: [] }, client), /at least one/);
+  assert.equal(calls.length, 0);
+});
+
 test("create_task posts the title", async () => {
   const calls = [];
   const client = createClient(env, recordingFetch(calls, '{"id":"1","state":"draft"}'));
@@ -109,11 +119,21 @@ test("close_task posts the result and defaults to an empty body", async () => {
   assert.deepEqual(calls[1].body, {});
 });
 
+test("close_task passes the task to archive from a run with no task", async () => {
+  const calls = [];
+  const client = createClient(env, recordingFetch(calls, '{"state":"closed"}'));
+
+  await registry.findTool("close_task").handler({ task: " SP-7 ", result: "archived" }, client);
+
+  assert.deepEqual(calls[0].body, { task: "SP-7", result: "archived" });
+  await assert.rejects(() => registry.findTool("close_task").handler({ task: " " }, client), /task must be a task id or key/);
+});
+
 test("close_task rejects an unknown result", async () => {
   const client = createClient(env, recordingFetch([]));
   await assert.rejects(
-    () => registry.findTool("close_task").handler({ result: "archived" }, client),
-    /result must be completed, rejected, or failed/,
+    () => registry.findTool("close_task").handler({ result: "merged" }, client),
+    /result must be completed, rejected, failed, or archived/,
   );
 });
 

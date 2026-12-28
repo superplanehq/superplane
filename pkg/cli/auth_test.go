@@ -1,0 +1,447 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/zalando/go-keyring"
+)
+
+func TestNewCLIAuthClientValidatesURL(t *testing.T) {
+	for _, raw := range []string{
+		"http://example.com",
+		"https://user@example.com",
+		"https://example.com?x=1",
+		"https://example.com#frag",
+		"https://",
+	} {
+		_, err := newCLIAuthClient(raw)
+		require.Error(t, err, raw)
+	}
+
+	for _, raw := range []string{
+		"https://example.com/",
+		"http://localhost:8000",
+		"http://127.0.0.1:8000",
+	} {
+		client, err := newCLIAuthClient(raw)
+		require.NoError(t, err, raw)
+		require.NotEmpty(t, client.baseURL)
+	}
+}
+
+func TestCLIAuthErrorMessages(t *testing.T) {
+	for _, code := range []string{
+		cliauth.AccessDenied, cliauth.Expired, "rate_limited",
+		"owner_setup_required", "sign_in_required", "other",
+	} {
+		require.NotEmpty(t, (&cliAuthError{status: 400, code: code}).Error())
+	}
+	require.Contains(t, (&cliAuthError{status: 418}).Error(), "418")
+}
+
+func TestPrintSignedIn(t *testing.T) {
+	var out bytes.Buffer
+	printSignedIn(&out, "a@example.com", "")
+	require.Contains(t, out.String(), "a@example.com")
+	require.NotContains(t, out.String(), "Organization")
+
+	out.Reset()
+	printSignedIn(&out, "a@example.com", "Acme")
+	require.Contains(t, out.String(), "Organization: Acme")
+}
+
+func TestCLIAuthClientRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			require.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+			_ = json.NewEncoder(w).Encode(map[string]string{"email": "a@example.com"})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.Pending})
+		}
+	}))
+	defer server.Close()
+
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+
+	var session cliauth.Session
+	require.NoError(t, client.request(context.Background(), http.MethodPost, "/ok", "tok", cliauth.DeviceProof{DeviceCode: "x"}, &session))
+	require.Equal(t, "a@example.com", session.Email)
+
+	err = client.request(context.Background(), http.MethodGet, "/fail", "", nil, nil)
+	var rejection *cliAuthError
+	require.ErrorAs(t, err, &rejection)
+	require.Equal(t, cliauth.Pending, rejection.code)
+	require.Equal(t, http.StatusBadRequest, rejection.status)
+
+	server.Close()
+	require.Error(t, client.request(context.Background(), http.MethodGet, "/ok", "", nil, nil))
+}
+
+func TestWaitForApproval(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&calls, 1) < 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.Pending})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(cliauth.TokenGrant{AccessToken: "sp_cli_token"})
+	}))
+	defer server.Close()
+
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+
+	grant, err := client.waitForApproval(context.Background(), cliauth.DeviceProof{DeviceCode: "x"}, time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, "sp_cli_token", grant.AccessToken)
+	require.EqualValues(t, 2, atomic.LoadInt32(&calls))
+}
+
+func TestWaitForApprovalDenied(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.AccessDenied})
+	}))
+	defer server.Close()
+
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+
+	_, err = client.waitForApproval(context.Background(), cliauth.DeviceProof{}, time.Millisecond)
+	var rejection *cliAuthError
+	require.ErrorAs(t, err, &rejection)
+	require.Equal(t, cliauth.AccessDenied, rejection.code)
+}
+
+func TestWaitForApprovalContextDone(t *testing.T) {
+	client, err := newCLIAuthClient("http://127.0.0.1:1")
+	require.NoError(t, err)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = client.waitForApproval(cancelled, cliauth.DeviceProof{}, time.Hour)
+	require.ErrorContains(t, err, "cancelled")
+
+	expired, cancelExpired := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancelExpired()
+	_, err = client.waitForApproval(expired, cliauth.DeviceProof{}, time.Hour)
+	var rejection *cliAuthError
+	require.ErrorAs(t, err, &rejection)
+	require.Equal(t, cliauth.Expired, rejection.code)
+}
+
+func recordBrowserLaunch(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	opened := filepath.Join(dir, "opened")
+	t.Setenv("OPENED", opened)
+	t.Setenv("PATH", dir)
+	for _, launcher := range []string{"xdg-open", "open"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, launcher), []byte("#!/bin/sh\nprintf %s \"$1\" > \"$OPENED\"\n"), 0755))
+	}
+	return opened
+}
+
+func TestBrowserLoginCopiesCodeAndOpensBrowserOnO(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("uses the desktop browser launcher on Linux and macOS")
+	}
+	opened := recordBrowserLaunch(t)
+	clipboard := opened + ".clipboard"
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	for _, name := range []string{"pbcopy", "wl-copy"} {
+		script := "#!/bin/sh\ntest ! -e \"$OPENED\" || exit 1\n/bin/cat > \"$OPENED.clipboard\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(opened), name), []byte(script), 0755))
+	}
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer terminal.Close()
+	require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 100}))
+	request := uuid.New()
+	polling := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case cliauth.DevicePath:
+			_ = json.NewEncoder(w).Encode(cliauth.DeviceGrant{
+				RequestID: request, DeviceCode: strings.Repeat("x", 43), UserCode: "TEST-CODE", Interval: 1, ExpiresIn: 10,
+			})
+		case cliauth.TokenPath:
+			select {
+			case polling <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.Pending})
+		case cliauth.CancelPath:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd.SetContext(ctx)
+	cmd.SetIn(terminal)
+	cmd.SetErr(terminal)
+	cmd.SetOut(terminal)
+	done := make(chan error, 1)
+	go func() { done <- loginWithBrowser(cmd, client, false) }()
+	select {
+	case <-polling:
+	case err := <-done:
+		t.Fatalf("login stopped before approval: %v", err)
+	}
+	require.NoFileExists(t, opened, "login opened the browser before the user pressed O")
+	require.NoFileExists(t, clipboard)
+	buf := make([]byte, 4096)
+	n, err := master.Read(buf)
+	require.NoError(t, err)
+	require.Contains(t, string(buf[:n]), "TEST-CODE")
+	_, err = master.WriteString("o")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		link, _ := os.ReadFile(opened)
+		return string(link) == server.URL+cliauth.AuthorizePath+request.String()
+	}, 2*time.Second, 10*time.Millisecond)
+	copied, err := os.ReadFile(clipboard)
+	require.NoError(t, err)
+	require.Equal(t, "TEST-CODE", string(copied))
+	_, err = master.WriteString("\x03")
+	require.NoError(t, err)
+	require.ErrorContains(t, <-done, "cancelled")
+}
+
+func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
+	setupViper(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
+
+	accountID := uuid.New()
+	var cancelled atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case cliauth.DevicePath:
+			_ = json.NewEncoder(w).Encode(cliauth.DeviceGrant{
+				RequestID: uuid.New(), DeviceCode: strings.Repeat("x", 43), UserCode: "TEST-CODE", Interval: 1, ExpiresIn: 10,
+			})
+		case cliauth.TokenPath:
+			_ = json.NewEncoder(w).Encode(cliauth.TokenGrant{
+				AccessToken: cliauth.CredentialPrefix + strings.Repeat("x", 43),
+				Session:     cliauth.Session{AccountID: accountID, Email: "user@example.com"},
+			})
+		case cliauth.CancelPath:
+			cancelled.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+
+	require.NoError(t, loginWithBrowser(cmd, client, true))
+	require.False(t, cancelled.Load())
+	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
+	require.Contains(t, output.String(), "superplane organizations list")
+	contexts := GetContexts()
+	require.Len(t, contexts, 1)
+	require.Equal(t, deviceCredential, contexts[0].credentialType())
+	require.Empty(t, contexts[0].OrganizationID)
+	require.Equal(t, "user@example.com", contexts[0].Email)
+
+	// Commands that need an organization explain how to choose one.
+	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
+	require.Empty(t, deviceOrganizationID())
+}
+
+func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
+	require.NoError(t, SaveContexts([]ConfigContext{selected}))
+	_, err := saveCurrent(selected)
+	require.NoError(t, err)
+
+	logout, _, err := RootCmd.Find([]string{"auth", "logout"})
+	require.NoError(t, err)
+	var output, warnings bytes.Buffer
+	logout.SetContext(t.Context())
+	logout.SetOut(&output)
+	logout.SetErr(&warnings)
+	t.Cleanup(func() {
+		logout.SetContext(context.Background())
+		logout.SetOut(nil)
+		logout.SetErr(nil)
+	})
+	require.ErrorContains(t, logout.RunE(logout, nil), "--local")
+	require.Len(t, GetContexts(), 1)
+	_, err = selected.loadCredential()
+	require.NoError(t, err)
+
+	require.NoError(t, logout.Flags().Set("local", "true"))
+	t.Cleanup(func() { _ = logout.Flags().Set("local", "false") })
+	require.NoError(t, logout.RunE(logout, nil))
+	require.Contains(t, warnings.String(), "may still be active")
+	require.Empty(t, GetContexts())
+	_, err = selected.loadCredential()
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func cliSessionServer(t *testing.T, accountID, memberID, orgID string, headers chan<- string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != cliauth.SessionPath {
+			http.NotFound(w, r)
+			return
+		}
+		session := map[string]string{"account_id": accountID, "email": "user@example.com"}
+		if header := r.Header.Get(organizationHeader); header != "" {
+			if header != orgID && header != "example" {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(cliauth.Error{Code: "organization_unavailable"})
+				return
+			}
+			session["user_id"], session["organization_id"] = memberID, orgID
+			session["organization"], session["organization_slug"] = "Example Team", "example"
+		}
+		if headers != nil {
+			headers <- r.Header.Get(organizationHeader)
+		}
+		_ = json.NewEncoder(w).Encode(session)
+	}))
+}
+
+func saveDeviceContextForTest(t *testing.T, selected ConfigContext) {
+	t.Helper()
+	selected.CredentialID, selected.CredentialKind, selected.CredentialInFile = uuid.NewString(), deviceCredential, true
+	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
+	require.NoError(t, SaveContexts([]ConfigContext{selected}))
+	_, err := saveCurrent(selected)
+	require.NoError(t, err)
+}
+
+func TestWhoamiShowsAccountWithoutOrganization(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	accountID := uuid.NewString()
+	headers := make(chan string, 1)
+	server := cliSessionServer(t, accountID, uuid.NewString(), uuid.NewString(), headers)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com"})
+
+	var output bytes.Buffer
+	renderer, err := core.NewRenderer("json", &output)
+	require.NoError(t, err)
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
+	require.Equal(t, accountID, identity["id"])
+	require.Equal(t, "user@example.com", identity["email"])
+	require.NotContains(t, identity, "organizationId")
+	require.Empty(t, <-headers)
+}
+
+func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	memberID, orgID := uuid.NewString(), uuid.NewString()
+	headers := make(chan string, 1)
+	server := cliSessionServer(t, uuid.NewString(), memberID, orgID, headers)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: orgID})
+
+	var output bytes.Buffer
+	renderer, err := core.NewRenderer("json", &output)
+	require.NoError(t, err)
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
+	require.Equal(t, memberID, identity["id"])
+	require.Equal(t, "Example Team", identity["organizationName"])
+	require.Equal(t, "example", identity["organizationSlug"])
+	require.Equal(t, orgID, <-headers)
+}
+
+func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	orgID := uuid.NewString()
+	server := cliSessionServer(t, uuid.NewString(), uuid.NewString(), orgID, nil)
+	defer server.Close()
+	app := "old-app"
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", App: &app})
+	before, ok := GetCurrentContext()
+	require.True(t, ok)
+
+	_, handled, err := selectDeviceOrganization(t.Context(), "other", "")
+	require.True(t, handled)
+	require.Error(t, err)
+
+	selected, handled, err := selectDeviceOrganization(t.Context(), "example", "")
+	require.True(t, handled)
+	require.NoError(t, err)
+	require.Equal(t, orgID, selected.OrganizationID)
+	require.Equal(t, "Example Team", selected.Organization)
+	require.Equal(t, before.CredentialID, selected.CredentialID)
+	require.Nil(t, selected.App)
+	require.NoError(t, requireOrganizationTarget())
+	require.Equal(t, orgID, deviceOrganizationID())
+	require.Len(t, GetContexts(), 1)
+}
+
+func TestConnectRejectsBrowserCredentialBeforeNetworkRequest(t *testing.T) {
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	credential := cliauth.CredentialPrefix + strings.Repeat("x", 43)
+	err := (&ConnectCommand{}).Execute(core.CommandContext{
+		Context: t.Context(),
+		Args:    []string{server.URL, credential},
+	})
+	require.ErrorContains(t, err, "superplane auth login")
+	require.False(t, called.Load())
+}

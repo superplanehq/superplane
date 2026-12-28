@@ -123,3 +123,27 @@ func TestCreateRunnerForPaidTaskWithoutCreditFailsTask(t *testing.T) {
 	require.NotNil(t, stored.ErrorMessage)
 	assert.Contains(t, *stored.ErrorMessage, billing.ErrHostedCreditEmpty.Error())
 }
+
+func TestCreateRunnerRejectsRevokedClaudeLogin(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	fleet := createTestFleet(t, models.RunnerFleetScopeInstallation, nil)
+	task := createTestTask(t, r.Organization.ID, fleet.ID, []byte("encrypted"))
+	connection, err := models.FindOrCreateClaudeConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	_, err = connection.BeginLogin(db, task.ID, time.Now())
+	require.NoError(t, err)
+	member := models.User{ID: r.User, OrganizationID: r.Organization.ID}
+	require.NoError(t, member.RevokeClaudeConnections(db, time.Now()))
+
+	_, err = newTestRunnerService().CreateRunner(t.Context(), &pb.CreateRunnerRequest{
+		FleetId: fleet.Slug, TaskId: stringPointer(task.ID.String()), IdempotencyKey: "claude-login", Ephemeral: true,
+	})
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	stored, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.RunnerTaskStateFailed, stored.State)
+	require.NotNil(t, stored.ErrorMessage)
+	assert.Equal(t, models.ErrClaudeConnectionStale.Error(), *stored.ErrorMessage)
+	assert.Nil(t, stored.RunnerID)
+}

@@ -15,8 +15,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/pagerduty"
+	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -30,7 +33,11 @@ type integrationCallHTTP struct {
 }
 
 func (c integrationCallHTTP) Do(request *http.Request) (*http.Response, error) {
-	return c.underlying.Do(request.WithContext(c.ctx))
+	ctx := c.ctx
+	if core.UsesCredentialRedirectPolicy(request.Context()) {
+		ctx = core.WithCredentialRedirectPolicy(ctx)
+	}
+	return c.underlying.Do(request.WithContext(ctx))
 }
 
 func (s *Server) handleRunnerIntegrationAction(w http.ResponseWriter, r *http.Request) {
@@ -162,11 +169,16 @@ func writeRunnerIntegrationError(w http.ResponseWriter, logger *log.Entry, callE
 	}
 	// Provider errors can include URLs or response bodies. Log only a fixed reason and the status.
 	logger.WithFields(log.Fields{"reason": reason, "status": status}).Warn("runner integration action failed")
+	if errors.Is(callErr, linear.ErrPartialLabelMutation) {
+		http.Error(w, "Linear applied some label changes. Read the issue and labels before trying again.", status)
+		return
+	}
 	http.Error(w, "The integration action failed. Check the connection permissions and action inputs.", status)
 }
 
 func classifyRunnerIntegrationError(err error) (int, string) {
 	var githubError *github.ErrorResponse
+	var gitlabError *gitlab.APIError
 	var jiraError *jira.APIError
 	var slackError *slack.APIError
 	var pagerDutyError *pagerduty.APIError
@@ -174,6 +186,8 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
 	switch {
+	case errors.Is(err, linear.ErrPartialLabelMutation):
+		return http.StatusBadGateway, "partial_label_mutation"
 	case errors.As(err, &inputError):
 		return http.StatusBadRequest, "action_input_invalid"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -182,6 +196,8 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		return http.StatusTooManyRequests, "provider_rate_limited"
 	case errors.As(err, &githubError) && githubError.Response != nil:
 		return githubError.Response.StatusCode, "provider_response_error"
+	case errors.As(err, &gitlabError):
+		return gitlabError.StatusCode, "provider_response_error"
 	case errors.Is(err, jira.ErrMissingOAuthAppCredentials):
 		if errors.As(err, &jiraError) {
 			return jiraError.StatusCode, "jira_oauth_app_credentials_missing"
@@ -203,6 +219,14 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 		}
 		return http.StatusBadGateway, "provider_response_error"
 	default:
+		if status, ok := sentry.StatusCode(err); ok {
+			if status == http.StatusTooManyRequests {
+				return status, "provider_rate_limited"
+			}
+			if status >= 400 && status < 600 {
+				return status, "provider_response_error"
+			}
+		}
 		return http.StatusBadGateway, "action_call_failed"
 	}
 }

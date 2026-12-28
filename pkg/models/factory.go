@@ -456,6 +456,18 @@ func ListFactories(tx *gorm.DB, organizationID uuid.UUID) ([]Factory, error) {
 	return factories, nil
 }
 
+// FindNameConflict includes deleted workspaces because they still reserve their names.
+func (f *Factory) FindNameConflict(tx *gorm.DB, name string) (*Factory, error) {
+	var conflict Factory
+	result := tx.Unscoped().Select("key", "deleted_at").
+		Where("organization_id = ? AND name = ? AND id <> ?", f.OrganizationID, name, f.ID).
+		Limit(1).Find(&conflict)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	return &conflict, nil
+}
+
 // ListOrganizationFactoriesByRecentUpdate returns non-deleted workspaces of an
 // organization, most recently updated first. Equal update times use id
 // descending so the order stays stable.
@@ -956,17 +968,17 @@ func (f *Factory) createWorkOrder(
 	origin *WorkOrderOrigin,
 	autoStartLineID *uuid.UUID,
 ) (*FactoryWorkOrder, error) {
-	if f.OnboardingConfigValue().CodexSubscription {
+	if provider := f.SubscriptionProvider(); provider != "" {
 		if len(assignees) > 1 {
 			return nil, ErrSubscriptionOwnerRequired
 		}
 		if len(assignees) == 1 {
-			eligible, err := SubscriptionOwnerEligible(tx, f.OrganizationID, f.ID, assignees[0])
+			eligible, err := SubscriptionOwnerEligibleFor(tx, provider, f.OrganizationID, f.ID, assignees[0])
 			if err != nil {
 				return nil, err
 			}
 			if !eligible {
-				return nil, ErrSubscriptionOwnerInvalid
+				return nil, SubscriptionOwnerInvalidFor(provider)
 			}
 		}
 	}
@@ -1182,6 +1194,8 @@ func (f *Factory) FindWorkOrderByRef(tx *gorm.DB, ref string) (*FactoryWorkOrder
 }
 
 type ListFactoryWorkOrdersFilters struct {
+	LabelIDs   []uuid.UUID
+	LabelNames []string
 	States     []string
 	Results    []string
 	Unassigned *bool
@@ -1253,6 +1267,11 @@ func (f *Factory) ListWorkOrders(tx *gorm.DB, filters ListFactoryWorkOrdersFilte
 		return nil, err
 	}
 
+	if !filters.PublicBoard {
+		if err := loadWorkOrderPageLabels(tx, orders); err != nil {
+			return nil, err
+		}
+	}
 	return orders, nil
 }
 
@@ -1269,6 +1288,8 @@ func (f *Factory) ListWorkOrderSummaries(tx *gorm.DB, filters ListFactoryWorkOrd
 	var orders []FactoryWorkOrder
 	err := f.workOrdersQuery(tx, filters).
 		Select(
+			"factory_work_orders.labels_revision",
+			"factory_work_orders.organization_id",
 			"factory_work_orders.id",
 			"factory_work_orders.number",
 			"factory_work_orders.title",
@@ -1281,6 +1302,9 @@ func (f *Factory) ListWorkOrderSummaries(tx *gorm.DB, filters ListFactoryWorkOrd
 		Limit(limit).
 		Find(&orders).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := loadWorkOrderPageLabels(tx, orders); err != nil {
 		return nil, err
 	}
 	return orders, nil
@@ -1313,6 +1337,7 @@ func (f *Factory) workOrdersQuery(tx *gorm.DB, filters ListFactoryWorkOrdersFilt
 	if filters.PublicBoard {
 		query = applyPublicBoardFilter(query, filters.LineID)
 	} else {
+		query = f.applyWorkOrderLabelFilter(tx, query, filters)
 		query = applyWorkOrderLineFilter(query, filters.LineID)
 	}
 
@@ -1452,6 +1477,9 @@ func (f *Factory) findWorkOrder(tx *gorm.DB, cond string, arg any) (*FactoryWork
 		return nil, err
 	}
 
+	if err := loadTaskLabels(tx, &order); err != nil {
+		return nil, err
+	}
 	return &order, nil
 }
 

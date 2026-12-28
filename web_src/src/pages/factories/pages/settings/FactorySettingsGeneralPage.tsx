@@ -287,6 +287,12 @@ interface VisibilitySectionProps {
   permissionsLoading: boolean;
 }
 
+function visibilityDescription(isPublic: boolean): string {
+  return isPublic
+    ? "Anyone with the link can open the workspace board. Tasks, logs, and settings stay private."
+    : "Only members of this organization can open the workspace board.";
+}
+
 function VisibilitySection({
   organizationId,
   factoryId,
@@ -324,9 +330,7 @@ function VisibilitySection({
         <div className="min-w-0 space-y-0.5">
           <p className="text-[13px] font-medium text-foreground">{isPublic ? "Public" : "Private"}</p>
           <p className="text-[12px] leading-5 text-muted-foreground">
-            {isPublic
-              ? "Anyone with the link can open the line board. Tasks, logs, and settings stay private."
-              : "Only members of this organization can open the line board."}
+            {visibilityDescription(isPublic)}
             {isPublic && publicBoardPath ? (
               <>
                 {" "}
@@ -364,11 +368,7 @@ function VisibilitySection({
             <AlertDialogTitle>
               {nextPublic ? "Make this workspace public?" : "Make this workspace private?"}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {nextPublic
-                ? "Anyone with the link can open the line board. Tasks, logs, and settings stay private."
-                : "Only members of this organization can open the line board."}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{visibilityDescription(nextPublic)}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={setVisibility.isPending} data-testid="factory-settings-visibility-cancel">
@@ -402,7 +402,7 @@ function DangerZoneSection({ canDelete, permissionsLoading, onOpenDelete }: Dang
         <div className="min-w-0 space-y-0.5">
           <p className="text-[13px] font-medium text-foreground">Delete workspace</p>
           <p className="text-[12px] text-muted-foreground">
-            SuperPlane permanently removes the tasks, lines, and apps in this workspace.
+            Deleting this workspace removes access to its board, tasks, and automations. This action cannot be undone.
           </p>
         </div>
         <PermissionTooltip

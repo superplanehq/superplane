@@ -72,6 +72,15 @@ func (t toolPayload) ReadOnly() bool {
 	return t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint
 }
 
+// ListOAuthTools lists tools without sending credentials outside the OAuth resource.
+func ListOAuthTools(ctx context.Context, httpClient HTTPDoer, mcpURL, resource string, headers map[string]string) ([]Tool, error) {
+	if !ResourceMatchesEndpoint(resource, mcpURL) {
+		return nil, fmt.Errorf("the OAuth resource does not match the MCP URL")
+	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, resource)
+	return ListTools(ctx, httpClient, mcpURL, headers)
+}
+
 // ListTools initializes a Streamable HTTP MCP session and returns tools/list.
 func ListTools(ctx context.Context, httpClient HTTPDoer, mcpURL string, headers map[string]string) ([]Tool, error) {
 	if strings.TrimSpace(mcpURL) == "" {

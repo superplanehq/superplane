@@ -3,6 +3,8 @@ package factories
 import (
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -26,11 +28,15 @@ func replaceConfigurationIntakeTriggerForBinding(tx *gorm.DB, current *factoryCo
 		return nodes, edges, nil
 	}
 	graph := resolveIntakeGraph(prepared.IntakeSource, models.LiveCanvasSpec{Nodes: nodes, Edges: edges})
-	trigger := findIntakeNode(nodes, graph.TriggerNodeID)
+	return replaceIntakeTrigger(tx, current.canvas.ID, graph.TriggerNodeID, nodes, edges)
+}
+
+func replaceIntakeTrigger(tx *gorm.DB, canvasID uuid.UUID, triggerID string, nodes []models.Node, edges []models.Edge) ([]models.Node, []models.Edge, error) {
+	trigger := findIntakeNode(nodes, triggerID)
 	if trigger == nil {
 		return nil, nil, invalidArgument("The intake automation has no trigger.")
 	}
-	previous, err := models.FindCanvasNodesUnscopedInTransaction(tx, current.canvas.ID)
+	previous, err := models.FindCanvasNodesUnscopedInTransaction(tx, canvasID)
 	if err != nil {
 		return nil, nil, err
 	}

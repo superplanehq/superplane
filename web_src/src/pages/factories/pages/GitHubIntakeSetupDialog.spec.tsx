@@ -57,9 +57,7 @@ describe("GitHubIntakeSetupDialog", () => {
     mocks.subscription = true;
     const user = userEvent.setup();
     renderDialog();
-    await user.click(screen.getByTestId("github-setup-finish"));
-    expect(mocks.createIntake).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("Select a default task owner");
+    expect(screen.getByTestId("github-setup-finish")).toBeDisabled();
     await user.click(screen.getByRole("combobox", { name: /Default task owner/ }));
     await user.click(await screen.findByRole("option", { name: "Alice" }));
     await user.click(screen.getByTestId("github-setup-finish"));

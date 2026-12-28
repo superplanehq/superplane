@@ -10,6 +10,8 @@ global_job_config:
   env_vars:
     - name: DOCKER_BUILDKIT
       value: "1"
+    - name: RELEASE_PREPARE_CACHE
+      value: "1"
   prologue:
     commands:
       - checkout
@@ -34,6 +36,7 @@ blocks:
         - name: "Prepare CLI binaries"
           parallelism: 4
           commands:
+            - bash scripts/ci_release_cache.sh restore
             - make dev.up
             - make dev.setup
             - |
@@ -46,6 +49,8 @@ blocks:
               bash release/cli/build.sh \
                 "$RELEASE_VERSION" "$os" "$architecture" "$asset"
               artifact push workflow "$asset"
+            # The native Linux build writes the shared caches for the matrix.
+            - if [ "$SEMAPHORE_JOB_INDEX" = 3 ]; then bash scripts/ci_release_cache.sh store all; fi
 
   - name: "Assemble Release"
     dependencies: ["Build CLI Assets"]

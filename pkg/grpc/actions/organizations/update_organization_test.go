@@ -2,6 +2,7 @@ package organizations
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 	protos "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
 
@@ -26,7 +29,7 @@ func Test__UpdateOrganization(t *testing.T) {
 	t.Run("organization does not exist -> error", func(t *testing.T) {
 		organization := &protos.Organization{
 			Metadata: &protos.Organization_Metadata{
-				Name: "updated-name",
+				Name: proto.String("updated-name"),
 			},
 		}
 
@@ -38,26 +41,52 @@ func Test__UpdateOrganization(t *testing.T) {
 		assert.Equal(t, "organization not found", msg)
 	})
 
-	t.Run("update organization by ID -> success", func(t *testing.T) {
-		updatedOrg := &protos.Organization{
-			Metadata: &protos.Organization_Metadata{
-				Name:        "updated-org",
-				Description: "Updated description",
-			},
-		}
+	t.Run("update organization by ID trims the name", func(t *testing.T) {
+		var request protos.UpdateOrganizationRequest
+		require.NoError(t, protojson.Unmarshal([]byte(`{"organization":{"metadata":{"name":"  North Star  ","description":"Updated description"}}}`), &request))
 
-		response, err := UpdateOrganization(context.Background(), r.Organization.ID.String(), updatedOrg)
+		response, err := UpdateOrganization(context.Background(), r.Organization.ID.String(), request.GetOrganization())
 		require.NoError(t, err)
 		require.NotNil(t, response)
 		require.NotNil(t, response.Organization)
 		require.NotNil(t, response.Organization.Metadata)
 		assert.Equal(t, r.Organization.ID.String(), response.Organization.Metadata.Id)
-		assert.Equal(t, "updated-org", response.Organization.Metadata.Name)
+		assert.Equal(t, "North Star", response.Organization.Metadata.GetName())
 		assert.Equal(t, "Updated description", response.Organization.Metadata.Description)
 		assert.Equal(t, *r.Organization.CreatedAt, response.Organization.Metadata.CreatedAt.AsTime())
 		assert.True(t, response.Organization.Metadata.UpdatedAt.AsTime().After(*r.Organization.UpdatedAt))
 		require.NotNil(t, response.Organization.Spec)
+
+		stored, err := models.FindOrganizationByID(r.Organization.ID.String())
+		require.NoError(t, err)
+		assert.Equal(t, "North Star", stored.Name)
 	})
+
+	for _, tc := range []struct {
+		label string
+		body  string
+	}{
+		{"empty", `{"organization":{"metadata":{"name":"","description":"must not change"}}}`},
+		{"whitespace-only", `{"organization":{"metadata":{"name":" \t\n ","description":"must not change"}}}`},
+	} {
+		t.Run("rejects a supplied "+tc.label+" name", func(t *testing.T) {
+			org, err := models.CreateOrganization(support.RandomName("org"), "Original description")
+			require.NoError(t, err)
+			var request protos.UpdateOrganizationRequest
+			require.NoError(t, protojson.Unmarshal([]byte(tc.body), &request))
+
+			_, err = UpdateOrganization(t.Context(), org.ID.String(), request.GetOrganization())
+			require.Error(t, err)
+			code, _, ok := grpcerrors.HandlerStatus(err)
+			assert.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, code)
+
+			stored, err := models.FindOrganizationByID(org.ID.String())
+			require.NoError(t, err)
+			assert.Equal(t, org.Name, stored.Name)
+			assert.Equal(t, org.Description, stored.Description)
+		})
+	}
 
 	t.Run("nil organization -> error", func(t *testing.T) {
 		_, err := UpdateOrganization(context.Background(), uuid.New().String(), nil)
@@ -79,33 +108,37 @@ func Test__UpdateOrganization(t *testing.T) {
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
 
-		response, err := UpdateOrganization(context.Background(), org.Slug, &protos.Organization{
-			Metadata: &protos.Organization_Metadata{
-				Description: "updated via slug",
-			},
-		})
+		var request protos.UpdateOrganizationRequest
+		require.NoError(t, protojson.Unmarshal([]byte(`{"organization":{"metadata":{"description":"updated via slug"}}}`), &request))
+		response, err := UpdateOrganization(context.Background(), org.Slug, request.GetOrganization())
 		require.NoError(t, err)
 		require.NotNil(t, response.Organization)
 		assert.Equal(t, org.ID.String(), response.Organization.Metadata.Id)
 		assert.Equal(t, "updated via slug", response.Organization.Metadata.Description)
+		assert.Equal(t, org.Name, response.Organization.Metadata.GetName())
+
+		stored, err := models.FindOrganizationByID(org.ID.String())
+		require.NoError(t, err)
+		assert.Equal(t, org.Name, stored.Name)
+		assert.Equal(t, "updated via slug", stored.Description)
 	})
 
 	t.Run("update slug -> success", func(t *testing.T) {
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
 
-		response, err := UpdateOrganization(context.Background(), org.ID.String(), &protos.Organization{
-			Metadata: &protos.Organization_Metadata{
-				Slug: "my-new-slug",
-			},
-		})
+		var request protos.UpdateOrganizationRequest
+		require.NoError(t, protojson.Unmarshal([]byte(`{"organization":{"metadata":{"slug":"my-new-slug"}}}`), &request))
+		response, err := UpdateOrganization(context.Background(), org.ID.String(), request.GetOrganization())
 		require.NoError(t, err)
 		require.NotNil(t, response.Organization)
 		assert.Equal(t, "my-new-slug", response.Organization.Metadata.Slug)
+		assert.Equal(t, org.Name, response.Organization.Metadata.GetName())
 
 		reloaded, err := models.FindOrganizationBySlug(database.Conn(), "my-new-slug")
 		require.NoError(t, err)
 		assert.Equal(t, org.ID, reloaded.ID)
+		assert.Equal(t, org.Name, reloaded.Name)
 	})
 
 	t.Run("update name to one already in use by another organization -> success", func(t *testing.T) {
@@ -120,13 +153,37 @@ func Test__UpdateOrganization(t *testing.T) {
 
 		response, err := UpdateOrganization(context.Background(), org.ID.String(), &protos.Organization{
 			Metadata: &protos.Organization_Metadata{
-				Name: shared.Name,
+				Name: proto.String(shared.Name),
 			},
 		})
 		require.NoError(t, err)
 		require.NotNil(t, response.Organization)
-		assert.Equal(t, shared.Name, response.Organization.Metadata.Name)
+		assert.Equal(t, shared.Name, response.Organization.Metadata.GetName())
 		assert.NotEqual(t, shared.Slug, response.Organization.Metadata.Slug)
+	})
+
+	t.Run("name limit counts Unicode code points", func(t *testing.T) {
+		org, err := models.CreateOrganization(support.RandomName("org"), "")
+		require.NoError(t, err)
+
+		name := strings.Repeat("界🚀", 127) + "界"
+		_, err = UpdateOrganization(t.Context(), org.ID.String(), &protos.Organization{
+			Metadata: &protos.Organization_Metadata{Name: proto.String(" " + name + " ")},
+		})
+		require.NoError(t, err)
+
+		_, err = UpdateOrganization(t.Context(), org.ID.String(), &protos.Organization{
+			Metadata: &protos.Organization_Metadata{Name: proto.String(name + "🚀")},
+		})
+		require.Error(t, err)
+		code, message, ok := grpcerrors.HandlerStatus(err)
+		assert.True(t, ok)
+		assert.Equal(t, codes.InvalidArgument, code)
+		assert.Equal(t, "Name must be 255 characters or fewer.", message)
+
+		stored, err := models.FindOrganizationByID(org.ID.String())
+		require.NoError(t, err)
+		assert.Equal(t, name, stored.Name)
 	})
 
 	t.Run("update slug to one already in use -> invalid argument", func(t *testing.T) {
@@ -229,7 +286,7 @@ func TestUpdateOrganizationPreservesOverlappingSuspensionTransition(t *testing.T
 
 			response, err := UpdateOrganization(t.Context(), org.ID.String(), &protos.Organization{
 				Metadata: &protos.Organization_Metadata{
-					Name: "Updated organization", Description: "Updated description", Slug: support.RandomName("updated"),
+					Name: proto.String("Updated organization"), Description: "Updated description", Slug: support.RandomName("updated"),
 				},
 			})
 			require.NoError(t, err)
@@ -237,7 +294,7 @@ func TestUpdateOrganizationPreservesOverlappingSuspensionTransition(t *testing.T
 
 			stored, err := models.FindOrganizationByID(org.ID.String())
 			require.NoError(t, err)
-			assert.Equal(t, response.Organization.Metadata.Name, stored.Name)
+			assert.Equal(t, response.Organization.Metadata.GetName(), stored.Name)
 			assert.Equal(t, response.Organization.Metadata.Description, stored.Description)
 			assert.Equal(t, response.Organization.Metadata.Slug, stored.Slug)
 			if org.SuspendedAt == nil {
@@ -307,7 +364,7 @@ func TestUpdateOrganizationIdentifiesGroupWhenNameOrSlugChanges(t *testing.T) {
 
 		_, err = UpdateOrganization(ctx, org.ID.String(), &protos.Organization{
 			Metadata: &protos.Organization_Metadata{
-				Name: "Renamed Organization",
+				Name: proto.String("  Renamed Organization  "),
 			},
 		})
 		require.NoError(t, err)

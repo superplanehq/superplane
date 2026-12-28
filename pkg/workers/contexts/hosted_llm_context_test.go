@@ -121,29 +121,30 @@ func Test__HostedLLMContext__DefaultModelUsesAnAllowedModelWhenInstallationDefau
 	db := database.Conn()
 	t.Cleanup(func() {
 		_ = db.Where("organization_id = ?", r.Organization.ID).Delete(&models.OrganizationHostedModelAllowlist{})
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
+		_ = db.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
 		_, _ = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
 	})
 
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
 	})
 	require.NoError(t, err)
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
-		DefaultHostedProvider: stringPointer("anthropic"),
+		DefaultHostedProvider: stringPointer("openrouter"),
 		DefaultHostedModel:    stringPointer("claude-sonnet-4-6"),
 	})
 	require.NoError(t, err)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-4-6"})
+	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{"claude-opus-4-6"})
 	require.NoError(t, err)
 
 	hosted := NewHostedLLMContext(db, r.Encryptor, r.Organization.ID, nil)
 	model, err := hosted.DefaultModel()
 	require.NoError(t, err)
-	assert.Equal(t, "anthropic", model.Provider)
+	assert.Equal(t, "openrouter", model.Provider)
 	assert.Equal(t, "claude-opus-4-6", model.Model)
 }
 

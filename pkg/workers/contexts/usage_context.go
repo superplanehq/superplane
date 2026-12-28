@@ -45,11 +45,18 @@ func (c *UsageContext) Record(record core.UsageRecord) error {
 }
 
 func (c *UsageContext) RecordCompute(record core.ComputeUsageRecord) error {
+	provider := models.UsageProviderRunner
+	if _, isGrokBuild := c.execution.Metadata.Data()[models.CursorFundingOwnerKey]; isGrokBuild {
+		// Compute still uses hosted funding. The provider identifies Grok
+		// Build even if this run has no model usage or its metadata expires.
+		provider = models.UsageProviderCursor
+	}
 	return models.RecordComputeUsage(database.Conn(), models.ComputeUsageEventInput{
 		OrganizationID:  c.organizationID,
 		CanvasRunID:     c.execution.RunID,
 		NodeExecutionID: c.execution.ID,
 		NodeID:          c.execution.NodeID,
+		Provider:        provider,
 		MachineType:     record.MachineType,
 		FleetID:         record.FleetID,
 		DurationSeconds: record.DurationSeconds,

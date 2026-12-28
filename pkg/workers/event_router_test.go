@@ -353,7 +353,7 @@ func Test__EventRouter_RechecksHostedCreditBeforeRoutingPlanningAgent(t *testing
 			"default_hosted_provider": settings.DefaultHostedProvider,
 			"default_hosted_model":    settings.DefaultHostedModel,
 		}).Error)
-		require.NoError(t, db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{}).Error)
+		require.NoError(t, db.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{}).Error)
 	})
 	require.NoError(t, db.Model(&models.InstallationLLMSettings{}).Where("id = ?", settings.ID).Updates(map[string]any{
 		"default_hosted_provider": nil,
@@ -421,15 +421,16 @@ func Test__EventRouter_RechecksHostedCreditBeforeRoutingPlanningAgent(t *testing
 	require.Empty(t, queueItems)
 
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
-		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6"},
+		ManagementKey: []byte("test-provisioning-key"),
+		AllowedModels: datatypes.JSONSlice[string]{"anthropic/claude-sonnet-4-6"},
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&models.InstallationLLMSettings{}).Where("id = ?", settings.ID).Updates(map[string]any{
-		"default_hosted_provider": models.UsageProviderAnthropic,
-		"default_hosted_model":    "claude-sonnet-4-6",
+		"default_hosted_provider": models.UsageProviderOpenRouter,
+		"default_hosted_model":    "anthropic/claude-sonnet-4-6",
 	}).Error)
 
 	readyRun := routePlanningAttempt()

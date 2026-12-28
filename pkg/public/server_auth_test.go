@@ -44,6 +44,28 @@ func setupTestServer(r *support.ResourceRegistry, t *testing.T) (*Server, *model
 	return server, r.Account, token
 }
 
+func TestPublicWebPagesBlockFraming(t *testing.T) {
+	server, _, _ := setupTestServer(support.Setup(t), t)
+	handler := server.httpHandler()
+
+	for _, path := range []string{"/", "/login"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), `id="root"`)
+			assertFramingDenied(t, rec.Result().Header)
+		})
+	}
+}
+
+func assertFramingDenied(t *testing.T, headers http.Header) {
+	t.Helper()
+	assert.Equal(t, []string{"DENY"}, headers.Values("X-Frame-Options"))
+	assert.Contains(t, headers.Values("Content-Security-Policy"), "frame-ancestors 'none'")
+}
+
 func Test__Logout(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)

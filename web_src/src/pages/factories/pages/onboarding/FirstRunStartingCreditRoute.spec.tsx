@@ -27,9 +27,6 @@ vi.mock("@/contexts/useAccount", () => ({
   }),
 }));
 vi.mock("@/hooks/useAccountOrganizations", () => ({ useAccountOrganizations: () => ({ data: [] }) }));
-vi.mock("@/hooks/useBYOKAccess", () => ({
-  useBYOKAccess: () => ({ ready: true, allowed: false, verify: async () => false }),
-}));
 const openCard = vi.fn(async () => ({ origin: "https://sandbox.polar.sh", token: "sandbox-token" }));
 const activate = vi.fn(async () => {
   billingState.planActive = true;

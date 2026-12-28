@@ -74,7 +74,7 @@ timeout and cancellation behavior apply.
 The SDK uses the same tool handlers and backend permissions as runner MCP tools
 and the task CLI. A method does not grant permission to use its operation.
 
-- A task run can change its own task, owner, checks, artifacts, and PRs. It can
+- A task run can change its own task, labels, owner, checks, artifacts, and PRs. It can
   also find tasks and create new tasks.
 - A workspace run can find, create, and import tasks. It can attach to or move
   eligible tasks that wait in the automation's stage after stage work passes.
@@ -100,12 +100,14 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | Method                                                                            | Inputs and result                                                                                                                                                                         |
 | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `members.list()`                                                                  | Returns `{ members }` with user IDs, names, roles, GitHub logins, and open task counts.                                                                                                   |
-| `tasks.list({ state, limit })`                                                    | Optional state: `draft`, `open`, or `closed`, or a list of states. Limit: 1–100. Returns `{ tasks }`.                                                                                     |
+| `tasks.list({ state, labels, limit })`                                            | Filter by state (`draft`, `open`, or `closed`) and any of the supplied label names. Pass one or more states. Returns `{ tasks }` with up to 100 tasks. |
 | `tasks.get(input)`                                                                | Pass one selector: `task`, `pull_request` URL, PR `number` with optional `repository`, `commit`, or `origin`. Returns task details and stage information.                                 |
 | `tasks.getCurrent()`                                                              | Returns details for the task identified by `SUPERPLANE_TASK_ID`, or `null` when the run has no task.                                                                                       |
-| `tasks.create({ title, description, origin })`                                    | Requires title. Description and HTTP(S) origin URL are optional. Returns task identity and `created`. An existing task with the same origin returns `created: false`.                     |
+| `tasks.create({ title, description, origin, labels })`                            | Supply a title. Description, HTTP(S) origin URL, and label names are optional. A matching draft or open task keeps its labels and returns `created: false`. |
+| `tasks.listLabels({ search, limit, offset })`                                     | Search workspace labels by name. Returns `{ labels, total }` with up to 100 labels. Use `offset` to skip matches. |
+| `tasks.updateLabels({ task, add, remove })`                                      | Supply at least one label name in `add` or `remove`. Returns `{ id, key, labels, added, removed }`. |
 | `tasks.importPullRequest({ pull_request_url, line_id, owner_from_pr })`           | Workspace runs only. Requires a PR URL and line ID. Optional owner assignment uses the GitHub author, then assignees. Imports into Verify; returns task identity and `created`.           |
-| `tasks.close({ result })`                                                         | Closes the run's task. Result: `completed` (default), `rejected`, or `failed`. Returns the task.                                                                                          |
+| `tasks.close({ task, result })`                                                   | Task runs close their own task and omit `task`. Result: `completed` (default), `rejected`, or `failed`. Workspace runs pass `task` to archive a task that their automation created. The task must have no running stage and no open pull request. Returns the task. |
 | `tasks.move({ task, stage, next, previous })`                                     | Choose exactly one of stage key/name, `next: true`, or `previous: true`. Task runs omit `task`; workspace runs supply it. Returns task identity, `from_stage`, `stage`, and `state`.      |
 | `tasks.attach({ task })`                                                          | Workspace runs only. Attaches the run to an eligible waiting task for its timeline. Attach before moving. Returns task details.                                                           |
 | `tasks.suggestOwner({ paths })`                                                   | Optional repository-relative paths, up to 10. Returns members, current owners, and ranked code owners.                                                                                    |
@@ -139,6 +141,42 @@ To read the current task:
 ```javascript
 const task = await superplane.tasks.getCurrent();
 if (task) console.log(task.key, task.title);
+```
+
+## Task labels
+
+Enable the `factory_task_labels` experimental feature in your organization
+before you start a run that changes labels. A run needs the label write
+permission at dispatch. If you disable the feature, existing runs lose
+access immediately. Task responses omit `labels` and label requests return
+HTTP 404. Existing labels stay on their tasks.
+
+Task details and task lists include `labels`. Each label has an `id` and a
+`name`. Use names to filter tasks and change labels. Reuse matching names
+from the workspace. A new name in `add` creates a label. Removing a label
+from a task keeps the name available in the workspace.
+
+Task runs and planning sessions omit `task` to update their own task or draft.
+Workspace runs must supply a task ID, number, or key. They can update only
+tasks that the same automation created. The runner cannot edit closed tasks.
+
+```javascript
+const { labels } = await superplane.tasks.listLabels({ search: "security" });
+console.log(labels);
+const change = await superplane.tasks.updateLabels({
+  add: ["security", "dependency update"],
+  remove: ["needs triage"],
+});
+console.log(change.key, change.added, change.removed);
+```
+
+Agents use `list_task_labels` and `update_task_labels` with the same inputs.
+In a Bash step, repeat `--label`, `--add`, or `--remove` for multiple names.
+
+```bash
+superplane task label list --search security
+superplane task label update --add security --add "dependency update" --remove "needs triage"
+superplane task list --label security --label "dependency update"
 ```
 
 ## Workspace task creation
@@ -254,6 +292,8 @@ integrations:
     uses: engineering-jira
   slack:
     uses: engineering-slack
+  gitlab:
+    uses: engineering-gitlab
 ```
 
 Publication resolves each name within the organization and pins that connection.
@@ -386,6 +426,7 @@ to `slack_get_interaction` to check the result.
 | --- | --- |
 | Post or modify messages | `sendTextMessage`, `sendThreadReply`, `updateMessage`, `deleteMessage` |
 | Find or read conversations | `listConversations`, `getConversation`, `getConversationHistory`, `getThreadReplies` |
+| Link to a message | `getMessagePermalink` |
 | Find users | `getUser`, `lookupUserByEmail` |
 | Manage reactions | `getReactions`, `addReaction`, `removeReaction` |
 | Manage files | `getFile`, `uploadFile`, `completeFileUpload`, `getFileUpload`, `cancelFileUpload` |
@@ -412,6 +453,268 @@ variables or deployment secrets are required. Add `files:read`, `files:write`,
 `users:read.email`, `im:read`, and `mpim:read` to existing Slack apps before use.
 Reauthorize the app and update the saved bot token if Slack issues a new one.
 Keep Slack interactivity enabled for button callbacks.
+
+### Turn a support thread into a Factory task
+
+Use an internal Slack app and invite its bot to the support and private review
+channels. Grant `channels:history` for public channels or `groups:history` for
+private channels, and `chat:write` to post messages. Bind the connection under
+`integrations.slack`. Test `getThreadReplies` with an existing thread that has
+replies. If Slack denies access, check the bot's channel membership and scopes.
+
+In a Backlog automation with a manual workspace trigger, use
+`getConversationHistory({ channel, limit: 15 })` to find a parent message. Keep
+its `ts` as a string and pass it as `threadTs` in the example. To read more pages
+of history or replies, pass `nextCursor` as `cursor` with the same filters.
+
+```js
+import superplane from "@superplane/sdk";
+
+const channel = "C012345";
+const threadTs = "1700000000.000001";
+const { messages } = await superplane.slack.getThreadReplies({ channel, ts: threadTs, limit: 15 });
+const { permalink } = await superplane.slack.getMessagePermalink({ channel, ts: threadTs });
+const task = await superplane.tasks.create({
+  title: "Investigate the support report",
+  origin: permalink,
+  description: `Support thread: ${permalink}\nSlack channel: ${channel}\nSlack parent timestamp: ${threadTs}`,
+});
+console.log(`${task.key}: read ${messages.length} messages on the first page`);
+```
+
+Running intake again with the same permalink returns the existing draft or open
+task. To use the conversation as evidence, summarize the relevant messages and
+include the summary in the task description.
+
+Start the task in Factory. Record the investigation with `artifacts.add` and
+read it in the approval stage with `artifacts.get`. Disable auto-advance in that
+stage. Post the summary in the review channel with `waitForButtonClick`. Poll
+`getInteraction` in the same execution and check `clickedBy` against the allowed
+Slack user IDs. On approval, use `tasks.move` to enter Implement. On rejection,
+use `tasks.close({ result: "rejected" })`. For further investigation, move the
+task back to the investigation stage. Leave the task waiting if the operation
+times out or a user outside the allowlist clicks first.
+
+After tests pass and `pullRequests.open` returns a review-ready PR, reply in the
+original thread. Read `channel` and `threadTs` from the task description, and
+use the returned PR URL as `pr.url`.
+
+```js
+await superplane.slack.sendThreadReply({ channel, threadTs, text: `A fix is ready for review: ${pr.url}` });
+```
+
+The permalink lookup also works from a Bash step:
+
+```bash
+superplane integrations call slack.getMessagePermalink --json '{"channel":"C012345","ts":"1700000000.000001"}'
+```
+
+In a Prompt step, call `slack_get_message_permalink` with the same fields and
+read the URL from `result.permalink`.
+
+### GitLab merge requests and CI
+
+Select a ready GitLab connection under `integrations.gitlab`. Pass the GitLab
+project ID and resource IDs as strings. Only projects available to that
+connection can be used.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const { project, pipeline } = await superplane.gitlab.runPipeline({ project: "42", ref: "main" });
+const current = await superplane.gitlab.getPipeline({ project, pipeline });
+console.log(current.status);
+```
+
+```bash
+superplane integrations describe gitlab.runPipeline
+started=$(superplane integrations call gitlab.runPipeline --json '{"project":"42","ref":"main"}')
+status_input=$(jq -c '{project, pipeline}' <<< "$started")
+superplane integrations call gitlab.getPipeline --json "$status_input"
+```
+
+In an MCP prompt, call `gitlab_run_pipeline` with `{"project":"42","ref":"main"}`.
+Pass `result.project` and `result.pipeline` to `gitlab_get_pipeline`.
+The start result contains the pipeline URL and its current GitLab status.
+Check again if the pipeline is still running. Only `success` confirms success.
+Use `retryPipeline` or `cancelPipeline` to request a change, then read the state again.
+
+| Use | GitLab actions |
+| --- | --- |
+| Manage issues | `createIssue`, `getIssue`, `updateIssue`, `createIssueComment`, `updateIssueComment`, `addIssueLabel`, `listIssues` |
+| Manage merge requests | `createMergeRequest`, `getMergeRequest`, `listMergeRequests`, `updateMergeRequest`, `getMergeRequestDiffs`, `listMergeRequestDiscussions`, `createMergeComment`, `addReaction` |
+| Review and merge | `addMergeRequestReviewers`, `removeMergeRequestReviewers`, `markMergeRequestReadyForReview`, `approveMergeRequest`, `acceptMergeRequest` |
+| Run or inspect pipelines | `runPipeline`, `getPipeline`, `getLatestPipeline`, `listPipelines`, `getTestReportSummary`, `retryPipeline`, `cancelPipeline`, `getPipelineMinutesUsage` |
+| Inspect or control jobs | `getJob`, `listPipelineJobs`, `getJobLogs`, `getJobArtifacts`, `retryJob`, `cancelJob` |
+| Record deployments | `createDeployment`, `createDeploymentStatus`, `getDeployment` |
+| Manage releases | `createRelease`, `updateRelease`, `getRelease`, `deleteRelease` |
+| Read or publish commit status | `getCommitStatus`, `publishCommitStatus` |
+
+List actions accept `page` and `perPage`. The default page size is 20 and the
+maximum is 100. Pass `nextPage` when present. GitLab can omit large diffs.
+List responses that exceed 2 MiB fail; use a smaller page size.
+Job logs return the first 128 KiB and indicate `truncated`. Job artifacts return
+a base64 archive up to 512 KiB. Larger archives fail.
+
+Omit update fields to keep their values. Issue and merge request labels append.
+Pass an empty assignee list or release milestone list to clear that list.
+Use `getJob` with the job ID that retry returns. Use `getMergeRequest` to check
+merge state and `getDeployment` to check deployment state. If a mutation returns
+an unclear result, read the current state before trying it again.
+
+**Permissions and rollout:** Existing GitLab connections use the `api` scope
+for reads and writes. The new actions do not require additional token scopes.
+GitLab still checks project membership, visibility, protected branches and
+environments, approval rules, and access to job artifacts. Use a project role
+with permission to run CI jobs and manage releases, typically Developer or
+higher. Project settings can require a higher role for cancellation or restrict
+artifact access. Compute usage requires access to the configured namespace's
+usage data.
+
+Deploy the public API and Runner API with the updated catalog, then deploy
+compatible dispatch workers, runner images, and editor assets. No new server
+environment keys or secrets are required. See
+[Runner tool credentials](contributing/runner-tool-credentials.md) for token renewal.
+
+### Read and manage Sentry issues
+
+Select a ready Sentry connection in the automation settings or YAML:
+
+```yaml
+integrations:
+  sentry:
+    uses: engineering-sentry
+```
+
+```js
+import superplane from "@superplane/sdk";
+
+const { items } = await superplane.sentry.listIssues({ query: "is:unresolved", limit: 5 });
+if (items.length) {
+  const { description, warnings } = await superplane.sentry.enrichIssue({ issueId: items[0].id });
+  console.log(description, warnings);
+}
+```
+
+```bash
+superplane integrations describe sentry.listIssues
+superplane integrations call sentry.listIssues --json '{"query":"is:unresolved","limit":5}'
+```
+
+In MCP, use `tools/list` to discover `sentry_list_issues`. Call it with
+`{"query":"is:unresolved","limit":5}` and read the items in `result.items`.
+Call `sentry_get_issue_event` with an `issueId` and `eventId` to read stack frames.
+
+| Use | Sentry actions |
+| --- | --- |
+| Read alerts | `listAlerts`, `getAlert` |
+| Manage alerts | `createAlert`, `updateAlert`, `deleteAlert` |
+| Investigate issues | `listIssues`, `getIssue`, `enrichIssue`, `listIssueEvents`, `getIssueEvent` |
+| Triage issues | `updateIssue`, `linkGitHubIssue` |
+| Find projects and releases | `listProjects`, `listReleases` |
+| Record releases and deploys | `createRelease`, `createDeploy` |
+
+List actions return `items` and `nextCursor`. Pass a nonempty `nextCursor` as
+`cursor` with the same filters. `limit` accepts 1 to 100 and defaults to 25.
+For `listAlerts`, a project filter can return an empty page with a next cursor.
+
+Omit update fields to keep their values. Pass `assignedTo: ""` to unassign an
+issue, or use `user:<id>` or `team:<id>` from its project to assign it.
+Set `status` to `resolved`, `unresolved`, or `ignored` to change issue status.
+`updateAlert` accepts an empty query, environment, or event type list to clear it.
+The optional `project` on an alert update checks membership without changing its projects.
+`enrichIssue` returns the issue, available event, description, and warnings.
+
+All 16 calls are synchronous. `sentry.onIssue` remains a subscription. If a
+mutation fails without confirmation, check Sentry before calling it again.
+
+**Permissions:** Grant access to the required projects and issues in Sentry.
+Use `org:read`, `project:read`, and `event:read` for diagnostic reads.
+Grant `event:write` for issue updates and GitHub links. The selected Sentry
+GitHub integration must have access to the target repository. Use `team:read`
+and project access to validate assignees and notification targets. Grant
+organization write access (`org:write`) for metric alert changes.
+Use `project:releases` for release and deploy access. If scopes change, update
+the personal token or reauthorize the installed Sentry app with the required scopes.
+
+**Rollout:** Deploy public API support before enabling the updated catalog in
+automations. Update the canvas and dispatch workers with the same application
+version. Use a runner image with renewable-token support and deploy the updated editor assets.
+Keep `JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` in the existing server and worker configuration.
+For hosted Sentry connections, keep `SUPERPLANE_SENTRY_APP_SLUG`,
+`SUPERPLANE_SENTRY_APP_CLIENT_ID`, and `SUPERPLANE_SENTRY_APP_CLIENT_SECRET`
+on the API and workers. The optional `SUPERPLANE_SENTRY_APP_API_TOKEN` supports
+webhook verification. The runner does not need Sentry credentials.
+There are no new deployment keys. Production Launchpad already references the hosted
+Sentry app Secret. For staging, configure `sentryApp.secretName` before using hosted connections.
+
+### Linear issue triage
+
+Select a ready Linear connection in the automation's integration settings, or
+add `integrations: {linear: {uses: engineering-linear}}` to the automation YAML.
+Use the name of a connection in your organization. The published automation pins
+the selected connection. The connected Linear account controls resource access.
+
+```javascript
+import superplane from "@superplane/sdk";
+
+const filters = { team: "TEAM_ID", query: "release notes", includeCompleted: true };
+const page = await superplane.linear.searchIssues(filters);
+if (page.pageInfo.hasNextPage) {
+  await superplane.linear.searchIssues({ ...filters, after: page.pageInfo.endCursor });
+}
+await superplane.linear.updateIssue({ team: "TEAM_ID", issue: "ENG-42", assignee: "", priority: "0" });
+```
+
+```bash
+superplane integrations describe linear.addIssueComment
+superplane integrations call linear.addIssueComment --json '{"issue":"ENG-42","body":"Ready for review."}'
+```
+
+In an MCP prompt, call `linear_get_issue` with `{"issue":"ENG-42"}`.
+Read the issue from `result`. To add a comment, call `linear_add_issue_comment`
+with the same input as the Bash example.
+
+| Use | Linear actions |
+| --- | --- |
+| Read or find issues | `getIssue`, `listIssues`, `searchIssues` |
+| Create, update, or retire issues | `createIssue`, `updateIssue`, `archiveIssue`, `deleteIssue` |
+| Find resources | `listTeams`, `listProjects`, `listCycles`, `listWorkflowStates`, `listAssignees`, `listLabels` |
+| Manage issue labels | `addIssueLabel`, `removeIssueLabel` |
+| Read or write comments | `listIssueComments`, `addIssueComment`, `updateIssueComment` |
+| Read or manage attachments | `listIssueAttachments`, `createAttachment`, `deleteAttachment` |
+| Add a reaction | `addReaction` |
+
+List and search actions return `nodes` and `pageInfo`. Pass `endCursor` as `after`
+when `hasNextPage` is true. Keep the same filters between pages. An issue search
+or list requires a team or project ID. `includeCompleted` includes completed and
+canceled issues. Pages default to 25 items and accept up to 100.
+
+`updateIssue` leaves omitted fields unchanged. Pass `""` for `description`,
+`assignee`, or `project` to clear that field. Pass `"0"` to clear priority and `[]`
+to replace all labels with an empty list. Use `removeIssueLabel` to remove only
+specified labels. Calls reject explicit `null` inputs. Results omit unavailable
+issue fields and empty issue label lists. A page with no matches returns `nodes: []`.
+
+`archiveIssue` also archives sub-issues. `deleteIssue` moves the issue and its
+accessible, unarchived sub-issues to the trash under Linear's 30-day grace period.
+Both calls check Linear's confirmation and can return `entity: null` on success.
+If a mutation fails, read the resource before trying again. A label action can
+apply some changes before it returns an error. SuperPlane does not retry mutations.
+
+**Rollout:** Deploy the public API with the new catalog first. Then deploy dispatch
+and canvas workers and the UI from the same release. Use runner images with
+execution-token renewal and keep the Runner API available for renewal. Keep
+`JWT_SECRET` and `ENCRYPTION_MASTER_KEYS` on the services that already use them.
+Keep `RUNNER_API_BASE_URL` if dispatch workers use it to set a runner-reachable
+address. The public API reads the stored Linear token. Existing OAuth callbacks
+and integration sync workers still
+use `SUPERPLANE_LINEAR_OAUTH_CLIENT_ID` and `SUPERPLANE_LINEAR_OAUTH_CLIENT_SECRET`
+for hosted connections. `SUPERPLANE_LINEAR_OAUTH_WEBHOOK_SECRET` is for event
+delivery. No new environment variables, secrets, or OAuth scopes are required.
+Calls use Linear's existing `read` and `write` scopes and the connected account's
+resource permissions. The `admin` scope for webhook management is not required
+for agent calls.
 
 ### PagerDuty incident response
 
@@ -489,7 +792,8 @@ For an existing canvas action, implement `core.CallableAction` on the action.
 Put provider logic in `Call` and retain the existing canvas output in `Execute`.
 For an action that only runners can use, declare it in the integration's
 `RunnerActions` method. Supply a result schema and call options in `CallDefinition`.
-Configuration fields define the inputs. Run `make runner.integrations.gen` after changes.
+Configuration fields define the inputs. Use `CallDefinition.InputFields` if a
+standalone call needs different fields. Run `make runner.integrations.gen` after changes.
 
 The generator includes integrations with callable actions in the automation schema
 and editor. Development setup, CI setup, and release builds regenerate these files

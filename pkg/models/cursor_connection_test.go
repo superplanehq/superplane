@@ -97,6 +97,7 @@ func TestCursorInvalidationRejectsLateResults(t *testing.T) {
 			case "timeout":
 				now = now.Add(6 * time.Minute)
 			case "flag disabled":
+				support.SetHostedDefaultModel(t, "hosted-model")
 				require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 			case "removed":
 				require.NoError(t, r.UserModel.SoftDelete(db, now, ""))

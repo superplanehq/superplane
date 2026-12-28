@@ -12,6 +12,7 @@ import (
 	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	ghcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -556,7 +557,7 @@ func checkRunGate(results *github.ListCheckRunsResults) (unfinished bool, failed
 		return false, false
 	}
 	for _, run := range results.CheckRuns {
-		if run == nil {
+		if run == nil || run.GetName() == pulls.FeedbackCheckName {
 			continue
 		}
 		runUnfinished, runFailed := classifyCheckRun(run)

@@ -78,10 +78,9 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	// Connection choices must survive switching editors and unrelated edits.
 	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Edit YAML", Exact: pw.Bool(true)}).Click())
 	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Open visual editor", Exact: pw.Bool(true)}).Click())
-	for _, provider := range []string{"GitHub", "Jira"} {
-		require.NoError(t, page.GetByRole("combobox", pw.PageGetByRoleOptions{Name: provider + " connection", Exact: pw.Bool(true)}).Click())
-		name := "engineering-" + map[string]string{"GitHub": "github", "Jira": "jira"}[provider]
-		require.NoError(t, page.GetByRole("option", pw.PageGetByRoleOptions{Name: name, Exact: pw.Bool(true)}).Click())
+	for _, name := range []string{"engineering-github", "engineering-jira"} {
+		require.NoError(t, page.GetByRole("combobox", pw.PageGetByRoleOptions{Name: "Add integration", Exact: pw.Bool(true)}).Click())
+		require.NoError(t, page.GetByRole("option", pw.PageGetByRoleOptions{Name: name}).Click())
 	}
 	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Edit YAML", Exact: pw.Bool(true)}).Click())
 	yaml := page.GetByRole("textbox", pw.PageGetByRoleOptions{Name: "Automation YAML", Exact: pw.Bool(true)})
@@ -91,9 +90,8 @@ func TestJavaScriptSDKAutocomplete(t *testing.T) {
 	require.Contains(t, value, "uses: engineering-jira")
 	require.NoError(t, yaml.Fill(value+"\n# Keep these connections.\n"))
 	require.NoError(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Open visual editor", Exact: pw.Bool(true)}).Click())
-	for _, provider := range []string{"GitHub", "Jira"} {
-		text, err := page.GetByRole("combobox", pw.PageGetByRoleOptions{Name: provider + " connection", Exact: pw.Bool(true)}).TextContent()
-		require.NoError(t, err)
-		require.Contains(t, text, "engineering-")
+	for _, name := range []string{"engineering-github", "engineering-jira"} {
+		require.NoError(t, page.GetByRole("list", pw.PageGetByRoleOptions{Name: "Selected integrations"}).
+			GetByText(name, pw.LocatorGetByTextOptions{Exact: pw.Bool(true)}).WaitFor())
 	}
 }

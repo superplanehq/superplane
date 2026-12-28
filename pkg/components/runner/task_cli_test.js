@@ -66,19 +66,15 @@ test("integration commands discover permissions and preserve JSON inputs and res
   assert.ok(errors);
 });
 
-test("Slack SDK, CLI, and MCP use the same action inputs and results", async (t) => {
-  const toolNames = ["slack_send_text_message", "slack_wait_for_button_click", "slack_get_interaction"];
+async function assertIntegrationDispatch(provider, cases) {
+  const toolNames = cases.map(([, name]) => name);
   const calls = [];
-  const resultForMethod = {
-    sendTextMessage: { channel: "C42", ts: "1700.000001", message: { text: "Ready" } },
-    waitForButtonClick: { operationId: "handoff", state: "pending", channel: "C42", ts: "1700.000002" },
-    getInteraction: { operationId: "handoff", state: "completed", value: "yes" },
-  };
+  const resultForMethod = new Map(cases.map(([method, , , result]) => [method, result]));
   const fetchImpl = async (url, options) => {
     assert.equal(options.headers.Authorization, "Bearer token");
     if (url.endsWith("/tools")) return new Response(JSON.stringify({ tools: toolNames }));
     calls.push({ url, body: JSON.parse(options.body) });
-    return new Response(JSON.stringify(resultForMethod[url.split("/").at(-1)]));
+    return new Response(JSON.stringify(resultForMethod.get(url.split("/").at(-1))));
   };
   const { sdk } = require("./superplane_mcp/modules/integrations");
   const { createHandler } = require("./superplane_mcp/server");
@@ -92,25 +88,43 @@ test("Slack SDK, CLI, and MCP use the same action inputs and results", async (t)
   };
   await mcp({ id: 1, method: "tools/list" }, transport);
   assert.deepEqual(replies.pop().tools.map(({ name }) => name).sort(), [...toolNames].sort());
-  for (const [method, name, input] of [
-    ["sendTextMessage", toolNames[0], { channel: "C42", text: "Ready" }],
-    ["waitForButtonClick", toolNames[1], { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }],
-    ["getInteraction", toolNames[2], { operationId: "handoff" }],
-  ]) {
-    let output = "";
-    const stdout = { write: (value) => { output += value; } };
-    const stderr = { write: (value) => assert.fail(value) };
-    assert.equal(await main(["integrations", "describe", `slack.${method}`], env, fetchImpl, stdout, stderr), 0);
+  let output = "";
+  const stdout = { write: (value) => { output += value; } };
+  const stderr = { write: (value) => assert.fail(value) };
+  assert.equal(await main(["integrations", "list"], env, fetchImpl, stdout, stderr), 0);
+  assert.deepEqual(JSON.parse(output).map(({ name }) => name).sort(), cases.map(([method]) => `${provider}.${method}`).sort());
+  for (const [method, name, input, expected] of cases) {
+    const action = `${provider}.${method}`;
+    output = "";
+    assert.equal(await main(["integrations", "describe", action], env, fetchImpl, stdout, stderr), 0);
     assert.equal(JSON.parse(output).toolName, name);
     output = "";
-    const sdkResult = await superplane.slack[method](input);
-    assert.equal(await main(["integrations", "call", `slack.${method}`, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
+    const sdkResult = await superplane[provider][method](input);
+    assert.equal(await main(["integrations", "call", action, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
     await mcp({ id: 2, method: "tools/call", params: { name, arguments: input } }, transport);
-    assert.deepEqual(sdkResult, resultForMethod[method]);
+    assert.deepEqual(sdkResult, expected);
     assert.deepEqual(JSON.parse(output), sdkResult);
     assert.deepEqual(replies.pop().structuredContent, { result: sdkResult });
-    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/slack/actions/${method}`, body: input }));
+    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/${provider}/actions/${method}`, body: input }));
   }
+}
+
+test("Slack SDK, CLI, and MCP use the same action inputs and results", async () => {
+  await assertIntegrationDispatch("slack", [
+    ["sendTextMessage", "slack_send_text_message", { channel: "C42", text: "Ready" }, { channel: "C42", ts: "1700.000001", message: { text: "Ready" } }],
+    ["waitForButtonClick", "slack_wait_for_button_click", { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }, { operationId: "handoff", state: "pending", channel: "C42", ts: "1700.000002" }],
+    ["getInteraction", "slack_get_interaction", { operationId: "handoff" }, { operationId: "handoff", state: "completed", value: "yes" }],
+  ]);
+});
+
+test("GitLab SDK, CLI, and MCP use the same action inputs and results", async () => {
+  await assertIntegrationDispatch("gitlab", [
+    ["updateIssue", "gitlab_update_issue", { project: "42", issueIid: "7", body: "", assignees: [] }, { iid: 7, description: "", assignees: [] }],
+    ["deleteRelease", "gitlab_delete_release", { project: "42", tagName: "v1", deleteTag: false }, { tag_name: "v1", tag_deleted: false }],
+    ["runPipeline", "gitlab_run_pipeline", { project: "42", ref: "main" }, { project: "42", pipeline: "8", web_url: "https://gitlab.example/p/-/pipelines/8", status: "pending" }],
+    ["getPipeline", "gitlab_get_pipeline", { project: "42", pipeline: "8" }, { id: 8, status: "failed" }],
+    ["cancelJob", "gitlab_cancel_job", { project: "42", jobId: "8" }, { id: 8, status: "canceling" }],
+  ]);
 });
 
 test("task PR commands use guarded endpoints and keep reviewer identities", async (t) => {
@@ -427,13 +441,16 @@ test("task move sends both modes through the runner API and prints the result", 
 
 test("task help lists a command for every global tool", async () => {
   let stdout = "";
-  const code = await main(["task", "--help"], env, fetch, { write: (chunk) => { stdout += chunk; } }, { write() {} });
+  const grants = async () => new Response(JSON.stringify({tools: ["list_task_labels", "update_task_labels"]}));
+  const code = await main(["task", "--help"], env, grants, { write: (chunk) => { stdout += chunk; } }, { write() {} });
   assert.equal(code, 0);
   for (const line of [
     "superplane task members",
     "superplane task owner suggest",
     "superplane task owner assign",
     "superplane task list",
+    "superplane task label list",
+    "superplane task label update",
     "superplane task get",
     "superplane task create",
     "superplane task close",
@@ -456,6 +473,15 @@ test("task help lists a command for every global tool", async () => {
   ]) {
     assert.match(stdout, new RegExp(line));
   }
+});
+
+test("task help hides labels when the server removes the grants", async () => {
+  let stdout = "";
+  const grants = async () => new Response(JSON.stringify({tools: ["list_tasks", "create_task"]}));
+  const code = await main(["task", "--help"], env, grants, { write: (chunk) => { stdout += chunk; } }, { write() {} });
+  assert.equal(code, 0);
+  assert.match(stdout, /superplane task create/);
+  assert.doesNotMatch(stdout, /task label |--label/);
 });
 
 test("task attach sends the task through the runner API", async () => {
@@ -502,7 +528,6 @@ test("each global tool command calls that tool", async () => {
   const taskEnv = {
     ...env,
     SUPERPLANE_TASK_DIR: taskDir,
-    SUPERPLANE_ANALYSIS_SPEC_FILE: path.join(taskDir, "written-spec.md"),
   };
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -533,15 +558,26 @@ test("each global tool command calls that tool", async () => {
       body: { user: "ada", reason: "Owns payments.", only_if_unassigned: true },
     },
     {
-      argv: ["task", "list", "--state", "open", "--state", "draft", "--limit", "5"],
+      argv: ["task", "list", "--state", "open", "--state", "draft", "--label", "fix", "--label", "docs", "--limit", "5"],
       method: "GET",
-      url: "https://app.example/api/v1/runner/tasks?state=open&state=draft&limit=5",
+      url: "https://app.example/api/v1/runner/tasks?state=open&state=draft&label=fix&label=docs&limit=5",
     },
     {
-      argv: ["task", "create", "--title", "Slow query", "--description", "The daily report query."],
+      argv: ["task", "create", "--title", "Slow query", "--description", "The daily report query.", "--label", "slow query"],
       method: "POST",
       url: "https://app.example/api/v1/runner/tasks",
-      body: { title: "Slow query", description: "The daily report query." },
+      body: { title: "Slow query", description: "The daily report query.", labels: ["slow query"] },
+    },
+    {
+      argv: ["task", "label", "list", "--search", "slow query", "--limit", "2", "--offset", "1"],
+      method: "GET",
+      url: "https://app.example/api/v1/runner/task/labels?search=slow+query&limit=2&offset=1",
+    },
+    {
+      argv: ["task", "label", "update", "--task", "SP-7", "--add", "db", "--add", "query", "--remove", "slow query"],
+      method: "PATCH",
+      url: "https://app.example/api/v1/runner/task/labels",
+      body: { task: "SP-7", add: ["db", "query"], remove: ["slow query"] },
     },
     {
       argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1"],
@@ -560,6 +596,12 @@ test("each global tool command calls that tool", async () => {
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",
       body: { result: "rejected" },
+    },
+    {
+      argv: ["task", "close", "--task", "SP-7", "--result", "archived"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/task/close",
+      body: { task: "SP-7", result: "archived" },
     },
     {
       argv: ["task", "plan", "--file", specFile, "--scores", scoresFile],

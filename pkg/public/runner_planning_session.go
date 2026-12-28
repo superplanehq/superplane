@@ -1,11 +1,13 @@
 package public
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -36,7 +38,52 @@ const (
 	minPlanningHoldSeconds   = 1
 	maxPlanningHoldSeconds   = 60
 	maxPlanningActivityBytes = 256 * 1024
+	maxPlanningUpdateBytes   = 512 * 1024
+	maxPlanningSpecBytes     = 256 * 1024
+	maxPlanningSurveyBytes   = 64 * 1024
+	maxPlanningMessageBytes  = 256 * 1024
+	maxPlanningScoreBytes    = 8 * 1024
 )
+
+type planningBodyLimits struct {
+	update, spec, survey, agentMessage, score int64
+}
+
+func defaultPlanningBodyLimits() planningBodyLimits {
+	return planningBodyLimits{
+		update:       maxPlanningUpdateBytes,
+		spec:         maxPlanningSpecBytes,
+		survey:       maxPlanningSurveyBytes,
+		agentMessage: maxPlanningMessageBytes,
+		score:        maxPlanningScoreBytes,
+	}
+}
+
+func decodePlanningBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if r.ContentLength > limit {
+		writePlanningBodyTooLarge(w, r)
+		return false
+	}
+	// Count the entire body even though the decoder only reads the first JSON value.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if isMaxBytesError(err) {
+		writePlanningBodyTooLarge(w, r)
+		return false
+	}
+	if err != nil || json.NewDecoder(bytes.NewReader(body)).Decode(dst) != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func writePlanningBodyTooLarge(w http.ResponseWriter, r *http.Request) {
+	// Let net/http send the response before it drains the unread body.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+}
 
 type planningSurveyRequest struct {
 	Questions []models.PlanningSessionSurveyQuestion `json:"questions"`
@@ -87,6 +134,15 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	if strings.TrimSpace(snapshot.Provider) == "" {
+		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
+		return
+	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningActivity(&snapshot, redact)
 	startedAt := time.UnixMilli(snapshot.StartedAt)
 	var completedAt *time.Time
 	if snapshot.CompletedAt != nil {
@@ -98,7 +154,7 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		ID:            activityID,
 		SessionID:     session.ID,
 		SchemaVersion: snapshot.SchemaVersion,
-		Provider:      strings.TrimSpace(snapshot.Provider),
+		Provider:      snapshot.Provider,
 		Status:        snapshot.Status,
 		LastSequence:  snapshot.Sequence,
 		Snapshot:      datatypes.NewJSONType(snapshot),
@@ -106,10 +162,6 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		CompletedAt:   completedAt,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-	}
-	if activity.Provider == "" {
-		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
-		return
 	}
 	written, err := session.UpsertActivity(database.DB(r.Context()), activity)
 	if err != nil {
@@ -312,8 +364,7 @@ func (s *Server) handleRunnerPlanningUpdate(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, scope *runneraction.PlanningSessionScope) {
 	var req planningUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.update, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -322,15 +373,20 @@ func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	db := database.DB(r.Context())
-	update := models.PlanningSessionUpdate{Spec: req.Spec}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	update := models.PlanningSessionUpdate{Spec: req.Spec, RedactSpec: redact}
 	if req.Scores != nil {
 		update.Scores = &models.PlanningReviewScores{
-			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: req.Scores.Clarity.Summary},
-			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: req.Scores.Complexity.Summary},
-			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: req.Scores.Verifiability.Summary},
+			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: redact(req.Scores.Clarity.Summary)},
+			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: redact(req.Scores.Complexity.Summary)},
+			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: redact(req.Scores.Verifiability.Summary)},
 		}
 	}
 	if req.Survey != nil {
+		redactPlanningSurvey(req.Survey.Questions, redact)
 		update.Survey = &models.PlanningSessionSurvey{Questions: req.Survey.Questions}
 	}
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
@@ -354,8 +410,7 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req planningSpecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.spec, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -363,7 +418,11 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
-	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body, redact); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -388,8 +447,7 @@ func (s *Server) handleRunnerPlanningScore(
 		return
 	}
 	var req planningScoreRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.score, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -425,8 +483,7 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req planningSurveyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.survey, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -434,6 +491,11 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningSurvey(req.Questions, redact)
 	if err := session.ProposeSurvey(database.DB(r.Context()), models.PlanningSessionSurvey{
 		Questions: req.Questions,
 	}); err != nil {
@@ -450,8 +512,7 @@ func (s *Server) handleRunnerPlanningAgentMessage(w http.ResponseWriter, r *http
 		return
 	}
 	var req planningAgentMessageRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.agentMessage, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -463,7 +524,11 @@ func (s *Server) handleRunnerPlanningAgentMessage(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), req.Text, activityID); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), redact(req.Text), activityID); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -539,7 +604,7 @@ func maybeAutoStartPlannedWorkOrder(db *gorm.DB, session *models.FactoryPlanning
 		return
 	}
 	// Auto-start is a system action and preserves the draft's owners.
-	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, "", "")
+	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, models.FactoryLineStartOptions{})
 	if err != nil {
 		log.WithError(err).Warnf("auto-start dispatch failed for order %s", order.ID)
 		return
@@ -565,9 +630,9 @@ func captureAutoStartedWorkOrder(db *gorm.DB, order *models.FactoryWorkOrder) {
 	})
 }
 
-func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string) error {
+func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string, redact func(string) string) error {
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
-	if err := session.ProposeSpec(db, body); err != nil {
+	if err := session.PublishSpec(db, body, redact); err != nil {
 		return err
 	}
 	if hadSpec {

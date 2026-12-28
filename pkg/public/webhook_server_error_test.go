@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	webhookSentrySecret = "webhook-secret-must-stay-out-of-sentry"
-	webhookSentryBody   = `{"payload":"webhook-body-must-stay-out-of-sentry"}`
-	webhookSentryCause  = "node rejected the delivery"
+	webhookSentrySecret        = "webhook-secret-must-stay-out-of-sentry"
+	webhookSentryBody          = `{"payload":"webhook-body-must-stay-out-of-sentry"}`
+	webhookSentryCause         = "node rejected the delivery"
+	webhookSentryAuthorization = "synthetic-bearer-must-stay-out-of-sentry"
 )
 
 func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
@@ -77,6 +78,7 @@ func Test__HandleWebhook_ServerErrorCapturesCause(t *testing.T) {
 			encoded, err := json.Marshal(event)
 			require.NoError(t, err)
 			assert.NotContains(t, string(encoded), webhookSentrySecret)
+			assert.NotContains(t, string(encoded), webhookSentryAuthorization)
 			assertEventOmitsWebhookBody(t, event, encoded)
 		})
 	}
@@ -245,6 +247,7 @@ func postFailingWebhook(t *testing.T, nodeType string, status int, deliveryID st
 
 	headers := map[string]string{
 		"X-Hub-Signature-256": "sha256=not-the-secret",
+		"Authorization":       "Bearer " + webhookSentryAuthorization,
 	}
 	if deliveryID != "" {
 		headers["X-GitHub-Delivery"] = deliveryID

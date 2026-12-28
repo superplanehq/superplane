@@ -17,6 +17,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/superplanehq/superplane/pkg/fleets/artifact"
 	"github.com/superplanehq/superplane/pkg/fleets/provider"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 )
 
 type fakeEC2 struct {
@@ -202,6 +203,7 @@ func TestCreateRetriesNextSubnetWhenAWSCapacityIsUnavailable(t *testing.T) {
 
 func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 	awsProvider := newTestProvider(t, &fakeEC2{})
+	awsProvider.config.TaskEgress = egress.Config{Destinations: []string{"api.example:443"}}
 	request := provider.RunnerBootstrap{
 		RunnerID:          "runner-1",
 		FleetID:           "fleet-a",
@@ -233,6 +235,7 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 		`RUNNER_REGISTRATION_TOKEN="short-lived-registration-token" \`,
 		`RUNNER_TAGS="fleet_manager_id=manager-a" \`,
 		`RUNNER_TAGS_FROM_EC2_METADATA=true \`,
+		`RUNNER_EC2_TASK_POLICY='{"destinations":["api.example:443"]}' \`,
 		`"$bundle_dir/install.sh"`,
 	} {
 		if !strings.Contains(body, expected) {
@@ -300,6 +303,7 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 	t.Run("logging disabled", func(t *testing.T) {
 		providerConfig := awsProvider.config
 		providerConfig.CloudWatchLogGroup = ""
+		providerConfig.TaskEgress = egress.Config{}
 		withoutLogging, err := New(&fakeEC2{}, providerConfig, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -310,6 +314,9 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 		}
 		if strings.Contains(string(script), "CLOUDWATCH_AGENT_CONFIG") || strings.Contains(string(script), "amazon-cloudwatch-agent-ctl") {
 			t.Fatal("bootstrap must not configure or start CloudWatch without a log group")
+		}
+		if !strings.Contains(string(script), `RUNNER_EC2_TASK_POLICY='{}'`) {
+			t.Fatal("bootstrap must install the offline policy by default")
 		}
 	})
 }

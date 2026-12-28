@@ -156,7 +156,7 @@ func factoryConfigurationPRFeedbackFields(source string) map[string]string {
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts"}
 	}
-	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "allowed_bots": "AllowedBots"}
+	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "allowed_bots": "AllowedBots", "fix_superplane_reviews": "FixSuperPlaneReviews", "publish_check": "PublishCheck"}
 }
 
 func parseFactoryConfigurationPRFeedbackSettings(source string, section map[string]any) (prFeedbackSettings, error) {
@@ -169,11 +169,14 @@ func parseFactoryConfigurationPRFeedbackSettings(source string, section map[stri
 			return settings, configurationSettingError("pr_feedback.maximum_attempts", "Use an integer from 1 through 10.")
 		}
 		if _, present := section["check_names"]; present && len(settings.CheckNames) == 0 {
-			return settings, configurationSettingError("pr_feedback.check_names", "Select at least one check name.")
+			return settings, configurationSettingError("pr_feedback.check_names", "Enter the exact check names for your repository.")
 		}
 		for _, name := range settings.CheckNames {
 			if strings.TrimSpace(name) == "" {
 				return settings, configurationSettingError("pr_feedback.check_names", "Use nonempty check names.")
+			}
+			if strings.TrimSpace(name) == "*" {
+				return settings, configurationSettingError("pr_feedback.check_names", "Wildcards are not supported. Enter the exact check names for your repository.")
 			}
 		}
 	}

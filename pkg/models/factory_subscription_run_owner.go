@@ -73,7 +73,13 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 		if err != nil {
 			return err
 		}
-		if !current.UsesCodexRoundRobin() {
+		if !current.UsesSubscriptionRoundRobin() {
+			// Only taskless automations capture an owner at admission. Runs
+			// linked to a task use the workspace default for a new task.
+			if taskless && current.SubscriptionProvider() == SubscriptionProviderCursor {
+				ownerID, _, err = cursorAutomationOwner(tx, f.OrganizationID, f.ID, rootID, false)
+				return err
+			}
 			return gorm.ErrRecordNotFound
 		}
 		if taskless && assignment == nil {
@@ -172,13 +178,28 @@ WITH RECURSIVE descendants AS (
  UNION
  SELECT r.id FROM workflow_runs r JOIN descendants d ON r.parent_run_id = d.id
  JOIN workflows w ON w.id = r.workflow_id AND w.organization_id = ? AND w.factory_id = ?
+), tasks AS (
+ SELECT kv.value AS task_id FROM descendants d
+ JOIN workflow_node_executions e ON e.run_id = d.id
+ JOIN workflow_node_execution_kvs kv ON kv.execution_id = e.id AND kv.workflow_id = e.workflow_id AND kv.node_id = e.node_id AND kv.key = 'task_id'
 )
-SELECT DISTINCT c.owner_user_id FROM descendants d
-JOIN workflow_node_executions e ON e.run_id = d.id
-JOIN workflow_node_execution_kvs kv ON kv.execution_id = e.id AND kv.workflow_id = e.workflow_id AND kv.node_id = e.node_id AND kv.key = 'task_id'
-JOIN factory_codex_leases l ON l.task_id::text = kv.value AND l.purpose = 'run' AND l.revoked_at IS NULL
+SELECT c.owner_user_id FROM tasks t
+JOIN factory_codex_leases l ON l.task_id::text = t.task_id AND l.purpose = 'run' AND l.revoked_at IS NULL
 JOIN factory_codex_connections c ON c.id = l.connection_id
-WHERE c.organization_id = ? AND l.factory_id = ?`, runID, factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID).
+WHERE c.organization_id = ? AND l.factory_id = ?
+UNION
+SELECT c.owner_user_id FROM tasks t
+JOIN factory_claude_run_leases l ON l.task_id::text = t.task_id
+JOIN factory_claude_connections c ON c.id = l.connection_id AND c.revocation_pending_at IS NULL
+WHERE c.organization_id = ? AND l.factory_id = ?
+UNION
+SELECT l.owner_user_id FROM tasks t
+JOIN factory_cursor_run_leases l ON l.task_id::text = t.task_id
+JOIN cursor_connections c ON c.id = l.connection_id AND c.owner_user_id = l.owner_user_id
+WHERE c.organization_id = ? AND l.factory_id = ?
+ AND c.credential_expires_at > statement_timestamp() AND sha256(c.credential_ciphertext) = l.credential_version`,
+		runID, factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID,
+		factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID).
 		Scan(&owners).Error
 	if err != nil {
 		return uuid.Nil, err

@@ -31,8 +31,12 @@ services:
     environment:
       SUPERPLANE_VERSION: __SUPERPLANE_VERSION__
       SUPERPLANE_BILLING_ENABLED: "no"
+      TRUSTED_PROXIES: &caddy-address ${SUPERPLANE_CADDY_IP:-192.168.253.2}
     env_file:
       - superplane.env
+    networks:
+      - default
+      - proxy
     volumes:
       - ${OIDC_KEYS_HOST_PATH:-./oidc}:${OIDC_KEYS_CONTAINER_PATH:-/app/oidc-keys}
       - blob-data:/var/lib/superplane/blobs
@@ -53,6 +57,9 @@ services:
         condition: service_healthy
     env_file:
       - superplane.env
+    networks:
+      proxy:
+        ipv4_address: *caddy-address
     ports:
       - "80:80"
       - "443:443"
@@ -104,6 +111,14 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./fleet-manager.yaml:/etc/superplane/fleet-manager.yaml:ro
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: ${SUPERPLANE_CADDY_SUBNET:-192.168.253.0/29}
+          # Keep Docker's dynamic addresses separate from Caddy's fixed address.
+          ip_range: ${SUPERPLANE_PROXY_IP_RANGE:-192.168.253.4/30}
 
 volumes:
   postgres-data:

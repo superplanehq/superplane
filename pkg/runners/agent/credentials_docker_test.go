@@ -15,7 +15,7 @@ import (
 func TestDockerCredentialMountSeesAtomicRotation(t *testing.T) {
 	skipIfNoDocker(t)
 	directory := t.TempDir()
-	require.NoError(t, writeAccessToken(directory, "first"))
+	require.NoError(t, writeAccessToken(directory, "first", nil))
 	task := &api.TaskPayload{
 		ID: uniqueTaskID(), ExecutionMode: "docker", DockerImage: "alpine:3.20", CredentialDirectory: directory,
 		Environment: []api.EnvironmentVariable{{Name: tokenFileEnvironment, Value: filepath.Join(directory, "token")}},
@@ -58,7 +58,7 @@ echo rotated-read-only
 	case <-ctx.Done():
 		t.Fatal("container did not read its first credential")
 	}
-	require.NoError(t, writeAccessToken(directory, "second"))
+	require.NoError(t, writeAccessToken(directory, "second", nil))
 	select {
 	case result := <-completed:
 		require.NoError(t, result.err, result.output)

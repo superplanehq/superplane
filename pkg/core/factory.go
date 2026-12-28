@@ -66,6 +66,7 @@ type FactoryContext interface {
 }
 
 type WorkOrderParams struct {
+	Labels         []string
 	DefaultOwnerID string
 	Title          string
 	Description    string
@@ -169,7 +170,13 @@ type WorkOrderOrigin struct {
 	Label string `json:"label,omitempty"`
 }
 
+type TaskLabel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type WorkOrder struct {
+	Labels      []TaskLabel      `json:"labels,omitzero"`
 	ID          string           `json:"id"`
 	Title       string           `json:"title"`
 	Description string           `json:"description"`

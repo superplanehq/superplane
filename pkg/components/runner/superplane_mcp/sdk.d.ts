@@ -1,7 +1,7 @@
 /** Authoring types for the bundled JavaScript SDK. Inputs use runner tool field names. */
 declare module "@superplane/sdk" {
   export type TaskState = "draft" | "open" | "closed";
-  export type TaskResult = "completed" | "rejected" | "failed";
+  export type TaskResult = "completed" | "rejected" | "failed" | "archived";
   export type ArtifactType = "markdown" | "link" | "file";
   export type ErrorCode =
     | "invalid_input"
@@ -26,11 +26,18 @@ declare module "@superplane/sdk" {
     status?: number;
   }
 
+  export interface TaskLabel {
+    id: string;
+    name: string;
+  }
+
   export interface Task {
     id: string;
     key: string;
     title: string;
     state: TaskState;
+    /** Present when the organization enables task labels. */
+    labels?: TaskLabel[];
     result?: TaskResult;
     url: string;
     origin?: { url: string; label?: string };
@@ -179,8 +186,27 @@ declare module "@superplane/sdk" {
       /** Find tasks in this workspace. Limit is 1–100; the default is 100. */
       list(input?: {
         state?: TaskState | TaskState[];
+        /** Match any of these workspace label names. */
+        labels?: string[];
         limit?: number;
       }): Promise<{ tasks: Task[] }>;
+      /** Search the workspace catalog. Limit is 1–100. */
+      listLabels(input?: {
+        search?: string;
+        limit?: number;
+        offset?: number;
+      }): Promise<{ labels: TaskLabel[]; total: number }>;
+      /** Pass label names. Only workspace runs must specify a task that their automation created. */
+      updateLabels(input: { task?: string } & (
+        | { add: string[]; remove?: string[] }
+        | { add?: string[]; remove: string[] }
+      )): Promise<{
+        id: string;
+        key: string;
+        labels: TaskLabel[];
+        added: TaskLabel[];
+        removed: TaskLabel[];
+      }>;
       /** Find one task by its key, ID, origin, PR, or commit. */
       get(input: TaskSelector): Promise<TaskDetails>;
       /** Read this run's task. Returns null when the run has no task. */
@@ -190,6 +216,7 @@ declare module "@superplane/sdk" {
         title: string;
         description?: string;
         origin?: string;
+        labels?: string[];
       }): Promise<Task & { created: boolean }>;
       /** Import a GitHub or Bitbucket PR into Verify. Workspace runs only. */
       importPullRequest(input: {
@@ -198,7 +225,9 @@ declare module "@superplane/sdk" {
         owner_from_pr?: boolean;
       }): Promise<Task & { created: boolean }>;
       /** Close this run's task. The default result is completed. */
-      close(input?: { result?: TaskResult }): Promise<Task>;
+      close(input?: { task?: never; result?: Exclude<TaskResult, "archived"> }): Promise<Task>;
+      /** From a workspace run, archive an idle task that this automation created. */
+      close(input: { task: string; result?: "archived" }): Promise<Task>;
       /** Move a task to a stage, next stage, or previous stage. Workspace runs must supply task. */
       move(
         input: MoveTaskInput,

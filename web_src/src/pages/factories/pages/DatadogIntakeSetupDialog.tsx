@@ -70,6 +70,7 @@ export function DatadogIntakeSetupDialog(props: DatadogIntakeSetupDialogProps) {
         <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.datadogDefinition}
@@ -193,7 +194,7 @@ function SetupFooter({ setup, onCreated }: { setup: DatadogIntakeSetupModel; onC
       <Button
         type="button"
         className="w-full"
-        disabled={!setup.serviceName.trim() || setup.createIntake.isPending}
+        disabled={!setup.serviceName.trim() || setup.owner.ownerMissing || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {

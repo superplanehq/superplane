@@ -27,24 +27,32 @@ type AutomationModelRoute struct {
 
 // PortableAutomationModelID removes legacy routing information. Only known
 // catalog namespaces and explicit spelling aliases identify the same model.
-func PortableAutomationModelID(value, _ string) (string, error) {
+func PortableAutomationModelID(value, providerHint string) (string, error) {
 	model := strings.TrimSpace(value)
+	cursorNative := strings.EqualFold(strings.TrimSpace(providerHint), UsageProviderCursor)
 	if prefix, rest, found := strings.Cut(model, hostedLLMModelKeySeparator); found {
-		_, fundingErr := normalizeLLMFundingSource(prefix)
+		source, fundingErr := normalizeLLMFundingSource(prefix)
 		fundingQualified := fundingErr == nil
 		if fundingQualified {
 			prefix, rest, _ = strings.Cut(rest, hostedLLMModelKeySeparator)
 		}
 		provider := strings.ToLower(strings.TrimSpace(prefix))
-		if provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider) {
+		if source == UsageFundingSourceSubscription && provider == UsageProviderCursor {
+			parsed, err := ParseSelectableLLMModelKey(model)
+			return parsed.Model.ID, err
+		}
+		if !cursorNative && (provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider)) {
 			// A native model ID can itself contain the routing separator.
 			model = strings.TrimSpace(rest)
 			if model == "" {
 				return "", ErrSelectableLLMModelIncomplete
 			}
-		} else if fundingQualified {
+		} else if !cursorNative && fundingQualified {
 			return "", ErrSelectableLLMModelIncomplete
 		}
+	}
+	if cursorNative {
+		return model, nil
 	}
 	if native, found := strings.CutPrefix(model, "openai/"); found && isOpenAICatalogModel(native) {
 		model = native
@@ -86,14 +94,15 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 		return AutomationModelRoute{}, fmt.Errorf("unsupported automation agent: %s", component)
 	}
 	if source == UsageFundingSourceSubscription {
-		if component != "runnerCodex" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
+		subscription := SubscriptionProviderForRunner(component)
+		if subscription == "" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
 			return AutomationModelRoute{}, unavailableAutomationModel(portable)
 		}
-		if portable == "" {
-			model, err := ResolveFactoryCodexSubscriptionModel(tx, orgID, *factoryID, ownerID, "")
+		if portable == "" || subscription == SubscriptionProviderCursor {
+			model, err := ResolveFactorySubscriptionModel(tx, subscription, orgID, *factoryID, ownerID, portable)
 			return AutomationModelRoute{Provider: provider, Model: model, FundingSource: UsageFundingSourceSubscription}, err
 		}
-		permitted, err := FactoryCodexSubscriptionModels(tx, orgID, *factoryID, ownerID)
+		permitted, err := FactorySubscriptionModels(tx, subscription, orgID, *factoryID, ownerID)
 		if err != nil {
 			return AutomationModelRoute{}, err
 		}
@@ -129,40 +138,11 @@ func resolveHostedAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.
 		model, err := ResolveRunnableHostedLLMModel(tx, orgID, factoryID)
 		return AutomationModelRoute{Provider: model.Provider, Model: model.Model, FundingSource: UsageFundingSourceHosted}, err
 	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx)
+	permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
 	if err != nil {
 		return AutomationModelRoute{}, err
 	}
-	var routes []AutomationModelRoute
-	for _, provider := range KnownHostedLLMProviders() {
-		row, err := FindHostedLLMProvider(tx, provider)
-		if errors.Is(err, ErrHostedLLMProviderNotFound) {
-			continue
-		}
-		if err != nil {
-			return AutomationModelRoute{}, err
-		}
-		if !row.Enabled || !row.CanRunHosted() {
-			continue
-		}
-		permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, provider, UsageFundingSourceHosted)
-		if err != nil {
-			return AutomationModelRoute{}, err
-		}
-		for _, native := range automationCatalogMatches(provider, requested, permitted) {
-			routes = append(routes, AutomationModelRoute{Provider: provider, Model: native, FundingSource: UsageFundingSourceHosted})
-		}
-	}
-	preferred := make([]AutomationModelRoute, 0, len(routes))
-	for _, route := range routes {
-		if route.Provider == defaultModel.Provider {
-			preferred = append(preferred, route)
-		}
-	}
-	if len(preferred) > 0 {
-		routes = preferred
-	}
-	return singleAutomationModelRoute(requested, routes)
+	return resolveAutomationCatalogModel(UsageProviderOpenRouter, UsageFundingSourceHosted, requested, permitted)
 }
 
 func resolveAutomationCatalogModel(provider, source, requested string, permitted []string) (AutomationModelRoute, error) {

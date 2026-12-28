@@ -16,9 +16,20 @@ type ListRunsCommand struct {
 	Before  *string
 	States  *[]string
 	Results *[]string
+
+	workspace string
+	task      string
+	stage     string
+	status    string
+	since     string
+	cursor    string
+	all       bool
 }
 
 func (c *ListRunsCommand) Execute(ctx core.CommandContext) error {
+	if useWorkspace(ctx, c.AppID, "workspace", "task", "stage", "status", "since", "cursor", "all") {
+		return c.listWorkspace(ctx)
+	}
 	appID, err := core.ResolveAppID(ctx, *c.AppID)
 	if err != nil {
 		return err
@@ -56,16 +67,7 @@ func (c *ListRunsCommand) Execute(ctx core.CommandContext) error {
 		runs := response.GetRuns()
 		summary := make([]map[string]any, len(runs))
 		for i, run := range runs {
-			nodeID, customName := runRootEventFields(run)
-			summary[i] = map[string]any{
-				"id":         run.GetId(),
-				"nodeId":     nodeID,
-				"customName": formatRunCustomName(customName),
-				"state":      formatRunState(run.GetState()),
-				"result":     formatRunResult(run.GetResult()),
-				"executions": len(run.GetExecutions()),
-				"createdAt":  formatRelativeTime(run.GetCreatedAt()),
-			}
+			summary[i] = runListSummary(run)
 		}
 		return ctx.Renderer.Render(summary)
 	}
@@ -96,6 +98,15 @@ func (c *ListRunsCommand) Execute(ctx core.CommandContext) error {
 
 		return writer.Flush()
 	})
+}
+
+func runListSummary(run openapi_client.CanvasesCanvasRun) map[string]any {
+	nodeID, customName := runRootEventFields(run)
+	return map[string]any{
+		"id": run.GetId(), "nodeId": nodeID, "customName": formatRunCustomName(customName),
+		"state": formatRunState(run.GetState()), "result": formatRunResult(run.GetResult()),
+		"executions": len(run.GetExecutions()), "createdAt": formatTimestamp(run.GetCreatedAt()),
+	}
 }
 
 func runRootEventFields(run openapi_client.CanvasesCanvasRun) (nodeID, customName string) {

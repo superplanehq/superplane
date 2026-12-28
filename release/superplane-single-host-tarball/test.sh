@@ -131,6 +131,16 @@ fi
 export OIDC_KEYS_HOST_PATH="${PWD}/oidc"
 export OIDC_KEYS_CONTAINER_PATH="/app/oidc-keys"
 docker compose config -q
+docker compose config --format json | node -e '
+  const assert = require("node:assert/strict");
+  const { services } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const proxyIP = services.caddy.networks.proxy?.ipv4_address;
+  assert.ok(proxyIP, "Caddy must have a fixed address on the proxy network");
+  assert.equal(services.app.environment.TRUSTED_PROXIES, proxyIP);
+  assert.ok("default" in services.app.networks, "Runners must still be able to reach the app");
+  assert.deepEqual(Object.keys(services.caddy.networks), ["proxy"]);
+  assert.deepEqual(Object.keys(services).filter(name => "proxy" in services[name].networks), ["app", "caddy"]);
+'
 rendered="$(docker compose config)"
 grep -q 'fleet-manager:' <<<"${rendered}"
 if grep -Eq 'published:.*5672|published:.*15672' <<<"${rendered}"; then

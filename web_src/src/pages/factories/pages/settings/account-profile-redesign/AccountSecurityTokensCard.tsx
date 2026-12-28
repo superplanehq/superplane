@@ -16,7 +16,7 @@ export function AccountSecurityTokensCard({
 }) {
   return (
     <FactorySettingsCard
-      title="Personal tokens"
+      title="API tokens"
       data-testid="account-redesign-tokens"
       action={
         <Button size="sm" onClick={onCreate} data-testid="account-redesign-create-token">
@@ -26,7 +26,8 @@ export function AccountSecurityTokensCard({
       }
     >
       <p className="text-[12px] text-muted-foreground">
-        This token acts as you. Organization API keys act as the organization.
+        A personal API token uses your permissions in this organization. An organization API key has its own role and
+        permissions.
       </p>
       {tokens.length === 0 ? (
         <div
@@ -34,7 +35,7 @@ export function AccountSecurityTokensCard({
           data-testid="account-redesign-token-empty"
         >
           <Icon name="key-round" size="lg" className="text-muted-foreground" />
-          <p className="mt-2 text-sm font-medium text-foreground">No personal tokens</p>
+          <p className="mt-2 text-sm font-medium text-foreground">No API tokens</p>
           <p className="mt-1 max-w-sm text-xs text-muted-foreground">
             Create a token to call the SuperPlane API from a script or the CLI.
           </p>

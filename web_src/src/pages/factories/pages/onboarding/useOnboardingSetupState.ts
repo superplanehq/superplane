@@ -74,13 +74,13 @@ function setupReadiness(input: {
   selectedRepo: string | null;
   connected: Set<IntegrationId>;
   issuesChoice: IssuesChoiceId | null;
-  remainingCreditCents: number;
+  hostedAvailable: boolean;
 }) {
   const nameReady = input.workspaceName.trim().length > 0;
   const vcsReady = input.vcsHost !== null && input.connected.has(input.vcsHost);
   const repoReady = vcsReady && input.selectedRepo !== null;
   const issuesReady = isIssuesReady(input.issuesChoice, input.connected);
-  const agentReady = isAgentStepReady(input.connected, input.remainingCreditCents);
+  const agentReady = isAgentStepReady(input.connected, input.hostedAvailable);
   return {
     nameReady,
     vcsReady,
@@ -95,7 +95,7 @@ export function useOnboardingSetupState(
   initialName = "",
   options?: {
     connected?: Set<IntegrationId>;
-    remainingCreditCents?: number;
+    hostedAvailable?: boolean;
     simulateDiscovery?: boolean;
     initial?: InitialOnboardingSetupState;
     /** Keeps the host choice when the page reloads before a repository is saved. */
@@ -262,7 +262,7 @@ export function useOnboardingSetupState(
     selectedRepo,
     connected,
     issuesChoice,
-    remainingCreditCents: options?.remainingCreditCents ?? 0,
+    hostedAvailable: options?.hostedAvailable ?? false,
   });
 
   const summary = useMemo(

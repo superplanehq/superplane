@@ -91,7 +91,8 @@ func (s *Service) PutConnection(ctx context.Context, orgID, accountID uuid.UUID,
 				return precondition("Delete this connection and create a new one before you change the subject claim.")
 			}
 		}
-		identityChanged := previous.Issuer != next.Issuer || previous.ClientID != next.ClientID || previous.SubjectClaim != next.SubjectClaim
+		clientChanged := previous.ClientID != next.ClientID
+		identityChanged := previous.Issuer != next.Issuer || clientChanged || previous.SubjectClaim != next.SubjectClaim
 		secretChanged := existing != nil && s.clientSecretChanged(ctx, storedSecret, normalized.ClientSecret)
 		if identityChanged || secretChanged {
 			conn.LastTestedAt = nil
@@ -102,7 +103,11 @@ func (s *Service) PutConnection(ctx context.Context, orgID, accountID uuid.UUID,
 		if identityChanged && conn.Status == models.SSOStatusActive {
 			conn.Status = models.SSOStatusDraft
 		}
-		if !conn.IDPLogoutEnabled {
+		if existing != nil && clientChanged {
+			if err := conn.RevokeIdentitySessions(tx, s.now()); err != nil {
+				return err
+			}
+		} else if !conn.IDPLogoutEnabled {
 			if err := conn.ClearIdentityIDTokens(tx); err != nil {
 				return err
 			}

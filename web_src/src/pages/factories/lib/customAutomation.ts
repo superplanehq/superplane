@@ -8,6 +8,7 @@ import type {
   FactoryCustomAutomationStartMode,
 } from "@/api-client";
 
+import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
 import type { PlanningReviewDraft, PlanningReviewStep } from "../pages/planningReviewMockup";
 
 export const RUN_LIMIT_ERROR = "Enter a whole number from 1 to 2147483647 for maximum simultaneous runs.";
@@ -301,12 +302,15 @@ const integrationAgentComponents = new Map([
   ["customLlm", "runnerOpenRouter"],
 ]);
 
+const subscriptionComponents = { cursor: "runnerCursor", claude: "runnerClaudeCode", codex: "runnerCodex" } as const;
+
 export function workspaceAgentFromOnboarding(
   onboarding?: FactoriesFactoryOnboarding,
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
-  if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
+  const subscription = configuredWorkspaceSubscription(onboarding);
+  if (subscription) return { component: subscriptionComponents[subscription], credentialSource: "subscription" };
   const hosted = { component: "runnerSuperPlane" };
   if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;
@@ -337,8 +341,6 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout, maxSimultaneousRuns } =
-    settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -348,20 +350,30 @@ export function customAutomationDraft(
         title: "Automation agent",
         description: "Run the configured automation steps.",
         expanded: true,
-        component: agent?.component,
-        configuration: {
-          model: agent?.model ?? "",
-          credentials: customAutomationCredentials(agent),
-          ...(customProvider ? { llmProvider: "custom" } : {}),
-          steps,
-          machineType: fleetId || "e1-large-amd64",
-          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
-          skipSetupCommands: skipSetupCommands === true,
-          skipRepositoryCheckout: skipRepositoryCheckout === true,
-        },
-        concurrency: { max: maxSimultaneousRuns?.toString() ?? "", key: "" },
+        component: settings?.agent?.component,
+        configuration: customAutomationDraftConfiguration(settings, steps, customProvider),
+        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
+  };
+}
+
+function customAutomationDraftConfiguration(
+  settings: FactoriesFactoryCustomAutomationSettings | undefined,
+  steps: PlanningReviewStep[],
+  customProvider: boolean,
+): PlanningReviewDraft["components"][number]["configuration"] {
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  return {
+    model: agent?.model ?? "",
+    ...(agent?.cursorVariant ? { cursorVariant: agent.cursorVariant } : {}),
+    credentials: customAutomationCredentials(agent),
+    ...(customProvider ? { llmProvider: "custom" } : {}),
+    steps,
+    machineType: fleetId || "e1-large-amd64",
+    executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+    skipSetupCommands: skipSetupCommands === true,
+    skipRepositoryCheckout: skipRepositoryCheckout === true,
   };
 }
 
@@ -405,6 +417,9 @@ function customAutomationAgentSettings(
   return {
     component: component.component,
     model: typeof configuration.model === "string" ? configuration.model : "",
+    ...(component.component === "runnerCursor" && typeof configuration.cursorVariant === "string"
+      ? { cursorVariant: configuration.cursorVariant }
+      : {}),
     ...(!superPlaneAgent && credentials?.source
       ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
       : {}),

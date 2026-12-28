@@ -35,7 +35,7 @@ func TestCanvasAutomationHostedModelUsage(t *testing.T) {
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
 		Provider: models.UsageProviderOpenRouter, Enabled: true,
 		APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-management-key"),
-		AllowedModels: datatypes.JSONSlice[string]{model},
+		AllowedModels: datatypes.JSONSlice[string]{"sonnet", model},
 	})
 	require.NoError(t, err)
 	markup := 2_000

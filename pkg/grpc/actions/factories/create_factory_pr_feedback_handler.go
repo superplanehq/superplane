@@ -144,7 +144,7 @@ func createPRFeedbackCanvas(
 		canvasDoc = buildDiscussionPRFeedbackCanvas(request)
 	}
 
-	nodes, edges, err := canvasDoc.ParseInTransaction(deps.Registry, factory.OrganizationID.String(), db)
+	nodes, edges, err := canvasDoc.ParseInTransaction(deps.automationRegistry(), factory.OrganizationID.String(), db)
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build PR feedback automation")
 	}
@@ -152,7 +152,7 @@ func createPRFeedbackCanvas(
 	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
 		db,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,

@@ -170,10 +170,12 @@ func (s *RunnerScope) PlanningSessionScope() (*PlanningSessionScope, bool) {
 		return nil, false
 	}
 	return &PlanningSessionScope{
-		OrganizationID: s.OrganizationID,
-		FactoryID:      s.FactoryID,
-		SessionID:      s.PlanningSessionID,
-		CanvasRunID:    s.CanvasRunID,
+		OrganizationID:  s.OrganizationID,
+		FactoryID:       s.FactoryID,
+		SessionID:       s.PlanningSessionID,
+		CanvasRunID:     s.CanvasRunID,
+		RunnerTaskID:    s.RunnerTaskID,
+		NodeExecutionID: s.NodeExecutionID,
 	}, true
 }
 

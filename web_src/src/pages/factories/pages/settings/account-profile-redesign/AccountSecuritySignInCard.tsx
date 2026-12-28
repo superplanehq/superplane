@@ -15,7 +15,7 @@ export function AccountSecuritySignInCard({
   }
 
   return (
-    <FactorySettingsCard title="Sign in methods" data-testid="account-redesign-signin">
+    <FactorySettingsCard title="Login methods" data-testid="account-redesign-signin">
       <p className="text-[12px] text-muted-foreground">Change the password for this SuperPlane account.</p>
       <ul className="mt-4 space-y-4">
         <li>

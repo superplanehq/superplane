@@ -28,7 +28,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -65,7 +64,7 @@ func TestDirectOrganizationRunnerLifecycle(t *testing.T) {
 			processDone := s.startRunner(binary, created)
 			s.waitTask(first.ID, models.RunnerTaskStateRunning)
 			queued := s.createTask("echo successive-log")
-			require.NoError(t, models.DisableExperimentalFeature(s.resource.Organization.ID, features.FeatureOrganizationRunners))
+			require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), s.resource.Organization.ID, false))
 			s.assertUnusedRegistrationRejected(unused)
 			s.waitTask(first.ID, models.RunnerTaskStateSucceeded)
 			s.assertLogs(first.ID, "completed-log")
@@ -79,7 +78,7 @@ func TestDirectOrganizationRunnerLifecycle(t *testing.T) {
 				s.compactLogs(first.ID, "completed-log")
 				return
 			}
-			require.NoError(t, models.EnableExperimentalFeature(s.resource.Organization.ID, features.FeatureOrganizationRunners))
+			require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), s.resource.Organization.ID, true))
 			s.waitTask(queued.ID, models.RunnerTaskStateSucceeded)
 			s.assertLogs(queued.ID, "successive-log")
 			require.Eventually(t, func() bool {
@@ -88,7 +87,7 @@ func TestDirectOrganizationRunnerLifecycle(t *testing.T) {
 			}, 5*time.Second, 20*time.Millisecond)
 			cancelled := s.createTask("echo cancellation-log; exec sleep 20")
 			s.waitTask(cancelled.ID, models.RunnerTaskStateRunning)
-			require.NoError(t, models.DisableExperimentalFeature(s.resource.Organization.ID, features.FeatureOrganizationRunners))
+			require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), s.resource.Organization.ID, false))
 			// Use the same cancellation path as a workflow execution.
 			require.NoError(t, contexts.NewRunnerTaskContext(database.DB(t.Context()), s.resource.Encryptor, s.resource.Organization.ID).RequestCancel(cancelled.ID.String()))
 			s.waitTask(cancelled.ID, models.RunnerTaskStateCanceled)
@@ -137,7 +136,7 @@ func newLifecycleSteps(t *testing.T) *lifecycleSteps {
 	rawToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
 	require.NoError(t, models.CreateUserAPIToken(database.DB(t.Context()), models.NewUserAPIToken(r.User, "direct-runner-test", crypto.HashToken(rawToken))))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), r.Organization.ID, true))
 	workerCtx, cancel := context.WithCancel(t.Context())
 	gateway.StartControlNotifications(workerCtx, uuid.NewString())
 	workerDone := make(chan struct{})
@@ -302,7 +301,7 @@ func (s *lifecycleSteps) compactLogs(id uuid.UUID, text string) {
 	require.NoError(s.t, err)
 	installationID, err := models.GetInstallationID(database.DB(s.t.Context()))
 	require.NoError(s.t, err)
-	compactor := workers.NewRunnerTaskLogCompactor(provider, s.store, installationID, time.Second, 0)
+	compactor := workers.NewRunnerTaskLogCompactor(provider, s.store, s.resource.Encryptor, installationID, time.Second, 0)
 	require.NoError(s.t, compactor.Process(s.t.Context()))
 	lifecycle, err := (&models.RunnerTask{ID: id}).FindLifecycle(database.DB(s.t.Context()))
 	require.NoError(s.t, err)

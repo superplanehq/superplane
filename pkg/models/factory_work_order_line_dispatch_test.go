@@ -1,15 +1,19 @@
 package models_test
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -61,6 +65,25 @@ func Test__FactoryLine__Dispatch__SnapshotsLineAndStartsStepZero(t *testing.T) {
 	assert.Equal(t, 0, execution.StepIndex)
 	assert.Equal(t, firstApp.Name, execution.StepName)
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusPending, execution.Status)
+
+	require.NotNil(t, execution.RunID)
+	run, err := models.FindUnscopedCanvasRun(db, *execution.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, run.FactoryContext)
+	snapshot := run.FactoryContext.Data()
+	snapshot.CursorChoices = map[string]models.CursorChoice{"agent": {Model: "grok-build", Variant: "fast"}}
+	require.NoError(t, db.Model(run).UpdateColumn("factory_context", datatypes.NewJSONType(snapshot)).Error)
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Equal(t, snapshot.CursorChoices, history[dispatch.ID][0].CursorChoices)
+
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	history, err = models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Empty(t, history[dispatch.ID][0].CursorChoices)
 }
 
 func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) {
@@ -309,14 +332,14 @@ func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *t
 	require.NoError(t, first.SetColumnKey(db, stage.Key))
 	require.NoError(t, second.SetColumnKey(db, stage.Key))
 
-	var dispatch *models.FactoryWorkOrderLineDispatch
 	var runs []*models.FactoryLineStepResult
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		var dispatchErr error
-		dispatch, runs, dispatchErr = line.DispatchStage(tx, order)
-		return dispatchErr
+		_, runs, err = order.RetryLineStep(tx, line, 0)
+		return err
 	}))
-	require.Len(t, runs, 2)
+	require.Len(t, runs, 2, "first entry must publish both runs")
+	dispatch, err := order.FindActiveLineDispatch(db)
+	require.NoError(t, err)
 	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
 
 	var later *models.FactoryLineStepResult
@@ -704,6 +727,65 @@ func Test__FactoryWorkOrder__Close__CancelsLineRun(t *testing.T) {
 	unrelated, err = models.FindUnscopedCanvasRun(db, unrelated.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunStateStarted, unrelated.State)
+}
+
+func TestCloseBatchesCancelledGrokBuildAttempts(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Queued", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	line, err := factory.CreateLine(db, "ship", nil)
+	require.NoError(t, err)
+	choices := map[string]models.CursorChoice{"agent": {Model: "chosen"}}
+	dispatch := models.FactoryWorkOrderLineDispatch{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineName: line.Name, State: models.FactoryWorkOrderLineDispatchStateActive,
+		Steps: []models.FactoryLineStep{{CursorChoices: choices}, {}, {CursorChoices: choices}},
+	}
+	var items []models.FactoryWorkOrderQueueItem
+	for index, name := range []string{"Grok Build plan", "Run checks", "Grok Build review"} {
+		app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, name, "start")
+		dispatch.Steps[index].AppID = app.ID
+		items = append(items, models.FactoryWorkOrderQueueItem{
+			ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
+			LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: index, StepName: name, AppID: app.ID,
+		})
+	}
+	require.NoError(t, db.Create(&dispatch).Error)
+	require.NoError(t, db.Create(&items).Error)
+
+	statements := &queueAttemptInsertCounter{Interface: logger.Discard}
+	_, err = order.Close(db.Session(&gorm.Session{Logger: statements}), models.FactoryWorkOrderResultRejected, &r.User)
+	require.NoError(t, err)
+	require.Equal(t, 1, statements.inserts)
+	waiting, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Empty(t, waiting)
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 2)
+	var names []string
+	for _, attempt := range history[dispatch.ID] {
+		require.Nil(t, attempt.RunID)
+		require.Equal(t, models.CanvasRunResultCancelled, attempt.Result)
+		names = append(names, attempt.StepName)
+	}
+	require.ElementsMatch(t, []string{"Grok Build plan", "Grok Build review"}, names)
+}
+
+type queueAttemptInsertCounter struct {
+	logger.Interface
+	inserts int
+}
+
+func (c *queueAttemptInsertCounter) Trace(_ context.Context, _ time.Time, query func() (string, int64), _ error) {
+	sql, _ := query()
+	if strings.HasPrefix(sql, `INSERT INTO "factory_work_order_executions"`) {
+		c.inserts++
+	}
 }
 
 func Test__FactoryWorkOrder__AbandonActiveLineDispatch__FreesTheStepSlot(t *testing.T) {

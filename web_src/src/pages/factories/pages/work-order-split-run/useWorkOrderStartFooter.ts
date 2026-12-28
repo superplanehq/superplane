@@ -16,14 +16,23 @@ export function useWorkOrderStartFooter(
   footer: SplitRunFooter,
   organizationId?: string,
   factoryId?: string,
-  lineName?: string,
+  {
+    lineName,
+    funding,
+    verifyHandoff,
+  }: { lineName?: string; funding?: { usesHostedFunding?: boolean }; verifyHandoff?: boolean } = {},
 ) {
   const billingEnabled = useBillingProductEnabled();
-  const checkStart = billingEnabled && footer.actions.some((action) => action.kind === "start");
-  const billing = useOrganizationBilling(checkStart ? organizationId : undefined);
-  const usage = useFactoryUsage(checkStart ? (organizationId ?? "") : "", checkStart ? (factoryId ?? "") : "");
-  const runnerModels = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkStart);
-  const block = checkStart ? runStartBlock(billing.data, usage.data, runnerModels.data?.usesHostedFunding) : undefined;
+  const checkRunnerBilling =
+    billingEnabled && !verifyHandoff && footer.actions.some((action) => action.kind === "start");
+  const billing = useOrganizationBilling(checkRunnerBilling ? organizationId : undefined);
+  const usage = useFactoryUsage(
+    checkRunnerBilling ? (organizationId ?? "") : "",
+    checkRunnerBilling ? (factoryId ?? "") : "",
+  );
+  const lineCatalog = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkRunnerBilling && !funding);
+  const usesHostedFunding = (funding ?? lineCatalog.data)?.usesHostedFunding;
+  const block = checkRunnerBilling ? runStartBlock(billing.data, usage.data, usesHostedFunding) : undefined;
   if (!block) {
     return footer;
   }
