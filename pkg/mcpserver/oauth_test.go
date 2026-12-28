@@ -580,7 +580,6 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 	}
 }
 
-
 func TestParseScopesHandlesExtraSpaces(t *testing.T) {
 	scopes, oauthErr := parseScopes([]string{"  " + scopeRead + "   " + scopeCreate + "  "})
 	require.Nil(t, oauthErr)
