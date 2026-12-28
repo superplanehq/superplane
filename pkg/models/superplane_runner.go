@@ -220,6 +220,11 @@ func ResolveRunnableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 	if err != nil {
 		return DefaultHostedLLMModel{}, err
 	}
+	return defaultModel.ResolveRunnable(tx, orgID, factoryID)
+}
+
+// ResolveRunnable checks the loaded default and falls back to an allowed hosted model.
+func (defaultModel DefaultHostedLLMModel) ResolveRunnable(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID) (DefaultHostedLLMModel, error) {
 	if !defaultModel.IsSet() {
 		return DefaultHostedLLMModel{}, ErrSuperPlaneRunnerNoModel
 	}
