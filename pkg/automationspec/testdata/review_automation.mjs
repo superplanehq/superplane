@@ -8,6 +8,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = process.argv[2];
+const spawn = child.execFileSync;
+const cursorAssets = "../workers/internal/cursor";
+const runnerAssets = "../components/runner";
+let cursorPatch;
+const cursorPrompts = [];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
@@ -54,9 +59,23 @@ function execute(bin, args, opts) {
       return servicePatch("@@ -87 +87 @@", "-old()", "+newGuard()");
     }
     if (args.includes("merge-base")) return pr.base.sha;
+    if (route.harness === "cursor" && args.includes("grep")) {
+      return `${pr.head.sha}:caller.go\0` + "12\0\treturn loadService()\n";
+    }
+    if (route.harness === "cursor" && args.includes("diff")) {
+      if (args.includes("--name-status")) return "M\0service.go\0M\0.env\0D\0removed.env\0R100\0keys/deployment.pem\0looks-safe.go\0";
+      if (args.at(-1) === "service.go") return cursorPatch;
+      assert.fail("Sensitive file was read for the Grok Build review");
+    }
     if (args.includes("diff")) return "service.go\0config.yaml\0";
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
+  }
+  if (bin === process.execPath) {
+    invocations++;
+    cursorPrompts.push(JSON.parse(opts.input).prompt);
+    return spawn(bin, args, { ...opts, env: { ...opts.env,
+      NODE_OPTIONS: "--require=" + path.resolve("testdata/review_cursor_sdk.cjs") } });
   }
   if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
   if (bin === "curl") {
@@ -181,8 +200,15 @@ exports.ensureOpenCodeModelCatalog = (_, model, env) => {
   return "bundled";
 };
 `);
-  fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
+  if (route.harness === "cursor") {
+    for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(cursorAssets, file), path.join(work, file));
+    for (const file of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, file), path.join(work, file));
+    process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY = JSON.stringify({ url: "http://localhost/session", credential: "fixture-proxy-credential" });
+  } else {
+    fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
+  }
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
+  return work;
 }
 
 const servicePatch = (...lines) => ["diff --git a/service.go b/service.go", "--- a/service.go", "+++ b/service.go", ...lines].join("\n");
@@ -328,10 +354,33 @@ assert.equal(invocations, beforeWrongArchive);
 mode = undefined;
 
 pr.head.sha = "2".repeat(40);
-route = { harness: "cursor", source: "subscription", model: "grok-test" };
+route = { harness: "cursor", source: "subscription", model: "grok-test", cursor_variant: "effort=high" };
+rejectInline = false;
+const fixtureSecret = "unique-fixture-assignment-value";
+const fixtureKeyBody = "fixture-private-key-body";
+cursorPatch = servicePatch("@@ -3 +3 @@ func loadService()", '-api_token = "' + fixtureSecret + '"', "+new()",
+  "@@ -10,4 +12 @@", "------BEGIN PRIVATE KEY-----", "-" + fixtureKeyBody, "------END PRIVATE KEY-----", " survives",
+  "@@ -20 +19 @@", "-old", "+" + "x + ".repeat(37_500),
+  "@@ -30 +29 @@", "-old", "+" + "x + ".repeat(37_500));
+const cursorTask = await review();
+assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [["service.go", 3], ["service.go", 12], ["service.go", 29]]);
+assert.match(reviews.at(-1).comments[0].body, /Grok Build · P1/);
+assert.doesNotMatch(JSON.stringify(reviews.at(-1)), /fixture-proxy-credential/);
+assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.equal(cursorPrompts.length, 2);
+assert.doesNotMatch(cursorPrompts.join("\n"), new RegExp(fixtureSecret));
+assert.doesNotMatch(cursorPrompts.join("\n"), new RegExp(fixtureKeyBody));
+assert.match(cursorPrompts[0], /@@ -3 \+3 @@.*\n-api_token = "\[REDACTED\]"\n\+new\(\)/);
+assert.match(cursorPrompts[0], /"caller\.go":12.*return loadService\(\)/);
+assert.equal(JSON.parse(fs.readFileSync(path.join(cursorTask, "cursor_usage.json"))).usage.input_tokens, 40);
+
+pr.head.sha = "12".repeat(20);
+cursorPatch = servicePatch("@@ -3 +3 @@", "-old", "+" + "x + ".repeat(75_000));
+const beforeOversized = reviews.length;
+await assert.rejects(review(), /Grok Build cannot review a diff hunk of this size/);
+assert.equal(reviews.length, beforeOversized, "an oversized hunk cannot produce a clean review");
+assert.equal(cursorPrompts.length, 2);
 const before = invocations;
-await assert.rejects(review());
-assert.equal(invocations, before);
 
 // A retarget can change the comparison without moving the head.
 route = { harness: "codex", source: "integration", model: "custom-test-model" };
