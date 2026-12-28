@@ -77,3 +77,19 @@ func TestPrintVersion(t *testing.T) {
 		t.Fatalf("version output = %q", output.String())
 	}
 }
+
+func TestRunRejectsPositionalArguments(t *testing.T) {
+	args, flags := os.Args, pflag.CommandLine
+	t.Cleanup(func() {
+		os.Args, pflag.CommandLine = args, flags
+	})
+	os.Args = []string{"runner", "unexpected", "--url", "https://runner.example.invalid"}
+	pflag.CommandLine = pflag.NewFlagSet("runner", pflag.ContinueOnError)
+	t.Setenv("RUNNER_TAGS", "")
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "")
+
+	err := run()
+	if err == nil || err.Error() != "unexpected positional arguments" {
+		t.Fatalf("run() error = %v, want an argument error", err)
+	}
+}
