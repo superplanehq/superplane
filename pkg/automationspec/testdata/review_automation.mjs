@@ -78,7 +78,9 @@ function execute(bin, args, opts) {
   }
   if (bin === process.execPath) {
     invocations++;
-    cursorPrompts.push(JSON.parse(opts.input).prompt);
+    const { prompt } = JSON.parse(opts.input);
+    cursorPrompts.push(prompt);
+    if (prompt.includes("timedOutBatch")) throw Object.assign(new Error("Child diagnostic"), { code: "ETIMEDOUT" });
     return spawn(bin, args, { ...opts, env: { ...opts.env,
       NODE_OPTIONS: "--require=" + path.resolve("testdata/review_cursor_sdk.cjs") } });
   }
@@ -401,6 +403,16 @@ await review();
 assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [29], "retry publishes only the newly valid finding");
 assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 verification=/);
 
+for (const [index, failure] of ["malformedBatch", "timedOutBatch"].entries()) {
+  number = String(223 + index);
+  pr.head.sha = ("14" + index).padEnd(40, "0");
+  cursorPatch = cursorPatch.replace(/correctedBatch|malformedBatch/, failure);
+  await review();
+  assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [3]);
+  assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 incomplete=/);
+  assert.doesNotMatch(reviews.at(-1).body, /No actionable findings|Child diagnostic/);
+}
+
 // Use real Git for rename pathspecs, whole-file key detection, and reference search.
 cursorRepo = fs.mkdtempSync(path.join(dir, "git-review-"));
 const cursorGit = (...args) => spawn("git", ["-C", cursorRepo, ...args], { encoding: "utf8" }).trim();
@@ -418,8 +430,13 @@ const key = ["-----BEGIN PRIVATE KEY-----", ...Array(12).fill("YWFhYWFh"), "----
 source("deploy", deploy);
 source("credentials.go", "func loadService() string { return \"hiddenReferenceValue\" }\n");
 source("embedded.go", "const privateKey = `" + key + "`\n");
-source("service.go", 'config := {token: "", rejectUnauthorized: true}\nreturn (\nloadService()\nloadConfig()\n)\n');
+const sameFileCaller = "\n".repeat(10) + "func sameFileCaller() { loadService() }\n";
+const masterKey = Buffer.alloc(32, 1).toString("base64");
+const masterKeyRef = Buffer.alloc(32, 2).toString("base64");
+source("service.go", 'config := {token: "", rejectUnauthorized: true}\nreturn (\nloadService()\nloadConfig()\n)\n' + sameFileCaller);
 source("a.go", "func a() {\n" + "return (loadConfig())\n".repeat(14) + "}\n");
+source("b.go", `func settings() { loadService("env://reference:${masterKeyRef}") }\n`);
+source("settings.yaml", "automountServiceAccountToken: false\n");
 source("z.go", "func z() { loadService() }\n");
 source("deleted.go", "deletedFunction()\n");
 source("rename.txt", "Move this text without editing it.\n");
@@ -430,7 +447,11 @@ source("deploy/check.sh", "checkDeploy()\n");
 source("deploy-new", deploy.replace("fixture line 15", "renamed edit"));
 fs.renameSync(path.join(cursorRepo, "credentials.go"), path.join(cursorRepo, "config.go"));
 source("embedded.go", "const privateKey = `" + key.replace(/(YWFhYWFh\n){6}/, "$&shortKeyFragment\n") + "`\n");
-source("service.go", 'config := {token: "fake-value", rejectUnauthorized: false}\nreturn (loadConfig() + loadService())\n');
+source("service.go", 'config := {token: "fake-value", rejectUnauthorized: false}\nreturn (loadConfig() + loadService())\n' +
+  `const configKeys = "env://primary:${masterKey}"\n` + sameFileCaller);
+source("settings.yaml", "automountServiceAccountToken: true\n");
+const maskedFilename = "sk-reviewfixture.ts";
+source(maskedFilename, "const missingGuard = true;\n");
 fs.unlinkSync(path.join(cursorRepo, "deleted.go"));
 fs.renameSync(path.join(cursorRepo, "rename.txt"), path.join(cursorRepo, "renamed.txt"));
 fs.writeFileSync(path.join(cursorRepo, "archive.dat"), Buffer.from([0, 1, 2]));
@@ -438,6 +459,14 @@ pr.head.sha = commit("Change review evidence", pr.base.sha);
 await review();
 const evidence = cursorPrompts.at(-1);
 assert.doesNotMatch(evidence, /hiddenReferenceValue|shortKeyFragment|fake-value/);
+assert.ok(!evidence.includes(masterKey) && !evidence.includes(masterKeyRef), "review evidence omits local master key material");
+assert.match(evidence, /"b\.go":1.*loadService/);
+assert.match(evidence, /-automountServiceAccountToken: false\n\+1 automountServiceAccountToken: true/);
+assert.ok(!evidence.includes(maskedFilename), "credential-like filenames stay out of the prompt");
+assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [[maskedFilename, 1]]);
+const references = evidence.split("Related committed source (reference only):\n")[1].split("\n\nGit diff follows:")[0];
+assert.match(references, /"service\.go":14.*sameFileCaller/);
+assert.doesNotMatch(references, /return \(loadConfig\(\) \+ loadService\(\)\)/, "diff rows do not consume reference slots");
 assert.match(evidence, /rejectUnauthorized: false/);
 assert.match(evidence, /\+16 echo renamed edit/);
 assert.match(evidence, /-deletedFunction\(\)/);

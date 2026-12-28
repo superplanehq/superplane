@@ -30,9 +30,14 @@ const sdk = {
         if (prompt.includes("-deletedFunction()")) findings.splice(0, findings.length, {
           ...findings[0], file: "deleted.go", start_line: 0, problem: "The deleted function is still called.",
         });
+        const fileWithMissingGuard = prompt.match(/^File: (.+)\n@@[^\n]*\n\+1 const missingGuard/m);
+        if (fileWithMissingGuard) findings.push({
+          ...findings[0], file: JSON.parse(fileWithMissingGuard[1]), start_line: 1, problem: "Restore the missing guard.",
+        });
         return { async *stream() {}, async wait() {
           return { status: "finished", model, usage: { inputTokens: 20 },
-            result: "```json\n" + JSON.stringify({ schema_version: 4, verdict: "fail", findings }) + "\n```" };
+            result: prompt.includes("malformedBatch") ? "{invalid" :
+              "```json\n" + JSON.stringify({ schema_version: 4, verdict: "fail", findings }) + "\n```" };
         } };
       } };
     } };
