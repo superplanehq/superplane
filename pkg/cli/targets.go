@@ -131,7 +131,7 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if workspace != "" {
 		explicit, err = parseWorkspaceTarget(workspace)
 		if ctx.Cmd.Annotations[workspaceSelectsOrganization] == "true" && (err != nil || explicit.org == "") {
-			return commandTarget{}, errors.New("--workspace requires [HOST/]ORG/WORKSPACE or a workspace URL. Use --org to select an organization.")
+			return commandTarget{}, errors.New("--workspace requires [HOST/]ORG/WORKSPACE or a workspace URL. Use --org to select an organization")
 		}
 		if err != nil {
 			return commandTarget{}, err
