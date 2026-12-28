@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -134,11 +135,22 @@ func resolveRunnerScope(
 		if !UsesCodexSubscription(environment) {
 			// The Codex lease already has an owner.
 			scope.Scopes = append(scope.Scopes, ScopeOwnerWrite)
+			scope.Scopes, err = withTaskLabelsScope(db, scope.OrganizationID, scope.Scopes)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 	} else if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
 		// Keep writes on the publication endpoints that redact subscription credentials.
 		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
 	} else {
+		// The assistant directs work. It does not change the task.
+		if scope.Flow != RunnerFlowAssistant {
+			scope.Scopes, err = withTaskLabelsScope(db, scope.OrganizationID, scope.Scopes)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
 	}
 	if len(scope.IntegrationBindings) > 0 {
@@ -167,6 +179,14 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	return scope, order, nil
+}
+
+func withTaskLabelsScope(db *gorm.DB, organizationID uuid.UUID, scopes []RunnerToolScope) ([]RunnerToolScope, error) {
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, organizationID, features.FeatureFactoryTaskLabels)
+	if err != nil || !enabled {
+		return scopes, err
+	}
+	return append(scopes, ScopeTaskLabelsWrite), nil
 }
 
 func resolvePlanningRunnerScope(db *gorm.DB, scope *RunnerScope) error {

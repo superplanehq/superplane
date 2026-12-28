@@ -186,6 +186,55 @@ func analysisSessionMatchesWorkOrder(session *FactoryPlanningSession, workOrderI
 	return session.IsAnalysisSession() && session.DraftWorkOrderID != nil && *session.DraftWorkOrderID == workOrderID
 }
 
+// MissingPlanningScores checks the draft because a follow-up can answer a
+// question without publishing the scores again. A Planning run links to its
+// task directly. An older run can still belong to a planning session.
+func (r *CanvasRun) MissingPlanningScores(tx *gorm.DB) (bool, error) {
+	if r.State == CanvasRunStateCancelling {
+		return false, nil
+	}
+	order, err := FindRefinementWorkOrder(tx, r.ID)
+	if err != nil && !errors.Is(err, ErrFactoryWorkOrderNotFound) {
+		return false, err
+	}
+	if order != nil {
+		planning, err := isBacklogPlanningRun(tx, r)
+		if err != nil {
+			return false, err
+		}
+		if planning {
+			return order.missingPlanningScores(tx)
+		}
+	}
+	return r.missingPlanningSessionScores(tx)
+}
+
+func (o *FactoryWorkOrder) missingPlanningScores(tx *gorm.DB) (bool, error) {
+	checks, err := o.ListChecks(tx)
+	if err != nil {
+		return false, err
+	}
+	return !hasPlanningReviewScores(checks), nil
+}
+
+func (r *CanvasRun) missingPlanningSessionScores(tx *gorm.DB) (bool, error) {
+	if r.FactoryContext == nil || !r.FactoryContext.Data().PlanningSession {
+		return false, nil
+	}
+	session, err := FindPlanningSessionByRun(tx, r.ID)
+	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !session.IsAnalysisSession() || session.State == PlanningSessionStateEnded || session.DraftWorkOrderID == nil {
+		return false, nil
+	}
+	order := FactoryWorkOrder{ID: *session.DraftWorkOrderID}
+	return order.missingPlanningScores(tx)
+}
+
 // PublishSpec redacts the final Markdown after restoring file references.
 func (s *FactoryPlanningSession) PublishSpec(tx *gorm.DB, body string, redact func(string) string) error {
 	if redact == nil {

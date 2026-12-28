@@ -8,6 +8,9 @@ import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
 import { buildWorkOrderListEntry } from "../lib/workOrderListModel";
 import { WorkOrdersTableView } from "./WorkOrdersTableView";
 
+const { labels } = vi.hoisted(() => ({ labels: { enabled: false } }));
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => labels.enabled }));
+
 const organizationId = "org-1";
 const factoryKey = "RF";
 const factory: FactoriesFactory = { id: "factory-1", name: "Refunds", key: factoryKey };
@@ -19,6 +22,7 @@ const busyEntry = buildWorkOrderListEntry(
     id: "wo-1",
     number: "1",
     title: "Reconcile refund batch",
+    labels: [{ name: "Security" }, { name: "Dependency update" }, { name: "Hotfix" }],
     state: "STATE_OPEN",
     createdAt: "2024-06-01T00:00:00Z",
     updatedAt: "2024-06-02T00:00:00Z",
@@ -90,6 +94,20 @@ function gridTemplateTokens(className: string): string[] {
 }
 
 describe("WorkOrdersTableView", () => {
+  it("hides label badges and hover text when the experiment is off", () => {
+    labels.enabled = false;
+    renderTable();
+    expect(screen.queryByText("Security")).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/Security/)).not.toBeInTheDocument();
+  });
+
+  it("keeps all label names accessible when a row collapses extra badges", () => {
+    labels.enabled = true;
+    renderTable();
+    expect(screen.getByText("+1")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Security, Dependency update, Hotfix" })).toBeInTheDocument();
+  });
+
   it("shows USD and tokens in the Spend column", () => {
     expect(busyEntry.usageLabel).toBe("$0.45 · 1.2k tokens");
     renderTable();

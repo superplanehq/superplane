@@ -101,10 +101,10 @@ function loadAnalysisProtocolModule() {
   return {};
 }
 
-function loadAnalysisProtocol(env = process.env) {
+function loadAnalysisProtocol() {
   const mod = loadAnalysisProtocolModule();
   return typeof mod.analysisProtocol === "function"
-    ? mod.analysisProtocol(env)
+    ? mod.analysisProtocol()
     : "";
 }
 
@@ -180,7 +180,7 @@ function visualEvidenceEnabled(env = process.env) {
 }
 
 function planningSystemPrompt(env = process.env) {
-  return planningAnalysisEnabled(env) ? loadAnalysisProtocol(env) : "";
+  return planningAnalysisEnabled(env) ? loadAnalysisProtocol() : "";
 }
 
 function thinkingArgs(thinking) {
@@ -209,7 +209,7 @@ function codexExecArgs(
   if (planningEnabled(env)) {
     args.push(
       "-c",
-      `developer_instructions=${tomlString(loadAnalysisProtocol(env))}`,
+      `developer_instructions=${tomlString(loadAnalysisProtocol())}`,
     );
   }
   args.push(...globalMCPConfigOverrides(taskDirFromMCPPath(mcpScriptPath), env));

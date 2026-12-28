@@ -93,7 +93,7 @@ func IsAccountSessionWithinMaxAge(claims jwtLib.MapClaims) bool {
 }
 
 // SSOSessionClaim records organization SSO sign-ins on the account token.
-// The value is connection_id:auth_unix entries joined with commas.
+// The value uses the format defined by FormatSSOSessions.
 const SSOSessionClaim = "sso"
 
 // GenerateAccountToken creates a signed account_token JWT with session tracking.

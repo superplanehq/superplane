@@ -1,9 +1,20 @@
 package core
 
 import (
+	"time"
+
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/configuration"
 )
+
+// RetryTriggerHook asks the worker to keep the same pending request until RunAt.
+type RetryTriggerHook struct {
+	RunAt time.Time
+}
+
+func (e *RetryTriggerHook) Error() string {
+	return "retry trigger hook at " + e.RunAt.String()
+}
 
 type HookType string
 

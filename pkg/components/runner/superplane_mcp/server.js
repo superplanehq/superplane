@@ -37,6 +37,15 @@ function chooseNamedTools(tools, names) {
   return [...byName.values()];
 }
 
+function definitionForRun({ definition, inputGrants }, names) {
+  if (!inputGrants) return definition;
+  const properties = { ...definition.inputSchema.properties };
+  for (const [input, grant] of Object.entries(inputGrants)) {
+    if (!names.has(grant)) delete properties[input];
+  }
+  return { ...definition, inputSchema: { ...definition.inputSchema, properties } };
+}
+
 function createHandler({
   client = createClient(),
   tools = registry.allTools(),
@@ -47,7 +56,8 @@ function createHandler({
   let prepared = false;
 
   // A failed lookup is not cached, so the next request can retry it.
-  function allowedNames() {
+  function allowedNames(refresh = false) {
+    if (refresh) allowed = undefined;
     if (!allowed) {
       allowed = client.request("GET", "/api/v1/runner/tools").then((result) => {
         const names = new Set(Array.isArray(result.tools) ? result.tools : []);
@@ -68,15 +78,10 @@ function createHandler({
     return allowed;
   }
 
-  async function allowedTools(refresh = false) {
-    if (refresh) allowed = undefined;
-    const names = await allowedNames();
-    return chooseNamedTools(tools, names);
-  }
-
   async function callTool(id, params, transport) {
     const name = params && params.name;
-    const tool = (await allowedTools()).find((candidate) => candidate.definition.name === name);
+    const names = await allowedNames();
+    const tool = chooseNamedTools(tools, names).find((candidate) => candidate.definition.name === name);
     if (!tool) {
       transport.sendError(id, -32601, `Unknown tool: ${name}`);
       return;
@@ -112,9 +117,12 @@ function createHandler({
       case "ping":
         transport.sendResult(id, {});
         return;
-      case "tools/list":
-        transport.sendResult(id, { tools: (await allowedTools(true)).map((tool) => tool.definition) });
+      case "tools/list": {
+        const names = await allowedNames(true);
+        const visible = chooseNamedTools(tools, names);
+        transport.sendResult(id, { tools: visible.map((tool) => definitionForRun(tool, names)) });
         return;
+      }
       case "tools/call":
         await callTool(id, params, transport);
         return;

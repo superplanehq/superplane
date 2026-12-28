@@ -88,10 +88,10 @@ function loadAnalysisProtocolModule() {
   return {};
 }
 
-function loadAnalysisProtocol(env = process.env) {
+function loadAnalysisProtocol() {
   const mod = loadAnalysisProtocolModule();
   return typeof mod.analysisProtocol === "function"
-    ? mod.analysisProtocol(env)
+    ? mod.analysisProtocol(`${GLOBAL_MCP_SERVER}_`)
     : "";
 }
 
@@ -226,7 +226,7 @@ function visualEvidenceEnabled(env = process.env) {
 }
 
 function planningSystemPrompt(env = process.env) {
-  return planningAnalysisEnabled(env) ? loadAnalysisProtocol(env) : "";
+  return planningAnalysisEnabled(env) ? loadAnalysisProtocol() : "";
 }
 
 function catalogModelId(model) {

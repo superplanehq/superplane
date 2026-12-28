@@ -6,6 +6,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkOrder } from "@/hooks/useFactoryData";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
+import { TaskLabels } from "../../TaskLabels";
 import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
 import { phasesWithRunArtifacts } from "./attachStreamArtifacts";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
@@ -50,7 +51,7 @@ type SplitRunPopupTabsProps = {
   creditVerdict?: ComposerCreditVerdict;
   /** Decision note and actions for the console summary panel. */
   panelReview?: ReactNode;
-  header: (views: ReactNode) => ReactNode;
+  header: (views: ReactNode, labelControl?: ReactNode) => ReactNode;
 };
 
 function SplitRunPopupOverview({
@@ -163,12 +164,24 @@ type PopupContentProps = SplitRunPopupTabsProps & {
   consoleFixture: SplitRunFixture;
   files?: FilesFile[];
   historyErrorNote: ReactNode;
+  labelControl: ReactNode;
 };
 
 function SplitRunPopupTabsContent(props: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
-  const { fixture, organizationId, factoryId, orderId, sourceOnly = false, backlogCustomRunsStatus, taskRuns } = props;
+  const {
+    fixture,
+    organizationId,
+    factoryId,
+    orderId,
+    canUpdate,
+    sourceOnly = false,
+    backlogCustomRunsStatus,
+    taskRuns,
+  } = props;
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
+  const labels = liveWorkOrder.data ? liveWorkOrder.data.labels : fixture.labels;
+  const labelControl = <TaskLabels {...{ organizationId, factoryId, orderId, canUpdate, labels }} />;
   const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const contentProps: PopupContentProps = {
     ...props,
@@ -176,6 +189,7 @@ function SplitRunPopupTabsContent(props: SplitRunPopupTabsProps & { taskRuns: Fa
     consoleFixture,
     files,
     historyErrorNote: backlogHistoryErrorNote(backlogCustomRunsStatus),
+    labelControl,
   };
   if (!refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly })) {
     return <RefinePopupContent {...contentProps} />;
@@ -205,6 +219,7 @@ function RefinePopupContent({
   consoleFixture,
   files,
   historyErrorNote,
+  labelControl,
 }: PopupContentProps) {
   const automationRuns = (
     <BacklogCustomRunCards
@@ -243,7 +258,7 @@ function RefinePopupContent({
       : undefined;
   return (
     <>
-      {header(null)}
+      {header(null, labelControl)}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {historyErrorNote}
         <TaskRunsLoadError />
@@ -363,10 +378,12 @@ function RunSummary({
   panelReview,
   consoleFixture,
   files,
+  labelControl,
 }: Omit<PopupContentProps, "header" | "historyErrorNote"> & { targetRunId?: string }) {
   return (
     <AutomationsConsoleVariant
       targetRunId={targetRunId}
+      labelControl={labelControl}
       fixture={consoleFixture}
       organizationId={organizationId}
       factoryId={factoryId}

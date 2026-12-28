@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/blob"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -296,5 +297,7 @@ func (s *Server) serveFinalRunnerTaskLog(
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Encoding", "gzip")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
-	_, _ = io.Copy(w, reader)
+	if _, err := io.Copy(w, reader); err != nil && r.Context().Err() == nil {
+		log.WithError(err).WithField("task_id", task.ID).Error("failed to send archived runner task logs")
+	}
 }

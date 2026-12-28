@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"gorm.io/datatypes"
@@ -893,10 +895,23 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	require.NoError(t, err)
 	automationID := created.GetCustomAutomation().GetAutomation().GetId()
 
-	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+	started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
 	})
 	require.NoError(t, err)
+	var events []models.CanvasEvent
+	require.NoError(t, db.Where("workflow_id = ?", automationID).Find(&events).Error)
+	require.Len(t, events, 2)
+	// Read the response as JSON to verify the API field and its legacy counterpart.
+	receipt, err := protojson.Marshal(started)
+	require.NoError(t, err)
+	var runIDs struct {
+		RunID  string   `json:"runId"`
+		RunIDs []string `json:"runIds"`
+	}
+	require.NoError(t, json.Unmarshal(receipt, &runIDs))
+	require.ElementsMatch(t, []string{events[0].RunID.String(), events[1].RunID.String()}, runIDs.RunIDs)
+	require.Equal(t, runIDs.RunIDs[0], runIDs.RunID)
 
 	startedRepositories := func() []string {
 		var events []models.CanvasEvent

@@ -13,6 +13,10 @@ import (
 
 // SignIn links the identity, admits the member, and returns the session to issue.
 func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, external ExternalIdentity, redirect string, existing *ExistingSession) (SignInResult, error) {
+	verifiedConfig, err := conn.OIDCConfig()
+	if err != nil {
+		return SignInResult{}, err
+	}
 	if conn.JITEnabled {
 		if err := billing.PrepareAdmission(ctx, conn.OrganizationID); err != nil && !seatError(err) {
 			return SignInResult{}, err
@@ -20,7 +24,20 @@ func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, exter
 	}
 
 	var result SignInResult
-	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Do not record a proof from a callback that verified the previous client.
+		current, err := models.ShareSSOConnection(tx, conn.ID)
+		if err != nil {
+			return err
+		}
+		config, err := current.OIDCConfig()
+		if err != nil {
+			return err
+		}
+		if current.Status != conn.Status || config.ClientID != verifiedConfig.ClientID ||
+			config.Issuer != verifiedConfig.Issuer || config.SubjectClaim != verifiedConfig.SubjectClaim {
+			return Fail(CodeNotAvailable)
+		}
 		account, identity, err := p.LinkAccount(tx, conn, external, models.SSOProvisionedByJIT)
 		if err != nil {
 			return err
@@ -59,8 +76,11 @@ func (p *Pipeline) SignIn(ctx context.Context, conn *models.SSOConnection, exter
 		if err != nil {
 			return err
 		}
-		authUnix := now.Unix()
-		claim, sessionStart := sessionClaim(existing, account.ID, conn.ID, authUnix)
+		claim, sessionStart := sessionClaim(existing, account.ID, authentication.SSOSession{
+			ConnectionID: conn.ID,
+			AuthUnix:     now.Unix(),
+			SubjectOnly:  external.SessionID == "" && external.IDPSubject != "",
+		})
 		result = SignInResult{
 			AccountID:    account.ID.String(),
 			SessionStart: sessionStart,

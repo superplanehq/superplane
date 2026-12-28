@@ -202,7 +202,7 @@ func (s *TestSession) Login() {
 func (s *TestSession) setupUserAndOrganization() {
 	email := "e2e@superplane.local"
 	name := "E2E User"
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), email)
 	if err != nil {
 		account, err = models.CreateAccount(name, email)
 		if err != nil {

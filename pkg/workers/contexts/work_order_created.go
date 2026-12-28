@@ -224,6 +224,7 @@ func workOrderCreatedPayloadWithRefinement(
 		"state":       order.State,
 		"files":       filePayloads,
 	}
+	order.AddLabelsToPayload(workOrder)
 	if repository, repositoryURL, defaultBranch := workOrderCreatedRepository(tx, order); repository != "" {
 		workOrder["repository"] = repository
 		workOrder["repository_url"] = repositoryURL

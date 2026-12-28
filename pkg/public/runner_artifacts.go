@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -35,6 +36,8 @@ const (
 	artifactRedirectTTL = 5 * time.Minute
 	artifactCleanupTTL  = 10 * time.Second
 )
+
+var errArtifactUploadScope = errors.New("artifact upload scope is invalid")
 
 type runnerArtifactResponse struct {
 	ArtifactID  string                  `json:"artifact_id"`
@@ -61,8 +64,8 @@ type runnerArtifactContext struct {
 	NodeExecution *models.CanvasNodeExecution
 }
 
-// runnerArtifactTarget is the task that receives a runner artifact. load
-// checks the run and returns the attribution of the artifact.
+// runnerArtifactTarget is the task that receives a runner artifact. Task runs
+// use loadForWrite to lock and recheck the run before the mutation commits.
 type runnerArtifactTarget struct {
 	OrganizationID  uuid.UUID
 	FactoryID       uuid.UUID
@@ -71,6 +74,7 @@ type runnerArtifactTarget struct {
 	RunnerTaskID    uuid.UUID
 	NodeExecutionID uuid.UUID
 	load            func(db *gorm.DB) (*runnerArtifactContext, error)
+	loadForWrite    func(tx *gorm.DB) (*runnerArtifactContext, error)
 }
 
 func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, target *runnerArtifactTarget, kind publicationKind) (func(string) string, bool) {
@@ -105,9 +109,70 @@ func artifactUploadTarget(scope *runneraction.ArtifactUploadScope) *runnerArtifa
 		CanvasRunID:     scope.CanvasRunID,
 		NodeExecutionID: scope.NodeExecutionID,
 		load: func(db *gorm.DB) (*runnerArtifactContext, error) {
-			return loadRunnerArtifactContext(db, scope)
+			return loadRunnerArtifactContext(db, scope, models.FindUnscopedCanvasRun, models.FindNodeExecutionInTransaction)
+		},
+		loadForWrite: func(tx *gorm.DB) (*runnerArtifactContext, error) {
+			// Finalizers can hold the run while waiting for the work order.
+			return loadRunnerArtifactContext(tx, scope, models.TryLockCanvasRun, models.LockNodeExecution)
 		},
 	}
+}
+
+type runnerArtifactWrite struct {
+	Artifact        *models.FactoryWorkOrderArtifact
+	Created         bool
+	Conflict        *models.FactoryWorkOrderArtifact
+	ConflictVersion int64
+}
+
+// upsert checks the run and the base version under the task lock, then saves
+// the artifact.
+func (target *runnerArtifactTarget) upsert(db *gorm.DB, base *int64, params models.FactoryWorkOrderArtifactParams) (runnerArtifactWrite, error) {
+	load := target.loadForWrite
+	if load == nil {
+		load = target.load
+	}
+	var write runnerArtifactWrite
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockFactoryWorkOrder(tx, target.WorkOrderID); err != nil {
+			if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+				return errArtifactUploadScope
+			}
+			return err
+		}
+		attribution, err := load(tx)
+		if err != nil {
+			return err
+		}
+		params.Automation = artifactAutomationRef(attribution)
+		params.Run = &factory.RunRef{ID: target.CanvasRunID}
+		if params.Key == models.PlanningSpecArtifactKey+":"+target.WorkOrderID.String() {
+			// Start cancels Planning under this same task lock. Check again in
+			// case the runner authenticated before Start acquired the lock.
+			run, err := models.FindUnscopedCanvasRun(tx, target.CanvasRunID)
+			if err != nil {
+				return err
+			}
+			if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+				return models.ErrFactoryWorkOrderInvalidState
+			}
+			existing, err := attribution.Order.FindPlanningSpecArtifact(tx)
+			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
+				return err
+			}
+			if existing != nil {
+				params.Key = *existing.Key
+			}
+			params = params.AsPublishedPlan()
+		}
+		write.Conflict, write.ConflictVersion, err = guardArtifactBaseVersion(tx, attribution.Order, params.Key, base, target.CanvasRunID)
+		if err != nil {
+			return err
+		}
+		write.Artifact, write.Created, err = attribution.Order.UpsertArtifact(tx, params)
+		return err
+	})
+	return write, err
 }
 
 func (s *Server) handleRunnerArtifactUpload(w http.ResponseWriter, r *http.Request) {
@@ -250,19 +315,33 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	var replacedPosterID uuid.UUID
 	var posterResponse *runnerArtifactResponse
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, lockErr := models.LockOrganization(tx, scope.OrganizationID); lockErr != nil {
+		if _, err := models.LockOrganization(tx, scope.OrganizationID); err != nil {
+			if scope.loadForWrite != nil {
+				return artifactLifecycleLookupError(err)
+			}
+			return err
+		}
+		if lockErr := models.LockFactoryWorkOrder(tx, scope.WorkOrderID); lockErr != nil {
+			if scope.loadForWrite != nil && errors.Is(lockErr, models.ErrFactoryWorkOrderNotFound) {
+				return errArtifactUploadScope
+			}
 			return lockErr
 		}
-		if lockErr := models.LockFactoryWorkOrder(tx, artifactContext.Order.ID); lockErr != nil {
-			return lockErr
+		attribution := artifactContext
+		if scope.loadForWrite != nil {
+			var scopeErr error
+			attribution, scopeErr = scope.loadForWrite(tx)
+			if scopeErr != nil {
+				return scopeErr
+			}
 		}
-		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID)
+		found, version, checkErr := guardArtifactBaseVersion(tx, attribution.Order, storedKey, baseVersion, scope.CanvasRunID)
 		if checkErr != nil {
 			conflictArtifact = found
 			conflictVersion = version
 			return checkErr
 		}
-		previousID, findErr := existingRunnerArtifactFileID(tx, artifactContext.Order, storedKey)
+		previousID, findErr := existingRunnerArtifactFileID(tx, attribution.Order, storedKey)
 		if findErr != nil {
 			return findErr
 		}
@@ -272,18 +351,18 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		}
 		if posterID != uuid.Nil {
 			var err error
-			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, artifactContext, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", artifactFileID(found, "posterFileId"))
+			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, attribution, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", artifactFileID(found, "posterFileId"))
 			if err != nil {
 				return err
 			}
 			data["posterFileId"] = posterResponse.FileID
 		}
 		var upsertErr error
-		artifact, created, upsertErr = artifactContext.Order.UpsertArtifact(tx, models.FactoryWorkOrderArtifactParams{
+		artifact, created, upsertErr = attribution.Order.UpsertArtifact(tx, models.FactoryWorkOrderArtifactParams{
 			Type:       models.FactoryWorkOrderArtifactTypeFile,
 			Data:       data,
 			Key:        storedKey,
-			Automation: artifactAutomationRef(artifactContext),
+			Automation: artifactAutomationRef(attribution),
 			Run:        &factory.RunRef{ID: scope.CanvasRunID},
 		})
 		return upsertErr
@@ -299,6 +378,9 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 			return
 		}
 		logger.WithError(err).Error("failed to attach runner artifact")
+		if writeArtifactMutationScopeError(w, err) {
+			return
+		}
 		if errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid) {
 			http.Error(w, "Artifact key is already used", http.StatusBadRequest)
 			return
@@ -458,28 +540,18 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	db := database.DB(r.Context())
-	artifactContext, err := scope.load(db)
-	if err != nil {
-		logger.WithError(err).Warn("rejected runner link artifact scope")
-		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
-		return
-	}
 	data := map[string]any{"url": linkURL}
 	if title != "" {
 		data["title"] = title
 	}
-	params := models.FactoryWorkOrderArtifactParams{
-		Type:       models.FactoryWorkOrderArtifactTypeLink,
-		Data:       data,
-		Key:        storedKey,
-		Automation: artifactAutomationRef(artifactContext),
-		Run:        &factory.RunRef{ID: scope.CanvasRunID},
-	}
-	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
+	write, err := scope.upsert(database.DB(r.Context()), body.BaseVersion, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeLink,
+		Data: data,
+		Key:  storedKey,
+	})
 	if err != nil {
 		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
-			writeArtifactVersionConflict(w, conflict, conflictVersion)
+			writeArtifactVersionConflict(w, write.Conflict, write.ConflictVersion)
 			return
 		}
 		logger.WithError(err).Warn("failed to attach runner link artifact")
@@ -487,21 +559,21 @@ func (s *Server) attachRunnerArtifactLink(w http.ResponseWriter, r *http.Request
 		return
 	}
 	reason := factory.EventTypeOrderArtifactUpdated
-	if created {
+	if write.Created {
 		reason = factory.EventTypeOrderArtifactAdded
 	}
 	if err := messages.PublishFactoryWorkOrderUpdated(scope.FactoryID.String(), scope.WorkOrderID.String(), reason); err != nil {
 		log.WithError(err).Warn("failed to publish runner link artifact update")
 	}
-	logger.WithField("artifact_id", artifact.ID).Info("stored runner link artifact")
+	logger.WithField("artifact_id", write.Artifact.ID).Info("stored runner link artifact")
 	status := http.StatusOK
-	if created {
+	if write.Created {
 		status = http.StatusCreated
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(runnerArtifactLinkResponse{
-		ArtifactID: artifact.ID.String(),
+		ArtifactID: write.Artifact.ID.String(),
 		Type:       models.FactoryWorkOrderArtifactTypeLink,
 		URL:        linkURL,
 		Title:      title,
@@ -568,14 +640,17 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	}
 
 	db := database.DB(r.Context())
-	artifactContext, err := scope.load(db)
-	if err != nil {
-		logger.WithError(err).Warn("rejected runner markdown artifact scope")
-		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
-		return
-	}
-	if storedKey == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() {
-		markdown, err = artifactContext.Order.PlanningSpecMarkdownForStorage(db, markdown)
+	isPlan := storedKey == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String()
+	var planOrder *models.FactoryWorkOrder
+	if isPlan {
+		attribution, err := scope.load(db)
+		if err != nil {
+			logger.WithError(err).Warn("rejected runner markdown artifact scope")
+			writeArtifactMarkdownError(w, err)
+			return
+		}
+		planOrder = attribution.Order
+		markdown, err = planOrder.PlanningSpecMarkdownForStorage(db, markdown)
 		if err != nil {
 			logger.WithError(err).Warn("failed to normalize plan attachments")
 			http.Error(w, "Could not prepare plan attachments", http.StatusInternalServerError)
@@ -593,17 +668,14 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 	if strings.HasPrefix(key, "spec:") {
 		data["name"] = "plan.md"
 	}
-	params := models.FactoryWorkOrderArtifactParams{
-		Type:       models.FactoryWorkOrderArtifactTypeMarkdown,
-		Data:       data,
-		Key:        storedKey,
-		Automation: artifactAutomationRef(artifactContext),
-		Run:        &factory.RunRef{ID: scope.CanvasRunID},
-	}
-	artifact, created, conflict, conflictVersion, err := upsertRunnerArtifact(db, artifactContext.Order, storedKey, body.BaseVersion, scope.CanvasRunID, params)
+	write, err := scope.upsert(db, body.BaseVersion, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown,
+		Data: data,
+		Key:  storedKey,
+	})
 	if err != nil {
 		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
-			writeArtifactVersionConflict(w, conflict, conflictVersion)
+			writeArtifactVersionConflict(w, write.Conflict, write.ConflictVersion)
 			return
 		}
 		logger.WithError(err).Warn("failed to attach runner markdown artifact")
@@ -611,24 +683,24 @@ func (s *Server) attachRunnerArtifactMarkdown(w http.ResponseWriter, r *http.Req
 		return
 	}
 	reason := factory.EventTypeOrderArtifactUpdated
-	if created {
+	if write.Created {
 		reason = factory.EventTypeOrderArtifactAdded
 	}
 	if err := messages.PublishFactoryWorkOrderUpdated(scope.FactoryID.String(), scope.WorkOrderID.String(), reason); err != nil {
 		log.WithError(err).Warn("failed to publish runner markdown artifact update")
 	}
-	if key == models.PlanningSpecArtifactKey+":"+scope.WorkOrderID.String() && specWriteNotifies(db, artifact, scope.CanvasRunID, created) {
-		messages.PublishTaskChatPlanReady(db, artifactContext.Order, scope.CanvasRunID)
+	if isPlan && specWriteNotifies(db, write.Artifact, scope.CanvasRunID, write.Created) {
+		messages.PublishTaskChatPlanReady(db, planOrder, scope.CanvasRunID)
 	}
-	logger.WithField("artifact_id", artifact.ID).Info("stored runner markdown artifact")
+	logger.WithField("artifact_id", write.Artifact.ID).Info("stored runner markdown artifact")
 	status := http.StatusOK
-	if created {
+	if write.Created {
 		status = http.StatusCreated
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(runnerArtifactMarkdownResponse{
-		ArtifactID: artifact.ID.String(),
+		ArtifactID: write.Artifact.ID.String(),
 		Type:       models.FactoryWorkOrderArtifactTypeMarkdown,
 		Title:      title,
 		Key:        key,
@@ -667,48 +739,6 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 		}
 	}
 	return order.CheckArtifactBaseVersion(tx, storedKey, base)
-}
-
-func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
-	var artifact *models.FactoryWorkOrderArtifact
-	var created bool
-	var conflict *models.FactoryWorkOrderArtifact
-	var version int64
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := models.LockFactoryWorkOrder(tx, order.ID); err != nil {
-			return err
-		}
-		if storedKey == models.PlanningSpecArtifactKey+":"+order.ID.String() {
-			// Start cancels Planning under this same task lock. Check again in
-			// case the runner authenticated before Start acquired the lock.
-			run, err := models.FindUnscopedCanvasRun(tx, runID)
-			if err != nil {
-				return err
-			}
-			if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
-				return models.ErrFactoryWorkOrderInvalidState
-			}
-			existing, err := order.FindPlanningSpecArtifact(tx)
-			if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
-				return err
-			}
-			if existing != nil {
-				storedKey = *existing.Key
-				params.Key = storedKey
-			}
-			params = params.AsPublishedPlan()
-		}
-		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
-		if checkErr != nil {
-			conflict = found
-			version = current
-			return checkErr
-		}
-		var upsertErr error
-		artifact, created, upsertErr = order.UpsertArtifact(tx, params)
-		return upsertErr
-	})
-	return artifact, created, conflict, version, err
 }
 
 func writeArtifactVersionConflict(w http.ResponseWriter, artifact *models.FactoryWorkOrderArtifact, version int64) {
@@ -795,6 +825,9 @@ func removeReplacedArtifactFile(ctx context.Context, provider blob.Provider, fil
 }
 
 func writeArtifactMarkdownError(w http.ResponseWriter, err error) {
+	if writeArtifactMutationScopeError(w, err) {
+		return
+	}
 	if errors.Is(err, models.ErrFactoryWorkOrderInvalidState) {
 		http.Error(w, "This run is no longer active", http.StatusConflict)
 		return
@@ -815,6 +848,9 @@ func writeArtifactMarkdownError(w http.ResponseWriter, err error) {
 }
 
 func writeArtifactLinkError(w http.ResponseWriter, err error) {
+	if writeArtifactMutationScopeError(w, err) {
+		return
+	}
 	if errors.Is(err, models.ErrFactoryWorkOrderInvalidState) {
 		http.Error(w, "This run is no longer active", http.StatusConflict)
 		return
@@ -832,6 +868,19 @@ func writeArtifactLinkError(w http.ResponseWriter, err error) {
 		return
 	}
 	http.Error(w, "Failed to attach link", http.StatusInternalServerError)
+}
+
+func writeArtifactMutationScopeError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, errArtifactUploadScope) {
+		http.Error(w, "Artifact upload scope is invalid", http.StatusForbidden)
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01") {
+		http.Error(w, "Artifact upload could not acquire a lock. Try again.", http.StatusConflict)
+		return true
+	}
+	return false
 }
 
 func cleanupRunnerArtifact(provider blob.Provider, file *models.File, logger *log.Entry) {
@@ -962,31 +1011,46 @@ func artifactSignatureMatches(contentType string, prefix []byte) bool {
 	}
 }
 
-func loadRunnerArtifactContext(db *gorm.DB, scope *runneraction.ArtifactUploadScope) (*runnerArtifactContext, error) {
-	nodeExecution, err := models.FindNodeExecutionInTransaction(db, scope.CanvasID, scope.NodeExecutionID)
-	if err != nil || nodeExecution.RunID != scope.CanvasRunID || nodeExecution.NodeID != scope.NodeID {
-		return nil, fmt.Errorf("node execution does not match token")
+func loadRunnerArtifactContext(
+	db *gorm.DB,
+	scope *runneraction.ArtifactUploadScope,
+	findRun func(*gorm.DB, uuid.UUID) (*models.CanvasRun, error),
+	findExecution func(*gorm.DB, uuid.UUID, uuid.UUID) (*models.CanvasNodeExecution, error),
+) (*runnerArtifactContext, error) {
+	run, err := findRun(db, scope.CanvasRunID)
+	if err != nil {
+		return nil, artifactLifecycleLookupError(err)
+	}
+	if run.WorkflowID != scope.CanvasID || run.State != models.CanvasRunStateStarted {
+		return nil, fmt.Errorf("%w: run is not active or does not match token", errArtifactUploadScope)
+	}
+	nodeExecution, err := findExecution(db, scope.CanvasID, scope.NodeExecutionID)
+	if err != nil {
+		return nil, artifactLifecycleLookupError(err)
+	}
+	if nodeExecution.RunID != scope.CanvasRunID || nodeExecution.NodeID != scope.NodeID || nodeExecution.State != models.CanvasNodeExecutionStateStarted {
+		return nil, fmt.Errorf("%w: node execution is not active or does not match token", errArtifactUploadScope)
 	}
 	runContext, err := runneraction.ResolveArtifactRunContext(db, scope.CanvasRunID)
 	if err != nil || runContext.OrganizationID != scope.OrganizationID || runContext.FactoryID != scope.FactoryID ||
 		runContext.WorkOrderID != scope.WorkOrderID || runContext.CanvasID != scope.CanvasID {
-		return nil, fmt.Errorf("artifact run context does not match token")
+		return nil, fmt.Errorf("%w: run context does not match token", errArtifactUploadScope)
 	}
 	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: find factory: %w", errArtifactUploadScope, err)
 	}
 	order, err := factoryModel.FindWorkOrder(db, scope.WorkOrderID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: find work order: %w", errArtifactUploadScope, err)
 	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(db, scope.CanvasID)
 	if err != nil || canvas.OrganizationID != scope.OrganizationID || canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
-		return nil, fmt.Errorf("canvas does not match token")
+		return nil, fmt.Errorf("%w: canvas does not match token", errArtifactUploadScope)
 	}
 	node, err := models.FindCanvasNode(db, scope.CanvasID, scope.NodeID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: find node: %w", errArtifactUploadScope, err)
 	}
 	var line *models.FactoryLine
 	if runContext.LineExecution != nil {
@@ -1001,6 +1065,13 @@ func loadRunnerArtifactContext(db *gorm.DB, scope *runneraction.ArtifactUploadSc
 		Execution:     runContext.LineExecution,
 		NodeExecution: nodeExecution,
 	}, nil
+}
+
+func artifactLifecycleLookupError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errArtifactUploadScope
+	}
+	return err
 }
 
 func artifactAutomationRef(context *runnerArtifactContext) *factory.AutomationRef {

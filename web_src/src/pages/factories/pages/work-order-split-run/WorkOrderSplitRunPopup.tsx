@@ -282,8 +282,9 @@ function AnalysisWorkOrderPopup({
         sourceOnly={sourceOnly}
         creditVerdict={composerCreditVerdict(viewFixture.footer.note, creditBillingHref(organizationId, factoryKey))}
         panelReview={panelReview}
-        header={(views) => (
+        header={(views, labelControl) => (
           <AnalysisPopupHeader
+            labelControl={labelControl}
             edits={edits}
             fixture={fixture}
             titlePrefix={titlePrefix}

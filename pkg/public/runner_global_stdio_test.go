@@ -29,6 +29,7 @@ import (
 
 func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	t.Setenv("BASE_URL", "http://files.test")
 	store, err := filesystem.New(t.TempDir())
@@ -43,7 +44,7 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	env := runner.AttachRunnerEnv(ctx, nil, 60)
 	mcp := startGlobalMCP(t, server, runnerTokenFrom(env), runner.AppendGlobalMCP(env, nil))
 
-	assert.ElementsMatch(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), mcp.toolNames())
+	assert.ElementsMatch(t, globalRunnerToolsWith("list_task_labels", "update_task_labels", "open_pull_request", "list_pull_requests", "move_task"), mcp.toolNames())
 
 	members := mcp.call("list_members", map[string]any{})["members"].([]any)
 	assert.Contains(t, fieldValues(members, "user_id"), member.ID.String())
@@ -58,10 +59,21 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	suggestion := mcp.call("suggest_task_owner", map[string]any{})
 	assert.Contains(t, fieldValues(suggestion["members"].([]any), "user_id"), member.ID.String())
 
-	created := mcp.call("create_task", map[string]any{"title": "Follow up on retries"})
+	created := mcp.call("create_task", map[string]any{"title": "Follow up on retries", "labels": []string{"follow up"}})
 	assert.Equal(t, "Follow up on retries", created["title"])
-	tasks := mcp.call("list_tasks", map[string]any{})["tasks"].([]any)
-	assert.Contains(t, fieldValues(tasks, "key"), created["key"])
+	updated := mcp.call("update_task_labels", map[string]any{"add": []string{"Security"}})
+	assert.Equal(t, factory.WorkOrderKey(order.Number), updated["key"])
+	assert.Equal(t, []string{"Security"}, fieldValues(updated["added"].([]any), "name"))
+	catalog := mcp.call("list_task_labels", map[string]any{"search": "sec", "limit": 1})
+	assert.Equal(t, updated["added"], catalog["labels"])
+	tasks := mcp.call("list_tasks", map[string]any{"labels": []string{"unknown", "follow up"}})["tasks"].([]any)
+	require.Equal(t, []string{created["key"].(string)}, fieldValues(tasks, "key"))
+	assert.Equal(t, created["labels"], tasks[0].(map[string]any)["labels"])
+	current := mcp.call("get_task", map[string]any{"task": updated["key"]})
+	assert.Equal(t, updated["added"], current["labels"])
+	change := mcp.call("update_task_labels", map[string]any{"remove": []string{"security"}})
+	assert.Equal(t, updated["added"], change["removed"])
+	assert.Equal(t, []any{}, change["labels"])
 
 	added := mcp.call("add_checks", map[string]any{"checks": []map[string]any{{
 		"key": "api-latency", "name": "API latency", "score": 2, "max_score": 5, "level": "caution", "reason": "p99 grows by 40 ms.",

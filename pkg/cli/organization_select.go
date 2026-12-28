@@ -49,15 +49,11 @@ func selectDeviceOrganization(ctx context.Context, organization, urlFilter strin
 		return nil, false, nil
 	}
 
-	client, err := newCLIAuthClient(current.URL)
+	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, true, err
 	}
-	token, err := current.loadCredential()
-	if err != nil {
-		return nil, true, fmt.Errorf("could not read the local CLI credential: %w", err)
-	}
-	session, err := describeCLISession(ctx, client, token, organization)
+	session, err := client.describeSession(ctx, organization)
 	if err != nil {
 		var rejection *cliAuthError
 		if errors.As(err, &rejection) && rejection.code == "organization_unavailable" {

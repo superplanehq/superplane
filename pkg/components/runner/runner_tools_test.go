@@ -18,7 +18,7 @@ func TestAllowedRunnerTools(t *testing.T) {
 func TestFlowTools(t *testing.T) {
 	// The agent tools docs page lists these tools for every run.
 	shared := []string{
-		"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "create_task", "close_task",
+		"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "list_task_labels", "create_task", "close_task",
 		"list_checks", "add_checks", "remove_checks",
 		"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
 	}
@@ -37,7 +37,7 @@ func TestFlowTools(t *testing.T) {
 		"stop_run", "move_task", "search_chat_history",
 	}, AllowedRunnerTools(RunnerFlowAssistant, ScopesForFlow(RunnerFlowAssistant)))
 	assert.Empty(t, ScopesForFlow("deploy"))
-	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
+	assert.Equal(t, []string{"list_tasks", "get_task", "list_task_labels", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
 }
 
 func TestTaskCapabilityScopes(t *testing.T) {

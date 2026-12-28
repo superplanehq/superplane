@@ -9,13 +9,13 @@ import { WorkOrdersLoadedView } from "../../workOrders/WorkOrdersLoadedView";
 import { factoryContentBodyClassName, factorySectionHeaderClassName } from "../factoryPageLayoutStyles";
 import { useHostedCreditChrome } from "../../lib/useHostedCreditEmptyBanner";
 import { pullRequestsFromWorkOrders } from "../../lib/workOrderPullRequest";
-import { useWorkOrderListState } from "../../lib/useWorkOrderListState";
+import { useWorkspaceWorkOrderListState } from "@/hooks/useWorkspaceWorkOrderListState";
 
 /** Storybook-only Tasks page with a Missions rail. */
 export function MissionsWorkOrdersPage() {
   const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
-  const state = useWorkOrderListState(factoryId);
+  const state = useWorkspaceWorkOrderListState(organizationId, factoryId);
 
   const {
     data: workOrders = [],

@@ -272,7 +272,7 @@ func TestPlanningMessageCopyIsIdempotent(t *testing.T) {
 		UserID:    &r.User,
 	}).Error)
 
-	sqlBytes, err := os.ReadFile("../../db/migrations/20261224023332_copy-planning-messages-to-task-chat.up.sql")
+	sqlBytes, err := os.ReadFile("../../db/migrations/20261228220003_copy-planning-messages-to-task-chat.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
 	require.NoError(t, db.Exec(string(sqlBytes)).Error)
@@ -302,7 +302,7 @@ func TestPlanningSurveyCopyKeepsTheQuestionAnswerable(t *testing.T) {
 		{Prompt: "Which scope?", Options: []string{"Narrow", "Broad"}, RecommendedOption: "Narrow"},
 		{Prompt: "Include tests?", Options: []string{"Yes", "No"}},
 	}}))
-	migration, err := os.ReadFile("../../db/migrations/20261224040502_copy-open-planning-surveys-to-task-chat.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/20261228220018_copy-open-planning-surveys-to-task-chat.up.sql")
 	require.NoError(t, err)
 	for range 2 {
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(string(migration)).Error }))

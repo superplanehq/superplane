@@ -3,6 +3,7 @@ package runnerapi
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/encryption"
@@ -33,7 +34,11 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 			return withheldTaskCompletion(complete)
 		}
 	}
-	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil && !(spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)) {
+	hasSecretEnvironment := slices.ContainsFunc(spec.Environment, func(variable runner.TaskEnvironmentVariable) bool {
+		return variable.Name == runner.EnvSecretNames
+	})
+	isolatedCodex := spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)
+	if !hasSecretEnvironment && !isolatedCodex && len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
 		return complete.Result, complete.Error
 	}
 	redact := spec.OutputRedactor()

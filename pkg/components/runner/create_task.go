@@ -84,6 +84,9 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
 			}
 		}
+		if scope.Flow == RunnerFlowPlanning && scope.HasScope(ScopeTaskLabelsWrite) {
+			payload.Files = withPlanningLabelInstructions(payload.Files)
+		}
 		scope.RunnerTaskID = id
 		payload.IsolateRefinementEnv = payload.IsolateRefinementEnv || scope.Flow == RunnerFlowPlanning
 		payload.Authorization, err = json.Marshal(scope)

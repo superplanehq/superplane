@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/registry"
 	testconsumer "github.com/superplanehq/superplane/test/consumer"
@@ -169,6 +170,88 @@ func Test__RunFinalizer_EndsPlanningSessionWhenRunPasses(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.PlanningSessionStateEnded, reloaded.State)
 	require.NotNil(t, reloaded.EndedAt)
+}
+
+func TestRunFinalizerRequiresScoresForInitialAnalysis(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.DB(t.Context())
+	amqpURL, _ := config.RabbitMQURL()
+	finalizer := NewRunFinalizer(amqpURL, r.Registry)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Retry refunds", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "start", Type: models.NodeTypeTrigger}}, nil)
+	for _, turn := range []string{"missing scores", "clarification", "answer only"} {
+		run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "start", models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		session, err := factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{
+			CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: order.ID, Repository: "acme/payments",
+		})
+		require.NoError(t, err)
+		if turn == "answer only" {
+			require.NoError(t, session.SendUserMessage(db, "What does the policy say?", r.User))
+		}
+		if turn == "clarification" {
+			value := models.PlanningScoreValue{Score: 1, Summary: "The refund policy is unclear."}
+			require.NoError(t, session.ProposeUpdate(db, models.PlanningSessionUpdate{
+				Scores: &models.PlanningReviewScores{Clarity: value, Complexity: value, Verifiability: value},
+			}))
+		}
+		require.NoError(t, session.RecordAgentMessage(db, "I checked the refund policy."))
+		require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+		finished, err := models.FindUnscopedCanvasRun(db, run.ID)
+		require.NoError(t, err)
+		if turn == "missing scores" {
+			assert.Equal(t, models.CanvasRunResultFailed, finished.Result)
+			assert.Contains(t, finished.ErrorMessages(), "The planning agent did not publish the required scores.")
+			continue
+		}
+		assert.Equal(t, models.CanvasRunResultPassed, finished.Result, turn)
+	}
+}
+
+func TestRunFinalizerRequiresScoresForPlanningRun(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.DB(t.Context())
+	amqpURL, _ := config.RabbitMQURL()
+	finalizer := NewRunFinalizer(amqpURL, r.Registry)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Retry refunds", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: models.FactoryAppBacklogTriggerID, Type: models.NodeTypeTrigger,
+		Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 4)),
+	}}, nil)
+	finish := func(publishScores bool) *models.CanvasRun {
+		run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		require.NoError(t, factory.AttachPlanningRun(db, models.AttachAnalysisSessionParams{CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: order.ID}))
+		if publishScores {
+			score, maxScore := 1.0, 3.0
+			inputs := []models.AgentCheckInput{}
+			for _, key := range []string{models.PlanningClarityCheckKey, models.PlanningComplexityCheckKey, models.PlanningVerifiabilityCheckKey} {
+				inputs = append(inputs, models.AgentCheckInput{Key: key, Name: key, Score: &score, MaxScore: &maxScore, Level: "caution", Reason: "The refund policy is unclear."})
+			}
+			params, err := models.AgentCheckParams(inputs, &factoryevents.RunRef{ID: run.ID})
+			require.NoError(t, err)
+			_, err = order.ReportAgentChecks(db, params)
+			require.NoError(t, err)
+		}
+		require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerEventTerminal))
+		finished, err := models.FindUnscopedCanvasRun(db, run.ID)
+		require.NoError(t, err)
+		return finished
+	}
+
+	missing := finish(false)
+	assert.Equal(t, models.CanvasRunResultFailed, missing.Result)
+	assert.Contains(t, missing.ErrorMessages(), "The planning agent did not publish the required scores.")
+	assert.Equal(t, models.CanvasRunResultPassed, finish(true).Result)
+	assert.Equal(t, models.CanvasRunResultPassed, finish(false).Result, "a later run can keep the published scores")
 }
 
 func Test__RunFinalizer_LeavesEndedPlanningSessionEnded(t *testing.T) {

@@ -76,6 +76,24 @@ func (s *Server) handleRunnerListChecks(w http.ResponseWriter, r *http.Request) 
 	_ = writeJSON(w, http.StatusOK, map[string]any{"checks": runnerCheckViews(checks)})
 }
 
+// planningPublicationRedactor removes credentials from the text that a Planning
+// run publishes. Other runs keep their text.
+func (s *Server) planningPublicationRedactor(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope) (func(string) string, bool) {
+	unchanged := func(text string) string { return text }
+	if scope.Flow != runneraction.RunnerFlowTask {
+		return unchanged, true
+	}
+	planning, err := models.IsAnalysisSessionRun(database.DB(r.Context()), scope.OrganizationID, scope.CanvasRunID)
+	if err != nil {
+		writeRunnerTaskError(w, err)
+		return nil, false
+	}
+	if !planning {
+		return unchanged, true
+	}
+	return s.requirePublicationRedactor(w, r, scope, runnerPublication)
+}
+
 func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChecksWrite)
 	if !ok {
@@ -90,26 +108,15 @@ func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := database.DB(r.Context())
-	planning := false
-	if scope.Flow == runneraction.RunnerFlowTask {
-		var err error
-		planning, err = models.IsAnalysisSessionRun(db, scope.OrganizationID, scope.CanvasRunID)
-		if err != nil {
-			writeRunnerChecksError(w, err)
-			return
-		}
+	redact, ok := s.planningPublicationRedactor(w, r, scope)
+	if !ok {
+		return
 	}
-	if planning {
-		redact, ok := s.requirePublicationRedactor(w, r, scope, runnerPublication)
-		if !ok {
-			return
-		}
-		for i := range request.Checks {
-			check := &request.Checks[i]
-			check.Key = redact(check.Key)
-			check.Name = redact(check.Name)
-			check.Reason = redact(check.Reason)
-		}
+	for i := range request.Checks {
+		check := &request.Checks[i]
+		check.Key = redact(check.Key)
+		check.Name = redact(check.Name)
+		check.Reason = redact(check.Reason)
 	}
 	params, err := models.AgentCheckParams(agentCheckInputs(request.Checks), &factoryevents.RunRef{ID: target.canvasRunID})
 	if err != nil {

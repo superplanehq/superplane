@@ -668,7 +668,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		handler.completeProviderAuth(recorder, req, googleUser)
 
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
-		account, err := models.FindAccountByEmail(googleUser.Email)
+		account, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		require.NoError(t, err)
 		assert.Equal(t, googleUser.Name, account.Name)
 	})
@@ -693,7 +693,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 
-		account, err := models.FindAccountByEmail(googleUser.Email)
+		account, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		require.NoError(t, err)
 		assert.Equal(t, googleUser.Name, account.Name)
 	})
@@ -718,7 +718,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 
 		assert.Equal(t, http.StatusSeeOther, recorder.Code)
 		assert.Equal(t, "/login?auth_error=signup_disabled&provider=google", recorder.Header().Get("Location"))
-		_, err := models.FindAccountByEmail(googleUser.Email)
+		_, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		assert.Error(t, err)
 	})
 
@@ -741,7 +741,7 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		handler.completeProviderAuth(recorder, req, googleUser)
 
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
-		_, err := models.FindAccountByEmail(googleUser.Email)
+		_, err := models.FindAccountByEmail(database.DB(t.Context()), googleUser.Email)
 		assert.Error(t, err)
 	})
 
@@ -1122,6 +1122,33 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 	})
 }
 
+func TestMagicLinkRedirect(t *testing.T) {
+	const token = "synthetic+credential/with=reserves"
+	for _, authPath := range []string{"/login", "/signup"} {
+		t.Run(authPath, func(t *testing.T) {
+			query := url.Values{"token": {token}, "redirect": {"/invitations/synthetic-invite"}}
+			if authPath == "/signup" {
+				query.Set("signup", "true")
+			}
+			request := httptest.NewRequest(http.MethodGet, "/auth/magic-code/verify?"+query.Encode(), nil)
+			recorder := httptest.NewRecorder()
+			(&Handler{}).handleMagicLinkRedirect(recorder, request)
+
+			require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
+			require.Equal(t, "no-referrer", recorder.Header().Get("Referrer-Policy"))
+			require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+			location, err := url.Parse(recorder.Header().Get("Location"))
+			require.NoError(t, err)
+			require.Equal(t, authPath, location.Path)
+			query.Del("token")
+			require.Equal(t, query, location.Query())
+			fragment, err := url.ParseQuery(location.EscapedFragment())
+			require.NoError(t, err)
+			require.Equal(t, token, fragment.Get("magic_link_token"))
+		})
+	}
+}
+
 func TestHandler_handleMagicCodeVerify_AutomaticSignup(t *testing.T) {
 	handler, _ := setupAuthHandler(t, false)
 	handler.magicCodeEnabled = true
@@ -1139,7 +1166,7 @@ func TestHandler_handleMagicCodeVerify_AutomaticSignup(t *testing.T) {
 
 	assert.Equal(t, http.StatusSeeOther, recorder.Code)
 	assert.Equal(t, "/welcome?auth_signup_result=created", recorder.Header().Get("Location"))
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(t.Context()), email)
 	require.NoError(t, err)
 	assert.Equal(t, strings.Split(email, "@")[0], account.Name)
 }
@@ -1163,7 +1190,7 @@ func TestHandler_handleMagicCodeVerify_SignupDisabled(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 	assert.JSONEq(t, `{"error":"signup_disabled"}`, recorder.Body.String())
-	_, err = models.FindAccountByEmail(email)
+	_, err = models.FindAccountByEmail(database.DB(t.Context()), email)
 	assert.Error(t, err)
 	_, err = models.FindValidAccountMagicCode(email, codeHash, magicCodeMaxVerifyAttempts)
 	assert.NoError(t, err)

@@ -149,6 +149,17 @@ func FindPendingRequestForNode(tx *gorm.DB, workflowID uuid.UUID, nodeID string)
 	return &request, nil
 }
 
+func CanvasNodeRequestExists(tx *gorm.DB, id uuid.UUID) (bool, error) {
+	var count int64
+	err := tx.Model(&CanvasNodeRequest{}).Where("id = ?", id).Count(&count).Error
+	return count > 0, err
+}
+
+// CreateOnce preserves the original schedule and completion state on redelivery.
+func (r *CanvasNodeRequest) CreateOnce(tx *gorm.DB) error {
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(r).Error
+}
+
 func (r *CanvasNodeRequest) Complete(tx *gorm.DB) error {
 	return tx.Model(r).
 		Update("state", NodeExecutionRequestStateCompleted).

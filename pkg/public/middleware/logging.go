@@ -24,6 +24,9 @@ const (
 	JiraOAuthCallbackRoute   = "jira-oauth-callback"
 	LinearOAuthCallbackRoute = "linear-oauth-callback"
 	IntegrationRequestRoute  = "integration-request"
+
+	publicBadgePathPrefix    = "/api/v1/public/badges/"
+	publicArtifactPathPrefix = "/api/v1/public/artifacts/"
 )
 
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
@@ -124,7 +127,7 @@ func redactPathCredentials(path string) string {
 	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
-		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
+		publicBadgePathPrefix, publicArtifactPathPrefix,
 	} {
 		suffix, ok := strings.CutPrefix(path, prefix)
 		if !ok {
@@ -219,7 +222,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(sanitizeSentryRequest(requestForSentry(r)))
+		setSentryRequest(scope, r, false)
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -243,12 +246,7 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := requestForSentry(r)
-		if noted.OmitRequestBody {
-			request = requestWithoutBody(request)
-			scope.SetRequestBody(nil)
-		}
-		scope.SetRequest(sanitizeSentryRequest(request))
+		request := setSentryRequest(scope, r, noted.OmitRequestBody)
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
@@ -261,6 +259,20 @@ func captureHTTPError(r *http.Request, status int) {
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func setSentryRequest(scope *sentry.Scope, r *http.Request, omitRequestBody bool) *http.Request {
+	request := requestForSentry(r)
+	if omitRequestBody || isPasswordLogin(r) {
+		request = requestWithoutBody(request)
+		scope.SetRequestBody(nil)
+	}
+	scope.SetRequest(sanitizeSentryRequest(request))
+	return request
+}
+
+func isPasswordLogin(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/login"
 }
 
 func sanitizeSentryRequest(r *http.Request) *http.Request {
@@ -286,7 +298,12 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
-	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
+	// Sentry records the query separately from the redacted path.
+	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r) ||
+		strings.HasPrefix(path, publicBadgePathPrefix) ||
+		strings.HasPrefix(path, publicArtifactPathPrefix) ||
+		path == "/auth/magic-code/verify" ||
+		isSignInCallback(path)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
 	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
@@ -301,7 +318,6 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.RawPath = ""
 	}
 	if redactQuery {
-		// These callback queries carry one-time codes.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 	}
@@ -339,6 +355,11 @@ func hasIntegrationOAuthQuery(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// OAuth and SSO providers return one-time codes and state in the query.
+func isSignInCallback(path string) bool {
+	return strings.HasPrefix(path, "/auth/") && strings.HasSuffix(path, "/callback")
 }
 
 func isIntegrationEventCallback(path string) bool {

@@ -176,6 +176,7 @@ type factoryTemplateInput struct {
 	includeVisualEvidence *bool
 	agentSettings         map[string]*factoryAgentSettings
 	triggerSettings       *factoryTriggerSettings
+	taskLabels            any
 	draftPullRequests     *bool
 	mergeCheckSteps       any
 	bodySectionSettings   map[string]map[string]any
@@ -444,6 +445,9 @@ func wireFactoryTemplate(canvas *yaml.Canvas, template factoryAppTemplate, input
 		if node.ID == template.entrypointNodeID {
 			*node = input.triggerSettings.configure(*node)
 		}
+		if template.id == scheduledIntakeTemplateID && node.ID == "create-task" && input.taskLabels != nil {
+			node.Configuration["labels"] = input.taskLabels
+		}
 		applyFactoryDraftPullRequests(node, input.draftPullRequests)
 		if node.Component == "runApp" && configString(node.Configuration, "app") == input.appID {
 			node.Metadata = maps.Clone(node.Metadata)
@@ -699,8 +703,11 @@ func deriveFactoryTemplateInput(
 			input.installParams["prompt"] = scheduledIntakePromptFromSteps(settings.agentSteps["scheduled-agent"])
 		}
 		for _, node := range version.Nodes {
-			if node.ComponentName() == "createWorkOrder" {
+			if node.ComponentName() == intakeCreateComponent {
 				input.installParams["defaultOwnerId"] = configString(node.Configuration, "defaultOwnerId")
+				if settings != nil {
+					input.taskLabels = node.Configuration["labels"]
+				}
 			}
 			if node.ComponentName() == "schedule" {
 				for _, key := range []string{"type", "hour", "minute", "timezone", "cronExpression"} {

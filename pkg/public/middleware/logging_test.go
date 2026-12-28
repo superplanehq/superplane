@@ -206,40 +206,98 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "502", events[0].Tags["status"])
 }
 
-func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
-	credential := uuid.NewString()
+func TestLoggingMiddleware_RedactsPasswordLoginCredentials(t *testing.T) {
+	const redirect = "/invitations/test-invitation-token"
+	const form = "email=login-test%40example.com&password=test-login-password"
+	capture := sentrytest.BindHub(t)
+	sentry.CurrentHub().PushScope().SetRequestBody([]byte(form))
+	t.Cleanup(func() { sentry.CurrentHub().PopScope() })
+
+	logger, _ := newJSONLogger()
+	var handled *http.Request
+	handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handled = r
+		require.NoError(t, r.ParseForm())
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/login?redirect="+url.QueryEscape(redirect), strings.NewReader(form))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Equal(t, redirect, handled.URL.Query().Get("redirect"))
+	assert.Equal(t, "test-login-password", handled.PostForm.Get("password"))
+	events := capture.Events()
+	require.Len(t, events, 1)
+	require.NotNil(t, events[0].Request)
+	assert.Equal(t, "http://example.com/login", events[0].Request.URL)
+	assert.Empty(t, events[0].Request.QueryString)
+	assert.Empty(t, events[0].Request.Data)
+}
+
+func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
+	const pathCredential = "dummy-path-credential"
+	const queryCredential = "dummy-query-credential"
+	const safeQuery = "source=test"
 	const panicValue = "middleware test panic"
+	badgeQuery := safeQuery + "&link=" + url.QueryEscape("/api/v1/public/badges/"+queryCredential+".svg")
+	artifactQuery := safeQuery + "&link=" + url.QueryEscape("/api/v1/public/artifacts/"+queryCredential+"/report.pdf")
+	verifyQuery := safeQuery + "&token=" + queryCredential
+	callbackQuery := "code=" + queryCredential + "&state=" + queryCredential
 	routes := []struct {
-		name     string
-		method   string
-		path     string
-		redacted string
-		referer  string
+		name      string
+		method    string
+		path      string
+		redacted  string
+		referer   string
+		query     string
+		wantQuery string
 	}{
-		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept", "http://example.com/invitations/" + credential},
-		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept", "http://example.com/invite/" + credential},
-		{"account from invitation page", http.MethodGet, "/account", "/account", "http://example.com/invitations/" + credential},
-		{"auth config from invitation login", http.MethodGet, "/auth/config", "/auth/config", "http://example.com/login?redirect=%2Finvitations%2F" + credential},
-		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]", ""},
-		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", ""},
+		{"invitation", http.MethodPost, "/api/v1/invitations/" + pathCredential + "/accept", "/api/v1/invitations/[redacted]/accept", "http://example.com/invitations/" + pathCredential, safeQuery, safeQuery},
+		{"invite link", http.MethodPost, "/api/v1/invite-links/" + pathCredential + "/accept", "/api/v1/invite-links/[redacted]/accept", "http://example.com/invite/" + pathCredential, "", ""},
+		{"account from invitation page", http.MethodGet, "/account", "/account", "http://example.com/invitations/" + pathCredential, "", ""},
+		{"auth config from invitation login", http.MethodGet, "/auth/config", "/auth/config", "http://example.com/login?redirect=%2Finvitations%2F" + pathCredential, "", ""},
+		{"badge", http.MethodGet, "/api/v1/public/badges/" + pathCredential + ".svg", "/api/v1/public/badges/[redacted]", "", badgeQuery, ""},
+		{"artifact GET", http.MethodGet, "/api/v1/public/artifacts/" + pathCredential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", "", artifactQuery, ""},
+		{"artifact HEAD", http.MethodHead, "/api/v1/public/artifacts/" + pathCredential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", "", artifactQuery, ""},
+		{"magic link GET", http.MethodGet, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
+		{"magic code POST", http.MethodPost, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
+		{"OAuth sign-in callback", http.MethodGet, "/auth/github/callback", "/auth/github/callback", "", callbackQuery, ""},
+		{"SSO sign-in callback", http.MethodGet, "/auth/sso/connection/callback", "/auth/sso/connection/callback", "", callbackQuery, ""},
+		{"unrelated badge prefix", http.MethodGet, "/api/v1/public/badges-preview", "/api/v1/public/badges-preview", "", safeQuery, safeQuery},
+		{"unrelated artifact prefix", http.MethodGet, "/api/v1/public/artifacts-preview", "/api/v1/public/artifacts-preview", "", safeQuery, safeQuery},
+		{"unrelated verification prefix", http.MethodGet, "/auth/magic-code/verify-preview", "/auth/magic-code/verify-preview", "", safeQuery, safeQuery},
+		{"unrelated sign-in route", http.MethodGet, "/auth/github/callback-preview", "/auth/github/callback-preview", "", safeQuery, safeQuery},
 	}
 	for _, route := range routes {
 		for _, failure := range []string{"500", "panic"} {
 			t.Run(route.name+"/"+failure, func(t *testing.T) {
 				transport := bindMiddlewareSentryHub(t)
 				logger, _ := newJSONLogger()
+				target := route.path
+				if route.query != "" {
+					target += "?" + route.query
+				}
+				request := httptest.NewRequest(route.method, target, nil)
+				if route.referer != "" {
+					request.Header.Set("Referer", route.referer)
+				}
+				originalURL := *request.URL
+				assertOriginal := func(r *http.Request) {
+					assert.Equal(t, originalURL, *r.URL)
+					assert.Equal(t, target, r.RequestURI)
+					assert.Equal(t, route.referer, r.Referer())
+				}
+				var handledRequest *http.Request
 				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, route.path, r.URL.Path)
-					assert.Equal(t, route.path, r.RequestURI)
+					handledRequest = r
+					assertOriginal(r)
 					if failure == "panic" {
 						panic(panicValue)
 					}
 					w.WriteHeader(http.StatusInternalServerError)
 				}))
-				request := httptest.NewRequest(route.method, route.path, nil)
-				if route.referer != "" {
-					request.Header.Set("Referer", route.referer)
-				}
 				recorder := httptest.NewRecorder()
 				if failure == "panic" {
 					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
@@ -247,19 +305,21 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 					handler.ServeHTTP(recorder, request)
 					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 				}
-				assert.Equal(t, route.path, request.URL.Path)
-				assert.Equal(t, route.path, request.RequestURI)
-				assert.Equal(t, route.referer, request.Referer())
+				require.NotNil(t, handledRequest)
+				assertOriginal(handledRequest)
+				assertOriginal(request)
 
 				events := transport.Events()
 				require.Len(t, events, 1)
 				event := events[0]
-				payload, err := json.Marshal(event)
-				require.NoError(t, err)
-				require.False(t, bytes.Contains(payload, []byte(credential)), "Sentry event contains the path credential")
 				require.NotNil(t, event.Request)
 				assert.Equal(t, "http://example.com"+route.redacted, event.Request.URL)
 				assert.Equal(t, "500", event.Tags["status"])
+				assert.Equal(t, route.wantQuery, event.Request.QueryString)
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(payload, []byte(pathCredential)), "Sentry event contains the path credential")
+				assert.False(t, bytes.Contains(payload, []byte(queryCredential)), "Sentry event contains the query credential")
 				if failure == "500" {
 					assert.Equal(t, "HTTP 500 "+route.redacted, event.Message)
 				}

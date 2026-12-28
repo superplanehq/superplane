@@ -223,9 +223,12 @@ func syncIntegration(
 	)
 
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
+	network := registry.HTTPContext()
 	syncErr := integrationImpl.Sync(core.SyncContext{
+		Context:         ctx,
 		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            registry.HTTPContext().ForRequest(ctx),
+		HTTP:            network.ForRequest(ctx),
+		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   newIntegration.Configuration.Data(),
 		BaseURL:         baseURL,

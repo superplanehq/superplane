@@ -1206,6 +1206,8 @@ func (f *Factory) FindWorkOrderByRef(tx *gorm.DB, ref string) (*FactoryWorkOrder
 }
 
 type ListFactoryWorkOrdersFilters struct {
+	LabelIDs   []uuid.UUID
+	LabelNames []string
 	States     []string
 	Results    []string
 	Unassigned *bool
@@ -1277,6 +1279,11 @@ func (f *Factory) ListWorkOrders(tx *gorm.DB, filters ListFactoryWorkOrdersFilte
 		return nil, err
 	}
 
+	if !filters.PublicBoard {
+		if err := loadWorkOrderPageLabels(tx, orders); err != nil {
+			return nil, err
+		}
+	}
 	return orders, nil
 }
 
@@ -1293,6 +1300,8 @@ func (f *Factory) ListWorkOrderSummaries(tx *gorm.DB, filters ListFactoryWorkOrd
 	var orders []FactoryWorkOrder
 	err := f.workOrdersQuery(tx, filters).
 		Select(
+			"factory_work_orders.labels_revision",
+			"factory_work_orders.organization_id",
 			"factory_work_orders.id",
 			"factory_work_orders.number",
 			"factory_work_orders.title",
@@ -1305,6 +1314,9 @@ func (f *Factory) ListWorkOrderSummaries(tx *gorm.DB, filters ListFactoryWorkOrd
 		Limit(limit).
 		Find(&orders).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := loadWorkOrderPageLabels(tx, orders); err != nil {
 		return nil, err
 	}
 	return orders, nil
@@ -1337,6 +1349,7 @@ func (f *Factory) workOrdersQuery(tx *gorm.DB, filters ListFactoryWorkOrdersFilt
 	if filters.PublicBoard {
 		query = applyPublicBoardFilter(query, filters.LineID)
 	} else {
+		query = f.applyWorkOrderLabelFilter(tx, query, filters)
 		query = applyWorkOrderLineFilter(query, filters.LineID)
 	}
 
@@ -1476,6 +1489,9 @@ func (f *Factory) findWorkOrder(tx *gorm.DB, cond string, arg any) (*FactoryWork
 		return nil, err
 	}
 
+	if err := loadTaskLabels(tx, &order); err != nil {
+		return nil, err
+	}
 	return &order, nil
 }
 

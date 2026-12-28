@@ -10,6 +10,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/codex"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -78,6 +79,24 @@ func TestCodexFiniteSubscriptionPlanningRequiresOptIn(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, lease.Refinement)
 	require.Equal(t, task.ID, lease.TaskID.String())
+
+	labels := func(environment []runner.TaskEnvironmentVariable) bool {
+		t.Helper()
+		for _, variable := range runner.AttachScopedRunnerEnv(db, ctx, environment, 60, nil) {
+			if variable.Name == runner.EnvSuperplaneRunnerAuthorization {
+				var issued runner.RunnerScope
+				require.NoError(t, json.Unmarshal([]byte(variable.Value), &issued))
+				require.False(t, issued.HasScope(runner.ScopePullRequestsWrite))
+				return issued.HasScope(runner.ScopeTaskLabelsWrite)
+			}
+		}
+		require.Fail(t, "runner authorization is missing")
+		return false
+	}
+	require.False(t, labels(nil))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+	require.True(t, labels(nil))
+	require.False(t, labels(task.Environment))
 }
 
 func TestCodexSubscriptionAssistantUsesIsolatedCredentialsAndKeepsChat(t *testing.T) {

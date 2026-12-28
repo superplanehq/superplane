@@ -45,7 +45,7 @@ func TestCLIWorkspaceOnboarding(t *testing.T) {
 	t.Setenv("POLAR_API_BASE_URL", polar.URL)
 	t.Setenv("POLAR_ACCESS_TOKEN", "cli-onboarding-test")
 	s := &cliSetupSteps{t: t, session: ctx.NewSession(t), dir: t.TempDir()}
-	s.signInWithoutMemberships()
+	s.signInWithoutMemberships(s.session.BaseURL)
 	support.SetHostedDefaultModel(t, "")
 	s.connectRepository()
 	s.connectAgent()
@@ -128,7 +128,7 @@ func (s *cliSetupSteps) waitInWizard(pattern string) string {
 	return match
 }
 
-func (s *cliSetupSteps) signInWithoutMemberships() {
+func (s *cliSetupSteps) signInWithoutMemberships(cliURL string) {
 	s.session.Start()
 	account, err := models.CreateAccount("New user", support.RandomName("cli")+"@example.test")
 	require.NoError(s.t, err)
@@ -137,7 +137,7 @@ func (s *cliSetupSteps) signInWithoutMemberships() {
 	build := exec.CommandContext(s.t.Context(), "go", "build", "-buildvcs=false", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
 	out, err := build.CombinedOutput()
 	require.NoError(s.t, err, string(out))
-	s.start("auth", "login", "--url", s.session.BaseURL, "--no-browser")
+	s.start("auth", "login", "--url", cliURL, "--no-browser")
 	s.session.Visit(s.wait("/cli/authorize/[a-f0-9-]{36}"))
 	// The URL and code can arrive in a single terminal write.
 	require.NoError(s.t, s.session.Page().Locator("#cli-terminal-code").Fill(s.wait("[A-Z0-9]{4}-[A-Z0-9]{4}")))

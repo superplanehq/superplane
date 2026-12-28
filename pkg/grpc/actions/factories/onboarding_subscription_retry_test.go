@@ -87,38 +87,64 @@ func TestOnboardingRetryChangesSubscriptionCredentials(t *testing.T) {
 	}
 }
 
-func TestHostedOnboardingClearsOldCodexChoiceAndRejectsNewCodexChoice(t *testing.T) {
+func TestHostedOnboardingRejectsNewAndClearsStaleSubscriptionChoices(t *testing.T) {
 	r := support.Setup(t)
-	support.AssignOpenSystemTrial(t, r.Organization.ID)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
-	db := database.DB(t.Context())
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
 	upsertHostedOnboardingProvider(t, db)
-	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
-	require.NoError(t, err)
-	subscription := true
-	harness := models.FactoryOnboardingAgentHarnessCodex
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription, AgentHarness: &harness}))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	requestedHarness := pb.FactoryOnboarding_AGENT_HARNESS_CODEX
-	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
-		Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &requestedHarness,
-	})
-	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
-	require.ErrorContains(t, err, "Choose hosted models or an API key")
-	response, err := UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()})
-	require.NoError(t, err)
-	assert.False(t, response.Factory.Onboarding.CodexSubscription)
-	assert.Equal(t, pb.FactoryOnboarding_AGENT_HARNESS_UNSPECIFIED, response.Factory.Onboarding.AgentHarness)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+	require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "subscription-model"}}, time.Now()))
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+
+	for _, tc := range []struct {
+		provider string
+		harness  string
+		request  pb.FactoryOnboarding_AgentHarness
+	}{
+		{string(models.SubscriptionProviderCodex), models.FactoryOnboardingAgentHarnessCodex, pb.FactoryOnboarding_AGENT_HARNESS_CODEX},
+		{string(models.SubscriptionProviderClaude), models.FactoryOnboardingAgentHarnessClaudeCode, pb.FactoryOnboarding_AGENT_HARNESS_CLAUDE_CODE},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+			require.NoError(t, err)
+			subscription := true
+			_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+				Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &tc.request,
+			})
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Choose hosted models or an API key")
+			saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			assert.False(t, saved.OnboardingConfigValue().CodexSubscription)
+			assert.Empty(t, saved.OnboardingConfigValue().AgentHarness)
+
+			staleChoice := models.FactoryOnboardingPatch{
+				CodexSubscription: &subscription, AgentHarness: &tc.harness, MemberSubscriptionProvider: &tc.provider,
+			}
+			require.NoError(t, factory.UpdateOnboarding(db, staleChoice))
+			req := &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()}
+			response, err := UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), req)
+			require.NoError(t, err)
+			assert.False(t, response.Factory.Onboarding.CodexSubscription)
+			assert.Equal(t, pb.FactoryOnboarding_AGENT_HARNESS_UNSPECIFIED, response.Factory.Onboarding.AgentHarness)
+
+			require.NoError(t, factory.UpdateOnboarding(db, staleChoice))
+			require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
+			response, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), r.Organization.ID.String(), req)
+			require.NoError(t, err)
+			assert.True(t, response.Factory.Onboarding.CodexSubscription)
+			assert.Equal(t, tc.request, response.Factory.Onboarding.AgentHarness)
+			assert.Equal(t, tc.provider, response.Factory.Onboarding.SubscriptionProvider)
+		})
+	}
 	kept, err := models.FindCodexConnection(db, r.Organization.ID, r.User)
 	require.NoError(t, err)
 	assert.Equal(t, connection.ID, kept.ID)
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription, AgentHarness: &harness}))
-	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
-	response, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()})
+	ready, err := models.HasReadyClaudeConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	assert.True(t, response.Factory.Onboarding.CodexSubscription)
-	assert.Equal(t, pb.FactoryOnboarding_AGENT_HARNESS_CODEX, response.Factory.Onboarding.AgentHarness)
+	assert.True(t, ready)
 }
 
 func TestOnboardingSubscriptionPersistsOwnerBeforeIntakeAndCompletion(t *testing.T) {
