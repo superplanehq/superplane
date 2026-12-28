@@ -937,6 +937,52 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"acme/app", "acme/web", "acme/app"}, startedRepositories(), "an automation saved for one repository must not check out another repository's pull request")
+	api.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.ErrorContains(t, err, "draft")
+	require.Len(t, startedRepositories(), 3)
+
+	// A link from another automation cannot select a PR for this review.
+	foreignID := events[0].RunID.String()
+	api.Draft = github.Ptr(false)
+	automationID = createReviewCheckAutomation(t, r, db, factory).String()
+	started, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.NoError(t, err)
+	require.Len(t, started.RunIds, 2)
+	require.NoError(t, db.Where("workflow_id = ?", automationID).Find(&events).Error)
+	require.Len(t, events, 2)
+	// A review link identifies one PR, even when its task has several.
+	req := &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, ReviewRunId: foreignID,
+	}
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	// The check URL is available once its node executes. A webhook run
+	// can have a root event without a pull request activity record.
+	check := support.CreateCanvasNodeExecution(t, uuid.MustParse(automationID), reviewCheckNodeID, events[0].ID, events[0].ID)
+	req.ReviewRunId = check.RunID.String()
+	req.WorkOrderId = handOff.Order.GetId()
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	req.WorkOrderId = ""
+	api.Head.SHA = github.Ptr("updated-api")
+	web.Head.SHA = github.Ptr("updated-web")
+	retried, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.Len(t, retried.RunIds, 1)
+	require.Len(t, startedRepositories(), 3)
+	var retry models.CanvasEvent
+	require.NoError(t, db.First(&retry, "id = ?", retried.EventId).Error)
+	payload := models.RootEventSourcePayload(retry.Data.Data()).(map[string]any)
+	prior := models.RootEventSourcePayload(events[0].Data.Data()).(map[string]any)
+	require.Equal(t, prior["repository"], payload["repository"])
+	repo := payload["repository"].(map[string]any)["full_name"].(string)
+	require.Equal(t, map[string]string{"acme/app": "updated-api", "acme/web": "updated-web"}[repo],
+		payload["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])
 }
 
 func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
