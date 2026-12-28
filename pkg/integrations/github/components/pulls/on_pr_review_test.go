@@ -73,7 +73,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 	t.Run("submitted review with mention in inline comment -> one event", func(t *testing.T) {
 		body := []byte(`{
 			"action":"submitted",
-			"review":{"id":987,"body":"Looks good","user":{"login":"jules","type":"User"}},
+			"review":{"id":987,"body":"Contact dev@superplaneagent.example","user":{"login":"jules","type":"User"}},
 			"pull_request":{"number":42,"title":"Add widget"},
 			"repository":{"full_name":"testhq/hello"}
 		}`)

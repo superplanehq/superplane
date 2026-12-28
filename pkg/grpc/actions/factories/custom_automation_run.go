@@ -425,13 +425,15 @@ func startCustomAutomation(
 		if err != nil {
 			return nil, err
 		}
-		// Do not consume the head's deduplication key before ready_for_review.
-		if findIntakeNode(version.Nodes, reviewCheckNodeID) != nil && checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
-			continue
+		key := openPullRequests[i].ID.String() + "|" + revision
+		if findIntakeNode(version.Nodes, reviewCheckNodeID) != nil {
+			if checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
+				continue
+			}
+			// Use the webhook policy so startup and delivery share the same comparison key.
+			key = ""
 		}
-		starts = append(starts, customAutomationStart{
-			dedupKey: openPullRequests[i].ID.String() + "|" + revision, payloadType: payloadType, payload: payload,
-		})
+		starts = append(starts, customAutomationStart{dedupKey: key, payloadType: payloadType, payload: payload})
 	}
 	if len(starts) == 0 && !automatic {
 		return nil, grpcFailedPrecondition("All matching pull requests are drafts.")

@@ -989,6 +989,16 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	require.Equal(t, prior["repository"], payload["repository"])
 	trigger, err = models.FindCanvasNode(db, uuid.MustParse(automationID), customAutomationTriggerID)
 	require.NoError(t, err)
+	// A force-push can restore a head that was reviewed against another base.
+	payload["action"] = "synchronize"
+	for _, base := range []string{"old-base", "new-base"} {
+		payload["pull_request"].(map[string]any)["base"] = map[string]any{"sha": base}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
+	}
 	for _, action := range []string{"ready_for_review", "edited"} {
 		payload["action"] = action
 		if action == "edited" {

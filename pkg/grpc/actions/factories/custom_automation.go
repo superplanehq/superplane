@@ -1052,6 +1052,7 @@ func attachCodeReviewCheck(doc *yaml.Canvas, integrationID string) {
 		node := &doc.Spec.Nodes[i]
 		if node.ID == customAutomationTriggerID {
 			node.Configuration["actions"] = []any{"opened", "reopened", "synchronize", "ready_for_review", "edited"}
+			node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)["publishReviewCheck"] = true
 		}
 		if node.ID == customAutomationRunnerID {
 			node.Concurrency = &yaml.ConcurrencySpec{Key: reviewQueueKey, Max: new(1)}

@@ -68,11 +68,9 @@ export function threads() {
   for (const page of JSON.parse(result)) {
     for (const thread of page.data.repository.pullRequest.reviewThreads.nodes) {
       const root = thread.comments.nodes[0];
-      if (
-        !root?.viewerDidAuthor ||
-        /\n<!-- superplane-reviewer:v1 verified=[a-f0-9]{40} -->$/.test(root.body)
-      )
-        continue;
+      if (!root?.viewerDidAuthor) continue;
+      const verification =
+        root.body.match(/\n<!-- superplane-reviewer:v1 verified=[a-f0-9]{40} -->$/)?.[0] ?? "";
       if (
         thread.isResolved &&
         root.author?.login &&
@@ -90,7 +88,8 @@ export function threads() {
         thread: thread.id,
         file: root.path,
         line: root.line ?? root.originalLine,
-        body: root.body,
+        body: root.body.slice(0, root.body.length - verification.length),
+        verification,
         resolved: thread.isResolved,
       });
     }
@@ -169,7 +168,7 @@ export function evidence(prior, head) {
   return refs;
 }
 
-export function resolve(revision, item) {
+export function updateThread(revision, item, fixed) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
@@ -178,13 +177,18 @@ export function resolve(revision, item) {
   });
   const live = result.data?.node;
   const root = live?.comments.nodes[0];
-  if (live?.isResolved || !root?.viewerDidAuthor || root.body !== item.body) return;
+  if (live?.isResolved || !root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
   if (!current(revision)) throw new Error("Review revision changed.");
   // Preserve discussions. Remember the verification on our own root so a
   // later run cannot count it again when the old diff is unavailable.
-  if (!live.viewerCanResolve || live.comments.totalCount !== 1) {
-    if (!root.viewerCanUpdate) return;
-    const body = item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->";
+  if (!fixed || !live.viewerCanResolve || live.comments.totalCount !== 1) {
+    if (!root.viewerCanUpdate) {
+      if (!fixed) throw new Error("Cannot reactivate the existing review discussion.");
+      return;
+    }
+    const body = fixed
+      ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
+      : item.body;
     const result = api("graphql", {
       query:
         "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
