@@ -22,8 +22,10 @@ import (
 	sentryintegration "github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/datatypes"
 )
 
@@ -228,18 +230,28 @@ func TestSentryDirectWebhookFailsAdmissionWhenEventCannotPersist(t *testing.T) {
 	integration, node := sentryAdmissionConnection(t, resources, map[string]any{})
 	integrationCtx := contexts.NewIntegrationContext(database.Conn(), nil, integration, resources.Encryptor, resources.Registry, nil)
 	require.NoError(t, integrationCtx.SetSecret("clientSecret", []byte("direct-secret")))
+	transport := sentrytest.BindHub(t)
+	router := mux.NewRouter()
+	router.PathPrefix("/api/v1/integrations/{integrationID}").HandlerFunc(server.HandleIntegrationRequest).
+		Methods(http.MethodPost).Name(middleware.IntegrationRequestRoute)
 
 	t.Setenv("SUPERPLANE_MAX_PAYLOAD_SIZE", "128")
 	var receiptsBefore int64
 	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsBefore).Error)
 	recorder := httptest.NewRecorder()
-	server.HandleIntegrationRequest(recorder, sentryConnectionRequest(integration, []byte(issueWebhookBody), "direct-secret"))
+	router.ServeHTTP(recorder, signedSentryRequest("/api/v1/integrations/"+integration.ID.String()+"/events", []byte(issueWebhookBody), "direct-secret"))
 
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 	assert.Empty(t, sentryNodeEvents(t, node))
 	var receiptsAfter int64
 	require.NoError(t, database.Conn().Model(&models.SentryWebhookReceipt{}).Count(&receiptsAfter).Error)
 	assert.Equal(t, receiptsBefore, receiptsAfter)
+
+	events := transport.Events()
+	require.Len(t, events, 1)
+	require.NotNil(t, events[0].Request)
+	assert.Equal(t, "/api/v1/integrations/{integrationID}/events", events[0].Request.URL)
+	assert.Empty(t, events[0].Request.Headers)
 }
 
 func TestSentryHostedInstallWebhookStoresUnclaimedGrant(t *testing.T) {
