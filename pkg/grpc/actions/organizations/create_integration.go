@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -260,6 +261,7 @@ func syncIntegration(
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
 
+	AddGitLabOAuthSetupAction(proto, baseURL)
 	return &pb.CreateIntegrationResponse{
 		Integration: proto,
 	}, nil
@@ -282,6 +284,10 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	metadataMap := instance.Metadata.Data()
 	if metadataMap == nil {
 		metadataMap = map[string]any{}
+	}
+	if instance.AppName == "gitlab" {
+		metadataMap = maps.Clone(metadataMap)
+		delete(metadataMap, "state")
 	}
 
 	metadata, err := structpb.NewStruct(metadataMap)
@@ -308,7 +314,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		},
 	}
 
-	if instance.BrowserAction != nil {
+	if instance.BrowserAction != nil && instance.AppName != "gitlab" {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
 			OpenInNewTab: browserAction.OpenInNewTab,
@@ -371,6 +377,29 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	appendHostedGitHubInstallationURL(instance, proto)
 
 	return proto, nil
+}
+
+// AddGitLabOAuthSetupAction exposes a setup action only after the caller's write access is checked.
+func AddGitLabOAuthSetupAction(integration *pb.Integration, baseURL string) {
+	if integration.GetMetadata().GetIntegrationName() != "gitlab" || integration.GetStatus().GetState() == models.IntegrationStateReady {
+		return
+	}
+	fields := integration.GetSpec().GetConfiguration().GetFields()
+	if fields["authType"].GetStringValue() != gitlab.AuthTypeAppOAuth {
+		return
+	}
+	id, err := uuid.Parse(integration.GetMetadata().GetId())
+	if err != nil {
+		return
+	}
+	configuration := gitlab.Configuration{
+		BaseURL: fields["baseUrl"].GetStringValue(), ClientID: fields["clientId"].GetStringValue(),
+		ClientSecret: fields["clientSecret"].GetStringValue(),
+	}
+	action := configuration.OAuthSetupAction(baseURL, id)
+	integration.Status.BrowserAction = &pb.BrowserAction{
+		Description: action.Description, Url: action.URL, Method: action.Method, OpenInNewTab: action.OpenInNewTab,
+	}
 }
 
 func integrationParameterValueToString(value any) string {

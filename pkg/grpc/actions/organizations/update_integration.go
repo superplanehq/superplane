@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -77,6 +78,7 @@ func UpdateIntegration(
 	}
 
 	existingConfig := instance.Configuration.Data()
+	previousAuthType, _ := existingConfig["authType"].(string)
 	if instance.AppName == "jira" {
 		if err := validateJiraOAuthAppUpdate(instance, configuration); err != nil {
 			return nil, err
@@ -99,6 +101,23 @@ func UpdateIntegration(
 		registry,
 		nil,
 	)
+	var syncContext core.IntegrationContext = integrationCtx
+	var gitLabSync *contexts.GitLabSyncContext
+	if instance.AppName == "gitlab" {
+		gitLabSync, err = contexts.NewGitLabSyncContext(integrationCtx)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, grpcerrors.Conflict(err, "The GitLab connection changed. Reload it and try again.")
+		}
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to load GitLab credentials")
+		}
+		syncContext = gitLabSync
+		if previousAuthType != gitlab.AuthTypeAppOAuth && existingConfig["authType"] == gitlab.AuthTypeAppOAuth {
+			if err := resetGitLabOAuthConnection(instance, gitLabSync); err != nil {
+				return nil, grpcerrors.Internal(err, "failed to reset GitLab credentials")
+			}
+		}
+	}
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
@@ -116,7 +135,7 @@ func UpdateIntegration(
 		WebhooksBaseURL: webhooksBaseURL,
 		OrganizationID:  orgID,
 		ActorUserID:     userID,
-		Integration:     integrationCtx,
+		Integration:     syncContext,
 		OIDC:            oidcProvider,
 	})
 
@@ -131,7 +150,20 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	if gitLabSync != nil {
+		err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			saved, err := gitLabSync.Persist(tx)
+			if err == nil && !saved {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, grpcerrors.Conflict(err, "The GitLab connection changed. Reload it and try again.")
+		}
+	} else {
+		err = database.Conn().Save(instance).Error
+	}
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")
@@ -142,10 +174,28 @@ func UpdateIntegration(
 		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
+	AddGitLabOAuthSetupAction(proto, baseURL)
 
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func resetGitLabOAuthConnection(instance *models.Integration, integration core.IntegrationContext) error {
+	secrets, err := integration.GetSecrets()
+	if err != nil {
+		return err
+	}
+	for _, secret := range secrets {
+		if secret.Name == gitlab.OAuthAccessToken || secret.Name == gitlab.OAuthRefreshToken {
+			if err := integration.SetSecret(secret.Name, []byte("")); err != nil {
+				return err
+			}
+		}
+	}
+	instance.State = models.IntegrationStatePending
+	integration.SetMetadata(map[string]any{})
+	return nil
 }
 
 func validateJiraOAuthAppUpdate(instance *models.Integration, configuration map[string]any) error {
