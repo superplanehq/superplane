@@ -102,8 +102,13 @@ func (s *Server) loadRunnerRedactor(db *gorm.DB, scope *runner.RunnerScope, toke
 	if spec == nil {
 		return nil
 	}
-	if spec.CodexImplement != nil && (kind == openPullRequestPublication || kind == taskPublication) {
-		return spec.ImplementPublicationRedactor(db, task, scope, token)
+	if spec.CodexPublication != nil {
+		switch kind {
+		case openPullRequestPublication:
+			return spec.CodexPublicationRedactor(db, task, scope, token, runner.ScopePullRequestsWrite)
+		case taskPublication:
+			return spec.CodexPublicationRedactor(db, task, scope, token, runner.ScopeTasksCreate)
+		}
 	}
 	if !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
 		return nil

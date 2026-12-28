@@ -113,7 +113,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				document["execution_timeout_seconds"] = 30
 				if implement {
 					document["authorization"] = runneraction.RunnerScope{RunnerTaskID: taskID, OrganizationID: resource.Organization.ID, FactoryID: factory.ID, CanvasID: run.WorkflowID, CanvasRunID: runID, NodeID: "agent", NodeExecutionID: uuid.New(), WorkOrderID: uuid.New(), Flow: runneraction.RunnerFlowTask, Scopes: []runneraction.RunnerToolScope{runneraction.ScopePullRequestsWrite}}
-					document["codex_implement"] = runneraction.CodexImplementCoverage{Version: 1, Scope: runneraction.CodexSubscriptionScope{TaskID: taskID, OrganizationID: resource.Organization.ID, FactoryID: factory.ID, ConnectionID: subscription.ID, Generation: subscription.ReservationGeneration}, Offers: []string{"previous-offer"}}
+					document["codex_implement"] = runneraction.CodexPublicationCoverage{Version: 1, Scope: runneraction.CodexSubscriptionScope{TaskID: taskID, OrganizationID: resource.Organization.ID, FactoryID: factory.ID, ConnectionID: subscription.ID, Generation: subscription.ReservationGeneration}, Offers: []string{"previous-offer"}}
 				}
 			}
 			if codexSignIn {
@@ -289,8 +289,8 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 					require.NoError(t, err)
 					var saved runneraction.StoredRunnerTaskPayload
 					require.NoError(t, json.Unmarshal(current.PayloadCiphertext, &saved))
-					require.NoError(t, saved.CodexImplement.RecordCredentials([]string{"initial-credential", "identity-credential", "lease-secret"}, received.Environment[0].Value))
-					require.NoError(t, saved.CodexImplement.RecordCredentials([]string{"rotated-credential"}, ""))
+					require.NoError(t, saved.CodexPublication.RecordCredentials([]string{"initial-credential", "identity-credential", "lease-secret"}, received.Environment[0].Value))
+					require.NoError(t, saved.CodexPublication.RecordCredentials([]string{"rotated-credential"}, ""))
 					encoded, err := json.Marshal(saved)
 					require.NoError(t, err)
 					require.NoError(t, current.UpdateRunningPayload(db, encoded))

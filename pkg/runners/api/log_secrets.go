@@ -72,6 +72,13 @@ func (p TaskPayload) PublicationSecrets() ([]string, error) {
 			bitbucketEmail = variable.Value
 		case "BITBUCKET_TOKEN":
 			bitbucketToken = variable.Value
+		case customLLMBaseURL:
+			rawURL := strings.TrimSpace(variable.Value)
+			endpoint, err := url.Parse(rawURL)
+			if err != nil {
+				return nil, errors.New("invalid custom provider URL")
+			}
+			values = append(values, urlUserInfoCredentials(rawURL, endpoint.User)...)
 		}
 		// A provider base URL can contain credentials. Its API type is only
 		// masked for logs, unless the payload explicitly marks it as a secret.
@@ -159,22 +166,7 @@ func MCPURLCredentials(rawURL string) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("invalid runner MCP URL")
 	}
-	var values []string
-	if endpoint.User != nil {
-		username, password, _ := strings.Cut(endpoint.User.String(), ":")
-		decodedPassword, _ := endpoint.User.Password()
-		values = append(values, endpoint.User.Username(), decodedPassword, username, password)
-		// The delivered URL can use noncanonical percent escapes.
-		_, authority, _ := strings.Cut(rawURL, "//")
-		if end := strings.IndexAny(authority, "/?#"); end >= 0 {
-			authority = authority[:end]
-		}
-		if end := strings.LastIndexByte(authority, '@'); end >= 0 {
-			username, password, _ := strings.Cut(authority[:end], ":")
-			values = append(values, username, password)
-		}
-		values = slices.DeleteFunc(values, func(value string) bool { return value == "" })
-	}
+	values := urlUserInfoCredentials(rawURL, endpoint.User)
 	// Any query value can carry a credential under a custom name.
 	// Escape literal semicolons for ParseQuery without changing the original URL.
 	query, err := url.ParseQuery(strings.ReplaceAll(endpoint.RawQuery, ";", "%3B"))
@@ -194,4 +186,23 @@ func MCPURLCredentials(rawURL string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+func urlUserInfoCredentials(rawURL string, user *url.Userinfo) []string {
+	if user == nil {
+		return nil
+	}
+	username, password, _ := strings.Cut(user.String(), ":")
+	decodedPassword, _ := user.Password()
+	values := []string{user.Username(), decodedPassword, username, password}
+	// The delivered URL can use noncanonical percent escapes.
+	_, authority, _ := strings.Cut(rawURL, "//")
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
+	}
+	if end := strings.LastIndexByte(authority, '@'); end >= 0 {
+		username, password, _ := strings.Cut(authority[:end], ":")
+		values = append(values, username, password)
+	}
+	return slices.DeleteFunc(values, func(value string) bool { return value == "" })
 }
