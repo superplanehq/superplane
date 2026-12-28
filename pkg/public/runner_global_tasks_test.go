@@ -61,6 +61,40 @@ func TestRunnerListsTasksByState(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "Stop the retry loop.")
 }
 
+func TestRunnerListsOlderTasks(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, oldest := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+
+	for _, title := range []string{"Newer draft", "Newest draft"} {
+		_, err := factory.CreateWorkOrder(db, title, "", nil, nil, nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Model(oldest).Update("updated_at", time.Now().Add(-time.Hour)).Error)
+
+	path := "/api/v1/runner/tasks?state=draft&limit=2"
+	first := runnerRequest(t, server, http.MethodGet, token, path, "")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page struct {
+		Tasks        []runnerTaskView `json:"tasks"`
+		NextBeforeID string           `json:"next_before_id"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.Len(t, page.Tasks, 2)
+	require.NotEmpty(t, page.NextBeforeID)
+
+	next := runnerRequest(t, server, http.MethodGet, token, path+"&before_id="+page.NextBeforeID, "")
+	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+	page.NextBeforeID = ""
+	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &page))
+	require.Len(t, page.Tasks, 1)
+	assert.Equal(t, oldest.ID.String(), page.Tasks[0].ID)
+	assert.Empty(t, page.NextBeforeID)
+}
+
 func TestRunnerListsSavedTaskOrigins(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")

@@ -1241,19 +1241,12 @@ func (f *Factory) ListWorkOrders(tx *gorm.DB, filters ListFactoryWorkOrdersFilte
 		Preload("Assignees").
 		Preload("Assignees.User", PreloadRemovedMember)
 
-	if filters.BeforeID != nil {
-		cursor, err := f.workOrderListCursor(tx, *filters.BeforeID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return []FactoryWorkOrder{}, nil
-			}
-			return nil, err
-		}
-		query = query.Where(
-			"(factory_work_orders.updated_at, factory_work_orders.id) < (?, ?)",
-			cursor.UpdatedAt,
-			cursor.ID,
-		)
+	query, err := f.applyWorkOrderListCursor(tx, query, filters.BeforeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return []FactoryWorkOrder{}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	query = query.
@@ -1262,7 +1255,7 @@ func (f *Factory) ListWorkOrders(tx *gorm.DB, filters ListFactoryWorkOrdersFilte
 		Limit(filters.Limit)
 
 	var orders []FactoryWorkOrder
-	err := query.Find(&orders).Error
+	err = query.Find(&orders).Error
 	if err != nil {
 		return nil, err
 	}
@@ -1278,15 +1271,23 @@ func (f *Factory) ListWorkOrders(tx *gorm.DB, filters ListFactoryWorkOrdersFilte
 // ListWorkOrderSummaries returns one bounded page of task identity fields.
 // It does not load descriptions, owners, checks, or pull requests.
 // Limit above DefaultFactoryWorkOrderListLimit is clamped. Order is
-// updated_at DESC, id DESC. There is no offset.
+// updated_at DESC, id DESC. BeforeID continues from the previous page.
 func (f *Factory) ListWorkOrderSummaries(tx *gorm.DB, filters ListFactoryWorkOrdersFilters) ([]FactoryWorkOrder, error) {
 	limit := filters.Limit
 	if limit <= 0 || limit > DefaultFactoryWorkOrderListLimit {
 		limit = DefaultFactoryWorkOrderListLimit
 	}
 
+	query, err := f.applyWorkOrderListCursor(tx, f.workOrdersQuery(tx, filters), filters.BeforeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return []FactoryWorkOrder{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	var orders []FactoryWorkOrder
-	err := f.workOrdersQuery(tx, filters).
+	err = query.
 		Select(
 			"factory_work_orders.labels_revision",
 			"factory_work_orders.organization_id",
@@ -1434,18 +1435,21 @@ func applyWorkOrderLineFilter(query *gorm.DB, lineID *uuid.UUID) *gorm.DB {
 		)`, *lineID)
 }
 
-func (f *Factory) workOrderListCursor(tx *gorm.DB, beforeID uuid.UUID) (*FactoryWorkOrder, error) {
+func (f *Factory) applyWorkOrderListCursor(tx, query *gorm.DB, beforeID *uuid.UUID) (*gorm.DB, error) {
+	if beforeID == nil {
+		return query, nil
+	}
 	var cursor FactoryWorkOrder
 	err := tx.
 		Select("id", "updated_at").
 		Where("factory_work_orders.organization_id = ?", f.OrganizationID).
 		Where("factory_work_orders.factory_id = ?", f.ID).
-		Where("factory_work_orders.id = ?", beforeID).
+		Where("factory_work_orders.id = ?", *beforeID).
 		Take(&cursor).Error
 	if err != nil {
 		return nil, err
 	}
-	return &cursor, nil
+	return query.Where("(factory_work_orders.updated_at, factory_work_orders.id) < (?, ?)", cursor.UpdatedAt, cursor.ID), nil
 }
 
 func (f *Factory) findWorkOrderByKey(tx *gorm.DB, key string) (*FactoryWorkOrder, error) {

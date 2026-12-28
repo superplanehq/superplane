@@ -90,6 +90,15 @@ func (s *Server) handleRunnerListTasks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	var beforeID *uuid.UUID
+	if raw := r.URL.Query().Get("before_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			http.Error(w, "before_id must be a task ID", http.StatusBadRequest)
+			return
+		}
+		beforeID = &id
+	}
 
 	db := database.DB(r.Context())
 	factoryModel, err := models.FindFactory(db, scope.OrganizationID, scope.FactoryID)
@@ -106,6 +115,7 @@ func (s *Server) handleRunnerListTasks(w http.ResponseWriter, r *http.Request) {
 			States:          states,
 			LabelNames:      r.URL.Query()["label"],
 			Limit:           limit,
+			BeforeID:        beforeID,
 			ExcludeArchived: true,
 		})
 		return err
@@ -119,7 +129,11 @@ func (s *Server) handleRunnerListTasks(w http.ResponseWriter, r *http.Request) {
 	for i := range orders {
 		tasks = append(tasks, runnerTaskViewFrom(s.BaseURL, factoryModel, &orders[i]))
 	}
-	_ = writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+	response := map[string]any{"tasks": tasks}
+	if len(tasks) == limit {
+		response["next_before_id"] = tasks[len(tasks)-1].ID
+	}
+	_ = writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) {
