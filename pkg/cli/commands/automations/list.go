@@ -12,7 +12,7 @@ import (
 type listCommand struct{ workspace string }
 
 func (c *listCommand) Execute(ctx core.CommandContext) error {
-	if ctx.Cmd.Flags().Changed("workspace") {
+	if ctx.Workspace != "" || ctx.Cmd.Flags().Changed("workspace") {
 		return listWorkspaceAutomations(ctx, c.workspace)
 	}
 	request := ctx.API.CanvasAPI.CanvasesListCanvases(ctx.Context)

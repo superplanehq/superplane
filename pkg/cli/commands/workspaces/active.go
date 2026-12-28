@@ -10,9 +10,15 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
-type activeCommand struct{}
+type activeCommand struct{ workspace string }
 
 func (c *activeCommand) Execute(ctx core.CommandContext) error {
+	if ctx.Config == nil {
+		return fmt.Errorf("sign in to SuperPlane to select an active workspace")
+	}
+	if ctx.Cmd.Flags().Changed("workspace") {
+		return c.setActive(ctx, c.workspace)
+	}
 	if len(ctx.Args) == 1 {
 		return c.setActive(ctx, ctx.Args[0])
 	}
@@ -25,7 +31,11 @@ func (c *activeCommand) Execute(ctx core.CommandContext) error {
 }
 
 func (c *activeCommand) setActive(ctx core.CommandContext, nameOrID string) error {
-	workspaceID, err := FindWorkspaceID(ctx, nameOrID)
+	ref, err := ResolveWorkspaceID(ctx, nameOrID)
+	if err != nil {
+		return err
+	}
+	workspaceID, err := FindWorkspaceID(ctx, ref)
 	if err != nil {
 		return err
 	}
