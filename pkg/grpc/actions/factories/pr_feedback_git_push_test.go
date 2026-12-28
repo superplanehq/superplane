@@ -17,10 +17,12 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 	cases := []struct {
 		name      string
 		build     func(prFeedbackBuildRequest) *yaml.Canvas
+		mention   bool
 		noChanges bool
 		reject    bool
 	}{
 		{name: "discussion", build: buildDiscussionPRFeedbackCanvas},
+		{name: "explicit review mention bypasses automatic budget", build: buildDiscussionPRFeedbackCanvas, mention: true},
 		{name: "discussion without changes", build: buildDiscussionPRFeedbackCanvas, noChanges: true},
 		{name: "discussion with rejected push", build: buildDiscussionPRFeedbackCanvas, reject: true},
 		{name: "checks", build: buildChecksPRFeedbackCanvas},
@@ -33,8 +35,12 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
 			base := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 			publishCheck := testCase.name != "checks"
-			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app", PublishCheck: publishCheck})
-			runner := findSpecNode(t, canvas, prFeedbackRunnerNodeID)
+			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app", PublishCheck: publishCheck, FixSuperPlaneReviews: testCase.mention})
+			runnerID := prFeedbackRunnerNodeID
+			if testCase.mention {
+				runnerID = prFeedbackReviewRunnerNodeID
+			}
+			runner := findSpecNode(t, canvas, runnerID)
 
 			taskDir := t.TempDir()
 			bin := filepath.Join(taskDir, "bin")
@@ -98,11 +104,16 @@ func TestSuperPlaneReviewFixPush(t *testing.T) {
 	}{
 		{name: "partial fix leaves same-file findings open", scenario: "partial", pushes: true},
 		{name: "retry cannot publish again", scenario: "retry", pushes: true},
-		{name: "follow-up after nine fixes", scenario: "ninth", pushes: true},
-		{name: "stop after ten fixes", scenario: "limit", fails: true},
+		{name: "third fix after a rebase", scenario: "third", pushes: true},
+		{name: "stop after three fixes", scenario: "limit", fails: true},
 		{name: "failed push", scenario: "reject", fails: true},
 		{name: "stale before push", scenario: "stale", fails: true},
 		{name: "empty patch", scenario: "empty"},
+		{name: "another run consumed last slot", scenario: "concurrent", fails: true},
+		{name: "migration needs approval", scenario: "migration", fails: true},
+		{name: "new CLI option needs approval", scenario: "flag", fails: true},
+		{name: "unrelated file needs approval", scenario: "unrelated", fails: true},
+		{name: "API change needs approval", scenario: "api", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testSuperPlaneReviewFixPush(t, tc.scenario, tc.pushes, tc.fails)
@@ -122,18 +133,6 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bo
 		runGit(t, work, "push", "origin", "feedback")
 	}
 	batch := strings.Repeat("a", 64)
-	if scenario == "ninth" || scenario == "limit" {
-		count := 9
-		if scenario == "limit" {
-			count++
-		}
-		for range count {
-			runGit(t, work, "commit", "--allow-empty", "-m", "fix: Address review", "-m", "SuperPlane-Review-Batch: "+batch)
-		}
-		runGit(t, work, "push", "origin", "feedback")
-		work = t.TempDir()
-		runGit(t, work, "clone", "--depth", "1", "--branch", "feedback", fileURL(remote), ".")
-	}
 	head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Repository: "acme/app", FixSuperPlaneReviews: true, PublishCheck: true})
 	runner := findSpecNode(t, canvas, prFeedbackReviewRunnerNodeID)
@@ -145,6 +144,7 @@ set -eu
 thread() {
   local finding=0123456789abcdef01234567 line=1 review=PRR_1 head="$REVIEW_SHA"
   case "$1" in
+    manual) finding=eeeeeeeeeeeeeeeeeeeeeeee ;;
     unfixed) finding=abcdef0123456789abcdef02; line=2 ;;
     earlier|human|resolved) finding=bbbbbbbbbbbbbbbbbbbbbbbb; review=PRR_2; head=1234567890abcdef1234567890abcdef12345678 ;;
     other) finding=cccccccccccccccccccccccc; review=PRR_2 ;;
@@ -164,27 +164,41 @@ case "$1 $2" in
   "api repos/acme/app/pulls/7")
     current=$(git -C "$REMOTE" rev-parse refs/heads/feedback)
     if [[ "$SCENARIO" == stale && -f review-ready ]]; then current=stale; fi
-    printf '%s %s\n' "$current" "$PR_HEAD" ;;
+    jq -n --arg current "$current" '{state:"open",draft:false,body:"PR scope",head:{sha:$current,ref:"feedback",repo:{full_name:"acme/app"}},base:{repo:{full_name:"acme/app"}}}' ;;
   "api repos/acme/app/pulls/7/reviews/100")
+    if [[ -f "$SUPERPLANE_TASK_DIR/review.json" ]]; then cat "$SUPERPLANE_TASK_DIR/review.json"; exit; fi
     jq -n --arg head "$REVIEW_SHA" --arg batch "$REVIEW_BATCH" '{node_id:"PRR_1", state:"COMMENTED", commit_id:$head,
       body:(["<!-- superplane-reviewer:v1 batch=" + $batch + " head=" + $head + " -->",
+        ( ["0123456789abcdef01234567","abcdef0123456789abcdef02","aaaaaaaaaaaaaaaaaaaaaaaa"][] | "<!-- superplane-reviewer:v1 auto=roborev-" + . + " path=UkVBRE1F -->" ),
         ( ["0123456789abcdef01234567", "abcdef0123456789abcdef02", "bbbbbbbbbbbbbbbbbbbbbbbb", "dddddddddddddddddddddddd"][]
           | "<!-- superplane-reviewer:v1 result=roborev-" + . + " priority=P1 area=correctness -->" ),
-        "<!-- superplane-reviewer:v1 finding=roborev-aaaaaaaaaaaaaaaaaaaaaaaa priority=P1 head=" + $head + " -->"] | join("\n"))}' ;;
+        "<!-- superplane-reviewer:v1 finding=roborev-aaaaaaaaaaaaaaaaaaaaaaaa priority=P1 head=" + $head + " -->", "Fallback bug",
+        "<!-- superplane-reviewer:v1 finding=roborev-eeeeeeeeeeeeeeeeeeeeeeee priority=P1 head=" + $head + " -->", "Manual fallback"] | join("\n"))}' ;;
+  "api -X")
+    [[ "$3" == PUT && "$4" == repos/acme/app/pulls/7/reviews/100 ]]
+    jq --arg head "$REVIEW_SHA" '. + {node_id:"PRR_1",state:"COMMENTED",commit_id:$head}' > "$SUPERPLANE_TASK_DIR/review.json"
+    cat "$SUPERPLANE_TASK_DIR/review.json" ;;
   "api graphql")
     args="$*"
-    if [[ "$args" == *resolveReviewThread* ]]; then
-      printf '%s\n' "$4" >> "$SUPERPLANE_TASK_DIR/mutations"
-      [[ "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]
-      jq -n --arg id "${4#id=}" '{data:{resolveReviewThread:{thread:{id:$id,isResolved:true}}}}'
+    if [[ "$args" == *'reviews(first:'* ]]; then
+      count=0
+      case "$SCENARIO" in
+        third) count=2 ;;
+        limit) count=3 ;;
+        concurrent) if [[ -f "$SUPERPLANE_TASK_DIR/review-findings" ]]; then count=3; fi ;;
+      esac
+      gh api repos/acme/app/pulls/7/reviews/100 | jq --argjson count "$count" '
+        . as $review | [{data:{repository:{pullRequest:{reviews:{nodes:[
+          {id:"PRR_1",viewerDidAuthor:true,state:"COMMENTED",body:$review.body,commit:{oid:$review.commit_id}},
+          (range($count) | {viewerDidAuthor:true,body:("<!-- superplane-reviewer:v1 fixed=" + (tostring * 64) + " -->")})]}}}}}]'
     elif [[ "$args" == *--paginate* ]]; then
       fixed_outdated=false
       if [[ "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]; then fixed_outdated=true; fi
-      { thread fixed true false "$fixed_outdated" true;
+      { thread fixed true false "$fixed_outdated" true; thread manual true false false true;
         if [[ "$SCENARIO" == partial ]]; then thread unfixed true false false true; fi
         thread resolved true true false true; thread outdated true false true true;
         thread earlier true false false true; thread human false false false true; thread other true false false true; } |
-        jq -s '{data:{review:{viewerDidAuthor:true}, repository:{pullRequest:{reviewThreads:{nodes:.}}}}}'
+        jq -s '[{data:{repository:{pullRequest:{closingIssuesReferences:{nodes:[{body:"Issue scope"}]},reviewThreads:{nodes:.}}}}}]'
     else
       thread "${4#id=}" true false true true | jq '{data:{node:.}}'
     fi ;;
@@ -204,7 +218,7 @@ esac
 			"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 			"REPO=acme/app", "PR_NUMBER=7", "PR_HEAD=feedback", "GITHUB_TOKEN=test", "SUPERPLANE_TASK_DIR=" + dir,
 			"REVIEW_ID=100", "REVIEW_BATCH=" + batch, "REVIEW_SHA=" + head, "REMOTE=" + remote, "SCENARIO=" + scenario,
-			"SUPERPLANE_RESULT_FILE=" + resultFile,
+			"SUPERPLANE_RESULT_FILE=" + resultFile, "REVIEW_PLAN=Approved scope",
 		}
 		output, err := cmd.CombinedOutput()
 		t.Log(string(output))
@@ -220,7 +234,12 @@ esac
 	input, err := os.ReadFile(filepath.Join(dir, "review-findings"))
 	require.NoError(t, err)
 	require.Contains(t, string(input), "review root fixed")
-	require.Contains(t, string(input), "roborev-aaaaaaaaaaaaaaaaaaaaaaaa")
+	require.Contains(t, string(input), "Fallback bug")
+	require.Contains(t, string(input), "Approved scope")
+	require.Contains(t, string(input), "PR scope")
+	require.Contains(t, string(input), "Issue scope")
+	require.NotContains(t, string(input), "Manual fallback")
+	require.NotContains(t, string(input), "review root manual")
 	require.NotContains(t, string(input), "review root earlier")
 	require.NotContains(t, string(input), "review root human")
 	require.NotContains(t, string(input), "review root other")
@@ -243,8 +262,17 @@ esac
 		contents := "fixed\n"
 		if scenario == "partial" {
 			contents += "still broken\n"
+			require.NoError(t, os.WriteFile(filepath.Join(work, "reader_test.go"), []byte("func TestReader(t *testing.T) {}\n"), 0o644))
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(contents), 0o644))
+	}
+	switch scenario {
+	case "migration", "unrelated", "api":
+		file := map[string]string{"migration": "db/migrations/new.up.sql", "unrelated": "other.go", "api": "protos/service.proto"}[scenario]
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(work, file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(work, file), []byte("change"), 0o644))
+	case "flag":
+		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(`RootCmd.PersistentFlags().String("credential-id", "", "")`), 0o644))
 	}
 	if scenario == "stale" {
 		require.NoError(t, os.WriteFile(filepath.Join(work, "review-ready"), nil, 0o644))
@@ -253,12 +281,16 @@ esac
 	if scenario == "retry" {
 		require.Error(t, run("Commit and Push", scenario), "a repeated run must stop at the superseded review head")
 	}
+	saved, _ := os.ReadFile(filepath.Join(dir, "review.json"))
 	if pushes {
+		require.Contains(t, string(saved), "fixed="+batch)
 		require.Equal(t, "1", strings.TrimSpace(runGit(t, remote, "rev-list", "--count", head+"..refs/heads/feedback")))
 		message := runGit(t, remote, "log", "-1", "--format=%B", "refs/heads/feedback")
 		require.Contains(t, message, "SuperPlane-Review-Batch: "+batch)
 		require.Contains(t, message, "Signed-off-by:")
 	} else {
+		require.NotContains(t, string(saved), "fixed="+batch)
+		require.NotContains(t, string(saved), "pending="+batch)
 		require.Equal(t, head, strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
 	}
 	require.NoFileExists(t, filepath.Join(dir, "mutations"))
@@ -276,6 +308,11 @@ esac
 	published, err := os.ReadFile(filepath.Join(dir, "published"))
 	require.NoError(t, err)
 	require.Contains(t, string(published), "Fixed one finding. The other needs review.")
+	if scenario == "third" {
+		require.Equal(t, 1, strings.Count(string(published), "@superplaneagent"))
+	} else {
+		require.NotContains(t, string(published), "@superplaneagent")
+	}
 	if scenario == "partial" {
 		require.Contains(t, string(published), "[roborev-0123456789abcdef01234567](https://github.com/acme/app/pull/7#fixed)")
 		require.Contains(t, string(published), "[roborev-abcdef0123456789abcdef02](https://github.com/acme/app/pull/7#unfixed)")
