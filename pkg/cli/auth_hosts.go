@@ -118,6 +118,27 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 	return ConfigContext{URL: DefaultAPIURL}, false, nil
 }
 
+func savedInlineTokenForOrganization(active ConfigContext, org string) (ConfigContext, error) {
+	if active.credentialType() != apiTokenCredential || active.CredentialID != "" {
+		return active, nil
+	}
+	var selected ConfigContext
+	for _, account := range GetContexts() {
+		if account.CredentialID != "" || account.credentialType() != apiTokenCredential ||
+			!compatibleHosts(active.URL, account.URL) || !strings.EqualFold(account.OrganizationID, org) {
+			continue
+		}
+		if selected.URL != "" {
+			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization ID %q on the selected installation", org)
+		}
+		selected = account
+	}
+	if selected.URL == "" {
+		return active, nil
+	}
+	return selected, nil
+}
+
 func savedAccountForHost(host string) (ConfigContext, bool) {
 	current, hasCurrent := GetCurrentContext()
 	if host == "" {

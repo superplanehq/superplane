@@ -339,8 +339,10 @@ func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
 	selected := ConfigContext{URL: server.URL + "/stage", CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+	bob := ConfigContext{URL: selected.URL, Email: "bob@example.com", CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
 	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
-	require.NoError(t, SaveContexts([]ConfigContext{selected}))
+	require.NoError(t, writeCredentialFile(bob.CredentialID, cliauth.CredentialPrefix+strings.Repeat("y", 43)))
+	require.NoError(t, SaveContexts([]ConfigContext{bob, selected}))
 	production, err := UpsertContext(ConfigContext{URL: "https://production.example.test", APIToken: "test-token", OrganizationID: uuid.NewString()})
 	require.NoError(t, err)
 
@@ -351,17 +353,24 @@ func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
 	t.Cleanup(func() { logout.SetErr(nil) })
 	args := []string{"auth", "logout", "--hostname", strings.TrimPrefix(server.URL, "http://"), "--config", customConfig}
 	_, err = executeOrganizationCLI(t, args...)
-	require.ErrorContains(t, err, "superplane auth logout --local --hostname '"+selected.URL+"' --config '"+cfgFile+` with '"'"'quotes'"'"'.yaml'`)
-	require.Len(t, GetContexts(), 2)
+	require.ErrorContains(t, err, "superplane auth logout --local --hostname '"+selected.URL+"' --credential-id '"+selected.CredentialID+"' --config '"+cfgFile+` with '"'"'quotes'"'"'.yaml'`)
+	require.Len(t, GetContexts(), 3)
 	_, err = selected.loadCredential()
 	require.NoError(t, err)
 
-	_, err = executeOrganizationCLI(t, "auth", "logout", "--local", "--hostname", selected.URL, "--config", customConfig)
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", selected.URL, "--user", "bob", "--config", customConfig)
+	require.NoError(t, err)
+	retry := []string{"auth", "logout", "--local", "--hostname", selected.URL, "--credential-id", selected.CredentialID, "--config", customConfig}
+	_, err = executeOrganizationCLI(t, retry...)
 	require.NoError(t, err)
 	require.Contains(t, warnings.String(), "may still be active")
-	require.Equal(t, []ConfigContext{production}, GetContexts())
 	_, err = selected.loadCredential()
 	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = executeOrganizationCLI(t, retry...)
+	require.ErrorContains(t, err, "no saved sign-in matches")
+	require.Equal(t, []ConfigContext{bob, production}, GetContexts())
+	_, err = bob.loadCredential()
+	require.NoError(t, err)
 }
 
 func cliSessionServer(t *testing.T, accountID, memberID, orgID string, headers chan<- string) *httptest.Server {

@@ -3,6 +3,7 @@ package runs
 import (
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -34,8 +35,19 @@ func ListUsesWorkspaceFlags(cmd *cobra.Command) bool {
 	return hasAnyFlag(cmd, listWorkspaceFlags...)
 }
 
+// ListUsesWorkspace reports whether the list command will read workspace history.
+func ListUsesWorkspace(ctx core.CommandContext, automation *string) bool {
+	if ctx.Workspace != "" || ListUsesWorkspaceFlags(ctx.Cmd) {
+		return true
+	}
+	if automation != nil && strings.TrimSpace(*automation) != "" {
+		return false
+	}
+	return ctx.Config == nil || strings.TrimSpace(ctx.Config.GetActiveApp()) == ""
+}
+
 func (c *ListRunsCommand) Execute(ctx core.CommandContext) error {
-	if useWorkspace(ctx, c.AppID, listWorkspaceFlags...) {
+	if ListUsesWorkspace(ctx, c.AppID) {
 		return c.listWorkspace(ctx)
 	}
 	appID, err := core.ResolveAppID(ctx, *c.AppID)

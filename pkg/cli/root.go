@@ -86,13 +86,11 @@ func validateTargetFlags(cmd *cobra.Command) error {
 	var unsupported []string
 	switch path {
 	case "superplane oidc verify":
-		if flagTarget(core.CommandContext{Cmd: cmd}, "url") != "" {
-			if cmd.Flags().Changed("org") {
-				return fmt.Errorf("--org does not apply with --url; use --claim org_id=ID to verify the organization")
-			}
-			if cmd.Flags().Changed("credential-id") {
-				return fmt.Errorf("--credential-id does not apply with --url")
-			}
+		if cmd.Flags().Changed("org") {
+			return fmt.Errorf("--org does not apply to oidc verify; use --claim org_id=ID to verify the organization")
+		}
+		if flagTarget(core.CommandContext{Cmd: cmd}, "url") != "" && cmd.Flags().Changed("credential-id") {
+			return fmt.Errorf("--credential-id does not apply with --url")
 		}
 	case "superplane auth login", "superplane auth logout", "superplane auth status", "superplane auth switch",
 		"superplane context", "superplane organizations list":
@@ -111,6 +109,12 @@ func validateTargetFlags(cmd *cobra.Command) error {
 func validateCredentialSelection(cmd *cobra.Command) error {
 	if flagTarget(core.CommandContext{Cmd: cmd}, "credential-id") == "" {
 		return fmt.Errorf("pass a saved credential ID with --credential-id")
+	}
+	if cmd.CommandPath() == "superplane auth logout" {
+		if local, _ := cmd.Flags().GetBool("local"); !local {
+			return fmt.Errorf("--credential-id requires --local for auth logout")
+		}
+		return nil
 	}
 	if cmd.Parent() != nil && cmd.Parent().Name() == "auth" {
 		return fmt.Errorf("--credential-id does not apply to auth commands")
@@ -201,7 +205,14 @@ func oidcBindOptions() core.BindOptions {
 			// Discovery against an explicit URL does not need a saved sign-in.
 			return nil
 		}
-		return configureOrganizationTarget(ctx)
+		selected, _, err := credentialForTarget(commandHost(*ctx), flagTarget(*ctx, "credential-id"))
+		if err != nil {
+			return err
+		}
+		if selected.CredentialID != "" || selected.APIToken != "" {
+			ctx.Config = NewCurrentContext(selected)
+		}
+		return nil
 	}
 	return options
 }
