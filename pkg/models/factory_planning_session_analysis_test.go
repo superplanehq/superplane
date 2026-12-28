@@ -335,7 +335,7 @@ func TestAnalysisConversationWindowKeepsRecentMessagesWithHeadroom(t *testing.T)
 		analysisMessageContextCharacters(messages[2]) +
 		analysisMessageContextCharacters(messages[3]) + 1
 
-	window := analysisConversationWindow(messages, hardLimit)
+	window := analysisConversationWindow(messages, hardLimit, nil)
 
 	require.NotEmpty(t, window.Messages)
 	assert.Equal(t, messages[len(messages)-len(window.Messages):], window.Messages)
@@ -349,7 +349,7 @@ func TestAnalysisConversationWindowKeepsAllStoredMessagesWhenTheyFit(t *testing.
 		{Role: PlanningSessionMessageRoleAgent, Text: "second"},
 	}
 
-	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages))
+	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages), nil)
 
 	assert.Equal(t, messages, window.Messages)
 	assert.Zero(t, window.Omitted)
@@ -359,12 +359,34 @@ func TestAnalysisConversationWindowTruncatesOnlyTheRewindCopyOfAnOversizedLatest
 	message := PlanningSessionMessage{Role: PlanningSessionMessageRoleUser, Text: strings.Repeat("context ", 100)}
 	messages := []PlanningSessionMessage{message}
 
-	window := analysisConversationWindow(messages, 120)
+	window := analysisConversationWindow(messages, 120, nil)
 
 	require.Len(t, window.Messages, 1)
 	assert.Contains(t, window.Messages[0].Text, analysisRewindTruncationMarker)
 	assert.Equal(t, message.Text, messages[0].Text)
 	assert.LessOrEqual(t, analysisMessagesContextCharacters(window.Messages), 120)
+}
+
+func TestAnalysisContinuationTextKeepsSelectedTurnWhenLaterReplyFillsWindow(t *testing.T) {
+	turnID := uuid.New()
+	const selected = "Focus on the refund handler."
+	const queued = "Then check the invoice handler."
+	previousReply := strings.Repeat("Earlier reply. ", analysisRewindMessageCharacterLimit/10)
+	session := &FactoryPlanningSession{
+		TurnMessageID: &turnID,
+		Messages: []PlanningSessionMessage{
+			{ID: turnID, Role: PlanningSessionMessageRoleUser, Text: selected, Delivered: true},
+			{Role: PlanningSessionMessageRoleAgent, Text: previousReply, Delivered: true},
+			{ID: uuid.New(), Role: PlanningSessionMessageRoleUser, Text: queued},
+		},
+	}
+
+	rewind, err := AnalysisContinuationText(nil, session)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(rewind, selected))
+	assert.Contains(t, rewind, "Earlier reply.")
+	assert.NotContains(t, rewind, strings.TrimSpace(previousReply))
+	assert.NotContains(t, rewind, queued)
 }
 
 func TestAnalysisContinuationTextBoundsRewindWithoutDeletingHistory(t *testing.T) {
@@ -402,7 +424,7 @@ func TestAnalysisContinuationTextBoundsRewindWithoutDeletingHistory(t *testing.T
 	require.NoError(t, err)
 	assert.NotContains(t, rewind, "message-00")
 	assert.Contains(t, rewind, "message-29")
-	assert.Contains(t, rewind, "older messages are not in this rewind")
+	assert.Contains(t, rewind, "messages are not in this rewind")
 
 	historyAfterRewind, err := ListPlanningSessionMessages(db, session.ID)
 	require.NoError(t, err)
@@ -543,7 +565,7 @@ func TestAnalysisConversationWindowSkipsPlanBanners(t *testing.T) {
 		{Role: PlanningSessionMessageRoleAgent, Text: "I updated the plan."},
 	}
 
-	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages))
+	window := analysisConversationWindow(messages, analysisMessagesContextCharacters(messages), nil)
 
 	assert.Equal(t, []PlanningSessionMessage{messages[0], messages[2]}, window.Messages)
 	assert.Zero(t, window.Omitted)
