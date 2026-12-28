@@ -119,9 +119,6 @@ func run() error {
 		"maximum unacknowledged log bytes on disk",
 	)
 	flag.Parse()
-	if flag.NArg() != 0 {
-		return fmt.Errorf("unexpected positional arguments")
-	}
 
 	if strings.TrimSpace(*apiURL) == "" {
 		return fmt.Errorf("--url or RUNNER_API_URL is required")

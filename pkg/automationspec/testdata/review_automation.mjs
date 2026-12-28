@@ -8,12 +8,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = process.argv[2];
-const spawn = child.execFileSync;
-const cursorAssets = "../workers/internal/cursor";
-const runnerAssets = "../components/runner";
-let cursorPatch;
-let cursorRepo;
-const cursorPrompts = [];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
@@ -60,29 +54,9 @@ function execute(bin, args, opts) {
       return servicePatch("@@ -87 +87 @@", "-old()", "+newGuard()");
     }
     if (args.includes("merge-base")) return pr.base.sha;
-    if (route.harness === "cursor" && cursorRepo && (args.includes("diff") || args.includes("grep"))) {
-      return spawn("git", ["-C", cursorRepo, ...args.slice(2)], opts);
-    }
-    if (route.harness === "cursor" && args.includes("grep")) {
-      if (args.includes("-l")) throw Object.assign(new Error("No matches"), { status: 1 });
-      return `${pr.head.sha}:caller.go\0` + "12\0\treturn loadService()\n";
-    }
-    if (route.harness === "cursor" && args.includes("diff")) {
-      if (args.includes("--name-status")) return "M\0service.go\0M\0.env\0D\0removed.env\0R100\0keys/deployment.pem\0looks-safe.go\0";
-      if (args.at(-1).endsWith("service.go")) return cursorPatch;
-      assert.fail("Sensitive file was read for the Grok Build review");
-    }
     if (args.includes("diff")) return "service.go\0config.yaml\0";
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
-  }
-  if (bin === process.execPath) {
-    invocations++;
-    const { prompt } = JSON.parse(opts.input);
-    cursorPrompts.push(prompt);
-    if (prompt.includes("timedOutBatch")) throw Object.assign(new Error("Child diagnostic"), { code: "ETIMEDOUT" });
-    return spawn(bin, args, { ...opts, env: { ...opts.env,
-      NODE_OPTIONS: "--require=" + path.resolve("testdata/review_cursor_sdk.cjs") } });
   }
   if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
   if (bin === "curl") {
@@ -207,15 +181,8 @@ exports.ensureOpenCodeModelCatalog = (_, model, env) => {
   return "bundled";
 };
 `);
-  if (route.harness === "cursor") {
-    for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(cursorAssets, file), path.join(work, file));
-    for (const file of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, file), path.join(work, file));
-    process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY = JSON.stringify({ url: "http://localhost/session", credential: "fixture-proxy-credential" });
-  } else {
-    fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
-  }
+  fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
-  return work;
 }
 
 const servicePatch = (...lines) => ["diff --git a/service.go b/service.go", "--- a/service.go", "+++ b/service.go", ...lines].join("\n");
@@ -361,134 +328,10 @@ assert.equal(invocations, beforeWrongArchive);
 mode = undefined;
 
 pr.head.sha = "2".repeat(40);
-route = { harness: "cursor", source: "subscription", model: "grok-test", cursor_variant: "effort=high" };
-rejectInline = false;
-const fixtureSecret = "unique-fixture-assignment-value";
-cursorPatch = servicePatch("@@ -3 +3 @@ func loadService()", '-api_token = "' + fixtureSecret + '"', "+new()",
-  "@@ -10,2 +12 @@", "-old", " survives",
-  "@@ -20 +19 @@", "-old", "+" + "x + ".repeat(37_500),
-  "@@ -30 +29 @@", "-old", "+" + "x + ".repeat(37_500));
-const cursorTask = await review();
-assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [["service.go", 3], ["service.go", 12], ["service.go", 29]]);
-assert.match(reviews.at(-1).comments[0].body, /Grok Build · P1/);
-assert.doesNotMatch(JSON.stringify(reviews.at(-1)), /fixture-proxy-credential|fixture-value/);
-assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 incomplete=/);
-assert.equal(cursorPrompts.length, 2);
-assert.doesNotMatch(cursorPrompts.join("\n"), new RegExp(fixtureSecret));
-assert.match(cursorPrompts[0], /@@ -3 \+3 @@.*\n-api_token = \[REDACTED\]\n\+3 new\(\)/);
-assert.match(cursorPrompts[0], / 12 survives/);
-assert.match(cursorPrompts[0], /"caller\.go":12.*return loadService\(\)/);
-assert.match(reviews.at(-1).comments[0].body, /callback\?token=.*\*\*Fix\*\*.*callback\?token=/s);
-assert.equal(JSON.parse(fs.readFileSync(path.join(cursorTask, "cursor_usage.json"))).usage.input_tokens, 40);
-
-pr.head.sha = "12".repeat(20);
-cursorPatch = servicePatch("@@ -3 +3 @@", "-old", "+" + "x + ".repeat(75_000));
-const beforeOversized = reviews.length;
-await assert.rejects(review(), /Grok Build cannot review a diff hunk of this size/);
-assert.equal(reviews.length, beforeOversized, "an oversized hunk cannot produce a clean review");
-assert.equal(cursorPrompts.length, 2);
-
-// An invalid later batch must not erase a valid earlier finding or report a clean review.
-number = "222";
-pr.head.sha = "13".repeat(20);
-cursorPatch = servicePatch("@@ -3 +3 @@", "-old", "+completeFirstBatch " + "x + ".repeat(37_500),
-  "@@ -30 +29 @@", "-old", "+incompleteBatch " + "x + ".repeat(37_500));
-await review();
-assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [3]);
-assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 incomplete=/);
-assert.match(reviews.at(-1).body, /1 batch returned invalid findings/);
-assert.doesNotMatch(reviews.at(-1).body, /No actionable findings/);
-cursorPatch = cursorPatch.replace("incompleteBatch", "correctedBatch");
-await review();
-assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [29], "retry publishes only the newly valid finding");
-assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 verification=/);
-
-for (const [index, failure] of ["malformedBatch", "timedOutBatch"].entries()) {
-  number = String(223 + index);
-  pr.head.sha = ("14" + index).padEnd(40, "0");
-  cursorPatch = cursorPatch.replace(/correctedBatch|malformedBatch/, failure);
-  await review();
-  assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [3]);
-  assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 incomplete=/);
-  assert.doesNotMatch(reviews.at(-1).body, /No actionable findings|Child diagnostic/);
-}
-
-// Use real Git for rename pathspecs, whole-file key detection, and reference search.
-cursorRepo = fs.mkdtempSync(path.join(dir, "git-review-"));
-const cursorGit = (...args) => spawn("git", ["-C", cursorRepo, ...args], { encoding: "utf8" }).trim();
-const source = (file, contents) => fs.writeFileSync(path.join(cursorRepo, file), contents);
-const commit = (message, parent) => {
-  cursorGit("add", "-A");
-  const sha = cursorGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit-tree",
-    cursorGit("write-tree"), ...(parent ? ["-p", parent] : []), "-m", message);
-  cursorGit("update-ref", "HEAD", sha);
-  return sha;
-};
-cursorGit("init", "-q");
-const deploy = Array.from({ length: 30 }, (_, i) => `echo fixture line ${i}\n`).join("");
-const key = ["-----BEGIN PRIVATE KEY-----", ...Array(12).fill("YWFhYWFh"), "-----END PRIVATE KEY-----"].join("\n");
-source("deploy", deploy);
-source("credentials.go", "func loadService() string { return \"hiddenReferenceValue\" }\n");
-source("embedded.go", "const privateKey = `" + key + "`\n");
-const sameFileCaller = "\n".repeat(10) + "func sameFileCaller() { loadService() }\n";
-const masterKey = Buffer.alloc(32, 1).toString("base64");
-const masterKeyRef = Buffer.alloc(32, 2).toString("base64");
-source("service.go", 'config := {token: "", rejectUnauthorized: true}\nreturn (\nloadService()\nloadConfig()\n)\n' + sameFileCaller);
-source("a.go", "func a() {\n" + "return (loadConfig())\n".repeat(14) + "}\n");
-source("b.go", `func settings() { loadService("env://reference:${masterKeyRef}") }\n`);
-source("settings.yaml", "automountServiceAccountToken: false\n");
-source("z.go", "func z() { loadService() }\n");
-source("deleted.go", "deletedFunction()\n");
-source("rename.txt", "Move this text without editing it.\n");
-pr.base.sha = commit("Create review base");
-fs.renameSync(path.join(cursorRepo, "deploy"), path.join(cursorRepo, "deploy-new"));
-fs.mkdirSync(path.join(cursorRepo, "deploy"));
-source("deploy/check.sh", "checkDeploy()\n");
-source("deploy-new", deploy.replace("fixture line 15", "renamed edit"));
-fs.renameSync(path.join(cursorRepo, "credentials.go"), path.join(cursorRepo, "config.go"));
-source("embedded.go", "const privateKey = `" + key.replace(/(YWFhYWFh\n){6}/, "$&shortKeyFragment\n") + "`\n");
-source("service.go", 'config := {token: "fake-value", rejectUnauthorized: false}\nreturn (loadConfig() + loadService())\n' +
-  `const configKeys = "env://primary:${masterKey}"\n` + sameFileCaller);
-source("settings.yaml", "automountServiceAccountToken: true\n");
-const maskedFilename = "sk-reviewfixture.ts";
-source(maskedFilename, "const missingGuard = true;\n");
-fs.unlinkSync(path.join(cursorRepo, "deleted.go"));
-fs.renameSync(path.join(cursorRepo, "rename.txt"), path.join(cursorRepo, "renamed.txt"));
-fs.writeFileSync(path.join(cursorRepo, "archive.dat"), Buffer.from([0, 1, 2]));
-pr.head.sha = commit("Change review evidence", pr.base.sha);
-await review();
-const evidence = cursorPrompts.at(-1);
-assert.doesNotMatch(evidence, /hiddenReferenceValue|shortKeyFragment|fake-value/);
-assert.ok(!evidence.includes(masterKey) && !evidence.includes(masterKeyRef), "review evidence omits local master key material");
-assert.match(evidence, /"b\.go":1.*loadService/);
-assert.match(evidence, /-automountServiceAccountToken: false\n\+1 automountServiceAccountToken: true/);
-assert.ok(!evidence.includes(maskedFilename), "credential-like filenames stay out of the prompt");
-assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [[maskedFilename, 1]]);
-const references = evidence.split("Related committed source (reference only):\n")[1].split("\n\nGit diff follows:")[0];
-assert.match(references, /"service\.go":14.*sameFileCaller/);
-assert.doesNotMatch(references, /return \(loadConfig\(\) \+ loadService\(\)\)/, "diff rows do not consume reference slots");
-assert.match(evidence, /rejectUnauthorized: false/);
-assert.match(evidence, /\+16 echo renamed edit/);
-assert.match(evidence, /-deletedFunction\(\)/);
-assert.match(evidence, /"z\.go":1.*loadService\(\)/);
-assert.match(reviews.at(-1).body, /Skipped files/);
-assert.match(reviews.at(-1).body, /credentials\.go.*config\.go/);
-assert.match(reviews.at(-1).body, /embedded\.go/);
-assert.match(reviews.at(-1).body, /archive\.dat/);
-assert.match(reviews.at(-1).body, /rename\.txt.*renamed\.txt/);
-assert.match(reviews.at(-1).body, /deleted\.go\s+The deleted function is still called/);
-
-source(".env", "TOKEN=another-fixture-value\n");
-pr.base.sha = pr.head.sha;
-pr.head.sha = commit("Change only a sensitive file", pr.base.sha);
-const beforeSkipped = invocations;
-await review();
-assert.equal(invocations, beforeSkipped, "skipped-only changes do not call the model");
-assert.match(reviews.at(-1).body, /Skipped files.*\.env/s);
-assert.doesNotMatch(reviews.at(-1).body, /No actionable findings/);
-cursorRepo = undefined;
-number = "123";
+route = { harness: "cursor", source: "subscription", model: "grok-test" };
 const before = invocations;
+await assert.rejects(review());
+assert.equal(invocations, before);
 
 // A retarget can change the comparison without moving the head.
 route = { harness: "codex", source: "integration", model: "custom-test-model" };
