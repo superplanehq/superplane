@@ -19,7 +19,7 @@ import (
 func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (result string, resultErr error) {
 	defer func() {
 		if resultErr == nil {
-			result, resultErr = automations.NormalizeModelSelection(result)
+			result, resultErr = automations.NormalizeModelSelection(result, factory.SubscriptionProvider())
 		}
 	}()
 	var document *automationspec.Document

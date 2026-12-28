@@ -68,6 +68,11 @@ func CreateWorkOrder(ctx context.Context, organizationID string, req *pb.CreateW
 		if err := order.SetRefinementModel(tx, strings.TrimSpace(req.GetModel())); err != nil {
 			return err
 		}
+		if len(req.GetLabels()) > 0 {
+			if _, err := order.UpdateLabels(tx, req.GetLabels(), nil, models.TaskLabelActor{UserID: createdByID}); err != nil {
+				return err
+			}
+		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
 			ctx,
 			tx,

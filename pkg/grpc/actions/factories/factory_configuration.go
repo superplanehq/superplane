@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -16,6 +17,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func ExportFactoryConfiguration(ctx context.Context, organizationID string, req *pb.ExportFactoryConfigurationRequest) (*pb.ExportFactoryConfigurationResponse, error) {
@@ -68,11 +70,20 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		if err != nil {
 			return err
 		}
+		if err := validateFirstApplyModelSource(tx, target.factory); err != nil {
+			return err
+		}
 		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
-		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
+		manifest, diagnostic := parseFactoryConfigurationBundleForProvider(req.GetBundle(), target.factory.SubscriptionProvider())
 		if diagnostic == nil {
 			diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
+			if err != nil {
+				return err
+			}
+		}
+		if diagnostic == nil {
+			diagnostic, err = manifest.checkWorkspaceName(tx, target.factory)
 			if err != nil {
 				return err
 			}
@@ -139,6 +150,10 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
+	// Keep the hosted default stable until the first apply commits.
+	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}), application.target.factory); err != nil {
+		return nil, nil, err
+	}
 	manifest, err := application.validatedManifest(ctx, tx, deps)
 	if err != nil {
 		return nil, nil, err
@@ -155,7 +170,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 
 func (application factoryConfigurationApplication) validatedManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*factoryConfigurationManifest, error) {
 	tx = withFactoryAutomationReadInputs(tx, application.target.reads)
-	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
+	manifest, diagnostic := parseFactoryConfigurationBundleForProvider(application.bundle, application.target.factory.SubscriptionProvider())
 	if diagnostic == nil {
 		var err error
 		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, application.target)
@@ -179,7 +194,17 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	if len(response.Changes) == 0 {
 		return response, notifications, nil
 	}
+	diagnostic, err := manifest.checkWorkspaceName(tx, target.factory)
+	if err != nil {
+		return nil, nil, err
+	}
+	if diagnostic != nil {
+		return nil, nil, workspaceNameConflictError(diagnostic)
+	}
 	if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
+		if errors.Is(err, models.ErrFactoryNameAlreadyExists) {
+			return nil, nil, workspaceNameConflictError(manifest.workspaceNameConflict(nil))
+		}
 		return nil, nil, err
 	}
 	firstApply := target.factory.IsAwaitingFirstApply()
@@ -291,7 +316,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
+				if current != nil && !factoryConfigurationBuiltInChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err
@@ -359,6 +384,10 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	}
 	response.Changed = true
 	return response, notifications, nil
+}
+
+func workspaceNameConflictError(diagnostic *pb.FactoryConfigurationDiagnostic) error {
+	return grpcerrors.AlreadyExists(models.ErrFactoryNameAlreadyExists, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
 }
 
 func publishFactoryConfigurationNotifications(notifications []func()) {

@@ -11,6 +11,7 @@ type Approval = {
   account_id: string;
   email: string;
   requested_at: string;
+  renewable?: boolean;
   state: "pending" | "approved" | "denied" | "cancelled" | "redeemed" | "revoked";
 };
 
@@ -85,7 +86,7 @@ function CLIApproval({ requestId }: { requestId: string }) {
 
   const view = decision.data ?? approval.data;
   if (view?.state === "approved" || view?.state === "redeemed") {
-    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." />;
+    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." logoHref="/" />;
   }
   if (isClosedRequest(approval.error) || isClosedRequest(decision.error)) {
     return (
@@ -158,6 +159,12 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           </div>
         </dl>
 
+        {approval.renewable && (
+          <p className="text-sm text-muted-foreground">
+            This CLI sign-in renews automatically. Sign in again after 180 days without renewal.
+          </p>
+        )}
+
         <div className="space-y-2">
           <Label htmlFor="cli-terminal-code" className="text-muted-foreground dark:text-muted-foreground">
             Terminal code
@@ -172,12 +179,6 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
             disabled={isPending}
           />
         </div>
-        <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
-          The terminal can use this account&apos;s current and future organization memberships while the session remains
-          valid. Organization permissions and SSO still apply to each request. You do not need an organization to sign
-          in.
-        </p>
-
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -194,12 +195,7 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button
-            type="submit"
-            className="h-11 flex-1 px-2"
-            aria-describedby="cli-approval-permissions"
-            disabled={!canApprove}
-          >
+          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove}>
             Approve sign-in
           </Button>
         </div>

@@ -301,6 +301,26 @@ describe("scope + filter + search + ordering", () => {
     expect(only).not.toContain("c-1");
   });
 
+  it("matches either task label once and intersects that selection with the owner", () => {
+    const security = { id: "security" };
+    const update = { id: "update" };
+    const tasks = buildWorkOrderListEntries(
+      [
+        { ...others, id: "both", labels: [security, update] },
+        { ...others, id: "one", labels: [update] },
+        { ...others, id: "other", labels: [{ id: "test" }] },
+        { ...meAssigned, labels: [security] },
+      ],
+      factory,
+    );
+    const matched = applyWorkOrderFilters(tasks, {
+      ...EMPTY_WORK_ORDER_FILTERS,
+      taskLabelIds: ["security", "update"],
+      assigneeIds: ["alex"],
+    });
+    expect(matched.map((entry) => entry.id)).toEqual(["both", "one"]);
+  });
+
   it("assignee filter matches people and the unassigned sentinel", () => {
     const byPerson = applyWorkOrderFilters(entries, { ...EMPTY_WORK_ORDER_FILTERS, assigneeIds: ["alex"] });
     expect(byPerson.map((e) => e.id)).toEqual(["o-1"]);

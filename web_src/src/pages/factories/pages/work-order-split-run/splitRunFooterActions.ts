@@ -18,6 +18,8 @@ export interface SplitRunFooterAction {
   emphasis: "primary" | "quiet";
   tooltip?: string;
   disabled?: boolean;
+  /** Blocks Start but leaves the picker enabled so the member can correct the model. */
+  modelIssue?: string;
 }
 
 /** The paused automatic-fixes activity that Continue fixes resumes. */

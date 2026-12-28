@@ -57,18 +57,19 @@ type EnvironmentVariable struct {
 }
 
 type Spec struct {
-	Host             string                `json:"host" mapstructure:"host"`
-	Port             int                   `json:"port" mapstructure:"port"`
-	User             string                `json:"username" mapstructure:"username"`
-	Authentication   AuthSpec              `json:"authentication" mapstructure:"authentication"`
-	CommandSource    string                `json:"commandSource,omitempty" mapstructure:"commandSource"`
-	Commands         string                `json:"commands" mapstructure:"commands"`
-	CommandFile      string                `json:"commandFile,omitempty" mapstructure:"commandFile"`
-	WorkingDirectory string                `json:"workingDirectory,omitempty" mapstructure:"workingDirectory"`
-	Environment      []EnvironmentVariable `json:"environment,omitempty" mapstructure:"environment"`
-	Timeout          int                   `json:"timeout" mapstructure:"timeout"`
-	ConnectionRetry  *ConnectionRetrySpec  `json:"connectionRetry,omitempty" mapstructure:"connectionRetry"`
-	ExecutionRetry   *ExecutionRetrySpec   `json:"executionRetry,omitempty" mapstructure:"executionRetry"`
+	Host               string                `json:"host" mapstructure:"host"`
+	HostKeyFingerprint string                `json:"hostKeyFingerprint" mapstructure:"hostKeyFingerprint"`
+	Port               int                   `json:"port" mapstructure:"port"`
+	User               string                `json:"username" mapstructure:"username"`
+	Authentication     AuthSpec              `json:"authentication" mapstructure:"authentication"`
+	CommandSource      string                `json:"commandSource,omitempty" mapstructure:"commandSource"`
+	Commands           string                `json:"commands" mapstructure:"commands"`
+	CommandFile        string                `json:"commandFile,omitempty" mapstructure:"commandFile"`
+	WorkingDirectory   string                `json:"workingDirectory,omitempty" mapstructure:"workingDirectory"`
+	Environment        []EnvironmentVariable `json:"environment,omitempty" mapstructure:"environment"`
+	Timeout            int                   `json:"timeout" mapstructure:"timeout"`
+	ConnectionRetry    *ConnectionRetrySpec  `json:"connectionRetry,omitempty" mapstructure:"connectionRetry"`
+	ExecutionRetry     *ExecutionRetrySpec   `json:"executionRetry,omitempty" mapstructure:"executionRetry"`
 }
 
 // commandSourceOrDefault returns the command source for the spec. A truly
@@ -88,23 +89,24 @@ func (s Spec) usesRemovedRepositoryCommandFile() bool {
 }
 
 type ExecutionMetadata struct {
-	Result           *CommandResult        `json:"result" mapstructure:"result"`
-	Host             string                `json:"host" mapstructure:"host"`
-	Port             int                   `json:"port" mapstructure:"port"`
-	User             string                `json:"user" mapstructure:"user"`
-	CommandSource    string                `json:"commandSource" mapstructure:"commandSource"`
-	Commands         string                `json:"commands" mapstructure:"commands"`
-	CommandFile      string                `json:"commandFile" mapstructure:"commandFile"`
-	WorkingDirectory string                `json:"workingDirectory" mapstructure:"workingDirectory"`
-	Environment      []EnvironmentVariable `json:"environment" mapstructure:"environment"`
-	Timeout          int                   `json:"timeout" mapstructure:"timeout"`
-	ConnectionRetry  *ConnectionRetrySpec  `json:"connectionRetry" mapstructure:"connectionRetry"`
-	ExecutionRetry   *ExecutionRetrySpec   `json:"executionRetry" mapstructure:"executionRetry"`
-	Attempt          int                   `json:"attempt" mapstructure:"attempt"`
-	ExecutionAttempt int                   `json:"executionAttempt" mapstructure:"executionAttempt"`
-	MaxRetries       int                   `json:"maxRetries" mapstructure:"maxRetries"`
-	IntervalSeconds  int                   `json:"intervalSeconds" mapstructure:"intervalSeconds"`
-	Authentication   AuthSpec              `json:"authentication" mapstructure:"authentication"`
+	Result             *CommandResult        `json:"result" mapstructure:"result"`
+	Host               string                `json:"host" mapstructure:"host"`
+	HostKeyFingerprint string                `json:"hostKeyFingerprint" mapstructure:"hostKeyFingerprint"`
+	Port               int                   `json:"port" mapstructure:"port"`
+	User               string                `json:"user" mapstructure:"user"`
+	CommandSource      string                `json:"commandSource" mapstructure:"commandSource"`
+	Commands           string                `json:"commands" mapstructure:"commands"`
+	CommandFile        string                `json:"commandFile" mapstructure:"commandFile"`
+	WorkingDirectory   string                `json:"workingDirectory" mapstructure:"workingDirectory"`
+	Environment        []EnvironmentVariable `json:"environment" mapstructure:"environment"`
+	Timeout            int                   `json:"timeout" mapstructure:"timeout"`
+	ConnectionRetry    *ConnectionRetrySpec  `json:"connectionRetry" mapstructure:"connectionRetry"`
+	ExecutionRetry     *ExecutionRetrySpec   `json:"executionRetry" mapstructure:"executionRetry"`
+	Attempt            int                   `json:"attempt" mapstructure:"attempt"`
+	ExecutionAttempt   int                   `json:"executionAttempt" mapstructure:"executionAttempt"`
+	MaxRetries         int                   `json:"maxRetries" mapstructure:"maxRetries"`
+	IntervalSeconds    int                   `json:"intervalSeconds" mapstructure:"intervalSeconds"`
+	Authentication     AuthSpec              `json:"authentication" mapstructure:"authentication"`
 }
 
 type ConnectionRetryState struct {
@@ -131,12 +133,23 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 ## Configuration
 
 - **Host**, **Port** (default 22), **Username**: Connection details.
-- **Commands**: One or more commands to run, one per line (supports expressions). Each non-empty line becomes a command joined with &&. The output payload is based on the last command.
+- **Host key fingerprint**: Required OpenSSH ` + "`SHA256:`" + ` fingerprint of the SSH server's host key. This field does not support expressions.
+- **Commands**: One or more commands to run, one per line (supports expressions).
 - **Working directory**: Optional; Changes to this directory before running the command.
 - **Environment variables**: Optional list of key/value pairs available during command execution.
 - **Timeout (seconds)**: How long the command may run (default 60).
 - **Connection retry** (optional): Enable to retry connecting when the host is not reachable yet (e.g. server still booting). Set number of retries and interval between attempts.
 - **Execution retry** (optional): Enable to retry running the command when the exit status is not 0. Set number of retries and interval between attempts.
+
+## Verify the server identity
+
+Use the fingerprint of the host key that SuperPlane negotiates with the server. If the server offers several host keys, a valid fingerprint for a different key does not match.
+
+Get the fingerprint from your server administrator through a trusted channel. If you administer the server, run ` + "`ssh-keygen -E sha256 -lf /path/to/host_key.pub`" + ` on the active host public key from a trusted server console. Copy the complete ` + "`SHA256:`" + ` value into **Host key fingerprint** and save the node.
+
+SuperPlane checks the fingerprint before login for both password and SSH key authentication. If the fingerprint does not match, the run fails without a retry. The error shows the type and fingerprint of the unverified host key that SuperPlane received. Compare both values with the server's active host public keys through a trusted source. Update the node only after you confirm that the key belongs to the intended server.
+
+After an upgrade, existing runs and pending retries without a fingerprint fail before connecting. After an upgrade or host key rotation, confirm the current fingerprint, save it on the node, and start a new run. Pending retries keep the original run's settings.
 
 ## Destination restrictions
 
@@ -172,6 +185,16 @@ func (c *SSHCommand) Configuration() []configuration.Field {
 			Description: "Hostname or IP address of the SSH server. The installation network policy must permit this destination.",
 			Placeholder: "e.g. ssh.example.com",
 			Required:    true,
+		},
+		{
+			Name:        "hostKeyFingerprint",
+			Label:       "Host key fingerprint",
+			Type:        configuration.FieldTypeString,
+			Description: "Get the OpenSSH SHA256: host key fingerprint from your server administrator. SuperPlane checks it before login.",
+			Required:    true,
+			TypeOptions: &configuration.TypeOptions{
+				String: &configuration.StringTypeOptions{AllowExpressions: new(bool)},
+			},
 		},
 		{
 			Name:        "port",
@@ -396,6 +419,11 @@ func (c *SSHCommand) Configuration() []configuration.Field {
 	}
 }
 
+func (c *SSHCommand) ValidateNodeConfiguration(config map[string]any) error {
+	fingerprint, _ := config["hostKeyFingerprint"].(string)
+	return validateHostKeyFingerprint(fingerprint)
+}
+
 func (c *SSHCommand) Setup(ctx core.SetupContext) error {
 	var spec Spec
 	config, ok := ctx.Configuration.(map[string]any)
@@ -413,6 +441,9 @@ func (c *SSHCommand) Setup(ctx core.SetupContext) error {
 		return errors.New("username is required")
 	}
 	if err := validateCommands(spec); err != nil {
+		return err
+	}
+	if err := validateHostKeyFingerprint(spec.HostKeyFingerprint); err != nil {
 		return err
 	}
 	if spec.Port != 0 && (spec.Port < 1 || spec.Port > 65535) {
@@ -488,21 +519,22 @@ func (c *SSHCommand) Execute(ctx core.ExecutionContext) error {
 	}
 
 	metadata := ExecutionMetadata{
-		Host:             spec.Host,
-		Port:             spec.Port,
-		User:             spec.User,
-		CommandSource:    source,
-		Commands:         resolvedCommands,
-		WorkingDirectory: spec.WorkingDirectory,
-		Environment:      spec.Environment,
-		Timeout:          spec.Timeout,
-		ConnectionRetry:  spec.ConnectionRetry,
-		ExecutionRetry:   spec.ExecutionRetry,
-		Attempt:          0,
-		ExecutionAttempt: 0,
-		MaxRetries:       0,
-		IntervalSeconds:  0,
-		Authentication:   spec.Authentication,
+		Host:               spec.Host,
+		HostKeyFingerprint: spec.HostKeyFingerprint,
+		Port:               spec.Port,
+		User:               spec.User,
+		CommandSource:      source,
+		Commands:           resolvedCommands,
+		WorkingDirectory:   spec.WorkingDirectory,
+		Environment:        spec.Environment,
+		Timeout:            spec.Timeout,
+		ConnectionRetry:    spec.ConnectionRetry,
+		ExecutionRetry:     spec.ExecutionRetry,
+		Attempt:            0,
+		ExecutionAttempt:   0,
+		MaxRetries:         0,
+		IntervalSeconds:    0,
+		Authentication:     spec.Authentication,
 	}
 	if spec.ConnectionRetry != nil {
 		metadata.MaxRetries = spec.ConnectionRetry.Retries
@@ -569,6 +601,10 @@ type ExecuteSSHContext struct {
 }
 
 func (c *SSHCommand) executeSSH(ctx ExecuteSSHContext) error {
+	if err := validateHostKeyFingerprint(ctx.execMetadata.HostKeyFingerprint); err != nil {
+		return ctx.stateCtx.Fail("error", err.Error())
+	}
+
 	client, err := c.createClient(ctx.secretsCtx, ctx.execMetadata)
 	if err != nil {
 		return err
@@ -581,6 +617,9 @@ func (c *SSHCommand) executeSSH(ctx ExecuteSSHContext) error {
 		return err
 	}
 	result, err := client.ExecuteScript(command, stdin, time.Duration(ctx.execMetadata.Timeout)*time.Second)
+	if mismatch, ok := errors.AsType[*hostKeyMismatchError](err); ok {
+		return ctx.stateCtx.Fail("error", mismatch.Error()+". Verify the host key with the server administrator before you update the node and start a new run.")
+	}
 	if errors.Is(err, core.ErrDestinationPolicy) {
 		return ctx.stateCtx.Fail("error", err.Error())
 	}
@@ -894,7 +933,7 @@ func (c *SSHCommand) createClientForPassword(secrets core.SecretsContext, metada
 	if err != nil {
 		return nil, fmt.Errorf("cannot get password: %w", err)
 	}
-	return NewClientPassword(metadata.Host, metadata.Port, metadata.User, password), nil
+	return NewClientPassword(metadata.Host, metadata.Port, metadata.User, metadata.HostKeyFingerprint, password), nil
 }
 
 func (c *SSHCommand) createClientSSHKey(secrets core.SecretsContext, metadata ExecutionMetadata) (*Client, error) {
@@ -903,5 +942,5 @@ func (c *SSHCommand) createClientSSHKey(secrets core.SecretsContext, metadata Ex
 		return nil, fmt.Errorf("cannot get private key: %w", err)
 	}
 
-	return NewClientKey(metadata.Host, metadata.Port, metadata.User, privateKey, nil), nil
+	return NewClientKey(metadata.Host, metadata.Port, metadata.User, metadata.HostKeyFingerprint, privateKey, nil), nil
 }

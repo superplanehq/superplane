@@ -24,6 +24,7 @@ import {
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingMissing } from "./slackIntakeScope";
 
 type IntakeSourceSettingsFooterProps = {
   sourceId: LineIntakeSourceId;
@@ -70,10 +71,7 @@ export function IntakeSourceSettingsFooter({
   }
 
   const deleteControls = Boolean(onDelete);
-  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
-  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const slackBindingMissing = sourceId === "slack-mentions" && (!draft.slackIntegrationId || !draft.slackChannelId);
-  const scopeMissing = linearScopeMissing || sentryProjectsMissing || slackBindingMissing;
+  const { scopeMissing, linearScopeMissing, sentryProjectsMissing } = intakeFooterScope(sourceId, draft);
   const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (
@@ -125,6 +123,17 @@ export function IntakeSourceSettingsFooter({
       ) : null}
     </>
   );
+}
+
+function intakeFooterScope(sourceId: LineIntakeSourceId, draft: IntakeSourceSettings) {
+  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
+  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
+  const slackScopeMissing = sourceId === "slack-mentions" && slackBindingMissing(draft.slackBinding);
+  return {
+    scopeMissing: linearScopeMissing || sentryProjectsMissing || slackScopeMissing,
+    linearScopeMissing,
+    sentryProjectsMissing,
+  };
 }
 
 function intakeFooterError(

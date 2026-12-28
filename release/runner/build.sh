@@ -67,6 +67,7 @@ ARCHITECTURES=(amd64 arm64)
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+source "${REPO_ROOT}/release/lib/build-cache.sh"
 
 cd "${REPO_ROOT}"
 require_docker_buildx
@@ -161,7 +162,9 @@ trap - EXIT
 
 source_revision="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
 echo "* Building runner container image"
+release_build_cache_flags runner-local
 docker buildx build \
+  "${build_cache_flags[@]}" \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \

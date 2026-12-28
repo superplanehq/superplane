@@ -97,6 +97,32 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			}
 		}
 	}`)
+	headers := jiraWebhookHeaders(t, testCustomerWebhookSecret)
+	integration := customerWebhookIntegration(Metadata{})
+
+	for _, testCase := range []struct {
+		name    string
+		headers http.Header
+	}{
+		{name: "missing authorization"},
+		{name: "invalid token", headers: http.Header{"Authorization": {"Bearer synthetic-malformed-jwt"}}},
+	} {
+		t.Run("rejects matching comment with "+testCase.name, func(t *testing.T) {
+			events := &contexts.EventContext{}
+			code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+				Body:          body,
+				Events:        events,
+				Metadata:      meta(),
+				Configuration: map[string]any{"events": []string{"created"}},
+				Headers:       testCase.headers,
+				Integration:   integration,
+				Logger:        log.NewEntry(log.New()),
+			})
+			assert.Error(t, err)
+			assert.Equal(t, http.StatusForbidden, code)
+			assert.Zero(t, events.Count())
+		})
+	}
 
 	t.Run("emits a created event for a configured project and action", func(t *testing.T) {
 		events := &contexts.EventContext{}
@@ -105,7 +131,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -129,7 +156,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      metadata,
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -144,7 +172,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"updated"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -159,7 +188,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created", "updated", "deleted"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -174,7 +204,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -195,7 +226,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -213,7 +245,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      metadata,
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -235,7 +268,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -250,7 +284,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "Looking into"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -265,7 +300,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "deploy"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -291,7 +327,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "deploy"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -320,7 +357,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "Alice"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -349,7 +387,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "Hello World"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -379,7 +418,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "^Hello World$"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)
@@ -402,7 +442,8 @@ func Test__OnIssueComment__HandleWebhook(t *testing.T) {
 			Events:        events,
 			Metadata:      meta(),
 			Configuration: map[string]any{"events": []string{"created"}, "contentFilter": "deploy"},
-			Headers:       http.Header{},
+			Headers:       headers,
+			Integration:   integration,
 			Logger:        log.NewEntry(log.New()),
 		})
 		require.NoError(t, err)

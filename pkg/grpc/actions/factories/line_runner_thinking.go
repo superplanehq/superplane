@@ -133,6 +133,9 @@ func validateLineThinkingLevel(tx *gorm.DB, factory *models.Factory, order *mode
 	if level == "" || level == runner.DispatchThinkingDefault {
 		return nil
 	}
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		return invalidArgument("Grok Build uses the default thinking level. Select Default.")
+	}
 	claudeWorkspace := factory.SubscriptionProvider() == models.SubscriptionProviderClaude
 	if !claudeWorkspace && slices.Contains(legacyLineEffortLevels, level) {
 		return nil

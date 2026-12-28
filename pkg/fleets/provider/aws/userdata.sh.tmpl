@@ -51,4 +51,5 @@ RUNNER_API_URL={{shellQuote .RunnerAPIURL}} \
 RUNNER_REGISTRATION_TOKEN={{shellQuote .RegistrationToken}} \
 RUNNER_TAGS={{shellQuote .Tags}} \
 RUNNER_TAGS_FROM_EC2_METADATA=true \
+RUNNER_EC2_TASK_POLICY={{literal .TaskEgress}} \
   "$bundle_dir/install.sh"

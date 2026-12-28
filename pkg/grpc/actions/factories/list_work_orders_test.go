@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -13,6 +14,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
 
 func Test__WorkOrderVisibility_ArchivesStayHiddenAndRejectionsStayVisible(t *testing.T) {
@@ -153,6 +155,48 @@ func Test__ListWorkOrders_KeepsStatesWhenUserIDIsSet(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, resp.Orders, 1)
 	assert.Equal(t, draft.ID.String(), resp.Orders[0].GetId())
+}
+
+func Test__ListWorkOrders_UsesCountSnapshotForAssignees(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Snapshot", "", "SN")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Assign during list", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = factory.CreateWorkOrder(db, "Another task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	// Commit an assignment after the count has read its snapshot.
+	const callback = "test:assign_after_list_count"
+	assigned := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Context != ctx || tx.Statement.Table != "factory_work_orders" || tx.Statement.SQL.String() == "" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*int64); !ok || assigned {
+			return
+		}
+		assigned = true
+		_ = tx.AddError(order.ReplaceAssignees(db, []uuid.UUID{r.User}))
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	unassigned := true
+	req := &pb.ListWorkOrdersRequest{FactoryId: factory.ID.String(), Unassigned: &unassigned, Limit: 1}
+	// The older task is the sole result on this cursor page, so the API must count separately.
+	first, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{FactoryId: factory.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, first.Orders, 2)
+	require.Equal(t, order.ID.String(), first.Orders[1].GetId())
+	req.BeforeId = first.Orders[0].GetId()
+	page, err := ListWorkOrders(ctx, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.True(t, assigned)
+	assert.Equal(t, uint32(2), page.TotalCount)
+	require.Len(t, page.Orders, 1)
+	assert.Empty(t, page.Orders[0].GetAssignees())
 }
 
 func Test__ListWorkOrders_KeepsStatesWhenUserIDAndUnassignedAreSet(t *testing.T) {

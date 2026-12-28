@@ -231,7 +231,7 @@ func (c *SendEmail) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("body is required")
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(ctx.Integration, ctx.DialTCP)
 	if err != nil {
 		return fmt.Errorf("failed to create SMTP client: %w", err)
 	}

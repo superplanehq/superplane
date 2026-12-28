@@ -49,13 +49,13 @@ func (s *CursorCatalogs) refreshAfterLogin(orgID, ownerID uuid.UUID, credential 
 
 func (s *CursorCatalogs) refresh(ctx context.Context, claim func(*gorm.DB) (*models.CursorConnection, bool, error)) (*pb.RefreshCursorModelsResponse, error) {
 	if s.encryptor == nil {
-		return nil, grpcerrors.FailedPrecondition(nil, "Cursor model refresh is unavailable on this API.")
+		return nil, grpcerrors.FailedPrecondition(nil, "Grok Build model refresh is unavailable on this API.")
 	}
 	select {
 	case cursorCatalogSlots <- struct{}{}:
 		defer func() { <-cursorCatalogSlots }()
 	default:
-		return nil, grpcerrors.ResourceExhausted(nil, "Cursor model refresh is busy. Try again later.")
+		return nil, grpcerrors.ResourceExhausted(nil, "Grok Build model refresh is busy. Try again later.")
 	}
 	// Start the local deadline before the 15-second database lease. This keeps
 	// provider work inside the lease even if the API and database clocks differ.
@@ -89,7 +89,7 @@ func (s *CursorCatalogs) refresh(ctx context.Context, claim func(*gorm.DB) (*mod
 	defer cancel()
 	err = c.FinishCatalogRefresh(database.DB(finishCtx), listed, refreshErr)
 	if errors.Is(err, models.ErrCursorRefreshSuperseded) {
-		return nil, grpcerrors.FailedPrecondition(nil, "The Cursor connection changed. Refresh again.")
+		return nil, grpcerrors.FailedPrecondition(nil, "The Grok Build connection changed. Refresh again.")
 	}
 	if err != nil {
 		return nil, cursorConnectionError(err)
@@ -98,7 +98,7 @@ func (s *CursorCatalogs) refresh(ctx context.Context, claim func(*gorm.DB) (*mod
 		return nil, ctx.Err()
 	}
 	if refreshErr != nil {
-		return nil, grpcerrors.UnavailableWithReason("Could not refresh Cursor models. Try again later.", "CURSOR_CATALOG_UNAVAILABLE")
+		return nil, grpcerrors.UnavailableWithReason("Could not refresh Grok Build models. Try again later.", "CURSOR_CATALOG_UNAVAILABLE")
 	}
 	response.Status = "refreshed"
 	if c.CatalogObservedAt != nil {

@@ -71,6 +71,14 @@ type PublicationExecution struct {
 	Output        any
 }
 
+// PublicationStepResult is the persisted outcome of a step in the admitted run.
+type PublicationStepResult struct {
+	Result  string
+	Message string
+	Channel string
+	Output  any
+}
+
 type PublicationOwnerStatus struct {
 	Available bool
 	Removed   bool
@@ -95,6 +103,7 @@ type PublicationStore interface {
 	// AttemptEnded ignores recorded failures while the run still executes.
 	// Later steps in the same attempt can still publish a final result.
 	AttemptEnded(rootEventID uuid.UUID) (bool, error)
+	AttemptStepResult(rootEventID uuid.UUID, nodeID string) (PublicationStepResult, error)
 	OwnerStatus(canvasID uuid.UUID, nodeID string) (PublicationOwnerStatus, error)
 }
 

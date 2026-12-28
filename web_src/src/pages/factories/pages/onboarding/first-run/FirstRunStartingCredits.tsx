@@ -1,7 +1,7 @@
 import { FirstRunPreviewFooter } from "./FirstRunShell";
 import type { FirstRunChrome } from "./firstRunTypes";
 import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ChevronRight, CirclePlus, Gift } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronRight, CirclePlus, Gift, type LucideIcon } from "lucide-react";
 import mark from "@/assets/superplane-mark.svg";
 import wordmark from "@/assets/superplane-wordmark.svg";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,27 @@ export const creditPrimaryButton = "h-12 w-full rounded-md bg-[#eeede9] text-bas
 export const creditQuietButton = "h-11 w-full rounded-md text-[#c7c8c0] hover:bg-white/5 hover:text-white";
 
 type CreditBalance = { signup: number; balance: number; added: number; memberLimit?: number; chrome?: FirstRunChrome };
-function BalancePreview({ signup, balance, added, memberLimit }: CreditBalance) {
+type BillingLayoutProps = {
+  headline: string;
+  description: string;
+  onBack?: () => void;
+  chrome?: FirstRunChrome;
+  children: ReactNode;
+};
+export function FirstRunBillingPreview({
+  label,
+  heading,
+  children,
+  footer,
+}: {
+  label: string;
+  heading: string;
+  children: ReactNode;
+  footer: ReactNode;
+}) {
   return (
     <aside
-      aria-label="Credit balance preview"
+      aria-label={label}
       className="relative isolate flex items-center justify-center overflow-hidden bg-[#bfdbbb] px-6 py-10 text-[#203324] sm:py-14 lg:sticky lg:top-0 lg:h-screen lg:self-start lg:px-12"
     >
       <div
@@ -24,66 +41,96 @@ function BalancePreview({ signup, balance, added, memberLimit }: CreditBalance) 
       <section className="relative w-full max-w-[380px] rounded-xl border border-[#203324]/15 bg-[#f8f9ef] shadow-[0_12px_32px_-18px_#314f36]">
         <div className="px-6 py-6 sm:px-8 sm:py-8">
           <div className="flex items-center justify-between">
-            <h2 className="font-mono text-xs tracking-[0.09em] uppercase">Starting balance</h2>
+            <h2 className="font-mono text-xs tracking-[0.09em] uppercase">{heading}</h2>
             <img src={mark} alt="" className="h-7 w-auto opacity-85" />
           </div>
-          <p aria-live="polite" aria-atomic="true" className="mt-4 flex items-baseline gap-2 sm:mt-9">
-            <span className="text-[54px] leading-none font-medium tracking-[-0.075em] tabular-nums sm:text-[72px]">
-              {money(balance + added)}
-            </span>
-            <span className="font-mono text-xs text-[#556956]">USD</span>
-          </p>
-          <dl className="mt-5 space-y-2 text-sm sm:mt-8">
-            <div className="flex justify-between">
-              <dt>Signup credit</dt>
-              <dd className="tabular-nums">{money(signup)}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt>Additional credits</dt>
-              <dd className="tabular-nums">{money(added)}</dd>
-            </div>
-            {balance !== signup && (
-              <div className="flex justify-between">
-                <dt>Other credit</dt>
-                <dd className="tabular-nums">{money(balance - signup)}</dd>
-              </div>
-            )}
-          </dl>
+          {children}
         </div>
         <div className="relative flex items-center justify-between border-t border-dashed border-[#829682]/65 px-6 py-4 text-sm sm:px-8 sm:py-5">
-          <span>Starting plan</span>
-          <div className="text-right">
-            <strong className="font-medium">Pay-as-you-go</strong>
-            <p className="mt-0.5 text-xs text-[#556956]">{memberLimit != null && `Up to ${memberLimit} members`}</p>
-          </div>
+          {footer}
         </div>
       </section>
     </aside>
   );
 }
 
+function BalancePreview({ signup, balance, added, memberLimit }: CreditBalance) {
+  return (
+    <FirstRunBillingPreview
+      label="Credit balance preview"
+      heading="Starting balance"
+      footer={
+        <>
+          <span>Starting plan</span>
+          <div className="text-right">
+            <strong className="font-medium">Pay-as-you-go</strong>
+            <p className="mt-0.5 text-xs text-[#556956]">{memberLimit != null && `Up to ${memberLimit} members`}</p>
+          </div>
+        </>
+      }
+    >
+      <p aria-live="polite" aria-atomic="true" className="mt-4 flex items-baseline gap-2 sm:mt-9">
+        <span className="text-[54px] leading-none font-medium tracking-[-0.075em] tabular-nums sm:text-[72px]">
+          {money(balance + added)}
+        </span>
+        <span className="font-mono text-xs text-[#556956]">USD</span>
+      </p>
+      <dl className="mt-5 space-y-2 text-sm sm:mt-8">
+        <div className="flex justify-between">
+          <dt>Signup credit</dt>
+          <dd className="tabular-nums">{money(signup)}</dd>
+        </div>
+        <div className="flex justify-between">
+          <dt>Additional credits</dt>
+          <dd className="tabular-nums">{money(added)}</dd>
+        </div>
+        {balance !== signup && (
+          <div className="flex justify-between">
+            <dt>Other credit</dt>
+            <dd className="tabular-nums">{money(balance - signup)}</dd>
+          </div>
+        )}
+      </dl>
+    </FirstRunBillingPreview>
+  );
+}
+
 export function StartingCreditLayout({
+  children,
+  signup,
+  balance,
+  added,
+  memberLimit,
+  ...layout
+}: CreditBalance & BillingLayoutProps) {
+  return (
+    <FirstRunBillingLayout
+      {...layout}
+      preview={<BalancePreview signup={signup} balance={balance} added={added} memberLimit={memberLimit} />}
+    >
+      {children}
+    </FirstRunBillingLayout>
+  );
+}
+
+export function FirstRunBillingLayout({
   headline,
   description,
   onBack,
   children,
   chrome,
-  ...credits
-}: CreditBalance & {
-  headline: string;
-  description: string;
-  onBack?: () => void;
-  children: ReactNode;
-}) {
+  preview,
+  icon: Icon = Gift,
+}: BillingLayoutProps & { preview: ReactNode; icon?: LucideIcon }) {
   return (
-    <main className="grid min-h-screen bg-[#11110e] font-inter text-[#eeede9] lg:grid-cols-[1.05fr_1fr]">
+    <div className="grid min-h-screen bg-[#11110e] font-inter text-[#eeede9] lg:grid-cols-[1.05fr_1fr]">
       <div className="flex flex-col px-6 py-6 sm:px-12 sm:py-9 lg:min-h-screen lg:px-[clamp(3rem,5vw,6rem)]">
         <img src={wordmark} alt="SuperPlane" className="h-[23px] w-auto self-start" />
         <div className="flex-1 py-10 sm:py-16 lg:pt-[clamp(3rem,calc((100dvh-32rem)/2),14rem)]">
           <div className="mx-auto w-full max-w-[480px]">
             {!onBack ? (
               <span className="mb-5 inline-flex size-11 items-center justify-center rounded-xl border border-[#bddcba]/25 bg-[#bddcba]/10 text-[#c5ebc3]">
-                <Gift className="size-5" aria-hidden />
+                <Icon className="size-5" aria-hidden />
               </span>
             ) : (
               <Button
@@ -110,8 +157,8 @@ export function StartingCreditLayout({
           />
         )}
       </div>
-      <BalancePreview {...credits} />
-    </main>
+      {preview}
+    </div>
   );
 }
 
@@ -163,6 +210,7 @@ export function FirstRunStartingCredits({
             variant="ghost"
             className="mt-8 h-auto w-full justify-start gap-3 rounded-lg border border-[#414239] bg-[#1c1d18] p-4 text-left text-[#eeede9] hover:bg-[#262720] hover:text-white"
             onClick={onAdd}
+            disabled={chrome?.busy}
           >
             <CirclePlus className="size-5 text-[#bbd7b7]" aria-hidden />
             <span className="flex flex-1 flex-col items-start gap-0.5">
@@ -174,7 +222,12 @@ export function FirstRunStartingCredits({
             <ChevronRight aria-hidden className="text-[#b0b2a7]" />
           </Button>
         )}
-        <Button data-card-continue className={creditPrimaryButton + " mt-5"} onClick={onContinue}>
+        <Button
+          data-card-continue
+          className={creditPrimaryButton + " mt-5"}
+          onClick={onContinue}
+          disabled={chrome?.busy}
+        >
           {needsCard ? "Continue to card setup" : "Continue setup"}
           <ArrowRight aria-hidden />
         </Button>

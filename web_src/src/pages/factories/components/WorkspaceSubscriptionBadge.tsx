@@ -15,7 +15,7 @@ export function WorkspaceSubscriptionBadge({
   const name = subscriptionName[provider];
 
   return (
-    <WorkspaceStatusBadge icon={provider === "claude" ? "claude" : "openai"} label={`${name} subscription`}>
+    <WorkspaceStatusBadge icon={provider === "codex" ? "openai" : provider} label={`${name} subscription`}>
       <p className="text-muted-foreground">This workspace uses {name} subscriptions to run models.</p>
       <Link href={modelsUrl} className={workspaceStatusLinkClassName}>
         Open Models

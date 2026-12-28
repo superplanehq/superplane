@@ -10,6 +10,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+const MaxRequestBytes = 8 << 20
+
 // SDK 1.5.3 uses Connect framing for RunSSE. BidiAppend carries a hex
 // AgentClientMessage and a separate BidiRequestId. Accept only this encoding.
 var errFrame = errors.New("unsupported Cursor SDK frame")
@@ -44,7 +46,7 @@ type Selection struct {
 }
 
 // Compare the complete canonical RequestedModel. This rejects duplicate IDs,
-// alternate credentials, unknown options and non-default parameter values.
+// alternate credentials, unknown options and unapproved parameter values.
 func (m Selection) wire() []byte {
 	b := field(1, []byte(m.ID))
 	if m.MaxMode {

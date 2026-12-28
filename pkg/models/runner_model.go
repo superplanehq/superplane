@@ -108,7 +108,7 @@ func (t *RunnerTask) RequireModelPolicyAdmission(tx *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	if IsScriptOnlyRunner(component, configuration) {
+	if component == CursorRunnerComponent || IsScriptOnlyRunner(component, configuration) {
 		return nil
 	}
 	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
@@ -154,6 +154,8 @@ var claudeSubscriptionModelPattern = regexp.MustCompile(`^(default|best|opus|son
 
 func runnerLLMProvider(component string, configuration map[string]any) (string, bool) {
 	switch component {
+	case CursorRunnerComponent:
+		return UsageProviderCursor, true
 	case "runnerClaudeCode":
 		return UsageProviderAnthropic, true
 	case "runnerCodex":

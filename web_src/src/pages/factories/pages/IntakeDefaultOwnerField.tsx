@@ -1,4 +1,4 @@
-import { useClaudeSubscriptionBlock } from "../subscriptions/subscriptionActionContext";
+import { useSubscriptionAccessBlock } from "../subscriptions/subscriptionActionContext";
 import { ClaudeSubscriptionAccessNotice } from "../subscriptions/ClaudeSubscriptionAccessNotice";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import {
@@ -49,7 +49,7 @@ export function IntakeDefaultOwnerField({
   const layout = useOptionalFactoriesLayout();
   const provider = subscriptionProvider ?? workspaceSubscriptionProvider(layout?.factory?.onboarding);
   // The model switch dialog checks access before it offers prospective owners.
-  const accessBlock = useClaudeSubscriptionBlock(required && !prospectiveSubscription ? provider : undefined);
+  const accessBlock = useSubscriptionAccessBlock(required && !prospectiveSubscription ? provider : undefined);
   const labelId = useId();
   const helpId = useId();
   return (
@@ -107,7 +107,7 @@ function BlockedOwnerSelect({
   value: string;
   labelId: string;
   helpId: string;
-  accessBlock: NonNullable<ReturnType<typeof useClaudeSubscriptionBlock>>;
+  accessBlock: NonNullable<ReturnType<typeof useSubscriptionAccessBlock>>;
 }) {
   const { data: users = [] } = useOrganizationUsers(organizationId);
   const owner = buildOrgUserDisplayMap(users).get(value);
@@ -180,13 +180,9 @@ function ConnectedOwnerSelect({
   helpId: string;
   onConnectSubscription?: () => void;
 }) {
-  const eligibility = useFactoryOwnerEligibility(
-    organizationId,
-    factoryId,
-    undefined,
-    prospectiveSubscription,
-    provider,
-  );
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, prospectiveSubscription, {
+    subscriptionProvider: provider,
+  });
   const copy = SUBSCRIPTION_OWNER_COPY[provider];
   const { data: users = [] } = useOrganizationUsers(organizationId);
   const displays = buildOrgUserDisplayMap(users);
@@ -334,6 +330,10 @@ function ConnectSubscriptionPrompt({
 }
 
 const SUBSCRIPTION_OWNER_COPY: Record<SubscriptionProvider, { noMembers: string; reconnect: string }> = {
+  cursor: {
+    noMembers: "No members have Grok Build connected.",
+    reconnect: "This owner must reconnect Grok Build before tasks can run.",
+  },
   codex: {
     noMembers: "No members have ChatGPT connected.",
     reconnect: "This owner must reconnect Codex before tasks can run.",

@@ -176,6 +176,46 @@ func TestRunnerAttachTaskLinksWebhookRunToWaitingTask(t *testing.T) {
 	assert.Equal(t, order.ID, notified[0].ID)
 }
 
+func TestRunnerWorkspaceRunLabelsOnlyTasksItsAutomationCreated(t *testing.T) {
+	server, _, order, _, _ := moveTaskFixture(t)
+	enableRunnerTaskLabels(t, order.OrganizationID)
+	taskToken := manualTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	token := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	other := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	const path = "/api/v1/runner/task/labels"
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"Review","labels":["triage"]}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	draft := decodeRunnerTask(t, rec.Body.Bytes())
+	require.Len(t, draft.Labels, 1)
+	body := `{"task":"` + draft.Key + `","add":["Security"],"remove":["triage"]}`
+	for _, tc := range []struct {
+		token, body string
+		status      int
+	}{
+		{token, `{"add":["Security"]}`, http.StatusBadRequest},
+		{other, body, http.StatusForbidden},
+		{taskToken, body, http.StatusBadRequest},
+		{taskToken, `{}`, http.StatusBadRequest},
+		{taskToken, `{"add":["test"],"remove":["TEST"]}`, http.StatusBadRequest},
+	} {
+		rec = runnerRequest(t, server, http.MethodPatch, tc.token, path, tc.body)
+		require.Equal(t, tc.status, rec.Code, rec.Body.String())
+	}
+	rec = runnerRequest(t, server, http.MethodPatch, token, path, body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	updated := decodeRunnerTask(t, rec.Body.Bytes())
+	require.Equal(t, draft.Key, updated.Key)
+	require.Len(t, updated.Labels, 1)
+	assert.Equal(t, "Security", updated.Labels[0].Name)
+
+	rec = runnerRequest(t, server, http.MethodPatch, token, path, body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"id":"`+draft.ID+`","key":"`+draft.Key+`","labels":[{"id":"`+updated.Labels[0].ID.String()+`","name":"Security"}],"added":[],"removed":[]}`, rec.Body.String())
+	rec = runnerRequest(t, server, http.MethodGet, token, path+"?limit=1&offset=1", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"labels":[{"id":"`+draft.Labels[0].ID.String()+`","name":"triage"}],"total":2}`, rec.Body.String())
+}
+
 func TestRunnerWorkspaceRunArchivesOnlyTasksItsAutomationCreated(t *testing.T) {
 	server, taskToken, order, _, _ := moveTaskFixture(t)
 	db := database.DB(t.Context())

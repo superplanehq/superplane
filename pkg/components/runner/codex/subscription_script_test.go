@@ -267,7 +267,11 @@ if (process.argv[2] === "app-server") {
 } else {
   fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
   fs.writeFileSync(path.join(process.env.CODEX_HOME, "auth.json"), JSON.stringify({ access_token: "access-token-value", refresh_token: "refresh-token-value", id_token: "id-token-value", OPENAI_API_KEY: "sk-live" }));
-  process.stdout.write("\u001b[94mhttps://auth.openai.com/codex/device\u001b[0m\nCODE-1234\n");
+  process.stderr.write("[UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental\n");
+  setTimeout(() => {
+    process.stdout.write("   \u001b[94mhttps://auth.openai.com/codex/device\u001b[0m\n\n");
+    process.stdout.write("2. Enter this one-time code (expires in 15 minutes)\n   \u001b[94mCODE-12345\u001b[0m\n");
+  }, 50);
 }
 `), 0o755))
 
@@ -348,7 +352,7 @@ if (child.OPENAI_API_KEY || child.OPENAI_BASE_URL) {
 	}
 	assert.NotContains(t, string(out), "provider unavailable access-token-value")
 	assert.Equal(t, "https://auth.openai.com/codex/device", progress["verificationUrl"])
-	assert.Equal(t, "CODE-1234", progress["verificationCode"])
+	assert.Equal(t, "CODE-12345", progress["verificationCode"])
 
 	_, err = os.Stat(filepath.Join(taskDir, "codex-home"))
 	assert.True(t, os.IsNotExist(err))

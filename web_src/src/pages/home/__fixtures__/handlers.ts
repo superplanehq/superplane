@@ -1,5 +1,10 @@
 import type { OrganizationsIntegration } from "@/api-client";
-import { FEATURE_CURSOR, FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
+import {
+  FEATURE_CURSOR,
+  FEATURE_FACTORY_EDITOR,
+  FEATURE_FACTORY_METRICS,
+  FEATURE_FACTORY_TASK_LABELS,
+} from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -54,12 +59,13 @@ interface Route {
 
 const STORYBOOK_EXPERIMENTAL_FEATURES = [
   { id: FEATURE_FACTORY_EDITOR, label: "Factory Editor", released: false },
+  { id: FEATURE_FACTORY_METRICS, label: "Workspace metrics", released: false },
+  { id: FEATURE_FACTORY_TASK_LABELS, label: "Task labels", released: false },
   {
     id: "factories",
     label: "Factories",
     description: "Software factories for tasks",
   },
-  { id: "claude_code_byos", label: "Claude Code subscriptions" },
   {
     id: "organization_byok",
     label: "Organization BYOK",
@@ -73,8 +79,8 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
   },
   {
     id: FEATURE_CURSOR,
-    label: "Cursor",
-    description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs",
+    label: "Grok Build",
+    description: "Allow members to run workspace tasks with their own Grok Build subscription",
     released: false,
   },
   {
@@ -90,7 +96,7 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
   {
     id: "superplane_mcp_server",
     label: "MCP Server",
-    description: "Allow Cursor and other MCP clients to connect to workspaces in this organization",
+    description: "Allow Grok Build and other MCP clients to connect to workspaces in this organization",
     released: true,
   },
 ];

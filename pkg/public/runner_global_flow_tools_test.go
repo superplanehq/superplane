@@ -3,6 +3,7 @@ package public
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -134,6 +135,7 @@ func TestRunnerGlobalMergeCheck(t *testing.T) {
 	order, err := factoryModel.CreateWorkOrder(db, "Retry refunds", "Stop double charges.", &r.User, nil, nil)
 	require.NoError(t, err)
 	const nodeID = "assess-risk"
+	const hostedModel = "anthropic/claude-sonnet-4-6"
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: nodeID, Name: "Assess risk", Type: models.NodeTypeComponent}}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", factoryModel.ID).Error)
 	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, nodeID, "default", nil)
@@ -162,7 +164,7 @@ func TestRunnerGlobalMergeCheck(t *testing.T) {
 			{"Claude Code", &claude.RunClaudeCode{}, "sonnet"},
 			{"Codex", &codex.RunCodex{}, "gpt-5"},
 			{"OpenRouter", &openrouter.RunOpenRouter{}, "anthropic/claude-sonnet-4-6"},
-			{"SuperPlane", &superplane.RunSuperPlane{}, "anthropic::claude-sonnet-4-6"},
+			{"SuperPlane", &superplane.RunSuperPlane{}, "openrouter::" + hostedModel},
 		} {
 			t.Run(provider.name, func(t *testing.T) {
 				tasks := &testcontexts.RunnerTaskContext{}
@@ -175,15 +177,21 @@ func TestRunnerGlobalMergeCheck(t *testing.T) {
 					"environment": []map[string]any{{"name": runner.EnvSuperplaneMergeConfidenceOrderID, "value": order.ID.String(), "valueSource": "literal"}},
 					"steps":       []map[string]any{{"name": "API latency", "type": "prompt", "prompt": "Merge check: api-latency.\nAssess latency."}},
 				}
-				if provider.name == "SuperPlane" {
-					delete(providerCtx.Configuration.(map[string]any), "credentials")
-				}
 				providerCtx.Secrets = &testcontexts.SecretsContext{Values: map[string][]byte{"provider/api_key": []byte("test-key")}}
 				providerCtx.HTTP = &testcontexts.HTTPContext{}
 				providerCtx.Webhook = &testcontexts.NodeWebhookContext{}
 				providerCtx.ExecutionState = &testcontexts.ExecutionStateContext{KVs: map[string]string{}}
 				providerCtx.Requests = &testcontexts.RequestContext{}
-				providerCtx.HostedLLM = &testcontexts.HostedLLMContext{Access: core.HostedLLMAccess{APIKey: "test-key", AllowedModels: []string{"claude-sonnet-4-6"}}}
+				if provider.name == "SuperPlane" {
+					delete(providerCtx.Configuration.(map[string]any), "credentials")
+					providerCtx.HostedLLM = &testcontexts.HostedLLMContext{Access: core.HostedLLMAccess{
+						ManagementKey: "test-management-key",
+						AllowedModels: []string{hostedModel},
+					}}
+					providerCtx.HTTP = &testcontexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
+						"/api/v1/keys": {{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(`{"key":"test-child-key","data":{"hash":"test-child-hash"}}`))}},
+					}}
+				}
 				require.NoError(t, mergeconfidence.PrepareRunner(tx, &providerCtx))
 				require.NoError(t, provider.component.Execute(providerCtx))
 				var task struct {

@@ -45,7 +45,7 @@ export const AGENT_RESOURCES_COPY = {
   agentTitle: "SuperPlane Agent",
   agentSubtitle: "Configure what the agent prepares, reads, and uses on every run.",
   superplaneMcpServerTitle: "MCP Server",
-  superplaneMcpServerPageSubtitle: "Connect from Cursor, Claude, Codex, OpenCode, or any other external service.",
+  superplaneMcpServerPageSubtitle: "Connect from Grok Build, Claude, Codex, OpenCode, or any other external service.",
   mcpTitle: "MCP servers",
   mcpPageSubtitle: "Manage MCP connections for agents and external clients in this workspace.",
   mcpConnectionsSectionTitle: "MCP servers",

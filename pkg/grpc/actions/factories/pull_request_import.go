@@ -104,6 +104,10 @@ type pullRequestImportCreator struct {
 }
 
 func (creator pullRequestImportCreator) creationAssignees(tx *gorm.DB, factory *models.Factory, pr *handOffPullRequest) ([]uuid.UUID, error) {
+	// PR participants cannot opt a member into funding a Cursor automation.
+	if creator.sourceRun != nil && factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		return creator.assignees(tx, factory)
+	}
 	if creator.ownerFromPR && len(pr.GitHubDotComParticipantIDs) > 0 {
 		owner, err := findPullRequestParticipantOwner(tx, factory, pr.GitHubDotComParticipantIDs)
 		if err != nil {

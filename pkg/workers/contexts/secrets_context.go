@@ -3,7 +3,6 @@ package contexts
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -130,11 +129,10 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 	}
 	refinement := false
 	if c.runID != uuid.Nil {
-		session, err := models.FindPlanningSessionByRun(c.tx, c.runID)
-		if err != nil && !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
+		refinement, err = models.IsAnalysisSessionRun(c.tx, c.organizationID, c.runID)
+		if err != nil {
 			return core.IntegrationSecrets{}, fmt.Errorf("check refinement repository access: %w", err)
 		}
-		refinement = session != nil && session.IsAnalysisSession()
 		secretCtx.ReadOnlyRepositoryAccess = refinement && integration.AppName == models.ProviderGitHub
 	}
 

@@ -1,8 +1,11 @@
 package dockerprovider
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -12,7 +15,8 @@ import (
 )
 
 type commandCall struct {
-	args []string
+	args  []string
+	input []byte
 }
 
 type fakeCommandRunner struct {
@@ -22,10 +26,22 @@ type fakeCommandRunner struct {
 }
 
 func (f *fakeCommandRunner) Run(
-	_ context.Context,
+	ctx context.Context,
 	args ...string,
 ) ([]byte, error) {
-	f.calls = append(f.calls, commandCall{args: append([]string(nil), args...)})
+	return f.RunWithInput(ctx, nil, args...)
+}
+
+func (f *fakeCommandRunner) RunWithInput(_ context.Context, input io.Reader, args ...string) ([]byte, error) {
+	var body []byte
+	if input != nil {
+		var err error
+		body, err = io.ReadAll(input)
+		if err != nil {
+			return nil, err
+		}
+	}
+	f.calls = append(f.calls, commandCall{args: append([]string(nil), args...), input: body})
 	index := len(f.calls) - 1
 	var output []byte
 	if index < len(f.outputs) {
@@ -103,12 +119,34 @@ func TestProviderLifecycle(t *testing.T) {
 		"--label superplane.fleet-manager-id=coolify",
 		"runner:dev",
 		"--url http://app:8000",
-		"--registration-token one-time-token",
+		"--registration-token-file " + tokenFile,
 		"--env RUNNER_TAGS=fleet_manager_id=manager-a",
 	} {
 		if !strings.Contains(createArgs, expected) {
 			t.Fatalf("create args %q do not contain %q", createArgs, expected)
 		}
+	}
+	for _, call := range commands.calls {
+		if strings.Contains(strings.Join(call.args, " "), "one-time-token") {
+			t.Fatal("bootstrap secret was passed in Docker arguments")
+		}
+	}
+	if got := strings.Join(commands.calls[2].args, " "); got != "cp - container-2:/tmp" {
+		t.Fatalf("copy args = %q", got)
+	}
+	archive := tar.NewReader(bytes.NewReader(commands.calls[2].input))
+	if _, err := archive.Next(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := archive.Next()
+	if err != nil || "/tmp/"+file.Name != tokenFile {
+		t.Fatalf("registration file missing from Docker handoff: %v", err)
+	}
+	if grant, err := io.ReadAll(archive); err != nil || string(grant) != "one-time-token" {
+		t.Fatalf("registration grant missing from Docker handoff: %v", err)
+	}
+	if got := strings.Join(commands.calls[3].args, " "); got != "start container-2" {
+		t.Fatalf("start args = %q", got)
 	}
 	if strings.Contains(createArgs, "--tag ") {
 		t.Fatalf("create args pass an unsupported flag to older runners: %q", createArgs)
@@ -122,7 +160,7 @@ func TestProviderLifecycle(t *testing.T) {
 	if err := p.Delete(context.Background(), created); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(commands.calls[2].args, " "); got != "rm -f container-2" {
+	if got := strings.Join(commands.calls[4].args, " "); got != "rm -f container-2" {
 		t.Fatalf("delete args = %q", got)
 	}
 }
@@ -249,7 +287,7 @@ func TestProviderCreatesRunnerWithProcessOptions(t *testing.T) {
 			t.Fatalf("Docker option %s: %#v", flag, options)
 		}
 	}
-	wantCommand := []string{"-c", `exec /usr/local/bin/runner "$@"`, "", "argument with spaces", "--url", "http://app:8000", "--registration-token", "one-time-token"}
+	wantCommand := []string{"-c", `exec /usr/local/bin/runner "$@"`, "", "argument with spaces", "--url", "http://app:8000", "--registration-token-file", tokenFile}
 	if !slices.Equal(wantCommand, args[imageIndex+1:]) {
 		t.Fatalf("runner command = %#v, want %#v", args[imageIndex+1:], wantCommand)
 	}

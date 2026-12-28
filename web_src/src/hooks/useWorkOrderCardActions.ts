@@ -16,14 +16,15 @@ export function useWorkOrderCardActions(organizationId: string, factoryId: strin
   const [dispatchingOrderIds, setDispatchingOrderIds] = useState<ReadonlySet<string>>(NO_ORDERS);
 
   const onDispatch = useCallback(
-    async (orderId: string, input: { lineName: string; model?: string; thinkingLevel?: string }) => {
+    async (
+      orderId: string,
+      input: { lineName: string; model?: string; thinkingLevel?: string; cursorVariant?: string },
+    ) => {
       setDispatchingOrderIds((current) => withOrderId(current, orderId));
       try {
         await dispatchWorkOrder.mutateAsync({
           orderId,
-          lineName: input.lineName,
-          model: input.model,
-          thinkingLevel: input.thinkingLevel,
+          ...input,
         });
       } catch (error) {
         if (isSubscriptionActionCancelled(error)) return;

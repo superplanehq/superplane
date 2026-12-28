@@ -28,6 +28,10 @@ func (e *SettingsFieldError) Error() string {
 	return fmt.Sprintf("Invalid workspace YAML:\nline %d, column %d: %s: %s", e.node.Line, e.node.Column, e.Field, e.Message)
 }
 
+func (e *SettingsFieldError) Location() (int, int) {
+	return e.node.Line, e.node.Column
+}
+
 // RestrictedSettingsField rejects a selection even when its value is empty or
 // equal to the live selection. All Factory YAML entry points use this check.
 func RestrictedSettingsField(root *yaml.Node) *SettingsFieldError {

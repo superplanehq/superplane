@@ -110,12 +110,14 @@ type Step struct {
 }
 
 type Agent struct {
+	CursorVariant          string       `yaml:"cursor_variant,omitempty" json:"cursor_variant,omitempty"`
 	AdditionalInstructions *string      `yaml:"additional_instructions,omitempty" json:"additional_instructions,omitempty"`
 	ThinkingLevel          string       `yaml:"thinking_level,omitempty" json:"thinking_level,omitempty"`
 	Timeout                string       `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Harness                Harness      `yaml:"harness,omitempty" json:"harness,omitempty"`
 	Model                  string       `yaml:"model,omitempty" json:"model,omitempty"`
 	Credentials            *Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	EnableReviewer         bool         `yaml:"enable_reviewer,omitempty" json:"enable_reviewer,omitempty"`
 	SkipRepositoryCheckout *bool        `yaml:"skip_repository_checkout,omitempty" json:"skip_repository_checkout,omitempty"`
 	SkipSetupCommands      *bool        `yaml:"skip_setup_commands,omitempty" json:"skip_setup_commands,omitempty"`
 }
@@ -126,6 +128,7 @@ const (
 	SuperPlane Harness = "superplane"
 	ClaudeCode Harness = "claude-code"
 	Codex      Harness = "codex"
+	Cursor     Harness = "cursor"
 	OpenRouter Harness = "openrouter"
 )
 
@@ -199,6 +202,7 @@ func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(st
 		return "", err
 	}
 	next := previous
+	next.CursorVariant = agent.CursorVariant
 	if previous.Harness != "" || previous.Credentials != nil {
 		next.Harness = agent.Harness
 		next.Credentials = agent.Credentials
@@ -254,6 +258,9 @@ func RestoreStoredAgentSelection(generatedSource, storedSource string) (string, 
 	}
 	if mappingProperty(field.value, "harness").value != nil {
 		document.Agent.Harness = authored.Harness
+	}
+	if mappingProperty(field.value, "cursor_variant").value != nil {
+		document.Agent.CursorVariant = authored.CursorVariant
 	}
 	if mappingProperty(field.value, "model").value != nil {
 		document.Agent.Model = authored.Model

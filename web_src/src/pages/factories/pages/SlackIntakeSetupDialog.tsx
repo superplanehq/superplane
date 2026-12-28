@@ -15,7 +15,8 @@ import { getApiErrorMessage } from "@/lib/errors";
 import { IntegrationCreateDialog } from "@/ui/IntegrationCreateDialog";
 import { useState } from "react";
 import { IntakeSetupDefaultOwner } from "./IntakeDefaultOwnerField";
-import { SlackIntakeBindingFields, type SlackIntakeBinding } from "./SlackIntakeBindingFields";
+import { SlackIntakeBindingFields } from "./SlackIntakeBindingFields";
+import { slackBindingFromResource, slackBindingMissing, slackBindingResource } from "./slackIntakeScope";
 import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 
 export function SlackIntakeSetupDialog({
@@ -33,7 +34,7 @@ export function SlackIntakeSetupDialog({
   connectionError?: string;
   onClose: () => void;
 }) {
-  const [binding, setBinding] = useState<SlackIntakeBinding>({ integrationId: initialIntegrationId, channelId: "" });
+  const [binding, setBinding] = useState(() => slackBindingFromResource(initialIntegrationId));
   const [connectOpen, setConnectOpen] = useState(false);
   const [error, setError] = useState<string | undefined>(connectionError);
   const owner = useIntakeOwnerDraft(organizationId, factoryId);
@@ -48,7 +49,7 @@ export function SlackIntakeSetupDialog({
       return name ? [name] : [];
     }),
   );
-  const canSubmit = Boolean(binding.integrationId && binding.channelId && !owner.ownerMissing && !create.isPending);
+  const canSubmit = !slackBindingMissing(binding) && !owner.ownerMissing && !create.isPending;
 
   const connectSlack = async () => {
     if (!usesSlackOAuth(slack) || !returnPath) {
@@ -74,7 +75,7 @@ export function SlackIntakeSetupDialog({
       await create.mutateAsync({
         source: "SOURCE_SLACK_MENTIONS",
         integrationId: binding.integrationId,
-        resourceId: binding.channelId,
+        resourceId: slackBindingResource(binding),
         settings: owner.settings(),
       });
       onClose();
@@ -91,11 +92,11 @@ export function SlackIntakeSetupDialog({
           if (!open && !create.isPending) onClose();
         }}
       >
-        <DialogContent showCloseButton={!create.isPending}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!create.isPending}>
           <DialogHeader>
             <DialogTitle>Slack mentions</DialogTitle>
             <DialogDescription>
-              Mention the Slack app in the selected channel to create a task in Backlog.
+              Choose which Slack channels can create Backlog tasks when someone mentions the app.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -139,7 +140,7 @@ export function SlackIntakeSetupDialog({
         onCreateIntegration={async (payload) => (await createConnection.mutateAsync(payload)).data}
         onReset={createConnection.reset}
         onCreated={(integrationId) => {
-          setBinding({ integrationId, channelId: "" });
+          setBinding({ ...binding, integrationId, channelIds: [] });
           setConnectOpen(false);
           void connections.refetch();
         }}

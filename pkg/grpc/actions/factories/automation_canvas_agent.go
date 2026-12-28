@@ -16,6 +16,7 @@ import (
 var automationHarnesses = map[automationspec.Harness]string{
 	automationspec.SuperPlane: models.SuperPlaneRunnerComponent,
 	automationspec.ClaudeCode: "runnerClaudeCode",
+	automationspec.Cursor:     models.CursorRunnerComponent,
 	automationspec.Codex:      "runnerCodex",
 	automationspec.OpenRouter: "runnerOpenRouter",
 }
@@ -45,8 +46,8 @@ func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *model
 func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID) (*intakeAgent, error) {
 	settings := source.Agent
 	usesScriptRunner := settings == nil || ((settings.Harness == "" || settings.Harness == automationspec.SuperPlane) &&
-		settings.Credentials == nil && settings.Model == "")
-	// Portable scripts need repository access and a runner. They do not use a model source.
+		settings.Credentials == nil && settings.Model == "" && !settings.EnableReviewer)
+	// A reviewer script needs the same model source as a prompt.
 	if usesScriptRunner && !slices.ContainsFunc(source.Steps, func(s automationspec.Step) bool { return s.Prompt != "" }) {
 		return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
 	}
@@ -94,8 +95,13 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		return nil, source.Diagnostic("agent", "Configure the matching subscription in workspace settings.")
 	}
 	requested := ""
+	agent.CursorVariant = ""
 	if settings != nil {
 		requested = strings.TrimSpace(settings.Model)
+		if settings.ThinkingLevel != "" && agent.Component == models.CursorRunnerComponent {
+			return nil, source.Diagnostic("agent.thinking_level", "Select a Grok Build variant instead of a thinking level.")
+		}
+		agent.CursorVariant = settings.CursorVariant
 	}
 	if err := resolvePortableAgentModel(tx, factory, agent, requested, callerID); err != nil {
 		if isAutomationModelValidationError(err) {
@@ -113,6 +119,9 @@ func resolvePortableAgentModel(tx *gorm.DB, factory *models.Factory, agent *inta
 	if err != nil {
 		return err
 	}
+	if agent.CursorVariant != "" && (agent.Component != models.CursorRunnerComponent || portable == "") {
+		return models.ErrCursorVariantUnavailable
+	}
 	if portable == "" && agent.subscription() {
 		agent.RequestedModel = &portable
 		agent.Model = ""
@@ -127,6 +136,15 @@ func resolvePortableAgentModel(tx *gorm.DB, factory *models.Factory, agent *inta
 	route, err := resolveFactoryAutomationModel(tx, factory, agent.Component, config, portable, ownerID)
 	if err != nil {
 		return err
+	}
+	if agent.CursorVariant != "" {
+		selection, err := factoryAutomationCursorCatalog(tx, factory, ownerID)
+		if err != nil {
+			return err
+		}
+		if _, err := selection.Choice(route.Model, agent.CursorVariant); err != nil {
+			return err
+		}
 	}
 	agent.RequestedModel = &portable
 	agent.Model = automationRouteModel(route)
@@ -144,7 +162,7 @@ func customAutomationModelOwner(tx *gorm.DB, factory *models.Factory, callerID u
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if !caller.IsManagedService() {
+		if !caller.IsManagedService() && factory.SubscriptionProvider() != models.SubscriptionProviderCursor {
 			return callerID, nil
 		}
 		// Configuration sync has an audit actor, while the workspace supplies the subscription.
@@ -205,7 +223,7 @@ func automationAgentDefinition(agent *intakeAgent) (*automationspec.Agent, error
 		if component != agent.Component {
 			continue
 		}
-		result := &automationspec.Agent{Harness: harness, Model: agent.Model}
+		result := &automationspec.Agent{Harness: harness, Model: agent.Model, CursorVariant: agent.CursorVariant}
 		source := configString(agent.Credentials, "source")
 		switch source {
 		case "", runner.CredentialsSourceIntegration:

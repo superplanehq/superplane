@@ -23,20 +23,20 @@ const noHostedModels = {
 };
 
 describe("isAgentStepReady", () => {
-  it("is ready when remaining hosted credit is greater than zero", () => {
-    expect(isAgentStepReady(connected(), 4124)).toBe(true);
+  it("is ready when the server offers hosted models", () => {
+    expect(isAgentStepReady(connected(), true)).toBe(true);
   });
 
   it("is ready when Anthropic, OpenAI, or OpenRouter is connected", () => {
-    expect(isAgentStepReady(connected("claude"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("openai"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("openrouter"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("customLlm"), 0)).toBe(true);
+    expect(isAgentStepReady(connected("claude"), false)).toBe(true);
+    expect(isAgentStepReady(connected("openai"), false)).toBe(true);
+    expect(isAgentStepReady(connected("openrouter"), false)).toBe(true);
+    expect(isAgentStepReady(connected("customLlm"), false)).toBe(true);
   });
 
-  it("is not ready when credit is empty and no provider is connected", () => {
-    expect(isAgentStepReady(connected(), 0)).toBe(false);
-    expect(isAgentStepReady(connected("github"), 0)).toBe(false);
+  it("requires a model provider when there are no hosted models", () => {
+    expect(isAgentStepReady(connected(), false)).toBe(false);
+    expect(isAgentStepReady(connected("github"), false)).toBe(false);
   });
 });
 
@@ -155,8 +155,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected(),
         hostedModels: { ...noHostedModels, openrouter: ["openai/gpt-4.1"] },
-        defaultHostedProvider: "openrouter",
-        defaultHostedModel: "openai/gpt-4.1",
+        hostedAvailable: true,
       }),
     ).toEqual({
       component: "runnerSuperPlane",
@@ -190,8 +189,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected("claude"),
         hostedModels: noHostedModels,
-        defaultHostedProvider: "anthropic",
-        defaultHostedModel: "claude-sonnet-4-6",
+        hostedAvailable: true,
         preferOwnKey: true,
       }),
     ).toMatchObject({
@@ -206,8 +204,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected("claude"),
         hostedModels: noHostedModels,
-        defaultHostedProvider: "anthropic",
-        defaultHostedModel: "claude-sonnet-4-6",
+        hostedAvailable: true,
       }),
     ).toEqual({
       component: "runnerSuperPlane",

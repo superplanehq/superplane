@@ -3,6 +3,7 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -21,6 +22,28 @@ const AuthMethodPassword = "password"
 
 var errSSHConnection = errors.New("SSH connection failed")
 
+type hostKeyMismatchError struct {
+	keyType     string
+	fingerprint string
+}
+
+func (e *hostKeyMismatchError) Error() string {
+	return fmt.Sprintf("SSH host key fingerprint does not match (unverified host key: %s %s)", e.keyType, e.fingerprint)
+}
+
+func validateHostKeyFingerprint(fingerprint string) error {
+	const prefix = "SHA256:"
+	encoding := base64.RawStdEncoding
+	digest, hasPrefix := strings.CutPrefix(fingerprint, prefix)
+	if hasPrefix && len(digest) == encoding.EncodedLen(sha256.Size) {
+		decoded, err := encoding.Strict().DecodeString(digest)
+		if err == nil && len(decoded) == sha256.Size {
+			return nil
+		}
+	}
+	return errors.New("SSH host key fingerprint is missing or invalid. Get the OpenSSH SHA256: fingerprint from the server administrator, save it on the node, and start a new run")
+}
+
 // Client connects to an SSH server and runs commands.
 // Supports either SSH key or password authentication.
 type Client struct {
@@ -35,9 +58,10 @@ type Client struct {
 	// For password auth
 	Password []byte
 
-	authMethod string
-	dialTCP    core.TCPDialer
-	conn       *ssh.Client
+	authMethod         string
+	hostKeyFingerprint string
+	dialTCP            core.TCPDialer
+	conn               *ssh.Client
 }
 
 type CommandResult struct {
@@ -46,24 +70,26 @@ type CommandResult struct {
 	ExitCode int    `json:"exitCode"`
 }
 
-func NewClientKey(host string, port int, username string, privateKey, passphrase []byte) *Client {
+func NewClientKey(host string, port int, username, hostKeyFingerprint string, privateKey, passphrase []byte) *Client {
 	return &Client{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		PrivateKey: privateKey,
-		Passphrase: passphrase,
-		authMethod: AuthMethodSSHKey,
+		Host:               host,
+		Port:               port,
+		Username:           username,
+		PrivateKey:         privateKey,
+		Passphrase:         passphrase,
+		authMethod:         AuthMethodSSHKey,
+		hostKeyFingerprint: hostKeyFingerprint,
 	}
 }
 
-func NewClientPassword(host string, port int, username string, password []byte) *Client {
+func NewClientPassword(host string, port int, username, hostKeyFingerprint string, password []byte) *Client {
 	return &Client{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		Password:   password,
-		authMethod: AuthMethodPassword,
+		Host:               host,
+		Port:               port,
+		Username:           username,
+		Password:           password,
+		authMethod:         AuthMethodPassword,
+		hostKeyFingerprint: hostKeyFingerprint,
 	}
 }
 
@@ -98,7 +124,7 @@ func (c *Client) Connect() (*ssh.Client, error) {
 	config := &ssh.ClientConfig{
 		User:            c.Username,
 		Auth:            auth,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // #nosec G106 -- existing SSH workflows do not provide a host-key trust anchor.
+		HostKeyCallback: c.verifyHostKey,
 	}
 
 	host := c.Host
@@ -126,6 +152,14 @@ func (c *Client) Connect() (*ssh.Client, error) {
 	return c.conn, nil
 }
 
+func (c *Client) verifyHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
+	fingerprint := ssh.FingerprintSHA256(key)
+	if fingerprint != c.hostKeyFingerprint {
+		return &hostKeyMismatchError{keyType: key.Type(), fingerprint: fingerprint}
+	}
+	return nil
+}
+
 func (c *Client) getSigner() (ssh.Signer, error) {
 	keyBytes := normalizePrivateKey(c.PrivateKey)
 
@@ -138,24 +172,14 @@ func (c *Client) getSigner() (ssh.Signer, error) {
 	}
 
 	if looksLikeBase64(string(keyBytes)) && !looksLikePrivateKeyBlock(string(keyBytes)) {
-		if decoded, decErr := decodeBase64(string(keyBytes)); decErr == nil {
-			decoded = normalizePrivateKey(decoded)
-			signer2, parseErr := parseSigner(decoded, c.Passphrase)
-			if parseErr == nil {
-				return signer2, nil
+		if decoded, err := decodeBase64(string(keyBytes)); err == nil {
+			if signer, err := parseSigner(normalizePrivateKey(decoded), c.Passphrase); err == nil {
+				return signer, nil
 			}
-			return nil, parseErr
 		}
 	}
 
-	keyPreview := string(keyBytes)
-	if len(keyPreview) > 50 {
-		keyPreview = keyPreview[:50] + "..."
-	}
-	return nil, fmt.Errorf(
-		"invalid private key format (expected PEM/OpenSSH block). Key length: %d, starts with: %q",
-		len(keyBytes), keyPreview,
-	)
+	return nil, errors.New("invalid SSH private key; use a private key in PEM or OpenSSH format")
 }
 
 func parseSigner(keyBytes []byte, passphrase []byte) (ssh.Signer, error) {

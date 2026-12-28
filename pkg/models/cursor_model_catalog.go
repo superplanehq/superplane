@@ -18,8 +18,8 @@ const (
 )
 
 var (
-	ErrCursorConnectionRequired = errors.New("Connect Cursor before refreshing models")
-	ErrCursorRefreshSuperseded  = errors.New("Cursor catalog refresh is no longer active")
+	ErrCursorConnectionRequired = errors.New("Connect Grok Build before refreshing models")
+	ErrCursorRefreshSuperseded  = errors.New("Grok Build catalog refresh is no longer active")
 )
 
 func ClaimCursorCatalogRefresh(db *gorm.DB, orgID, ownerID uuid.UUID) (*CursorConnection, bool, error) {

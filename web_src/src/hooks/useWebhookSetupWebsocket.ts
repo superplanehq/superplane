@@ -6,22 +6,33 @@ import { useWebSocket } from "@/lib/reactUseWebsocket";
 
 import { integrationKeys } from "./useIntegrations";
 
-export function WebhookSetupListener({ organizationId }: { organizationId: string }) {
+export function WebhookSetupListener({
+  organizationId,
+  organizationSlug,
+}: {
+  organizationId: string;
+  organizationSlug: string;
+}) {
   const { canAct } = usePermissions();
   const queryClient = useQueryClient();
   const enabled = Boolean(organizationId) && (canAct("integrations", "read") || canAct("factories", "read"));
 
   const refresh = useCallback(() => {
-    void queryClient.invalidateQueries({
-      queryKey: integrationKeys.connected(organizationId),
-      predicate: ({ queryKey }) =>
-        queryKey[3] === "workspace" || queryKey.length <= integrationKeys.integration(organizationId, "").length,
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ["factories", organizationId],
-      predicate: ({ queryKey }) => queryKey.length === 4 && queryKey[3] === "intakes",
-    });
-  }, [organizationId, queryClient]);
+    // The workspace board uses the route slug, while other views can use the UUID.
+    for (const organizationKey of new Set([organizationId, organizationSlug])) {
+      if (!organizationKey) continue;
+
+      void queryClient.invalidateQueries({
+        queryKey: integrationKeys.connected(organizationKey),
+        predicate: ({ queryKey }) =>
+          queryKey[3] === "workspace" || queryKey.length <= integrationKeys.integration(organizationKey, "").length,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["factories", organizationKey],
+        predicate: ({ queryKey }) => queryKey.length === 4 && queryKey[3] === "intakes",
+      });
+    }
+  }, [organizationId, organizationSlug, queryClient]);
 
   const onMessage = useCallback(
     (message: MessageEvent<string>) => {

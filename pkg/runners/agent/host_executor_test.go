@@ -54,13 +54,15 @@ func TestHostExecutorRefinementSeparatesCheckoutAndAgentCredentials(t *testing.T
 			{Name: "GITHUB_TOKEN", Value: "fixture-checkout"},
 			{Name: "BITBUCKET_TOKEN", Value: "fixture-bitbucket"},
 			{Name: "OPENROUTER_API_KEY", Value: "fixture-task-provider"},
+			{Name: api.CodexSubscriptionTokenEnvironment, Value: "fixture-codex-subscription"},
+			{Name: api.CodexRefreshTokenURLEnvironment, Value: "https://example.com/codex/refresh"},
 			{Name: "DESIGN_ACCESS", Value: "fixture-design"},
 			{Name: "SUPERPLANE_SECRET_ENV_NAMES", Value: `["DESIGN_ACCESS"]`},
 		},
-		Files: []api.TaskFile{{Path: "checkout.sh", Content: `test "$GITHUB_TOKEN" = fixture-checkout && test "$BITBUCKET_TOKEN" = fixture-bitbucket && test -z "${OPENROUTER_API_KEY:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && touch checkout-complete`}},
+		Files: []api.TaskFile{{Path: "checkout.sh", Content: `test "$GITHUB_TOKEN" = fixture-checkout && test "$BITBUCKET_TOKEN" = fixture-bitbucket && test -z "${OPENROUTER_API_KEY:-}${SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN:-}${CODEX_REFRESH_TOKEN_URL_OVERRIDE:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && touch checkout-complete`}},
 		Commands: models.CommandList{
 			{CheckoutOnly: true, Command: `bash "$SUPERPLANE_TASK_DIR/checkout.sh"`},
-			{Command: `test -f checkout-complete && test -z "${GITHUB_TOKEN:-}${BITBUCKET_TOKEN:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && test "$OPENROUTER_API_KEY" = fixture-task-provider && printf 'ready'`},
+			{Command: `test -f checkout-complete && test -z "${GITHUB_TOKEN:-}${BITBUCKET_TOKEN:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && test "$OPENROUTER_API_KEY" = fixture-task-provider && test "$SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN" = fixture-codex-subscription && test "$CODEX_REFRESH_TOKEN_URL_OVERRIDE" = https://example.com/codex/refresh && printf 'ready'`},
 		},
 	}
 	exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(t.Context(), task, nil, "")
@@ -93,6 +95,60 @@ func TestHostExecutorArgvUsesTaskEnvironmentWithResultFile(t *testing.T) {
 	if !strings.Contains(output, resultPath) {
 		t.Fatalf("output = %q, want SUPERPLANE_RESULT_FILE=%q", output, resultPath)
 	}
+}
+
+func TestHostExecutorKeepsDaemonEnvironmentOutOfTasks(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh not on PATH: %v", err)
+	}
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "synthetic-grant")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic-daemon-key")
+	t.Setenv("GITHUB_TOKEN", "synthetic-daemon-token")
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	t.Setenv("HTTPS_PROXY", "https://user:synthetic-password@proxy.example")
+	t.Setenv("https_proxy", "proxy.example:3128")
+	t.Setenv("NO_PROXY", "localhost,.internal.example")
+	t.Setenv("SSL_CERT_FILE", "/etc/ssl/custom-ca.pem")
+	t.Setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/node-ca.pem")
+	const check = `test -z "${RUNNER_REGISTRATION_TOKEN+x}${AWS_SECRET_ACCESS_KEY+x}"`
+	workDir := t.TempDir()
+	executor := &HostExecutor{TaskWorkDir: workDir}
+	t.Run("empty inputs", func(t *testing.T) {
+		task := &api.TaskPayload{Command: []string{sh, "-ec", check + `
+test -z "${GITHUB_TOKEN+x}${HTTPS_PROXY+x}"
+test "$HTTP_PROXY" = http://proxy.example:3128
+test "$https_proxy" = proxy.example:3128
+test "$NO_PROXY" = localhost,.internal.example
+test "$SSL_CERT_FILE" = /etc/ssl/custom-ca.pem
+test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/node-ca.pem
+printf ok`}}
+		exit, output, err := executor.Execute(t.Context(), task, nil, "")
+		if err != nil || exit != 0 || output != "ok" {
+			t.Fatalf("task failed: exit=%d err=%v output=%q", exit, err, output)
+		}
+	})
+	t.Run("script with task credentials and files", func(t *testing.T) {
+		if _, err := exec.LookPath("bash"); err != nil {
+			t.Skipf("bash not on PATH: %v", err)
+		}
+		task := &api.TaskPayload{
+			ID:          "task-env-boundary",
+			RunMode:     string(models.RunModeBash),
+			Script:      "set -e\n" + check + `; test "$GITHUB_TOKEN" = synthetic-task-token; cat "$SUPERPLANE_TASK_DIR/input.json" > "$SUPERPLANE_RESULT_FILE"`,
+			Environment: []api.EnvironmentVariable{{Name: "GITHUB_TOKEN", Value: "synthetic-task-token"}},
+			Files:       []api.TaskFile{{Path: "input.json", Content: `{"ok":true}`}},
+		}
+		resultPath := filepath.Join(workDir, "result.json")
+		exit, output, err := executor.Execute(t.Context(), task, nil, resultPath)
+		if err != nil || exit != 0 {
+			t.Fatalf("task failed: exit=%d err=%v output=%q", exit, err, output)
+		}
+		result, err := os.ReadFile(resultPath)
+		if err != nil || string(result) != `{"ok":true}` {
+			t.Fatalf("result = %q, err = %v", result, err)
+		}
+	})
 }
 
 func TestHostExecutorArgvUsesTaskEnvironment(t *testing.T) {

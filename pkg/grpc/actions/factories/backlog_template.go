@@ -116,7 +116,7 @@ func createBacklogCanvas(
 		VCSProvider: factoryVCSProviderOrDefault(factoryModel),
 	})
 
-	nodes, edges, err := canvasDoc.Parse(deps.Registry, factoryModel.OrganizationID.String())
+	nodes, edges, err := canvasDoc.Parse(deps.automationRegistry(), factoryModel.OrganizationID.String())
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build Backlog automation")
 	}
@@ -124,7 +124,7 @@ func createBacklogCanvas(
 	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
 		db,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,

@@ -56,6 +56,38 @@ type AttachAnalysisSessionParams struct {
 	WorkOrderID uuid.UUID
 }
 
+func (o *FactoryWorkOrder) capturePlanningCursorChoices(tx *gorm.DB, params AttachAnalysisSessionParams, override string) error {
+	run, err := FindCanvasRunInTransaction(tx, params.CanvasID, params.CanvasRunID)
+	if err != nil {
+		return err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, params.CanvasID, run.VersionID)
+	if err != nil {
+		return err
+	}
+	var snapshot FactoryRunContext
+	if run.FactoryContext != nil {
+		snapshot = run.FactoryContext.Data()
+	}
+	choices, err := o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override}, snapshot.CursorChoices)
+	if err != nil || snapshot.CursorChoices != nil || len(choices) == 0 {
+		return err
+	}
+	if snapshot.FactoryID == "" {
+		// A planning canvas without a stage still appears in workspace
+		// history when we save the requested model on its run.
+		canvas, err := FindCanvasInTransaction(tx, o.OrganizationID, params.CanvasID)
+		if err != nil {
+			return err
+		}
+		snapshot.FactoryID, snapshot.WorkOrderID = o.FactoryID.String(), o.ID.String()
+		snapshot.StageKey, snapshot.StageName = CanvasColumnKeyBacklog, "Backlog"
+		snapshot.AutomationName, snapshot.Trigger = canvas.Name, "Automatic"
+	}
+	snapshot.CursorChoices = choices
+	return tx.Model(run).UpdateColumn("factory_context", factoryRunContext(snapshot)).Error
+}
+
 func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessionParams) (*FactoryPlanningSession, error) {
 	if params.CanvasID == uuid.Nil || params.CanvasRunID == uuid.Nil || params.WorkOrderID == uuid.Nil {
 		return nil, ErrFactoryPlanningSessionInvalid
@@ -85,7 +117,14 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 	if order.RefinementModel != nil {
 		override = *order.RefinementModel
 	}
-	if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+	if f.SubscriptionProvider() == SubscriptionProviderCursor {
+		if err := order.capturePlanningCursorChoices(tx, params, override); err != nil {
+			return nil, err
+		}
+	} else if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+		return nil, err
+	}
+	if err := markAnalysisSessionRuns(tx, f.OrganizationID, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	if existing != nil {
@@ -145,6 +184,30 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 
 func analysisSessionMatchesWorkOrder(session *FactoryPlanningSession, workOrderID uuid.UUID) bool {
 	return session.IsAnalysisSession() && session.DraftWorkOrderID != nil && *session.DraftWorkOrderID == workOrderID
+}
+
+// MissingPlanningScores checks the draft because a follow-up can answer a
+// question without publishing the scores again.
+func (r *CanvasRun) MissingPlanningScores(tx *gorm.DB) (bool, error) {
+	if r.FactoryContext == nil || !r.FactoryContext.Data().PlanningSession || r.State == CanvasRunStateCancelling {
+		return false, nil
+	}
+	session, err := FindPlanningSessionByRun(tx, r.ID)
+	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !session.IsAnalysisSession() || session.State == PlanningSessionStateEnded || session.DraftWorkOrderID == nil {
+		return false, nil
+	}
+	order := FactoryWorkOrder{ID: *session.DraftWorkOrderID}
+	checks, err := order.ListChecks(tx)
+	if err != nil {
+		return false, err
+	}
+	return !hasPlanningReviewScores(checks), nil
 }
 
 // CompletePlanningForStart stops the draft's planning run and requests
@@ -424,7 +487,7 @@ func planningScoreCallSentence() string {
 	const updateCue = "End an answer, and the first plan, with how to update the plan or the scores. "
 	const reviewStartCue = "When every required score is 3, publish each required score on that plan turn. "
 	const missingCue = "If no score is published yet, this turn is a plan turn. Publish the required scores before you ask or stop. "
-	return missingCue + "Call propose_plan with scores and any updated spec in one call. Include survey only when you ask a necessary question. Publish the specification only when this turn updates the plan. Publish the scores when the plan changes, a score would change, or the user asks to update a score. " + reviewStartCue + updateCue
+	return missingCue + "Publish scores and any updated spec in one call with the tool named in the planning protocol. Include survey only when you ask a necessary question. Publish the specification only when this turn updates the plan. Publish the scores when the plan changes, a score would change, or the user asks to update a score. " + reviewStartCue + updateCue
 }
 
 func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (string, error) {
@@ -451,7 +514,7 @@ func AnalysisContinuationText(tx *gorm.DB, session *FactoryPlanningSession) (str
 	var b strings.Builder
 	b.WriteString("Continue this SuperPlane analysis session. Do not greet as if the session is new. Follow the task prompt for tone, Clarity and Confidence rules, and specification shape. ")
 	b.WriteString(planningScoreCallSentence())
-	b.WriteString("If you write or update a specification this turn, include spec on propose_plan before you stop. Do not leave a written plan unpublished. Omit survey when you do not ask a necessary question. You may update a score without rewriting the specification. Apply the latest user message.\n")
+	b.WriteString("If you write or update a specification this turn, publish it before you stop. Omit survey when you do not ask a necessary question. You may update a score without rewriting the specification. Apply the latest user message.\n")
 	if artifacts.spec != "" {
 		b.WriteString("\nCurrent specification:\n\n")
 		b.WriteString(artifacts.spec)

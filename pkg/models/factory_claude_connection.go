@@ -33,7 +33,6 @@ const (
 )
 
 var (
-	ErrClaudeCodeBYOSDisabled      = newSubscriptionAdmissionError("Claude Code subscriptions are disabled for this organization")
 	ErrClaudeConnectionNotFound    = newSubscriptionAdmissionError("Claude subscription connection not found")
 	ErrClaudeConnectionNotEligible = newSubscriptionAdmissionError("Connect a Claude subscription as an active workspace member")
 	ErrClaudeConnectionNotReady    = newSubscriptionAdmissionError("connect Claude before this task can run")
@@ -192,12 +191,8 @@ func (c *FactoryClaudeConnection) RecordUsage(tx *gorm.DB, windows []ClaudeUsage
 // ListReadyClaudeConnections returns the usable connections of active human
 // members of the organization.
 func ListReadyClaudeConnections(tx *gorm.DB, organizationID uuid.UUID, now time.Time) ([]FactoryClaudeConnection, error) {
-	enabled, err := ClaudeSubscriptionAvailable(tx, organizationID)
-	if err != nil || !enabled {
-		return nil, err
-	}
 	var connections []FactoryClaudeConnection
-	err = tx.Model(&FactoryClaudeConnection{}).Select("factory_claude_connections.*").
+	err := tx.Model(&FactoryClaudeConnection{}).Select("factory_claude_connections.*").
 		Joins("JOIN users ON users.id = factory_claude_connections.owner_user_id AND users.organization_id = factory_claude_connections.organization_id").
 		Where("factory_claude_connections.organization_id = ? AND users.deleted_at IS NULL AND users.type = ?", organizationID, UserTypeHuman).
 		Where("(factory_claude_connections.status = ? OR (factory_claude_connections.status = ? AND resume_status = ?))",
@@ -243,9 +238,6 @@ func FindScopedClaudeConnection(tx *gorm.DB, organizationID, connectionID uuid.U
 
 // FindOrCreateClaudeConnection locks the member's connection and creates it when missing.
 func FindOrCreateClaudeConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.Time) (*FactoryClaudeConnection, error) {
-	if err := RequireClaudeSubscriptionAccess(tx, organizationID); err != nil {
-		return nil, err
-	}
 	connection, err := LockClaudeConnection(tx, organizationID, ownerID)
 	if err == nil || !errors.Is(err, ErrClaudeConnectionNotFound) {
 		return connection, err
@@ -280,9 +272,6 @@ func ActiveClaudeConnectionOwner(tx *gorm.DB, organizationID, userID uuid.UUID) 
 // BeginLogin holds the connection for a new `claude setup-token` task.
 // The caller cancels a previous task returned in the result.
 func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now time.Time) (*uuid.UUID, error) {
-	if err := RequireClaudeSubscriptionAccess(tx, c.OrganizationID); err != nil {
-		return nil, err
-	}
 	if err := c.requireIdle(tx); err != nil {
 		return nil, err
 	}
@@ -336,17 +325,17 @@ func (c *FactoryClaudeConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now 
 }
 
 // RequireLogin checks that a runner token belongs to the current sign-in task.
-func (c *FactoryClaudeConnection) RequireLogin(tx *gorm.DB, taskID uuid.UUID, generation int64) error {
+func (c *FactoryClaudeConnection) RequireLogin(taskID uuid.UUID, generation int64) error {
 	if c.RevocationPendingAt != nil || !c.LoginActive() || *c.LoginTaskID != taskID || c.LoginGeneration != generation {
 		return ErrClaudeConnectionStale
 	}
-	return RequireClaudeSubscriptionAccess(tx, c.OrganizationID)
+	return nil
 }
 
 // RecordAuthorizeURL shows a sign-in link to the member. After a rejected
 // code, the CLI shows a new link and loginError tells the member why.
 func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UUID, generation int64, attempt int32, url, loginError string, now time.Time) error {
-	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+	if err := c.RequireLogin(taskID, generation); err != nil {
 		return err
 	}
 	// A progress retry can arrive after the member has already submitted a code.
@@ -380,9 +369,6 @@ func (c *FactoryClaudeConnection) RecordAuthorizeURL(tx *gorm.DB, taskID uuid.UU
 // SubmitCode stores the encrypted authorization code for the sign-in task.
 // Each attempt accepts one code so delivery retries return the same code.
 func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now time.Time) error {
-	if err := RequireClaudeSubscriptionAccess(tx, c.OrganizationID); err != nil {
-		return err
-	}
 	if !c.LoginActive() || c.AuthorizeURL == "" {
 		return ErrClaudeCodeNotExpected
 	}
@@ -406,8 +392,8 @@ func (c *FactoryClaudeConnection) SubmitCode(tx *gorm.DB, ciphertext []byte, now
 }
 
 // ReadCode leaves the code available to the sign-in task until it acknowledges receipt.
-func (c *FactoryClaudeConnection) ReadCode(tx *gorm.DB, taskID uuid.UUID, generation int64) ([]byte, error) {
-	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+func (c *FactoryClaudeConnection) ReadCode(taskID uuid.UUID, generation int64) ([]byte, error) {
+	if err := c.RequireLogin(taskID, generation); err != nil {
 		return nil, err
 	}
 	return c.CodeCiphertext, nil
@@ -415,7 +401,7 @@ func (c *FactoryClaudeConnection) ReadCode(tx *gorm.DB, taskID uuid.UUID, genera
 
 // AcknowledgeCode removes the ciphertext but keeps the sign-in in verification.
 func (c *FactoryClaudeConnection) AcknowledgeCode(tx *gorm.DB, taskID uuid.UUID, generation int64, attempt int32) error {
-	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+	if err := c.RequireLogin(taskID, generation); err != nil {
 		return err
 	}
 	if attempt != c.LoginAttempt || !c.CodeSubmitted() {
@@ -429,7 +415,7 @@ func (c *FactoryClaudeConnection) AcknowledgeCode(tx *gorm.DB, taskID uuid.UUID,
 
 // RecordLoginError ends the sign-in and keeps the message for the member.
 func (c *FactoryClaudeConnection) RecordLoginError(tx *gorm.DB, taskID uuid.UUID, generation int64, message string, now time.Time) error {
-	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+	if err := c.RequireLogin(taskID, generation); err != nil {
 		return err
 	}
 	return c.finishLogin(tx, c.resumeStatus(), sanitizeClaudeLoginError(message), now)
@@ -437,7 +423,7 @@ func (c *FactoryClaudeConnection) RecordLoginError(tx *gorm.DB, taskID uuid.UUID
 
 // StoreToken saves a new token from the sign-in task and marks the connection ready.
 func (c *FactoryClaudeConnection) StoreToken(tx *gorm.DB, taskID uuid.UUID, generation int64, ciphertext []byte, accountLabel string, now time.Time) error {
-	if err := c.RequireLogin(tx, taskID, generation); err != nil {
+	if err := c.RequireLogin(taskID, generation); err != nil {
 		return err
 	}
 	return c.storeToken(tx, ciphertext, accountLabel, now)
@@ -567,10 +553,6 @@ func ClaudeSubscriptionOwnerEligible(tx *gorm.DB, organizationID, userID uuid.UU
 
 // HasReadyClaudeConnection checks the token without locking the member.
 func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now time.Time) (bool, error) {
-	enabled, err := ClaudeSubscriptionAvailable(tx, organizationID)
-	if err != nil || !enabled {
-		return false, err
-	}
 	connection, err := FindClaudeConnection(tx, organizationID, userID)
 	if errors.Is(err, ErrClaudeConnectionNotFound) {
 		return false, nil
@@ -579,42 +561,6 @@ func HasReadyClaudeConnection(tx *gorm.DB, organizationID, userID uuid.UUID, now
 		return false, err
 	}
 	return connection.HasUsableToken(now), nil
-}
-
-// RequireClaudeCodeBYOS enforces the organization opt-in for Cloud model-source switches.
-func RequireClaudeCodeBYOS(tx *gorm.DB, organizationID uuid.UUID) error {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID, features.FeatureClaudeCodeBYOS)
-	return requireClaudeSubscriptionAvailability(enabled, err)
-}
-
-// RequireClaudeSubscriptionAccess locks the access policy for admission and credential use.
-func RequireClaudeSubscriptionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
-	return CheckClaudeSubscriptionAccess(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
-}
-
-// CheckClaudeSubscriptionAccess checks access without adding locks.
-func CheckClaudeSubscriptionAccess(tx *gorm.DB, organizationID uuid.UUID) error {
-	return requireClaudeSubscriptionAvailability(ClaudeSubscriptionAvailable(tx, organizationID))
-}
-
-// ClaudeSubscriptionAvailable applies the installation default without changing the organization flag.
-func ClaudeSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, features.FeatureClaudeCodeBYOS)
-	if err != nil || enabled {
-		return enabled, err
-	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
-	return err == nil && !defaultModel.IsSet(), err
-}
-
-func requireClaudeSubscriptionAvailability(enabled bool, err error) error {
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrClaudeCodeBYOSDisabled
-	}
-	return nil
 }
 
 func (c *FactoryClaudeConnection) storeToken(tx *gorm.DB, ciphertext []byte, accountLabel string, now time.Time) error {

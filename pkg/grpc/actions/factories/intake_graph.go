@@ -55,6 +55,9 @@ func (g intakeGraph) TriggerResourceID(spec models.LiveCanvasSpec) string {
 	if trigger == nil {
 		return ""
 	}
+	if trigger.ComponentName() == "slack.onAppMention" {
+		return slackIntakeScopeResource(trigger.Configuration)
+	}
 
 	if repository, ok := trigger.Configuration["repository"].(string); ok {
 		if value := strings.TrimSpace(repository); value != "" {
@@ -73,9 +76,6 @@ func (g intakeGraph) TriggerResourceID(spec models.LiveCanvasSpec) string {
 	}
 	if projects := configurationStrings(trigger.Configuration["projects"]); len(projects) > 0 {
 		return strings.Join(projects, ",")
-	}
-	if channel, ok := trigger.Configuration["channel"].(string); ok {
-		return strings.TrimSpace(channel)
 	}
 	if webhook, ok := trigger.Configuration["webhook"].(string); ok {
 		return strings.TrimSpace(webhook)
@@ -114,8 +114,9 @@ func intakeHealth(
 
 	if intake.Source == models.FactoryIntakeSourceSlackMentions {
 		prepare := findIntakeNode(spec.Nodes, graph.PrepareSlackMentionNodeID)
+		scope := graph.TriggerResourceID(spec)
 		if prepare == nil || prepare.IntegrationID == nil || *prepare.IntegrationID != integrationID ||
-			graph.TriggerResourceID(spec) == "" || prepare.Configuration["channel"] != graph.TriggerResourceID(spec) ||
+			scope == "" || slackIntakeScopeResource(prepare.Configuration) != scope ||
 			!hasCanvasPath(spec.Edges, graph.TriggerNodeID, prepare.ID) || !hasCanvasPath(spec.Edges, prepare.ID, graph.CreateNodeID) {
 			return pb.FactoryIntake_HEALTH_GRAPH_BROKEN
 		}

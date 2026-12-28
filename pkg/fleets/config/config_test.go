@@ -23,6 +23,7 @@ func TestLoadAppliesAWSDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"region":"us-east-1",
 				"ami":"ami-123",
 				"architecture":"amd64",
+				"taskEgress":{"destinations":["api.example:443"]},
 				"subnetIds":["subnet-a"],
 				"securityGroupIds":["sg-a"]
 			}
@@ -38,6 +39,13 @@ func TestLoadAppliesAWSDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 	}
 	if config.Fleets[0].AWS.Region != "us-east-1" {
 		t.Fatalf("AWS region = %q", config.Fleets[0].AWS.Region)
+	}
+	if !slices.Equal(config.Fleets[0].AWS.TaskEgress.Destinations, []string{"api.example:443"}) {
+		t.Fatal("task egress policy was not loaded")
+	}
+	blocked := strings.Replace(body, "api.example:443", "169.254.169.254:80", 1)
+	if _, err := Load(writeConfig(t, blocked)); err == nil || !strings.Contains(err.Error(), "aws.taskEgress") {
+		t.Fatalf("expected metadata destination to fail validation: %v", err)
 	}
 	if config.Fleets[0].MaxCapacity != 2 {
 		t.Fatalf("maximum capacity = %d", config.Fleets[0].MaxCapacity)

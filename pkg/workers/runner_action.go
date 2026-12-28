@@ -22,7 +22,7 @@ func workerAction(reg *registry.Registry, name string) (core.Action, error) {
 func executionActionHook(reg *registry.Registry, component, hook string) (core.Action, error) {
 	if component == models.CursorRunnerComponent {
 		if hook != runner.HookPoll {
-			return nil, fmt.Errorf("unknown Cursor hook: %s", hook)
+			return nil, fmt.Errorf("unknown Grok Build hook: %s", hook)
 		}
 		return workerAction(reg, component)
 	}

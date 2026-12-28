@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 )
 
 type subscriptionProxy struct {
@@ -21,18 +22,29 @@ type subscriptionProxy struct {
 	grant  atomic.Pointer[api.RunnerAccessToken]
 }
 
+func (a *Agent) subscriptionListener() (net.Listener, string, error) {
+	if a.Config.TaskIsolation != nil {
+		return nil, egress.SubscriptionAddress, nil
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	return listener, listener.Addr().String(), nil
+}
+
 func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) (*subscriptionProxy, error) {
 	target, err := url.Parse(a.Config.BaseURL)
 	if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, errors.New("invalid SuperPlane URL for the Claude subscription proxy")
 	}
 	target.Path = strings.TrimRight(target.Path, "/") + api.ClaudeSubscriptionPath
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	listener, address, err := a.subscriptionListener()
 	if err != nil {
 		return nil, errors.New("could not start the Claude subscription proxy")
 	}
 	prefix := "/" + uuid.NewString()
-	proxy := &subscriptionProxy{url: "http://" + listener.Addr().String() + prefix}
+	proxy := &subscriptionProxy{url: "http://" + address + prefix}
 	proxy.grant.Store(credential)
 	upstream := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -65,7 +77,9 @@ func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) 
 			http.NotFound(w, r)
 		})),
 	}
-	go func() { _ = proxy.server.Serve(listener) }()
+	if listener != nil {
+		go func() { _ = proxy.server.Serve(listener) }()
+	}
 	return proxy, nil
 }
 

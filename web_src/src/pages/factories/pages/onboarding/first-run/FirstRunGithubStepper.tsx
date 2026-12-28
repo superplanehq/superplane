@@ -40,7 +40,7 @@ export function FirstRunGithubStepper({
 }: {
   current: FirstRunGithubStep;
   provider?: Provider;
-  /** Names the finished organization row, e.g. "Organization: acme". */
+  /** Names the selected GitHub account, GitHub organization, or Bitbucket workspace. */
   organizationName?: string;
   /** Control on the active step header, e.g. the Connect button. */
   action?: ReactNode;

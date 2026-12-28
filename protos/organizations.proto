@@ -807,6 +807,7 @@ message SelectableLLMModel {
   string label = 5;
   string portable_id = 6;
   SelectableLLMThinking thinking = 7;
+  repeated Superplane.Configuration.CursorVariant cursor_variants = 8;
 }
 
 message ListSelectableLLMModelsResponse {
@@ -814,7 +815,8 @@ message ListSelectableLLMModelsResponse {
   SelectableLLMThinking default_thinking = 2;
   // Native model ID, when the selected catalog has a usable default.
   string effective_default_model_id = 3;
-  // For Cursor: ready, refresh_required, refreshing, retry_later, or unavailable.
+  // For Cursor: ready, refresh_required (caller), owner_refresh_required
+  // (another member owns the catalog), refreshing, retry_later, or unavailable.
   string catalog_status = 4;
 }
 

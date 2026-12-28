@@ -150,10 +150,15 @@ func TestFactoryConfigurationFirstApplyBindsPhaseRunners(t *testing.T) {
 	org := r.Organization.ID.String()
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 	configureConfigurationCatalogIntegration(t, configurationFixture{r: r, factory: factory}, vcsID, models.ProviderGitHub)
-	enableHostedSuperPlaneAgent(t, db)
+	unsetOnboardingHostedDefault(t, db)
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "openai")
+	harness := models.FactoryOnboardingAgentHarnessCodex
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, []string{"gpt-5"})
+	require.NoError(t, err)
 	repo, branch, issues, awaiting := "acme/app", "main", models.FactoryOnboardingIssuesSourceSkip, true
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &vcsID, AppRepository: &repo, BacklogRepository: &repo, DefaultBranch: &branch,
+		AgentHarness: &harness, AgentIntegrationID: &agentID,
 		IssuesSource: &issues, AwaitingFirstApply: &awaiting,
 	}))
 	const manifest = `apiVersion: v2
@@ -180,11 +185,21 @@ stages:
 	bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: []*pb.FactoryConfigurationFile{
 		{Path: factoryConfigurationManifestPath, Content: manifest},
 	}}
-	plan, err := PlanFactoryConfiguration(ctx, deps, org, &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle})
+	request := &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle}
+	plan, err := PlanFactoryConfiguration(ctx, deps, org, request)
 	require.NoError(t, err)
 	require.Empty(t, plan.Diagnostics)
+	// The legacy preference for Claude must not change an existing plan.
+	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", agentID).Update("state", models.IntegrationStateError).Error)
+	_, err = PlanFactoryConfiguration(ctx, deps, org, request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", agentID).Update("state", models.IntegrationStateReady).Error)
 	_, err = ApplyFactoryConfiguration(ctx, deps, org, &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken})
 	require.NoError(t, err)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, agentID, saved.OnboardingConfigValue().AgentIntegrationID)
 	lines, err := factory.ListLines(db)
 	require.NoError(t, err)
 	require.Len(t, lines, 1)
@@ -199,5 +214,102 @@ stages:
 		trigger := findIntakeNode(live.Nodes, steps[i].Entrypoint)
 		require.NotNil(t, trigger)
 		require.Equal(t, "onRun", trigger.ComponentName())
+		agent := findIntakeNode(live.Nodes, implementationAgentNodeID)
+		require.NotNil(t, agent)
+		require.Equal(t, "runnerCodex", agent.ComponentName())
+	}
+}
+
+func TestFactoryConfigurationFirstApplyRejectsStaleSubscription(t *testing.T) {
+	const manifest = `apiVersion: v2
+kind: Factory
+name: Subscription workspace
+stages:
+  - {id: backlog, name: Backlog, automations: []}
+  - {id: done, name: Done, automations: []}
+`
+	for _, tc := range []struct {
+		provider models.SubscriptionProvider
+		saved    string
+		harness  string
+	}{
+		{models.SubscriptionProviderClaude, "claude", models.FactoryOnboardingAgentHarnessClaudeCode},
+		{models.SubscriptionProviderCodex, "", models.FactoryOnboardingAgentHarnessCodex},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			ctx := onboardingContext(r)
+			db := database.DB(ctx)
+			deps := testIntakeDependencies(r)
+			org := r.Organization.ID.String()
+			support.SetHostedDefaultModel(t, "")
+			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+			repo, issues, owner := "example/repository", models.FactoryOnboardingIssuesSourceSkip, r.User.String()
+			enabled := true
+			require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+				VCSIntegrationID: &vcsID, AppRepository: &repo, BacklogRepository: &repo, IssuesSource: &issues,
+				AgentHarness: &tc.harness, CodexSubscription: &enabled, MemberSubscriptionProvider: &tc.saved,
+				CodexDefaultOwnerID: &owner, AwaitingFirstApply: &enabled,
+			}))
+			bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: []*pb.FactoryConfigurationFile{
+				{Path: factoryConfigurationManifestPath, Content: manifest},
+			}}
+			request := &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle}
+			plan, err := PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			require.Empty(t, plan.Diagnostics)
+			require.NotEmpty(t, plan.BaseStateToken)
+			apply := &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken}
+
+			support.SetHostedDefaultModel(t, "sonnet")
+			backlog := "example/backlog"
+			updated, err := UpdateFactoryOnboarding(ctx, IntakeDependencies{}, org, &pb.UpdateFactoryOnboardingRequest{
+				Id: factory.ID.String(), BacklogRepository: &backlog,
+			})
+			require.NoError(t, err)
+			require.Equal(t, backlog, updated.Factory.Onboarding.BacklogRepository)
+			_, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Open Models in workspace settings")
+			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+			require.ErrorContains(t, err, "Open Models in workspace settings")
+
+			disabled := false
+			_, err = UpdateFactoryOnboarding(ctx, IntakeDependencies{}, org, &pb.UpdateFactoryOnboardingRequest{
+				Id: factory.ID.String(), CodexSubscription: &disabled,
+			})
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			pending, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.provider, pending.SubscriptionProvider())
+			require.Equal(t, tc.harness, pending.OnboardingConfigValue().AgentHarness)
+			require.True(t, pending.IsAwaitingFirstApply())
+			require.False(t, pending.IsOnboardingComplete())
+			lines, err := pending.ListLines(db)
+			require.NoError(t, err)
+			require.Empty(t, lines)
+
+			support.SetHostedDefaultModel(t, "")
+			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			apply.BaseStateToken = plan.BaseStateToken
+			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.NoError(t, err)
+
+			support.SetHostedDefaultModel(t, "sonnet")
+			bundle.Files[0].Content = strings.Replace(manifest, "Subscription workspace", "Updated subscription workspace", 1)
+			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
+			require.NoError(t, err)
+			require.Empty(t, plan.Diagnostics)
+			apply.BaseStateToken = plan.BaseStateToken
+			result, err := ApplyFactoryConfiguration(ctx, deps, org, apply)
+			require.NoError(t, err)
+			require.True(t, result.Changed)
+			saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			require.True(t, saved.IsOnboardingComplete())
+			require.Equal(t, tc.provider, saved.SubscriptionProvider())
+		})
 	}
 }

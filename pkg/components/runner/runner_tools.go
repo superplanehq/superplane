@@ -18,6 +18,7 @@ const (
 	ScopeOwnerRead          RunnerToolScope = "owner:read"
 	ScopeOwnerWrite         RunnerToolScope = "owner:write"
 	ScopeTasksRead          RunnerToolScope = "tasks:read"
+	ScopeTaskLabelsWrite    RunnerToolScope = "task_labels:write"
 	ScopeTasksCreate        RunnerToolScope = "tasks:create"
 	ScopeTasksClose         RunnerToolScope = "tasks:close"
 	ScopeTasksMove          RunnerToolScope = "tasks:move"
@@ -52,6 +53,8 @@ var runnerTools = []RunnerTool{
 	{Name: "suggest_task_owner", Scope: ScopeOwnerRead},
 	{Name: "list_tasks", Scope: ScopeTasksRead},
 	{Name: "get_task", Scope: ScopeTasksRead},
+	{Name: "list_task_labels", Scope: ScopeTasksRead},
+	{Name: "update_task_labels", Scope: ScopeTaskLabelsWrite},
 	{Name: "create_task", Scope: ScopeTasksCreate},
 	{Name: "import_pull_request", Scope: ScopeTasksCreate, Flow: RunnerFlowSchedule},
 	{Name: "close_task", Scope: ScopeTasksClose},
@@ -107,8 +110,8 @@ var runnerFlowScopes = map[RunnerFlow][]RunnerToolScope{
 	RunnerFlowMergeConfidence: withScopes(ScopeMergeChecksWrite, ScopeTasksMove),
 	// A schedule run has no task. It can find and create tasks, and move
 	// tasks that wait in its own stage. It can attach its run to those
-	// tasks, so the task timeline shows the run. It can archive idle tasks
-	// that its own automation created.
+	// tasks, so the task timeline shows the run. It can label tasks its
+	// automation created and archive them when idle.
 	RunnerFlowSchedule: {ScopeTasksRead, ScopeTasksCreate, ScopeTasksClose, ScopeTasksMove, ScopeTasksAttach},
 }
 

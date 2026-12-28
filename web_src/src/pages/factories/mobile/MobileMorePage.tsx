@@ -170,7 +170,7 @@ export function MobileMorePage() {
         }}
       >
         <LogOut className="size-5 text-muted-foreground" aria-hidden />
-        Sign out
+        Log out
       </Button>
       <FeedbackDialog
         open={feedbackCategory !== undefined}

@@ -60,20 +60,19 @@ func AuthenticateCLISession(r *http.Request) (*CLIAccountSession, error) {
 	}
 
 	now := time.Now()
-	if session.SessionStartedAt == nil || session.SessionExpiresAt == nil || !now.Before(*session.SessionExpiresAt) {
+	if !LiveCLISession(session, now) {
 		return nil, ErrCLISessionUnauthorized
 	}
-	expiresAt := session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
-	if !now.Before(expiresAt) {
-		return nil, ErrCLISessionUnauthorized
-	}
-
 	account, err := ResolveCLIAccount(db, session)
 	if err != nil {
 		return nil, err
 	}
+	if session.Renewable {
+		return &CLIAccountSession{Account: account, Session: session}, nil
+	}
 
 	renewedUntil := now.Add(authentication.AccountSessionTTL())
+	expiresAt := session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
 	if expiresAt.Before(renewedUntil) {
 		renewedUntil = expiresAt
 	}
@@ -83,6 +82,12 @@ func AuthenticateCLISession(r *http.Request) (*CLIAccountSession, error) {
 		}
 	}
 	return &CLIAccountSession{Account: account, Session: session}, nil
+}
+
+func LiveCLISession(session *models.CLIDeviceSession, now time.Time) bool {
+	return session.State == models.CLIDeviceRedeemed && session.SessionStartedAt != nil &&
+		session.SessionExpiresAt != nil && now.Before(*session.SessionExpiresAt) &&
+		(session.Renewable || now.Before(session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())))
 }
 
 // ResolveCLIAccount checks the live account state on redemption and on each
@@ -108,6 +113,16 @@ func ResolveCLIAccount(tx *gorm.DB, session *models.CLIDeviceSession) (*models.A
 // organization that a request targets, then enforces SSO. It never falls back
 // to another organization.
 func ResolveCLIMembership(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, organizationRef string, checker OrganizationSSOChecker) (*CLIMembership, error) {
+	access := enterprise.SSOAccessSession{AccountID: account.ID, SSO: session.SSO}
+	if session.Renewable {
+		access.BrowserDeadline = session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
+	}
+	return ResolveAccountMembership(ctx, tx, access, organizationRef, checker)
+}
+
+// ResolveAccountMembership checks the current membership and SSO proof for the
+// account session that made the request.
+func ResolveAccountMembership(ctx context.Context, tx *gorm.DB, session enterprise.SSOAccessSession, organizationRef string, checker OrganizationSSOChecker) (*CLIMembership, error) {
 	if organizationRef == "" {
 		return nil, errors.New(OrganizationNotFoundError)
 	}
@@ -115,15 +130,12 @@ func ResolveCLIMembership(ctx context.Context, tx *gorm.DB, account *models.Acco
 	if err != nil {
 		return nil, errors.New(OrganizationNotFoundError)
 	}
-	user, err := models.FindActiveHumanUserByAccountAndOrganization(tx, organization.ID, account.ID)
+	user, err := models.FindActiveHumanUserByAccountAndOrganization(tx, organization.ID, session.AccountID)
 	if err != nil {
 		return nil, errors.New(OrganizationNotFoundError)
 	}
 	if checker != nil {
-		required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
-			AccountID: account.ID,
-			SSO:       session.SSO,
-		})
+		required, err := checker.CheckOrganizationAccess(ctx, user, session)
 		if err != nil {
 			return nil, err
 		}

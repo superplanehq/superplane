@@ -373,5 +373,5 @@ func (b CanvasAutomationBackend) compileMovedAutomation(tx *gorm.DB, factory *mo
 	if err := preserveCustomAutomationIdentities(live, graph); err != nil {
 		return nil, nil, err
 	}
-	return graph.ParseInTransaction(b.Deps.Registry, factory.OrganizationID.String(), tx)
+	return graph.ParseInTransaction(b.Deps.automationRegistry(), factory.OrganizationID.String(), tx)
 }

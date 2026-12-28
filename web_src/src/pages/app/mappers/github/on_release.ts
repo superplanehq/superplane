@@ -18,17 +18,22 @@ function releaseAssetSuffix(assetCount: number): string {
   return assetCount === 1 ? "" : "s";
 }
 
+function releaseTitle(eventData: OnReleaseEventData | undefined): string {
+  const assetCount = eventData?.release?.assets?.length || 0;
+  const releaseName = eventData?.release?.name || eventData?.release?.tag_name || "Release";
+
+  return `${releaseName} (${assetCount} asset${releaseAssetSuffix(assetCount)})`;
+}
+
 /**
  * Renderer for the "github.onRelease" trigger
  */
 export const onReleaseTriggerRenderer: TriggerRenderer = {
   getTitleAndSubtitle: (context: TriggerEventContext) => {
     const eventData = context.event?.data as OnReleaseEventData;
-    const assetCount = eventData?.release?.assets?.length || 0;
-    const releaseName = eventData?.release?.name || eventData?.release?.tag_name || "Release";
 
     return {
-      title: `${releaseName} (${assetCount} asset${releaseAssetSuffix(assetCount)})`,
+      title: releaseTitle(eventData),
       subtitle: buildGithubSubtitle(eventData?.action || "", context.event?.createdAt),
     };
   },
@@ -80,11 +85,9 @@ export const onReleaseTriggerRenderer: TriggerRenderer = {
 
     if (lastEvent) {
       const eventData = lastEvent.data as OnReleaseEventData;
-      const assetCount = eventData?.release?.assets?.length || 0;
-      const releaseName = eventData?.release?.name || eventData?.release?.tag_name || "Release";
 
       props.lastEventData = {
-        title: `${releaseName} (${assetCount} asset${assetCount !== 1 ? "s" : ""})`,
+        title: releaseTitle(eventData),
         subtitle: buildGithubSubtitle(eventData?.action || "", lastEvent.createdAt),
         receivedAt: new Date(lastEvent.createdAt!),
         state: "triggered",

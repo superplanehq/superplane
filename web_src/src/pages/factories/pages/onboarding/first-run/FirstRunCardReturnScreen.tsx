@@ -1,8 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { cn } from "@/lib/utils";
 import { FirstRunCardLayout, type CardPresentation } from "./FirstRunCardLayout";
 import { FirstRunHeading } from "./FirstRunShell";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
+import { creditPrimaryButton, creditQuietButton } from "./FirstRunStartingCredits";
 import type { FirstRunChrome } from "./firstRunTypes";
 
 export function FirstRunCardReturnScreen({
@@ -36,11 +38,21 @@ export function FirstRunCardReturnScreen({
       }
     >
       {presentation.inline && status}
-      <LoadingButton className="mt-6 w-full" loading={busy} loadingText="Finishing setup…" onClick={onRetry}>
+      <LoadingButton
+        className={cn("mt-6 w-full", presentation.inline && creditPrimaryButton)}
+        loading={busy}
+        loadingText="Finishing setup…"
+        onClick={onRetry}
+      >
         Try again
       </LoadingButton>
       {error && (
-        <Button variant="ghost" className="mt-3 w-full" disabled={busy} onClick={onBack}>
+        <Button
+          variant="ghost"
+          className={cn("mt-3 w-full", presentation.inline && creditQuietButton)}
+          disabled={busy}
+          onClick={onBack}
+        >
           Back to card setup
         </Button>
       )}

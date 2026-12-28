@@ -23,11 +23,6 @@ var cursorLoginScript string
 func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Encryptor) ([]byte, error) {
 	ctx, cancel := context.WithDeadline(context.Background(), *c.AttemptExpiresAt)
 	defer cancel()
-	privateDirectory, err := os.MkdirTemp("", "superplane-cursor-login-")
-	if err != nil {
-		return nil, cursorLoginFailure()
-	}
-	defer os.RemoveAll(privateDirectory)
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, cursorLoginFailure()
@@ -35,8 +30,9 @@ func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Enc
 	defer reader.Close()
 	defer writer.Close()
 	cmd := exec.CommandContext(ctx, "node", "-e", cursorLoginScript, l.sdkDirectory) // #nosec G204 -- the embedded bridge and SDK directory are fixed by the API image.
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + privateDirectory, "XDG_CONFIG_HOME=" + privateDirectory}
-	cmd.Dir = privateDirectory
+	// The SDK uses store: null and runs without a home or config directory.
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/dev/null", "XDG_CONFIG_HOME=/dev/null"}
+	cmd.Dir = "/"
 	cmd.ExtraFiles = []*os.File{writer}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {

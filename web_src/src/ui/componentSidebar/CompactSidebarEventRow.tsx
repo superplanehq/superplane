@@ -40,10 +40,16 @@ export function CompactSidebarEventRow({
   onReEmit,
   getExecutionState,
 }: CompactSidebarEventRowProps) {
-  const { organizationId, appId } = useParams<{ organizationId: string; appId: string }>();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
-  const isResolvingRef = useRef(false);
+  const { isSelectable, runHref, handleLinkClick, handleButtonClick, handleTimestampClick } =
+    useCompactEventRunSelection({
+      event,
+      selectionNodeId,
+      runId,
+      fetchRunId,
+      onSelectRun,
+    });
 
   const eventStateStyle = useMemo(() => {
     if (!getExecutionState) {
@@ -71,66 +77,6 @@ export function CompactSidebarEventRow({
   const showCancel = (event.kind === "queue" && isQueued) || (event.kind === "execution" && (isRunning || isWaiting));
   const showReEmit = event.kind === "trigger";
   const showActionsMenu = showCancel || showReEmit;
-  const isSelectable = Boolean(onSelectRun && isRunNavigableEvent(event) && (runId || fetchRunId));
-  const runHref = organizationId && appId && runId ? appPath(organizationId, appId, `?run=${runId}`) : null;
-  const runSelectionNodeId = event.nodeId || selectionNodeId;
-
-  const selectResolvedRun = (selectedRunId: string) => {
-    if (runSelectionNodeId) {
-      onSelectRun?.(selectedRunId, { nodeId: runSelectionNodeId });
-      return;
-    }
-
-    onSelectRun?.(selectedRunId);
-  };
-
-  const selectRun = async () => {
-    if (!onSelectRun || isResolvingRef.current) {
-      return;
-    }
-
-    isResolvingRef.current = true;
-    try {
-      if (runId) {
-        selectResolvedRun(runId);
-        return;
-      }
-
-      if (!fetchRunId) {
-        return;
-      }
-
-      const resolvedRunId = await fetchRunId(event);
-      if (resolvedRunId) {
-        selectResolvedRun(resolvedRunId);
-      }
-    } finally {
-      isResolvingRef.current = false;
-    }
-  };
-
-  const handleLinkClick = (clickEvent: MouseEvent<HTMLAnchorElement>) => {
-    if (!isNormalClick(clickEvent)) {
-      return;
-    }
-
-    clickEvent.preventDefault();
-    clickEvent.stopPropagation();
-    void selectRun();
-  };
-  const handleTimestampClick = (clickEvent: MouseEvent<HTMLSpanElement>) => {
-    if (isNormalClick(clickEvent)) {
-      clickEvent.preventDefault();
-      clickEvent.stopPropagation();
-      void selectRun();
-      return;
-    }
-
-    clickEvent.stopPropagation();
-    if (runHref) {
-      window.open(runHref, "_blank", "noopener,noreferrer");
-    }
-  };
 
   return (
     <div
@@ -159,10 +105,7 @@ export function CompactSidebarEventRow({
             type="button"
             data-testid="compact-sidebar-event-row-select"
             aria-label={event.title}
-            onClick={(clickEvent) => {
-              clickEvent.stopPropagation();
-              void selectRun();
-            }}
+            onClick={handleButtonClick}
             className="absolute inset-0 z-10 cursor-pointer border-0 bg-transparent p-0"
           />
         )
@@ -205,4 +148,72 @@ export function CompactSidebarEventRow({
       ) : null}
     </div>
   );
+}
+
+function useCompactEventRunSelection({
+  event,
+  selectionNodeId,
+  runId,
+  fetchRunId,
+  onSelectRun,
+}: Pick<CompactSidebarEventRowProps, "event" | "selectionNodeId" | "runId" | "fetchRunId" | "onSelectRun">) {
+  const { organizationId, appId } = useParams<{ organizationId: string; appId: string }>();
+  const isResolvingRef = useRef(false);
+  const isSelectable = Boolean(onSelectRun && isRunNavigableEvent(event) && (runId || fetchRunId));
+  const runHref = organizationId && appId && runId ? appPath(organizationId, appId, `?run=${runId}`) : null;
+  const runSelectionNodeId = event.nodeId || selectionNodeId;
+
+  const selectRun = async () => {
+    if (!onSelectRun || isResolvingRef.current) {
+      return;
+    }
+
+    isResolvingRef.current = true;
+    try {
+      const resolvedRunId = runId || (fetchRunId && (await fetchRunId(event)));
+      if (!resolvedRunId) {
+        return;
+      }
+
+      if (runSelectionNodeId) {
+        onSelectRun(resolvedRunId, { nodeId: runSelectionNodeId });
+        return;
+      }
+
+      onSelectRun(resolvedRunId);
+    } finally {
+      isResolvingRef.current = false;
+    }
+  };
+
+  const handleLinkClick = (clickEvent: MouseEvent<HTMLAnchorElement>) => {
+    if (!isNormalClick(clickEvent)) {
+      return;
+    }
+
+    clickEvent.preventDefault();
+    clickEvent.stopPropagation();
+    void selectRun();
+  };
+
+  const handleButtonClick = (clickEvent: MouseEvent<HTMLButtonElement>) => {
+    clickEvent.stopPropagation();
+    void selectRun();
+  };
+
+  const handleTimestampClick = (clickEvent: MouseEvent<HTMLSpanElement>) => {
+    if (isNormalClick(clickEvent)) {
+      clickEvent.preventDefault();
+      clickEvent.stopPropagation();
+      void selectRun();
+      return;
+    }
+
+    clickEvent.stopPropagation();
+    if (runHref) {
+      window.open(runHref, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  return { isSelectable, runHref, handleLinkClick, handleButtonClick, handleTimestampClick };
 }

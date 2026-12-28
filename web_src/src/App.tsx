@@ -1,3 +1,4 @@
+import { CLIWorkspaceOnboarding } from "@/pages/factories/pages/onboarding/CLIWorkspaceOnboarding";
 import { CLIAuthorize } from "@/pages/auth/CLIAuthorize";
 import { TeamUpgradeReturn } from "@/pages/organization/settings/TeamUpgradeReturn";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -64,6 +65,7 @@ import {
   LegacyWorkOrderDetailRedirect,
   LegacyWorkOrderPermalinkRedirect,
   LegacyWorkOrdersRedirect,
+  MetricsPage,
   MissionsPage,
   NewWorkspacePage,
   OnboardingGate,
@@ -87,11 +89,7 @@ import {
 import { createFactoryLinePath } from "./pages/factories/lib/factoryPagePaths";
 import { isPublicFactoryLinePath } from "./pages/factories/lib/publicFactoryLinePath";
 import { FactoryLineAccessGate } from "./pages/factories/pages/FactoryLineAccessGate";
-import {
-  FactoryMoreRouteSwitch,
-  FactoryWorkspaceLayoutSwitch,
-  WorkOrderDetailRouteSwitch,
-} from "./pages/factories/mobile/MobileShellSwitch";
+import { FactoryMoreRouteSwitch, FactoryWorkspaceLayoutSwitch } from "./pages/factories/mobile/MobileShellSwitch";
 import { WorkspaceLoadingProvider } from "./pages/factories/layout/workspaceLoading";
 import { OnboardingEntryPathProvider } from "./pages/factories/pages/onboarding/OnboardingEntryPathProvider";
 import { InitialWorkspaceOnboarding } from "./pages/factories/pages/onboarding/InitialWorkspaceOnboarding";
@@ -192,6 +190,7 @@ function organizationScopedRouteTree() {
             <Route path="missions" element={<MissionsPage />} />
             <Route path="wiki" element={<WikiPage />} />
             <Route path="velocity" element={<VelocityPage />} />
+            <Route path="metrics" element={<MetricsPage />} />
             {agentSectionRoute}
             <Route path="more" element={<FactoryMoreRouteSwitch />} />
             <Route path="tasks">
@@ -199,7 +198,8 @@ function organizationScopedRouteTree() {
               <Route path="new" element={<CreateWorkOrderComposeGate />} />
               <Route path=":orderId" element={<LegacyWorkOrderDetailRedirect />} />
             </Route>
-            <Route path="task/:orderNumber" element={<WorkOrderDetailRouteSwitch />} />
+            {/* Keep the desktop board mounted while its task popup is open. */}
+            <Route path="task/:orderNumber" element={<FactoryBoardIndex taskDetail />} />
             {/* Back-compat for bookmarks made before `work-order(s)` was renamed to `task(s)`. */}
             <Route path="work-orders/*" element={<LegacyWorkOrdersRedirect />} />
             <Route path="work-order/:orderNumber" element={<LegacyWorkOrderPermalinkRedirect />} />
@@ -296,11 +296,12 @@ function AppRouter() {
               <Route path="login" element={<Login />} />
               <Route path="login/sso/:slug" element={<OrganizationSsoLogin />} />
               <Route path="signup" element={<Login mode="signup" />} />
+              <Route path="cli/workspace-onboarding/:requestId" element={withAuthOnly(CLIWorkspaceOnboarding)} />
               <Route path="cli/authorize/:requestId" element={withAuthOnly(CLIAuthorize)} />
               <Route path="welcome" element={withAuthOnly(WelcomeRedirect)} />
               <Route path="onboarding" element={withAuthOnly(OrganizationOnboardingRoute)} />
               <Route path="setup" element={<OwnerSetup />} />
-              <Route path="admin" element={<AdminLayout />}>
+              <Route path="admin" element={withAuthOnly(AdminLayout)}>
                 <Route index element={<OrganizationsListAdmin />} />
                 <Route path="stats" element={<RegistrationStats />} />
                 <Route path="accounts" element={<AccountsListAdmin />} />
@@ -466,7 +467,7 @@ export function OrganizationScope() {
     <PermissionsProvider>
       <TeamUpgradeReturn organizationId={resolvedId} />
       <UserNotificationsListener organizationId={resolvedId} />
-      <WebhookSetupListener organizationId={resolvedId} />
+      <WebhookSetupListener organizationId={resolvedId} organizationSlug={resolvedSlug} />
       <Outlet />
     </PermissionsProvider>
   );

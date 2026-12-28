@@ -19,12 +19,17 @@ func TestListModelsUsesSDKContract(t *testing.T) {
 		require.Equal(t, "https://api.cursor.com/v1/models", req.URL.String())
 		require.Equal(t, "Bearer fixture-key", req.Header.Get("Authorization"))
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{
-			"items":[{"id":"z","displayName":"Zed","isDefault":true},{"id":"a"},{"id":"z"}]
+			"items":[{"id":"z","displayName":"Zed","isDefault":true,"variants":[{"displayName":"High","params":[{"id":"thinking","value":"high"}]}]},{"id":"a"},{"id":"z"}]
 		}`))}, nil
 	})}
 	models, err := ListModels(t.Context(), client, "fixture-key")
 	require.NoError(t, err)
-	require.Equal(t, []Model{{ID: "a", Name: "a"}, {ID: "z", Name: "Zed", Default: true}}, models)
+	require.Len(t, models, 2)
+	require.Equal(t, "a", models[0].Name)
+	require.Equal(t, "Zed", models[1].Name)
+	require.True(t, models[1].Default)
+	require.Len(t, models[1].Variants, 1)
+	require.Equal(t, "thinking=high", models[1].Variants[0].Key())
 }
 
 func TestListModelsRejectsUnusableResponses(t *testing.T) {

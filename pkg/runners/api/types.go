@@ -11,7 +11,9 @@ import (
 
 const RunnerTokenRotationCapability = "runner_token_rotation_v1"
 const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
+const RunnerWholeLogLinesCapability = "runner_whole_log_lines_v1"
 const RefinementEnvironmentCapability = "refinement_environment_v2"
+const CodexRefinementCapability = "codex_subscription_refinement_v1"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
 const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
 const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"
@@ -83,6 +85,11 @@ func NormalizeLogUploadPolicy(policy *LogUploadPolicy) LogUploadPolicy {
 	}
 	return normalized
 }
+
+const (
+	CodexSubscriptionTokenEnvironment = "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN"
+	CodexRefreshTokenURLEnvironment   = "CODEX_REFRESH_TOKEN_URL_OVERRIDE"
+)
 
 // TaskPayload is the encrypted task specification delivered through the v1
 // runner WebSocket.

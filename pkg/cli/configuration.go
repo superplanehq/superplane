@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 )
 
 const (
@@ -19,19 +20,20 @@ const (
 )
 
 type ConfigContext struct {
-	URL              string  `json:"url" yaml:"url"`
-	Organization     string  `json:"organization" yaml:"organization"`
-	OrganizationSlug string  `json:"organizationSlug,omitempty" yaml:"organizationSlug,omitempty"`
-	Email            string  `json:"email,omitempty" yaml:"email,omitempty"`
-	OrganizationID   string  `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
-	APIToken         string  `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
-	CredentialID     string  `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
-	CredentialKind   string  `json:"credentialKind,omitempty" yaml:"credentialKind,omitempty"`
-	CredentialInFile bool    `json:"credentialInFile,omitempty" yaml:"credentialInFile,omitempty"`
-	App              *string `json:"app,omitempty" yaml:"app,omitempty"`
-	Canvas           *string `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
-	Factory          *string `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
-	Workspace        *string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	URL                   string                 `json:"url" yaml:"url"`
+	Organization          string                 `json:"organization" yaml:"organization"`
+	OrganizationSlug      string                 `json:"organizationSlug,omitempty" yaml:"organizationSlug,omitempty"`
+	Email                 string                 `json:"email,omitempty" yaml:"email,omitempty"`
+	OrganizationID        string                 `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
+	APIToken              string                 `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
+	CredentialID          string                 `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
+	CredentialKind        string                 `json:"credentialKind,omitempty" yaml:"credentialKind,omitempty"`
+	PendingWorkspaceSetup *pendingWorkspaceSetup `json:"pendingWorkspaceSetup,omitempty" yaml:"pendingWorkspaceSetup,omitempty"`
+	CredentialInFile      bool                   `json:"credentialInFile,omitempty" yaml:"credentialInFile,omitempty"`
+	App                   *string                `json:"app,omitempty" yaml:"app,omitempty"`
+	Canvas                *string                `json:"canvas,omitempty" yaml:"canvas,omitempty"`   // deprecated: use app
+	Factory               *string                `json:"factory,omitempty" yaml:"factory,omitempty"` // deprecated: use workspace
+	Workspace             *string                `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
 func activeAppID(context ConfigContext) string {
@@ -132,6 +134,9 @@ func environmentContext() (ConfigContext, bool, error) {
 	token := strings.TrimSpace(rawToken)
 	if url == "" || token == "" {
 		return ConfigContext{}, false, fmt.Errorf("%s and %s must both be set to use environment CLI authentication", EnvURL, EnvToken)
+	}
+	if strings.HasPrefix(token, cliauth.RefreshPrefix) {
+		return ConfigContext{}, false, fmt.Errorf("%s requires an API token", EnvToken)
 	}
 
 	return ConfigContext{

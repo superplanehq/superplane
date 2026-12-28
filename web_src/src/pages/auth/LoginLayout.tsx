@@ -7,18 +7,20 @@ import "./LoginLayout.css";
 export function LoginLayout({
   heading,
   subheading,
+  logoHref = "https://superplane.com",
   children,
   footer,
 }: {
   heading: string;
   subheading: string;
+  logoHref?: string;
   children?: ReactNode;
   footer?: ReactNode;
 }) {
   return (
     <main className="brand-surface login-brand">
       <section className="login-brand-panel" aria-labelledby="login-heading">
-        <a href="https://superplane.com" className="login-brand-home" aria-label="SuperPlane home">
+        <a href={logoHref} className="login-brand-home" aria-label="SuperPlane home">
           <img src={wordmark} alt="SuperPlane" width={2187} height={647} />
         </a>
         <div className="login-brand-form">

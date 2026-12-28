@@ -2,7 +2,9 @@ package me
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"os"
@@ -13,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
@@ -59,7 +60,7 @@ func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, erro
 			return err
 		}
 		var err error
-		enabled, err = models.OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureCursor)
+		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
 		if err != nil {
 			return err
 		}
@@ -72,15 +73,22 @@ func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, erro
 	return l.status(connection, enabled), nil
 }
 
-func (l *CursorLogins) Cancel(ctx context.Context) (*pb.CursorConnection, error) {
-	return l.cleanConnection(ctx, (*models.CursorConnection).CancelLogin)
+func (l *CursorLogins) Cancel(ctx context.Context, attemptID string) (*pb.CursorConnection, error) {
+	if attemptID == "" {
+		return l.cleanConnection(ctx, nil, (*models.CursorConnection).CancelLogin)
+	}
+	id, err := uuid.Parse(attemptID)
+	if err != nil || id.Variant() != uuid.RFC4122 || (id.Version() != 4 && id.Version() != 7) {
+		return nil, grpcerrors.InvalidArgument(nil, "The sign-in attempt ID is invalid.")
+	}
+	return l.cleanConnection(ctx, &id, (*models.CursorConnection).CancelLogin)
 }
 
 func (l *CursorLogins) Disconnect(ctx context.Context) (*pb.CursorConnection, error) {
-	return l.cleanConnection(ctx, (*models.CursorConnection).Disconnect)
+	return l.cleanConnection(ctx, nil, (*models.CursorConnection).Disconnect)
 }
 
-func (l *CursorLogins) cleanConnection(ctx context.Context, clean func(*models.CursorConnection, *gorm.DB, time.Time) error) (*pb.CursorConnection, error) {
+func (l *CursorLogins) cleanConnection(ctx context.Context, attemptID *uuid.UUID, clean func(*models.CursorConnection, *gorm.DB, time.Time) error) (*pb.CursorConnection, error) {
 	organizationID, userID, err := cursorIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -92,13 +100,27 @@ func (l *CursorLogins) cleanConnection(ctx context.Context, clean func(*models.C
 			return err
 		}
 		var err error
-		enabled, err = models.OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureCursor)
+		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
 		if err != nil {
 			return err
 		}
 		connection, err = models.FindCursorConnection(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, userID)
-		if err != nil || connection == nil {
+		if err != nil {
 			return err
+		}
+		if attemptID != nil && (connection == nil || connection.AttemptID == nil || *connection.AttemptID != *attemptID) {
+			// Older APIs issued UUIDv4 IDs. A client cannot start a new attempt with one.
+			if attemptID.Version() == 4 {
+				return nil
+			}
+			_, err := models.ReserveCursorLoginAttemptID(tx, organizationID, userID, *attemptID)
+			if err != nil && !errors.Is(err, models.ErrCursorAttemptIDExpired) {
+				return err
+			}
+			return nil
+		}
+		if connection == nil {
+			return nil
 		}
 		if err := clean(connection, tx, time.Now()); err != nil {
 			return err
@@ -112,28 +134,35 @@ func (l *CursorLogins) cleanConnection(ctx context.Context, clean func(*models.C
 	return l.status(connection, enabled), nil
 }
 
-func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor) (*pb.CursorConnection, error) {
+func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor, requestedID string) (*pb.StartCursorConnectionResponse, error) {
 	organizationID, userID, err := cursorIdentity(ctx)
 	if err != nil {
 		return nil, err
 	}
-	connection, started, err := models.BeginCursorLogin(database.DB(ctx), organizationID, userID, time.Now())
+	attemptID := uuid.Nil
+	if requestedID != "" {
+		attemptID, err = uuid.Parse(requestedID)
+		if err != nil || attemptID.Variant() != uuid.RFC4122 || attemptID.Version() != 7 {
+			return nil, grpcerrors.InvalidArgument(nil, "The sign-in attempt ID is invalid.")
+		}
+	}
+	connection, started, err := models.BeginCursorLoginWithAttemptID(database.DB(ctx), organizationID, userID, attemptID, time.Now())
 	if err != nil {
 		return nil, cursorConnectionError(err)
 	}
 	if !started && !connection.Pending(time.Now()) {
-		return l.status(connection, true), nil
+		return &pb.StartCursorConnectionResponse{Connection: l.status(connection, true)}, nil
 	}
 	if started {
 		if !l.available() || encryptor == nil {
 			l.endLogin(connection)
-			return nil, grpcerrors.FailedPrecondition(nil, "Cursor sign-in is unavailable on this API.")
+			return nil, grpcerrors.FailedPrecondition(nil, "Grok Build sign-in is unavailable on this API.")
 		}
 		select {
 		case cursorLoginSlots <- struct{}{}:
 		default:
 			l.endLogin(connection)
-			return nil, grpcerrors.ResourceExhausted(nil, "Cursor sign-in is busy. Try again later.")
+			return nil, grpcerrors.ResourceExhausted(nil, "Grok Build sign-in is busy. Try again later.")
 		}
 		go func() {
 			ciphertext := l.finishLogin(connection, encryptor)
@@ -142,7 +171,19 @@ func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor) (*
 			}
 		}()
 	}
-	return l.waitForURL(ctx, connection)
+	status, err := l.waitForURL(ctx, connection)
+	if err != nil {
+		return nil, err
+	}
+	matched := status.GetAttemptId() == connection.AttemptID.String() && status.GetAttemptExpiresAt().AsTime().Equal(*connection.AttemptExpiresAt)
+	if status.GetStatus() == "pending" && !matched {
+		return nil, cursorLoginFailure()
+	}
+	response := &pb.StartCursorConnectionResponse{Connection: status}
+	if started && matched {
+		response.StartedAttemptId = status.GetAttemptId()
+	}
+	return response, nil
 }
 
 func (l *CursorLogins) finishLogin(connection *models.CursorConnection, encryptor crypto.Encryptor) []byte {
@@ -156,7 +197,8 @@ func (l *CursorLogins) finishLogin(connection *models.CursorConnection, encrypto
 func (l *CursorLogins) waitForURL(ctx context.Context, attempt *models.CursorConnection) (*pb.CursorConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, cursorInitialURLWait)
 	defer cancel()
-	poll := cursorURLPolls.DoChan(attempt.AttemptID.String(), func() (any, error) {
+	pollKey := attempt.ID.String() + ":" + attempt.AttemptID.String() + ":" + attempt.AttemptExpiresAt.UTC().Format(time.RFC3339Nano)
+	poll := cursorURLPolls.DoChan(pollKey, func() (any, error) {
 		return nil, l.pollForURL(ctx, attempt)
 	})
 	select {
@@ -183,11 +225,14 @@ func (l *CursorLogins) pollForURL(ctx context.Context, attempt *models.CursorCon
 		}
 		now := time.Now()
 		pending := connection.Pending(now)
-		if connection.Status(now) == "ready" || pending && connection.LoginURL != "" {
+		if connection.Status(now) == "ready" {
 			return nil
 		}
-		if !pending {
+		if !pending || *connection.AttemptID != *attempt.AttemptID || !connection.AttemptExpiresAt.Equal(*attempt.AttemptExpiresAt) {
 			return cursorLoginFailure()
+		}
+		if connection.LoginURL != "" {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -214,9 +259,23 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 	if c.Pending(now) {
 		result.LoginUrl = c.LoginURL
 		result.AttemptExpiresAt = timestamppb.New(*c.AttemptExpiresAt)
+		result.AttemptId = c.AttemptID.String()
 	}
 	if c.CredentialExpiresAt != nil {
 		result.CredentialExpiresAt = timestamppb.New(*c.CredentialExpiresAt)
+	}
+	if len(c.CredentialCiphertext) != 0 {
+		// Hash the encrypted value, not the provider credential.
+		revision := sha256.Sum256(c.CredentialCiphertext)
+		result.CredentialRevision = hex.EncodeToString(revision[:])
+	}
+	if usage := c.CurrentPlanUsage(now); enabled && usage != nil {
+		result.Usage = &pb.DescribeCursorUsageResponse{
+			PlanUsedPercent:        usage.PlanUsedPercent,
+			GrokModelsUsedPercent:  usage.GrokModelsUsedPercent,
+			OtherModelsUsedPercent: usage.OtherModelsUsedPercent,
+			PlanPeriodEnd:          timestamppb.New(*usage.PlanPeriodEnd),
+		}
 	}
 	return result
 }
@@ -224,7 +283,7 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 func cursorIdentity(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	if len(md.Get(authentication.TokenScopesMetadataKey)) > 0 || authentication.IsSupportSessionFromMetadata(ctx) {
-		return uuid.Nil, uuid.Nil, grpcerrors.PermissionDenied(nil, "Sign in as yourself to access your Cursor connection.")
+		return uuid.Nil, uuid.Nil, grpcerrors.PermissionDenied(nil, "Sign in as yourself to access your Grok Build connection.")
 	}
 	organizationID, err := currentOrganizationID(ctx)
 	if err != nil {
@@ -235,12 +294,21 @@ func cursorIdentity(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 }
 
 func cursorConnectionError(err error) error {
-	if errors.Is(err, models.ErrCursorFeatureDisabled) || errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
-		return grpcerrors.PermissionDenied(nil, "Cursor requires an active member and organization access.")
+	if errors.Is(err, models.ErrCursorAttemptIDExpired) {
+		return grpcerrors.FailedPreconditionWithReason("The sign-in request expired. Check your device time and start again.", "CURSOR_ATTEMPT_ID_EXPIRED")
 	}
-	return grpcerrors.Internal(errors.New("Cursor connection storage failed"), "Could not access the Cursor connection.")
+	if errors.Is(err, models.ErrCursorAttemptIDFuture) {
+		return grpcerrors.FailedPreconditionWithReason("Your device time is ahead of the server. Correct your device time and try again.", "CURSOR_ATTEMPT_ID_FUTURE")
+	}
+	if errors.Is(err, models.ErrCursorAttemptIDLimit) {
+		return grpcerrors.ResourceExhaustedWithReason("Too many recent Grok Build sign-in requests. Try again later.", "CURSOR_ATTEMPT_ID_LIMIT")
+	}
+	if errors.Is(err, models.ErrCursorFeatureDisabled) || errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.PermissionDenied(nil, "Grok Build requires an active member and organization access.")
+	}
+	return grpcerrors.Internal(errors.New("Cursor connection storage failed"), "Could not access the Grok Build connection.")
 }
 
 func cursorLoginFailure() error {
-	return grpcerrors.FailedPrecondition(nil, "Could not complete Cursor sign-in. Try again.")
+	return grpcerrors.FailedPrecondition(nil, "Could not complete Grok Build sign-in. Try again.")
 }

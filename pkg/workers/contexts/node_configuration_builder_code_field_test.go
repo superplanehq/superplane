@@ -72,3 +72,22 @@ func Test_NodeConfigurationBuilder_TextField_ExpressionsResolvedByDefault(t *tes
 	assert.Equal(t, `{"name": "john"}`, result["body"])
 	assert.Equal(t, "const name = john;", result["script"])
 }
+
+func TestNodeConfigurationBuilderKeepsLiteralString(t *testing.T) {
+	builder := NewNodeConfigurationBuilder(nil, uuid.New()).
+		WithRootPayload(map[string]any{"value": "replacement"}).
+		WithConfigurationFields([]configuration.Field{
+			{
+				Name: "literal", Type: configuration.FieldTypeString,
+				TypeOptions: &configuration.TypeOptions{
+					String: &configuration.StringTypeOptions{AllowExpressions: new(bool)},
+				},
+			},
+			{Name: "template", Type: configuration.FieldTypeString},
+		})
+
+	result, err := builder.Build(map[string]any{"literal": "{{ root().value }}", "template": "{{ root().value }}"})
+	require.NoError(t, err)
+	assert.Equal(t, "{{ root().value }}", result["literal"])
+	assert.Equal(t, "replacement", result["template"])
+}

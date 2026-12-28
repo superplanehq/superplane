@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +27,10 @@ type IntakeDependencies struct {
 	AuthService    authorization.Authorization
 	WebhookBaseURL string
 	NewItemSource  IntakeItemSourceFactory
+}
+
+func (d IntakeDependencies) automationRegistry() *registry.Registry {
+	return contexts.FactoryActionRegistry(d.Registry)
 }
 
 type IntakeItem struct {
@@ -277,7 +282,7 @@ func createIntakeCanvas(
 		return uuid.Nil, factoryErrorToStatus(err, "failed to create factory intake")
 	}
 
-	nodes, edges, err := canvasDoc.Parse(deps.Registry, orgID.String())
+	nodes, edges, err := canvasDoc.Parse(deps.automationRegistry(), orgID.String())
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build intake automation")
 	}
@@ -289,7 +294,7 @@ func createIntakeCanvas(
 	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
 		tx,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,

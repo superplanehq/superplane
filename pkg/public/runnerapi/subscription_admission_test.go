@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
@@ -34,7 +33,7 @@ func TestRunnerReservationWithoutTaskKeepsRunnerIdle(t *testing.T) {
 	assert.ErrorIs(t, err, models.ErrRunnerTaskNotFound)
 }
 
-func TestRunnerReleasesReservedClaudeSignInWhenFeatureRemovedBeforeDelivery(t *testing.T) {
+func TestRunnerReleasesReservedClaudeSignInWhenRevokedBeforeDelivery(t *testing.T) {
 	resource := support.Setup(t)
 	defer resource.Close()
 	support.SetHostedDefaultModel(t, "sonnet")
@@ -49,19 +48,21 @@ func TestRunnerReleasesReservedClaudeSignInWhenFeatureRemovedBeforeDelivery(t *t
 	task := &models.RunnerTask{ID: taskID, OrganizationID: resource.Organization.ID, FleetID: fleet.ID,
 		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: time.Now(), PayloadCiphertext: payload}
 	require.NoError(t, db.Create(task).Error)
-	require.NoError(t, models.EnableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
 	login, err := models.FindOrCreateClaudeConnection(db, task.OrganizationID, resource.User, time.Now())
 	require.NoError(t, err)
 	_, err = login.BeginLogin(db, task.ID, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, task.Reserve(db, runner.ID))
-	require.NoError(t, models.DisableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
+	member := models.User{ID: resource.User, OrganizationID: task.OrganizationID}
+	require.NoError(t, member.RevokeClaudeConnections(db, time.Now()))
 	server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, nil)
 	require.NoError(t, err)
 	require.NoError(t, server.reconcileRunnerConnection(ctx, nil, runner, connectionID, "", fleet.Slug, fleet.ScopeType))
 	stored, err := models.FindRunnerTask(db, task.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerTaskStateFailed, stored.State)
+	require.NotNil(t, stored.ErrorMessage)
+	assert.Equal(t, models.ErrClaudeConnectionStale.Error(), *stored.ErrorMessage)
 	assert.Nil(t, stored.RunnerID)
 	assert.Empty(t, stored.PayloadCiphertext)
 }
@@ -81,7 +82,6 @@ func TestRunnerRejectsReservedClaudeRunWhenCredentialChangesBeforeDelivery(t *te
 	task := &models.RunnerTask{ID: taskID, OrganizationID: resource.Organization.ID, FleetID: fleet.ID,
 		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: now, PayloadCiphertext: payload}
 	require.NoError(t, db.Create(task).Error)
-	require.NoError(t, models.EnableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
 	connection, err := models.FindOrCreateClaudeConnection(db, task.OrganizationID, resource.User, now)
 	require.NoError(t, err)
 	loginTaskID := uuid.New()

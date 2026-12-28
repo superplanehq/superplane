@@ -32,6 +32,42 @@ interface GeneralProps {
   organization: OrganizationsOrganization;
 }
 
+function getOrganizationNameValidation(name: string) {
+  const trimmedName = name.trim();
+  // Match the API's Unicode code point count.
+  const isNameTooLong = [...trimmedName].length > ORGANIZATION_NAME_MAX_LENGTH;
+  return { trimmedName, isNameTooLong };
+}
+
+function useBillingPortal(organizationId: string | undefined) {
+  const [billingPortalPending, setBillingPortalPending] = useState(false);
+  const [billingPortalError, setBillingPortalError] = useState<string | null>(null);
+
+  // The billing portal session is organization-scoped, so canceling the
+  // subscription also works when the organization has no workspace left.
+  const openBillingPortal = async () => {
+    if (!organizationId) return;
+    setBillingPortalError(null);
+    setBillingPortalPending(true);
+    try {
+      const response = await organizationsCreateBillingPortalSession(
+        withOrganizationHeader({ organizationId, path: { id: organizationId }, body: {} }),
+      );
+      const portalUrl = response.data?.portalUrl;
+      if (!portalUrl) {
+        throw new Error("The billing portal did not return a URL.");
+      }
+      window.location.assign(portalUrl);
+    } catch (error) {
+      setBillingPortalError(getApiErrorMessage(error, "Could not open the billing portal. Please try again."));
+    } finally {
+      setBillingPortalPending(false);
+    }
+  };
+
+  return { openBillingPortal, billingPortalPending, billingPortalError };
+}
+
 export function General({ organization }: GeneralProps) {
   const { organizationId } = useParams<{ organizationId: string }>();
   const navigate = useNavigate();
@@ -47,16 +83,13 @@ export function General({ organization }: GeneralProps) {
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteError, setDeleteError] = useState<DeleteError | null>(null);
   const [showDeleteForm, setShowDeleteForm] = useState(false);
-  const [billingPortalPending, setBillingPortalPending] = useState(false);
-  const [billingPortalError, setBillingPortalError] = useState<string | null>(null);
+  const { openBillingPortal, billingPortalPending, billingPortalError } = useBillingPortal(organizationId);
 
   const updateOrganizationMutation = useUpdateOrganization(organizationId || "");
   const deleteOrganizationMutation = useDeleteOrganization(organizationId || "");
   const canUpdateOrg = canAct("org", "update");
   const canDeleteOrg = canAct("org", "delete");
-  const trimmedName = name.trim();
-  // Match the API's Unicode code point count.
-  const isNameTooLong = [...trimmedName].length > ORGANIZATION_NAME_MAX_LENGTH;
+  const { trimmedName, isNameTooLong } = getOrganizationNameValidation(name);
   const canSave = canUpdateOrg && !isNameTooLong;
 
   const saveSettings = async (organizationId: string) => {
@@ -133,28 +166,6 @@ export function General({ organization }: GeneralProps) {
         message: getApiErrorMessage(error, "Failed to delete organization. Please try again."),
         subscriptionLive: getApiErrorReason(error) === SUBSCRIPTION_LIVE_REASON,
       });
-    }
-  };
-
-  // The billing portal session is organization-scoped, so canceling the
-  // subscription also works when the organization has no workspace left.
-  const openBillingPortal = async () => {
-    if (!organizationId) return;
-    setBillingPortalError(null);
-    setBillingPortalPending(true);
-    try {
-      const response = await organizationsCreateBillingPortalSession(
-        withOrganizationHeader({ organizationId, path: { id: organizationId }, body: {} }),
-      );
-      const portalUrl = response.data?.portalUrl;
-      if (!portalUrl) {
-        throw new Error("The billing portal did not return a URL.");
-      }
-      window.location.assign(portalUrl);
-    } catch (error) {
-      setBillingPortalError(getApiErrorMessage(error, "Could not open the billing portal. Please try again."));
-    } finally {
-      setBillingPortalPending(false);
     }
   };
 
@@ -279,8 +290,8 @@ export function General({ organization }: GeneralProps) {
                 Delete Organization
               </Heading>
               <p className="text-sm max-w-prose text-gray-800 dark:text-red-300 mt-2 mb-6">
-                Deleting your organization is permanent and will remove all canvases, members, and settings. This action
-                cannot be undone.
+                This deletes the organization and removes all its workspaces, automations, memberships, and settings.
+                You cannot undo this action.
               </p>
             </div>
             <Field>

@@ -32,7 +32,7 @@ func FindClaudeRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryClaudeRunLease, 
 }
 
 // RequireClaudeLoginTaskAdmission checks a queued sign-in without a canvas execution.
-// Other standalone runner tasks can run independently of the feature.
+// Other standalone runner tasks can run without a Claude connection.
 func (task *RunnerTask) RequireClaudeLoginTaskAdmission(tx *gorm.DB) error {
 	var connection FactoryClaudeConnection
 	err := tx.Select("organization_id", "revocation_pending_at").Where("organization_id = ? AND (login_task_id = ? OR catalog_task_id = ?)", task.OrganizationID, task.ID, task.ID).Take(&connection).Error
@@ -45,7 +45,7 @@ func (task *RunnerTask) RequireClaudeLoginTaskAdmission(tx *gorm.DB) error {
 	if connection.RevocationPendingAt != nil {
 		return ErrClaudeConnectionStale
 	}
-	return RequireClaudeSubscriptionAccess(tx, task.OrganizationID)
+	return nil
 }
 
 // RejectRunnerTaskWithInvalidSubscription ends a task that lost its subscription
@@ -243,6 +243,9 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 // ClaudeRunsOnlyScriptSteps reports whether the task can run without a grant.
 // Any unknown step type defaults to a prompt.
 func ClaudeRunsOnlyScriptSteps(configuration map[string]any) bool {
+	if configuration[EnableReviewerField] == true {
+		return false
+	}
 	var spec struct {
 		Steps []struct {
 			Type string `mapstructure:"type"`

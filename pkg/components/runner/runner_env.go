@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
@@ -119,7 +120,19 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
-	scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
+		// Keep writes on the publication endpoints that redact subscription credentials.
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
+	} else {
+		enabled, err := models.OrganizationHasExperimentalFeatures(db, scope.OrganizationID, features.FeatureFactoryTaskLabels)
+		if err != nil {
+			return nil, nil, err
+		}
+		if enabled {
+			scope.Scopes = append(scope.Scopes, ScopeTaskLabelsWrite)
+		}
+		scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	}
 	if len(scope.IntegrationBindings) > 0 {
 		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
 	}

@@ -50,6 +50,45 @@ type Story = StoryObj<typeof meta>;
 
 export const Running: Story = { args: { activity: runningActivity, live: true } };
 
+export const GrokFailure: Story = {
+  args: {
+    activity: {
+      id: "activity-grok-failure",
+      provider: "cursor",
+      status: "failed",
+      sequence: 8,
+      truncated: false,
+      items: [
+        { type: "notice", id: "error", code: "cursor_error", text: "Grok Build lost the connection." },
+        {
+          type: "tool",
+          id: "read",
+          kind: "tool",
+          name: "read",
+          status: "failed",
+          providerStatus: "error",
+          input: '{"path":"src/server.ts"}',
+          output: "Permission denied",
+          outputStreams: [{ stream: "stderr", text: "Permission denied" }],
+          truncated: false,
+        },
+        {
+          type: "tool",
+          id: "find",
+          kind: "tool",
+          name: "glob",
+          status: "interrupted",
+          providerStatus: "running",
+          input: '{"pattern":"src/**/*.ts"}',
+          output: "",
+          outputStreams: [],
+          truncated: false,
+        },
+      ],
+    },
+  },
+};
+
 export const ThoughtCompletedWhileRunning: Story = {
   args: {
     live: true,

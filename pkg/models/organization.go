@@ -34,6 +34,7 @@ type Organization struct {
 	Slug                        string
 	Description                 string
 	CreatedByAccountID          *uuid.UUID
+	CLIWorkspaceOnboarding      *CLIOrganizationOnboarding `gorm:"serializer:json;type:jsonb"`
 	AllowedProviders            datatypes.JSONSlice[string]
 	EnabledExperimentalFeatures datatypes.JSONSlice[string]
 	UsageRetentionWindowDays    *int32

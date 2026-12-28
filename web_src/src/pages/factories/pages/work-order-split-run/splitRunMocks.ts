@@ -184,6 +184,7 @@ export interface SplitRunPhase {
   totalTokens?: string;
   /** Runner model this automation used. Hidden when empty. */
   model?: string;
+  provider?: string;
   /** Start thinking level from the dispatch that owns this run. Hidden when empty or Auto. */
   thinkingLevel?: string;
   /** Board column this app sits on, when it is a column automation. */
@@ -237,6 +238,7 @@ export interface SplitRunFixture {
   descriptionText?: string;
   owner: OrgUserDisplay;
   assigneeIds?: string[];
+  labels?: FactoriesWorkOrder["labels"];
   elapsed: string;
   startedLabel: string;
   startedBy?: OrgUserDisplay;
@@ -248,6 +250,7 @@ export interface SplitRunFixture {
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
   lineName: string;
+  pendingHandoff?: FactoriesWorkOrder["pendingHandoff"];
   currentStepIndex: number;
   lineStatus: SplitRunPhaseStatus;
   /** Verify eligibility remains independent of the review strip. */
@@ -544,6 +547,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
     descriptionText: order.description ?? "",
     owner: splitRunOwnerDisplay(order, options?.resolveUser),
     assigneeIds: (order.assignees ?? []).map((assignee) => assignee.id).filter((id): id is string => Boolean(id)),
+    labels: order.labels,
     elapsed: elapsedForDisplay(displayStatus, order),
     startedLabel: startedLabelForOrder(order),
     startedBy: splitRunStarterDisplay(order, options?.resolveUser),
@@ -558,6 +562,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
       options?.lineName?.trim() ||
       visibleDispatchForLine(order, options?.lineId)?.line?.name ||
       SPLIT_RUN_RUNNING.lineName,
+    pendingHandoff: order.pendingHandoff,
     currentStepIndex: current?.stepIndex ?? 0,
     manualAutomationTask: order,
     currentStageKey: order.state === "STATE_OPEN" ? visibleDispatch?.currentStageKey : undefined,
@@ -1854,10 +1859,21 @@ function executionToPhase(
     stepIndex: execution.stepIndex,
     costCents: execution.costCents,
     totalTokens: execution.totalTokens,
-    model: modelsForExecution(order, execution),
+    ...executionPhaseModel(order, execution),
     thinkingLevel: thinkingLevelForExecution(order, execution),
     columnKey: execution.stageKey?.trim() || undefined,
   };
+}
+
+function executionPhaseModel(order: FactoriesWorkOrder, execution: FactoriesWorkOrderExecution) {
+  const provider = dispatchForExecution(order, execution)?.steps?.find(
+    (step) => (step.stepIndex ?? 0) === (execution.stepIndex ?? 0),
+  )?.provider;
+  const model =
+    provider === "cursor"
+      ? joinRunnerModels(execution.executedModels ?? []) || undefined
+      : modelsForExecution(order, execution);
+  return { provider, model };
 }
 
 function executionToStreamLine(

@@ -3,14 +3,20 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-// Cursor file tools use this tree instead of the runner's host filesystem.
-// Shell steps still run separately as trusted instructions from the canvas.
+// Planning and merge checks use this tree instead of the host filesystem.
 function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatternError }) {
   root = fs.realpathSync(root);
   const privateNames = new Set([".git", ".superplane"]);
   const normalize = (name) => path.posix.resolve("/", name || "/");
+  const diff = "/superplane-input/pr.diff";
 
   function locate(name) {
+    if (normalize(name) === diff) {
+      const destination = path.join(__dirname, "cursor-pr.diff");
+      const stat = fs.lstatSync(destination, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new FileNotFoundError(name);
+      return { destination, stat };
+    }
     let destination = root;
     let stat;
     for (const segment of normalize(name).split("/").filter(Boolean)) {
@@ -100,6 +106,7 @@ function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatt
       }
     },
     async write(name, contents) {
+      if (normalize(name) === diff) throw new WriteFailedError(name);
       try {
         const { destination } = locate(name);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -107,6 +114,7 @@ function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatt
       } catch { throw new WriteFailedError(name); }
     },
     async delete(name) {
+      if (normalize(name) === diff) throw new WriteFailedError(name);
       const { destination, stat } = inspect(name);
       if (!stat?.isFile()) throw new FileNotFoundError(name);
       fs.unlinkSync(destination);

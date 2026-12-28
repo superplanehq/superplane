@@ -3,11 +3,11 @@ package runnerapi
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 )
 
@@ -18,16 +18,32 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 		return nil, ""
 	}
 	payload, err := encryption.ForDB(tx, s.encryptor).Decrypt(tx.Statement.Context, task.PayloadCiphertext, []byte(task.ID.String()))
-	var spec api.TaskPayload
+	var spec runner.StoredRunnerTaskPayload
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() {
 		return withheldTaskCompletion(complete)
 	}
-	// Only tasks that can act on a workspace need publication protection.
-	// Subscription sign-in tasks, for example, use their result for cleanup.
-	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription {
+	// A legacy Implement task has no history. Check the pinned run before
+	// preserving the existing completion behavior for other subscriptions.
+	if spec.CodexImplement == nil && !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+		execution, err := task.FindExecution(tx)
+		if err != nil {
+			return withheldTaskCompletion(complete)
+		}
+		implement, err := runner.IsImplementRun(tx, execution.RunID)
+		if err != nil || implement {
+			return withheldTaskCompletion(complete)
+		}
+	}
+	hasSecretEnvironment := slices.ContainsFunc(spec.Environment, func(variable runner.TaskEnvironmentVariable) bool {
+		return variable.Name == runner.EnvSecretNames
+	})
+	if !hasSecretEnvironment && len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
 		return complete.Result, complete.Error
 	}
-	redact := runner.NewOutputRedactor(spec)
+	redact := spec.OutputRedactor()
+	if spec.CodexImplement != nil {
+		redact = spec.ImplementCompletionRedactor(tx, task)
+	}
 	if redact == nil {
 		return withheldTaskCompletion(complete)
 	}

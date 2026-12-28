@@ -38,7 +38,7 @@ import (
 
 const SignupDisabledError = "signup is currently disabled"
 
-var errGitHubSignInNotConfigured = errors.New("GitHub sign-in is not configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, then restart SuperPlane")
+var errGitHubSignInNotConfigured = errors.New("GitHub login is not configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, then restart SuperPlane")
 
 const (
 	magicCodeLength                    = 6
@@ -404,7 +404,7 @@ func (a *Handler) completeProviderAuth(w http.ResponseWriter, r *http.Request, g
 	if strings.HasPrefix(rawState, authLinkStatePrefix) {
 		state, err := a.parseLinkState(rawState)
 		if err != nil {
-			http.Error(w, "Failed to connect sign-in method", http.StatusBadRequest)
+			http.Error(w, "Could not connect the login method.", http.StatusBadRequest)
 			return
 		}
 		a.completeProviderLink(w, r, gothUser, state)
@@ -766,7 +766,7 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 	successResponse := func() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
-			"message": "If an account exists with this email, a sign-in code has been sent.",
+			"message": "If an account exists with this email address, SuperPlane sent a verification code.",
 		})
 	}
 
@@ -1171,29 +1171,28 @@ func generateMagicCode() (string, error) {
 }
 
 func (a *Handler) handleMagicLinkRedirect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		http.Error(w, "Missing token", http.StatusBadRequest)
 		return
 	}
 
-	authPath := "/login"
+	destination := url.URL{Path: "/login"}
+	query := url.Values{}
 	if isSignupIntentFromRequest(r) {
-		authPath = "/signup"
+		destination.Path = "/signup"
+		query.Set("signup", "true")
 	}
 
-	redirectURL := fmt.Sprintf("%s?magic_link_token=%s", authPath, url.QueryEscape(token))
-
-	// Preserve the redirect parameter so invite context survives the
-	// magic-link round-trip through email.
 	if redirect := r.URL.Query().Get("redirect"); redirect != "" {
-		redirectURL += "&redirect=" + url.QueryEscape(redirect)
+		query.Set("redirect", redirect)
 	}
-	if isSignupIntentFromRequest(r) {
-		redirectURL += "&signup=true"
-	}
+	destination.RawQuery = query.Encode()
+	fragment := url.Values{"magic_link_token": {token}}
 
-	http.Redirect(w, r, redirectURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, destination.String()+"#"+fragment.Encode(), http.StatusTemporaryRedirect)
 }
 
 func stripNonDigits(s string) string {
@@ -1358,7 +1357,7 @@ func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Req
 	if code == "" {
 		if err := a.issueInvitationEmailProof(r, email); err != nil {
 			log.Errorf("Failed to send invitation email proof for %s: %v", email, err)
-			http.Error(w, "Could not send the email code. Try again.", http.StatusInternalServerError)
+			http.Error(w, "Could not send the verification code. Try again.", http.StatusInternalServerError)
 			return false
 		}
 		writeAuthStatusJSON(w, http.StatusUnauthorized, authErrorEmailVerificationRequired)

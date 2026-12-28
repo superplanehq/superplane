@@ -3,7 +3,6 @@ package public
 import (
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -35,6 +34,7 @@ type cliApprovalView struct {
 	RequestedAt time.Time `json:"requested_at"`
 	State       string    `json:"state"`
 	Email       string    `json:"email"`
+	Renewable   bool      `json:"renewable,omitempty"`
 }
 
 type cliApprovalDecision struct {
@@ -60,13 +60,18 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proof := cliRandomSecret()
+	var start cliauth.DeviceStart
+	if r.ContentLength != 0 && !readCLIJSON(w, r, &start) {
+		return
+	}
+	proof := cliauth.NewSecret("")
 	session := &models.CLIDeviceSession{
 		ID:          uuid.New(),
 		DeviceHash:  crypto.HashToken(proof),
 		UserCode:    cliUserCode(),
 		State:       models.CLIDevicePending,
-		StartedFrom: cliClientIP(r),
+		StartedFrom: trustedClientIP(r),
+		Renewable:   start.Refresh,
 	}
 	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {
@@ -143,18 +148,24 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 		if err := checkCLIDeviceGrant(session, now); err != nil {
 			return err
 		}
+		session.State = models.CLIDeviceRedeemed
+		grant = cliauth.TokenGrant{AccessToken: cliauth.NewSecret(cliauth.CredentialPrefix), Session: describeCLIAccount(account)}
+		if session.Renewable {
+			grant.RefreshToken = cliauth.NewSecret(cliauth.RefreshPrefix)
+			if err := issueCLITokens(tx, session, &grant, now); err != nil {
+				return err
+			}
+			return session.Save(tx)
+		}
 		expiresAt := now.Add(authentication.AccountSessionTTL())
 		deadline := session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
 		if deadline.Before(expiresAt) {
 			expiresAt = deadline
 		}
 
-		token := cliauth.CredentialPrefix + cliRandomSecret()
-		tokenHash := crypto.HashToken(token)
-		session.State = models.CLIDeviceRedeemed
+		tokenHash := crypto.HashToken(grant.AccessToken)
 		session.TokenHash = &tokenHash
 		session.SessionExpiresAt = &expiresAt
-		grant = cliauth.TokenGrant{AccessToken: token, Session: describeCLIAccount(account)}
 		return session.Save(tx)
 	})
 	if err != nil {
@@ -177,7 +188,7 @@ func checkCLIDeviceGrant(session *models.CLIDeviceSession, now time.Time) error 
 	case models.CLIDeviceDenied, models.CLIDeviceCancelled, models.CLIDeviceRevoked:
 		return cliError(http.StatusBadRequest, cliauth.AccessDenied)
 	case models.CLIDeviceApproved:
-		if session.SessionStartedAt == nil || !now.Before(session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())) {
+		if session.SessionStartedAt == nil || (!session.Renewable && !now.Before(session.SessionStartedAt.Add(authentication.AccountSessionMaxAge()))) {
 			return cliError(http.StatusBadRequest, cliauth.Expired)
 		}
 		return nil
@@ -287,7 +298,23 @@ func loadCLIApprovalView(db *gorm.DB, account *models.Account, id uuid.UUID) (*c
 		RequestedAt: session.CreatedAt,
 		State:       session.State,
 		Email:       account.Email,
+		Renewable:   session.Renewable,
 	}, nil
+}
+
+// Lock the account before the device session for browser requests that use both.
+func lockCurrentCLIAccount(tx *gorm.DB, account *models.Account) (*models.Account, error) {
+	current, err := models.LockAccount(tx, account.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current.IsBlocked() || current.PasswordVersion() != account.PasswordVersion() {
+		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
+	}
+	return current, nil
 }
 
 // decideCLIDevice returns a separate code rejection so that the request can
@@ -299,15 +326,9 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 	if decision.Decision != "approve" && decision.Decision != "deny" {
 		return nil, cliError(http.StatusBadRequest, "invalid_decision")
 	}
-	current, err := models.LockAccount(tx, account.ID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
-	}
+	current, err := lockCurrentCLIAccount(tx, account)
 	if err != nil {
 		return nil, err
-	}
-	if current.IsBlocked() || current.PasswordVersion() != account.PasswordVersion() {
-		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
 	}
 
 	session, err := models.LockCLIDeviceSession(tx, id)
@@ -375,6 +396,9 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accountSession, err := middleware.AuthenticateCLISession(r)
+	if err == nil && !middleware.AdmitAccount(w, r, accountSession.Account.ID) {
+		return
+	}
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return
@@ -388,18 +412,8 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 	// membership on this request.
 	if ref := middleware.FindCLIOrganizationRef(r); ref != "" {
 		membership, err := middleware.ResolveCLIMembership(r.Context(), database.DB(r.Context()), accountSession.Account, accountSession.Session, ref, s.sso)
-		if startURL, ok := middleware.IsCLISSORequired(err); ok {
-			failure := cliError(http.StatusUnauthorized, "sso_required")
-			failure.body.StartURL = startURL
-			writeCLIError(w, failure)
-			return
-		}
-		if middleware.IsCLIOrganizationUnavailable(err) {
-			writeCLIError(w, cliError(http.StatusNotFound, "organization_unavailable"))
-			return
-		}
 		if err != nil {
-			writeCLIError(w, err)
+			writeCLIError(w, cliMembershipError(err))
 			return
 		}
 		session.UserID = &membership.User.ID
@@ -410,14 +424,20 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 	writeCLIJSON(w, http.StatusOK, session)
 }
 
-func describeCLIAccount(account *models.Account) cliauth.Session {
-	return cliauth.Session{AccountID: account.ID, Email: account.Email}
+func cliMembershipError(err error) error {
+	if startURL, ok := middleware.IsCLISSORequired(err); ok {
+		failure := cliError(http.StatusUnauthorized, "sso_required")
+		failure.body.StartURL = startURL
+		return failure
+	}
+	if middleware.IsCLIOrganizationUnavailable(err) {
+		return cliError(http.StatusNotFound, "organization_unavailable")
+	}
+	return err
 }
 
-func cliRandomSecret() string {
-	var random [32]byte
-	rand.Read(random[:])
-	return base64.RawURLEncoding.EncodeToString(random[:])
+func describeCLIAccount(account *models.Account) cliauth.Session {
+	return cliauth.Session{AccountID: account.ID, Email: account.Email}
 }
 
 func cliUserCode() string {

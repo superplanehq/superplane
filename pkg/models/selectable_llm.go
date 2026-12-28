@@ -7,13 +7,15 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"gorm.io/gorm"
 )
 
 const (
 	SelectableLLMSourceHostedName       = "SuperPlane"
 	SelectableLLMSourceBYOKName         = "Your keys"
-	SelectableLLMCursorSubscriptionName = "Cursor subscription"
+	cursorProviderName                  = "Grok Build"
+	SelectableLLMCursorSubscriptionName = cursorProviderName + " subscription"
 )
 
 var (
@@ -27,11 +29,12 @@ type SelectableLLMNamedID struct {
 }
 
 type SelectableLLMModel struct {
-	Source   SelectableLLMNamedID
-	Provider SelectableLLMNamedID
-	Model    SelectableLLMNamedID
-	Key      string
-	Label    string
+	CursorVariants []cursor.Variant
+	Source         SelectableLLMNamedID
+	Provider       SelectableLLMNamedID
+	Model          SelectableLLMNamedID
+	Key            string
+	Label          string
 }
 
 func SelectableLLMSourceName(source string) string {
@@ -56,7 +59,7 @@ func SelectableLLMProviderName(provider string) string {
 	case UsageProviderCustom:
 		return "Custom"
 	case UsageProviderCursor:
-		return "Cursor"
+		return cursorProviderName
 	default:
 		return strings.TrimSpace(provider)
 	}

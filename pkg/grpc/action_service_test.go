@@ -1,10 +1,12 @@
 package grpc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -13,12 +15,11 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-func TestActionCatalogShowsClaudeSubscriptionsOnlyForEnabledOrganizations(t *testing.T) {
+func TestActionCatalogShowsClaudeSubscriptionsInOrganizationScope(t *testing.T) {
 	r := support.Setup(t)
 	support.SetHostedDefaultModel(t, "sonnet")
 	service := NewActionService(r.Registry)
-	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", r.Organization.ID.String()))
-	check := func(want []string) {
+	check := func(ctx context.Context, want []string) {
 		t.Helper()
 		detail, err := service.DescribeAction(ctx, &pb.DescribeActionRequest{Name: claude.ComponentName})
 		require.NoError(t, err)
@@ -33,11 +34,9 @@ func TestActionCatalogShowsClaudeSubscriptionsOnlyForEnabledOrganizations(t *tes
 		}
 		t.Fatal("Run Claude Code is missing from the action catalog")
 	}
-	check([]string{"secret", "integration"})
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	check([]string{"secret", "integration", "subscription"})
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	check([]string{"secret", "integration"})
+	check(t.Context(), []string{"secret", "integration"})
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", r.Organization.ID.String()))
+	check(ctx, []string{"secret", "integration", "subscription"})
 }
 
 func credentialSources(action *pb.Action) []string {
@@ -55,4 +54,25 @@ func credentialSources(action *pb.Action) []string {
 		}
 	}
 	return values
+}
+
+func TestActionCatalogTaskLabels(t *testing.T) {
+	r := support.Setup(t)
+	service := NewActionService(r.Registry)
+	hasLabels := func(ctx context.Context) bool {
+		t.Helper()
+		detail, err := service.DescribeAction(ctx, &pb.DescribeActionRequest{Name: factory.ComponentName})
+		require.NoError(t, err)
+		for _, field := range detail.Action.Configuration {
+			if field.Name == "labels" {
+				return true
+			}
+		}
+		return false
+	}
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", r.Organization.ID.String()))
+	assert.False(t, hasLabels(ctx))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+	assert.True(t, hasLabels(ctx))
+	assert.False(t, hasLabels(t.Context()))
 }

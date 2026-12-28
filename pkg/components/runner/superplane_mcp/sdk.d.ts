@@ -26,11 +26,18 @@ declare module "@superplane/sdk" {
     status?: number;
   }
 
+  export interface TaskLabel {
+    id: string;
+    name: string;
+  }
+
   export interface Task {
     id: string;
     key: string;
     title: string;
     state: TaskState;
+    /** Present when the organization enables task labels. */
+    labels?: TaskLabel[];
     result?: TaskResult;
     url: string;
     origin?: { url: string; label?: string };
@@ -179,8 +186,27 @@ declare module "@superplane/sdk" {
       /** Find tasks in this workspace. Limit is 1–100; the default is 100. */
       list(input?: {
         state?: TaskState | TaskState[];
+        /** Match any of these workspace label names. */
+        labels?: string[];
         limit?: number;
       }): Promise<{ tasks: Task[] }>;
+      /** Search the workspace catalog. Limit is 1–100. */
+      listLabels(input?: {
+        search?: string;
+        limit?: number;
+        offset?: number;
+      }): Promise<{ labels: TaskLabel[]; total: number }>;
+      /** Pass label names. Only workspace runs must specify a task that their automation created. */
+      updateLabels(input: { task?: string } & (
+        | { add: string[]; remove?: string[] }
+        | { add?: string[]; remove: string[] }
+      )): Promise<{
+        id: string;
+        key: string;
+        labels: TaskLabel[];
+        added: TaskLabel[];
+        removed: TaskLabel[];
+      }>;
       /** Find one task by its key, ID, origin, PR, or commit. */
       get(input: TaskSelector): Promise<TaskDetails>;
       /** Read this run's task. Returns null when the run has no task. */
@@ -190,6 +216,7 @@ declare module "@superplane/sdk" {
         title: string;
         description?: string;
         origin?: string;
+        labels?: string[];
       }): Promise<Task & { created: boolean }>;
       /** Import a GitHub or Bitbucket PR into Verify. Workspace runs only. */
       importPullRequest(input: {

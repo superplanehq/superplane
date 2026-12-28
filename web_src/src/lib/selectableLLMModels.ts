@@ -5,6 +5,30 @@ export const SELECTABLE_LLM_SOURCE_HOSTED = "hosted";
 export const SELECTABLE_LLM_SOURCE_BYOK = "byok";
 export const SELECTABLE_LLM_SOURCE_SUBSCRIPTION = "subscription";
 
+const cursorSettings = "Settings → Subscriptions → Grok Build";
+
+export function cursorCatalogMessage(status: string | undefined, ownerOnly = false, owner = "task owner"): string {
+  switch (status) {
+    case "owner_refresh_required":
+    case "refresh_required":
+      return ownerOnly || status === "owner_refresh_required"
+        ? `Only the ${owner} can refresh these models. Ask them to select Refresh models in ${cursorSettings}.`
+        : `Select Refresh models in ${cursorSettings}.`;
+    case "refreshing":
+      return "Grok Build is updating the model list. Try again shortly.";
+    case "retry_later":
+      return ownerOnly
+        ? `Grok Build could not update the model list. Ask the ${owner} to refresh it again later.`
+        : `Grok Build could not update the model list. Try Refresh models again later in ${cursorSettings}.`;
+    case "unavailable":
+      return ownerOnly
+        ? `Ask the ${owner} to connect their account in ${cursorSettings}.`
+        : `Connect your account in ${cursorSettings}.`;
+    default:
+      return `No Grok Build models are available. Check the workspace model policy or refresh models in ${cursorSettings}.`;
+  }
+}
+
 export type SelectableLLMSourceID =
   | typeof SELECTABLE_LLM_SOURCE_HOSTED
   | typeof SELECTABLE_LLM_SOURCE_BYOK
@@ -23,7 +47,22 @@ export type SelectableLLMModel = {
   label: string;
   portableId?: string;
   thinkingLevels?: string[];
+  cursorVariants?: OrganizationsSelectableLlmModel["cursorVariants"];
 };
+
+export function cursorVariantSelection(variants: SelectableLLMModel["cursorVariants"], selected = "") {
+  const reported = (variants ?? []).flatMap(({ id, name }) => (id ? [{ value: id, label: name || id }] : []));
+  const fallback = variants?.find(({ isDefault }) => isDefault);
+  const options = [{ value: "", label: fallback?.name ? `Default (${fallback.name})` : "Default" }, ...reported];
+  const match = options.find(({ value }) => value === selected);
+  return {
+    value: selected,
+    label: match?.label ?? "Unavailable variant",
+    unavailable: !match,
+    visible: reported.length > 0,
+    options,
+  };
+}
 
 export function selectableLLMModelKey(source: string, provider: string, model: string): string {
   const trimmedSource = source.trim();
@@ -116,7 +155,22 @@ export function selectableLLMModelsFromResponse(
   const filtered = sources
     ? listed.filter((item) => sources.includes(item.source.id as SelectableLLMSourceID))
     : listed;
-  return sortSelectableLLMModels(filtered);
+  return sortSelectableLLMModels(distinguishCursorModels(filtered));
+}
+
+function distinguishCursorModels(models: SelectableLLMModel[]): SelectableLLMModel[] {
+  const counts = new Map<string, number>();
+  for (const { model } of selectableLLMModelsForProvider(models, "cursor")) {
+    counts.set(model.name, (counts.get(model.name) ?? 0) + 1);
+  }
+  if (!counts.size) return models;
+
+  return models.map((entry) => {
+    const { model, provider } = entry;
+    if (provider.id !== "cursor" || counts.get(model.name) === 1) return entry;
+    const name = `${model.name} (${model.id})`;
+    return { ...entry, model: { ...model, name }, label: name };
+  });
 }
 
 export function hostedSelectableLLMModelKey(provider: string, model: string): string {
@@ -150,6 +204,7 @@ function selectableLLMModelFromResponse(item: OrganizationsSelectableLlmModel): 
     key,
     label: item.label?.trim() || model.id,
     ...(item.portableId ? { portableId: item.portableId.trim() } : {}),
+    ...(item.cursorVariants?.length ? { cursorVariants: item.cursorVariants } : {}),
     ...(item.thinking ? { thinkingLevels: selectableThinkingLevels(item.thinking) } : {}),
   };
 }

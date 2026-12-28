@@ -62,34 +62,23 @@ func TestSlackIntakeCreatesOneTaskPerThread(t *testing.T) {
 	}
 
 	mention := func(installation *models.Integration, channel, ts string) {
-		t.Helper()
-		body := fmt.Sprintf(`{"type":"event_callback","event":{"type":"app_mention","channel":%q,"user":"UHUMAN","ts":%q,"thread_ts":"1700000000.000001","text":"<@UBOT> Please investigate"}}`, channel, ts)
-		timestamp := time.Now().Unix()
-		mac := hmac.New(sha256.New, []byte("test-signing-secret"))
-		_, err := fmt.Fprintf(mac, "v0:%d:%s", timestamp, body)
-		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(body))
-		req.Header.Set("X-Slack-Request-Timestamp", fmt.Sprint(timestamp))
-		req.Header.Set("X-Slack-Signature", fmt.Sprintf("v0=%x", mac.Sum(nil)))
-		response := httptest.NewRecorder()
-		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-			(&slack.Slack{}).HandleRequest(core.HTTPRequestContext{
-				Request: req, Response: response, Logger: log.NewEntry(log.StandardLogger()),
-				Integration: workercontexts.NewIntegrationContext(tx, nil, installation, r.Encryptor, r.Registry, nil),
-			})
-			return nil
-		}))
-		require.Equal(t, http.StatusOK, response.Code)
+		deliverSlackIntakeMention(t, r, installation, channel, ts)
 	}
 	mention(first, "C42", "1700000000.000002")
 	require.Empty(t, events(), "a paused intake drops incoming mentions")
 
 	updated, err := UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
 		FactoryId: factory.ID.String(), IntakeId: intake.GetId(),
-		IntegrationId: proto.String(second.ID.String()), ResourceId: proto.String("C43"),
+		IntegrationId: proto.String(second.ID.String()), ResourceId: proto.String("C44, C43,C44"),
 	})
 	require.NoError(t, err)
 	require.True(t, updated.GetIntake().GetHealthy())
+	require.Equal(t, "C43,C44", updated.GetIntake().GetResourceId())
+	_, err = UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
+		FactoryId: factory.ID.String(), IntakeId: intake.GetId(),
+		IntegrationId: proto.String(second.ID.String()), ResourceId: proto.String("C43,CUNJOINED"),
+	})
+	requireStatusCode(t, err, codes.InvalidArgument)
 
 	_, err = UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
 		FactoryId: factory.ID.String(), IntakeId: intake.GetId(), Paused: proto.Bool(false),
@@ -136,6 +125,63 @@ func TestSlackIntakeCreatesOneTaskPerThread(t *testing.T) {
 	count, err := factory.CountWorkOrders(db, models.ListFactoryWorkOrdersFilters{})
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, count, "closing the task does not allow duplicate tasks for the thread")
+
+	mention(second, "C44", "1700000000.000005")
+	messages = events()
+	require.Len(t, messages, 4)
+	require.NoError(t, slackIntakeTaskExecution(t, r, canvas, second, host, &messages[0])())
+
+	updated, err = UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
+		FactoryId: factory.ID.String(), IntakeId: intake.GetId(),
+		IntegrationId: proto.String(second.ID.String()), ResourceId: proto.String("*"),
+	})
+	require.NoError(t, err)
+	require.True(t, updated.GetIntake().GetHealthy())
+	require.Equal(t, "*", updated.GetIntake().GetResourceId())
+	mention(first, "C42", "1700000000.000006")
+	mention(second, "D42", "1700000000.000006")
+	mention(second, "CNEW", "1700000000.000006")
+	mention(second, "C42", "1700000000.000007")
+	messages = events()
+	require.Len(t, messages, 6)
+	for _, event := range messages[:2] {
+		require.NoError(t, slackIntakeTaskExecution(t, r, canvas, second, host, &event)())
+	}
+	orders, err = factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, orders, 4)
+	var origins []string
+	for _, order := range orders {
+		require.NotNil(t, order.Origin())
+		origins = append(origins, order.Origin().URL)
+	}
+	assert.ElementsMatch(t, []string{
+		"https://example.slack.com/archives/C42/p1700000000000001",
+		"https://example.slack.com/archives/CNEW/p1700000000000001",
+		"https://example.slack.com/archives/C43/p1700000000000001",
+		"https://example.slack.com/archives/C44/p1700000000000001",
+	}, origins)
+}
+
+func deliverSlackIntakeMention(t *testing.T, r *support.ResourceRegistry, installation *models.Integration, channel, ts string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"type":"event_callback","event":{"type":"app_mention","channel":%q,"user":"UHUMAN","ts":%q,"thread_ts":"1700000000.000001","text":"<@UBOT> Please investigate"}}`, channel, ts)
+	timestamp := time.Now().Unix()
+	mac := hmac.New(sha256.New, []byte("test-signing-secret"))
+	_, err := fmt.Fprintf(mac, "v0:%d:%s", timestamp, body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(body))
+	req.Header.Set("X-Slack-Request-Timestamp", fmt.Sprint(timestamp))
+	req.Header.Set("X-Slack-Signature", fmt.Sprintf("v0=%x", mac.Sum(nil)))
+	response := httptest.NewRecorder()
+	require.NoError(t, database.DB(t.Context()).Transaction(func(tx *gorm.DB) error {
+		(&slack.Slack{}).HandleRequest(core.HTTPRequestContext{
+			Request: req, Response: response, Logger: log.NewEntry(log.StandardLogger()),
+			Integration: workercontexts.NewIntegrationContext(tx, nil, installation, r.Encryptor, r.Registry, nil),
+		})
+		return nil
+	}))
+	require.Equal(t, http.StatusOK, response.Code)
 }
 
 func createSlackIntakeTestIntegration(t *testing.T, r *support.ResourceRegistry) *models.Integration {
@@ -224,16 +270,21 @@ func (s slackIntakeTestAction) Setup(ctx core.SetupContext) error {
 	return s.PrepareMention.Setup(ctx)
 }
 
-type slackIntakeTestHTTP struct{}
+type slackIntakeTestHTTP struct{ channelLookupFails bool }
 
-func (slackIntakeTestHTTP) Do(req *http.Request) (*http.Response, error) {
+func (test slackIntakeTestHTTP) Do(req *http.Request) (*http.Response, error) {
 	channel := req.URL.Query().Get("channel")
 	var body string
 	switch req.URL.Path {
 	case "/api/conversations.info":
 		body = fmt.Sprintf(`{"ok":true,"channel":{"id":%q,"name":"support"}}`, channel)
 	case "/api/conversations.list":
-		body = `{"ok":true,"channels":[{"id":"C42","is_member":true},{"id":"C43","is_member":true},{"id":"CUNJOINED","is_member":false}]}`
+		if test.channelLookupFails {
+			return nil, fmt.Errorf("Slack channel lookup is unavailable")
+		}
+		body = `{"ok":true,"channels":[{"id":"C42","is_member":true},{"id":"C43","is_member":true},{"id":"C44","is_member":true},{"id":"CUNJOINED","is_member":false}]}`
+	case "/api/reactions.add":
+		body = `{"ok":true}`
 	case "/api/chat.getPermalink":
 		body = fmt.Sprintf(`{"ok":true,"channel":%q,"permalink":"https://example.slack.com/archives/%s/p1700000000000001"}`, channel, channel)
 	case "/api/conversations.history":

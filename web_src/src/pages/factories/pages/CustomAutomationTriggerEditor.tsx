@@ -1,3 +1,4 @@
+import { CursorTriggerOwnerNotice } from "./CursorTriggerOwnerNotice";
 import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,6 +100,10 @@ export function TriggerEditor({
         <div className="flex flex-col gap-1.5">
           <h3 className="text-base font-semibold text-foreground">Triggers</h3>
         </div>
+        {draft.components[0]?.component === "runnerCursor" &&
+          triggers.some((trigger) => customAutomationTriggerContexts(trigger).includes("workspace")) && (
+            <CursorTriggerOwnerNotice organizationId={organizationId} factoryId={factoryId} />
+          )}
         {triggers.map((trigger) => (
           <TriggerCard
             key={trigger.id}

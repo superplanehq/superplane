@@ -25,7 +25,7 @@ function ProvisioningFields({ model, draft }: { model: SsoSettingsModel; draft: 
     <div className="space-y-6">
       <SwitchRow
         id="sso-jit"
-        title="Create members on first sign-in"
+        title="Create members on first login"
         description="A person with an email on a verified domain becomes a member with the default role."
         checked={draft.jitEnabled}
         disabled={!draft.canChange}

@@ -53,7 +53,7 @@ export function DomainCard({
   return (
     <FactorySettingsCard
       title="Email domains"
-      description="Members with an email address on a verified domain can sign in with Single Sign-On."
+      description="Members with an email address on a verified domain can log in with Single Sign-On."
       attachedList={model.domains.length > 0}
       data-testid="sso-domains"
     >
@@ -362,7 +362,7 @@ function ActivationRows({
     <div className="space-y-6">
       <ActionRow
         title="Test the connection"
-        description="Sign in through the identity provider in a new window."
+        description="Log in through the identity provider in a new window."
         detail={
           <>
             {result ? <p className="text-[12px] leading-5 text-muted-foreground">{result}</p> : null}
@@ -418,7 +418,7 @@ function ActivateRow({ actions, draft }: { actions: SsoSettingsActions; draft: S
 
 function DisableRow({ actions, draft }: { actions: SsoSettingsActions; draft: SsoDraft }) {
   return (
-    <ActionRow title="Disable" description="Members sign in with other methods again.">
+    <ActionRow title="Disable" description="Members log in with other methods again.">
       <PermissionTip permitted={draft.permitted}>
         <Button
           type="button"
@@ -428,7 +428,7 @@ function DisableRow({ actions, draft }: { actions: SsoSettingsActions; draft: Ss
           onClick={() =>
             draft.ask(
               "Disable Single Sign-On",
-              "Members can sign in with other methods again.",
+              "Members can log in with other methods again.",
               "Disable Single Sign-On",
               actions.onDisable,
             )

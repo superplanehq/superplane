@@ -34,6 +34,8 @@ var droppedRecord = []byte(
 	`{"type":"line","text":"[Runner logs were dropped because the local log spool reached its limit.]"}` + "\n",
 )
 
+var oversizedLineRecord = []byte(`{"type":"line","text":"[Runner log line was too long.]"}` + "\n")
+
 type Config struct {
 	Directory        string
 	TaskID           string
@@ -55,19 +57,21 @@ type Config struct {
 type Spool struct {
 	config Config
 
-	mu             sync.Mutex
-	current        *os.File
-	currentPath    string
-	currentBytes   int64
-	diskBytes      int64
-	peakBytes      int64
-	nextSequence   int64
-	uploadSequence int64
-	line           []byte
-	dropped        bool
-	closed         bool
-	stopped        bool
-	terminalErr    error
+	mu                    sync.Mutex
+	current               *os.File
+	currentPath           string
+	currentBytes          int64
+	diskBytes             int64
+	peakBytes             int64
+	nextSequence          int64
+	uploadSequence        int64
+	line                  []byte
+	discardLine           bool
+	reportedOversizedLine bool
+	dropped               bool
+	closed                bool
+	stopped               bool
+	terminalErr           error
 
 	wake chan struct{}
 	done chan struct{}
@@ -157,6 +161,7 @@ func (s *Spool) Write(content []byte) (int, error) {
 				s.appendLineLocked()
 				s.line = s.line[:0]
 			}
+			s.discardLine = false
 			content = content[newline+1:]
 			continue
 		}
@@ -168,19 +173,17 @@ func (s *Spool) Write(content []byte) (int, error) {
 }
 
 func (s *Spool) appendLineContentLocked(content []byte) {
-	lineLimit := int(s.config.ChunkBytes)
-	for len(content) > 0 && !s.dropped {
-		remaining := lineLimit - len(s.line)
-		if remaining > len(content) {
-			remaining = len(content)
-		}
-		s.line = append(s.line, content[:remaining]...)
-		content = content[remaining:]
-		if len(s.line) == lineLimit {
-			s.appendLineLocked()
-			s.line = s.line[:0]
-		}
+	if s.discardLine {
+		return
 	}
+	// Never write a partial line: the server must see the entire credential in one record.
+	if int64(len(content)) > min(s.maxUploadBytesLocked(), s.config.MaxBytes)-int64(len(s.line)) {
+		s.line = s.line[:0]
+		s.discardLine = true
+		s.reportOversizedLineLocked()
+		return
+	}
+	s.line = append(s.line, content...)
 }
 
 func (s *Spool) Close() error {
@@ -224,44 +227,26 @@ func (s *Spool) PeakBytes() int64 {
 }
 
 func (s *Spool) appendLineLocked() {
-	line := s.line
-	maxUploadBytes := runnerapi.LogUploadPolicy{
-		TargetChunkBytes: s.config.ChunkBytes,
-	}.MaxUploadBytes()
-	for len(line) > 0 && !s.dropped {
-		record := encodeRecord(line)
-		if len(record) == 0 {
-			return
-		}
-		if int64(len(record)) <= maxUploadBytes {
-			s.appendRecordLocked(record, false)
-			return
-		}
-		prefix := largestEncodedPrefixWithin(line, maxUploadBytes)
-		if prefix == 0 {
-			s.failLocked(errors.New("log upload limit cannot hold one encoded log record"))
-			return
-		}
-		prefixRecord := encodeRecord(line[:prefix])
-		if len(prefixRecord) > 0 {
-			s.appendRecordLocked(prefixRecord, false)
-		}
-		line = line[prefix:]
+	record := encodeRecord(s.line)
+	if len(record) == 0 || s.dropped {
+		return
+	}
+	if int64(len(record)) > s.maxUploadBytesLocked() {
+		s.reportOversizedLineLocked()
+		return
+	}
+	s.appendRecordLocked(record, false)
+}
+
+func (s *Spool) reportOversizedLineLocked() {
+	if !s.reportedOversizedLine && int64(len(oversizedLineRecord)) <= s.maxUploadBytesLocked() {
+		s.reportedOversizedLine = true
+		s.appendRecordLocked(oversizedLineRecord, false)
 	}
 }
 
-func largestEncodedPrefixWithin(line []byte, limit int64) int {
-	best := 0
-	for low, high := 1, len(line); low <= high; {
-		middle := low + (high-low)/2
-		if int64(len(encodeRecord(line[:middle]))) <= limit {
-			best = middle
-			low = middle + 1
-			continue
-		}
-		high = middle - 1
-	}
-	return best
+func (s *Spool) maxUploadBytesLocked() int64 {
+	return (runnerapi.LogUploadPolicy{TargetChunkBytes: s.config.ChunkBytes}).MaxUploadBytes()
 }
 
 func (s *Spool) appendRecordLocked(record []byte, isDroppedMarker bool) {

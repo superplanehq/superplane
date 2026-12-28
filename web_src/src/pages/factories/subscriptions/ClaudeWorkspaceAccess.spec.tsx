@@ -5,7 +5,6 @@ import { expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import { organizationKeys } from "@/hooks/useOrganizationData";
-import { showErrorToast } from "@/lib/toast";
 import { TooltipProvider } from "@/ui/tooltip";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { WorkOrderAssigneePicker } from "../WorkOrderAssigneePicker";
@@ -42,7 +41,6 @@ vi.mock("@/hooks/useFactoryPullRequestImports", () => ({
 }));
 
 const fieldName = /Default task owner/;
-const flag = "claude_code_byos";
 const layout = {
   organizationId: "org",
   factoryId: "workspace",
@@ -54,8 +52,8 @@ const layout = {
 
 function mountWorkspace(children: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(organizationKeys.details("org"), { spec: { enabledExperimentalFeatures: [flag] } });
-  client.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: flag, released: false }] });
+  client.setQueryData(organizationKeys.details("org"), { spec: { enabledExperimentalFeatures: [] } });
+  client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
   client.setQueryData(organizationKeys.users("org"), {
     users: ["Alice", "Bob"].map((name) => ({ metadata: { id: name.toLowerCase() }, spec: { displayName: name } })),
   });
@@ -76,10 +74,9 @@ function mountWorkspace(children: React.ReactNode) {
 async function failOrganizationRefresh(client: QueryClient) {
   describeOrganization.mockRejectedValue(new Error("Organization lookup failed"));
   await act(async () => client.invalidateQueries({ queryKey: organizationKeys.details("org") }));
-  describeOrganization.mockResolvedValue({ data: { organization: { spec: { enabledExperimentalFeatures: [flag] } } } });
 }
 
-it("keeps the assignee picker scoped and resumes PR import after a failed organization refresh", async () => {
+it("keeps the assignee picker scoped and allows PR import during a failed organization refresh", async () => {
   const onChange = vi.fn();
   const onOpenTask = vi.fn();
   const client = mountWorkspace(
@@ -91,20 +88,13 @@ it("keeps the assignee picker scoped and resumes PR import after a failed organi
   const user = userEvent.setup();
   expect(await screen.findByRole("option", { name: "Bob" })).toHaveAttribute("aria-disabled", "true");
   await failOrganizationRefresh(client);
-  expect(await screen.findByText("Could not check model access.")).toBeInTheDocument();
-  expect(screen.queryByRole("option", { name: "Bob" })).not.toBeInTheDocument();
-  const trigger = screen.getByRole("button", { name: "Import pull request" });
-  await user.click(trigger);
-  expect(showErrorToast).toHaveBeenCalledWith(expect.stringContaining("Could not check model access."));
-  expect(screen.queryByRole("textbox", { name: "Search pull requests" })).not.toBeInTheDocument();
-  expect(importPullRequest).not.toHaveBeenCalled();
-  expect(await screen.findByRole("option", { name: "Bob" })).toHaveAttribute("aria-disabled", "true");
-  await user.click(trigger);
+  expect(screen.getByRole("option", { name: "Bob" })).toHaveAttribute("aria-disabled", "true");
+  await user.click(screen.getByRole("button", { name: "Import pull request" }));
   await user.click(await screen.findByRole("button", { name: /Update docs/ }));
   await waitFor(() => expect(onOpenTask).toHaveBeenCalledWith("imported-task", expect.anything()));
 });
 
-it("keeps a missing manual intake owner required until the organization refresh recovers", async () => {
+it("requires an eligible manual intake owner during a failed organization refresh", async () => {
   const onCreate = vi.fn(async () => {});
   const client = mountWorkspace(
     <IntakeOwnerCreationDialog organizationId="org" factoryId="workspace" onCreate={onCreate} onClose={vi.fn()} />,
@@ -112,12 +102,10 @@ it("keeps a missing manual intake owner required until the organization refresh 
   const user = userEvent.setup();
   expect(await screen.findByRole("combobox", { name: fieldName })).toBeEnabled();
   await failOrganizationRefresh(client);
-  expect(await screen.findByRole("button", { name: fieldName })).toBeDisabled();
   const submit = screen.getByRole("button", { name: "Create intake" });
   expect(submit).toBeDisabled();
   await user.click(submit);
   expect(onCreate).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
   await user.click(await screen.findByRole("combobox", { name: fieldName }));
   await user.click(await screen.findByRole("option", { name: "Alice" }));
   await user.click(submit);

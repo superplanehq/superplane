@@ -38,6 +38,11 @@ export function OrganizationSettingsBillingPage() {
     return <Navigate to={settingsPath} replace />;
   }
 
+  const returnPath =
+    organizationId && factoryKey
+      ? factorySettingsSectionPath(organizationId, factoryKey, "organization", "billing")
+      : undefined;
+
   return (
     <FactorySettingsPageFrame title="Billing">
       <BillingSeatPurchaseFlow
@@ -79,7 +84,7 @@ export function OrganizationSettingsBillingPage() {
               currentPeriodEnd={model.currentPeriodEnd}
               trialEndsAt={model.trialEndsAt}
               welcomeCreditExpiresAt={model.welcomeCreditExpiresAt}
-              onAddCredit={model.billing.startCheckout}
+              onAddCredit={(input) => model.billing.startCheckout(returnPath ? { ...input, returnPath } : input)}
               onCancelSubscription={model.onCancelSubscription}
               onKeepSubscription={model.onKeepSubscription}
               onManageInvoices={model.billing.openInvoices}

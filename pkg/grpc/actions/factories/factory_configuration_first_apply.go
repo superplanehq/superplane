@@ -13,6 +13,20 @@ import (
 	"gorm.io/gorm"
 )
 
+func validateFirstApplyModelSource(tx *gorm.DB, factory *models.Factory) error {
+	if !factory.IsAwaitingFirstApply() {
+		return nil
+	}
+	blocked, err := onboardingSubscriptionBlockedByHostedDefault(tx, factory, factory.SubscriptionProvider())
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return unsupportedConfigurationTarget("The saved subscription is no longer available for workspace setup. Open Models in workspace settings. Under Model source, select hosted models or an API key. Run plan again before apply.")
+	}
+	return nil
+}
+
 func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lines []models.FactoryLine, lineRef string) (*factoryConfigurationTarget, error) {
 	if strings.TrimSpace(lineRef) != "" {
 		return nil, unsupportedConfigurationTarget("Omit the line ID for the first apply. The workspace has no delivery line yet.")
@@ -37,12 +51,18 @@ func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	if err != nil || integration == nil || integration.State != models.IntegrationStateReady || integration.AppName != config.EffectiveVCSProvider() {
 		return nil, unsupportedConfigurationTarget("Reconnect the workspace repository before you apply its configuration.")
 	}
-	config.AgentHarness, config.AgentIntegrationID, err = initialConfigurationAgentSettings(tx, factory)
-	if err != nil {
-		return nil, err
+	// Older CLI workspaces did not record a model source at creation.
+	if config.AgentHarness == "" {
+		config.AgentHarness, config.AgentIntegrationID, err = initialConfigurationAgentSettings(tx, factory)
+		if err != nil {
+			return nil, err
+		}
+		factory.OnboardingConfig = datatypes.NewJSONType(config)
 	}
-	// Plan and apply validate with the same prospective settings. Only apply saves them.
-	factory.OnboardingConfig = datatypes.NewJSONType(config)
+	// The normal agent lookup falls back to other keys if the saved one is gone.
+	if config.AgentIntegrationID != "" && intakeAgentFromSetup(tx, factory, config.AgentIntegrationID) == nil {
+		return nil, unsupportedConfigurationTarget("The model source saved for this workspace is no longer available. A replacement key has a new ID, so select the replacement under Model source in the workspace settings, then run the plan again.")
+	}
 	target := &factoryConfigurationTarget{factory: factory, line: line, reads: reads}
 	if err := loadFactoryConfigurationRepositories(tx, target); err != nil {
 		return nil, err

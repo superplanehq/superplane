@@ -2,10 +2,10 @@ package slack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
@@ -20,18 +20,19 @@ const MentionTaskTitleFallback = "Slack request"
 type PrepareMention struct{}
 
 type prepareMentionConfiguration struct {
-	Channel string      `mapstructure:"channel"`
-	Mention mentionData `mapstructure:"mention"`
+	MentionChannelScope `mapstructure:",squash"`
+	Mention             mentionData `mapstructure:"mention"`
 }
 
 type mentionData struct {
-	Channel  string `mapstructure:"channel"`
-	TS       string `mapstructure:"ts"`
-	ThreadTS string `mapstructure:"thread_ts"`
-	Text     string `mapstructure:"text"`
-	User     string `mapstructure:"user"`
-	BotID    string `mapstructure:"bot_id"`
-	Subtype  string `mapstructure:"subtype"`
+	Channel     string `mapstructure:"channel"`
+	ChannelType string `mapstructure:"channel_type"`
+	TS          string `mapstructure:"ts"`
+	ThreadTS    string `mapstructure:"thread_ts"`
+	Text        string `mapstructure:"text"`
+	User        string `mapstructure:"user"`
+	BotID       string `mapstructure:"bot_id"`
+	Subtype     string `mapstructure:"subtype"`
 }
 
 func (*PrepareMention) Name() string  { return PrepareMentionActionName }
@@ -40,19 +41,14 @@ func (*PrepareMention) Description() string {
 	return "Get the original message and link for a Slack mention."
 }
 func (a *PrepareMention) Documentation() string {
-	return a.Description()
+	return a.Description() + " Use selected channels or all channels to match the trigger. Invite the Slack app to each channel you want to use."
 }
 func (*PrepareMention) Icon() string  { return "slack" }
 func (*PrepareMention) Color() string { return "gray" }
 
 func (*PrepareMention) Configuration() []configuration.Field {
-	return []configuration.Field{
-		{
-			Name: "channel", Label: "Channel", Type: configuration.FieldTypeIntegrationResource, Required: true,
-			TypeOptions: &configuration.TypeOptions{Resource: &configuration.ResourceTypeOptions{Type: JoinedChannelResource}},
-		},
-		{Name: "mention", Label: "Mention event", Type: configuration.FieldTypeObject, Required: true},
-	}
+	return append(mentionChannelFields(JoinedChannelResource),
+		configuration.Field{Name: "mention", Label: "Mention event", Type: configuration.FieldTypeObject, Required: true})
 }
 
 func (*PrepareMention) ExampleOutput() map[string]any {
@@ -72,25 +68,17 @@ func (*PrepareMention) OutputChannels(any) []core.OutputChannel {
 
 func (*PrepareMention) Setup(ctx core.SetupContext) error {
 	// The mention is an expression until a run starts.
-	var config struct{ Channel string }
+	var config MentionChannelScope
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return err
 	}
-	if config.Channel == "" {
-		return fmt.Errorf("select a Slack channel")
-	}
-	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
-	if err != nil {
+	if err := config.validate(false); err != nil {
 		return err
 	}
-	channels, err := client.ListJoinedChannels()
-	if err != nil {
-		return fmt.Errorf("could not check which channels the Slack app has joined: %w", err)
+	if config.AllChannels {
+		return nil
 	}
-	if !slices.ContainsFunc(channels, func(channel ChannelInfo) bool { return channel.ID == config.Channel }) {
-		return fmt.Errorf("invite the Slack app to the selected channel")
-	}
-	return nil
+	return validateJoinedMentionChannels(ctx.Integration, ctx.HTTP, config.selectedChannels())
 }
 
 func (*PrepareMention) Execute(ctx core.ExecutionContext) error {
@@ -103,7 +91,7 @@ func (*PrepareMention) Execute(ctx core.ExecutionContext) error {
 	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
 		return err
 	}
-	if mention.Channel == "" || mention.Channel != config.Channel || mention.TS == "" ||
+	if !config.matches(mention.Channel, mention.ChannelType) || mention.TS == "" ||
 		mention.User == "" || mention.BotID != "" || mention.Subtype == "bot_message" || mention.User == metadata.UserID {
 		return ctx.ExecutionState.Pass()
 	}
@@ -111,6 +99,9 @@ func (*PrepareMention) Execute(ctx core.ExecutionContext) error {
 	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return err
+	}
+	if err := client.acknowledgeMention(mention.Channel, mention.TS); err != nil && ctx.Logger != nil {
+		ctx.Logger.WithError(err).Info("Slack intake could not acknowledge the mention")
 	}
 	threadTS := mention.ThreadTS
 	if threadTS == "" {
@@ -165,6 +156,16 @@ func mentionDescription(parent, mention string) string {
 		return parent
 	}
 	return "Original message\n\n" + parent + "\n\nMention\n\n" + mention
+}
+
+func (c *Client) acknowledgeMention(channel, ts string) error {
+	body := map[string]string{"channel": channel, "timestamp": ts, "name": "eyes"}
+	err := c.api(http.MethodPost, "reactions.add", nil, body, nil)
+	var apiError *APIError
+	if errors.As(err, &apiError) && apiError.code == "already_reacted" {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) threadParentText(channel, ts string) (string, error) {

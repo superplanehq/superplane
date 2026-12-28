@@ -123,6 +123,24 @@ func TestFactory_AttachAnalysisSessionKeepsEarlierRefinementRunsInTaskHistory(t 
 		ids[i] = runs[i].ID
 	}
 	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, ids)
+
+	child, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(child).UpdateColumn("parent_run_id", first.ID).Error)
+	grandchild, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(grandchild).UpdateColumn("parent_run_id", child.ID).Error)
+
+	for _, run := range []*CanvasRun{first, child, grandchild, second} {
+		restricted, err := IsAnalysisSessionRun(db, org.ID, run.ID)
+		require.NoError(t, err)
+		assert.True(t, restricted, "planning restrictions for run %s", run.ID)
+	}
+	unrelated, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	restricted, err := IsAnalysisSessionRun(db, org.ID, unrelated.ID)
+	require.NoError(t, err)
+	assert.False(t, restricted)
 }
 
 func TestFactoryPlanningSession_NeedsAnalysisRestart(t *testing.T) {
@@ -270,7 +288,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	assert.NotContains(t, text, "Publish the specification and the scores only when this turn updates the plan")
 	assert.Contains(t, text, "End an answer, and the first plan, with how to update the plan or the scores")
 	assert.NotContains(t, text, "every turn")
-	assert.Contains(t, text, "include spec on propose_plan")
+	assert.NotContains(t, text, "propose_plan")
 	assert.NotContains(t, text, "propose_spec")
 	assert.NotContains(t, text, "If Clarity is still 1 or 2")
 	assert.Contains(t, text, "Stop double charges.")
@@ -283,7 +301,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: true, Confidence: false}))
 	text, err = AnalysisContinuationText(db, session)
 	require.NoError(t, err)
-	assert.Contains(t, text, "Call propose_plan with scores and any updated spec in one call")
+	assert.Contains(t, text, "Publish scores and any updated spec in one call")
 	assert.Contains(t, text, "When every required score is 3, publish each required score on that plan turn")
 	assert.NotContains(t, text, "Publish the Clarity score when the plan changes")
 	assert.Contains(t, text, "Current Confidence: 3/5\nThis issue is a mixed fit for an agent.")

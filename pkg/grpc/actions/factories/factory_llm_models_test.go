@@ -68,7 +68,6 @@ func TestFactoryCursorPolicyKeepsProviderScopesAndDisappearingModelsSeparate(t *
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureClaudeCodeBYOS))
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
@@ -129,6 +128,7 @@ func TestFactoryCursorPolicyKeepsProviderScopesAndDisappearingModelsSeparate(t *
 	require.NoError(t, err)
 	_, err = update("cursor", "unknown")
 	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	response = list("cursor")
 	assert.Empty(t, response.Parent)

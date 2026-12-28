@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -9,10 +10,62 @@ import (
 	"gorm.io/gorm"
 )
 
-func resolveSlackIntakeBinding(tx *gorm.DB, factory *models.Factory, integrationID, channel string) (*intakeBinding, error) {
-	channel = strings.TrimSpace(channel)
-	if integrationID == "" || channel == "" {
-		return nil, invalidArgument("Select a Slack connection and channel.")
+const slackAllChannelsResource = "*"
+
+func normalizeSlackChannelIDs(ids []string) []string {
+	var normalized []string
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if strings.ContainsAny(id, "*, \t\r\n") || containsTemplateExpression(id) {
+			return nil
+		}
+		normalized = append(normalized, id)
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
+func slackIntakeScopeConfiguration(resourceID string) map[string]any {
+	if strings.TrimSpace(resourceID) == slackAllChannelsResource {
+		return map[string]any{"allChannels": true}
+	}
+	channels := normalizeSlackChannelIDs(strings.Split(resourceID, ","))
+	switch len(channels) {
+	case 0:
+		return nil
+	case 1:
+		return map[string]any{"channel": channels[0]}
+	default:
+		return map[string]any{"channels": configurationAnyStrings(channels)}
+	}
+}
+
+func slackIntakeScopeResource(configuration map[string]any) string {
+	allChannels, _ := configuration["allChannels"].(bool)
+	channel, _ := configuration["channel"].(string)
+	channels := configurationStrings(configuration["channels"])
+	if allChannels {
+		if channel != "" || len(channels) > 0 {
+			return ""
+		}
+		return slackAllChannelsResource
+	}
+	if channel != "" {
+		if len(channels) > 0 {
+			return ""
+		}
+		channels = []string{channel}
+	}
+	return strings.Join(normalizeSlackChannelIDs(channels), ",")
+}
+
+func resolveSlackIntakeBinding(tx *gorm.DB, factory *models.Factory, integrationID, resourceID string) (*intakeBinding, error) {
+	configuration := slackIntakeScopeConfiguration(resourceID)
+	if configuration == nil {
+		return nil, invalidArgument("Select at least one Slack channel or select All channels.")
 	}
 	id, err := uuid.Parse(strings.TrimSpace(integrationID))
 	if err != nil {
@@ -27,7 +80,7 @@ func resolveSlackIntakeBinding(tx *gorm.DB, factory *models.Factory, integration
 	}
 	return &intakeBinding{
 		Integration:   &yaml.IntegrationRef{ID: integration.ID.String(), Name: integration.InstallationName},
-		Configuration: map[string]any{"channel": channel},
+		Configuration: configuration,
 		Installation:  integration,
 	}, nil
 }
