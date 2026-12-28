@@ -23,12 +23,7 @@
       "settings": {
         "http": {
           "method": "GET",
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
-          "noFollowRedirects": false,
-          "failIfSSL": false,
           "failIfNotSSL": true,
           "validStatusCodes": [200],
           "failIfHeaderMatchesRegexp": [

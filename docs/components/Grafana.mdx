@@ -351,7 +351,9 @@ Fields are grouped like other synthetic check components:
 
 ### Output
 
-Returns the created Grafana synthetic check, including its ID and HTTP configuration.
+Returns the created check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme, host, and path. An invalid target appears as an empty string.
 
 ### Example Output
 
@@ -401,13 +403,8 @@ Returns the created Grafana synthetic check, including its ID and HTTP configura
             }
           ],
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]
@@ -921,9 +918,12 @@ The Get HTTP Synthetic Check component fetches a Grafana synthetic check and enr
 
 Returns a combined payload containing:
 
-- **configuration**: the Grafana synthetic check definition
+- **configuration**: the check ID, status, and safe settings
 - **alerts**: the configured per-check synthetic alerts when available
-- **metrics**: best-effort operational metrics derived from Grafana synthetic monitoring metrics; when present, **lastOutcome** is one of **Up**, **Partial**, or **Down**, matching the output channels
+- **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
+
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme, host, and path. An invalid target appears as an empty string.
 
 ### Example Output
 
@@ -967,13 +967,8 @@ Returns a combined payload containing:
       "settings": {
         "http": {
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]
@@ -1740,7 +1735,9 @@ The Update HTTP Synthetic Check component updates an existing Grafana Synthetic 
 
 ### Output
 
-Returns the updated Grafana synthetic check.
+Returns the updated check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme, host, and path. An invalid target appears as an empty string.
 
 ### Example Output
 
@@ -1788,13 +1785,8 @@ Returns the updated Grafana synthetic check.
       "settings": {
         "http": {
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]

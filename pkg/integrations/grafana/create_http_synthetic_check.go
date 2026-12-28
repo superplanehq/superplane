@@ -48,7 +48,9 @@ Fields are grouped like other synthetic check components:
 
 ## Output
 
-Returns the created Grafana synthetic check, including its ID and HTTP configuration.`
+Returns the created check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme, host, and path. An invalid target appears as an empty string.`
 }
 
 func (c *CreateHTTPSyntheticCheck) Icon() string {
@@ -117,7 +119,7 @@ func (c *CreateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	}
 
 	output := map[string]any{
-		"check":    created,
+		"check":    projectSyntheticCheck(created),
 		"checkUrl": buildSyntheticCheckWebURL(ctx.Integration, created.ID),
 		"alerts":   alerts,
 	}
