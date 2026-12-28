@@ -677,7 +677,7 @@ func testCodexIssuedCredentialRedaction(t *testing.T, refinement bool) {
 	require.NoError(t, json.Unmarshal(plain, &stored))
 	redact := stored.OutputRedactor()
 	require.NotNil(t, redact)
-	assert.Equal(t, "Plan [REDACTED] and [REDACTED]", redact("Plan opaque-identity-1 and opaque-identity-2"))
+	assert.Equal(t, "Plan [REDACTED] and [REDACTED]", redact.RedactText("Plan opaque-identity-1 and opaque-identity-2"))
 }
 
 // The provider can rotate a token before the client disconnects. The stored

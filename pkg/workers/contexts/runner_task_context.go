@@ -49,13 +49,16 @@ func (c *RunnerTaskContext) WithRun(runID uuid.UUID) *RunnerTaskContext {
 	return c
 }
 
-func (c *RunnerTaskContext) admitCodexImplement(id uuid.UUID, stored *runner.StoredRunnerTaskPayload) error {
+func (c *RunnerTaskContext) admitCodexPublication(id uuid.UUID, stored *runner.StoredRunnerTaskPayload) error {
 	implement, err := runner.IsImplementRun(c.tx, c.runID)
-	if err != nil || !implement {
+	if err != nil {
 		return err
 	}
-	if os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT") != "yes" {
+	if implement && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT") != "yes" {
 		return errors.New("use an API key for Codex Implement until ChatGPT subscription pull requests are enabled")
+	}
+	if !implement && !stored.HasTaskPublicationScope() {
+		return nil
 	}
 	for _, variable := range stored.Environment {
 		if variable.Name != runner.EnvCodexSubscriptionToken {
@@ -65,7 +68,7 @@ func (c *RunnerTaskContext) admitCodexImplement(id uuid.UUID, stored *runner.Sto
 		if err != nil {
 			return models.ErrCodexConnectionStale
 		}
-		return stored.AdmitCodexImplement(c.tx, id, c.organizationID, c.runID, *scope)
+		return stored.AdmitCodexPublication(c.tx, id, c.organizationID, c.runID, *scope)
 	}
 	return models.ErrCodexConnectionStale
 }
@@ -98,7 +101,7 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	stored := runner.StoredRunnerTaskPayload{TaskPayload: spec}
 	// ChatGPT sign-in and catalog refresh use login leases without a canvas run.
 	if c.runID != uuid.Nil && runner.UsesCodexSubscription(spec.Environment) && !spec.IsolateRefinementEnv {
-		if err := c.admitCodexImplement(id, &stored); err != nil {
+		if err := c.admitCodexPublication(id, &stored); err != nil {
 			return err
 		}
 	}

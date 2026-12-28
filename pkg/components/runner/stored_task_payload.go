@@ -13,13 +13,14 @@ import (
 // StoredRunnerTaskPayload includes server-only metadata in the encrypted task.
 type StoredRunnerTaskPayload struct {
 	api.TaskPayload
-	CodexRefinementCredentials []string                `json:"codex_refinement_credentials,omitempty"`
-	CodexImplement             *CodexImplementCoverage `json:"codex_implement,omitempty"`
+	CodexRefinementCredentials []string `json:"codex_refinement_credentials,omitempty"`
+	// Keep the stored key for existing Implement runs.
+	CodexPublication *CodexPublicationCoverage `json:"codex_implement,omitempty"`
 }
 
 // Only the worker can start coverage. A later refresh cannot establish which
 // credentials an older issuer already sent to a task.
-type CodexImplementCoverage struct {
+type CodexPublicationCoverage struct {
 	Version     int
 	Scope       CodexSubscriptionScope
 	Offers      []string
@@ -49,9 +50,19 @@ func IsImplementRun(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 	return pinned, nil
 }
 
-func (p *StoredRunnerTaskPayload) AdmitCodexImplement(tx *gorm.DB, taskID, orgID, runID uuid.UUID, scope CodexSubscriptionScope) error {
-	p.CodexImplement = &CodexImplementCoverage{Version: 1, Scope: scope}
-	auth, err := p.ValidateCodexImplement(tx, taskID, orgID)
+// HasTaskPublicationScope uses the server-issued runner authorization.
+func (p StoredRunnerTaskPayload) HasTaskPublicationScope() bool {
+	var auth RunnerScope
+	return json.Unmarshal(p.Authorization, &auth) == nil && auth.canPublishTask()
+}
+
+func (s RunnerScope) canPublishTask() bool {
+	return s.HasScope(ScopeTasksCreate) && (s.Flow == RunnerFlowTask || (s.Flow == RunnerFlowSchedule && s.WorkOrderID == uuid.Nil))
+}
+
+func (p *StoredRunnerTaskPayload) AdmitCodexPublication(tx *gorm.DB, taskID, orgID, runID uuid.UUID, scope CodexSubscriptionScope) error {
+	p.CodexPublication = &CodexPublicationCoverage{Version: 1, Scope: scope}
+	auth, err := p.ValidateCodexPublication(tx, taskID, orgID)
 	if err != nil {
 		return err
 	}
@@ -63,8 +74,8 @@ func (p *StoredRunnerTaskPayload) AdmitCodexImplement(tx *gorm.DB, taskID, orgID
 	return validateRunnerTokenScope(tx, auth)
 }
 
-func (p StoredRunnerTaskPayload) ValidateCodexImplement(tx *gorm.DB, taskID, orgID uuid.UUID) (*RunnerScope, error) {
-	c := p.CodexImplement
+func (p StoredRunnerTaskPayload) ValidateCodexPublication(tx *gorm.DB, taskID, orgID uuid.UUID) (*RunnerScope, error) {
+	c := p.CodexPublication
 	if c == nil || c.Version != 1 || c.Scope.TaskID != taskID || c.Scope.OrganizationID != orgID ||
 		c.Scope.Refinement || c.Scope.Generation < 1 || c.Scope.ConnectionID == uuid.Nil || c.validateHistory() != nil {
 		return nil, models.ErrCodexConnectionStale
@@ -73,8 +84,11 @@ func (p StoredRunnerTaskPayload) ValidateCodexImplement(tx *gorm.DB, taskID, org
 		return nil, models.ErrCodexConnectionStale
 	}
 	var auth RunnerScope
-	if json.Unmarshal(p.Authorization, &auth) != nil || auth.complete() != nil || auth.Flow != RunnerFlowTask ||
-		auth.RunnerTaskID != taskID || auth.OrganizationID != orgID || auth.FactoryID != c.Scope.FactoryID || !auth.HasScope(ScopePullRequestsWrite) {
+	if json.Unmarshal(p.Authorization, &auth) != nil || auth.complete() != nil ||
+		auth.RunnerTaskID != taskID || auth.OrganizationID != orgID || auth.FactoryID != c.Scope.FactoryID {
+		return nil, models.ErrCodexConnectionStale
+	}
+	if !auth.canPublishTask() && (auth.Flow != RunnerFlowTask || !auth.HasScope(ScopePullRequestsWrite)) {
 		return nil, models.ErrCodexConnectionStale
 	}
 	lease, err := models.FindCodexLeaseForTask(tx, c.Scope.ConnectionID, taskID, c.Scope.Generation)
@@ -87,7 +101,7 @@ func (p StoredRunnerTaskPayload) ValidateCodexImplement(tx *gorm.DB, taskID, org
 	return &auth, nil
 }
 
-func (c *CodexImplementCoverage) RecordOffer(token string) error {
+func (c *CodexPublicationCoverage) RecordOffer(token string) error {
 	if token == "" || c.Restored {
 		return models.ErrCodexConnectionStale
 	}
@@ -97,7 +111,7 @@ func (c *CodexImplementCoverage) RecordOffer(token string) error {
 
 // Restore authenticates with an offered token. Refresh authenticates with
 // the lease secret returned by a previous restore.
-func (c *CodexImplementCoverage) RecordCredentials(issued []string, offer string) error {
+func (c *CodexPublicationCoverage) RecordCredentials(issued []string, offer string) error {
 	if (offer != "" && !slices.Contains(c.Offers, offer)) || (offer == "" && !c.Restored) {
 		return models.ErrCodexConnectionStale
 	}
@@ -115,7 +129,7 @@ func appendUniqueCredentials(history, issued []string) []string {
 	return history
 }
 
-func (c CodexImplementCoverage) validateHistory() error {
+func (c CodexPublicationCoverage) validateHistory() error {
 	// A restore supplies an access token, identity token and lease secret.
 	if (c.Restored && (len(c.Offers) == 0 || len(c.Credentials) < 3)) || (!c.Restored && len(c.Credentials) != 0) {
 		return models.ErrCodexConnectionStale
@@ -127,29 +141,46 @@ func (c CodexImplementCoverage) validateHistory() error {
 	return nil
 }
 
-func (p StoredRunnerTaskPayload) ImplementCompletionRedactor(tx *gorm.DB, task *models.RunnerTask) func(string) string {
-	if _, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID); err != nil {
+func (p StoredRunnerTaskPayload) CodexCompletionRedactor(tx *gorm.DB, task *models.RunnerTask) *OutputRedactor {
+	if _, err := p.ValidateCodexPublication(tx, task.ID, task.OrganizationID); err != nil {
 		return nil
 	}
 	// Offers are recorded before delivery, even when the first restore fails.
-	return p.implementOutputRedactor()
+	return p.codexOutputRedactor()
 }
 
-func (p StoredRunnerTaskPayload) ImplementPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string) func(string) string {
-	stored, err := p.ValidateCodexImplement(tx, task.ID, task.OrganizationID)
-	if err != nil || !p.CodexImplement.Restored {
+func (p StoredRunnerTaskPayload) CodexPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string, required RunnerToolScope) *OutputRedactor {
+	stored, err := p.ValidateCodexPublication(tx, task.ID, task.OrganizationID)
+	if err != nil || !p.CodexPublication.Restored {
 		return nil
 	}
 	if caller == nil || caller.Flow != stored.Flow || caller.FactoryID != stored.FactoryID || caller.WorkOrderID != stored.WorkOrderID ||
 		caller.CanvasID != stored.CanvasID || caller.CanvasRunID != stored.CanvasRunID || caller.NodeExecutionID != stored.NodeExecutionID || caller.NodeID != stored.NodeID {
 		return nil
 	}
-	return p.implementOutputRedactor(token)
+	switch required {
+	case ScopePullRequestsWrite:
+		if stored.Flow != RunnerFlowTask || !stored.HasScope(ScopePullRequestsWrite) {
+			return nil
+		}
+		// Credential coverage for task creation does not enable pull requests.
+		implement, err := IsImplementRun(tx, stored.CanvasRunID)
+		if err != nil || !implement {
+			return nil
+		}
+	case ScopeTasksCreate:
+		if !stored.canPublishTask() {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return p.codexOutputRedactor(token)
 }
 
-func (p StoredRunnerTaskPayload) implementOutputRedactor(secrets ...string) func(string) string {
-	secrets = append(secrets, p.CodexImplement.Offers...)
-	return NewOutputRedactor(p.TaskPayload, append(secrets, p.CodexImplement.Credentials...)...)
+func (p StoredRunnerTaskPayload) codexOutputRedactor(secrets ...string) *OutputRedactor {
+	secrets = append(secrets, p.CodexPublication.Offers...)
+	return NewOutputRedactor(p.TaskPayload, append(secrets, p.CodexPublication.Credentials...)...)
 }
 
 const CodexRefinementCredentialsField = "codex_refinement_credentials"
@@ -160,8 +191,8 @@ func UsesCodexSubscription(environment []api.EnvironmentVariable) bool {
 	})
 }
 
-func (p StoredRunnerTaskPayload) OutputRedactor(secrets ...string) func(string) string {
-	if p.CodexImplement != nil {
+func (p StoredRunnerTaskPayload) OutputRedactor(secrets ...string) *OutputRedactor {
+	if p.CodexPublication != nil {
 		return nil
 	}
 	if p.IsolateRefinementEnv && UsesCodexSubscription(p.Environment) {

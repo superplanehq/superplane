@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -45,14 +46,20 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 	rotation, err := models.FindFactoryAssignmentRotation(db, factory.ID, models.AssignmentPurposeCodexSubscription)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(rotation).Update("cursor", 1).Error)
-	signer := jwt.NewSigner("test-codex-round-robin")
+	// A separate API key step publishes tasks while the Codex step holds the lease.
+	run, err := models.FindUnscopedCanvasRun(db, execution.RunID)
+	require.NoError(t, err)
+	event := support.EmitCanvasEventForNode(t, execution.WorkflowID, execution.NodeID, "default", nil)
+	publicationExecution := createExecutionForCanvasRun(t, run, event.ID, execution.NodeID)
+	signer := jwt.NewSigner("test")
 	server := &Server{jwt: signer, encryptor: r.Encryptor}
 	token, err := runneraction.MintRunnerToken(signer, runneraction.RunnerScope{
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, CanvasID: execution.WorkflowID,
-		CanvasRunID: execution.RunID, NodeExecutionID: execution.ID, NodeID: execution.NodeID,
+		CanvasRunID: run.ID, NodeExecutionID: publicationExecution.ID, NodeID: publicationExecution.NodeID,
 		Flow: runneraction.RunnerFlowSchedule, Scopes: []runneraction.RunnerToolScope{runneraction.ScopeTasksCreate},
 	}, time.Hour)
 	require.NoError(t, err)
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 	existing, err := factory.CreateWorkOrderWithOrigin(db, "Existing intake task", "", nil, []uuid.UUID{uuid.MustParse(memberIDs[2])}, nil, models.WorkOrderOrigin{URL: "https://example.com/issues/existing"})
 	require.NoError(t, err)
 	duplicate := httptest.NewRequest(http.MethodPost, "/api/v1/runner/tasks", strings.NewReader(`{"title":"Already imported","origin":"https://example.com/issues/existing"}`))
