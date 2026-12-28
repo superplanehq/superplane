@@ -602,6 +602,15 @@ func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 			assert.Equal(t, http.MethodPatch, r.Method)
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/organizations/")
 			_, _ = fmt.Fprintf(w, `{"organization":{"metadata":{"id":%q}}}`, id)
+		case "/prod" + cliauth.SessionPath:
+			assert.Equal(t, "team", r.Header.Get(organizationHeader))
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &team, OrganizationSlug: "team", Email: "alice@example.com"})
+		case "/prod/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, r.Header.Get(organizationHeader))
+		case "/prod/api/v1/organizations/" + savedOrg.String(), "/prod/api/v1/organizations/" + team.String():
+			assert.Equal(t, http.MethodPatch, r.Method)
+			id := strings.TrimPrefix(r.URL.Path, "/prod/api/v1/organizations/")
+			_, _ = fmt.Fprintf(w, `{"organization":{"metadata":{"id":%q}}}`, id)
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -621,18 +630,24 @@ func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 	require.ErrorContains(t, err, "no saved sign-in for https://stage.example.test")
 
 	stage, prod := server.URL+"/stage", server.URL+"/prod"
-	for _, account := range []ConfigContext{
-		{URL: stage, OrganizationID: team.String(), APIToken: "stage-test-token"},
-		{URL: prod, OrganizationID: savedOrg.String(), APIToken: "prod-test-token"},
-	} {
-		_, err := UpsertContext(account)
-		require.NoError(t, err)
-	}
+	staging, err := UpsertContext(ConfigContext{URL: stage, OrganizationID: team.String(), APIToken: "stage-test-token"})
+	require.NoError(t, err)
+	production := ConfigContext{URL: prod, OrganizationID: savedOrg.String(), CredentialKind: deviceCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
+	require.NoError(t, writeCredentialFile(production.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
+	require.NoError(t, SaveContexts(append(GetContexts(), production)))
 	t.Setenv(envWorkspace, stage+"/team/workspaces/DEMO")
 	t.Setenv(envOrg, team.String())
 	output, err = executeOrganizationCLI(t, "organizations", "update", "--name", "Renamed", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, team.String())
+
+	_, err = saveCurrent(staging)
+	require.NoError(t, err)
+	t.Setenv(envWorkspace, "")
+	t.Setenv(envOrg, "team")
+	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", prod, "--name", "Renamed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, savedOrg.String())
 }
 
 func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
@@ -731,9 +746,15 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	var closes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == cliauth.SessionPath && r.Header.Get(organizationHeader) == "staging" {
-			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &staging, OrganizationSlug: "staging", Email: "user@example.com"})
-			return
+		if r.URL.Path == cliauth.SessionPath {
+			switch r.Header.Get(organizationHeader) {
+			case "staging", staging.String():
+				_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &staging, OrganizationSlug: "staging", Email: "user@example.com"})
+				return
+			case production.String():
+				_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &production, OrganizationSlug: "production", Email: "user@example.com"})
+				return
+			}
 		}
 		if r.Method == http.MethodPatch {
 			closes.Add(1)
@@ -742,8 +763,9 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 				assert.Equal(t, "/api/v1/factories/DEMO/orders/42/close", r.URL.Path)
 				_, _ = fmt.Fprint(w, `{"order":{"key":"DEMO-42"}}`)
 			case production.String():
-				assert.Equal(t, "/api/v1/factories/RELEASE/orders/42/close", r.URL.Path)
-				_, _ = fmt.Fprint(w, `{"order":{"key":"RELEASE-42"}}`)
+				key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/factories/"), "/orders/42/close")
+				assert.Contains(t, []string{"DEMO", "RELEASE"}, key)
+				_, _ = fmt.Fprintf(w, `{"order":{"key":%q}}`, key+"-42")
 			default:
 				t.Errorf("unexpected close organization: %s", r.Header.Get(organizationHeader))
 			}
@@ -765,6 +787,24 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	output, err = executeOrganizationCLI(t, append(args, production.String(), "--workspace", "RELEASE")...)
 	require.NoError(t, err)
 	require.Contains(t, output, "RELEASE-42")
+
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, OrganizationID: staging.String(), Email: "user@example.com"})
+	t.Setenv(envWorkspace, "DEMO")
+	before := closes.Load()
+	_, err = executeOrganizationCLI(t, append(args, production.String())...)
+	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
+	require.Equal(t, before, closes.Load())
+	output, err = executeOrganizationCLI(t, append(args, "staging")...)
+	require.NoError(t, err)
+	require.Contains(t, output, "DEMO-42")
+
+	other := ConfigContext{URL: server.URL, OrganizationID: production.String(), Email: "other@example.com", CredentialKind: deviceCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
+	require.NoError(t, writeCredentialFile(other.CredentialID, cliauth.CredentialPrefix+strings.Repeat("y", 43)))
+	require.NoError(t, SaveContexts(append(GetContexts(), other)))
+	before = closes.Load()
+	_, err = executeOrganizationCLI(t, "tasks", "close", "--task", "42", "--credential-id", other.CredentialID)
+	require.ErrorContains(t, err, "--credential-id conflicts with SUPERPLANE_WORKSPACE")
+	require.Equal(t, before, closes.Load())
 }
 
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {

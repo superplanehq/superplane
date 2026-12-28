@@ -381,12 +381,17 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if created.GetFactoryId() == "" || created.GetWorkspaceKey() == "" || created.GetWorkspaceUrl() == "" {
 		return fmt.Errorf("workspace setup response is missing the workspace ID, key, or URL")
 	}
-	organization := configuredWorkspaceOrganizationID(ctx)
-	if organization == "" {
-		organization = workspaceSetupOrganization(created.GetWorkspaceUrl())
+	target := created.GetFactoryId()
+	var targetArgs string
+	if organization := configuredWorkspaceOrganizationID(ctx); organization != "" {
+		target = WorkspaceLinkForOrganization(ctx, organization, target)
+		if target != "" {
+			targetArgs = workspaceCommandArgs(ctx, target)
+		}
+	} else {
+		targetArgs = workspaceIDCommandArgs(ctx, target)
 	}
-	target := WorkspaceLinkForOrganization(ctx, organization, created.GetFactoryId())
-	if target == "" {
+	if targetArgs == "" {
 		return createdWorkspaceError(created, errors.New("could not build a workspace target"))
 	}
 	createdFiles, err := validateSetupBundle(created)
@@ -399,24 +404,7 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if err := installWorkspaceSetupFiles(directory, preview); err != nil {
 		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w. Resolve the download error. Remove the empty workspace before you run superplane workspace init again", err))
 	}
-	return renderWorkspaceSetup(ctx, created, target)
-}
-
-// Use only the organization segment; the public URL can differ from the CLI installation URL.
-func workspaceSetupOrganization(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
-	if len(parts) < 3 || parts[len(parts)-2] != "workspaces" {
-		return ""
-	}
-	org, err := url.PathUnescape(parts[len(parts)-3])
-	if err != nil || strings.ContainsAny(org, "/\\") {
-		return ""
-	}
-	return org
+	return renderWorkspaceSetup(ctx, created, target, targetArgs)
 }
 
 // createdWorkspaceError tells the user which workspace exists when the download failed afterwards.
@@ -446,8 +434,7 @@ type workspaceSetupOutput struct {
 	NextCommands     []string `json:"next_commands" yaml:"next_commands"`
 }
 
-func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult, target string) error {
-	targetArgs := workspaceCommandArgs(ctx, target)
+func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.FactoriesWorkspaceSetupResult, target, targetArgs string) error {
 	output := workspaceSetupOutput{
 		WorkspaceKey:     result.GetWorkspaceKey(),
 		WorkspaceURL:     result.GetWorkspaceUrl(),

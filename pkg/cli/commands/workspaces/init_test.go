@@ -163,7 +163,7 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	require.Equal(t, configurationManifest, string(manifest))
 }
 
-func TestInitUsesCreatedWorkspaceRouteWithoutIdentity(t *testing.T) {
+func TestInitPrintsWorkspaceIDAndInstallationWithoutIdentity(t *testing.T) {
 	t.Chdir(t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -189,13 +189,17 @@ func TestInitUsesCreatedWorkspaceRouteWithoutIdentity(t *testing.T) {
 		DefaultOutputFormat: func() string { return "json" },
 	}
 	root := NewCommand(options, InitOptions{BindOptions: options}, nil)
+	root.PersistentFlags().String("config", "", "Config file")
 	root.SetOut(stdout)
 	root.SetIn(strings.NewReader(""))
-	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--config", "staging config.yml"})
 	require.NoError(t, root.Execute())
 	var result workspaceSetupOutput
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
-	require.Equal(t, server.URL+"/prefix/team/workspaces/factory", result.WorkspaceTarget)
+	require.Equal(t, "factory", result.WorkspaceTarget)
+	require.Equal(t, "https://public.example.test/team/workspaces/audit-abcdefgh", result.WorkspaceURL)
+	args := " --hostname '" + server.URL + "/prefix' --workspace 'factory' --config 'staging config.yml'"
+	require.Equal(t, []string{"superplane workspace plan" + args, "superplane workspace apply" + args}, result.NextCommands)
 	require.FileExists(t, ".superplane/main.yml")
 }
 
