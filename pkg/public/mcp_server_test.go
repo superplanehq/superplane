@@ -770,7 +770,7 @@ func TestMCPAuthorizeRequiresNewConsentForReplacementMembership(t *testing.T) {
 		"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
 	}
 
-	account, err := models.FindAccountByID(member.AccountID.String())
+	account, err = models.FindAccountByID(member.AccountID.String())
 	require.NoError(t, err)
 	newEmail := uuid.NewString() + "@example.com"
 	require.NoError(t, db.Create(&models.AccountProvider{
@@ -831,7 +831,7 @@ func restoreMCPMemberWithSSO(t *testing.T, r *support.ResourceRegistry, member *
 	pipeline := core.Pipeline{Auth: r.AuthService, Entitlements: licensingtest.OrganizationEntitlements{member.OrganizationID: {licensing.FeatureSSO}}}
 	result, err := pipeline.SignIn(t.Context(), conn, core.ExternalIdentity{Subject: subject, Email: member.GetEmail(), EmailVerified: true}, "/", nil)
 	require.NoError(t, err)
-	require.Equal(t, member.AccountID.String(), result.AccountID)
+	require.Equal(t, member.AccountID.String(), result.Account.ID.String())
 }
 
 func TestMCPMembershipRemovalRace(t *testing.T) {
