@@ -14,7 +14,6 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
@@ -38,12 +37,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 		{"cancel selection", false, 2, "\x1b", "cancel selection"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			setupViper(t)
-			previousConfigFile := cfgFile
-			t.Cleanup(func() { cfgFile = previousConfigFile })
-			cfgFile = viper.ConfigFileUsed()
-			t.Setenv(EnvURL, "")
-			t.Setenv(EnvToken, "")
+			setupOrganizationCLI(t)
 			stale, first, second := uuid.New(), uuid.New(), uuid.New()
 			members := []cliauth.Organization{{ID: first.String(), Name: "Team", Slug: "team"}, {ID: second.String(), Name: "Team", Slug: "team-2"}}
 			resume := test.action == "resume"
@@ -133,7 +127,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			link := server.URL + cliauth.OnboardingPage + request.String()
 			if resume {
 				var output strings.Builder
-				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.SetIn(strings.NewReader(""))
 				cmd.SetOut(&output)
 				cmd.SetArgs([]string{"init"})
@@ -147,7 +141,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			defer master.Close()
 			defer terminal.Close()
 			require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 120}))
-			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 			cmd.SetIn(terminal)
 			cmd.SetErr(terminal)
 			cmd.SetArgs([]string{"init"})
@@ -179,7 +173,8 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			}
 			if test.action == "cancel selection" {
 				require.NoError(t, <-done)
-				require.Empty(t, deviceOrganizationID())
+				current, _ := GetCurrentContext()
+				require.Empty(t, current.OrganizationID)
 				return
 			}
 			if !resume {
@@ -226,12 +221,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 	for _, field := range []string{"repositoryAccessRequired", "billingRequired", "modelSources"} {
 		t.Run(field, func(t *testing.T) {
-			setupViper(t)
-			previousConfigFile := cfgFile
-			t.Cleanup(func() { cfgFile = previousConfigFile })
-			cfgFile = viper.ConfigFileUsed()
-			t.Setenv(EnvURL, "")
-			t.Setenv(EnvToken, "")
+			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
 			org, id := uuid.New(), uuid.New()
 			opened := recordBrowserLaunch(t)
@@ -280,7 +270,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			var output strings.Builder
 			run := func(template string) error {
 				options := identityBindOptions()
-				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
@@ -311,12 +301,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 	for _, scenario := range []string{"text", "json", "cancelled", "expired", "rate limited", "different repository", "different host", "concurrent organization"} {
 		t.Run(scenario, func(t *testing.T) {
-			setupViper(t)
-			previousConfigFile := cfgFile
-			t.Cleanup(func() { cfgFile = previousConfigFile })
-			cfgFile = viper.ConfigFileUsed()
-			t.Setenv(EnvURL, "")
-			t.Setenv(EnvToken, "")
+			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
 			org, other, id, retryID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 			status := "pending"
@@ -386,7 +371,7 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 			run := func() (string, error) {
 				var output strings.Builder
 				options := identityBindOptions()
-				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
@@ -444,12 +429,13 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 			}
 			_, err = run()
 			require.Error(t, err)
+			current, _ := GetCurrentContext()
 			if scenario == "concurrent organization" {
 				require.ErrorContains(t, err, "organization selection changed")
-				require.Equal(t, other.String(), deviceOrganizationID())
+				require.Equal(t, other.String(), current.OrganizationID)
 				return
 			}
-			require.Equal(t, org.String(), deviceOrganizationID())
+			require.Equal(t, org.String(), current.OrganizationID)
 			require.Equal(t, 1, requests)
 		})
 	}
