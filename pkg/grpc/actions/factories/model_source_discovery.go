@@ -47,15 +47,6 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
-	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
-		skipSubscriptions:              personalStatusHidden,
-		includeSubscriptionConnections: true,
-		skipProviderKeys:               !canReadIntegrations,
-	})
-	if err != nil {
-		return nil, err
-	}
-	hasHostedDefault := setup.hostedDefault.IsSet()
 	blocker := c.checkDiscoveryCreationAccess(ctx, db, deps, supportSession)
 	var blockedReason string
 	switch grpcerrors.Code(blocker) {
@@ -65,6 +56,16 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	default:
 		return nil, blocker
 	}
+	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
+		skipEligibility:                blocker != nil,
+		skipSubscriptions:              personalStatusHidden,
+		includeSubscriptionConnections: true,
+		skipProviderKeys:               !canReadIntegrations,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hasHostedDefault := setup.hostedDefault.IsSet()
 
 	connections, err := c.subscriptionStatuses(db, setup.subscriptions, personalStatusHidden)
 	if err != nil {
@@ -78,14 +79,14 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
-		if connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription) {
-			state = sourceUnknown
-		}
-		if _, ready := setup.ready[id]; ready {
+		_, ready := setup.ready[id]
+		switch {
+		case blocker != nil:
+			reason = blockedReason
+		case ready:
 			state, reason = creationEligible, ""
-		}
-		if blockedReason != "" && state != creationIneligible {
-			state, reason = creationIneligible, blockedReason
+		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
+			state = sourceUnknown
 		}
 		if state == creationEligible && id == defaultSource {
 			view.DefaultSource = id
@@ -103,10 +104,14 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	add(modelSourceSubscription, "Codex subscription", connections.codex, subscriptionSetupReason(connections.codex, hasHostedDefault))
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hasHostedDefault))
 	cursorReason := "Select a default task owner in the browser to use Grok Build."
-	if enabled, err := models.CursorSubscriptionAvailableWithHostedDefault(db, c.organization.ID, setup.hostedDefault); err != nil {
-		return nil, err
-	} else if !enabled {
-		cursorReason = "Grok Build is not enabled for this organization."
+	if blocker == nil {
+		enabled, err := models.CursorSubscriptionAvailableWithHostedDefault(db, c.organization.ID, setup.hostedDefault)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			cursorReason = "Grok Build is not enabled for this organization."
+		}
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
@@ -120,21 +125,24 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	for _, source := range providers {
 		allowed := setup.byokAllowed && (source.id != modelSourceCustom || setup.customBYOKAllowed)
-		if !canReadIntegrations {
+		connection := sourceUnknown
+		if canReadIntegrations {
+			connection = keyStatuses[source.id]
+		}
+		if !allowed || !canReadIntegrations {
 			state, reason := creationIneligible, providerDisabledReason
 			if allowed {
 				state, reason = sourceUnknown, "You need permission to read integrations to check the provider connection."
-				if blockedReason != "" {
+				if blocker != nil {
 					state, reason = creationIneligible, blockedReason
 				}
 			}
 			view.Sources = append(view.Sources, &pb.ModelSourceStatus{
-				Id: source.id, DisplayName: source.name, ConnectionStatus: sourceUnknown, WorkspaceCreation: state, Reason: reason,
+				Id: source.id, DisplayName: source.name, ConnectionStatus: connection, WorkspaceCreation: state, Reason: reason,
 			})
 			continue
 		}
-		connection := keyStatuses[source.id]
-		reason := setup.providerSourceReason(source.id, connection, allowed)
+		reason := setup.providerSourceReason(source.id, connection)
 		add(source.id, source.name, connection, reason)
 	}
 	return view, nil
@@ -260,10 +268,8 @@ func (c *workspaceSetupCaller) providerKeyStatuses(db *gorm.DB, providers []work
 	return statuses, nil
 }
 
-func (s *workspaceModelSources) providerSourceReason(id, connection string, allowed bool) string {
+func (s *workspaceModelSources) providerSourceReason(id, connection string) string {
 	switch {
-	case !allowed:
-		return providerDisabledReason
 	case connection == sourceDisconnected:
 		return "Connect a provider key."
 	case connection == sourceUnknown:
