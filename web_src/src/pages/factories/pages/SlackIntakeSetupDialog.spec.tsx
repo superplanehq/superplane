@@ -63,6 +63,26 @@ it("creates Slack intake for the channels selected by search", async () => {
   await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
+it("selects the authorized Slack connection when the user returns from Slack", () => {
+  mocks.resources.mockReturnValue({
+    data: [{ id: "C42", name: "support" }],
+    isSuccess: true,
+    refetch: vi.fn(),
+  });
+  render(
+    <SlackIntakeSetupDialog
+      organizationId="org-1"
+      factoryId="factory-1"
+      initialIntegrationId="slack-1"
+      onClose={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("combobox", { name: "Slack connection" })).toHaveTextContent("Support Slack");
+  expect(screen.getByRole("combobox", { name: "Search channels" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Add intake" })).toBeDisabled();
+});
+
 it("adds an all-channel intake even if the channel lookup fails", async () => {
   mocks.createIntake.mockClear().mockResolvedValue({});
   mocks.resources.mockReturnValue({ isError: true, refetch: vi.fn() });

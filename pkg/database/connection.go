@@ -262,6 +262,7 @@ func TruncateTables() error {
 			mcp_oauth_codes,
 			mcp_oauth_refresh_tokens,
 			sentry_webhook_receipts,
+			slack_event_receipts,
 			sentry_app_install_grants
 		restart identity cascade;
 	`).Error

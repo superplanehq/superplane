@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -199,4 +200,23 @@ func Test__Slack__HandleEvent__Challenge(t *testing.T) {
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Equal(t, "challenge-token", recorder.Body.String())
 	})
+}
+
+func TestSlackManualEventRetriesWhenSubscriptionsCannotBeLoaded(t *testing.T) {
+	response := httptest.NewRecorder()
+	(&Slack{}).handleEvent(core.HTTPRequestContext{
+		Logger:      logrus.NewEntry(logrus.New()),
+		Response:    response,
+		Integration: &unavailableSlackSubscriptions{},
+	}, []byte(`{"type":"event_callback","event":{"type":"app_mention"}}`))
+
+	require.Equal(t, http.StatusInternalServerError, response.Code)
+}
+
+type unavailableSlackSubscriptions struct {
+	core.IntegrationContext
+}
+
+func (*unavailableSlackSubscriptions) ListSubscriptions() ([]core.IntegrationSubscriptionContext, error) {
+	return nil, errors.New("database unavailable")
 }

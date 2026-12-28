@@ -288,19 +288,26 @@ func requestForSentry(r *http.Request) *http.Request {
 	path := r.URL.Path
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
-	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	redactOAuthCredentials := strings.HasSuffix(path, "/mcp-oauth/callback") || strings.HasSuffix(path, "/slack/oauth/callback")
 	// Sentry records the query separately from the redacted path.
-	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r) ||
+	redactQuery := redactOAuthCredentials || hasIntegrationOAuthQuery(r) ||
 		strings.HasPrefix(path, publicBadgePathPrefix) ||
 		strings.HasPrefix(path, publicArtifactPathPrefix) ||
 		path == "/auth/magic-code/verify"
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+	isSlackWebhook := strings.HasSuffix(path, "/slack/events") || strings.HasSuffix(path, "/slack/interactions")
+	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && !isSlackWebhook && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
-	clone := r.Clone(r.Context())
+	var clone *http.Request
+	if isSlackWebhook {
+		clone = requestWithoutBody(r)
+		clone.Header.Del("X-Slack-Signature")
+	} else {
+		clone = r.Clone(r.Context())
+	}
 	// Referrer URLs can contain credentials in paths and redirect parameters.
 	clone.Header.Del("Referer")
 	if redactPath {
@@ -311,7 +318,7 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 	}
-	if isMCPCallback {
+	if redactOAuthCredentials {
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
 	}

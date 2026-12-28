@@ -8,7 +8,9 @@ import { cn } from "@/lib/utils";
 import { GitHubAppInstallationLink } from "./GitHubAppInstallationLink";
 import { GitHubHostBadge } from "./GitHubHostBadge";
 import { GitHubConnectControls } from "./GitHubConnectControls";
-import { usesHostedGitHubAppInstall } from "@/lib/integrations";
+import { useLocation } from "react-router";
+import { slackOAuthError } from "@/lib/slackOAuth";
+import { usesHostedGitHubAppInstall, usesSlackOAuth } from "@/lib/integrations";
 import { useIntegrationCatalog } from "@/hooks/useIntegrationCatalog";
 import { integrationStatusLabel, type IntegrationCatalogItem } from "@/lib/integrationCatalog";
 import {
@@ -29,6 +31,7 @@ export function IntegrationCatalog({
   appearance: CatalogAppearance;
 }) {
   const catalog = useIntegrationCatalog(organizationId);
+  const slackError = slackOAuthError(useLocation().search);
   const styles = catalogAppearance(appearance);
 
   if (catalog.isLoading) {
@@ -38,6 +41,11 @@ export function IntegrationCatalog({
   return (
     <div className={styles.root}>
       <CatalogFilter catalog={catalog} styles={styles} />
+      {slackError ? (
+        <p role="alert" className="text-sm text-destructive">
+          {slackError}
+        </p>
+      ) : null}
       {catalog.filteredIntegrationCatalog.length === 0 ? (
         <CatalogEmpty catalog={catalog} styles={styles} />
       ) : (
@@ -187,9 +195,17 @@ function CatalogProviderCard({
               size="sm"
               onClick={() => item.integrationDef && catalog.handleConnectClick(item.integrationDef)}
               className="self-start"
-              disabled={!item.integrationDef || !catalog.canCreateIntegrations}
+              disabled={
+                !item.integrationDef ||
+                !catalog.canCreateIntegrations ||
+                (usesSlackOAuth(item.integrationDef) && catalog.createIntegrationMutation.isPending)
+              }
             >
-              {item.integrationDef ? "Connect" : "Unavailable"}
+              {item.integrationDef
+                ? usesSlackOAuth(item.integrationDef)
+                  ? "Connect Slack"
+                  : "Connect"
+                : "Unavailable"}
             </Button>
           </PermissionTooltip>
         )}

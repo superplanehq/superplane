@@ -10,12 +10,14 @@ import {
   isCapabilityBasedIntegrationDefinition,
   usesHostedGitHubAppInstall,
   usesHostedJiraOAuth,
+  usesSlackOAuth,
   usesPrivateGitHubAppWizard,
 } from "@/lib/integrations";
 import { connectPrivateGitHubApp } from "@/lib/privateGitHubApp";
 import { integrationDetailPath, integrationSetupPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { getNextIntegrationName } from "@/pages/organization/settings/components/IntegrationSetup/lib";
 import { buildIntegrationCatalog, filterIntegrationCatalog, integrationNameSet } from "@/lib/integrationCatalog";
+import { startSlackOAuth } from "@/lib/slackOAuth";
 import { startDirectJiraConnect } from "@/lib/startDirectJiraConnect";
 import { useMe } from "@/hooks/useMe";
 
@@ -114,6 +116,17 @@ function useIntegrationCatalogActions({
   return {
     handleConnectClick: (integration: IntegrationsIntegrationDefinition) => {
       if (!canCreateIntegrations) {
+        return;
+      }
+      if (usesSlackOAuth(integration)) {
+        if (createIntegrationMutation.isPending) return;
+        void startSlackOAuth({
+          returnTo: integrationsBasePath,
+          existingNames: integrationNames,
+          create: async (payload) => (await createIntegrationMutation.mutateAsync(payload)).data,
+        }).catch((error) => {
+          showErrorToast(getApiErrorMessage(error, "SuperPlane could not connect to Slack. Try again."));
+        });
         return;
       }
       if (usesHostedGitHubAppInstall(integration)) {

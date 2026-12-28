@@ -62,7 +62,7 @@ func CriticalHTTPTraceMiddleware(resolveRoute criticalHTTPRouteResolver) func(ht
 			if route != "" {
 				attrs = append(attrs, semconv.HTTPRouteKey.String(route))
 			}
-			if query := r.URL.RawQuery; query != "" {
+			if query := requestForSentry(r).URL.RawQuery; query != "" {
 				attrs = append(attrs, attribute.String("url.query", query))
 			}
 

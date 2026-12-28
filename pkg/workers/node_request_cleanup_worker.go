@@ -76,6 +76,9 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	w.deleteExpiredSentryWebhookReceipts()
 	w.deleteExpiredDatadogWebhookReceipts()
 	w.deleteExpiredLinearWebhookReceipts()
+	if err := models.DeleteExpiredSlackEvents(database.DB(ctx), time.Now().Add(-48*time.Hour), expiredRecordCleanupBatch); err != nil {
+		w.logger.WithError(err).Error("Failed to clean up Slack event receipts")
+	}
 	w.deleteExpiredOrganizationInvitationSends()
 	w.deleteUnusedSSOIdentitySessions()
 	w.deleteExpiredSSOLogoutReplays()
