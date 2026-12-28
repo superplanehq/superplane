@@ -4,11 +4,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/superplanehq/superplane/pkg/cli/commands/organizations"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
+
+const accountWorkspaceReadLimit = 4
 
 func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, bool, error) {
 	target, err := resolveCommandTarget(*ctx)
@@ -22,20 +26,35 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 		items, err := listAccountWorkspaces(*ctx, target.credential, true)
 		return items, true, err
 	}
-	org, err := target.workspaceOrganization(*ctx)
-	if err != nil {
-		return nil, false, err
-	}
+	org := target.workspaceOrganization(*ctx)
 	items, _, err := fetchWorkspaces(*ctx, org)
 	return items, false, err
 }
 
-func (target commandTarget) workspaceOrganization(ctx core.CommandContext) (organizations.ListItem, error) {
-	org := organizations.ListItem{ID: target.selected.OrganizationID, Slug: target.selected.OrganizationSlug}
-	if org.ID == "" {
-		return tokenOrganization(ctx.Context, ctx.API)
+func (target commandTarget) workspaceOrganization(ctx core.CommandContext) organizations.ListItem {
+	id, err := target.workspaceOrganizationID(ctx)
+	if err != nil {
+		// The token scopes the list even when its organization label is unavailable.
+		return organizations.ListItem{}
 	}
-	return org, nil
+	if target.selected.credentialType() == deviceCredential {
+		if org, err := describeDeviceOrganization(ctx.Context, target.selected, id); err == nil && org.OrganizationID == id {
+			return organizations.ListItem{ID: id, Slug: org.OrganizationSlug}
+		}
+		return organizations.ListItem{ID: id}
+	}
+	// A token can list workspaces without permission to describe its organization.
+	if described, err := describeOrganization(ctx.Context, ctx.API, id); err == nil {
+		return described
+	}
+	return organizations.ListItem{ID: id}
+}
+
+func (target commandTarget) workspaceOrganizationID(ctx core.CommandContext) (string, error) {
+	if target.selected.OrganizationID != "" {
+		return target.selected.OrganizationID, nil
+	}
+	return core.ResolveOrganizationID(ctx)
 }
 
 func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, allowPartial bool) ([]workspaces.ListedWorkspace, error) {
@@ -43,29 +62,51 @@ func listAccountWorkspaces(ctx core.CommandContext, credential ConfigContext, al
 	if err != nil {
 		return nil, err
 	}
+	type organizationResult struct {
+		rows        []workspaces.ListedWorkspace
+		unavailable bool
+		err         error
+	}
+	results := make([]organizationResult, len(orgs))
+	slots := make(chan struct{}, accountWorkspaceReadLimit)
+	var requests sync.WaitGroup
+	for i, org := range orgs {
+		slots <- struct{}{}
+		requests.Go(func() {
+			defer func() { <-slots }()
+			orgContext := ctx
+			selected := credential
+			selected.OrganizationID = org.ID
+			api, err := clientForContext(selected)
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			orgContext.API = api
+			rows, response, err := fetchWorkspaces(orgContext, org)
+			results[i] = organizationResult{rows: rows, unavailable: orgUnavailableForWorkspaceList(response), err: err}
+		})
+	}
+	requests.Wait()
+
+	// Keep rows, warnings, and errors in membership order.
 	items := make([]workspaces.ListedWorkspace, 0)
-	for _, org := range orgs {
-		selected := credential
-		selected.OrganizationID = org.ID
-		ctx.API, err = clientForContext(selected)
-		if err != nil {
-			return nil, err
-		}
-		rows, response, err := fetchWorkspaces(ctx, org)
-		if allowPartial && orgAccessDenied(response) {
+	for i, result := range results {
+		org := orgs[i]
+		if result.err != nil && allowPartial && result.unavailable {
 			fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Could not list workspaces in %s. Check your organization access.\n", firstTarget(org.Slug, org.ID))
 			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("list workspaces in %s: %w", firstTarget(org.Slug, org.ID), err)
+		if result.err != nil {
+			return nil, fmt.Errorf("list workspaces in %s: %w", firstTarget(org.Slug, org.ID), result.err)
 		}
-		items = append(items, rows...)
+		items = append(items, result.rows...)
 	}
 	return items, nil
 }
 
-func orgAccessDenied(response *http.Response) bool {
-	return response != nil && (response.StatusCode == http.StatusForbidden ||
+func orgUnavailableForWorkspaceList(response *http.Response) bool {
+	return response != nil && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusForbidden ||
 		(response.StatusCode == http.StatusUnauthorized && response.Header.Get("X-SuperPlane-SSO-Start") != ""))
 }
 
@@ -91,11 +132,11 @@ func (target *commandTarget) inferWorkspace(ctx core.CommandContext) error {
 	if target.selected.credentialType() == deviceCredential && target.selected.OrganizationID == "" {
 		items, err = listAccountWorkspaces(ctx, target.credential, false)
 	} else {
-		org, orgErr := target.workspaceOrganization(ctx)
+		id, orgErr := target.workspaceOrganizationID(ctx)
 		if orgErr != nil {
 			return orgErr
 		}
-		items, _, err = fetchWorkspaces(ctx, org)
+		items, _, err = fetchWorkspaces(ctx, organizations.ListItem{ID: id, Slug: target.selected.OrganizationSlug})
 	}
 	if err != nil {
 		return err
@@ -103,14 +144,15 @@ func (target *commandTarget) inferWorkspace(ctx core.CommandContext) error {
 	var match *workspaces.ListedWorkspace
 	for _, item := range items {
 		onboarding := item.GetOnboarding()
-		workspaceHost := onboarding.GetVcsProvider()
-		if workspaceHost == "github" {
-			workspaceHost = ""
+		if !strings.EqualFold(repository, onboarding.GetAppRepository()) {
+			continue
 		}
-		if workspaceHost == "bitbucket" {
-			workspaceHost = "bitbucket.org"
+		rawHost := onboarding.GetRepositoryHost()
+		workspaceHost, valid := workspaceconfig.WorkspaceRepositoryHost(rawHost)
+		if strings.TrimSpace(rawHost) == "" {
+			return fmt.Errorf("cannot determine the repository host for a workspace with the same repository name; pass --workspace ORG/WORKSPACE")
 		}
-		if !strings.EqualFold(host, firstTarget(workspaceHost, "github.com")) || !strings.EqualFold(repository, onboarding.GetAppRepository()) {
+		if !valid || host != workspaceHost {
 			continue
 		}
 		if match != nil {

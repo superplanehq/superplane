@@ -33,7 +33,7 @@ func LocalRepository(ctx context.Context) (string, string) {
 	if err != nil {
 		return "", ""
 	}
-	return workspaceRepositoryReference(string(output), "github.com")
+	return workspaceRepositoryReference(string(output), "")
 }
 
 // ScopedWorkspaceRef uses the active workspace only when --workspace was omitted.

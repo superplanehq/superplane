@@ -33,6 +33,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 		{"Bitbucket handoff", false, 1, "\r", "Bitbucket"},
 		{"resume Bitbucket handoff", false, 1, "\r", "resume"},
 		{"stale selection", true, 2, "\x1b[B\r", "cancel with Esc"},
+		{"explicit stale selection", true, 2, "", "reject stale target"},
 		{"search by slug", false, 2, "/team-2\r", "cancel with Ctrl+C"},
 		{"cancel selection", false, 2, "\x1b", "cancel selection"},
 	} {
@@ -91,6 +92,9 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					_, _ = w.Write([]byte(`{"templates":[{"name":"Audit","handle":"@acme/audit"}]}`))
 				case cliauth.OrganizationsPath:
+					if test.action == "reject stale target" {
+						t.Error("setup must not offer alternatives for an explicit organization")
+					}
 					if resume && !browserReady.Load() {
 						_ = json.NewEncoder(w).Encode(members[:0])
 						return
@@ -144,7 +148,12 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 			cmd.SetIn(terminal)
 			cmd.SetErr(terminal)
-			cmd.SetArgs([]string{"init"})
+			cmd.PersistentFlags().String("org", "", "Organization")
+			args := []string{"init"}
+			if test.action == "reject stale target" {
+				args = append(args, "--org", stale.String())
+			}
+			cmd.SetArgs(args)
 			timeout, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -152,6 +161,12 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 				done <- cmd.ExecuteContext(timeout)
 				terminal.Close()
 			}()
+			if test.action == "reject stale target" {
+				require.ErrorContains(t, <-done, "not a member of that organization")
+				after, _ := GetCurrentContext()
+				require.Equal(t, before, after)
+				return
+			}
 			var screen strings.Builder
 			wait := func(text string) {
 				t.Helper()
@@ -224,14 +239,17 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
 			org, id := uuid.New(), uuid.New()
+			prod := uuid.New()
 			opened := recordBrowserLaunch(t)
 			checks, requests, creates := 0, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case cliauth.SessionPath:
-					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, Email: "user@example.com"})
+					assert.Contains(t, []string{"staging", org.String()}, r.Header.Get(organizationHeader))
+					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, OrganizationSlug: "staging", Email: "user@example.com"})
 				case "/api/v1/workspace-setups/check":
+					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					checks++
 					assert.Equal(t, "acme/project", r.URL.Query().Get("repository"))
 					if checks > 2 {
@@ -266,15 +284,16 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: org.String()})
+			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod.String()})
 			var output strings.Builder
 			run := func(template string) error {
 				options := identityBindOptions()
 				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
+				cmd.PersistentFlags().String("org", "", "Organization")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
-				cmd.SetArgs([]string{"init", "--repo", "acme/project", "--template", template, "-o", "json"})
+				cmd.SetArgs([]string{"init", "--org", "staging", "--repo", "acme/project", "--template", template, "-o", "json"})
 				return cmd.ExecuteContext(t.Context())
 			}
 			require.ErrorContains(t, run("@acme/missing"), "not registered")
@@ -290,6 +309,17 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			require.Zero(t, creates)
 			output.Reset()
 			require.NoError(t, run("@acme/audit"))
+			var created struct {
+				NextCommands []string `json:"next_commands"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(output.String()), &created))
+			target := server.URL + "/" + org.String() + "/workspaces/factory"
+			require.Equal(t, []string{
+				"superplane workspace plan --workspace '" + target + "'",
+				"superplane workspace apply --workspace '" + target + "'",
+			}, created.NextCommands)
+			saved, _ := GetCurrentContext()
+			require.Equal(t, prod.String(), saved.OrganizationID)
 			require.Equal(t, 3, checks)
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, creates)
@@ -439,4 +469,88 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 			require.Equal(t, 1, requests)
 		})
 	}
+}
+
+func TestUnattendedWorkspaceSetupIsResumableByOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
+	stage, prod := uuid.NewString(), uuid.NewString()
+	stageRequest, prodRequest := uuid.New(), uuid.New()
+	requests := map[string]uuid.UUID{stage: stageRequest, prod: prodRequest}
+	starts := 0
+	stageReady := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		org := r.Header.Get(organizationHeader)
+		switch r.URL.Path {
+		case cliauth.SessionPath:
+			id := uuid.MustParse(org)
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &id, Email: "user@example.com"})
+		case "/api/v1/workspace-setups/check":
+			if org == stage && stageReady {
+				_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"repositoryAccessRequired":true}`))
+		case "/api/v1/workspace-templates":
+			_, _ = w.Write([]byte(`{"templates":[{"handle":"@acme/audit"}]}`))
+		case "/api/v1/workspace-setups:preview":
+			assert.Equal(t, stage, org)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":3,"message":"preview reached"}`))
+		case cliauth.OnboardingPath:
+			var input cliauth.Onboarding
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
+			assert.Equal(t, "acme/project", input.Repository)
+			starts++
+			_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: requests[input.OrganizationID], Interval: 1, ExpiresIn: 60})
+		case cliauth.OnboardingPath + "/" + stageRequest.String(), cliauth.OnboardingPath + "/" + prodRequest.String():
+			result := cliauth.Onboarding{RequestID: prodRequest, Status: "pending", OrganizationID: prod, Repository: "acme/project"}
+			if strings.HasSuffix(r.URL.Path, stageRequest.String()) {
+				result.OrganizationID, result.RequestID = stage, stageRequest
+				if stageReady {
+					result.Status = "ready"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(result)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{
+		URL: server.URL, Email: "user@example.com", OrganizationID: stage,
+		PendingWorkspaceSetup: &pendingWorkspaceSetup{ID: stageRequest.String(), Repository: "acme/project"},
+	})
+	run := func(org string) (string, error) {
+		var output strings.Builder
+		options := identityBindOptions()
+		cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
+		cmd.PersistentFlags().String("org", "", "Organization")
+		cmd.SetOut(&output)
+		cmd.SetErr(&output)
+		cmd.SetArgs([]string{"init", "--org", org, "--repo", "acme/project", "--template", "@acme/audit"})
+		err := cmd.ExecuteContext(t.Context())
+		return output.String(), err
+	}
+	assertHandoff := func(org string) {
+		t.Helper()
+		output, err := run(org)
+		require.ErrorContains(t, err, "complete workspace setup in your browser")
+		require.Contains(t, output, server.URL+cliauth.OnboardingPage+requests[org].String())
+	}
+	// Trying another organization must leave the legacy staging request available.
+	assertHandoff(prod)
+	saved, _ := GetCurrentContext()
+	require.Equal(t, stageRequest.String(), saved.PendingWorkspaceSetup.requestID())
+	assertHandoff(stage)
+	saved, _ = GetCurrentContext()
+	require.Nil(t, saved.PendingWorkspaceSetup)
+	require.Equal(t, 1, starts)
+	stageReady = true
+	_, err := run(stage)
+	require.ErrorContains(t, err, "preview reached")
+	assertHandoff(prod)
+	require.Equal(t, 1, starts)
 }
