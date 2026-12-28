@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/cli/commands/runs"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -28,18 +29,36 @@ func parseWorkspaceTarget(raw string) (workspaceTarget, error) {
 		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			return workspaceTarget{}, invalid
 		}
-		path := strings.Split(strings.Trim(u.Path, "/"), "/")
-		n := len(path)
-		if n < 3 || path[n-2] != "workspaces" || !validTargetPart(path[n-3]) || !validTargetPart(path[n-1]) {
+		escaped := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+		path := make([]string, len(escaped))
+		for i, part := range escaped {
+			decoded, err := url.PathUnescape(part)
+			if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+				return workspaceTarget{}, invalid
+			}
+			path[i] = decoded
+		}
+		route := -1
+		for i := 1; i+1 < len(path); i++ {
+			if path[i] != "workspaces" || !validTargetPart(path[i-1]) || !validTargetPart(path[i+1]) ||
+				strings.EqualFold(path[i+1], "new") || !isWorkspacePage(path[i+2:]) {
+				continue
+			}
+			if route != -1 {
+				return workspaceTarget{}, invalid
+			}
+			route = i
+		}
+		if route == -1 {
 			return workspaceTarget{}, invalid
 		}
-		if n == 3 {
-			u.Path = ""
-		} else {
-			u.Path = "/" + strings.Join(path[:n-3], "/")
+		u.Path, u.RawPath = "", ""
+		if route > 1 {
+			u.Path = "/" + strings.Join(path[:route-1], "/")
+			u.RawPath = "/" + strings.Join(escaped[:route-1], "/")
 		}
-		u.RawPath, u.RawQuery, u.Fragment, u.ForceQuery = "", "", "", false
-		return workspaceTarget{host: u.String(), org: path[n-3], ref: path[n-1]}, nil
+		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+		return workspaceTarget{host: u.String(), org: path[route-1], ref: path[route+1]}, nil
 	}
 
 	parts := strings.Split(raw, "/")
@@ -60,15 +79,32 @@ func parseWorkspaceTarget(raw string) (workspaceTarget, error) {
 	}
 }
 
+func isWorkspacePage(suffix []string) bool {
+	if len(suffix) == 0 {
+		return true
+	}
+	switch suffix[0] {
+	case "setup", "onboarding", "overview", "missions", "wiki", "velocity", "metrics", "more":
+		return len(suffix) == 1
+	case "task", "work-order", "lines":
+		return len(suffix) == 2
+	case "agent", "tasks", "work-orders", "line", "automations", "apps", "settings", "organization":
+		return true
+	default:
+		return false
+	}
+}
+
 func validTargetPart(value string) bool {
 	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, " \\?#\t\r\n")
 }
 
 type commandTarget struct {
-	credential  ConfigContext
-	selected    ConfigContext
-	workspace   string
-	environment bool
+	credential           ConfigContext
+	selected             ConfigContext
+	workspace            string
+	environment          bool
+	organizationSelected bool
 }
 
 func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
@@ -85,10 +121,6 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if ctx.Cmd.Flags().Changed("workspace") && workspace == "" {
 		return commandTarget{}, errors.New("pass a workspace with --workspace")
 	}
-	if workspace != "" && flagTarget(ctx, "automation") != "" && ctx.Cmd.Parent() != nil &&
-		ctx.Cmd.Parent().Name() == "runs" && ctx.Cmd.Name() == "list" {
-		return commandTarget{}, errors.New("pass --workspace or --automation, not both")
-	}
 	installation, _ := ctx.Cmd.Flags().GetBool("installation")
 	if installation && org != "" {
 		return commandTarget{}, errors.New("pass --org or --installation, not both")
@@ -98,44 +130,131 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	var err error
 	if workspace != "" {
 		explicit, err = parseWorkspaceTarget(workspace)
-	} else if raw := strings.TrimSpace(os.Getenv(envWorkspace)); workspaceCommand && raw != "" && flagTarget(ctx, "automation") == "" {
-		environment, err = parseWorkspaceTarget(raw)
+		if err != nil {
+			return commandTarget{}, err
+		}
 	}
+	var environmentWorkspaceHost string
+	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
+	usesEnvironmentOrg := !installation && org == "" && explicit.org == "" && envOrganization != ""
+	usesWorkspaceDefault := workspace == "" && workspaceCommand && usesEnvironmentWorkspace(ctx)
+	if raw := strings.TrimSpace(os.Getenv(envWorkspace)); raw != "" {
+		parsed, parseErr := parseWorkspaceTarget(raw)
+		if parseErr != nil && (usesWorkspaceDefault || usesEnvironmentOrg) {
+			return commandTarget{}, fmt.Errorf("invalid %s: %w", envWorkspace, parseErr)
+		}
+		// Even an unused workspace can scope the environment organization default.
+		environmentWorkspaceHost = parsed.host
+		if usesWorkspaceDefault {
+			environment = parsed
+		}
+	}
+	credentialID := flagTarget(ctx, "credential-id")
+	explicitHost := mostSpecificHost(explicit.host, host)
+	envHostname := strings.TrimSpace(os.Getenv(envHost))
+	environmentTargetHost := environment.host
+	if usesEnvironmentOrg {
+		// Select the installation that scopes SUPERPLANE_ORG, even without a workspace flag.
+		environmentTargetHost = environmentWorkspaceHost
+	}
+	if environmentTargetHost != "" && envHostname != "" && !compatibleHosts(envHostname, environmentTargetHost) {
+		if credentialID == "" && (explicitHost == "" ||
+			(compatibleHosts(explicitHost, envHostname) && compatibleHosts(explicitHost, environmentTargetHost))) {
+			return commandTarget{}, errors.New("SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE; pass a full installation URL with --hostname or --workspace")
+		}
+		// An explicit installation or credential takes precedence over SUPERPLANE_HOST.
+		envHostname = ""
+	}
+	environmentHost := mostSpecificHost(environmentTargetHost, envHostname)
+	environmentURL := normalizeBaseURL(os.Getenv(EnvURL))
+	if environmentHost == "" || compatibleHosts(environmentHost, environmentURL) {
+		// Use the credential's full installation URL to scope unqualified defaults.
+		environmentHost = mostSpecificHost(environmentHost, environmentURL)
+	}
+	installationOverride := explicitHost != "" || credentialID != ""
+	usesUnqualifiedEnvironmentWorkspace := environment.ref != "" && environment.host == ""
+	if installationOverride && !strings.Contains(environmentHost, "://") && (usesUnqualifiedEnvironmentWorkspace || usesEnvironmentOrg) {
+		// Bind environment defaults to the installation selected without command overrides.
+		defaultCredential, _, err := credentialForTarget(environmentHost, "")
+		if err != nil && usesUnqualifiedEnvironmentWorkspace {
+			return commandTarget{}, fmt.Errorf("could not resolve the installation for SUPERPLANE_WORKSPACE; pass --workspace: %w", err)
+		}
+		if err != nil {
+			// An explicit installation can still be used without an unresolved organization default.
+			envOrganization = ""
+		} else {
+			environmentHost = defaultCredential.URL
+		}
+	}
+	credentialHost := explicitHost
+	if credentialID == "" && (explicitHost == "" || compatibleHosts(explicitHost, environmentHost)) {
+		credentialHost = mostSpecificHost(explicitHost, environmentHost)
+	}
+	credential, envCredential, err := credentialForTarget(credentialHost, credentialID)
 	if err != nil {
 		return commandTarget{}, err
 	}
-	if host != "" && explicit.host != "" && !compatibleHosts(host, explicit.host) {
+	if host != "" && explicit.host != "" && (!compatibleHosts(host, credential.URL) || !compatibleHosts(explicit.host, credential.URL)) {
 		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
 	}
-	explicitHost := firstTarget(explicit.host, host)
-	if environment.host != "" && explicitHost != "" && !compatibleHosts(explicitHost, environment.host) {
-		environment = workspaceTarget{}
+	environmentHostOverridden := environmentHost != "" && !compatibleHosts(environmentHost, credential.URL)
+	if environmentHostOverridden && environment.ref != "" {
+		return commandTarget{}, errors.New("SUPERPLANE_WORKSPACE belongs to a different installation; pass --workspace for the selected installation")
 	}
-	envHostname := strings.TrimSpace(os.Getenv(envHost))
-	if environment.host != "" && envHostname != "" && !compatibleHosts(envHostname, environment.host) {
-		environment = workspaceTarget{}
+	if environmentHostOverridden || (environmentWorkspaceHost != "" && !compatibleHosts(environmentWorkspaceHost, credential.URL)) {
+		envOrganization = ""
 	}
-	credential, envCredential, err := credentialForHost(firstTarget(explicitHost, environment.host, envHostname))
-	if err != nil {
-		return commandTarget{}, err
+	defaultOrganizationID := credential.OrganizationID
+	if environment.ref != "" && firstTarget(environment.org, envOrganization) == "" && credentialID != "" {
+		defaultCredential, _, err := credentialForTarget(credential.URL, "")
+		if err != nil {
+			return commandTarget{}, err
+		}
+		defaultOrganizationID = defaultCredential.OrganizationID
+	}
+	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
+	if !installation && orgRef != "" && !envCredential && credentialID == "" {
+		credential, err = savedInlineTokenForOrganization(credential, orgRef)
+		if err != nil {
+			return commandTarget{}, err
+		}
 	}
 	result := commandTarget{credential: credential, selected: credential, environment: envCredential, workspace: firstTarget(explicit.ref, environment.ref)}
 	if installation {
 		return result, nil
 	}
-	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
-	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
 	if orgRef != "" {
+		result.organizationSelected = true
 		result.selected, err = resolveOrganization(ctx.Context, credential, orgRef)
 		if err != nil {
 			return commandTarget{}, err
 		}
 	}
-	if explicit.org != "" && org != "" && !contextMatchesOrgRef(result.selected, org) {
-		return commandTarget{}, errors.New("--org conflicts with the workspace organization")
+	if explicit.org != "" && org != "" && !strings.EqualFold(explicit.org, org) {
+		flagOrg, err := resolveOrganization(ctx.Context, result.selected, org)
+		if err != nil {
+			return commandTarget{}, fmt.Errorf("could not verify --org against the workspace organization: %w", err)
+		}
+		if flagOrg.OrganizationID != result.selected.OrganizationID {
+			return commandTarget{}, errors.New("--org conflicts with the workspace organization")
+		}
 	}
-	if org != "" && environment.org != "" && !contextMatchesOrgRef(result.selected, environment.org) {
-		result.workspace = explicit.ref
+	workspaceOrg := firstTarget(environment.org, envOrganization)
+	if environment.ref != "" && workspaceOrg == "" && (org != "" || credentialID != "") &&
+		defaultOrganizationID != "" && !strings.EqualFold(defaultOrganizationID, result.selected.OrganizationID) {
+		if org != "" {
+			return commandTarget{}, errors.New("--org conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+		}
+		return commandTarget{}, errors.New("--credential-id conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+	}
+	if environment.ref != "" && org != "" && workspaceOrg != "" && !strings.EqualFold(org, workspaceOrg) {
+		envOrg, err := resolveOrganization(ctx.Context, result.selected, workspaceOrg)
+		if err != nil {
+			return commandTarget{}, fmt.Errorf("could not verify --org against the SUPERPLANE_WORKSPACE organization; pass --workspace: %w", err)
+		}
+		if envOrg.OrganizationID != result.selected.OrganizationID {
+			return commandTarget{}, errors.New("--org conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+		}
 	}
 	if result.selected.OrganizationID != credential.OrganizationID {
 		result.selected.App, result.selected.Canvas = nil, nil
@@ -150,6 +269,25 @@ func isWorkspaceActive(ctx core.CommandContext) bool {
 
 func usesWorkspaceDefaults(ctx core.CommandContext) bool {
 	return ctx.Cmd.Flags().Lookup("workspace") != nil && ctx.Cmd.Annotations[ignoreWorkspaceDefaults] != "true"
+}
+
+func usesEnvironmentWorkspace(ctx core.CommandContext) bool {
+	if flagTarget(ctx, "automation") == "" {
+		return true
+	}
+	// Workspace history treats --automation as a filter, not as the target.
+	parent := ctx.Cmd.Parent()
+	if parent == nil || parent.Name() != "runs" {
+		return false
+	}
+	switch ctx.Cmd.Name() {
+	case "list":
+		return runs.ListUsesWorkspaceFlags(ctx.Cmd)
+	case "describe":
+		return runs.DescribeUsesWorkspaceFlags(ctx.Cmd)
+	default:
+		return false
+	}
 }
 
 func flagTarget(ctx core.CommandContext, name string) string {
@@ -169,12 +307,16 @@ func firstTarget(values ...string) string {
 	return ""
 }
 
-func contextMatchesOrgRef(selected ConfigContext, ref string) bool {
-	return ref != "" && (strings.EqualFold(selected.OrganizationID, ref) || strings.EqualFold(selected.OrganizationSlug, ref))
+// A full installation URL constrains the scheme and path as well as the host.
+func mostSpecificHost(first, second string) string {
+	if strings.Contains(second, "://") && !strings.Contains(first, "://") {
+		return second
+	}
+	return firstTarget(first, second)
 }
 
 func resolveOrganization(ctx context.Context, credential ConfigContext, ref string) (ConfigContext, error) {
-	if contextMatchesOrgRef(credential, ref) {
+	if strings.EqualFold(credential.OrganizationID, ref) {
 		return credential, nil
 	}
 	if credential.credentialType() == deviceCredential {
@@ -184,14 +326,34 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 	if err != nil {
 		return ConfigContext{}, err
 	}
-	org, err := tokenOrganization(ctx, client)
+	identity, _, err := client.MeAPI.MeMe(ctx).Execute()
 	if err != nil {
 		return ConfigContext{}, err
 	}
-	credential.OrganizationID, credential.OrganizationSlug, credential.Organization = org.ID, org.Slug, org.Name
-	if !contextMatchesOrgRef(credential, ref) {
+	id := identity.User.GetOrganizationId()
+	if strings.TrimSpace(id) == "" {
+		return ConfigContext{}, errors.New("organization id not found for authenticated user")
+	}
+	if id != credential.OrganizationID {
+		credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, "", ""
+	}
+	if strings.EqualFold(id, ref) {
+		return credential, nil
+	}
+	slug := identity.User.GetOrganizationSlug()
+	name := ""
+	if slug == "" {
+		// Older installations do not include the slug in the identity response.
+		org, err := describeOrganization(ctx, client, id)
+		if err != nil {
+			return ConfigContext{}, err
+		}
+		slug, name = org.Slug, org.Name
+	}
+	if !strings.EqualFold(slug, ref) {
 		return ConfigContext{}, fmt.Errorf("the API token does not belong to organization %q", ref)
 	}
+	credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, slug, name
 	return credential, nil
 }
 
@@ -227,7 +389,8 @@ func configureOrganizationTarget(ctx *core.CommandContext) error {
 }
 
 func shouldInferWorkspace(ctx core.CommandContext, target commandTarget) bool {
-	if !usesWorkspaceDefaults(ctx) || target.workspace != "" || ctx.Config == nil || ctx.Config.GetActiveWorkspace() != "" || flagTarget(ctx, "automation") != "" {
+	if target.workspace != "" || ctx.Config == nil || ctx.Config.GetActiveWorkspace() != "" ||
+		!usesWorkspaceDefaults(ctx) {
 		return false
 	}
 	parent := ctx.Cmd.Parent()
@@ -238,9 +401,10 @@ func shouldInferWorkspace(ctx core.CommandContext, target commandTarget) bool {
 	case "workspace active", "workspace apply", "workspace plan", "workspace export", "runs describe", "automations list":
 		return false
 	case "runs list":
-		return ctx.Config.GetActiveApp() == ""
+		automation := flagTarget(ctx, "automation")
+		return runs.ListUsesWorkspace(ctx, &automation)
 	default:
-		return true
+		return flagTarget(ctx, "automation") == ""
 	}
 }
 
@@ -253,14 +417,15 @@ func (target commandTarget) configure(ctx *core.CommandContext) error {
 	if target.environment {
 		ctx.Config = NewEnvironmentContext(target.selected)
 	} else if target.credential.CredentialID != "" || target.credential.APIToken != "" {
-		ctx.Config = &CurrentContext{context: target.selected, saved: &target.credential}
+		ctx.Config = &CurrentContext{context: target.selected, saved: &target.credential, organizationSelected: target.organizationSelected}
 	}
 	return nil
 }
 
 func clientForContext(selected ConfigContext) (*openapi_client.APIClient, error) {
-	config := clientConfigForURL(selected.URL)
-	if selected.credentialType() == deviceCredential {
+	deviceSession := selected.credentialType() == deviceCredential
+	config := clientConfigForURL(selected.URL, !deviceSession)
+	if deviceSession {
 		config.credential = &selected
 		config.OrganizationID = selected.OrganizationID
 	} else {
