@@ -76,3 +76,55 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 		}
 	}
 }
+
+func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	operator := support.CreateUser(t, r, org)
+	createReadyOnboardingIntegration(t, org, "openai")
+	support.AssignOpenSystemTrial(t, org)
+
+	for _, provider := range []struct {
+		name   string
+		hosted bool
+	}{
+		{"enabled provider", false},
+		{"disabled provider", true},
+	} {
+		t.Run(provider.name, func(t *testing.T) {
+			if provider.hosted {
+				upsertHostedOnboardingProvider(t, database.DB(t.Context()))
+			} else {
+				support.SetHostedDefaultModel(t, "")
+			}
+			for _, caller := range []struct{ name, member, scopes, connection string }{
+				{"admin session", r.User.String(), "", "connected"},
+				{"workspace read scope only", r.User.String(), `["factories:read"]`, "unknown"},
+				{"admin with integration read scope", r.User.String(), `["factories:read","integrations:read"]`, "connected"},
+				{"operator with integration read scope", operator.ID.String(), `["factories:read","integrations:read"]`, "unknown"},
+			} {
+				t.Run(caller.name, func(t *testing.T) {
+					md := metadata.Pairs("x-user-id", caller.member)
+					if caller.scopes != "" {
+						md.Set(authentication.TokenScopesMetadataKey, caller.scopes)
+					}
+					ctx := metadata.NewIncomingContext(t.Context(), md)
+					response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+					require.NoError(t, err)
+					for _, source := range response.GetSources() {
+						if source.GetId() != "openai" {
+							continue
+						}
+						require.Equal(t, caller.connection, source.GetConnectionStatus())
+						if provider.hosted {
+							require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+							require.Contains(t, source.GetReason(), "not enabled")
+						}
+						return
+					}
+					t.Fatal("missing OpenAI model source")
+				})
+			}
+		})
+	}
+}
