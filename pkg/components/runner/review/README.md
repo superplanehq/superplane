@@ -1,0 +1,62 @@
+# Review pull requests with RoboRev
+
+The shared Factory automation uses RoboRev v0.79.0 in local mode. Its
+Linux AMD64 and ARM64 downloads use pinned checksums. The runner needs
+HTTPS access to GitHub release assets and the configured model endpoint.
+
+The review uses the model and credentials from the Factory agent. It
+uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
+hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
+report a configuration error. A direct Codex run requires a Linux runner
+that supports the Codex sandbox. All agent routes request high reasoning.
+Each OpenCode pass has a 40-minute limit. Each Codex or Claude Code pass
+has a 10-minute limit. The automation has a 90-minute limit. A second
+pass uses the same route in a new session. If the model omits a
+decision or returns prose, the script requests the decisions once
+more within the automation time limit. An incomplete batch fails
+before publication.
+
+## Configure the review
+
+Edit the [shared automation](../../../../.superplane/automations/review-pull-request.yaml)
+to change the review policy. The first Bash step collects possible
+defects. The second step checks each claim against the source and checks
+previous findings against the current commit. It skips the model call
+when there is nothing to verify. Both steps run RoboRev without GitHub
+credentials. The final step publishes the verified results.
+
+The worker supplies the scripts in this directory with the task.
+Deploy the API, UI, and workers before you sync the automation.
+The GitHub App needs write access to Checks and Pull requests. The
+runner token needs pull request write access. Keep the check optional
+until you verify delivery on the installation.
+
+## Read or repeat a review
+
+A linked pull request starts a review when it opens, reopens, leaves
+draft status, or receives commits. Runs for one pull request execute
+in sequence. Other pull requests can run concurrently.
+
+Open **SuperPlane / Code review** on the assessed commit. A successful
+check means the review completed with no active defects. A failed check
+shows active P0, P1, and P2 counts or explains why the review is incomplete.
+If the check is missing, inspect the check step for a GitHub App
+permission error.
+
+- Select **View in SuperPlane** to inspect the run.
+- Select **Retrigger** and confirm the action to review the latest
+  commit on this pull request. This action requires manual start
+  access. It does not start reviews for other pull requests on the task.
+
+The reviewer groups new inline defects in one review without a
+preamble. It leaves the PR description unchanged. A clean run
+adds no conversation items. A verified fix can
+resolve an unchanged thread that the bot started and nobody replied to.
+A clean model response alone cannot resolve a thread. The reviewer
+respects human dismissals and leaves discussions open. A verified fix
+clears the defect from the check even if the discussion stays open.
+
+Both [SuperPlane](../../../../.superplane/super.yml) and
+[Codex](../../../../.superplane/codex.yml) disable automatic fixes for
+SuperPlane reviews. Ask the feedback agent to fix a specific finding
+when necessary. The reviewer never pushes changes.

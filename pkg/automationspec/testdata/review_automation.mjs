@@ -90,9 +90,12 @@ function execute(bin, args, opts) {
       const stdout = JSON.stringify({ type: "step_finish", part: { type: "step-finish" } });
       throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
     }
+    let response = summary;
+    if (process.argv[2] === "collect") response = "Checked";
+    if (Array.isArray(response)) response = response.shift();
     const doc = {
       schema_version: 4,
-      summary: mode === "no-summary" ? undefined : (summary ?? "Checked"),
+      summary: mode === "no-summary" ? undefined : (response ?? "Checked"),
       verdict: findings.length ? "fail" : "pass",
       findings,
     };
@@ -231,11 +234,16 @@ findings = [issues[0]];
 summary = "C1|DROP";
 await review();
 assert.equal(reviews.length, 0);
+const beforeMalformed = invocations;
 summary = "C2|KEEP|Unknown|Invalid.";
 await assert.rejects(review(), /unexpected decisions/);
+assert.equal(invocations - beforeMalformed, 3, "Collect once and retry invalid decisions only once.");
 assert.equal(reviews.length, 0);
 findings = [...issues, issues[0]];
-summary = "C1|KEEP|Critical|Fails on empty.\nC2|KEEP|High|" + issues[0].problem + "\nC3|DROP";
+summary = [
+  "Checked all defects.",
+  "C1|KEEP|Critical|Fails on empty.\nC2|KEEP|High|" + issues[0].problem + "\nC3|DROP",
+];
 mode = "lost";
 assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, unplaced: 0 });
 assert.equal(reviews.length, 1);
@@ -243,7 +251,7 @@ assert.deepEqual(
   reviews[0].comments.map((c) => c.line),
   [2, 3],
 );
-assert.match(reviews[0].comments[1].body, /P1.svg/);
+assert.match(reviews[0].comments[1].body, /P1\.svg" alt="P1" .*align="absmiddle"> \*\*High\*\*/);
 assert.doesNotMatch(reviews[0].comments[1].body, /@someone|forged -->|sk-fixture|LOCAL:|batch=/);
 mode = undefined;
 findings = [issues[1], issues[2]];
