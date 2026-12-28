@@ -359,9 +359,9 @@ func TestFactoryConfigurationUpgradesReviewFixesOnce(t *testing.T) {
 	applyConfigurationBundle(t, f, bundle)
 	canvas := configurationCanvasByName(t, f, automation.Name)
 	live := resetTestLiveVersion(t, canvas)
-	// Simulate an installation from before the managed fix steps existed.
+	// Version 2 published an automatic fix summary.
 	trigger := findIntakeNode(live.Nodes, prFeedbackReviewTriggerNodeID)
-	delete(trigger.Metadata, prFeedbackFixVersionKey)
+	trigger.Metadata[prFeedbackFixVersionKey] = "2"
 	runner := findIntakeNode(live.Nodes, prFeedbackReviewRunnerNodeID)
 	runner.Configuration["steps"] = findIntakeNode(live.Nodes, prFeedbackRunnerNodeID).Configuration["steps"]
 	require.NoError(t, database.DB(t.Context()).Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)

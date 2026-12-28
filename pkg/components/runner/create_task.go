@@ -101,6 +101,11 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		if params.Reviewer.Model == "" {
 			return "", fmt.Errorf("select a model for code review")
 		}
+		files, err := appendReviewScripts(payload.Files)
+		if err != nil {
+			return "", fmt.Errorf("load review scripts: %w", err)
+		}
+		payload.Files = files
 		route, err := json.Marshal(params.Reviewer)
 		if err != nil {
 			return "", fmt.Errorf("marshal reviewer route: %w", err)

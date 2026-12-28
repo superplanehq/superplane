@@ -194,6 +194,7 @@ func applyPRFeedbackSettings(
 				configuration["environmentFrom"] = runnerEnvironmentFrom
 				if !graph.isChecks() {
 					refreshDiscussionRunnerPrompt(configuration, prFeedbackBuildRequest{
+						PublishCheck:         updated.PublishCheck,
 						Mention:              updated.Mention,
 						AddressAllBots:       updated.AddressAllBots,
 						FixSuperPlaneReviews: updated.FixSuperPlaneReviews && nodes[i].ID == reviewFlow.RunnerNodeID,

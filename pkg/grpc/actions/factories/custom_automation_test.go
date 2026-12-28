@@ -937,6 +937,86 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"acme/app", "acme/web", "acme/app"}, startedRepositories(), "an automation saved for one repository must not check out another repository's pull request")
+	api.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.NoError(t, err)
+	require.Len(t, startedRepositories(), 4, "ordinary Verify tasks may run on drafts")
+
+	// A link from another automation cannot select a PR for this review.
+	foreignID := events[0].RunID.String()
+	automationID = createReviewCheckAutomation(t, r, db, factory).String()
+	web.Draft = github.Ptr(true)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.ErrorContains(t, err, "draft")
+	require.Empty(t, startedRepositories())
+	api.Draft = github.Ptr(false)
+	web.Draft = github.Ptr(false)
+	started, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, WorkOrderId: handOff.Order.GetId(),
+	})
+	require.NoError(t, err)
+	require.Len(t, started.RunIds, 2)
+	require.NoError(t, db.Where("workflow_id = ?", automationID).Find(&events).Error)
+	require.Len(t, events, 2)
+	// A review link identifies one PR, even when its task has several.
+	req := &pb.RunFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: automationID, ReviewRunId: foreignID,
+	}
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	// The check URL is available once its node executes. A webhook run
+	// can have a root event without a pull request activity record.
+	check := support.CreateCanvasNodeExecution(t, uuid.MustParse(automationID), reviewCheckNodeID, events[0].ID, events[0].ID)
+	req.ReviewRunId = check.RunID.String()
+	req.WorkOrderId = handOff.Order.GetId()
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.Error(t, err)
+	req.WorkOrderId = ""
+	api.Head.SHA = github.Ptr("updated-api")
+	web.Head.SHA = github.Ptr("updated-web")
+	retried, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.NoError(t, err)
+	require.Len(t, retried.RunIds, 1)
+	require.Len(t, startedRepositories(), 3)
+	var retry models.CanvasEvent
+	require.NoError(t, db.First(&retry, "id = ?", retried.EventId).Error)
+	payload := models.RootEventSourcePayload(retry.Data.Data()).(map[string]any)
+	prior := models.RootEventSourcePayload(events[0].Data.Data()).(map[string]any)
+	require.Equal(t, prior["repository"], payload["repository"])
+	trigger, err = models.FindCanvasNode(db, uuid.MustParse(automationID), customAutomationTriggerID)
+	require.NoError(t, err)
+	// A force-push can restore a head that was reviewed against another base.
+	payload["action"] = "synchronize"
+	for _, base := range []string{"old-base", "new-base"} {
+		payload["pull_request"].(map[string]any)["base"] = map[string]any{"sha": base}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
+	}
+	for _, action := range []string{"ready_for_review", "edited"} {
+		payload["action"] = action
+		if action == "edited" {
+			payload["changes"] = map[string]any{"title": map[string]any{"from": "old title"}}
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.False(t, created)
+			payload["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+		}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
+	}
+	repo := payload["repository"].(map[string]any)["full_name"].(string)
+	require.Equal(t, map[string]string{"acme/app": "updated-api", "acme/web": "updated-web"}[repo],
+		payload["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])
 }
 
 func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
