@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { Change } from "./Change";
@@ -10,7 +11,7 @@ interface MetricCard<Key extends string> {
   value: number | null;
   previous: number | null;
   color: string;
-  display?: string;
+  display?: ReactNode;
   better?: "up" | "down";
 }
 
@@ -52,7 +53,7 @@ export function MetricCards<Key extends string>({
               value={item.value}
               previous={item.previous}
               better={item.better}
-              percentagePoints={item.metric === "successRate"}
+              percentagePoints={item.metric === "successRate" || item.metric === "completionRate"}
             />
           </span>
           {item.value !== null && <Sparkline days={days} metric={item.metric} color={item.color} />}

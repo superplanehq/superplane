@@ -49,10 +49,11 @@ type velocityPeriod struct {
 	total                   velocityBucket
 	daily                   []velocityBucket
 	sources, people, labels velocityRows
+	workspace, imported     *velocityPRGroup
 }
 
 func (scope velocityScope) period(from, until time.Time, details bool) *pb.FactoryMetricVelocityPeriod {
-	report := &pb.FactoryMetricVelocityPeriod{}
+	report := &pb.FactoryMetricVelocityPeriod{AsOf: scope.now.Format(time.DateOnly)}
 	p := velocityPeriod{
 		velocityWindow: velocityWindow{start: from, end: until},
 		report:         report,
@@ -63,7 +64,7 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 	if details {
 		p.sources, p.people, p.labels = make(velocityRows), make(velocityRows), make(velocityRows)
-		report.Workspace, report.Imported = &pb.FactoryMetricVelocityPRs{}, &pb.FactoryMetricVelocityPRs{}
+		p.workspace, p.imported = newVelocityPRGroup(len(p.daily)), newVelocityPRGroup(len(p.daily))
 	}
 
 	// Automation selection applies to tasks linked to matching runs in this
@@ -86,16 +87,27 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 
 	report.Totals = p.total.finish()
+	if details {
+		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
+	}
 	for i := range p.daily {
 		date := from.AddDate(0, 0, i).Format(time.DateOnly)
-		report.Days = append(report.Days, &pb.FactoryMetricVelocityDay{Date: date, Totals: p.daily[i].finish()})
+		day := &pb.FactoryMetricVelocityDay{Date: date, Totals: p.daily[i].finish()}
+		if details {
+			day.Workspace, day.Imported = &p.workspace.days[i], &p.imported.days[i]
+		}
+		report.Days = append(report.Days, day)
 	}
 	report.Sources, report.People, report.Labels = p.sources.sorted(), p.people.sorted(), p.labels.sorted()
 	return report
 }
 
 func (p *velocityPeriod) day(at time.Time) *velocityBucket {
-	return &p.daily[int(at.Sub(p.start)/(24*time.Hour))]
+	return &p.daily[p.dayIndex(at)]
+}
+
+func (p *velocityPeriod) dayIndex(at time.Time) int {
+	return int(at.Sub(p.start) / (24 * time.Hour))
 }
 
 func (p *velocityPeriod) addRuns(scope velocityScope) map[uuid.UUID]bool {
@@ -140,14 +152,20 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 		}
 		latest = event
 	}
-	if p.contains(task.CreatedAt) || p.contains(latest.At) || latest.State == models.FactoryWorkOrderStateOpen {
+	created := p.contains(task.CreatedAt)
+	if created || p.contains(latest.At) || latest.State == models.FactoryWorkOrderStateOpen {
 		p.report.HasTaskActivity = true
 	}
 	closed := latest.State == models.FactoryWorkOrderStateClosed && p.contains(latest.At)
-	if !p.contains(started) && !closed && reopened.IsZero() {
+	if !created && !p.contains(started) && !closed && reopened.IsZero() {
 		return
 	}
 	buckets := p.taskBuckets(task)
+	if created {
+		for _, bucket := range append(buckets, p.day(task.CreatedAt)) {
+			bucket.addCreatedTask(task)
+		}
+	}
 	if p.contains(started) {
 		for _, bucket := range append(buckets, p.day(started)) {
 			bucket.totals.Started++
@@ -173,27 +191,99 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 		return
 	}
 	p.report.HasTaskActivity = true
-	group := p.report.Workspace
+	group := p.workspace
 	if pr.Imported {
-		group = p.report.Imported
+		group = p.imported
 	}
 	if group == nil {
 		return
 	}
-	if linked {
-		group.Linked++
-	}
 	if merged {
-		group.Merged++
+		group.totals.Merged++
 	}
 	if closed {
-		group.ClosedUnmerged++
+		group.totals.ClosedUnmerged++
 	}
+	if linked {
+		group.addLinked(pr, p.dayIndex(pr.CreatedAt), p.end)
+	}
+}
+
+type velocityPRGroup struct {
+	totals  pb.FactoryMetricVelocityPRs
+	days    []pb.FactoryMetricVelocityPRStatus
+	minutes []float64
+}
+
+func newVelocityPRGroup(days int) *velocityPRGroup {
+	return &velocityPRGroup{
+		totals: pb.FactoryMetricVelocityPRs{Status: &pb.FactoryMetricVelocityPRStatus{}},
+		days:   make([]pb.FactoryMetricVelocityPRStatus, days),
+	}
+}
+
+// A PR contributes to exactly one status on the day it entered the workspace.
+func (g *velocityPRGroup) addLinked(pr *models.FactoryMetricVelocityPR, index int, end time.Time) {
+	g.totals.Linked++
+	day := &g.days[index]
+	switch {
+	case pr.MergedAt != nil && pr.MergedAt.Before(end):
+		day.Merged++
+		g.totals.Status.Merged++
+		// A PR can already be merged when it is imported.
+		if !pr.MergedAt.Before(pr.CreatedAt) {
+			g.minutes = append(g.minutes, pr.MergedAt.Sub(pr.CreatedAt).Minutes())
+		}
+	case pr.ClosedAtEnd:
+		day.Closed++
+		g.totals.Status.Closed++
+	default:
+		day.Open++
+		g.totals.Status.Open++
+	}
+}
+
+func (g *velocityPRGroup) finish() *pb.FactoryMetricVelocityPRs {
+	g.totals.TimedMerges = int32(len(g.minutes))
+	g.totals.MedianMergeMinutes = medianFloats(g.minutes)
+	return &g.totals
 }
 
 type velocityBucket struct {
 	totals pb.FactoryMetricVelocityTotals
 	cycles []float64
+}
+
+// Completion rate follows the current outcome of each task created in the
+// period. A later completion changes this rate, but not the completion date.
+func (b *velocityBucket) addCreatedTask(task *models.FactoryMetricVelocityTask) {
+	if b.totals.CreatedTasks == nil {
+		b.totals.CreatedTasks = &pb.FactoryMetricVelocityOutcomes{}
+	}
+	counts := b.totals.CreatedTasks
+	counts.Total++
+	if len(task.Labels) > 1 {
+		counts.OverlappingLabels = true
+	}
+	switch task.State {
+	case models.FactoryWorkOrderStateDraft:
+		counts.Draft++
+	case models.FactoryWorkOrderStateOpen:
+		counts.Open++
+	case models.FactoryWorkOrderStateClosed:
+		switch task.Result {
+		case models.FactoryWorkOrderResultCompleted:
+			counts.Completed++
+		case models.FactoryWorkOrderResultPRClosed:
+			counts.PrClosed++
+		case models.FactoryWorkOrderResultManualRejected:
+			counts.Rejected++
+		case models.FactoryWorkOrderResultArchived, models.FactoryWorkOrderResultRejected:
+			counts.Archived++
+		case models.FactoryWorkOrderResultFailed:
+			counts.Failed++
+		}
+	}
 }
 
 func (b *velocityBucket) closeTask(event models.FactoryMetricVelocityEvent, started time.Time) {
