@@ -38,7 +38,7 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 		Subject: "bob-subject", Email: "bob@example.com", EmailVerified: true, Name: "Bob",
 	}, "/", nil)
 	require.Equal(t, core.CodeAccountConflict, core.CodeOf(err))
-	require.Empty(t, result.AccountID)
+	require.Nil(t, result.Account)
 	identity, err := models.FindSSOIdentityByID(database.Conn(), conn.ID, uuid.MustParse(userID))
 	require.NoError(t, err)
 	require.Nil(t, identity.Subject)
@@ -50,7 +50,8 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 		Subject: "alice-subject", Email: "ALICE@example.com", EmailVerified: true, Name: "Alice",
 	}, "/", nil)
 	require.NoError(t, err)
-	require.Equal(t, alice.ID.String(), result.AccountID)
+	require.NotNil(t, result.Account)
+	require.Equal(t, alice.ID, result.Account.ID)
 }
 
 func TestSCIMAdoptsAJITIdentity(t *testing.T) {

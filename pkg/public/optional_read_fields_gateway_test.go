@@ -126,7 +126,7 @@ func TestGatewayAuthorizesOptionalReadFields(t *testing.T) {
 	member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
 	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), "read-base-records", orgID, models.DomainTypeOrganization))
-	memberCookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	memberCookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	key, err := models.CreateAPIKey(db, r.Organization.ID, "Canvas reader", nil, r.User, nil, []string{canvas.ID.String()})

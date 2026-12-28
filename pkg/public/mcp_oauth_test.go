@@ -60,20 +60,20 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	require.NoError(t, server.RegisterGRPCGateway(services))
 
 	startTime := time.Now().Add(-2 * time.Minute)
-	accountToken := func(account string) string {
+	accountToken := func(account *models.Account) string {
 		t.Helper()
 		token, err := authentication.GenerateAccountToken(signer, account, startTime, time.Hour)
 		require.NoError(t, err)
 		return token
 	}
-	initiator := accountToken(account.ID.String())
+	initiator := accountToken(account)
 	claims, err := signer.ValidateAndGetClaims(initiator)
 	require.NoError(t, err)
 	claims["iat"] = startTime.Unix()
 	initiator, err = jwtlib.NewWithClaims(jwtlib.SigningMethodHS256, claims).SignedString([]byte(signer.Secret))
 	require.NoError(t, err)
-	otherSession := accountToken(account.ID.String())
-	otherUser := accountToken(r.Account.ID.String())
+	otherSession := accountToken(account)
+	otherUser := accountToken(r.Account)
 
 	resourcePath := fmt.Sprintf("/api/v1/factories/%s/agent-resources/%s", factory.ID, resource.ID)
 	request := func(method, path, token string, configure ...func(*http.Request)) *httptest.ResponseRecorder {

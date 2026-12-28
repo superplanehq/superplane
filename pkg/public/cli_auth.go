@@ -368,7 +368,7 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 
 func (s *Server) approveCLIDevice(r *http.Request, session *models.CLIDeviceSession, account *models.Account) error {
 	browser, err := authentication.AccountSessionFromRequest(r, s.jwt)
-	if err != nil || browser.AccountID != account.ID.String() {
+	if err != nil || !browser.MatchesAccount(account) {
 		return cliError(http.StatusUnauthorized, "sign_in_required")
 	}
 
