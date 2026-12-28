@@ -115,7 +115,7 @@ func processTaskStatus(
 	if status == "lost" {
 		status = "failed"
 		if errorMessage == "" {
-			errorMessage = "runner task was lost"
+			errorMessage = "The runner disconnected before the task finished. Run it again."
 		}
 	}
 	out := map[string]any{"status": status, "exit_code": taskExitCode(task)}

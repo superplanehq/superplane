@@ -159,6 +159,12 @@ func TestCodexImplementPullRequest(t *testing.T) {
 	_, err = logRedactor.WriteNDJSON(&redactedLog, bytes.NewReader(line))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, redactedLog.String())
+	// Renewed runner credentials are recorded in the lifecycle, outside the Codex history.
+	const renewedCredential = "opaque-renewed-runner-credential"
+	ciphertext, err := runnerlogs.ExtendRedaction(t.Context(), r.Encryptor, task.ID, lifecycle.RedactionCiphertext, stored.TaskPayload, renewedCredential)
+	require.NoError(t, err)
+	require.NoError(t, task.SaveLogRedaction(db, ciphertext))
+	values = append(values, renewedCredential)
 	for _, method := range []string{http.MethodPost, http.MethodPatch} {
 		rec := open(strings.Join(values, " "))
 		require.Equal(t, 200, rec.Code, rec.Body.String())

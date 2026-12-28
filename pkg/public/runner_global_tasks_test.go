@@ -398,7 +398,7 @@ func TestRunnerRemovesOneArtifactByKeyOrTitle(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
-func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
+func TestPlanningRunnerCanEditArtifactsButCannotCloseTheDraft(t *testing.T) {
 	r := support.Setup(t)
 	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
@@ -432,7 +432,8 @@ func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	assert.NotContains(t, listRunnerTools(t, server, restricted), "update_task_labels")
 	labels := runnerRequest(t, server, http.MethodPatch, restricted, "/api/v1/runner/task/labels", `{"add":["triage"]}`)
 	require.Equal(t, http.StatusForbidden, labels.Code, labels.Body.String())
-	labels = runnerRequest(t, server, http.MethodPatch, token, "/api/v1/runner/task/labels", `{"add":["triage"]}`)
+	labeler := bindPlanningPublicationTask(t, r, token)
+	labels = runnerRequest(t, server, http.MethodPatch, labeler, "/api/v1/runner/task/labels", `{"add":["triage"]}`)
 	require.Equal(t, http.StatusOK, labels.Code, labels.Body.String())
 	assert.Equal(t, factory.WorkOrderKey(draft.Number), decodeRunnerTask(t, labels.Body.Bytes()).Key)
 
@@ -446,22 +447,18 @@ func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	require.Len(t, otherArtifacts, 1)
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{"result":"rejected"}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	closed := decodeRunnerTask(t, rec.Body.Bytes())
-	assert.Equal(t, draft.ID.String(), closed.ID)
-	assert.Equal(t, "rejected", closed.Result)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	reloaded, err := factory.FindWorkOrder(db, draft.ID)
 	require.NoError(t, err)
-	assert.Equal(t, models.FactoryWorkOrderStateClosed, reloaded.State)
-	assert.Equal(t, models.FactoryWorkOrderResultManualRejected, reloaded.Result)
+	assert.Equal(t, models.FactoryWorkOrderStateDraft, reloaded.State)
 	untouched, err := factory.FindWorkOrder(db, other.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryWorkOrderStateDraft, untouched.State)
 	reloadedSession, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
 	require.NoError(t, err)
-	assert.Equal(t, models.PlanningSessionStateEnded, reloadedSession.State)
-	labels = runnerRequest(t, server, http.MethodPatch, token, "/api/v1/runner/task/labels", `{"remove":["triage"]}`)
-	assert.Equal(t, http.StatusForbidden, labels.Code)
+	assert.Equal(t, models.PlanningSessionStateRunning, reloadedSession.State)
+	labels = runnerRequest(t, server, http.MethodPatch, labeler, "/api/v1/runner/task/labels", `{"remove":["triage"]}`)
+	assert.Equal(t, http.StatusOK, labels.Code, labels.Body.String())
 	planningRun, err := models.FindUnscopedCanvasRun(db, run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunStateStarted, planningRun.State)

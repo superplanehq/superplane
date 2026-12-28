@@ -17,9 +17,6 @@ import (
 // in a read-only task-refinement mode. These assets keep the wait loop and MCP
 // contract identical for every supported agent CLI.
 
-//go:embed agent_message.js
-var agentMessageScript string
-
 //go:embed analysis_protocol.js
 var analysisProtocolScript string
 
@@ -38,10 +35,6 @@ var attachmentLimitScript string
 // FollowUpLoopScript waits on SuperPlane for the next user message and reruns
 // run.js --continue (or the runner's equivalent) for each one.
 func FollowUpLoopScript() string { return followUpLoopScript }
-
-func AgentMessageFile() TaskFile {
-	return TaskFile{Path: "agent_message.js", Content: agentMessageScript, Mode: "0644"}
-}
 
 func PlanningSessionProtocolFile() TaskFile {
 	return TaskFile{Path: "analysis_protocol.js", Content: analysisProtocolScript, Mode: "0644"}
@@ -80,7 +73,7 @@ const planningLabelInstructions = `
 
 Use list_task_labels and update_task_labels only when instructed to classify this draft and the tools are available.
 Reuse matching workspace labels. Omit task so the change applies to this draft.
-Make requested label changes before propose_plan. If you cannot change labels, tell the user and continue the plan.`
+Make requested label changes before add_artifact and add_checks. If you cannot change labels, tell the user and continue the plan.`
 
 func withPlanningLabelInstructions(files []TaskFile) []TaskFile {
 	for i, file := range files {
@@ -102,7 +95,6 @@ func PlanningSessionReviewProtocolMarkdownFile() TaskFile {
 func PlanningSessionMCPFiles() []TaskFile {
 	return []TaskFile{
 		RunnerCredentialFile(),
-		AgentMessageFile(),
 		AttachmentLimitFile(),
 		PlanningSessionProtocolFile(),
 		PlanningSessionProtocolMarkdownFile(),

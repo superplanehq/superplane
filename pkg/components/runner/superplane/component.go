@@ -152,6 +152,10 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 	}
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
+	environment, err = runner.AttachTaskChatEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
+	if err != nil {
+		return err
+	}
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
 	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
 	environment = runner.AttachExecutionTimeoutEnv(environment, spec.ExecutionTimeoutSeconds)
@@ -282,13 +286,12 @@ func buildSuperPlaneTask(
 		WorkingDirectory:        spec.WorkingDirectory,
 		ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	}
-	planning := runner.HasPlanningSessionToken(environment)
 	task := openrouter.ApplyPlanningFollowUp(
-		openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, planning),
+		openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, runner.HasConversationWait(environment)),
 		environment,
 		openRouterSpec,
 	)
-	if planning {
+	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
 	}
 	return task.Commands, task.Files

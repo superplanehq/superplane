@@ -89,6 +89,64 @@ func PublishPlanningRunnerStatus(tx *gorm.DB, task *models.RunnerTask) {
 	}
 }
 
+func PublishTaskChatAgentQuestion(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID, questions []models.TaskChatQuestionInput) {
+	if order == nil || len(questions) == 0 {
+		return
+	}
+	prompt := strings.TrimSpace(questions[0].Prompt)
+	if prompt == "" {
+		return
+	}
+	message := FactoryWorkOrderNotificationMessage{
+		OrganizationID: order.OrganizationID.String(),
+		FactoryID:      order.FactoryID.String(),
+		OrderID:        order.ID.String(),
+		EventType:      factory.EventTypeOrderAgentQuestion,
+		QuestionPrompt: prompt,
+		ActorName:      "Task chat",
+	}
+	message.SessionStarterUserID = taskChatNotificationActor(tx, order, runID)
+	if err := publishWorkOrderNotification(message); err != nil {
+		log.WithError(err).Warnf("Failed to publish agent question notification for task %s", order.ID)
+	}
+}
+
+func PublishTaskChatPlanReady(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID) {
+	if order == nil {
+		return
+	}
+	message := FactoryWorkOrderNotificationMessage{
+		OrganizationID: order.OrganizationID.String(),
+		FactoryID:      order.FactoryID.String(),
+		OrderID:        order.ID.String(),
+		EventType:      factory.EventTypeOrderPlanReady,
+		ActorName:      "Task chat",
+	}
+	message.SessionStarterUserID = taskChatNotificationActor(tx, order, runID)
+	if err := publishWorkOrderNotification(message); err != nil {
+		log.WithError(err).Warnf("Failed to publish plan-ready notification for task %s", order.ID)
+	}
+}
+
+// taskChatNotificationActor is the user who started this run from the chat.
+// A line-started Planning run has no acting user, so the first assignee is used.
+func taskChatNotificationActor(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUID) string {
+	if tx != nil && runID != uuid.Nil {
+		request, err := models.FindTaskChatRunRequestByRun(tx, runID)
+		if err == nil && request != nil && request.ActingUserID != nil {
+			return request.ActingUserID.String()
+		}
+	}
+	if tx == nil || order == nil {
+		return ""
+	}
+	assignees, err := order.ListAssignees(tx)
+	if err != nil || len(assignees) == 0 {
+		return ""
+	}
+	return assignees[0].UserID.String()
+}
+
 func PublishPlanningAgentQuestion(session *models.FactoryPlanningSession) {
 	message, ok := planningAgentQuestionMessage(session)
 	if !ok {
@@ -167,7 +225,7 @@ func planningReadyPlanArtifact(
 		}
 		return nil, false, err
 	}
-	artifact, err := order.FindArtifactByKey(tx, planningSpecArtifactKey(orderID))
+	artifact, err := order.FindPlanningSpecArtifact(tx)
 	if err != nil {
 		if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 			return nil, false, nil
@@ -225,10 +283,6 @@ func planningAgentQuestionDetail(session *models.FactoryPlanningSession) string 
 		return strings.TrimSpace(survey.Questions[0].Prompt)
 	}
 	return strings.TrimSpace(session.WaitText)
-}
-
-func planningSpecArtifactKey(orderID uuid.UUID) string {
-	return models.PlanningSpecArtifactKey + ":" + orderID.String()
 }
 
 // PublishRunnerTaskRejections sends committed admission failures: one status

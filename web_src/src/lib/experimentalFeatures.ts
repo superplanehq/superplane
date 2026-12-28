@@ -49,3 +49,6 @@ export const FEATURE_FACTORY_METRICS = "factory_metrics";
 
 /** Organization experimental feature: request reviewers after Merge confidence completes. */
 export const FEATURE_FACTORY_REVIEW_REQUEST = "factory_review_request";
+
+/** Organization experimental feature: the task chat after Backlog, and chat actions that start, stop, and move work. */
+export const FEATURE_TASK_CHAT = "task_chat";

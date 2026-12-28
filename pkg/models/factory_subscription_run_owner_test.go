@@ -298,3 +298,33 @@ func TestRoundRobinWorkersRetryLockedWorkspaceWithoutConsumingTurn(t *testing.T)
 		})
 	}
 }
+
+func TestAssistantRunUsesTheTaskOwnerSubscription(t *testing.T) {
+	db, factory, connections, task := roundRobinRunFixture(t)
+	bind := func(run *models.CanvasRun, owners []uuid.UUID) {
+		order, err := factory.CreateWorkOrder(db, "Chat about it", "", nil, owners, nil)
+		require.NoError(t, err)
+		chat, err := models.EnsureTaskChat(db, order)
+		require.NoError(t, err)
+		require.NoError(t, db.Model(chat).Update("canvas_run_id", run.ID).Error)
+	}
+	run := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, task.ID)
+	bind(run, []uuid.UUID{connections[2].OwnerUserID})
+	owner, err := models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, connections[2].OwnerUserID, owner)
+
+	unassigned := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, uuid.New())
+	bind(unassigned, []uuid.UUID{})
+	owner, err = models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, unassigned.ID)
+	require.NoError(t, err)
+	assert.Equal(t, connections[0].OwnerUserID, owner, "the assigned task did not use a turn")
+
+	off := false
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &off}))
+	legacy := createRoundRobinAutomationRun(t, db, factory, connections[0].OwnerUserID, uuid.New())
+	bind(legacy, []uuid.UUID{connections[1].OwnerUserID})
+	owner, err = models.RequireSubscriptionRunOwner(db, factory.OrganizationID, factory.ID, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, connections[1].OwnerUserID, owner)
+}

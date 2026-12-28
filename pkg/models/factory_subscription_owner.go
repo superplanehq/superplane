@@ -256,22 +256,26 @@ func (o *FactoryWorkOrder) SubscriptionOwnershipBlockedForStart(tx *gorm.DB) (bo
 		return o.SubscriptionOwnershipBlocked(tx)
 	}
 	session, err := FindPlanningSessionByDraftWorkOrder(tx, o.OrganizationID, o.FactoryID, o.ID)
-	if errors.Is(err, ErrFactoryPlanningSessionNotFound) {
-		return o.SubscriptionOwnershipBlocked(tx)
+	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
+		return false, err
 	}
+	planning, err := o.unfinishedPlanningRuns(tx)
 	if err != nil {
 		return false, err
 	}
-	if session.CanvasRunID == nil {
-		return o.SubscriptionOwnershipBlocked(tx)
+	if session != nil && session.CanvasRunID != nil {
+		planning = append(planning, CanvasRun{ID: *session.CanvasRunID})
 	}
-	ignored := map[uuid.UUID]bool{*session.CanvasRunID: true}
-	descendants, err := listDescendantRuns(tx, *session.CanvasRunID)
-	if err != nil {
-		return false, err
-	}
-	for _, run := range descendants {
+	ignored := make(map[uuid.UUID]bool, len(planning))
+	for _, run := range planning {
 		ignored[run.ID] = true
+		descendants, err := listDescendantRuns(tx, run.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, descendant := range descendants {
+			ignored[descendant.ID] = true
+		}
 	}
 	return o.subscriptionOwnershipBlocked(tx, ignored)
 }
@@ -600,7 +604,9 @@ func legacySubscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uui
  )
  SELECT DISTINCT o.* FROM factory_work_orders o
  WHERE o.id IN (SELECT work_order_id FROM associated_task_runs WHERE id = ?)
-    OR o.source_run_id IN (SELECT id FROM source_ancestors)`, orgID, factoryID, runID, runID).Scan(&orders).Error
+    OR o.source_run_id IN (SELECT id FROM source_ancestors)
+    OR o.id IN (SELECT c.work_order_id FROM task_chats c JOIN source_ancestors a ON a.id = c.canvas_run_id
+                WHERE EXISTS (SELECT 1 FROM factory_work_order_assignees w WHERE w.work_order_id = c.work_order_id))`, orgID, factoryID, runID, runID).Scan(&orders).Error
 	if err != nil {
 		return nil, err
 	}

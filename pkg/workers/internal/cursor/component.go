@@ -107,6 +107,9 @@ func (*RunCursor) Execute(ctx core.ExecutionContext) error {
 		}
 		resolved.Variables = runner.AttachRunnerEnv(ctx, environment, spec.Timeout)
 	}
+	if ctx.RunnerFinitePlanning {
+		resolved.Variables = runner.AttachRunnerEnv(ctx, resolved.Variables, spec.Timeout)
+	}
 	dispatch.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatch.Steps)
 	id, err := runner.CreateTask(ctx.RunnerTasks, spec.buildTask(ctx, resolved, dispatch))
 	if err != nil {
