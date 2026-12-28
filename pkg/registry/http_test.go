@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
@@ -160,12 +162,15 @@ func Test__HTTPContext__Do(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("blocked host", func(t *testing.T) {
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+		req, err := http.NewRequest(http.MethodPost, "https://example.com/setup/dummy-code?state=dummy-state", nil)
 		require.NoError(t, err)
 
 		_, err = ctx.Do(req)
-		require.Error(t, err)
+		var denial core.NetworkDenial
+		require.ErrorAs(t, err, &denial)
 		assert.Contains(t, err.Error(), "access to example.com is not allowed")
+		assert.NotContains(t, err.Error(), "dummy-code")
+		assert.NotContains(t, err.Error(), "dummy-state")
 	})
 
 	t.Run("private IP", func(t *testing.T) {
@@ -359,7 +364,7 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		http.Redirect(w, r, "http://example.com/blocked", http.StatusFound)
+		http.Redirect(w, r, "http://example.com/blocked/dummy-code", http.StatusFound)
 	}))
 	t.Cleanup(testServer.Close)
 
@@ -375,6 +380,7 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirect blocked")
 	assert.Contains(t, err.Error(), "access to example.com is not allowed")
+	assert.NotContains(t, err.Error(), "dummy-code")
 	assert.Equal(t, int32(1), hits.Load())
 }
 
@@ -524,6 +530,160 @@ func Test__HTTPContext__PolicyResolver(t *testing.T) {
 
 	ctx.InvalidatePolicyCache()
 	require.NoError(t, ctx.validateURL(parsed))
+}
+
+func TestHTTPContextRefreshesBothConnectionPools(t *testing.T) {
+	for _, refresh := range []struct {
+		name string
+		run  func(*HTTPContext)
+	}{
+		{"invalidation", (*HTTPContext).InvalidatePolicyCache},
+		{"expiration", func(ctx *HTTPContext) {
+			ctx.policyMu.Lock()
+			defer ctx.policyMu.Unlock()
+			ctx.policyExpiresAt = time.Now().Add(-time.Second)
+		}},
+	} {
+		t.Run(refresh.name, func(t *testing.T) {
+			var connections, hits atomic.Int32
+			deniedServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			deniedServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					connections.Add(1)
+				}
+			}
+			deniedServer.Start()
+			t.Cleanup(deniedServer.Close)
+			deniedURL := strings.Replace(deniedServer.URL, "127.0.0.1", "localhost", 1)
+
+			allowedListener, err := net.Listen("tcp4", "127.0.0.2:0")
+			require.NoError(t, err)
+			allowedServer := &httptest.Server{
+				Listener: allowedListener,
+				Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNoContent)
+				})},
+			}
+			allowedServer.Start()
+			t.Cleanup(allowedServer.Close)
+
+			policy := HTTPPolicy{
+				BlockedHosts:    []string{"example.invalid"},
+				PrivateIPRanges: []string{"192.0.2.0/24", "2001:db8::/32"},
+			}
+			var resolutions int
+			ctx, err := NewHTTPContext(HTTPOptions{
+				PolicyResolver: func() (HTTPPolicy, error) {
+					resolutions++
+					return policy, nil
+				},
+				PolicyCacheTTL: time.Hour,
+			})
+			require.NoError(t, err)
+
+			long, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			requests := []context.Context{t.Context(), long}
+			for _, request := range requests {
+				require.NoError(t, getRegistryResponse(t, ctx, request, deniedURL))
+			}
+			require.Equal(t, int32(2), connections.Load())
+
+			policy.BlockedHosts = []string{"EXAMPLE.INVALID"}
+			refresh.run(ctx)
+			for _, request := range requests {
+				require.NoError(t, getRegistryResponse(t, ctx, request, deniedURL))
+			}
+			require.Equal(t, 2, resolutions)
+			require.Equal(t, int32(2), connections.Load(), "unchanged policy must preserve both pools")
+
+			policy.PrivateIPRanges = []string{"127.0.0.1/32", "::1/128"}
+			refresh.run(ctx)
+			for _, request := range requests {
+				require.NoError(t, getRegistryResponse(t, ctx, request, allowedServer.URL))
+				var denial core.NetworkDenial
+				assert.ErrorAs(t, getRegistryResponse(t, ctx, request, deniedURL), &denial)
+			}
+			assert.Equal(t, 3, resolutions)
+			assert.Equal(t, int32(4), hits.Load())
+		})
+	}
+}
+
+func TestHTTPContextRedirectUsesNewPolicyWhileHTTP2StreamIsActive(t *testing.T) {
+	releaseStream := make(chan struct{})
+	var redirectHits atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/redirect":
+			http.Redirect(w, req, "/next", http.StatusFound)
+		case "/stream":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			select {
+			case <-releaseStream:
+				_, _ = io.WriteString(w, "finished")
+			case <-req.Context().Done():
+			}
+		default:
+			redirectHits.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	destination := strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
+
+	var policy HTTPPolicy
+	ctx, err := NewHTTPContext(HTTPOptions{
+		PolicyResolver: func() (HTTPPolicy, error) { return policy, nil },
+		PolicyCacheTTL: time.Hour,
+	})
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	ctx.sharedPolicy.defaultTransport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+
+	requestCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, destination+"/stream", nil)
+	require.NoError(t, err)
+	stream, err := ctx.Do(request)
+	require.NoError(t, err)
+	defer stream.Body.Close()
+	require.Equal(t, 2, stream.ProtoMajor)
+
+	redirectCtx := core.WithRedirectCheck(requestCtx, func(*http.Request, []*http.Request) error {
+		policy.PrivateIPRanges = []string{"127.0.0.1/32", "::1/128"}
+		ctx.InvalidatePolicyCache()
+		return nil
+	})
+	var denial core.NetworkDenial
+	assert.ErrorAs(t, getRegistryResponse(t, ctx, redirectCtx, destination+"/redirect"), &denial)
+	assert.Zero(t, redirectHits.Load())
+
+	close(releaseStream)
+	body, err := io.ReadAll(stream.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "finished", string(body))
+}
+
+func getRegistryResponse(t *testing.T, ctx *HTTPContext, requestCtx context.Context, endpoint string) error {
+	t.Helper()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
+	require.NoError(t, err)
+	response, err := ctx.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNoContent, response.StatusCode)
+	_, err = io.Copy(io.Discard, response.Body)
+	return err
 }
 
 func Test__HTTPContext__PolicyResolverInTransaction(t *testing.T) {
