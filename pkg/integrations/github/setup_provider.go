@@ -338,13 +338,6 @@ func (g *SetupProvider) OnStepSubmit(ctx core.SetupStepContext) (*core.SetupStep
 	case SetupStepAcceptAppPermissionUpdate:
 		ctx.Capabilities.Enable(ctx.Capabilities.Requested()...)
 		return nil, nil
-
-	//
-	// This step is not submitted, since it's a redirect step.
-	// The GitHub App creation flow will clear the setup state, if successful.
-	//
-	case SetupStepCreateApp:
-		return nil, nil
 	}
 
 	return nil, errors.New("unknown step")
@@ -690,6 +683,15 @@ func (g *SetupProvider) generateNextStepForApp(ctx core.SetupStepContext, state 
 			},
 		},
 	}, nil
+}
+
+func AppInstallStep(installURL string) *core.SetupStep {
+	return &core.SetupStep{
+		Type:           core.SetupStepTypeRedirectPrompt,
+		Name:           SetupStepInstallApp,
+		Label:          "Install the GitHub app",
+		RedirectPrompt: &core.RedirectPrompt{URL: installURL, Method: "GET"},
+	}
 }
 
 func (g *SetupProvider) createAppURL(ownerType string, owner string, host common.Host) string {

@@ -52,7 +52,7 @@ func PreviousIntegrationSetupStep(ctx context.Context, registry *registry.Regist
 		return nil, grpcerrors.InvalidArgument(nil, "current step is not set, cannot revert")
 	}
 
-	if len(setupState.PreviousSteps) == 0 {
+	if len(setupState.PreviousSteps) == 0 || savedGitHubAppInstallURL(integration) != "" {
 		return nil, grpcerrors.InvalidArgument(nil, "no previous steps, cannot revert")
 	}
 

@@ -18,13 +18,6 @@ interface UseBrowserActionSetupParams {
   handleClose: () => void;
 }
 
-export function openSetupTab(): Window | null {
-  // Reserve the tab during the click, before the server returns the manifest URL.
-  const tab = window.open("about:blank", "_blank");
-  if (tab) tab.opener = null;
-  return tab;
-}
-
 export function navigateSetupTab(tab: Window | null, action: OrganizationsBrowserAction): boolean {
   if (!tab || tab.closed || !action.openInNewTab || !action.url?.startsWith("https://")) return false;
   tab.location.replace(action.url);

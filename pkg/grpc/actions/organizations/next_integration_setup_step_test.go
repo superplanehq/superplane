@@ -9,13 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/types/known/structpb"
+	"gorm.io/datatypes"
 )
 
 func Test__NextIntegrationSetupStep(t *testing.T) {
@@ -91,6 +95,31 @@ func Test__NextIntegrationSetupStep(t *testing.T) {
 		stored, err := models.FindIntegration(r.Organization.ID, uuid.MustParse(resp.Integration.Metadata.Id))
 		require.NoError(t, err)
 		assert.Nil(t, stored.SetupState)
+	})
+
+	t.Run("stale GitHub owner submission preserves the creation prompt", func(t *testing.T) {
+		integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, models.ProviderGitHub, support.RandomName("github"), nil)
+		require.NoError(t, err)
+		setup := datatypes.NewJSONType(models.SetupState{CurrentStep: &core.SetupStep{
+			Name: github.SetupStepCreateApp,
+			Type: core.SetupStepTypeRedirectPrompt,
+			RedirectPrompt: &core.RedirectPrompt{
+				URL: "https://github.com/organizations/example/settings/apps/new", Method: "POST",
+				FormData: map[string]string{"state": "pending-state"},
+			},
+		}})
+		integration.SetupState = &setup
+		require.NoError(t, database.DB(ctx).Save(integration).Error)
+
+		inputs, err := structpb.NewStruct(map[string]any{"ownerType": "Organization", "owner": "example"})
+		require.NoError(t, err)
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, r.Organization.ID.String(), integration.ID.String(), inputs, nil)
+		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+
+		stored, err := models.FindIntegration(r.Organization.ID, integration.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored.SetupState)
+		assert.Equal(t, setup.Data(), stored.SetupState.Data())
 	})
 
 	t.Run("capability selection with invalid capability -> invalid argument", func(t *testing.T) {

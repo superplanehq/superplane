@@ -246,7 +246,7 @@ type FirstRunCommandsArgs = {
   setGitHubEnterpriseError: (message: string | undefined) => void;
   connectGitHubEnterpriseApp: (host: string, returnTo: string) => Promise<boolean>;
   submitGitHubEnterpriseOwner: (owner: string, returnTo: string) => Promise<boolean>;
-  resumeGitHubEnterpriseApp: (returnTo: string) => boolean;
+  resumeGitHubEnterpriseApp: (returnTo: string) => Promise<boolean>;
   currentHost?: string;
   integrationId?: string;
   githubEnterpriseReady?: boolean;
@@ -274,7 +274,13 @@ function useFirstRunCommands(args: FirstRunCommandsArgs) {
     });
   const resumeGitHubEnterpriseSetup = () =>
     args.blocking.run("opening-github", async () => {
-      args.resumeGitHubEnterpriseApp(onboardingStepPath(location.pathname + location.search, "repo"));
+      args.setGitHubEnterpriseError(undefined);
+      const returnTo = onboardingStepPath(location.pathname + location.search, "repo");
+      await args.resumeGitHubEnterpriseApp(returnTo).catch((error: unknown) => {
+        args.setGitHubEnterpriseError(
+          githubOnboardingMessage(error, "SuperPlane could not load GitHub setup. Try again."),
+        );
+      });
     });
   const connectGitHubEnterprise = connectGitHubEnterpriseAction({
     blocking,
