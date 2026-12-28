@@ -134,7 +134,7 @@ func TestWorkspaceRunRetry(t *testing.T) {
 				require.Equal(t, replacement, receipt.QueueItemID)
 				require.Equal(t, "failed", receipt.Status)
 				require.Contains(t, receipt.Link, "stageRunExact="+replacement)
-				require.Contains(t, stderr, "superplane runs retry "+replacement+"\n")
+				require.Contains(t, stderr, "superplane runs retry "+replacement+" --workspace "+fixtureWorkspace+"\n")
 				return
 			}
 			require.NoError(t, err)

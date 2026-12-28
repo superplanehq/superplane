@@ -88,6 +88,12 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	if workspaceKey == "" {
 		workspaceKey = workspaceID
 	}
+	// Task starts in custom stages create line steps, which support retry by run ID.
+	if !strings.HasPrefix(automation.GetColumnKey(), "custom-") {
+		for i := range results {
+			results[i].taskRestart = task
+		}
+	}
 	watchErr := results.watch(ctx, workspaceID, workspaceKey, automation.GetId(), workspaceLink, progress)
 	return errors.Join(results.render(ctx), watchErr)
 }
@@ -154,6 +160,7 @@ type runResult struct {
 	LogsCommand  string    `json:"logs_command,omitempty"`
 	Error        string    `json:"error,omitempty"`
 	Detached     bool      `json:"detached,omitempty"`
+	taskRestart  string
 }
 
 // WatchRun follows a workspace run, including a run that is waiting for admission.
@@ -251,7 +258,11 @@ func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, ca
 		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
 	}
 	if r.Status == "failed" {
-		_, _ = fmt.Fprintln(progress, "Retry: superplane runs retry "+r.RunID)
+		if r.taskRestart != "" {
+			_, _ = fmt.Fprintf(progress, "Run again for the task: superplane automations run %s --workspace %s --task %s\n", canvasID, workspaceKey, r.taskRestart)
+		} else {
+			_, _ = fmt.Fprintf(progress, "Retry: superplane runs retry %s --workspace %s\n", r.RunID, workspaceKey)
+		}
 	}
 	r.Error = err.Error()
 	return err

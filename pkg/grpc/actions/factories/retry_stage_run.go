@@ -173,5 +173,13 @@ func requireStandaloneRetry(db *gorm.DB, run *models.CanvasRun) error {
 	if refinement {
 		return grpcFailedPrecondition(message)
 	}
+	// Pull request activities belong to an existing task, even when the root event has no task ID.
+	_, err = models.FindPullRequestActivityByRunID(db, run.ID)
+	if err == nil {
+		return grpcFailedPrecondition(message)
+	}
+	if !errors.Is(err, models.ErrFactoryPullRequestActivityNotFound) {
+		return err
+	}
 	return nil
 }
