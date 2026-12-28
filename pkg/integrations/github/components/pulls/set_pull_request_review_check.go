@@ -309,7 +309,10 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 		}
 		// A replacement waits for a claimed write and retires its attempt's spinner.
 		retired := previous.Retired
-		sameAttempt := comparison == 0 && previous.Configuration.AssessedSHA == config.AssessedSHA && previous.Configuration.CheckRun == config.CheckRun
+		// Reuse the code review check on a manual retry of the same commit.
+		// Publication order still fences off the previous runner's result.
+		sameCommit := previous.Configuration.AssessedSHA == config.AssessedSHA && previous.Configuration.CheckRun == config.CheckRun
+		sameAttempt := sameCommit && (comparison == 0 || config.Context == CodeReviewCheckName)
 		checkRun := previous.CheckRun
 		if config.CheckRun && (!sameAttempt || checkRun == nil) {
 			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration))).String()
