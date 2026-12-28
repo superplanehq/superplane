@@ -15,24 +15,36 @@ import (
 )
 
 func TestListToolsKeepsHeaderCredentialsOnHTTPSOrigin(t *testing.T) {
-	const endpoint = "https://service.example/mcp"
-	const canonical = "https://service.example:443/mcp/"
 	for _, test := range []struct {
-		name, method, destination string
-		wantError                 bool
+		name, method, destination, userinfo string
+		wantError                           bool
 	}{
-		{"same origin", "initialize", "", false},
-		{"initialize changes host", "initialize", "https://other.example/mcp/", true},
-		{"notification changes port", "notifications/initialized", "https://service.example:8443/mcp/", false},
-		{"next page changes scheme", "tools/list", "http://service.example:443/mcp/", true},
+		{"same origin", "initialize", "", "", false},
+		{"same origin with userinfo", "initialize", "", "demo:dummy-password@", false},
+		{"initialize changes host", "initialize", "https://other.example/mcp/", "demo:dummy-password@", true},
+		{"notification changes port", "notifications/initialized", "https://service.example:8443/mcp/", "", false},
+		{"next page changes scheme", "tools/list", "http://service.example:443/mcp/", "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			endpoint := "https://" + test.userinfo + "service.example/mcp"
+			canonical := "https://service.example:443/mcp/"
+			canonicalLocation := canonical
+			if test.userinfo != "" {
+				canonical = endpoint + "/"
+				canonicalLocation = "/mcp/"
+			}
 			var reachedCanonical bool
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				defer req.Body.Close()
 				requestURL := req.URL.String()
 				require.Contains(t, []string{endpoint, canonical}, requestURL, "request left the configured origin")
 				assert.Equal(t, "dummy-key", req.Header.Get("X-MCP-Key"))
+				if test.userinfo != "" {
+					user, password, ok := req.BasicAuth()
+					assert.True(t, ok)
+					assert.Equal(t, "demo", user)
+					assert.Equal(t, "dummy-password", password)
+				}
 				reachedCanonical = reachedCanonical || requestURL == canonical
 
 				var payload struct {
@@ -43,7 +55,7 @@ func TestListToolsKeepsHeaderCredentialsOnHTTPSOrigin(t *testing.T) {
 				}
 				require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
 				if payload.Method == test.method && (test.method != "tools/list" || payload.Params.Cursor == "next") {
-					location := canonical
+					location := canonicalLocation
 					if requestURL == canonical {
 						location = test.destination
 					}

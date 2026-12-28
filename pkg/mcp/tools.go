@@ -95,6 +95,8 @@ func ListTools(ctx context.Context, httpClient HTTPDoer, mcpURL string, headers 
 	if err != nil {
 		return nil, fmt.Errorf("MCP URL is not valid")
 	}
+	// User information stays in the request URL and is not part of its origin.
+	endpoint.User = nil
 	if _, _, ok := httpsOrigin(endpoint); !ok {
 		return nil, fmt.Errorf("MCP URL must have a valid HTTPS origin when headers are configured")
 	}
@@ -102,7 +104,9 @@ func ListTools(ctx context.Context, httpClient HTTPDoer, mcpURL string, headers 
 		ctx = context.Background()
 	}
 	ctx, httpClient = withRedirectCheck(ctx, httpClient, func(req *http.Request, _ []*http.Request) error {
-		if !sameHTTPSOrigin(endpoint, req.URL) {
+		redirect := *req.URL
+		redirect.User = nil
+		if !sameHTTPSOrigin(endpoint, &redirect) {
 			return http.ErrUseLastResponse
 		}
 		return nil
