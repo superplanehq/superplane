@@ -32,8 +32,11 @@ type workspaceModelSource struct {
 }
 
 type workspaceModelSources struct {
-	view  *pb.WorkspaceModelSources
-	ready map[string]workspaceModelSource
+	view              *pb.WorkspaceModelSources
+	ready             map[string]workspaceModelSource
+	hostedDefault     models.DefaultHostedLLMModel
+	byokAllowed       bool
+	customBYOKAllowed bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -60,23 +63,29 @@ func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, de
 }
 
 type workspaceModelOptions struct {
-	draft         *models.Factory
-	requested     string
-	checked       *workspaceModelSource
-	webOnboarding bool
+	draft             *models.Factory
+	requested         string
+	checked           *workspaceModelSource
+	webOnboarding     bool
+	skipSubscriptions bool
+	skipProviderKeys  bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
-	sources := &workspaceModelSources{view: &pb.WorkspaceModelSources{}, ready: make(map[string]workspaceModelSource)}
 	hosted, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	if err != nil {
 		return nil, err
+	}
+	sources := &workspaceModelSources{
+		view:          &pb.WorkspaceModelSources{},
+		ready:         make(map[string]workspaceModelSource),
+		hostedDefault: hosted,
 	}
 	if hosted.IsSet() {
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	} else if c.user.IsHuman() {
+	} else if c.user.IsHuman() && !options.skipSubscriptions {
 		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
 			return nil, err
 		}
@@ -88,8 +97,13 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
-	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
+	if err := sources.loadProviderAccess(tx, c.organization.ID); err != nil {
 		return nil, err
+	}
+	if sources.byokAllowed && !options.skipProviderKeys {
+		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
+			return nil, err
+		}
 	}
 	view := sources.view
 	view.BrowserSetupRequired = len(view.Ready) == 0
@@ -115,7 +129,7 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	if draft != nil {
 		draftID = &draft.ID
 	}
-	_, err := models.ResolveRunnableHostedLLMModel(tx, caller.organization.ID, draftID)
+	_, err := s.hostedDefault.ResolveRunnable(tx, caller.organization.ID, draftID)
 	if errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
 		return nil
 	}
@@ -167,18 +181,21 @@ func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *works
 	return nil
 }
 
+func (s *workspaceModelSources) loadProviderAccess(tx *gorm.DB, org uuid.UUID) error {
+	var err error
+	s.byokAllowed, err = models.OrganizationStandardBYOKAccess(tx, org, s.hostedDefault)
+	if err != nil || !s.byokAllowed {
+		return err
+	}
+	s.customBYOKAllowed, err = models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
+	return err
+}
+
 func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, options workspaceModelOptions) error {
 	org := caller.organization.ID
-	allowed, err := models.OrganizationBYOKAccess(tx, org, "")
-	if err != nil || !allowed {
-		return err
-	}
-	custom, err := models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
-	if err != nil {
-		return err
-	}
 	canConnect := false
 	if caller.user.IsHuman() {
+		var err error
 		canConnect, err = deps.AuthService.CheckOrganizationPermission(ctx, caller.user.ID.String(), org.String(), "integrations", "create")
 		if err != nil {
 			return err
@@ -189,16 +206,11 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		return err
 	}
 	var candidates []workspaceModelCandidate
-	for _, source := range []workspaceModelSource{
-		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
-		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-	} {
+	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
 		}
-		if source.id == modelSourceCustom && !custom {
+		if source.id == modelSourceCustom && !s.customBYOKAllowed {
 			continue
 		}
 		ids, saved := policies[source.id]
@@ -249,6 +261,15 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	}
 
 	return nil
+}
+
+func workspaceProviderSources() []workspaceModelSource {
+	return []workspaceModelSource{
+		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
+		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+	}
 }
 
 type workspaceModelCandidate struct {
