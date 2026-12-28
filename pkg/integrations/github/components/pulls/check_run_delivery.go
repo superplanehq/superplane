@@ -3,8 +3,11 @@ package pulls
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/google/go-github/v84/github"
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 )
 
@@ -53,13 +56,17 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 	}
 	resultURL := state.resultURL()
 	summary := state.Description
-	if resultURL != "" {
-		summary += "\n\n[View SuperPlane run](" + resultURL + ")"
-	}
 	title := state.Configuration.Context
 	if title == CodeReviewCheckName {
 		title = state.Description
-		summary += "\n\nTo retry, run **Review pull request** on the linked SuperPlane task."
+		if details := reviewDetailsURL(resultURL); details != "" {
+			resultURL = details
+			const assets = "https://raw.githubusercontent.com/superplanehq/superplane/main/pkg/components/runner/review/assets/"
+			summary += "\n\n[![View in SuperPlane](" + assets + "view.svg)](" + details + ") &nbsp; " +
+				"[![Retrigger](" + assets + "retrigger.svg)](" + details + "?retrigger=review)"
+		}
+	} else if resultURL != "" {
+		summary += "\n\n[View SuperPlane run](" + resultURL + ")"
 	}
 	output := &github.CheckRunOutput{Title: &title, Summary: &summary}
 	if target.ID != 0 {
@@ -83,4 +90,18 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 	}
 	target.ID = run.GetID()
 	return nil
+}
+
+// run().url selects a run in the canvas. Open the run inspector directly.
+func reviewDetailsURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	run, err := uuid.Parse(u.Query().Get("run"))
+	if err != nil || !strings.Contains(u.Path, "/automations/") {
+		return ""
+	}
+	u.RawQuery, u.Fragment = "", ""
+	return u.JoinPath("runs", run.String()).String()
 }

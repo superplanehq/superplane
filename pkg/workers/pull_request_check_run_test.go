@@ -225,7 +225,9 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			}
 			f.integration.IntegrationContext = mocks.IntegrationContextForLegacySetupFlow(privateKey)
 			f.ctx.Integration = f.integration
-			const runURL = "https://superplane.example/run"
+			const automationURL = "https://superplane.example/org/workspaces/team/automations/app"
+			const runID = "938ff8bc-a094-4e76-a349-69d710ea526c"
+			const runURL = automationURL + "?run=" + runID
 			f.ctx.Configuration = map[string]any{
 				"repository": "hello", "pullNumber": 42, "context": context,
 				"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
@@ -325,7 +327,17 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			require.Equal(t, "completed", finished.GetStatus())
 			require.Equal(t, "abc", finished.GetHeadSHA())
 			require.Equal(t, scenario.conclusion, finished.GetConclusion())
-			require.Equal(t, runURL, finished.GetDetailsURL())
+			summary := finished.GetOutput().GetSummary()
+			if context == pulls.CodeReviewCheckName {
+				const details = automationURL + "/runs/" + runID
+				require.Equal(t, details, finished.GetDetailsURL())
+				require.Contains(t, summary, "view.svg)]("+details+")")
+				require.Contains(t, summary, "retrigger.svg)]("+details+"?retrigger=review)")
+				require.Equal(t, 1, strings.Count(summary, "![Retrigger]"))
+			} else {
+				require.Equal(t, runURL, finished.GetDetailsURL())
+				require.NotContains(t, summary, "retrigger")
+			}
 			require.Contains(t, finished.GetOutput().GetSummary(), scenario.summary)
 			require.Nil(t, f.record().WakeAt)
 			if scenario.name == "push" || scenario.name == "checkout failed" {
