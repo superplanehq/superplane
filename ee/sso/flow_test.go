@@ -440,7 +440,7 @@ func TestLinkingRules(t *testing.T) {
 	t.Run("refuses a new account when the domain is not verified", func(t *testing.T) {
 		err := f.signIn(conn, "subject-new-domain", "stranger@stranger.example")
 		require.Equal(t, core.CodeAccountConflict, core.CodeOf(err))
-		_, err = models.FindAccountByEmail("stranger@stranger.example")
+		_, err = models.FindAccountByEmail(database.DB(t.Context()), "stranger@stranger.example")
 		require.Error(t, err)
 	})
 

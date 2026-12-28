@@ -25,6 +25,13 @@ queued tasks. Queue-wait metrics exclude time spent pending.
 
 Set `START_RUNNER_TASK_SCHEDULER=yes` on runner-worker processes.
 
+## Password sign-in limits
+
+SuperPlane allows five failed password sign-in attempts per email address in a fixed ten-minute window.
+The limit applies across networks and ignores letter case. Rejected attempts do not extend the window.
+Someone who knows the email address can block new password sign-ins if they keep submitting wrong passwords.
+The limit does not affect existing sessions or other sign-in methods.
+
 ## MCP client registration retention
 
 The public registration endpoint allows 120 new registrations per installation in a rolling hour.
