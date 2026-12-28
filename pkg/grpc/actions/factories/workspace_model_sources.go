@@ -60,10 +60,12 @@ func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, de
 }
 
 type workspaceModelOptions struct {
-	draft         *models.Factory
-	requested     string
-	checked       *workspaceModelSource
-	webOnboarding bool
+	draft             *models.Factory
+	requested         string
+	checked           *workspaceModelSource
+	webOnboarding     bool
+	skipSubscriptions bool
+	skipProviderKeys  bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -76,7 +78,7 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	} else if c.user.IsHuman() {
+	} else if c.user.IsHuman() && !options.skipSubscriptions {
 		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
 			return nil, err
 		}
@@ -88,8 +90,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
-	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
-		return nil, err
+	if !options.skipProviderKeys {
+		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
+			return nil, err
+		}
 	}
 	view := sources.view
 	view.BrowserSetupRequired = len(view.Ready) == 0
@@ -189,12 +193,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		return err
 	}
 	var candidates []workspaceModelCandidate
-	for _, source := range []workspaceModelSource{
-		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
-		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-	} {
+	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
 		}
@@ -249,6 +248,15 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	}
 
 	return nil
+}
+
+func workspaceProviderSources() []workspaceModelSource {
+	return []workspaceModelSource{
+		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
+		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+	}
 }
 
 type workspaceModelCandidate struct {
