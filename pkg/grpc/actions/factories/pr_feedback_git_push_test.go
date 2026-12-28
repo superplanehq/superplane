@@ -20,11 +20,13 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 	thread := map[string]any{"comment": map[string]any{
 		"body": "@team can you fix it?", "user": request["user"], "in_reply_to_id": 32, "id": 42, "path": "main.go",
 	}}
+	inline := map[string]any{"id": 24, "body": "@TEAM fix", "user": request["user"], "html_url": "https://github.com/acme/app/pull/7#discussion_r24"}
 	review := map[string]any{
-		"review": map[string]any{"body": "", "user": request["user"]},
+		"review":         map[string]any{"body": "", "user": request["user"], "html_url": "https://github.com/acme/app/pull/7#pullrequestreview-7"},
+		"review_comment": inline,
 		"review_comments": []any{
 			map[string]any{"id": 99, "body": "nit"},
-			map[string]any{"id": 24, "body": "@TEAM fix", "user": request["user"]},
+			inline,
 		},
 	}
 	cases := []struct {
@@ -128,9 +130,14 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			}
 			command := runnerStepCommand(t, runner, "Commit and Push")
 			if testCase.event != nil {
-				payload, err := expr.Eval(templateExpressionSource(t, prFeedbackReplySource), map[string]any{
-					"root": func() any { return map[string]any{"data": testCase.event} },
-				})
+				scope := map[string]any{"root": func() any { return map[string]any{"data": testCase.event} }}
+				if testCase.event["review_comment"] != nil {
+					url := factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL")["value"].(string)
+					target, err := expr.Eval(templateExpressionSource(t, url), scope)
+					require.NoError(t, err)
+					require.Equal(t, inline["html_url"], target)
+				}
+				payload, err := expr.Eval(templateExpressionSource(t, prFeedbackReplySource), scope)
 				require.NoError(t, err)
 				command = strings.ReplaceAll(command, prFeedbackReplySource, payload.(string))
 				mention := factoryEnvironmentEntry(runner.Configuration, "REVIEW_MENTION")["value"].(string)
