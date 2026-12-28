@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -22,6 +23,7 @@ const (
 	sourceConnected        = "connected"
 	sourceDisconnected     = "disconnected"
 	sourcePending          = "pending"
+	sourceCanceling        = models.CodexConnectionStatusCanceling
 	sourceReconnect        = "reconnect_required"
 	sourceNotApplicable    = "not_applicable"
 	sourceUnknown          = "unknown"
@@ -49,17 +51,12 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
-	blocker := c.checkDiscoveryCreationAccess(ctx, db, deps, supportSession)
-	var blockedReason string
-	switch grpcerrors.Code(blocker) {
-	case codes.OK:
-	case codes.FailedPrecondition, codes.PermissionDenied:
-		blockedReason = grpcerrors.StatusMessage(blocker)
-	default:
-		return nil, blocker
+	access, err := c.discoveryCreationAccess(ctx, db, deps, supportSession)
+	if err != nil {
+		return nil, err
 	}
 	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
-		skipEligibility:                blocker != nil,
+		skipEligibility:                access.state != "",
 		skipSubscriptions:              personalStatusHidden,
 		includeSubscriptionConnections: true,
 		skipProviderKeys:               !canReadIntegrations,
@@ -93,8 +90,10 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		state := creationIneligible
 		_, ready := setup.ready[id]
 		switch {
-		case blocker != nil:
-			reason = blockedReason
+		case access.state == creationIneligible:
+			reason = access.reason
+		case access.state == sourceUnknown && mayQualifyAfterBillingCheck(id, connection, hasHostedDefault):
+			state, reason = sourceUnknown, access.reason
 		case ready:
 			state, reason = creationEligible, ""
 		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
@@ -113,24 +112,16 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		hostedReason = "No hosted model is available under the current model policy."
 	}
 	add(modelSourceHosted, "SuperPlane-hosted models", sourceNotApplicable, hostedReason)
-	add(modelSourceSubscription, "Codex subscription", connections.codex, subscriptionSetupReason(connections.codex, hasHostedDefault))
+	add(modelSourceSubscription, "Codex subscription", connections.codex.status, connections.codex.setupReason(hasHostedDefault))
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hasHostedDefault))
-	cursorReason := "Select a default task owner in the browser to use Grok Build."
-	if blocker == nil {
-		enabled := connections.cursorAvailable
-		statusHidden := personalStatusHidden || !c.user.IsHuman()
-		if statusHidden {
-			enabled, err = models.CursorSubscriptionAvailableWithHostedDefault(db, c.organization.ID, setup.hostedDefault)
-			if err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case !statusHidden && connections.cursor == sourceUnknown:
-			cursorReason = "Grok Build requires an active member account."
-		case !enabled:
-			cursorReason = "Grok Build is not enabled for this organization."
-		}
+	cursorReason := "Select Grok Build in browser workspace setup. SuperPlane uses your connection."
+	switch {
+	case hasHostedDefault:
+		cursorReason = subscriptionHostedReason
+	case connections.cursor == sourceNotApplicable:
+		cursorReason = subscriptionSetupReason(sourceNotApplicable, false)
+	case !personalStatusHidden && c.user.IsHuman() && connections.cursor == sourceUnknown:
+		cursorReason = "Grok Build requires an active member account."
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
@@ -144,8 +135,8 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason := creationIneligible, providerDisabledReason
 			if allowed {
 				state, reason = sourceUnknown, "You need permission to read integrations to check the provider connection."
-				if blocker != nil {
-					state, reason = creationIneligible, blockedReason
+				if access.state == creationIneligible {
+					state, reason = access.state, access.reason
 				}
 			}
 			view.Sources = append(view.Sources, &pb.ModelSourceStatus{
@@ -172,7 +163,48 @@ func (c *workspaceSetupCaller) canReadProviderKeyStatus(ctx context.Context, dep
 	return deps.AuthService.CheckOrganizationPermission(ctx, c.user.ID.String(), c.organization.ID.String(), rule.Resource, rule.Action)
 }
 
-func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) error {
+type discoveryCreationAccess struct {
+	state  string
+	reason string
+}
+
+func (c *workspaceSetupCaller) discoveryCreationAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) (discoveryCreationAccess, error) {
+	err := c.requireDiscoveryCreationPermission(ctx, db, deps, supportSession)
+	switch grpcerrors.Code(err) {
+	case codes.OK:
+	case codes.FailedPrecondition, codes.PermissionDenied:
+		return discoveryCreationAccess{creationIneligible, grpcerrors.StatusMessage(err)}, nil
+	default:
+		return discoveryCreationAccess{}, err
+	}
+	err = checkWorkspaceSetupBilling(db, c.organization)
+	switch grpcerrors.Code(err) {
+	case codes.OK:
+		return discoveryCreationAccess{}, nil
+	case codes.FailedPrecondition:
+		return discoveryCreationAccess{creationIneligible, grpcerrors.StatusMessage(err)}, nil
+	}
+	if ctx.Err() != nil {
+		return discoveryCreationAccess{}, ctx.Err()
+	}
+	log.WithError(err).Warnf("Could not verify billing for model source discovery in organization %s", c.organization.ID)
+	return discoveryCreationAccess{sourceUnknown, "SuperPlane could not verify billing. Try again later."}, nil
+}
+
+func mayQualifyAfterBillingCheck(id, connection string, hasHostedDefault bool) bool {
+	switch id {
+	case modelSourceHosted:
+		return hasHostedDefault
+	case modelSourceSubscription, modelSourceClaudeSubscription:
+		return !hasHostedDefault && (connection == sourceConnected || connection == sourceUnknown)
+	case modelSourceCursorSubscription:
+		return false
+	default:
+		return connection == sourceConnected
+	}
+}
+
+func (c *workspaceSetupCaller) requireDiscoveryCreationPermission(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) error {
 	if supportSession {
 		return grpcerrors.PermissionDenied(nil, "Sign in as yourself to create a workspace.")
 	}
@@ -185,13 +217,22 @@ func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context,
 			}
 		}
 	}
-	if err := c.requireCreate(ctx, db, deps); err != nil {
-		return err
-	}
-	return checkWorkspaceSetupBilling(db, c.organization)
+	return c.requireCreate(ctx, db, deps)
 }
 
+const subscriptionHostedReason = "Workspace setup does not offer this subscription when a hosted default is configured."
+const subscriptionCleanupReason = "Wait for cleanup to finish before you try again."
+
 func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
+	if connection == sourceCanceling {
+		if hasHostedDefault {
+			return subscriptionCleanupReason + " " + subscriptionHostedReason
+		}
+		return subscriptionCleanupReason
+	}
+	if hasHostedDefault {
+		return subscriptionHostedReason
+	}
 	switch connection {
 	case sourceNotApplicable:
 		return "A member account is required to use a subscription."
@@ -204,34 +245,34 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	case sourceReconnect:
 		return "Reconnect your subscription."
 	default:
-		if hasHostedDefault {
-			return "Subscription sources are not offered by workspace init when hosted models are configured."
-		}
 		return "No subscription model is ready. Check model access and any catalog refresh in progress."
 	}
 }
 
 type memberSubscriptionStatuses struct {
-	codex, claude, cursor string
-	cursorAvailable       bool
+	codex          codexDiscoveryStatus
+	claude, cursor string
 }
 
 func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspaceModelSources, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
 	if !c.user.IsHuman() {
-		return memberSubscriptionStatuses{codex: sourceNotApplicable, claude: sourceNotApplicable, cursor: sourceNotApplicable}, nil
+		return memberSubscriptionStatuses{codex: codexDiscoveryStatus{status: sourceNotApplicable}, claude: sourceNotApplicable, cursor: sourceNotApplicable}, nil
 	}
 	if personalStatusHidden {
-		return memberSubscriptionStatuses{codex: sourceUnknown, claude: sourceUnknown, cursor: sourceUnknown}, nil
+		return memberSubscriptionStatuses{codex: codexDiscoveryStatus{status: sourceUnknown}, claude: sourceUnknown, cursor: sourceUnknown}, nil
 	}
 	now := time.Now()
-	statuses := memberSubscriptionStatuses{codex: sourceDisconnected, claude: sourceDisconnected}
-	if codex := setup.subscriptions.codex; codex != nil {
-		statuses.codex = subscriptionConnectionStatus(codex.Status, codex.HasUsableCredentials())
+	var statuses memberSubscriptionStatuses
+	var err error
+	statuses.codex, err = readCodexDiscoveryStatus(db, setup.subscriptions.codex)
+	if err != nil {
+		return statuses, err
 	}
-	if claude := setup.subscriptions.claude; claude != nil {
-		statuses.claude = subscriptionConnectionStatus(claude.Status, claude.HasUsableToken(now))
+	statuses.claude, err = readClaudeDiscoveryStatus(db, setup.subscriptions.claude, now)
+	if err != nil {
+		return statuses, err
 	}
-	cursor, enabled, err := models.ReadCursorConnectionForMember(db, c.organization.ID, c.user.ID, &setup.hostedDefault)
+	cursor, _, err := models.ReadCursorConnectionForMember(db, c.organization.ID, c.user.ID, &setup.hostedDefault)
 	if errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
 		statuses.cursor = sourceUnknown
 		return statuses, nil
@@ -241,8 +282,97 @@ func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspac
 	}
 	status := cursor.Status(now)
 	statuses.cursor = subscriptionConnectionStatus(status, status == "ready")
-	statuses.cursorAvailable = enabled
 	return statuses, nil
+}
+
+type codexDiscoveryStatus struct {
+	status     string
+	waitForRun bool
+}
+
+func (s codexDiscoveryStatus) setupReason(hasHostedDefault bool) string {
+	switch {
+	case s.status == models.CodexConnectionStatusFinishing:
+		reason := "Codex saved your credentials. Wait for cleanup to finish."
+		if hasHostedDefault {
+			return reason + " " + subscriptionHostedReason
+		}
+		return reason
+	case s.waitForRun && !hasHostedDefault:
+		return "Wait for active Codex runs to finish or stop them before you reconnect."
+	default:
+		return subscriptionSetupReason(s.status, hasHostedDefault)
+	}
+}
+
+func readCodexDiscoveryStatus(db *gorm.DB, connection *models.FactoryCodexConnection) (codexDiscoveryStatus, error) {
+	if connection == nil {
+		return codexDiscoveryStatus{status: sourceDisconnected}, nil
+	}
+	status := codexDiscoveryStatus{status: subscriptionConnectionStatus(connection.Status, connection.HasUsableCredentials())}
+	switch status.status {
+	case sourcePending:
+		lease, err := models.FindCodexLoginLease(db, connection.ID)
+		if err != nil {
+			return status, err
+		}
+		if lease == nil {
+			return codexDiscoveryStatus{status: sourceUnknown}, nil
+		}
+		task, err := models.FindRunnerTask(db.Select("state", "cancel_requested_at"), lease.TaskID)
+		switch {
+		case errors.Is(err, models.ErrRunnerTaskNotFound):
+			status.status = sourceCanceling
+		case err != nil:
+			return status, err
+		case task.IsTerminal() || task.CancelRequestedAt != nil:
+			status.status = sourceCanceling
+		}
+	case sourceReconnect:
+		lease, err := connection.FindBlockingLease(db)
+		if err != nil {
+			return status, err
+		}
+		if lease.Login() {
+			status.status = sourceCanceling
+		} else {
+			status.waitForRun = lease != nil
+		}
+	}
+	return status, nil
+}
+
+func readClaudeDiscoveryStatus(db *gorm.DB, connection *models.FactoryClaudeConnection, now time.Time) (string, error) {
+	if connection == nil {
+		return sourceDisconnected, nil
+	}
+	if connection.HasUsableToken(now) {
+		return sourceConnected, nil
+	}
+	if connection.Status != models.ClaudeConnectionStatusPending {
+		return subscriptionConnectionStatus(connection.Status, false), nil
+	}
+	if connection.LoginActive() && connection.LoginStartedAt != nil && !connection.LoginExpired(now) {
+		task, err := models.FindRunnerTask(db.Select("state", "cancel_requested_at"), *connection.LoginTaskID)
+		if err != nil && !errors.Is(err, models.ErrRunnerTaskNotFound) {
+			return "", err
+		}
+		if err == nil && !task.IsTerminal() {
+			if task.CancelRequestedAt == nil {
+				return sourcePending, nil
+			}
+			// Starting a new sign-in can replace this attempt only before code submission.
+			if connection.CodeSubmitted() {
+				return sourceCanceling, nil
+			}
+		}
+	}
+	switch connection.ResumeStatus {
+	case models.ClaudeConnectionStatusReady, models.ClaudeConnectionStatusReconnectRequired:
+		return sourceReconnect, nil
+	default:
+		return sourceDisconnected, nil
+	}
 }
 
 func subscriptionConnectionStatus(status string, usable bool) string {
@@ -250,8 +380,10 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 		return sourceConnected
 	}
 	switch status {
-	case "pending", "finishing":
+	case "pending":
 		return sourcePending
+	case models.CodexConnectionStatusFinishing:
+		return status
 	case "ready", "reconnect_required":
 		return sourceReconnect
 	case "disconnected":
@@ -318,6 +450,8 @@ func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.U
 
 func (s *workspaceModelSources) providerSourceReason(id, connection string) string {
 	switch {
+	case s.policyExcludedProviders[id]:
+		return "Ask an administrator to allow an agent model for this provider."
 	case connection == sourceDisconnected:
 		return "Connect a provider key."
 	case connection == sourceUnknown:
