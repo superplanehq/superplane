@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
@@ -177,10 +178,12 @@ func TestRunnerAttachTaskLinksWebhookRunToWaitingTask(t *testing.T) {
 }
 
 func TestRunnerWorkspaceRunLabelsOnlyTasksItsAutomationCreated(t *testing.T) {
-	server, _, order, _, _ := moveTaskFixture(t)
+	r := support.Setup(t)
+	server, _, order, _, _ := moveTaskFixtureWithResources(t, r)
 	enableRunnerTaskLabels(t, order.OrganizationID)
 	taskToken := manualTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	token := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 	other := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	const path = "/api/v1/runner/task/labels"
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":"Review","labels":["triage"]}`)
@@ -217,9 +220,11 @@ func TestRunnerWorkspaceRunLabelsOnlyTasksItsAutomationCreated(t *testing.T) {
 }
 
 func TestRunnerWorkspaceRunArchivesOnlyTasksItsAutomationCreated(t *testing.T) {
-	server, taskToken, order, _, _ := moveTaskFixture(t)
+	r := support.Setup(t)
+	server, taskToken, order, _, _ := moveTaskFixtureWithResources(t, r)
 	db := database.DB(t.Context())
 	token, _ := customAutomationRunnerToken(t, order, models.CanvasColumnKeyBacklog, "scheduled", map[string]any{"key": "value"})
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 	createBody := `{"title":"[OSV] Upgrade golang.org/x/net","origin":"https://github.com/acme/app/blob/main/go.mod?package=Go:golang.org/x/net"}`
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", createBody)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
