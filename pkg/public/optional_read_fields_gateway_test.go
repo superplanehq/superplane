@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
@@ -22,6 +23,106 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
+
+func TestLineModelCatalogRequiresTaskReadForOrderReference(t *testing.T) {
+	r := support.Setup(t)
+	server, _, _ := setupTestServer(r, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID.String()
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Model catalog", "", "MODEL")
+	require.NoError(t, err)
+	_, err = workspace.CreateLine(db, "Build", nil)
+	require.NoError(t, err)
+	path := fmt.Sprintf("/api/v1/factories/%s/line-runner-models", workspace.ID)
+	orderQuery := "?orderId=" + uuid.NewString()
+	for _, tc := range []struct {
+		name, query string
+		scopes      []string
+		want        int
+	}{
+		{"workspace catalog", "", []string{"factories:read"}, http.StatusOK},
+		{"order lookup denied", orderQuery, []string{"factories:read"}, http.StatusForbidden},
+		{"order lookup permitted", orderQuery, []string{"factories:read", "work_orders:read"}, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+				Subject: r.User.String(), OrgID: orgID, Purpose: "line-catalog-test", Scopes: tc.scopes,
+			}, time.Hour)
+			require.NoError(t, err)
+			response := execRequest(server, requestParams{
+				method: http.MethodGet, path: path + tc.query, authToken: token, headers: map[string]string{"x-organization-id": orgID},
+			})
+			require.Equal(t, tc.want, response.Code, response.Body.String())
+		})
+	}
+}
+
+func TestPlanningDraftVisibilityAndDispatchPermissions(t *testing.T) {
+	r := support.Setup(t)
+	server, _, _ := setupTestServer(r, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID.String()
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	workspace, err := models.CreateFactory(db, r.Organization.ID, "Planning drafts", "", "PLAN")
+	require.NoError(t, err)
+	draft, err := workspace.CreateWorkOrder(db, "Review plan", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Build", "start")
+	line, err := workspace.CreateLine(db, "Delivery", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint},
+	})
+	require.NoError(t, err)
+
+	tokenFor := func(scope string) string {
+		t.Helper()
+		token, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+			Subject: r.User.String(), OrgID: orgID, Purpose: "planning-draft-test", Scopes: []string{scope},
+		}, time.Hour)
+		require.NoError(t, err)
+		return token
+	}
+	readToken := tokenFor("work_orders:read")
+	updateToken := tokenFor("work_orders:update")
+	orders := fmt.Sprintf("/api/v1/factories/%s/orders", workspace.ID)
+	task := orders + "/" + workspace.WorkOrderKey(draft.Number)
+	listDrafts := orders + "?states=STATE_DRAFT&assigneeId=" + r.User.String()
+	request := func(method, path, token string, want int) []byte {
+		t.Helper()
+		params := requestParams{
+			method: method, path: path, authToken: token, headers: map[string]string{"x-organization-id": orgID},
+		}
+		if method == http.MethodPatch {
+			params.body = []byte("{}")
+			params.contentType = "application/json"
+		}
+		response := execRequest(server, params)
+		require.Equal(t, want, response.Code, response.Body.String())
+		return response.Body.Bytes()
+	}
+
+	request(http.MethodPatch, task+"/dispatch", readToken, http.StatusNotFound)
+	request(http.MethodGet, task+"/conversation", updateToken, http.StatusNotFound)
+	request(http.MethodGet, task+"/conversation", readToken, http.StatusOK)
+	var drafts factorypb.ListWorkOrdersResponse
+	require.NoError(t, protojson.Unmarshal(request(http.MethodGet, listDrafts, readToken, http.StatusOK), &drafts))
+	require.Len(t, drafts.GetOrders(), 1)
+	require.Equal(t, draft.ID.String(), drafts.GetOrders()[0].GetId())
+	require.Equal(t, factorypb.WorkOrder_STATE_DRAFT, drafts.GetOrders()[0].GetState())
+
+	var started factorypb.DispatchWorkOrderResponse
+	require.NoError(t, protojson.Unmarshal(request(http.MethodPatch, task+"/dispatch", updateToken, http.StatusOK), &started))
+	require.Equal(t, factorypb.WorkOrder_STATE_OPEN, started.GetOrder().GetState())
+	require.Len(t, started.GetOrder().GetLineDispatches(), 1)
+	require.Equal(t, line.ID.String(), started.GetOrder().GetLineDispatches()[0].GetLine().GetId())
+
+	require.NoError(t, protojson.Unmarshal(request(http.MethodGet, listDrafts, readToken, http.StatusOK), &drafts))
+	require.Empty(t, drafts.GetOrders())
+}
 
 func TestWorkOrderArtifactReadRequiresAgentContentPermission(t *testing.T) {
 	r := support.Setup(t)

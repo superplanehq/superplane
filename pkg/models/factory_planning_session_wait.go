@@ -7,7 +7,7 @@ import (
 )
 
 func (s *FactoryPlanningSession) BeginWait(tx *gorm.DB) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}
@@ -36,11 +36,15 @@ func (s *FactoryPlanningSession) BeginWait(tx *gorm.DB) error {
 
 func (s *FactoryPlanningSession) ConsumeWait(tx *gorm.DB) (PlanningWaitResult, error) {
 	var result PlanningWaitResult
-	err := s.withLockedSession(tx, func(inner *gorm.DB) error {
+	err := s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if s.WaitState != PlanningWaitResolved {
 			return ErrFactoryPlanningWaitIdle
 		}
 		result = s.Wait()
+		if result.Kind == PlanningWaitKindMessage {
+			s.TurnMessageID = result.MessageID
+			s.clearSurvey()
+		}
 		s.clearWait()
 		return s.saveWait(inner)
 	})
@@ -48,7 +52,7 @@ func (s *FactoryPlanningSession) ConsumeWait(tx *gorm.DB) (PlanningWaitResult, e
 }
 
 func (s *FactoryPlanningSession) RestoreWait(tx *gorm.DB, result PlanningWaitResult) error {
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if s.WaitState == PlanningWaitResolved {
 			return nil
 		}

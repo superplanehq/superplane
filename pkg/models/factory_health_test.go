@@ -54,7 +54,7 @@ func TestFactoryLoadHealth(t *testing.T) {
 	line, err := f.CreateLine(db, "Check", nil)
 	require.NoError(t, err)
 	insertOrderLineDispatch(t, db, line, task, FactoryWorkOrderLineDispatchStateFinished)
-	dispatch, err := task.LatestLineDispatch(db)
+	dispatch, err := task.FindCurrentLineDispatch(db)
 	require.NoError(t, err)
 	execution := FactoryWorkOrderExecution{
 		ID: uuid.New(), OrganizationID: org.ID, FactoryID: f.ID, WorkOrderID: task.ID,

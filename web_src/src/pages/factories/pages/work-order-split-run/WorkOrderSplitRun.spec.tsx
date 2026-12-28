@@ -530,7 +530,7 @@ describe("WorkOrderSplitRunPopup", () => {
     const orderId = DRAFT_WORK_ORDER.id!;
     const order = {
       ...DRAFT_WORK_ORDER,
-      assignees: [{ id: "owner", name: "Task Owner" }],
+      assignees: column === "implement" ? [] : [{ id: "owner", name: "Task Owner" }],
       pendingHandoff: { column, lineId: REFUND_LINE_PLAN_ID },
     };
     const requests: unknown[] = [];
@@ -542,7 +542,9 @@ describe("WorkOrderSplitRunPopup", () => {
         return Response.json({ order });
       }
       if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
-        if (column === "verify") return Response.json({ catalogStatus: "unavailable", models: [] });
+        if (column === "verify" || url.searchParams.get("orderId") !== orderId) {
+          return Response.json({ catalogStatus: "unavailable", models: [] });
+        }
         const lineName = url.searchParams.get("lineName");
         const variants =
           lineName === "plan-and-implement"
@@ -605,7 +607,7 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
   });
 
-  it("starts an implementation handoff with a Grok Build variant from its saved line", async () => {
+  it("starts an unassigned implementation handoff with a Grok Build variant from its saved line", async () => {
     const { dispatch, requests } = renderGrokHandoff("implement");
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("split-run-draft-model"));
