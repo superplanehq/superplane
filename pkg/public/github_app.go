@@ -27,58 +27,45 @@ import (
 const (
 	githubInstallApprovedPath         = "/github/approved"
 	githubInstallRequestRefreshWindow = 2 * time.Minute
+	githubInstallApprovalWindow       = 10 * time.Minute
+	githubInstallApprovalWait         = 3 * time.Second
+	githubInstallApprovalPoll         = 250 * time.Millisecond
 )
 
 var requestGitHubAppInstallRequestRefresh = func(ctx context.Context, until time.Time) error {
 	return models.RequestVCSProviderInstallRequestRefresh(database.DB(ctx), models.ProviderGitHub, until)
 }
 
-var enqueueGitHubAppInstallationReconciliation = func(
-	ctx context.Context,
-	installationID int64,
-	organizationID uuid.UUID,
-	availableAt time.Time,
-) error {
-	return models.EnqueueVCSProviderInstallationReconciliation(
-		database.DB(ctx),
-		models.ProviderGitHub,
-		installationID,
-		organizationID,
-		availableAt,
-	)
+func waitForGitHubInstallApproval(ctx context.Context, installationID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, githubInstallApprovalWait)
+	defer cancel()
+	ticker := time.NewTicker(githubInstallApprovalPoll)
+	defer ticker.Stop()
+	for {
+		installation, err := models.FindVCSProviderInstallation(database.DB(ctx), models.ProviderGitHub, installationID)
+		if err == nil {
+			return installation.RequestApprovedUntil != nil && time.Now().Before(*installation.RequestApprovedUntil), nil
+		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, fmt.Errorf("find GitHub App installation %d: %w", installationID, err)
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-ticker.C:
+		}
+	}
 }
 
-var hasGitHubAppInstallationRequest = func(ctx context.Context, installationID int64) (bool, error) {
-	db := database.DB(ctx)
-	installation, err := models.FindVCSProviderInstallation(db, models.ProviderGitHub, installationID)
-	if err == nil {
-		return models.HasVCSProviderInstallRequestForAccount(
-			db,
-			models.ProviderGitHub,
-			installation.AccountID,
-			installation.AccountLogin,
-		)
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, fmt.Errorf("find GitHub App installation %d: %w", installationID, err)
-	}
-
-	cfg, resolveErr := appcatalog.ResolveProcess(ctx)
-	if resolveErr != nil {
-		return false, resolveErr
-	}
-	catalog, err := appcatalog.NewCatalog(db, cfg)
-	if err != nil {
-		return false, err
-	}
-	return catalog.HasInstallationRequest(ctx, installationID)
-}
-
-// HandleGitHubAppSetup handles only GitHub's installation and repository
-// settings redirect. Signed webhooks are authoritative for catalog state.
+// HandleGitHubAppSetup handles GitHub's setup redirect. State can select a
+// destination but does not prove which installation GitHub changed.
 func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	if query.Get("setup_action") == "request" {
+	action := query.Get("setup_action")
+	if action == "request" {
 		s.handleGitHubAppInstallRequest(w, r)
 		return
 	}
@@ -87,13 +74,13 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing installation id", http.StatusBadRequest)
 		return
 	}
-	organizationID := githubAppSetupOrganizationIDAt(r.Context(), query.Get("state"))
-
-	switch query.Get("setup_action") {
+	switch action {
 	case "install", "update":
-		redirectPath := s.githubAppSetupRedirect(r, organizationID, query.Get("state"))
-		if query.Get("setup_action") == "install" && strings.TrimSpace(query.Get("state")) == "" {
-			requested, requestErr := hasGitHubAppInstallationRequest(r.Context(), installationID)
+		state := strings.TrimSpace(query.Get("state"))
+		redirectPath := s.githubAppSetupRedirect(r, state)
+		if action == "install" && state == "" {
+			// The browser can return before the webhook stores the installation.
+			requested, requestErr := waitForGitHubInstallApproval(r.Context(), installationID)
 			if requestErr != nil {
 				log.WithError(requestErr).WithField("installation_id", installationID).Warn(
 					"failed to identify GitHub App installation request",
@@ -102,34 +89,32 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 				redirectPath = githubInstallApprovedPath
 			}
 		}
-		if err := enqueueGitHubAppInstallationReconciliation(r.Context(), installationID, organizationID, time.Now()); err != nil {
-			http.Error(w, "failed to queue GitHub App reconciliation", http.StatusInternalServerError)
-			return
-		}
 		http.Redirect(w, r, redirectPath, http.StatusFound) // #nosec G710 -- redirectPath is an internal workspace setup route built by the server.
 	default:
 		http.Error(w, "invalid setup action", http.StatusBadRequest)
 	}
 }
 
-// githubAppSetupRedirect opens Choose organization for one unfinished workspace.
-// A signed install state names the organization, not the workspace. Without
-// state, the signed-in session can name a workspace only when that session has
-// one unfinished workspace. Two unfinished workspaces return home so install
-// does not open the wrong one. This does not create a workspace.
-func (s *Server) githubAppSetupRedirect(r *http.Request, organizationID uuid.UUID, state string) string {
-	if path := cliInstallReturn(r.Context(), state); path != "" {
-		return path
-	}
-	if strings.TrimSpace(state) != "" {
-		path, err := incompleteOrganizationSetupPath(r.Context(), organizationID)
+// githubAppSetupRedirect opens the workspace in the signed state. Older state
+// and signed-in sessions without state require an unambiguous unfinished workspace.
+func (s *Server) githubAppSetupRedirect(r *http.Request, state string) string {
+	if state != "" {
+		target := githubAppSetupTarget(r.Context(), state)
+		if path := cliInstallReturn(target); path != "" {
+			return path
+		}
+		path, err := incompleteOrganizationSetupPath(r.Context(), target)
 		if err != nil {
-			log.WithError(err).WithField("organization_id", organizationID).Warn(
+			log.WithError(err).WithField("organization_id", target.OrganizationID).Warn(
 				"failed to resolve GitHub App setup return",
 			)
 			return "/"
 		}
-		return path
+		if path == "/" || target.AttemptID == uuid.Nil {
+			return path
+		}
+		// Resume the browser's pending attempt without identifying an installation.
+		return path + "&githubInstallReturned=" + target.AttemptID.String()
 	}
 
 	account, ok := middleware.AccountFromRequest(r, s.jwt)
@@ -146,24 +131,44 @@ func (s *Server) githubAppSetupRedirect(r *http.Request, organizationID uuid.UUI
 	return path
 }
 
-func incompleteOrganizationSetupPath(ctx context.Context, organizationID uuid.UUID) (string, error) {
-	if organizationID == uuid.Nil {
+func incompleteOrganizationSetupPath(ctx context.Context, target common.HostedAppInstallTarget) (string, error) {
+	if target.OrganizationID == uuid.Nil {
 		return "/", nil
 	}
 	db := database.DB(ctx)
-	factories, err := models.ListFactories(db, organizationID)
+	factory, err := incompleteSetupFactory(db, target)
 	if err != nil {
 		return "", err
 	}
-	factory := onlyIncompleteFactory(factories)
 	if factory == nil {
 		return "/", nil
 	}
-	organization, err := models.FindOrganizationByIDInTransaction(db, organizationID.String())
+	organization, err := models.FindOrganizationByIDInTransaction(db, target.OrganizationID.String())
 	if err != nil {
 		return "", err
 	}
 	return workspaceSetupRepoPath(organization.Slug, factory.RouteSegment()), nil
+}
+
+func incompleteSetupFactory(db *gorm.DB, target common.HostedAppInstallTarget) (*models.Factory, error) {
+	if target.FactoryID == uuid.Nil {
+		factories, err := models.ListFactories(db, target.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+		return onlyIncompleteFactory(factories), nil
+	}
+	factory, err := models.FindFactory(db, target.OrganizationID, target.FactoryID)
+	if errors.Is(err, models.ErrFactoryNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if factory.IsOnboardingComplete() || factory.IsAwaitingFirstApply() {
+		return nil, nil
+	}
+	return factory, nil
 }
 
 func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Account) (string, error) {
@@ -232,42 +237,33 @@ func (s *Server) handleGitHubAppInstallRequest(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to queue GitHub App request refresh", http.StatusInternalServerError)
 		return
 	}
-	path := cliInstallReturn(r.Context(), r.URL.Query().Get("state"))
+	path := cliInstallReturn(githubAppSetupTarget(r.Context(), r.URL.Query().Get("state")))
 	if path == "" {
 		path = "/"
 	}
 	http.Redirect(w, r, path, http.StatusFound) // #nosec G710 -- fixed route with a signed UUID.
 }
 
-func cliInstallReturn(ctx context.Context, state string) string {
-	if state == "" {
+func cliInstallReturn(target common.HostedAppInstallTarget) string {
+	if target.OnboardingID == uuid.Nil {
 		return ""
+	}
+	return cliauth.OnboardingPage + target.OnboardingID.String()
+}
+
+func githubAppSetupTarget(ctx context.Context, state string) common.HostedAppInstallTarget {
+	if strings.TrimSpace(state) == "" {
+		return common.HostedAppInstallTarget{}
 	}
 	cfg, err := appcatalog.ResolveProcess(ctx)
 	if err != nil || !cfg.Enabled() {
-		return ""
+		return common.HostedAppInstallTarget{}
 	}
-	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
-	if err != nil || id == uuid.Nil {
-		return ""
-	}
-	return cliauth.OnboardingPage + id.String()
-}
-
-func githubAppSetupOrganizationID(state string) uuid.UUID {
-	return githubAppSetupOrganizationIDAt(context.Background(), state)
-}
-
-func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID {
-	cfg, err := appcatalog.ResolveProcess(ctx)
-	if err != nil || !cfg.Enabled() {
-		return uuid.Nil
-	}
-	organizationID, err := common.VerifyHostedAppInstallState(cfg.WebhookSecret, state)
+	target, err := common.VerifyHostedAppInstallState(cfg.WebhookSecret, state)
 	if err != nil {
-		return uuid.Nil
+		return common.HostedAppInstallTarget{}
 	}
-	return organizationID
+	return target
 }
 
 // HandleGitHubAppWebhook validates the public App signature and updates the
@@ -375,8 +371,14 @@ func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installation
 				installation.AccountLogin,
 			)
 		}
+		if err := installation.RecordRequestApproval(tx, time.Now().Add(githubInstallApprovalWindow)); err != nil {
+			return err
+		}
 		repositories := githubRepositoryModels(installationID, event.Repositories)
 		if err := models.ReplaceVCSProviderRepositories(tx, models.ProviderGitHub, installationID, repositories); err != nil {
+			return err
+		}
+		if err := enqueueWebhookInstallationReconciliation(tx, installationID); err != nil {
 			return err
 		}
 		return enqueueWebhookRepositories(tx, repositories)
@@ -408,13 +410,7 @@ func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installation
 		// The added and removed lists can be empty or truncated, including
 		// when access changes to every repository. Replace the catalog from
 		// the installation API.
-		if err := models.EnqueueVCSProviderInstallationReconciliation(
-			tx,
-			models.ProviderGitHub,
-			installationID,
-			uuid.Nil,
-			time.Now(),
-		); err != nil {
+		if err := enqueueWebhookInstallationReconciliation(tx, installationID); err != nil {
 			return err
 		}
 		return enqueueWebhookRepositories(tx, added)
@@ -569,6 +565,10 @@ func refreshGitHubCatalogDefaultBranch(
 		Private:        isPrivate,
 		DefaultBranch:  defaultBranch,
 	}})
+}
+
+func enqueueWebhookInstallationReconciliation(tx *gorm.DB, installationID int64) error {
+	return models.EnqueueVCSProviderInstallationReconciliation(tx, models.ProviderGitHub, installationID, uuid.Nil, time.Now())
 }
 
 func enqueueWebhookRepositories(tx *gorm.DB, repositories []models.VCSProviderRepository) error {

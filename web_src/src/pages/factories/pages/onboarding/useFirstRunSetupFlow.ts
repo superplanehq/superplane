@@ -315,13 +315,13 @@ function useFirstRunCommands(args: FirstRunCommandsArgs) {
     });
   const grantGitHubAccess = () =>
     blocking.run("opening-github", async () => {
-      markGitHubInstallStarted(installScope, githubAccessKeys(connection.onboarding.data) ?? []);
+      const attemptId = markGitHubInstallStarted(installScope, githubAccessKeys(connection.onboarding.data) ?? []);
       const popup = openGitHubWindow();
       try {
-        const url = await connection.onboarding.startInstallation.mutateAsync();
+        const url = await connection.onboarding.startInstallation.mutateAsync(attemptId);
         navigateGitHubWindow(popup, url);
       } catch (error) {
-        clearGitHubInstallStarted(installScope);
+        clearGitHubInstallStarted(installScope, attemptId);
         popup?.close();
         throw error;
       }

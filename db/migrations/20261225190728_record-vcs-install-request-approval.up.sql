@@ -1,0 +1,1 @@
+ALTER TABLE vcs_provider_installations ADD COLUMN request_approved_until timestamptz;

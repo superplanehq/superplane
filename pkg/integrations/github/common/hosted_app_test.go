@@ -61,13 +61,14 @@ func Test__HostedAppInstallURL(t *testing.T) {
 func Test__HostedAppInstallState(t *testing.T) {
 	assert.GreaterOrEqual(t, hostedAppInstallStateTTL, 7*24*time.Hour)
 	organizationID := uuid.New()
-	state, err := SignHostedAppInstallState("setup-secret", organizationID)
+	target := HostedAppInstallTarget{OrganizationID: organizationID}
+	state, err := SignHostedAppInstallState("setup-secret", target)
 	require.NoError(t, err)
 	assert.False(t, strings.Contains(state, organizationID.String()))
 
-	parsedOrganizationID, err := VerifyHostedAppInstallState("setup-secret", state)
+	parsed, err := VerifyHostedAppInstallState("setup-secret", state)
 	require.NoError(t, err)
-	assert.Equal(t, organizationID, parsedOrganizationID)
+	assert.Equal(t, target, parsed)
 
 	_, err = VerifyHostedAppInstallState("other-secret", state)
 	assert.Error(t, err)

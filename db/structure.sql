@@ -2613,7 +2613,8 @@ CREATE TABLE public.vcs_provider_installations (
     repository_selection text DEFAULT ''::text NOT NULL,
     suspended_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    request_approved_until timestamp with time zone
 );
 
 
@@ -8418,7 +8419,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224185800	f
+20261225190728	f
 \.
 
 
