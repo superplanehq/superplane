@@ -106,7 +106,8 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     () => groupNodeRefsByCanvas(integration.status?.usedIn || []),
     [integration.status?.usedIn],
   );
-  const browserAction = integration.status?.browserAction;
+  const browserAction =
+    providerName === "gitlab" && !canUpdateIntegrations ? undefined : integration.status?.browserAction;
   const instructions = integrationDef?.instructions?.trim();
   const hasChanges =
     integrationName.trim() !== savedIntegrationName ||

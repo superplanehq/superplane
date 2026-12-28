@@ -3,13 +3,11 @@ package gitlab
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
 
@@ -28,8 +26,7 @@ var scopeList = []string{
 	"read_repository",
 }
 
-const (
-	appSetupDescription = `
+const appSetupDescription = `
 - Click **Open GitLab** to go to the Applications page.
 - Add new application:
   - **Name**: SuperPlane
@@ -38,9 +35,6 @@ const (
 - Copy the **Application ID** and **Secret**, and paste them in the fields below.
 - Click **Save** to continue to authorization.
 `
-
-	appConnectDescription = `Click **Open GitLab** to authorize SuperPlane to access your GitLab account.`
-)
 
 func init() {
 	registry.RegisterIntegrationWithWebhookHandler("gitlab", &GitLab{}, &GitLabWebhookHandler{})
@@ -59,7 +53,6 @@ type Configuration struct {
 }
 
 type Metadata struct {
-	State    *string           `mapstructure:"state,omitempty" json:"state,omitempty"`
 	Projects []ProjectMetadata `mapstructure:"projects" json:"projects"`
 	User     *UserMetadata     `mapstructure:"user,omitempty" json:"user,omitempty"`
 }
@@ -244,22 +237,12 @@ func (g *GitLab) Sync(ctx core.SyncContext) error {
 
 func (g *GitLab) oauthSync(ctx core.SyncContext, configuration Configuration) error {
 	baseURL := configuration.BaseURL
-	callbackURL := fmt.Sprintf("%s/api/v1/integrations/%s/callback", ctx.BaseURL, ctx.Integration.ID())
 
 	clientID, _ := ctx.Integration.GetConfig("clientId")
 	clientSecret, _ := ctx.Integration.GetConfig("clientSecret")
 
-	//
-	// If no client ID or secret, show setup instructions
-	//
+	ctx.Integration.RemoveBrowserAction()
 	if string(clientID) == "" || string(clientSecret) == "" {
-		ctx.Integration.NewBrowserAction(core.BrowserAction{
-			OpenInNewTab: true,
-			Description:  fmt.Sprintf(appSetupDescription, callbackURL, strings.Join(scopeList, ", ")),
-			URL:          fmt.Sprintf("%s/-/user_settings/applications", baseURL),
-			Method:       "GET",
-		})
-
 		return nil
 	}
 
@@ -268,7 +251,7 @@ func (g *GitLab) oauthSync(ctx core.SyncContext, configuration Configuration) er
 	//
 	accessToken, _ := findSecret(ctx.Integration, OAuthAccessToken)
 	if accessToken == "" {
-		return g.handleOAuthNoAccessToken(ctx, baseURL, callbackURL, string(clientID))
+		return nil
 	}
 
 	//
@@ -286,7 +269,6 @@ func (g *GitLab) oauthSync(ctx core.SyncContext, configuration Configuration) er
 		return nil
 	}
 
-	ctx.Integration.RemoveBrowserAction()
 	ctx.Integration.Ready()
 	return nil
 }
@@ -328,40 +310,6 @@ func (g *GitLab) refreshToken(ctx core.SyncContext, baseURL, clientID, clientSec
 	return ctx.Integration.ScheduleResync(tokenResponse.GetExpiration())
 }
 
-func (g *GitLab) handleOAuthNoAccessToken(ctx core.SyncContext, baseURL string, callbackURL string, clientID string) error {
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Logger.Errorf("Failed to decode metadata while setting state: %v", err)
-	}
-
-	if metadata.State == nil {
-		var err error
-		s, err := crypto.Base64String(32)
-		if err != nil {
-			return fmt.Errorf("failed to generate state: %v", err)
-		}
-		metadata.State = &s
-		ctx.Integration.SetMetadata(metadata)
-	}
-
-	authURL := fmt.Sprintf(
-		"%s/oauth/authorize?client_id=%s&redirect_uri=%s&response_type=code&scope=%s&state=%s",
-		baseURL,
-		url.QueryEscape(clientID),
-		url.QueryEscape(callbackURL),
-		url.QueryEscape(strings.Join(scopeList, " ")),
-		url.QueryEscape(*metadata.State),
-	)
-
-	ctx.Integration.NewBrowserAction(core.BrowserAction{
-		Description: appConnectDescription,
-		URL:         authURL,
-		Method:      "GET",
-	})
-
-	return nil
-}
-
 func (g *GitLab) personalAccessTokenSync(ctx core.SyncContext) error {
 	token, err := ctx.Integration.GetConfig("accessToken")
 	if err != nil {
@@ -388,9 +336,18 @@ func (g *GitLab) updateMetadata(ctx core.SyncContext) error {
 		return err
 	}
 
-	user, projects, err := client.FetchIntegrationData()
+	metadata, err := client.fetchMetadata()
 	if err != nil {
 		return err
+	}
+	ctx.Integration.SetMetadata(metadata)
+	return nil
+}
+
+func (c *Client) fetchMetadata() (*Metadata, error) {
+	user, projects, err := c.FetchIntegrationData()
+	if err != nil {
+		return nil, err
 	}
 
 	ps := []ProjectMetadata{}
@@ -402,122 +359,15 @@ func (g *GitLab) updateMetadata(ctx core.SyncContext) error {
 		})
 	}
 
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		return fmt.Errorf("failed to decode metadata: %w", err)
-	}
-
-	metadata.Projects = ps
-	metadata.State = nil
-	metadata.User = &UserMetadata{
-		ID:       user.ID,
-		Name:     user.Name,
-		Username: user.Username,
-	}
-
-	ctx.Integration.SetMetadata(metadata)
-
-	return nil
+	return &Metadata{
+		Projects: ps,
+		User:     &UserMetadata{ID: user.ID, Name: user.Name, Username: user.Username},
+	}, nil
 }
 
 func (g *GitLab) HandleRequest(ctx core.HTTPRequestContext) {
-	if !strings.HasSuffix(ctx.Request.URL.Path, "/callback") {
-		ctx.Response.WriteHeader(http.StatusNotFound)
-		return
-	}
-
-	clientID, err := ctx.Integration.GetConfig("clientId")
-	if err != nil {
-		gitLabCallbackFailure(ctx, "read client ID", err)
-		return
-	}
-
-	clientSecret, err := ctx.Integration.GetConfig("clientSecret")
-	if err != nil {
-		gitLabCallbackFailure(ctx, "read client secret", err)
-		return
-	}
-
-	baseURL, _ := ctx.Integration.GetConfig("baseUrl")
-	strBaseURL := normalizeBaseURL(string(baseURL))
-
-	strClientID := string(clientID)
-	strClientSecret := string(clientSecret)
-
-	config := &Configuration{
-		BaseURL:      strBaseURL,
-		ClientID:     strClientID,
-		ClientSecret: strClientSecret,
-	}
-
-	g.handleCallback(ctx, config)
-}
-
-func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configuration) {
-	redirectBaseURL := ctx.BaseURL
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		gitLabCallbackFailure(ctx, "decode metadata", err)
-		return
-	}
-
-	if metadata.State == nil || strings.TrimSpace(*metadata.State) == "" {
-		http.Error(ctx.Response, "Start the GitLab connection again.", http.StatusBadRequest)
-		return
-	}
-
-	redirectURI := fmt.Sprintf("%s/api/v1/integrations/%s/callback", redirectBaseURL, ctx.Integration.ID().String())
-
-	auth := NewAuth(ctx.HTTP)
-	tokenResponse, err := auth.HandleCallback(ctx.Request, config, *metadata.State, redirectURI)
-
-	if err != nil {
-		ctx.Logger.Warnf("GitLab callback failed during authorization (%T)", err)
-		http.Redirect(ctx.Response, ctx.Request,
-			fmt.Sprintf("%s/%s/settings/integrations/%s", redirectBaseURL, ctx.OrganizationID, ctx.Integration.ID().String()),
-			http.StatusSeeOther)
-		return
-	}
-
-	if tokenResponse.AccessToken != "" {
-		if err := ctx.Integration.SetSecret(OAuthAccessToken, []byte(tokenResponse.AccessToken)); err != nil {
-			gitLabCallbackFailure(ctx, "save access token", err)
-			return
-		}
-	}
-
-	if tokenResponse.RefreshToken != "" {
-		if err := ctx.Integration.SetSecret(OAuthRefreshToken, []byte(tokenResponse.RefreshToken)); err != nil {
-			gitLabCallbackFailure(ctx, "save refresh token", err)
-			return
-		}
-	}
-
-	if err := ctx.Integration.ScheduleResync(tokenResponse.GetExpiration()); err != nil {
-		gitLabCallbackFailure(ctx, "schedule sync", err)
-		return
-	}
-
-	if err := g.updateMetadata(core.SyncContext{
-		HTTP:        ctx.HTTP,
-		Integration: ctx.Integration,
-	}); err != nil {
-		gitLabCallbackFailure(ctx, "load project metadata", err)
-		return
-	}
-
-	ctx.Integration.RemoveBrowserAction()
-	ctx.Integration.Ready()
-
-	http.Redirect(ctx.Response, ctx.Request,
-		fmt.Sprintf("%s/%s/settings/integrations/%s", redirectBaseURL, ctx.OrganizationID, ctx.Integration.ID().String()),
-		http.StatusSeeOther)
-}
-
-func gitLabCallbackFailure(ctx core.HTTPRequestContext, step string, err error) {
-	// Provider errors can contain credentials or response bodies.
-	ctx.Logger.WithField("callback_step", step).Errorf("GitLab callback failed (%T)", err)
-	ctx.Response.WriteHeader(http.StatusInternalServerError)
+	// The public server owns OAuth authorization and persistence.
+	ctx.Response.WriteHeader(http.StatusNotFound)
 }
 
 func findSecret(integration core.IntegrationContext, name string) (string, error) {

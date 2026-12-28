@@ -150,6 +150,37 @@ describe("IntegrationCreateDialog", () => {
     expect(onCreated).toHaveBeenCalledWith("aws-1", "aws");
   });
 
+  it("starts GitLab OAuth with a same-origin POST after saving the app credentials", async () => {
+    const user = userEvent.setup();
+    const startPath = "/api/v1/integrations/gitlab-1/gitlab/oauth:start";
+    let submitted: { method: string; action: string } | undefined;
+    spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+      submitted = { method: this.method.toLowerCase(), action: new URL(this.action).pathname };
+    });
+    spyOn(window, "open").mockReturnValue(null);
+    updateIntegration.mockResolvedValueOnce({
+      data: { integration: { status: { state: "pending", browserAction: { url: startPath, method: "POST" } } } },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          defaultName="gitlab"
+          integrationDefinition={{ name: "gitlab" }}
+          initialCreatedIntegrationId="gitlab-1"
+          initialBrowserAction={{ url: "https://gitlab.com/-/user_settings/applications", openInNewTab: true }}
+          onCreateIntegration={vi.fn()}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Open GitLab" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Open GitLab" }));
+    expect(submitted).toEqual({ method: "post", action: startPath });
+  });
+
   it("confirms Teams installation only on Save after the ZIP download", async () => {
     const user = userEvent.setup();
     spyOn(window, "open").mockReturnValue(null);

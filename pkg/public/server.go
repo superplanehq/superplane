@@ -936,6 +936,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	// HTTP endpoints for app installations
 	// Match all paths under /integrations/{integrationID}/ including subpaths
 	//
+	r.Handle(s.BasePath+"/integrations/{integrationID}/gitlab/oauth:start", protectOrigin(http.HandlerFunc(s.startGitLabOAuth))).Methods(http.MethodPost)
 	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
 		Methods("GET", "POST").Name(middleware.IntegrationRequestRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
@@ -1098,6 +1099,11 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 	integrationInstance, err := models.FindUnscopedIntegration(integrationID)
 	if err != nil {
 		http.Error(w, "integration not found", http.StatusNotFound)
+		return
+	}
+
+	if integrationInstance.AppName == "gitlab" {
+		s.completeGitLabOAuth(w, r, integrationInstance)
 		return
 	}
 
