@@ -224,23 +224,23 @@ func ResolveRunnableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 }
 
 // ResolveRunnable checks the loaded default and falls back to an allowed hosted model.
-func (defaultModel DefaultHostedLLMModel) ResolveRunnable(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID) (DefaultHostedLLMModel, error) {
-	if !defaultModel.IsSet() {
+func (d DefaultHostedLLMModel) ResolveRunnable(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID) (DefaultHostedLLMModel, error) {
+	if !d.IsSet() {
 		return DefaultHostedLLMModel{}, ErrSuperPlaneRunnerNoModel
 	}
-	if err := AssertDefaultHostedLLMModelAllowed(tx, defaultModel); err != nil {
+	if err := AssertDefaultHostedLLMModelAllowed(tx, d); err != nil {
 		if errors.Is(err, ErrDefaultHostedModelNotOnAllowlist) {
 			return DefaultHostedLLMModel{}, ErrSuperPlaneRunnerNoModel
 		}
 		return DefaultHostedLLMModel{}, err
 	}
 
-	allowed, err := ModelIsSelectable(tx, orgID, factoryID, defaultModel.Provider, UsageFundingSourceHosted, defaultModel.Model)
+	allowed, err := ModelIsSelectable(tx, orgID, factoryID, d.Provider, UsageFundingSourceHosted, d.Model)
 	if err != nil {
 		return DefaultHostedLLMModel{}, err
 	}
 	if allowed {
-		return defaultModel, nil
+		return d, nil
 	}
 
 	models, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
