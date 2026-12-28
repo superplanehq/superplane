@@ -40,6 +40,8 @@ function order(id: string, title: string, executions: TestExecution[]): Factorie
       id: `dispatch-${id}-${lineId}`,
       line,
       createdAt: execution.createdAt,
+      state: "STATE_FINISHED",
+      result: "RESULT_PASSED",
       stepExecutions: [execution],
     });
   }
@@ -62,7 +64,7 @@ describe("collectLineVerifyOrders", () => {
     ]);
 
     const board = buildLinePhaseBoard(LINE, [waiting], APPS);
-    const verify = collectLineVerifyOrders(board, [waiting]);
+    const verify = collectLineVerifyOrders([waiting], LINE);
 
     expect(verify.map((entry) => entry.id)).toEqual(["wo-wait"]);
     expect(visibleLineStageColumns(board, verify).flatMap((column) => column.runs)).toEqual([]);
@@ -91,7 +93,7 @@ describe("collectLineVerifyOrders", () => {
 
     const board = buildLinePhaseBoard(LINE, [stopped], APPS);
 
-    expect(collectLineVerifyOrders(board, [stopped], LINE)).toEqual([]);
+    expect(collectLineVerifyOrders([stopped], LINE)).toEqual([]);
     expect(board.flatMap((column) => column.runs).map((run) => run.workOrderId)).toEqual(["wo-stopped"]);
   });
 
@@ -112,10 +114,36 @@ describe("collectLineVerifyOrders", () => {
     waiting.lineDispatches![0]!.state = "STATE_FINISHED";
 
     const board = buildLinePhaseBoard(LINE, [waiting], APPS);
-    const verify = collectLineVerifyOrders(board, [waiting], LINE);
+    const verify = collectLineVerifyOrders([waiting], LINE);
 
     expect(verify.map((entry) => entry.id)).toEqual(["wo-current-verify"]);
     expect(board.flatMap((column) => column.runs)).toEqual([]);
+  });
+
+  it("leaves Verify when a retry on another line stops in an earlier stage", () => {
+    const task: FactoriesWorkOrder = {
+      id: "wo-retried",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          line: { id: "older-line" },
+          createdAt: "2026-08-11T12:00:00Z",
+          updatedAt: "2026-08-11T14:00:00Z",
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "phase-0",
+        },
+        {
+          line: { id: LINE.id },
+          createdAt: "2026-08-11T13:00:00Z",
+          updatedAt: "2026-08-11T13:30:00Z",
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "verify",
+        },
+      ],
+    };
+    expect(collectLineVerifyOrders([task], LINE)).toEqual([]);
   });
 
   it("keeps a failed last stage on the stage column", () => {
@@ -133,10 +161,34 @@ describe("collectLineVerifyOrders", () => {
     ]);
 
     const board = buildLinePhaseBoard(LINE, [failed], APPS);
-    const verify = collectLineVerifyOrders(board, [failed]);
+    const verify = collectLineVerifyOrders([failed], LINE);
 
     expect(verify).toEqual([]);
     expect(lineStageColumns(board)[2]?.runs.map((run) => run.workOrderId)).toEqual(["wo-failed"]);
+  });
+
+  it("places a failed retry on its earlier stage instead of Verify", () => {
+    const retried = order("wo-retry", "Retry failed", [
+      {
+        id: "passed-demo",
+        line: { id: LINE.id },
+        stepIndex: 2,
+        state: "STATE_FINISHED",
+        result: "RESULT_PASSED",
+      },
+      {
+        id: "failed-retry",
+        line: { id: LINE.id },
+        stepIndex: 0,
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+      },
+    ]);
+
+    const board = buildLinePhaseBoard(LINE, [retried], APPS);
+    expect(collectLineVerifyOrders([retried], LINE)).toEqual([]);
+    expect(board[0].runs.map((run) => run.executionId)).toEqual(["failed-retry"]);
+    expect(board[2].runs).toEqual([]);
   });
 
   it("leaves a closed order off Verify so Done can collect it", () => {
@@ -156,8 +208,7 @@ describe("collectLineVerifyOrders", () => {
       state: "STATE_CLOSED",
     };
 
-    const board = buildLinePhaseBoard(LINE, [closed], APPS);
-    expect(collectLineVerifyOrders(board, [closed])).toEqual([]);
+    expect(collectLineVerifyOrders([closed], LINE)).toEqual([]);
   });
 
   describe("when a custom stage is the last line stage", () => {
@@ -201,9 +252,7 @@ describe("collectLineVerifyOrders", () => {
 
     it("moves a waiting order that passed the custom stage into Verify", () => {
       const waiting = orderWithCustomStage("wo-docs-passed", { state: "STATE_FINISHED", result: "RESULT_PASSED" });
-      const board = buildLinePhaseBoard(CUSTOM_LAST_LINE, [waiting], APPS);
-
-      const verify = collectLineVerifyOrders(board, [waiting], CUSTOM_LAST_LINE);
+      const verify = collectLineVerifyOrders([waiting], CUSTOM_LAST_LINE);
 
       expect(verify.map((entry) => entry.id)).toEqual(["wo-docs-passed"]);
     });
@@ -222,18 +271,14 @@ describe("collectLineVerifyOrders", () => {
         },
       ]);
       const line = { ...CUSTOM_LAST_LINE, steps: [{ app: { app: "app-plan" } }] };
-      const board = buildLinePhaseBoard(line, [waiting], APPS);
-
-      const verify = collectLineVerifyOrders(board, [waiting], line);
+      const verify = collectLineVerifyOrders([waiting], line);
 
       expect(verify.map((entry) => entry.id)).toEqual(["wo-plan-passed"]);
     });
 
     it("keeps a running custom stage off Verify", () => {
       const running = orderWithCustomStage("wo-docs-running", { state: "STATE_STARTED" });
-      const board = buildLinePhaseBoard(CUSTOM_LAST_LINE, [running], APPS);
-
-      expect(collectLineVerifyOrders(board, [running], CUSTOM_LAST_LINE)).toEqual([]);
+      expect(collectLineVerifyOrders([running], CUSTOM_LAST_LINE)).toEqual([]);
     });
   });
 
@@ -265,9 +310,7 @@ describe("collectLineVerifyOrders", () => {
     first.updatedAt = "2026-01-01T00:00:00.000Z";
     second.updatedAt = "2026-02-01T00:00:00.000Z";
     const bumpedSecond = { ...second, updatedAt: "2026-03-01T00:00:00.000Z" };
-    const board = buildLinePhaseBoard(LINE, [first, bumpedSecond], APPS);
-
-    expect(collectLineVerifyOrders(board, [first, bumpedSecond]).map((entry) => entry.id)).toEqual([
+    expect(collectLineVerifyOrders([first, bumpedSecond], LINE).map((entry) => entry.id)).toEqual([
       "wo-first",
       "wo-second",
     ]);

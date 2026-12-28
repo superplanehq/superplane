@@ -99,7 +99,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 				"steps":       []any{map[string]any{"type": "prompt", "name": "Assess risk", "prompt": "Merge check: risk."}},
 				"environment": []any{map[string]any{"name": runneraction.EnvSuperplaneMergeConfidenceOrderID, "valueSource": "literal", "value": uuid.NewString()}},
 			})},
-	}, nil)
+	}, []models.Edge{{SourceID: "start", TargetID: agentNode, Channel: "default"}})
 	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
 	_, err = r.Registry.GetAction(models.CursorRunnerComponent)
 	require.Error(t, err)

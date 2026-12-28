@@ -80,6 +80,12 @@ func RequestedAutomationModel(component string, configuration map[string]any) (s
 // ResolveAutomationModel is shared by YAML validation, source switches, and
 // new executions. It never changes a workflow node or an execution snapshot.
 func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, ownerID uuid.UUID, component string, configuration map[string]any, requested string) (AutomationModelRoute, error) {
+	catalogs := RunnerModelCatalogs{tx: tx, orgID: orgID, factoryID: factoryID, ownerID: ownerID}
+	return catalogs.ResolveAutomationModel(component, configuration, requested)
+}
+
+// ResolveAutomationModel resolves a portable model against the runner's route.
+func (c *RunnerModelCatalogs) ResolveAutomationModel(component string, configuration map[string]any, requested string) (AutomationModelRoute, error) {
 	provider := automationModelProvider(component, configuration)
 	portable, err := PortableAutomationModelID(requested, provider)
 	if err != nil {
@@ -88,21 +94,21 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 	credentials, _ := configuration["credentials"].(map[string]any)
 	source := configurationStringValue(credentials, "source")
 	if component == SuperPlaneRunnerComponent || source == UsageFundingSourceHosted {
-		return resolveHostedAutomationModel(tx, orgID, factoryID, portable)
+		return c.resolveHostedAutomationModel(portable)
 	}
 	if provider == "" {
 		return AutomationModelRoute{}, fmt.Errorf("unsupported automation agent: %s", component)
 	}
 	if source == UsageFundingSourceSubscription {
 		subscription := SubscriptionProviderForRunner(component)
-		if subscription == "" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
+		if subscription == "" || c.factoryID == nil || *c.factoryID == uuid.Nil || c.ownerID == uuid.Nil {
 			return AutomationModelRoute{}, unavailableAutomationModel(portable)
 		}
 		if portable == "" || subscription == SubscriptionProviderCursor {
-			model, err := ResolveFactorySubscriptionModel(tx, subscription, orgID, *factoryID, ownerID, portable)
+			model, err := ResolveFactorySubscriptionModel(c.tx, subscription, c.orgID, *c.factoryID, c.ownerID, portable)
 			return AutomationModelRoute{Provider: provider, Model: model, FundingSource: UsageFundingSourceSubscription}, err
 		}
-		permitted, err := FactorySubscriptionModels(tx, subscription, orgID, *factoryID, ownerID)
+		permitted, _, err := c.SubscriptionModels(subscription)
 		if err != nil {
 			return AutomationModelRoute{}, err
 		}
@@ -113,7 +119,7 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 	}
 	if portable == "" {
 		if cached := configurationStringValue(configuration, "model"); cached != "" {
-			route, err := ResolveAutomationModel(tx, orgID, factoryID, ownerID, component, configuration, cached)
+			route, err := c.ResolveAutomationModel(component, configuration, cached)
 			if !errors.Is(err, ErrAutomationModelUnavailable) {
 				return route, err
 			}
@@ -123,22 +129,22 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 			config[key] = value
 		}
 		config["model"] = ""
-		model, err := ResolveBYOKRunnerModel(tx, orgID, factoryID, component, config)
+		model, err := ResolveBYOKRunnerModel(c.tx, c.orgID, c.factoryID, component, config)
 		return AutomationModelRoute{Provider: provider, Model: model, FundingSource: UsageFundingSourceBYOK}, err
 	}
-	permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, provider, UsageFundingSourceBYOK)
+	permitted, err := c.SelectableModels(provider, UsageFundingSourceBYOK)
 	if err != nil {
 		return AutomationModelRoute{}, err
 	}
 	return resolveAutomationCatalogModel(provider, UsageFundingSourceBYOK, portable, permitted)
 }
 
-func resolveHostedAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, requested string) (AutomationModelRoute, error) {
+func (c *RunnerModelCatalogs) resolveHostedAutomationModel(requested string) (AutomationModelRoute, error) {
 	if requested == "" {
-		model, err := ResolveRunnableHostedLLMModel(tx, orgID, factoryID)
+		model, err := ResolveRunnableHostedLLMModel(c.tx, c.orgID, c.factoryID)
 		return AutomationModelRoute{Provider: model.Provider, Model: model.Model, FundingSource: UsageFundingSourceHosted}, err
 	}
-	permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
+	permitted, err := c.SelectableModels(UsageProviderOpenRouter, UsageFundingSourceHosted)
 	if err != nil {
 		return AutomationModelRoute{}, err
 	}
