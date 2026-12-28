@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/pagerduty"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -180,6 +181,7 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 	var gitlabError *gitlab.APIError
 	var jiraError *jira.APIError
 	var slackError *slack.APIError
+	var pagerDutyError *pagerduty.APIError
 	var rateLimit *github.RateLimitError
 	var abuseLimit *github.AbuseRateLimitError
 	var inputError *core.ActionInputError
@@ -208,6 +210,14 @@ func classifyRunnerIntegrationError(err error) (int, string) {
 			return http.StatusTooManyRequests, "provider_rate_limited"
 		}
 		return slackError.StatusCode, "provider_response_error"
+	case errors.As(err, &pagerDutyError):
+		if pagerDutyError.StatusCode == http.StatusTooManyRequests {
+			return http.StatusTooManyRequests, "provider_rate_limited"
+		}
+		if pagerDutyError.StatusCode >= 400 && pagerDutyError.StatusCode < 500 {
+			return pagerDutyError.StatusCode, "provider_response_error"
+		}
+		return http.StatusBadGateway, "provider_response_error"
 	default:
 		if status, ok := sentry.StatusCode(err); ok {
 			if status == http.StatusTooManyRequests {

@@ -443,6 +443,7 @@ integrations:
   github: {uses: engineering-github}
   jira: {uses: engineering-jira}
   slack: {uses: engineering-slack}
+  pagerduty: {uses: on-call}
   gitlab: {uses: engineering-gitlab}
   sentry: {uses: engineering-sentry}
 triggers: [{uses: manual}]
@@ -454,6 +455,7 @@ steps: [{name: Read, javascript: 'console.log("ready")'}]
     github: { uses: "engineering-github" },
     jira: { uses: "engineering-jira" },
     slack: { uses: "engineering-slack" },
+    pagerduty: { uses: "on-call" },
     gitlab: { uses: "engineering-gitlab" },
     sentry: { uses: "engineering-sentry" },
   });

@@ -43,6 +43,18 @@ const status = await superplane.slack.getInteraction({ operationId: handoff.oper
 const selection: string | undefined = status.value;
 // @ts-expect-error Slack timestamps must be strings.
 await superplane.slack.deleteMessage({ channel: "C123", ts: 17.01 });
+const incidentPage = await superplane.pagerduty.listIncidents({ offset: 0, total: false, services: ["PSVC"] });
+const nextOffset: number | undefined = incidentPage.nextOffset;
+await superplane.pagerduty.acknowledgeIncident({ incidentId: incidentPage.incidents[0].id });
+// @ts-expect-error Incident IDs are strings.
+await superplane.pagerduty.acknowledgeIncident({ incidentId: 42 });
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123", responderRequestId: "PREQ" });
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123", requestedAt: "2026-12-11T18:17:00Z" });
+// @ts-expect-error A responder lookup requires a selector.
+await superplane.pagerduty.getResponderRequest({ incidentId: "P123" });
+const conflictingSelectors = { incidentId: "P123", responderRequestId: "PREQ", requestedAt: "2026-12-11T18:17:00Z" };
+// @ts-expect-error A responder lookup cannot use both selectors, even from a variable.
+await superplane.pagerduty.getResponderRequest(conflictingSelectors);
 const pipeline = await superplane.gitlab.runPipeline({ project: "42", ref: "refs/heads/main" });
 const pipelineState: string = (await superplane.gitlab.getPipeline({ project: pipeline.project, pipeline: pipeline.pipeline })).status;
 const issues = await superplane.gitlab.listIssues({ project: "42", search: "regression" });

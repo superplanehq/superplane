@@ -43,11 +43,11 @@ func (c *ResolveIncident) Documentation() string {
 
 - **Incident ID**: The ID of the incident to resolve (e.g., A12BC34567...)
 - **From Email**: Email address of a valid PagerDuty user (required for App OAuth, optional for API tokens)
-- **Resolution Notes**: Optional notes about the resolution (saved to incident description)
+- **Resolution Notes**: Optional notes to add to the incident resolution log
 
 ## Behavior
 
-When an incident is resolved, the incident status changes to "resolved" and all escalations stop. If resolution notes are provided, they will be saved to the incident description.
+When an incident is resolved, the status changes to "resolved" and escalations stop. PagerDuty adds resolution notes to the resolution log entry.
 
 ## Output
 
@@ -89,7 +89,7 @@ func (c *ResolveIncident) Configuration() []configuration.Field {
 			Label:       "Resolution Notes",
 			Type:        configuration.FieldTypeText,
 			Required:    false,
-			Description: "Optional notes about the resolution (saved to incident description)",
+			Description: "Optional notes to add to the incident resolution log",
 		},
 	}
 }
@@ -120,17 +120,7 @@ func (c *ResolveIncident) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("error creating client: %v", err)
 	}
 
-	incident, err := client.UpdateIncident(
-		spec.IncidentID,
-		spec.FromEmail,
-		"resolved",
-		"",
-		"",
-		spec.Resolution,
-		"",
-		0,
-		nil,
-	)
+	incident, err := client.updateIncident(spec.IncidentID, spec.FromEmail, resolutionPayload(optionalText(spec.Resolution)))
 	if err != nil {
 		return fmt.Errorf("failed to resolve incident: %v", err)
 	}
