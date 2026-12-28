@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -72,6 +73,16 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
+	providers := workspaceProviderSources()
+	var providerKeys providerKeySnapshot
+	var changedProviders map[string]bool
+	if canReadIntegrations {
+		providerKeys, err = c.readProviderKeys(db, providers)
+		if err != nil {
+			return nil, err
+		}
+		changedProviders = setup.discardStaleProviderSources(providerKeys.ready)
+	}
 	view := &pb.ListModelSourcesResponse{}
 	defaultSource := setup.view.GetDefaultSource()
 	if !hasHostedDefault && (personalStatusHidden || !canReadIntegrations) {
@@ -123,19 +134,11 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
-	providers := workspaceProviderSources()
-	var keyStatuses map[string]string
-	if canReadIntegrations {
-		keyStatuses, err = c.providerKeyStatuses(db, providers)
-		if err != nil {
-			return nil, err
-		}
-	}
 	for _, source := range providers {
 		allowed := setup.byokAllowed && (source.id != modelSourceCustom || setup.customBYOKAllowed)
 		connection := sourceUnknown
 		if canReadIntegrations {
-			connection = keyStatuses[source.id]
+			connection = providerKeys.statuses[source.id]
 		}
 		if !allowed || !canReadIntegrations {
 			state, reason := creationIneligible, providerDisabledReason
@@ -151,6 +154,9 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			continue
 		}
 		reason := setup.providerSourceReason(source.id, connection)
+		if changedProviders[source.id] && connection == sourceConnected {
+			reason = "The provider connection changed. List model sources again."
+		}
 		add(source.id, source.name, connection, reason)
 	}
 	return view, nil
@@ -255,33 +261,59 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	}
 }
 
-func (c *workspaceSetupCaller) providerKeyStatuses(db *gorm.DB, providers []workspaceModelSource) (map[string]string, error) {
+type providerKeySnapshot struct {
+	statuses map[string]string
+	ready    map[uuid.UUID]string
+}
+
+func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspaceModelSource) (providerKeySnapshot, error) {
 	providerByApp := make(map[string]string, len(providers))
 	apps := make([]string, 0, len(providers))
-	statuses := make(map[string]string, len(providers))
+	keys := providerKeySnapshot{
+		statuses: make(map[string]string, len(providers)),
+		ready:    make(map[uuid.UUID]string),
+	}
 	for _, provider := range providers {
 		app, err := models.BYOKIntegrationAppName(provider.id)
 		if err != nil {
-			return nil, err
+			return providerKeySnapshot{}, err
 		}
 		providerByApp[app] = provider.id
 		apps = append(apps, app)
-		statuses[provider.id] = sourceDisconnected
+		keys.statuses[provider.id] = sourceDisconnected
 	}
-	keys, err := models.ListIntegrations(db.Select("app_name", "state").Where("app_name IN ?", apps), c.organization.ID)
+	integrations, err := models.ListIntegrations(db.Select("id", "app_name", "state").Where("app_name IN ?", apps), c.organization.ID)
 	if err != nil {
-		return nil, err
+		return providerKeySnapshot{}, err
 	}
-	for _, key := range keys {
+	for _, key := range integrations {
 		provider := providerByApp[key.AppName]
 		switch {
 		case key.State == models.IntegrationStateReady:
-			statuses[provider] = sourceConnected
-		case statuses[provider] == sourceDisconnected:
-			statuses[provider] = sourceUnknown
+			keys.statuses[provider] = sourceConnected
+			keys.ready[key.ID] = provider
+		case keys.statuses[provider] == sourceDisconnected:
+			keys.statuses[provider] = sourceUnknown
 		}
 	}
-	return statuses, nil
+	return keys, nil
+}
+
+func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.UUID]string) map[string]bool {
+	changed := make(map[string]bool)
+	s.view.Ready = slices.DeleteFunc(s.view.Ready, func(option *pb.WorkspaceModelSource) bool {
+		source := s.ready[option.Id]
+		if source.key == nil || readyKeys[source.key.ID] == source.id {
+			return false
+		}
+		delete(s.ready, source.id)
+		changed[source.id] = true
+		return true
+	})
+	if len(changed) > 0 {
+		s.finalizeView()
+	}
+	return changed
 }
 
 func (s *workspaceModelSources) providerSourceReason(id, connection string) string {
