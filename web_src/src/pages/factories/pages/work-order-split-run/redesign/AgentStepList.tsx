@@ -200,28 +200,7 @@ function AgentStepMarker({
     liveActive ? activityFollowTick(activity) : step.events.length,
     { resumeOnBottom: true },
   );
-  const row = (
-    <Marker className={cn("group/step min-w-0 py-1", running && "bg-muted")}>
-      <MarkerIcon className="text-muted-foreground">
-        {expandable ? (
-          <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
-        ) : step.type === "node" ? (
-          <NodeIcon iconSlug={step.iconSlug} />
-        ) : (
-          <ToolKindIcon type={step.type} />
-        )}
-      </MarkerIcon>
-      <MarkerContent className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] leading-5 text-foreground">
-        <span className="max-w-[50%] shrink-0 truncate">{step.title}</span>
-        {step.type === "node" ? <NodeIcon iconSlug={step.iconSlug} /> : <ToolKindIcon type={step.type} />}
-        <StepStatusBadge status={step.status} />
-        {reason ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{reason}</span>
-        ) : null}
-        <StepDuration duration={step.duration} />
-      </MarkerContent>
-    </Marker>
-  );
+  const row = <AgentStepMarkerRow step={step} running={running} expandable={expandable} open={open} reason={reason} />;
   if (!expandable) {
     return row;
   }
@@ -251,6 +230,43 @@ function AgentStepMarker({
         />
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+function AgentStepMarkerRow({
+  step,
+  running,
+  expandable,
+  open,
+  reason,
+}: {
+  step: AgentStep;
+  running: boolean;
+  expandable: boolean;
+  open: boolean;
+  reason: string;
+}) {
+  return (
+    <Marker className={cn("group/step min-w-0 py-1", running && "bg-muted")}>
+      <MarkerIcon className="text-muted-foreground">
+        {expandable ? (
+          <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
+        ) : step.type === "node" ? (
+          <NodeIcon iconSlug={step.iconSlug} />
+        ) : (
+          <ToolKindIcon type={step.type} />
+        )}
+      </MarkerIcon>
+      <MarkerContent className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[13px] leading-5 text-foreground">
+        <span className="max-w-[50%] shrink-0 truncate">{step.title}</span>
+        {step.type === "node" ? <NodeIcon iconSlug={step.iconSlug} /> : <ToolKindIcon type={step.type} />}
+        <StepStatusBadge status={step.status} />
+        {reason ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{reason}</span>
+        ) : null}
+        <StepDuration duration={step.duration} />
+      </MarkerContent>
+    </Marker>
   );
 }
 
