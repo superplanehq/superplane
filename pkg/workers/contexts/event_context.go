@@ -148,6 +148,7 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 		return "", true
 	}
 	var identity struct {
+		Action     string `json:"action"`
 		Repository struct {
 			FullName string `json:"full_name"`
 		} `json:"repository"`
@@ -158,7 +159,8 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 			ID string `json:"id"`
 		} `json:"workOrder"`
 		GitHub struct {
-			Head struct {
+			UpdatedAt string `json:"updated_at"`
+			Head      struct {
 				SHA string `json:"sha"`
 			} `json:"head"`
 		} `json:"pull_request"`
@@ -202,6 +204,10 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 	order, err := models.FindUnscopedWorkOrder(tx, workOrderID)
 	if err != nil || order.FactoryID != *canvas.FactoryID || !pullRequestUpdateTaskInStage(tx, order, stage) {
 		return "", true
+	}
+	// Draft transitions can make a previously reviewed head ready again.
+	if identity.Action == "ready_for_review" && stage == models.CanvasColumnKeyVerify {
+		revision += "|ready|" + identity.GitHub.UpdatedAt
 	}
 	return pullRequestID + "|" + revision, false
 }

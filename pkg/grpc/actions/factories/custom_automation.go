@@ -36,6 +36,7 @@ const (
 	customAutomationColumnStartID      = "column-start"
 	customAutomationRunnerID           = "verify"
 	reviewCheckNodeID                  = "code-review-check"
+	reviewQueueKey                     = prFeedbackEventRepositoryExpression + "-" + prFeedbackConcurrencyKey
 	customAutomationScheduleRunnerID   = "schedule-run"
 	customAutomationLeaveRunnerID      = "leave-run"
 	customStageRunnerID                = "stage-run"
@@ -868,6 +869,11 @@ func buildCustomAutomationCanvas(
 	settings *customAutomationSettings,
 ) (*yaml.Canvas, error) {
 	if settings.PublishReviewCheck {
+		if len(settings.Triggers) != 2 || !slices.ContainsFunc(settings.Triggers, func(t customAutomationTrigger) bool {
+			return t.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && settings.manualTriggerSupportsTask(t) && !settings.manualTriggerSupportsBoard(t)
+		}) {
+			return nil, invalidArgument("Use pull_request_updated and a manual task trigger so the review can run again.")
+		}
 		if settings.MaxSimultaneousRuns > 1 {
 			return nil, invalidArgument("Run one review at a time for each pull request.")
 		}
@@ -1048,7 +1054,7 @@ func attachCodeReviewCheck(doc *yaml.Canvas, integrationID string) {
 			node.Configuration["actions"] = []any{"opened", "reopened", "synchronize", "ready_for_review"}
 		}
 		if node.ID == customAutomationRunnerID {
-			node.Concurrency = &yaml.ConcurrencySpec{Key: prFeedbackEventRepositoryExpression + "-" + prFeedbackConcurrencyKey, Max: new(1)}
+			node.Concurrency = &yaml.ConcurrencySpec{Key: reviewQueueKey, Max: new(1)}
 			env, _ := node.Configuration["environment"].([]any)
 			node.Configuration["environment"] = append(env, checkoutEnvironmentVar("REVIEW_HEAD", head))
 		}
@@ -1835,8 +1841,9 @@ func preserveCustomRunnerQueues(live *models.CanvasVersion, doc *yaml.Canvas, ke
 		if previous == nil || !isFactoryAgentHarness(previous.ComponentName()) {
 			continue
 		}
-		if node.Concurrency != nil && node.Concurrency.Key != "" {
-			// The reviewer must serialize publication even when it replaces an unkeyed queue.
+		if node.Concurrency != nil && node.Concurrency.Key != "" ||
+			previous.Concurrency != nil && previous.Concurrency.Key == reviewQueueKey && findIntakeNode(live.Nodes, reviewCheckNodeID) != nil {
+			// The review queue belongs to the check. Drop it when the check is disabled.
 			continue
 		}
 		if keepLimits {

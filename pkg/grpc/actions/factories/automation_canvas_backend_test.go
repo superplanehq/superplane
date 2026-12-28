@@ -966,6 +966,8 @@ steps:
   - name: Check
     bash: git status --short
 `
+	_, err = service.Create(ctx, placement, r.User, strings.Replace(source, "  - uses: manual\n    run_context: [task]\n", "", 1))
+	require.ErrorContains(t, err, "manual")
 	created, err := service.Create(ctx, placement, r.User, source)
 	require.NoError(t, err)
 	return created.ID
@@ -1007,6 +1009,18 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 		FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Review changes",
 	})
 	require.ErrorContains(t, err, "YAML")
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
+	_, err = service.Create(ctx, placement, r.User, strings.Replace(exported, "Review changes", "Another review", 1))
+	require.ErrorContains(t, err, "already")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(exported, "publish_review_check: true", "publish_review_check: false", 1), nil)
+	require.NoError(t, err)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	agent = selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, agent)
+	if agent.Concurrency != nil {
+		require.Empty(t, agent.Concurrency.Key)
+	}
 }
 
 func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
