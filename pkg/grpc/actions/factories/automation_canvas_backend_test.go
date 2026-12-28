@@ -939,6 +939,91 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 	require.ErrorContains(t, err, "Reopen it before you save")
 }
 
+func createReviewCheckAutomation(t *testing.T, r *support.ResourceRegistry, db *gorm.DB, factory *models.Factory) uuid.UUID {
+	t.Helper()
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AgentIntegrationID: &agentID}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
+	require.NoError(t, err)
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
+	const source = `apiVersion: v2
+kind: Automation
+name: Review changes
+publish_review_check: true
+agent:
+  enable_reviewer: true
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Check
+    bash: git status --short
+`
+	_, err = service.Create(ctx, placement, r.User, strings.Replace(source, "  - uses: manual\n    run_context: [task]\n", "", 1))
+	require.ErrorContains(t, err, "manual")
+	created, err := service.Create(ctx, placement, r.User, source)
+	require.NoError(t, err)
+	return created.ID
+}
+
+func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	id := createReviewCheckAutomation(t, r, db, factory)
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, id)
+	require.NoError(t, err)
+	exported, err := backend.ImportLegacy(ctx, db, legacy)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, exported, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	check := findIntakeNode(live.Nodes, "code-review-check")
+	require.NotNil(t, check)
+	require.Equal(t, "github.setPullRequestCheckRun", check.ComponentName())
+	require.Equal(t, "verify", check.Configuration["followStep"])
+	trigger := findIntakeNode(live.Nodes, customAutomationTriggerID)
+	require.NotNil(t, trigger)
+	require.Contains(t, trigger.Configuration["actions"], "ready_for_review")
+	require.Contains(t, trigger.Configuration["actions"], "edited")
+	agent := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, agent)
+	require.NotNil(t, agent.Concurrency)
+	require.Equal(t, 1, agent.Concurrency.EffectiveMax())
+	require.Contains(t, agent.Concurrency.Key, "pull_request")
+	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
+	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Review changes",
+	})
+	require.ErrorContains(t, err, "YAML")
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
+	_, err = service.Create(ctx, placement, r.User, strings.Replace(exported, "Review changes", "Another review", 1))
+	require.ErrorContains(t, err, "already")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(exported, "publish_review_check: true", "publish_review_check: false", 1), nil)
+	require.NoError(t, err)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	agent = selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, agent)
+	if agent.Concurrency != nil {
+		require.Empty(t, agent.Concurrency.Key)
+	}
+}
+
 func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

@@ -74,6 +74,21 @@ func (b CanvasAutomationBackend) apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
 ) (automations.Artifact, func(), error) {
+	// A GitHub check has one publisher per workspace. Two independent
+	// runners would race to post the same findings on every push.
+	if source.PublishReviewCheck {
+		factory := &models.Factory{ID: placement.FactoryID, OrganizationID: placement.OrganizationID}
+		if err := factory.LockForUpdate(tx); err != nil {
+			return automations.Artifact{}, nil, err
+		}
+		exists, err := factory.HasOtherVerifyNode(tx, id, reviewCheckNodeID)
+		if err != nil {
+			return automations.Artifact{}, nil, err
+		}
+		if exists {
+			return automations.Artifact{}, nil, source.Diagnostic("publish_review_check", "Another automation already publishes the code review check in this workspace.")
+		}
+	}
 	var canvas *models.Canvas
 	var live *models.CanvasVersion
 	if previous.ID != "" {
@@ -225,7 +240,7 @@ func (b CanvasAutomationBackend) compile(
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
 	_, boardManual := settings.boardManualTrigger()
-	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
+	if !settings.PublishReviewCheck && legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
@@ -477,8 +492,9 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		EnableReviewer:    source.Agent != nil && source.Agent.EnableReviewer,
-		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
+		PublishReviewCheck: source.PublishReviewCheck,
+		EnableReviewer:     source.Agent != nil && source.Agent.EnableReviewer,
+		SkipSetupCommands:  skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }
 
