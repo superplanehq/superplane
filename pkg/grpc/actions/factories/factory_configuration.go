@@ -184,6 +184,21 @@ func (application factoryConfigurationApplication) validatedManifest(ctx context
 	return manifest, nil
 }
 
+// Release the old check before enabling its replacement in the same sync.
+// Keep the manifest order for display and for all unrelated automations.
+func configurationPublishOrder(automations []factoryConfigurationAutomation) []factoryConfigurationAutomation {
+	i := slices.IndexFunc(automations, func(a factoryConfigurationAutomation) bool {
+		return a.document != nil && a.document.PublishReviewCheck
+	})
+	if i < 0 || i == len(automations)-1 {
+		return automations
+	}
+	ordered := slices.Clone(automations)
+	copy(ordered[i:], automations[i+1:])
+	ordered[len(ordered)-1] = automations[i]
+	return ordered
+}
+
 func (application factoryConfigurationApplication) applyManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
 	target, actor := application.target, application.actor
 	orgID := target.factory.OrganizationID
@@ -297,7 +312,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	var reviews []pendingReview
 	for _, stage := range manifest.Stages {
 		live := byKey[stage.Key]
-		for _, automation := range stage.Automations {
+		for _, automation := range configurationPublishOrder(stage.Automations) {
 			current := automation.current
 			if current != nil && automation.displayKey != nil && current.canvas.DisplayColumnKey != *automation.displayKey {
 				if err := current.canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {

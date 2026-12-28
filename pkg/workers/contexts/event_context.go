@@ -218,7 +218,9 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 		if identity.Action == "edited" && len(identity.Changes.Base) == 0 {
 			return "", true
 		}
-		if identity.Action == "ready_for_review" || identity.Action == "edited" {
+		// A force-push can restore the same comparison after its run was superseded.
+		switch identity.Action {
+		case "ready_for_review", "edited", "synchronize", "reopened":
 			revision += "|" + identity.Action + "|" + identity.GitHub.UpdatedAt
 		}
 	}

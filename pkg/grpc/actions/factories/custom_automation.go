@@ -869,6 +869,9 @@ func buildCustomAutomationCanvas(
 	settings *customAutomationSettings,
 ) (*yaml.Canvas, error) {
 	if settings.PublishReviewCheck {
+		if settings.Agent != nil && settings.Agent.Component == models.CursorRunnerComponent {
+			return nil, invalidArgument("Grok Build cannot run RoboRev. Select a supported model source before enabling code review.")
+		}
 		if len(settings.Triggers) != 2 || !slices.ContainsFunc(settings.Triggers, func(t customAutomationTrigger) bool {
 			return t.Mode == pb.FactoryCustomAutomation_START_MODE_MANUAL && settings.manualTriggerSupportsTask(t) && !settings.manualTriggerSupportsBoard(t)
 		}) {
