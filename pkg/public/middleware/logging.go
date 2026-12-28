@@ -293,7 +293,8 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r) ||
 		strings.HasPrefix(path, publicBadgePathPrefix) ||
 		strings.HasPrefix(path, publicArtifactPathPrefix) ||
-		path == "/auth/magic-code/verify"
+		path == "/auth/magic-code/verify" ||
+		isSignInCallback(path)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
 	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
@@ -345,6 +346,11 @@ func hasIntegrationOAuthQuery(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// OAuth and SSO providers return one-time codes and state in the query.
+func isSignInCallback(path string) bool {
+	return strings.HasPrefix(path, "/auth/") && strings.HasSuffix(path, "/callback")
 }
 
 func isIntegrationEventCallback(path string) bool {
