@@ -214,6 +214,13 @@ func TestReviewFixPromptIsIsolatedFromOtherBots(t *testing.T) {
 	require.Contains(t, other, "Read unresolved review threads.")
 }
 
+func TestMentionCanReferenceBotReviewFindings(t *testing.T) {
+	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Mention: prFeedbackDefaultMention, IgnoreBots: true})
+	prompt := discussionRunnerPrompt(t, canvas.Nodes())
+	require.Contains(t, prompt, "review bodies")
+	require.Contains(t, prompt, "only when a human explicitly requests")
+}
+
 func TestFeedbackCheckStartsAfterExclusiveAdmission(t *testing.T) {
 	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{PublishCheck: true, FixSuperPlaneReviews: true})
 	for _, flow := range []struct{ activity, runner string }{
