@@ -69,7 +69,7 @@ function useWorkspaceMetrics() {
   const automationIds = selected("automation");
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
-  const scope = [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", view.id, labelsEnabled];
+  const scope = [...factoryQueryKeys.metrics(organizationId, factoryId), view.id, labelsEnabled];
   const result = useQuery<MetricsReport>({
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
