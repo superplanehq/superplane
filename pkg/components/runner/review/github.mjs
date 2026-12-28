@@ -76,7 +76,7 @@ export function threads() {
       )
         continue;
       const match = root.body.match(
-        /^<!-- superplane-reviewer:v1 finding=(roborev-[a-f0-9]{24}) priority=(P[012]) head=([a-f0-9]{40}) -->\r?\n/,
+        /^<!-- superplane-reviewer:v1 finding=(roborev-[a-f0-9]{24}) priority=(P[0-3]) head=([a-f0-9]{40}) -->\r?\n/,
       );
       if (!match || root.originalCommit?.oid !== match[3]) continue;
       prior.push({

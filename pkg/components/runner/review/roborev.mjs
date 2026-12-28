@@ -267,6 +267,10 @@ function decode(stdout, route, work) {
   return decoded;
 }
 
+export function minimumSeverity() {
+  return process.env.REVIEW_MIN_SEVERITY === "low" ? "low" : "medium";
+}
+
 export async function runReview({ base, head }, guidelines) {
   const route = JSON.parse(fs.readFileSync(path.join(dir, "reviewer.json"), "utf8"));
   if (!route.model || !["integration", "secret", "subscription", "hosted"].includes(route.source)) {
@@ -323,7 +327,7 @@ export async function runReview({ base, head }, guidelines) {
           "--reasoning",
           "high",
           "--min-severity",
-          "medium",
+          minimumSeverity(),
         ],
         { ...options, env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] },
       );
