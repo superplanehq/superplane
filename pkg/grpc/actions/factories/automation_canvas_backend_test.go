@@ -939,14 +939,11 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 	require.ErrorContains(t, err, "Reopen it before you save")
 }
 
-func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
-	r := support.Setup(t)
-	db := database.DB(t.Context())
+func createReviewCheckAutomation(t *testing.T, r *support.ResourceRegistry, db *gorm.DB, factory *models.Factory) uuid.UUID {
+	t.Helper()
 	seedAutomationTestFleets(t, "e1-large-amd64")
-	factory := seedHandOffFactory(t, r, db)
-	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AgentIntegrationID: &agentID}))
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AgentIntegrationID: &agentID}))
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
@@ -971,13 +968,26 @@ steps:
 `
 	created, err := service.Create(ctx, placement, r.User, source)
 	require.NoError(t, err)
-	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
+	return created.ID
+}
+
+func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	id := createReviewCheckAutomation(t, r, db, factory)
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, id)
 	require.NoError(t, err)
 	exported, err := backend.ImportLegacy(ctx, db, legacy)
 	require.NoError(t, err)
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, exported, nil)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, exported, nil)
 	require.NoError(t, err)
-	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
 	check := findIntakeNode(live.Nodes, "code-review-check")
 	require.NotNil(t, check)
@@ -994,7 +1004,7 @@ steps:
 	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
 	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
 	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(), AutomationId: created.ID.String(), Name: "Review changes",
+		FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Review changes",
 	})
 	require.ErrorContains(t, err, "YAML")
 }

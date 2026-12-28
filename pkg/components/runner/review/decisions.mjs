@@ -47,6 +47,20 @@ function parseDecisions(summary, keys) {
   return result;
 }
 
+// RoboRev can return a prose summary despite the requested format. Retry
+// classification once, before publishing anything. Reject partial batches.
+async function classify(revision, prompt, keys) {
+  const { summary } = await runReview(revision, prompt);
+  try {
+    return parseDecisions(summary, keys);
+  } catch {
+    const instruction =
+      "Your previous summary did not match the required format. In summary, output only pipe-delimited decisions, one per requested key. No prose or Markdown.";
+    const retry = await runReview(revision, prompt + "\n" + instruction);
+    return parseDecisions(retry.summary, keys);
+  }
+}
+
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   // There is already a thread for this exact location on this commit.
@@ -62,6 +76,7 @@ export async function decide({ revision, candidates }, policy) {
     description: body
       .split("-->")
       .pop()
+      .replace(/<img [^>]+>/, "")
       .replace(/!\[P[012]\]\([^)]+\)/, "")
       .trim(),
     status: resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
@@ -71,7 +86,7 @@ export async function decide({ revision, candidates }, policy) {
   const prompt = [
     isolation,
     policy,
-    "Classify only the supplied keys. Return verdict pass and an empty findings array.",
+    "This is a second pass. Classify the supplied keys only. Return verdict pass and an empty findings array.",
     "In the JSON summary string, return one plain line for each of these keys and no other text: " +
       [...keys].join(", "),
     candidates.length &&
@@ -85,8 +100,7 @@ export async function decide({ revision, candidates }, policy) {
   ]
     .filter(Boolean)
     .join("\n");
-  const { summary } = await runReview(revision, prompt);
-  const decisions = parseDecisions(summary, keys);
+  const decisions = await classify(revision, prompt, keys);
   const active = new Set();
   const publish = [],
     fixed = [],
