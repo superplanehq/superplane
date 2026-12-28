@@ -183,13 +183,15 @@ declare module "@superplane/sdk" {
       list(): Promise<{ members: Member[] }>;
     };
     tasks: {
-      /** Find tasks in this workspace. Limit is 1–100; the default is 100. */
+      /** List one page of tasks in this workspace. Limit is 1–100; the default is 100. */
       list(input?: {
         state?: TaskState | TaskState[];
         /** Match any of these workspace label names. */
         labels?: string[];
         limit?: number;
-      }): Promise<{ tasks: Task[] }>;
+        /** Pass next_before_id from the previous page with the same filters. */
+        before_id?: string;
+      }): Promise<{ tasks: Task[]; next_before_id?: string }>;
       /** Search the workspace catalog. Limit is 1–100. */
       listLabels(input?: {
         search?: string;

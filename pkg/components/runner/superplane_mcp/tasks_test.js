@@ -34,14 +34,19 @@ const ownerEnv = {
   SUPERPLANE_RUNNER_TOKEN: "runner-token",
 };
 
-test("list_tasks sends state and limit", async () => {
+test("list_tasks sends the page cursor with the original filters", async () => {
   const calls = [];
   const client = createClient(env, recordingFetch(calls));
+  const beforeId = "32f98015-737f-4133-92dc-37053b74bfa0";
 
-  await registry.findTool("list_tasks").handler({ state: [" Open ", "draft"], limit: 5 }, client);
+  await call("list_tasks", { state: [" Open ", "draft"], limit: 5, before_id: beforeId }, client);
 
   assert.equal(calls[0].method, "GET");
-  assert.equal(calls[0].url, "https://superplane.example/api/v1/runner/tasks?state=open&state=draft&limit=5");
+  const url = new URL(calls[0].url);
+  assert.equal(url.pathname, "/api/v1/runner/tasks");
+  assert.deepEqual(url.searchParams.getAll("state"), ["open", "draft"]);
+  assert.equal(url.searchParams.get("limit"), "5");
+  assert.equal(url.searchParams.get("before_id"), beforeId);
 });
 
 test("task label inputs reject a single string instead of splitting it into labels", async () => {

@@ -54,6 +54,7 @@ async function listTasks(input, client) {
   }
   for (const label of labelNames(input?.labels, "labels")) params.append("label", label);
   setLimit(params, input?.limit);
+  if (input?.before_id) params.set("before_id", input.before_id);
   const query = params.toString();
   const path = query ? `/api/v1/runner/tasks?${query}` : "/api/v1/runner/tasks";
   return client.request("GET", path);
@@ -259,7 +260,7 @@ const LIST_TASKS = {
   definition: {
     name: "list_tasks",
     description:
-      "List tasks in this workspace. Returns at most 100 tasks, newest update first. Pass state to keep draft, open, or closed tasks. Repeat state to combine them. Archived tasks stay hidden. There is no offset. Each task includes id, key, title, state, and url. url is the SuperPlane task link. If a task has a saved external issue link, origin contains its url and label. Use origin.url to identify the issue before commenting with your existing GitHub access. Tasks without a saved origin omit origin. Do not infer issue numbers from task numbers.",
+      "List tasks in this workspace. Returns at most 100 tasks per page, newest update first. If the response includes next_before_id, pass it as before_id with the same filters to get the next page. Pass state to keep draft, open, or closed tasks. Repeat state to combine them. Archived tasks stay hidden. Each task includes id, key, title, state, and url. url is the SuperPlane task link. If a task has a saved external issue link, origin contains its url and label. Use origin.url to identify the issue before commenting with your existing GitHub access. Tasks without a saved origin omit origin. Do not infer issue numbers from task numbers.",
     inputSchema: {
       type: "object",
       properties: {
@@ -271,6 +272,7 @@ const LIST_TASKS = {
           ],
         },
         labels: { ...LABEL_NAMES, description: "Return tasks with any of these workspace label names." },
+        before_id: { type: "string", minLength: 1, description: "The next_before_id from the previous page." },
         limit: {
           type: "integer",
           minimum: 1,
