@@ -323,17 +323,26 @@ func requireOnboardingCodexConnection(tx *gorm.DB, organizationID, callerID uuid
 	if err != nil {
 		return err
 	}
-	if len(connection.AvailableSubscriptionModels()) == 0 {
-		return errCodexConnectionRequired
+	_, err = onboardingCodexModels(tx, connection)
+	return err
+}
+
+func onboardingCodexModels(tx *gorm.DB, connection *models.FactoryCodexConnection) ([]string, error) {
+	if connection == nil {
+		return nil, errCodexConnectionRequired
+	}
+	ids := connection.AvailableSubscriptionModels()
+	if len(ids) == 0 {
+		return nil, errCodexConnectionRequired
 	}
 	lease, err := models.FindCodexLoginLease(tx, connection.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if lease != nil {
-		return &models.CodexConnectionBusyError{}
+		return nil, &models.CodexConnectionBusyError{}
 	}
-	return nil
+	return ids, nil
 }
 
 func ensureOnboardingDiscussionHandler(
