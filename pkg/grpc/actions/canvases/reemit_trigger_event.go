@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,6 +84,10 @@ func reemitRootEvent(db *gorm.DB, canvas *models.Canvas, sourceEvent *models.Can
 		State:       models.CanvasEventStatePending,
 		CreatedAt:   &now,
 		CustomName:  sourceEvent.CustomName,
+	}
+	if sourceEvent.DedupKey != nil && strings.HasPrefix(*sourceEvent.DedupKey, models.FactoryPROpenedEventKeyPrefix) {
+		// Keep the replay taskless without reusing the webhook's deduplication key.
+		reemittedEvent.DedupKey = new(models.FactoryPROpenedEventKeyPrefix + "replay|" + uuid.NewString())
 	}
 
 	if err := db.Create(&reemittedEvent).Error; err != nil {

@@ -19,20 +19,26 @@ func TestRetryFactoryStageRunDistinguishesPullRequestActivityFromTaskOutput(t *t
 	db := database.DB(t.Context())
 	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "RETRY")
 	require.NoError(t, err)
-	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
-		NodeID: "trigger",
-		Type:   models.NodeTypeTrigger,
-		Ref:    datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "github.onPRComment"}}),
-	}}, nil)
-	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
 	for _, test := range []struct {
 		name         string
 		taskActivity bool
+		discussion   bool
 	}{
-		{name: "pull request discussion requires a task action", taskActivity: true},
+		{name: "pull request activity requires a task action", taskActivity: true},
+		{name: "registered discussion with no activity cannot replay", discussion: true},
 		{name: "task output permits replay"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+				NodeID: "trigger",
+				Type:   models.NodeTypeTrigger,
+				Ref:    datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "github.onPRComment"}}),
+			}}, nil)
+			require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
+			if test.discussion {
+				_, err := workspace.CreatePRFeedbackHandler(db, canvas.ID, models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest, models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion)
+				require.NoError(t, err)
+			}
 			event := support.EmitCanvasEventForNodeWithData(t, canvas.ID, "trigger", "default", nil, map[string]any{
 				"type": "github.prComment", "data": map[string]any{"comment": map[string]any{"id": 42}},
 			})
@@ -48,7 +54,7 @@ func TestRetryFactoryStageRunDistinguishesPullRequestActivityFromTaskOutput(t *t
 				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 					return activity.Activity.Finalize(tx, run)
 				}))
-			} else {
+			} else if !test.discussion {
 				_, err := workspace.CreateWorkOrder(db, "Created task", "", &r.User, nil, &run.ID)
 				require.NoError(t, err)
 			}
@@ -60,6 +66,12 @@ func TestRetryFactoryStageRunDistinguishesPullRequestActivityFromTaskOutput(t *t
 			if test.taskActivity {
 				require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 				require.ErrorContains(t, err, "Use the task action")
+				require.Nil(t, receipt)
+				return
+			}
+			if test.discussion {
+				require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+				require.ErrorContains(t, err, "PR Discussion")
 				require.Nil(t, receipt)
 				return
 			}

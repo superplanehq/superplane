@@ -173,6 +173,13 @@ func requireStandaloneRetry(db *gorm.DB, run *models.CanvasRun) error {
 	if refinement {
 		return grpcFailedPrecondition(message)
 	}
+	handler, err := models.FindPRFeedbackHandlerByCanvasID(db, run.WorkflowID)
+	if err != nil {
+		return err
+	}
+	if handler != nil && handler.Source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
+		return grpcFailedPrecondition("This run started in PR Discussion. Use the pull request to request another run.")
+	}
 	// Pull request activities belong to an existing task, even when the root event has no task ID.
 	_, err = models.FindPullRequestActivityByRunID(db, run.ID)
 	if err == nil {

@@ -156,7 +156,8 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	require.Contains(t, result.CreatedTasks[0].Link, "/org/workspaces/pay-abcdefgh/task/42")
 	require.Equal(t, "check", result.FailedStep)
 	require.Equal(t, "superplane runs logs "+run+" --workspace PAY", result.LogsCommand)
-	require.Contains(t, progress.String(), "superplane runs retry "+run+" --workspace PAY\n")
+	require.Contains(t, progress.String(), "superplane automations run pay-canvas --workspace PAY\n")
+	require.NotContains(t, progress.String(), "superplane runs retry")
 }
 
 func TestTaskAutomationRun(t *testing.T) {
@@ -173,7 +174,7 @@ func TestTaskAutomationRun(t *testing.T) {
 
 	for _, test := range []struct {
 		name, task, format, response, wantError string
-		column, retryHint                      string
+		column, retryHint                       string
 		status                                  int
 		watch                                   bool
 		queueRemoved                            bool

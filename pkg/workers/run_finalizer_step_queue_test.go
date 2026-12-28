@@ -287,15 +287,18 @@ func TestRetryStageRunRejectsSupersededTraversal(t *testing.T) {
 	require.Len(t, executionsForOrder(t, order.ID), 3)
 }
 
-func TestRetryStageRunRejectsAnotherStageOfActiveTraversal(t *testing.T) {
+func TestRetryStageRunRejectsAnotherStageOfTraversal(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		legacy bool
-		queued bool
+		name     string
+		legacy   bool
+		queued   bool
+		finished bool
 	}{
 		{name: "named stage"},
+		{name: "named stage after later step passes", finished: true},
 		{name: "legacy step with a run", legacy: true},
 		{name: "legacy step in the queue", legacy: true, queued: true},
+		{name: "legacy step after later step passes", legacy: true, finished: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -331,6 +334,24 @@ func TestRetryStageRunRejectsAnotherStageOfActiveTraversal(t *testing.T) {
 			}
 			_, _, err := factoryactions.DispatchWorkOrderOnLine(db, f.factory, order.ID, f.line, &r.User, 1, true, models.FactoryLineStartOptions{})
 			require.NoError(t, err)
+			if tc.finished {
+				history := executionsForOrder(t, order.ID)
+				require.Len(t, history, 2)
+				require.Equal(t, 1, history[1].StepIndex)
+				require.NotNil(t, history[1].RunID)
+				laterRun, err := models.FindUnscopedCanvasRun(db, *history[1].RunID)
+				require.NoError(t, err)
+				finishRun(t, laterRun, models.CanvasRunResultPassed)
+				require.Empty(t, advanceFactoryLine(t, r, laterRun.ID))
+				waiting := reloadDispatch(t, dispatch.ID)
+				require.False(t, waiting.IsActive())
+				history = executionsForOrder(t, order.ID)
+				_, err = retryStageRun(t, r, f, first.Run.ID)
+				require.ErrorContains(t, err, "no longer in this stage")
+				require.Equal(t, history, executionsForOrder(t, order.ID))
+				require.Equal(t, waiting, reloadDispatch(t, dispatch.ID))
+				return
+			}
 			active := reloadDispatch(t, dispatch.ID)
 			require.True(t, active.IsActive())
 			history := executionsForOrder(t, order.ID)

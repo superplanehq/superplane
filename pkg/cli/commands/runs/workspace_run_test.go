@@ -74,6 +74,7 @@ func TestWorkspaceRunRetry(t *testing.T) {
 		{name: "text uses active workspace"},
 		{name: "json uses explicit workspace", args: []string{"--workspace", "DEMO", "-o", "json"}},
 		{name: "watch follows queued replacement", args: []string{"--watch", "-o", "json"}, queued: true},
+		{name: "text watch links to the admitted attempt", args: []string{"--watch"}, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts, polls, resolves atomic.Int32
@@ -122,6 +123,12 @@ func TestWorkspaceRunRetry(t *testing.T) {
 				require.Contains(t, stdout, "Retried run: "+fixtureRun)
 				require.Contains(t, stdout, "Run: "+replacement)
 				require.Contains(t, stdout, "https://example.com/retry")
+				return
+			}
+			if tc.queued && len(tc.args) == 1 {
+				require.ErrorContains(t, err, "run failed")
+				require.Contains(t, stdout, "stageRunExact="+replacement)
+				require.NotContains(t, stdout, "stageRun="+replacement)
 				return
 			}
 			var receipt retryReceipt

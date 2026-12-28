@@ -856,12 +856,15 @@ func (o *FactoryWorkOrder) LockLineStepRetry(tx *gorm.DB, source *FactoryWorkOrd
 	if current.Result != CanvasRunResultFailed {
 		return nil, &LineStepRetryConflict{Message: "Only failed task steps can be retried."}
 	}
-	otherStage, err := target.hasAnotherActiveStage(tx, source.StepIndex)
+	otherStage, err := target.retryStageChanged(tx, current)
 	if err != nil {
 		return nil, err
 	}
 	if otherStage {
-		return nil, &LineStepRetryConflict{Message: "You cannot retry this run while another stage is active."}
+		if target.IsActive() {
+			return nil, &LineStepRetryConflict{Message: "You cannot retry this run while another stage is active."}
+		}
+		return nil, &LineStepRetryConflict{Message: "The task is no longer in this stage. Retry a run from its current stage."}
 	}
 	return target, nil
 }
@@ -875,15 +878,25 @@ type LineStepRetryConflict struct{ Message string }
 
 func (e *LineStepRetryConflict) Error() string { return e.Message }
 
-func (l *FactoryWorkOrderLineDispatch) hasAnotherActiveStage(tx *gorm.DB, stepIndex int) (bool, error) {
-	if !l.IsActive() {
-		return false, nil
-	}
+func (l *FactoryWorkOrderLineDispatch) retryStageChanged(tx *gorm.DB, source *FactoryWorkOrderExecution) (bool, error) {
+	stepIndex := source.StepIndex
 	if stageKey := l.StepStageKey(stepIndex); stageKey != "" || l.CurrentStageKey != "" {
 		return l.CurrentStageKey != stageKey, nil
 	}
-	// In old snapshots, each step index is a separate stage.
-	return l.HasOpenWork(tx.Where("step_index <> ?", stepIndex).Session(&gorm.Session{}))
+	// In old snapshots, each index is a separate stage. Check live work and
+	// later admissions to detect advances after this attempt.
+	if l.IsActive() {
+		open, err := l.HasOpenWork(tx.Where("step_index <> ?", stepIndex).Session(&gorm.Session{}))
+		if err != nil || open {
+			return open, err
+		}
+	}
+	var newer int64
+	err := tx.Model(&FactoryWorkOrderExecution{}).
+		Where("line_dispatch_id = ? AND step_index > ? AND run_id IS NOT NULL", l.ID, stepIndex).
+		Where("(created_at, id) > (?, ?)", source.CreatedAt, source.ID).
+		Count(&newer).Error
+	return newer > 0, err
 }
 
 func (l *FactoryWorkOrderLineDispatch) checkLatestStepAttempt(tx *gorm.DB, source *FactoryWorkOrderExecution) error {

@@ -88,9 +88,10 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	if workspaceKey == "" {
 		workspaceKey = workspaceID
 	}
-	// Task starts in custom stages create line steps, which support retry by run ID.
-	if !strings.HasPrefix(automation.GetColumnKey(), "custom-") {
-		for i := range results {
+	for i := range results {
+		results[i].workspaceRestart = !hasTask
+		// Task starts in custom stages create line steps, which support retry by run ID.
+		if !strings.HasPrefix(automation.GetColumnKey(), "custom-") {
 			results[i].taskRestart = task
 		}
 	}
@@ -160,7 +161,10 @@ type runResult struct {
 	LogsCommand  string    `json:"logs_command,omitempty"`
 	Error        string    `json:"error,omitempty"`
 	Detached     bool      `json:"detached,omitempty"`
-	taskRestart  string
+
+	taskRestart      string
+	workspaceRestart bool
+	exactRunLink     bool
 }
 
 // WatchRun follows a workspace run, including a run that is waiting for admission.
@@ -169,7 +173,7 @@ func WatchRun(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, work
 	watchCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt)
 	defer stop()
 	ctx.Context = watchCtx
-	result := runResult{RunID: runID, QueueItemID: queueItemID, TaskOutcome: "unknown"}
+	result := runResult{RunID: runID, QueueItemID: queueItemID, TaskOutcome: "unknown", exactRunLink: true}
 	if runID == "" {
 		result.Status = "queued"
 	}
@@ -258,9 +262,12 @@ func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, ca
 		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
 	}
 	if r.Status == "failed" {
-		if r.taskRestart != "" {
+		switch {
+		case r.workspaceRestart:
+			_, _ = fmt.Fprintf(progress, "Run again in the workspace: superplane automations run %s --workspace %s\n", canvasID, workspaceKey)
+		case r.taskRestart != "":
 			_, _ = fmt.Fprintf(progress, "Run again for the task: superplane automations run %s --workspace %s --task %s\n", canvasID, workspaceKey, r.taskRestart)
-		} else {
+		default:
 			_, _ = fmt.Fprintf(progress, "Retry: superplane runs retry %s --workspace %s\n", r.RunID, workspaceKey)
 		}
 	}
@@ -355,6 +362,9 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 			if r.RunID == "" {
 				r.RunID = run.GetId()
 				r.Link = workspaces.StageRunLink(workspaceLink, r.RunID)
+				if r.exactRunLink {
+					r.Link = workspaces.ExactStageRunLink(workspaceLink, r.RunID)
+				}
 				_ = r.writeReceipt(progress)
 			}
 			r.update(stage, workspaceLink, progress, seenTasks, seenStates)
