@@ -64,8 +64,10 @@ export interface FactorySettingsNavItem {
   permission?: { resource: string; action: string };
 }
 
+export type FactorySettingsNavGroupId = FactorySettingsScope | "subscriptions";
+
 export interface FactorySettingsNavGroup {
-  id: FactorySettingsScope;
+  id: FactorySettingsNavGroupId;
   label: string;
   items: FactorySettingsNavItem[];
 }
@@ -102,8 +104,8 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "token",
           "access",
           "github",
-          "sign in methods",
-          "personal tokens",
+          "login methods",
+          "api tokens",
           "cli",
           "api",
         ],
@@ -130,6 +132,12 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "selected workspaces",
         ],
       },
+    ],
+  },
+  {
+    id: "subscriptions",
+    label: "Subscriptions",
+    items: [
       {
         id: "account-codex-usage",
         label: "Codex",
@@ -148,7 +156,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
       },
       {
         id: "account-cursor",
-        label: "Cursor",
+        label: "Grok Build",
         Icon: CursorSettingsIcon,
         scope: "account",
         section: "cursor",
@@ -216,6 +224,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "superplane mcp",
           "mcp server",
           "mcp client",
+          "grok build",
           "cursor",
           "claude code",
           "vscode",

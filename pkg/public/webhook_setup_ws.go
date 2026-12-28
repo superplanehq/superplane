@@ -34,7 +34,7 @@ func (s *Server) handleWebhookSetupWebSocket(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		client := s.wsHub.NewClient(conn, ws.WebhookSetupTopic(user.OrganizationID))
-		<-client.Done
+		s.waitForSession(r, conn, client)
 		return
 	}
 	http.Error(w, "Forbidden", http.StatusForbidden)

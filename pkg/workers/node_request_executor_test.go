@@ -27,6 +27,39 @@ import (
 	"gorm.io/datatypes"
 )
 
+func Test__NodeRequestExecutor_ReschedulesDelayedTriggerHook(t *testing.T) {
+	reset := time.Now().Add(time.Minute).Truncate(time.Second)
+	name := "delayed_" + uuid.NewString()
+	registry.RegisterTrigger(name, impl.NewDummyTrigger(impl.DummyTriggerOptions{
+		Name:  name,
+		Hooks: []core.Hook{{Name: "retry", Type: core.HookTypeInternal}},
+		HandleHookFunc: func(core.TriggerHookContext) (map[string]any, error) {
+			return nil, &core.RetryTriggerHook{RunAt: reset}
+		},
+	}))
+	r := support.Setup(t)
+	defer r.Close()
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "trigger", Type: models.NodeTypeTrigger,
+		Ref: datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: name}}),
+	}}, nil)
+	db := database.DB(t.Context())
+	request := models.CanvasNodeRequest{
+		ID: uuid.New(), WorkflowID: canvas.ID, NodeID: "trigger",
+		State: models.NodeExecutionRequestStatePending, Type: models.NodeRequestTypeInvokeAction,
+		Spec: datatypes.NewJSONType(models.NodeExecutionRequestSpec{
+			InvokeAction: &models.InvokeAction{ActionName: "retry"},
+		}),
+	}
+	require.NoError(t, db.Create(&request).Error)
+	executor := NewNodeRequestExecutor(r.Encryptor, r.Registry, "", r.AuthService)
+	require.NoError(t, executor.Execute(request))
+	saved, err := models.FindCanvasNodeRequest(db, request.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.NodeExecutionRequestStatePending, saved.State)
+	require.True(t, saved.RunAt.Equal(reset))
+}
+
 func Test__NodeRequestExecutor_PreservesNewerActionDeadline(t *testing.T) {
 	for _, webhookDelay := range []time.Duration{time.Second, 10 * time.Minute} {
 		t.Run(webhookDelay.String(), func(t *testing.T) {

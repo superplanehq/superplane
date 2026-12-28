@@ -105,7 +105,7 @@ export default function InviteLinkAccept() {
               <p>{errorMessage || "Ask an organization admin for a new invitation."}</p>
               {canSignOut && (
                 <Button type="button" variant="outline" className="mt-4" onClick={() => submitSignOut(pathname)}>
-                  Sign out
+                  Log out
                 </Button>
               )}
             </AlertDescription>
@@ -171,7 +171,7 @@ async function invitationRejection(response: Response): Promise<{ message: strin
       const invitedEmail = isRecord(info.metadata) ? info.metadata.invited_email : undefined;
       if (typeof invitedEmail === "string" && invitedEmail) {
         return {
-          message: `This invitation is for ${invitedEmail}. Sign out, then sign in with the invited email address.`,
+          message: `This invitation is for ${invitedEmail}. Log out, then log in with the invited email address.`,
           canSignOut: true,
         };
       }

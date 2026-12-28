@@ -24,6 +24,7 @@ type SetPullRequestReviewCheck struct{}
 
 type reviewCheckConfiguration struct {
 	CheckRun                   bool               `json:"checkRun,omitempty" mapstructure:"-"`
+	FollowStep                 string             `json:"followStep,omitempty" mapstructure:"followStep"`
 	ActivationNodeID           string             `json:"activationNodeId,omitempty" mapstructure:"activationNodeId"`
 	Enabled                    *bool              `json:"enabled,omitempty" mapstructure:"enabled"`
 	Repository                 string             `json:"repository" mapstructure:"repository"`
@@ -338,6 +339,9 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 	if status == "superseded" {
 		return emitReviewCheck(ctx.ExecutionState, status, nil, &reviewCheckState{Configuration: config})
 	}
+	if config.followsFeedbackStep() {
+		return emitReviewCheck(ctx.ExecutionState, "registered", nil, &reviewCheckState{Configuration: config})
+	}
 	if config.Phase == "pending_selection" {
 		return emitReviewCheck(ctx.ExecutionState, "registered", nil, nil)
 	}
@@ -431,7 +435,7 @@ func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
 	if err != nil {
 		return c, err
 	}
-	if c.State != "" || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
+	if c.State != "" || c.followsFeedbackStep() || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
 		return c, fmt.Errorf("invalid review check phase")
 	}
 	if c.Phase == "required_reviewers" {
@@ -450,7 +454,10 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 	if err := mapstructure.Decode(raw, &c); err != nil {
 		return c, err
 	}
-	c.Repository, c.Context, c.AssessedSHA = strings.TrimSpace(c.Repository), strings.ToLower(strings.TrimSpace(c.Context)), strings.TrimSpace(c.AssessedSHA)
+	c.Repository, c.Context, c.AssessedSHA = strings.TrimSpace(c.Repository), strings.TrimSpace(c.Context), strings.TrimSpace(c.AssessedSHA)
+	if !c.followsFeedbackStep() {
+		c.Context = strings.ToLower(c.Context)
+	}
 	number, err := parsePullNumber(c.PullNumber)
 	if err != nil {
 		return c, err
@@ -462,14 +469,14 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 	if c.ActivationGeneration < 1 {
 		return c, fmt.Errorf("activation generation must be positive")
 	}
-	if c.Repository == "" || c.Context == "" || c.AssessedSHA == "" || strings.TrimSpace(c.Reason) == "" {
+	if c.Repository == "" || c.Context == "" || (c.AssessedSHA == "" && !c.followsFeedbackStep()) || strings.TrimSpace(c.Reason) == "" {
 		return c, fmt.Errorf("repository, assessed SHA, context, and reason are required")
 	}
 	return c, nil
 }
 func (c reviewCheckConfiguration) key() string {
 	number, _ := parsePullNumber(c.PullNumber)
-	return fmt.Sprintf("%s%s/%d/%s", reviewCheckPrefix, strings.ToLower(c.Repository), number, c.Context)
+	return fmt.Sprintf("%s%s/%d/%s", reviewCheckPrefix, strings.ToLower(c.Repository), number, strings.ToLower(c.Context))
 }
 func optionalPublicationID(raw string) (uuid.UUID, error) {
 	if raw == "" {

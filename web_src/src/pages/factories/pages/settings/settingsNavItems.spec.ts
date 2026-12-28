@@ -62,13 +62,18 @@ describe("factorySettingsRouteFromPathname", () => {
 
 describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
   it("contains only the approved settings in display order", () => {
-    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual(["Account", "Workspace", "Organization"]);
+    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual([
+      "Account",
+      "Subscriptions",
+      "Workspace",
+      "Organization",
+    ]);
     expect(FACTORY_SETTINGS_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.label))).toEqual([
       "Account",
       "Notifications",
       "Codex",
       "Claude Code",
-      "Cursor",
+      "Grok Build",
       "General",
       "Models",
       "MCP Server",
@@ -85,6 +90,22 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Billing",
       "Spending",
     ]);
+  });
+});
+
+describe("Subscriptions group", () => {
+  it("sits below Account and keeps the provider URLs", () => {
+    expect(FACTORY_SETTINGS_NAV_GROUPS.map((group) => group.id).slice(0, 2)).toEqual(["account", "subscriptions"]);
+    const subscriptions = FACTORY_SETTINGS_NAV_GROUPS.find((group) => group.id === "subscriptions");
+    expect(subscriptions?.items.map((item) => `${item.scope}/${item.section}`)).toEqual([
+      "account/codex-usage",
+      "account/claude-code",
+      "account/cursor",
+    ]);
+    expect(factorySettingsRouteFromPathname("/org/workspaces/RF/settings/account/codex-usage")?.id).toBe(
+      "account-codex-usage",
+    );
+    expect(factorySettingsRouteFromPathname("/org/workspaces/RF/settings/account/cursor")?.id).toBe("account-cursor");
   });
 });
 
@@ -157,7 +178,7 @@ describe("filterFactorySettingsNavGroupsByPermission", () => {
       (resource, action) => resource === "org" && action === "read",
       false,
     );
-    expect(filtered.map((group) => group.id)).toEqual(["account", "workspace", "organization"]);
+    expect(filtered.map((group) => group.id)).toEqual(["account", "subscriptions", "workspace", "organization"]);
     expect(filtered.find((group) => group.id === "workspace")?.items.map((item) => item.id)).toEqual([
       "workspace-usage",
     ]);

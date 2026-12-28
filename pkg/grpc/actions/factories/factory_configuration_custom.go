@@ -19,7 +19,7 @@ import (
 func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (result string, resultErr error) {
 	defer func() {
 		if resultErr == nil {
-			result, resultErr = automations.NormalizeModelSelection(result)
+			result, resultErr = automations.NormalizeModelSelection(result, factory.SubscriptionProvider())
 		}
 	}()
 	var document *automationspec.Document
@@ -174,6 +174,12 @@ func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps Int
 	}, actor, id, automations.Artifact{}, document, desired.resolvedInputs)
 	if err != nil {
 		return nil, err
+	}
+	if desired.displayKey != nil {
+		canvas := &models.Canvas{ID: id}
+		if err := canvas.SetDisplayColumn(tx, *desired.displayKey); err != nil {
+			return nil, err
+		}
 	}
 	if err := saveFactoryConfigurationOwnership(tx, target, stage, desired, id); err != nil {
 		return nil, err

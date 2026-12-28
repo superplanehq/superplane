@@ -23,7 +23,12 @@ func VerifyCheckRunPermissions(ctx context.Context, integration core.Integration
 	if err != nil {
 		return fmt.Errorf("create GitHub client: %w", err)
 	}
-	transport, ok := client.underlying.Client().Transport.(*ghinstallation.Transport)
+	return client.VerifyCheckRunPermissions(ctx)
+}
+
+// VerifyCheckRunPermissions checks the installation used by this client.
+func (c *Client) VerifyCheckRunPermissions(ctx context.Context) error {
+	transport, ok := c.underlying.Client().Transport.(*ghinstallation.Transport)
 	if !ok {
 		return ErrCheckRunAppRequired
 	}

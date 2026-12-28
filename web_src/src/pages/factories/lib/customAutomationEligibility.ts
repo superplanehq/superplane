@@ -16,12 +16,7 @@ export function eligibleTaskAutomations(automations: readonly ManualCustomAutoma
     if (column.startsWith("custom-")) {
       return canStartRequiredAutomation(dispatch, automation.id, column);
     }
-    if (column === "implement") {
-      const executions = dispatch.stepExecutions ?? [];
-      const current =
-        dispatch.queueItem ?? executions.filter(executionIsActive).at(-1) ?? furthestExecution(executions);
-      return !inVerify && Boolean(current && (current.stepIndex ?? 0) === 0);
-    }
+    if (column === "implement") return canStartImplementAutomation(dispatch, inVerify);
     return inVerify && Boolean(task.pullRequests?.some((pullRequest) => pullRequest.state === "STATE_OPEN"));
   });
 }
@@ -42,6 +37,12 @@ function canStartRequiredAutomation(dispatch: FactoriesWorkOrderLineDispatch, ap
     !latest ||
     (latest.state === "STATE_FINISHED" && (latest.result === "RESULT_FAILED" || latest.result === "RESULT_CANCELLED"))
   );
+}
+
+function canStartImplementAutomation(dispatch: FactoriesWorkOrderLineDispatch, inVerify: boolean) {
+  const executions = dispatch.stepExecutions ?? [];
+  const current = dispatch.queueItem ?? executions.filter(executionIsActive).at(-1) ?? furthestExecution(executions);
+  return !inVerify && Boolean(current && (current.stepIndex ?? 0) === 0);
 }
 
 function executionIsActive(execution: FactoriesWorkOrderExecution) {

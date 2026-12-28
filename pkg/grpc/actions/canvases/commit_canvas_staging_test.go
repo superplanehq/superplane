@@ -14,6 +14,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 )
 
 func Test__CommitCanvasStaging__AppliesStagedCanvas(t *testing.T) {
@@ -48,6 +49,51 @@ func Test__CommitCanvasStaging__AppliesStagedCanvas(t *testing.T) {
 	hasStaging, err := models.HasStagedFilesForUser(database.DB(ctx), canvas.ID, r.User)
 	require.NoError(t, err)
 	assert.False(t, hasStaging)
+}
+
+func TestCommitCanvasStagingPreservesCursorNodeAfterProviderChange(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription := true
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
+		{
+			NodeID: "agent", Name: "Grok Build", Type: models.NodeTypeComponent,
+			Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}}),
+			Configuration: datatypes.NewJSONType(map[string]any{
+				"machineType": "e1-large-amd64",
+				"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+				"model":       "claude-opus-4.6",
+				"steps":       []any{map[string]any{"type": "prompt", "name": "Read", "prompt": "Read the input."}},
+			}),
+		},
+		{
+			NodeID: "other", Name: "Original step", Type: models.NodeTypeComponent,
+			Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "noop"}}),
+		},
+	}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	baseline, err := ReadRepositorySpecFile(ctx, canvas, version, CanvasYAMLRepositoryPath)
+	require.NoError(t, err)
+	staged := strings.Replace(baseline, "Original step", "Renamed step", 1)
+	_, err = PutCanvasStaging(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(staged)},
+	})
+	require.NoError(t, err)
+
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Rename step", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	other, err := models.FindCanvasNode(db, canvas.ID, "other")
+	require.NoError(t, err)
+	require.Equal(t, "Renamed step", other.Name)
+	agent, err := models.FindCanvasNode(db, canvas.ID, "agent")
+	require.NoError(t, err)
+	require.Equal(t, models.CanvasNodeStateReady, agent.State)
 }
 
 func TestCommitCanvasStagingRejectsPublishedAutomationSource(t *testing.T) {

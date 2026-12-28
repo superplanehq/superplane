@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,10 @@ func NewClient(ctx context.Context, integration core.IntegrationContext, transpo
 	return &Client{botToken: string(token), http: transport, ctx: ctx}, nil
 }
 
-type APIError struct{ StatusCode int }
+type APIError struct {
+	StatusCode int
+	code       string
+}
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("Slack rejected the request (status %d)", e.StatusCode)
@@ -85,7 +89,7 @@ func decodeAPIResponse(response []byte, output any) error {
 		return fmt.Errorf("Slack returned an invalid response")
 	}
 	if !envelope.OK {
-		return &APIError{slackErrorStatus(envelope.Error)}
+		return &APIError{StatusCode: slackErrorStatus(envelope.Error), code: envelope.Error}
 	}
 	if output != nil && json.Unmarshal(response, output) != nil {
 		return fmt.Errorf("Slack returned an invalid result")
@@ -117,7 +121,7 @@ func (c *Client) request(method, address string, body io.Reader, contentType, to
 		if status < 400 || status >= 500 {
 			status = http.StatusBadGateway
 		}
-		return nil, &APIError{status}
+		return nil, &APIError{StatusCode: status}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(data) > maxResponseBytes {
@@ -142,8 +146,9 @@ func (c *Client) AuthTest() (*AuthTestResponse, error) {
 }
 
 type ChannelInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	IsMember bool   `json:"is_member"`
 }
 
 type responseMetadata struct {
@@ -157,8 +162,19 @@ func (c *Client) GetChannelInfo(channel string) (*ChannelInfo, error) {
 }
 
 func (c *Client) ListChannels() ([]ChannelInfo, error) {
+	return c.listChannels(url.Values{})
+}
+
+func (c *Client) ListJoinedChannels() ([]ChannelInfo, error) {
+	channels, err := c.listChannels(url.Values{
+		"types": {"public_channel,private_channel"}, "exclude_archived": {"true"},
+	})
+	return slices.DeleteFunc(channels, func(channel ChannelInfo) bool { return !channel.IsMember }), err
+}
+
+func (c *Client) listChannels(query url.Values) ([]ChannelInfo, error) {
 	var channels []ChannelInfo
-	query := url.Values{"limit": {"200"}}
+	query.Set("limit", "200")
 	seen := map[string]bool{}
 	for range 50 {
 		var page struct {

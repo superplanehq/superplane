@@ -50,7 +50,6 @@ export function buildOptimisticDispatchedOrder(
   return {
     ...order,
     state: "STATE_OPEN",
-    updatedAt: now,
     lineDispatches: [...(order.lineDispatches ?? []), dispatch],
   };
 }

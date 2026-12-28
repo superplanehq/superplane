@@ -17,7 +17,7 @@ export function githubOwnerFromConnections(
 }
 
 export function shouldNameOrganizationFromGitHub(factory: FactoriesFactory | null): boolean {
-  return factory?.onboarding?.initial === true;
+  return factory?.onboarding?.initial === true && !factory.onboarding.preserveOrganizationIdentity;
 }
 
 export function randomOrganizationSuffix(): string {

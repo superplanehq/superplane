@@ -94,8 +94,10 @@ type FactoryWorkOrder struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 
-	CreatedBy *User                      `gorm:"foreignKey:CreatedByID"`
-	Assignees []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
+	CreatedBy      *User                      `gorm:"foreignKey:CreatedByID"`
+	LabelsRevision int64                      `gorm:"->"`
+	Labels         []FactoryTaskLabel         `gorm:"-"`
+	Assignees      []FactoryWorkOrderAssignee `gorm:"foreignKey:WorkOrderID"`
 }
 
 func (FactoryWorkOrder) TableName() string {
@@ -183,6 +185,19 @@ func (o *FactoryWorkOrder) SetRefinementModel(tx *gorm.DB, model string) error {
 	}
 	var selected *string
 	if model != "" {
+		provider, err := o.SubscriptionProvider(tx)
+		if err != nil {
+			return err
+		}
+		if provider == SubscriptionProviderCursor {
+			owner, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
+			if err != nil {
+				return err
+			}
+			if _, err := ResolveFactorySubscriptionModel(tx, provider, o.OrganizationID, o.FactoryID, owner, model); err != nil {
+				return err
+			}
+		}
 		selected = &model
 	}
 	if err := tx.Model(o).Omit(clause.Associations).Update("refinement_model", selected).Error; err != nil {
@@ -240,6 +255,9 @@ func FindUnscopedWorkOrder(db *gorm.DB, id uuid.UUID) (*FactoryWorkOrder, error)
 	var order FactoryWorkOrder
 	err := db.Where("id = ?", id).First(&order).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := loadTaskLabels(db, &order); err != nil {
 		return nil, err
 	}
 	return &order, nil
@@ -464,6 +482,7 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 		}
 
 		run, app := update.Run, update.App
+		var runAttributed *bool
 		if fromState == FactoryWorkOrderStateDraft && toState == FactoryWorkOrderStateOpen && o.SourceRunID != nil {
 			// Snapshot the originating canvas run so downstream consumers can
 			// trace back to the trigger without needing to load the order.
@@ -478,17 +497,20 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 			if app == nil {
 				app = sourceApp
 			}
+			explicit := update.Run != nil
+			runAttributed = &explicit
 		}
 
 		return o.RecordStatusUpdated(tx, statusUpdatedRecord{
-			Actor:      update.Actor,
-			Automation: update.Automation,
-			Run:        run,
-			App:        app,
-			FromState:  fromState,
-			ToState:    toState,
-			FromResult: fromResult,
-			ToResult:   nextResult,
+			Actor:         update.Actor,
+			Automation:    update.Automation,
+			Run:           run,
+			RunAttributed: runAttributed,
+			App:           app,
+			FromState:     fromState,
+			ToState:       toState,
+			FromResult:    fromResult,
+			ToResult:      nextResult,
 		})
 	})
 	if err != nil {
@@ -622,11 +644,15 @@ func (o *FactoryWorkOrder) ClearAutoStart(tx *gorm.DB) (bool, error) {
 
 func (o *FactoryWorkOrder) LockForUpdate(tx *gorm.DB) error {
 	var locked FactoryWorkOrder
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", o.ID).
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", o.ID).
 		First(&locked).
 		Error
 	if err != nil {
+		return err
+	}
+	if o.Labels == nil {
+		locked.LabelsRevision = 0
+	} else if err := loadTaskLabels(tx, &locked); err != nil {
 		return err
 	}
 	*o = locked
@@ -702,6 +728,10 @@ func (o *FactoryWorkOrder) ReplaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID
 }
 
 func (o *FactoryWorkOrder) replaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID) error {
+	// Credential admission locks the work order before reading its assignees.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&FactoryWorkOrder{}, "id = ?", o.ID).Error; err != nil {
+		return err
+	}
 	if err := tx.Where("work_order_id = ?", o.ID).Delete(&FactoryWorkOrderAssignee{}).Error; err != nil {
 		return err
 	}
@@ -738,8 +768,17 @@ func (o *FactoryWorkOrder) ListAssignees(tx *gorm.DB) ([]FactoryWorkOrderAssigne
 	return assignees, nil
 }
 
+func (o *FactoryWorkOrder) visibleEvents(tx *gorm.DB) *gorm.DB {
+	query := tx.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ?", o.ID)
+	// Exclude label events before the page limit and count when labels are unavailable.
+	if o.Labels == nil {
+		return query.Where("type <> ?", factory.EventTypeOrderLabelsUpdated)
+	}
+	return query
+}
+
 func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time) ([]FactoryWorkOrderEvent, error) {
-	query := tx.Where("work_order_id = ?", o.ID)
+	query := o.visibleEvents(tx)
 
 	if limit > 0 {
 		query = query.Limit(limit)
@@ -765,11 +804,7 @@ func (o *FactoryWorkOrder) ListEvents(tx *gorm.DB, limit int, before *time.Time)
 func (o *FactoryWorkOrder) CountEvents(tx *gorm.DB) (int64, error) {
 	var count int64
 
-	err := tx.
-		Model(&FactoryWorkOrderEvent{}).
-		Where("work_order_id = ?", o.ID).
-		Count(&count).
-		Error
+	err := o.visibleEvents(tx).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
@@ -802,26 +837,28 @@ func (o *FactoryWorkOrder) Ref() *factory.WorkOrderRef {
 // `order.status.updated`. Keeps RecordStatusUpdated's signature small so
 // callers (UpdateStatus, CreateWorkOrder) read cleanly at the call site.
 type statusUpdatedRecord struct {
-	Actor      *uuid.UUID
-	Automation *factory.AutomationRef
-	Run        *factory.RunRef
-	App        *factory.AppRef
-	FromState  string
-	ToState    string
-	FromResult string
-	ToResult   string
+	Actor         *uuid.UUID
+	Automation    *factory.AutomationRef
+	Run           *factory.RunRef
+	RunAttributed *bool
+	App           *factory.AppRef
+	FromState     string
+	ToState       string
+	FromResult    string
+	ToResult      string
 }
 
 func (o *FactoryWorkOrder) RecordStatusUpdated(tx *gorm.DB, r statusUpdatedRecord) error {
 	data := factory.WorkOrderStatusUpdated{
-		Order:      o.Ref(),
-		Automation: r.Automation,
-		Run:        r.Run,
-		App:        r.App,
-		FromState:  r.FromState,
-		ToState:    r.ToState,
-		FromResult: r.FromResult,
-		ToResult:   r.ToResult,
+		Order:         o.Ref(),
+		Automation:    r.Automation,
+		Run:           r.Run,
+		RunAttributed: r.RunAttributed,
+		App:           r.App,
+		FromState:     r.FromState,
+		ToState:       r.ToState,
+		FromResult:    r.FromResult,
+		ToResult:      r.ToResult,
 	}
 	if r.Actor != nil {
 		data.User = &factory.UserRef{ID: *r.Actor}
@@ -958,20 +995,25 @@ func (o *FactoryWorkOrder) updateAssigneesWithStart(tx *gorm.DB, assigneeIDs []u
 }
 
 func (o *FactoryWorkOrder) recordEvent(tx *gorm.DB, eventType string, payload any) error {
-	jsonData, err := json.Marshal(payload)
+	event, err := newWorkOrderEvent(o.ID, eventType, payload)
 	if err != nil {
 		return err
 	}
+	return tx.Create(event).Error
+}
 
-	event := &FactoryWorkOrderEvent{
+func newWorkOrderEvent(orderID uuid.UUID, eventType string, payload any) (*FactoryWorkOrderEvent, error) {
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &FactoryWorkOrderEvent{
 		ID:          uuid.New(),
-		WorkOrderID: o.ID,
+		WorkOrderID: orderID,
 		Type:        eventType,
 		Data:        datatypes.JSON(jsonData),
 		CreatedAt:   time.Now(),
-	}
-
-	return tx.Create(event).Error
+	}, nil
 }
 
 // IsValidWorkOrderCommentAuthorKind reports whether the given author kind is

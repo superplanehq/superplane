@@ -2,6 +2,8 @@
 package fleetapi
 
 import (
+	"errors"
+
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	sdk "github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -81,6 +83,14 @@ func (c *Client) CreateFleet(body sdk.RunnersCreateFleetRequest) (*sdk.RunnersCr
 		return nil, err
 	}
 	return &sdk.RunnersCreateFleetResponse{Fleet: fleetPresentation(out.Fleet)}, nil
+}
+
+func (c *Client) DeleteFleet(id string) (map[string]any, error) {
+	if c.installation {
+		return nil, errors.New("only organization fleets can be deleted")
+	}
+	out, _, err := c.ctx.API.OrganizationsAPI.OrganizationsDeleteRunnerFleet(c.ctx.Context, c.organizationID, id).Execute()
+	return out, err
 }
 
 func (c *Client) UpdateFleet(id string, body sdk.RunnersUpdateFleetBody) (*sdk.RunnersUpdateFleetResponse, error) {

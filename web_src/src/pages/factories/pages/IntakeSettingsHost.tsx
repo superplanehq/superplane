@@ -16,6 +16,7 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import type { ConfiguredLineIntakeSource } from "./lineIntakeModel";
+import { slackBindingResource } from "./slackIntakeScope";
 import { useIntakeAutomationCanvas } from "./useIntakeAutomationCanvas";
 
 interface IntakeSettingsHostProps {
@@ -62,13 +63,12 @@ function SourceIntakeSettings({
     automationRefetch: automation.refetch,
     onClose,
   });
-  // An empty integration id keeps the query idle, so we never ask for labels
-  // without knowing the repository they belong to.
+  const labelQuery = repositoryLabelQueryArgs(repository, vcsIntegrationId, canReadIntegrations);
   const repositoryLabels = useIntegrationResources(
     organizationId,
-    repository && canReadIntegrations ? (vcsIntegrationId ?? "") : "",
+    labelQuery.integrationId,
     "label",
-    repository ? { repository } : undefined,
+    labelQuery.filter,
   );
   const labelOptions = useMemo(
     () => (repositoryLabels.data ?? []).map((resource) => resource.name ?? "").filter((name) => name.length > 0),
@@ -91,7 +91,9 @@ function SourceIntakeSettings({
       canEdit={canEdit}
       accessLoading={permissionsLoading}
       paused={actions.paused}
-      onPausedChange={intake.source.id === "github-issues" ? actions.changePaused : undefined}
+      onPausedChange={
+        intake.source.id === "github-issues" || intake.source.id === "slack-mentions" ? actions.changePaused : undefined
+      }
       sourceId={intake.source.id}
       organizationId={organizationId}
       factoryId={factoryId}
@@ -139,6 +141,18 @@ function intakeSettingsAccess(canAct: (resource: string, action: string) => bool
   };
 }
 
+function repositoryLabelQueryArgs(
+  repository: string | undefined,
+  vcsIntegrationId: string | undefined,
+  canReadIntegrations: boolean,
+) {
+  return {
+    // An empty integration ID keeps the query idle.
+    integrationId: repository && canReadIntegrations ? (vcsIntegrationId ?? "") : "",
+    filter: repository ? { repository } : undefined,
+  };
+}
+
 function useIntakeSettingsActions({
   intake,
   updateIntake,
@@ -179,6 +193,7 @@ function useIntakeSettingsActions({
         settings: intakeSettingsToApi(normalized, intake.source.id),
         ...datadogServiceRebind(intake, next),
         ...webhookRebind(intake, next),
+        ...slackRebind(intake, next),
         ...linearProjectRebind(intake, next),
         ...sentryProjectRebind(intake, next),
       });
@@ -222,6 +237,18 @@ function datadogServiceRebind(
     return {};
   }
   return { integrationId: intake.integrationId, resourceId: service };
+}
+
+function slackRebind(
+  intake: ConfiguredLineIntakeSource,
+  next: IntakeSourceSettings,
+): { integrationId?: string; resourceId?: string } {
+  if (intake.source.id !== "slack-mentions") return {};
+  const { integrationId } = next.slackBinding;
+  const resourceId = slackBindingResource(next.slackBinding);
+  if (integrationId === intake.integrationId && resourceId === slackBindingResource(intake.settings.slackBinding))
+    return {};
+  return { integrationId, resourceId };
 }
 
 function webhookRebind(intake: ConfiguredLineIntakeSource, next: IntakeSourceSettings): { resourceId?: string } {

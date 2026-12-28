@@ -15,13 +15,14 @@ export function useByokRunnerModelDefault(args: {
   current: string;
 }): string | undefined {
   const canvasScope = useCanvasFactoryScope(args.organizationId);
-  const { factoryId, waitingForCanvas } = preferredFactoryScope(args.factoryId, canvasScope);
+  const { factoryId, waitingForCanvas, canvasLookupFailed } = preferredFactoryScope(args.factoryId, canvasScope);
+  const scopeUnavailable = waitingForCanvas || canvasLookupFailed;
   const query = useSelectableLLMModels(args.organizationId, {
     factoryId,
     sources: [SELECTABLE_LLM_SOURCE_BYOK],
-    enabled: args.enabled && Boolean(args.organizationId) && !waitingForCanvas,
+    enabled: args.enabled && Boolean(args.organizationId) && !scopeUnavailable,
   });
-  if (!args.enabled || waitingForCanvas || query.isLoading || query.isError) {
+  if (!args.enabled || scopeUnavailable || query.isLoading || query.isError) {
     return undefined;
   }
   const modelIds = selectableLLMModelsForProvider(query.data ?? [], args.provider).map((model) => model.model.id);

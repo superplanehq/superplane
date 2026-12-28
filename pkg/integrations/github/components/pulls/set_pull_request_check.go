@@ -55,7 +55,7 @@ func (*SetPullRequestCheck) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
-	if config.Phase != "" || !slices.Contains([]string{"pending", "success", "failure", "error"}, config.State) {
+	if config.Phase != "" || config.followsFeedbackStep() || !slices.Contains([]string{"pending", "success", "failure", "error"}, config.State) {
 		return fmt.Errorf("state must be pending, success, failure, or error")
 	}
 	return executePullRequestCheck(ctx, config)

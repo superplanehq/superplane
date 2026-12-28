@@ -1,9 +1,25 @@
 package common
 
 import (
+	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/google/go-github/v84/github"
 )
+
+// MaxAppWebhookBodyBytes is the raw body limit for GitHub App webhooks (25 MiB).
+const MaxAppWebhookBodyBytes = 25 << 20
+
+// ValidateAppWebhookPayload limits how much of the raw body the signature validator can read.
+func ValidateAppWebhookPayload(w http.ResponseWriter, r *http.Request, secret string, maxBodyBytes int64) ([]byte, error) {
+	if r.ContentLength > maxBodyBytes {
+		return nil, &http.MaxBytesError{Limit: maxBodyBytes}
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	return github.ValidatePayload(r, []byte(secret))
+}
 
 type WebhookConfiguration struct {
 	Type           string   `json:"type,omitempty" mapstructure:"type"`

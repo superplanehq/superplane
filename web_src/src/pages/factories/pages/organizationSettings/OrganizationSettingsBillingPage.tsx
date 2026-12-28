@@ -32,8 +32,16 @@ export function OrganizationSettingsBillingPage() {
   useReportPageReady(!model.isLoading, { failed: Boolean(model.error) });
 
   if (!billingProductEnabled) {
-    return <Navigate to={factorySettingsSectionPath(organizationId, factoryKey, "organization", "general")} replace />;
+    const settingsPath = factoryKey
+      ? factorySettingsSectionPath(organizationId, factoryKey, "organization", "general")
+      : `/${organizationId}/settings`;
+    return <Navigate to={settingsPath} replace />;
   }
+
+  const returnPath =
+    organizationId && factoryKey
+      ? factorySettingsSectionPath(organizationId, factoryKey, "organization", "billing")
+      : undefined;
 
   return (
     <FactorySettingsPageFrame title="Billing">
@@ -76,7 +84,7 @@ export function OrganizationSettingsBillingPage() {
               currentPeriodEnd={model.currentPeriodEnd}
               trialEndsAt={model.trialEndsAt}
               welcomeCreditExpiresAt={model.welcomeCreditExpiresAt}
-              onAddCredit={model.billing.startCheckout}
+              onAddCredit={(input) => model.billing.startCheckout(returnPath ? { ...input, returnPath } : input)}
               onCancelSubscription={model.onCancelSubscription}
               onKeepSubscription={model.onKeepSubscription}
               onManageInvoices={model.billing.openInvoices}

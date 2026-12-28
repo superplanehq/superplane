@@ -198,6 +198,44 @@ func PublicationAttemptEnded(tx *gorm.DB, organizationID, rootEventID uuid.UUID)
 	return ended, err
 }
 
+func PublicationAttemptStepResult(tx *gorm.DB, organizationID, rootEventID uuid.UUID, nodeID string) (core.PublicationStepResult, error) {
+	result := core.PublicationStepResult{}
+	run, ended, err := findPublicationAttemptRun(tx, organizationID, rootEventID)
+	if err != nil || run == nil {
+		if ended {
+			result.Result = core.RunResultFailed
+		}
+		return result, err
+	}
+	if run.State == CanvasRunStateCancelling || run.Result == CanvasRunResultCancelled {
+		result.Result = core.RunResultCancelled
+		return result, nil
+	}
+	var execution CanvasNodeExecution
+	err = tx.Where("run_id = ? AND root_event_id = ? AND node_id = ?", run.ID, rootEventID, nodeID).
+		Order("created_at DESC, id DESC").First(&execution).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && execution.State != CanvasNodeExecutionStateFinished {
+		if ended {
+			result.Result = core.RunResultFailed
+		}
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	result.Result, result.Message = execution.Result, execution.ResultMessage
+	if execution.Result != CanvasNodeExecutionResultPassed {
+		return result, nil
+	}
+	var event CanvasEvent
+	err = tx.Where("execution_id = ?", execution.ID).Order("created_at DESC, id DESC").First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, nil
+	}
+	result.Channel, result.Output = event.Channel, event.Data.Data()
+	return result, err
+}
+
 func findPublicationAttemptRun(tx *gorm.DB, organizationID, rootEventID uuid.UUID) (*CanvasRun, bool, error) {
 	var run CanvasRun
 	err := tx.Joins("JOIN workflow_events ON workflow_events.run_id = workflow_runs.id").

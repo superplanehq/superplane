@@ -49,6 +49,7 @@ function renderHost(
                   available: true,
                   required: !active,
                   requiresAdmin: false,
+                  subscriptionNeedsRecovery: false,
                   ready: true,
                   failed: false,
                   planActive: active,

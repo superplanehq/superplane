@@ -20,6 +20,7 @@ const (
 	FactoryIntakeSourceDatadog            = "datadog"
 	FactoryIntakeSourceLinearIssues       = "linear-issues"
 	FactoryIntakeSourceWebhook            = "webhook"
+	FactoryIntakeSourceSlackMentions      = "slack-mentions"
 
 	FactoryIntakeInitialImportStatusUnspecified = "unspecified"
 	FactoryIntakeInitialImportStatusPending     = "pending"
@@ -46,6 +47,7 @@ var factoryIntakeSources = []string{
 	FactoryIntakeSourceDatadog,
 	FactoryIntakeSourceLinearIssues,
 	FactoryIntakeSourceWebhook,
+	FactoryIntakeSourceSlackMentions,
 }
 
 // FactoryIntake declares that a factory canvas listens to an external source,

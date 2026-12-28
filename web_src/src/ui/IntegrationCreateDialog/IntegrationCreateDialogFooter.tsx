@@ -1,44 +1,44 @@
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { DialogFooter } from "@/components/ui/dialog";
-import { ExternalLink } from "lucide-react";
-
-import type { OrganizationsBrowserAction } from "@/api-client";
+import { cn } from "@/lib/utils";
+import type { IntegrationCreateDialogProps } from ".";
 
 interface IntegrationCreateDialogFooterProps {
+  appearance: NonNullable<IntegrationCreateDialogProps["appearance"]>;
+  openProviderName?: string;
   pendingWebhookSetup: { id: string; webhookUrl: string; config: Record<string, unknown> } | null;
-  createIntegrationBrowserAction: OrganizationsBrowserAction | undefined;
-  browserActionCompleted: boolean;
+  hasBrowserAction: boolean;
+  canSaveBrowserAction: boolean;
   mutationPending: boolean;
   isCreatePending: boolean;
   canSubmit: boolean;
   onCompleteWebhookSetup: () => Promise<void>;
-  onBrowserActionContinue: () => void;
   onBrowserActionConfigSave: () => Promise<void>;
-  onFinishBrowserActionSetup: () => Promise<void>;
   onSubmit: () => Promise<void>;
   onClose: () => void;
 }
 
 export function IntegrationCreateDialogFooter({
+  appearance,
+  openProviderName,
   pendingWebhookSetup,
-  createIntegrationBrowserAction,
-  browserActionCompleted,
+  hasBrowserAction,
+  canSaveBrowserAction,
   mutationPending,
   isCreatePending,
   canSubmit,
   onCompleteWebhookSetup,
-  onBrowserActionContinue,
   onBrowserActionConfigSave,
-  onFinishBrowserActionSetup,
   onSubmit,
   onClose,
 }: IntegrationCreateDialogFooterProps) {
+  const footerClass = cn("mt-6 gap-2 sm:justify-start", appearance === "factories" && "sm:gap-3");
   if (pendingWebhookSetup) {
     return (
-      <DialogFooter className="gap-2 sm:justify-start mt-6">
+      <DialogFooter className={footerClass}>
         <LoadingButton
-          color="blue"
           onClick={() => void onCompleteWebhookSetup()}
           loading={mutationPending}
           loadingText="Completing..."
@@ -53,18 +53,13 @@ export function IntegrationCreateDialogFooter({
     );
   }
 
-  if (createIntegrationBrowserAction && !browserActionCompleted) {
+  if (hasBrowserAction) {
     return (
-      <DialogFooter className="gap-2 sm:justify-start mt-6">
-        {createIntegrationBrowserAction.url ? (
-          <Button type="button" onClick={onBrowserActionContinue} className="flex items-center gap-2">
-            <ExternalLink className="h-4 w-4" />
-            Continue setup
-          </Button>
-        ) : (
+      <DialogFooter className={footerClass}>
+        {canSaveBrowserAction && (
           <LoadingButton
-            color="blue"
             onClick={() => void onBrowserActionConfigSave()}
+            disabled={!canSubmit}
             loading={mutationPending}
             loadingText="Saving..."
           >
@@ -78,35 +73,22 @@ export function IntegrationCreateDialogFooter({
     );
   }
 
-  if (createIntegrationBrowserAction) {
-    return (
-      <DialogFooter className="gap-2 sm:justify-start mt-6">
-        <LoadingButton
-          color="blue"
-          onClick={() => void onFinishBrowserActionSetup()}
-          loading={mutationPending}
-          loadingText="Saving..."
-        >
-          Done
-        </LoadingButton>
-        <Button variant="outline" onClick={onClose} disabled={mutationPending}>
-          Cancel
-        </Button>
-      </DialogFooter>
-    );
-  }
-
   return (
-    <DialogFooter className="gap-2 sm:justify-start mt-6">
+    <DialogFooter className={footerClass}>
       <LoadingButton
-        color="blue"
         onClick={() => void onSubmit()}
         disabled={!canSubmit}
         loading={isCreatePending}
-        loadingText="Connecting..."
+        loadingText={openProviderName ? `Opening ${openProviderName}...` : "Connecting..."}
         className="flex items-center gap-2"
       >
-        Connect
+        {openProviderName ? (
+          <>
+            Open {openProviderName} <ExternalLink className="size-4" aria-hidden />
+          </>
+        ) : (
+          "Connect"
+        )}
       </LoadingButton>
       <Button variant="outline" onClick={onClose} disabled={isCreatePending}>
         Cancel

@@ -46,6 +46,7 @@ var intakeAgentSpecs = []intakeAgentSpec{
 
 // intakeAgent is the runner a generated analysis node uses.
 type intakeAgent struct {
+	CursorVariant  string
 	Component      string
 	Credentials    map[string]any
 	Model          string
@@ -95,8 +96,8 @@ func defaultIntakeAgentModel(component string) string {
 }
 
 func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
-	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
-		return models.CheckClaudeSubscriptionAccess(tx, factory.OrganizationID)
+	if a.subscription() && a.Component == models.CursorRunnerComponent {
+		return models.CheckCursorFeature(tx, factory.OrganizationID)
 	}
 	return nil
 }
@@ -170,7 +171,14 @@ func intakeAgentFromSetup(tx *gorm.DB, factory *models.Factory, integrationID st
 	if agent == nil {
 		return nil
 	}
-	appID, err := uuid.Parse(factory.OnboardingConfigValue().ProvisionedAppID)
+	config := factory.OnboardingConfigValue()
+	if config.InitialAgentModel != "" {
+		agent.Model = config.InitialAgentModel
+		if factory.IsAwaitingFirstApply() {
+			return agent
+		}
+	}
+	appID, err := uuid.Parse(config.ProvisionedAppID)
 	if err != nil {
 		return agent
 	}
@@ -224,17 +232,21 @@ func intakeAgentFromInstallations(tx *gorm.DB, factory *models.Factory) *intakeA
 		return nil
 	}
 
+	selected := preferredAgentIntegration(integrations)
+	if selected == nil {
+		return nil
+	}
+	return intakeAgentFromIntegration(selected)
+}
+
+func preferredAgentIntegration(integrations []models.Integration) *models.Integration {
 	for _, spec := range intakeAgentSpecs {
 		for i := range integrations {
-			if integrations[i].AppName != spec.integrationApp {
-				continue
-			}
-			if agent := intakeAgentFromIntegration(&integrations[i]); agent != nil {
-				return agent
+			if integrations[i].AppName == spec.integrationApp && integrations[i].State == models.IntegrationStateReady {
+				return &integrations[i]
 			}
 		}
 	}
-
 	return nil
 }
 
@@ -385,6 +397,9 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
 	if a == nil || configuration == nil {
 		return
+	}
+	if a.CursorVariant != "" {
+		configuration["cursorVariant"] = a.CursorVariant
 	}
 	if a.RequestedModel != nil {
 		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel

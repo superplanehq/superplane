@@ -10,6 +10,7 @@ import superplaneMark from "@/assets/superplane-mark.svg";
 import { DRAFT_WORK_ORDER, OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { BOARD_IMPLEMENT_FAILED_ORDER } from "../../../__fixtures__/lineMetricsBoardOrders";
 import { OPEN_WORK_ORDER_CHECKS } from "../../../__fixtures__/workOrderCheckFixtures";
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../../lib/customAutomation";
 import { buildSplitRunFooter } from "../splitRunFooter";
 import { SPLIT_RUN_RUNNING, splitRunFixtureForWorkOrder } from "../splitRunMocks";
 import { CREATED_MANUALLY, splitRunSourceForOrder } from "../splitRunSource";
@@ -403,6 +404,30 @@ describe("AutomationsConsoleVariant intake", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("names the custom automation that imported a pull request and keeps both source links", () => {
+    const appName = "Import new pull requests into Verify";
+    const pullRequest = "https://github.com/superplanehq/docs/pull/289";
+    const source = splitRunSourceForOrder({
+      ...OPEN_WORK_ORDER,
+      origin: { url: pullRequest },
+      createdBy: { automation: { appId: "app-import-prs", appName, templateId: CUSTOM_AUTOMATION_TEMPLATE_ID } },
+      sourceRunId: "run-import-pr",
+    });
+    renderConsole(SPLIT_RUN_RUNNING, { source });
+
+    const intake = within(screen.getByTestId("redesign-console-task-description"));
+    expect(intake.getByTestId("redesign-console-intake-added-by")).toHaveTextContent(appName);
+    expect(intake.getByRole("link", { name: "superplanehq/docs#289" })).toHaveAttribute("href", pullRequest);
+
+    fireEvent.click(intake.getByRole("button", { name: "Toggle task description" }));
+    const runRow = within(intake.getByTestId("split-run-source-run-row"));
+    expect(runRow.getByText(appName)).toBeVisible();
+    expect(runRow.getByRole("link", { name: "View run" })).toHaveAttribute(
+      "href",
+      "/org-1/workspaces/sp?stageRun=run-import-pr&lineId=line-1",
+    );
+  });
+
   it("keeps Intake and hides the empty sentence when edit is not allowed", () => {
     renderConsole(SPLIT_RUN_RUNNING, { taskDescription: "   ", canEditDescription: false });
 
@@ -456,7 +481,7 @@ describe("AutomationsConsoleVariant intake", () => {
 
   it.each([
     { name: "Codex", iconSrc: superplaneMark, iconAlt: "SuperPlane" },
-    { name: "Cursor", iconSrc: cursorIcon, iconAlt: "Cursor" },
+    { name: "Grok Build", iconSrc: cursorIcon, iconAlt: "Grok Build" },
     { name: "Claude Code", iconSrc: claudeIcon, iconAlt: "Claude" },
   ])("uses the source logo and preserves the $name MCP client name", ({ name, iconSrc, iconAlt }) => {
     renderConsole(SPLIT_RUN_RUNNING, {

@@ -233,7 +233,11 @@ func (w *ExecutionTerminator) cancelComponent(
 		return nil
 	}
 
-	action, err := w.registry.GetAction(ref.Component.Name)
+	component := ref.Component.Name
+	if execution.FrozenComponentName() == models.CursorRunnerComponent {
+		component = models.CursorRunnerComponent
+	}
+	action, err := workerAction(w.registry, component)
 	if err != nil {
 		log.Errorf("action %s not found: %v", ref.Component.Name, err)
 		return err

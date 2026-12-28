@@ -145,7 +145,6 @@ export const sshMapper: ComponentBaseMapper = {
   getExecutionDetails(context: ExecutionDetailsContext): Record<string, string> {
     const details: Record<string, string> = {};
     const metadata = context.execution.metadata as Record<string, unknown> | undefined;
-    const result = getSSHResult(context.execution);
     const host = metadata?.host as string | undefined;
     const port = metadata?.port as number | undefined;
     const username = metadata?.user as string | undefined;
@@ -162,19 +161,7 @@ export const sshMapper: ComponentBaseMapper = {
     }
 
     Object.assign(details, getSSHRetryDetails(context));
-
-    const exitCode = getSSHExitCode(context.execution);
-    if (exitCode !== undefined) {
-      details["Exit code"] = String(exitCode);
-    }
-    const stdout = result?.stdout ?? result?.Stdout;
-    if (stdout !== undefined && stdout !== "") {
-      details["Stdout"] = stdout;
-    }
-    const stderr = result?.stderr ?? result?.Stderr;
-    if (stderr !== undefined && stderr !== "") {
-      details["Stderr"] = stderr;
-    }
+    Object.assign(details, getSSHOutputDetails(context.execution));
 
     return details;
   },
@@ -226,6 +213,25 @@ function getSSHRetryDetails(context: ExecutionDetailsContext): Record<string, st
   )?.executionRetry;
   if (executionRetryConfig?.enabled && executionRetryAttempt > 0) {
     details["Execution retry"] = `${executionRetryAttempt} / ${executionRetryConfig.retries ?? "?"}`;
+  }
+
+  return details;
+}
+
+function getSSHOutputDetails(execution: ExecutionInfo): Record<string, string> {
+  const details: Record<string, string> = {};
+  const result = getSSHResult(execution);
+  const exitCode = getSSHExitCode(execution);
+  if (exitCode !== undefined) {
+    details["Exit code"] = String(exitCode);
+  }
+  const stdout = result?.stdout ?? result?.Stdout;
+  if (stdout !== undefined && stdout !== "") {
+    details["Stdout"] = stdout;
+  }
+  const stderr = result?.stderr ?? result?.Stderr;
+  if (stderr !== undefined && stderr !== "") {
+    details["Stderr"] = stderr;
   }
 
   return details;

@@ -146,22 +146,29 @@ func getMessagePermalink(ctx core.ActionCallContext) (any, error) {
 		return nil, err
 	}
 	input := ctx.Configuration.(map[string]any)
-	query := url.Values{
-		"channel":    {input["channel"].(string)},
-		"message_ts": {input["ts"].(string)},
+	result, err := client.messagePermalink(input["channel"].(string), input["ts"].(string))
+	if err != nil {
+		return nil, err
 	}
-	var result struct {
-		Channel   string `json:"channel"`
-		Permalink string `json:"permalink"`
-	}
-	if err := client.api(http.MethodGet, "chat.getPermalink", query, nil, &result); err != nil {
+	return result, nil
+}
+
+type messagePermalink struct {
+	Channel   string `json:"channel"`
+	Permalink string `json:"permalink"`
+}
+
+func (c *Client) messagePermalink(channel, ts string) (*messagePermalink, error) {
+	query := url.Values{"channel": {channel}, "message_ts": {ts}}
+	var result messagePermalink
+	if err := c.api(http.MethodGet, "chat.getPermalink", query, nil, &result); err != nil {
 		return nil, err
 	}
 	permalink, err := url.Parse(result.Permalink)
-	if err != nil || permalink.Scheme != "https" || permalink.Host == "" || result.Channel == "" {
+	if err != nil || permalink.Scheme != "https" || permalink.Host == "" || result.Channel != channel {
 		return nil, fmt.Errorf("Slack returned no valid message permalink")
 	}
-	return result, nil
+	return &result, nil
 }
 
 func readAction(method, description, endpoint string, fields []configuration.Field, field string, schema map[string]any, paged bool) runnerAction {

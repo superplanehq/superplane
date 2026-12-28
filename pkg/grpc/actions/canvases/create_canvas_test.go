@@ -108,7 +108,7 @@ func TestCreateCanvasOnFreshOrganization(t *testing.T) {
 	require.Empty(t, liveVersion.Edges)
 }
 
-func TestCreateCanvasRequiresClaudeOptInWithHostedDefault(t *testing.T) {
+func TestCreateCanvasAllowsClaudeSubscriptionWithHostedDefault(t *testing.T) {
 	r := support.Setup(t)
 	support.SetHostedDefaultModel(t, "sonnet")
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
@@ -122,5 +122,5 @@ func TestCreateCanvasRequiresClaudeOptInWithHostedDefault(t *testing.T) {
 		},
 	}}
 	_, err = CreateCanvas(ctx, r.Registry, r.Encryptor, r.AuthService, "https://example.com", r.Organization.ID, "Claude subscription", "", &factory.ID, nodes, nil)
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.NoError(t, err)
 }

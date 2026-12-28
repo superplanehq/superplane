@@ -176,6 +176,14 @@ export function planningReviewModelUsedField(
   componentName: string | undefined,
   catalogFields?: ConfigurationField[],
 ): ConfigurationField | undefined {
+  if (componentName === "runnerCursor") {
+    return {
+      name: "model",
+      label: "Model",
+      type: "hosted-model",
+      typeOptions: { hostedModel: { provider: "cursor" } },
+    };
+  }
   const catalogModel = catalogFields?.find((field) => field.name === "model");
   if (catalogModel) {
     return withModelUsedLabel(catalogModel);

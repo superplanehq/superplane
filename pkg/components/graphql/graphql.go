@@ -442,6 +442,7 @@ func (e *GraphQL) postGraphQLRequest(logger *log.Entry, httpCtx core.HTTPContext
 		}
 
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", strings.TrimSpace(string(token))))
+		req = req.WithContext(core.WithCredentialRedirectPolicy(req.Context()))
 	}
 
 	logger.Infof("[POST] %s", spec.URL)

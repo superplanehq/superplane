@@ -39,7 +39,7 @@ func TestAutomationSaveValidatesFleetAccess(t *testing.T) {
 			require.Equal(t, source, saved.YAML)
 		})
 	}
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), r.Organization.ID, true))
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, strings.Replace(source, "shared-builds", "own-builds", 1), nil)
 	require.NoError(t, err)
 }
@@ -73,7 +73,7 @@ func TestFormAutomationSaveValidatesFleetAccess(t *testing.T) {
 			require.Equal(t, original.ID, saved.ID)
 		})
 	}
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), r.Organization.ID, true))
 	settings.FleetId = "own-builds"
 	updated, err := UpdateFactoryCustomAutomation(ctx, deps, orgID, update)
 	require.NoError(t, err)
@@ -97,7 +97,7 @@ func setupAutomationFleetAccess(t *testing.T) (*support.ResourceRegistry, *model
 	upsertHostedOnboardingProvider(t, db)
 	other, err := models.CreateOrganization("Other fleet owner", "")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(other.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), other.ID, true))
 	for _, fleet := range []models.RunnerFleet{
 		{Slug: "shared-builds", ScopeType: models.RunnerFleetScopeInstallation, Enabled: true},
 		{Slug: "disabled-builds", ScopeType: models.RunnerFleetScopeInstallation},

@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 export type FirstRunStepperStep<Id extends string = string> = {
   id: Id;
   label: string;
-  /** Replaces the label once the step is done, e.g. "Organization: acme". */
+  /** Replaces the label once the step is done, e.g. "GitHub: acme". */
   doneLabel?: string;
   /** Control on a finished row, e.g. a Change link. */
   doneAction?: ReactNode;
@@ -69,7 +69,7 @@ export function FirstRunStepper<Id extends string>({
             key={step.id}
             className={cn(
               index > 0 && "border-t border-[#34322b]",
-              expanded ? "flex flex-col items-start gap-3 p-4" : "flex h-[50px] items-center gap-3 px-4",
+              expanded ? "flex flex-col items-start gap-3 p-4" : "flex min-h-[50px] items-center gap-3 px-4 py-2",
             )}
             data-testid={`first-run-step-${step.id}`}
             data-state={state}
@@ -87,7 +87,7 @@ export function FirstRunStepper<Id extends string>({
                 ) : (
                   <StepMark number={index + 1} done={done} />
                 )}
-                <span className="truncate">{done && step.doneLabel ? step.doneLabel : step.label}</span>
+                <span className="min-w-0 break-words">{done && step.doneLabel ? step.doneLabel : step.label}</span>
               </span>
               {active ? action : null}
               {done ? step.doneAction : null}

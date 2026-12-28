@@ -69,6 +69,26 @@ describe("useAutoLoadMoreOnScroll", () => {
     expect(onLoadMore).toHaveBeenCalledTimes(2);
   });
 
+  it("replays a scroll to the end during an auto-loaded page", () => {
+    const onLoadMore = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ isLoading }) => useAutoLoadMoreOnScroll({ hasMore: true, isLoading, onLoadMore, resumeAfterLoading: true }),
+      { initialProps: { isLoading: false } },
+    );
+    const element = scroller(0);
+    document.body.append(element);
+    try {
+      result.current(element);
+      rerender({ isLoading: true });
+      result.current(element);
+      expect(onLoadMore).toHaveBeenCalledTimes(1);
+      rerender({ isLoading: false });
+      expect(onLoadMore).toHaveBeenCalledTimes(2);
+    } finally {
+      element.remove();
+    }
+  });
+
   it("does not load when the list still has scroll remaining", () => {
     const onLoadMore = vi.fn();
     const { result } = renderHook(() => useAutoLoadMoreOnScroll({ hasMore: true, onLoadMore }));

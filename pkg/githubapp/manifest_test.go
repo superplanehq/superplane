@@ -1,11 +1,14 @@
 package githubapp
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,6 +71,27 @@ func TestConvertManifestRejectsIncompleteApp(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestConvertManifestSafeResponseDiagnostics(t *testing.T) {
+	const code = "dummy-setup-code"
+	readErr := fmt.Errorf("failed to read response for %s: %w", code, context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"failed read", http.StatusCreated, "timed out"},
+		{"rejected by GitHub", http.StatusUnprocessableEntity, "GitHub returned 422"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ConvertManifest(&stubHTTP{status: tc.status, readErr: readErr}, code)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), code)
+			assert.NotErrorIs(t, err, readErr)
+		})
+	}
+}
+
 func TestSafeReturnPath(t *testing.T) {
 	assert.Equal(t, "/org/workspaces/new/setup?step=vcs", SafeReturnPath("/org/workspaces/new/setup?step=vcs"))
 	assert.Equal(t, "/", SafeReturnPath(""))
@@ -78,14 +102,19 @@ func TestSafeReturnPath(t *testing.T) {
 type stubHTTP struct {
 	status  int
 	body    string
+	readErr error
 	request *http.Request
 }
 
 func (s *stubHTTP) Do(request *http.Request) (*http.Response, error) {
 	s.request = request
+	var body io.Reader = strings.NewReader(s.body)
+	if s.readErr != nil {
+		body = iotest.ErrReader(s.readErr)
+	}
 	return &http.Response{
 		StatusCode: s.status,
-		Body:       io.NopCloser(strings.NewReader(s.body)),
+		Body:       io.NopCloser(body),
 		Header:     make(http.Header),
 		Request:    request,
 	}, nil

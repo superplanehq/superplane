@@ -123,6 +123,7 @@ func ConfigurationWithSubscription(enabled bool) []configuration.Field {
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(envAnthropicAPIKey),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
 		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
@@ -164,7 +165,7 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 	environment := withoutEnvironment(resolved.Variables, api.ClaudeSubscriptionProxyEnvironment)
 	usesSubscription := false
-	if claudeStepsNeedAPIKey(spec.Steps) {
+	if claudeStepsNeedAPIKey(spec.Steps) || runner.ReviewerEnabled(ctx.Configuration) {
 		usesSubscription = spec.Credentials.Source == runner.CredentialsSourceSubscription
 		environment, err = c.injectCredentials(ctx, environment, spec.Credentials, taskID, spec.Model)
 		if err != nil {
@@ -183,7 +184,7 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
 	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	task := buildClaudeCodeTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
+	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
 	task = applyPlanningFollowUp(task, environment, spec)
 	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
@@ -195,6 +196,9 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	params := runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "claude-code", Source: spec.Credentials.Source, Model: spec.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
 		TaskID:             taskID.String(),
 		MachineType:        spec.MachineType,
 		Commands:           task.Commands,

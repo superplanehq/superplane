@@ -287,7 +287,7 @@ describe("FactorySettingsLayout sidebar", () => {
       await user.type(within(sidebar).getByTestId("factory-settings-find"), "secur");
       expect(within(sidebar).getByTestId("factory-settings-search-results")).toBeInTheDocument();
       expect(within(sidebar).getByText("Security")).toBeInTheDocument();
-      expect(within(sidebar).getByText("Sign in methods")).toBeInTheDocument();
+      expect(within(sidebar).getByText("Login methods")).toBeInTheDocument();
       expect(within(sidebar).queryByTestId("factory-settings-account-nav")).not.toBeInTheDocument();
     }, 10000);
 
@@ -388,12 +388,12 @@ describe("FactorySettingsLayout sidebar", () => {
 
       const sidebar = await screen.findByTestId("factory-settings-sidebar", {}, { timeout: 8000 });
       const findInput = within(sidebar).getByTestId("factory-settings-find");
-      await user.type(findInput, "sign in methods");
+      await user.type(findInput, "login methods");
       await user.click(
         within(sidebar).getByTestId("factory-settings-search-section:account:profile:account-redesign-signin"),
       );
       expect(await screen.findByTestId("account-redesign-signin")).toBeInTheDocument();
-      expect(within(sidebar).getByTestId("factory-settings-find")).toHaveValue("sign in methods");
+      expect(within(sidebar).getByTestId("factory-settings-find")).toHaveValue("login methods");
       expect(within(sidebar).getByTestId("factory-settings-search-results")).toBeInTheDocument();
     }, 10000);
   });

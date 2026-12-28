@@ -217,6 +217,28 @@ func TestRunClaudeCodeSubscriptionQueuesWithoutCredentialsInTheEnvironment(t *te
 	}
 }
 
+func TestRunClaudeCodeReviewerScriptReservesSubscription(t *testing.T) {
+	tasks := &contexts.RunnerTaskContext{}
+	err := (&RunClaudeCode{}).Execute(core.ExecutionContext{
+		Configuration: map[string]any{
+			"machineType":    testRunnerMachineType,
+			"enableReviewer": true,
+			"model":          "claude-opus-5-5",
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review --base main"}},
+			"credentials":    map[string]any{"source": runner.CredentialsSourceSubscription},
+		},
+		RunnerTasks:        tasks,
+		ExecutionState:     &contexts.ExecutionStateContext{KVs: map[string]string{}},
+		Requests:           &contexts.RequestContext{},
+		ClaudeSubscription: &fakeClaudeSubscription{credentials: core.ClaudeSubscriptionLease{ConnectionID: uuid.New(), CredentialVersion: 3}},
+	})
+	require.NoError(t, err)
+	var req api.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &req))
+	require.True(t, req.ClaudeSubscription)
+	require.JSONEq(t, `{"harness":"claude-code","source":"subscription","model":"claude-opus-5-5"}`, requireTaskFile(t, req.Files, "reviewer.json").Content)
+}
+
 func TestRunClaudeCodeSubscriptionRequiresAFactoryCanvas(t *testing.T) {
 	_, err := executeWithClaudeSubscription(t, nil, nil)
 	require.EqualError(t, err, "connect Claude before this task can run")

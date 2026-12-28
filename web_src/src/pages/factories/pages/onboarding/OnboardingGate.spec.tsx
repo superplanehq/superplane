@@ -150,6 +150,18 @@ describe("OnboardingGate", () => {
     expect(await screen.findByText(SETUP_PATH)).toBeInTheDocument();
   });
 
+  it("copies the plan and apply commands for the workspace that awaits its first apply", async () => {
+    const user = userEvent.setup();
+    factory = { ...factory, awaitingFirstApply: true };
+    renderRoute(BOARD_PATH);
+
+    await user.click(screen.getByRole("button", { name: "Copy plan command" }));
+    expect(await navigator.clipboard.readText()).toBe("superplane workspace plan --workspace PAY");
+
+    await user.click(screen.getByRole("button", { name: "Copy apply command" }));
+    expect(await navigator.clipboard.readText()).toBe("superplane workspace apply --workspace PAY");
+  });
+
   it("sends an incomplete initial workspace from the org path to account onboarding", async () => {
     factory = { id: "factory-1", onboarding: { initial: true } };
     renderRoute(BARE_SETUP_PATH);

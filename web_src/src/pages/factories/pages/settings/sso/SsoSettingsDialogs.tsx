@@ -57,7 +57,7 @@ export function RequiredDialog({
         <DialogHeader>
           <DialogTitle>Require Single Sign-On</DialogTitle>
           <DialogDescription>
-            Members must sign in through the identity provider to open this organization. Owners can still use another
+            Members must log in through the identity provider to open this organization. Owners can still use another
             method when owner bypass is on.
           </DialogDescription>
         </DialogHeader>

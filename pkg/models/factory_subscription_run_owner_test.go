@@ -78,9 +78,30 @@ func TestRoundRobinTaskCreationRejectsRemovedReservedOwner(t *testing.T) {
 	assert.Equal(t, owner, assignment.OwnerUserID)
 }
 
+func TestCursorRoundRobinRejectsUnrelatedRunWithPriorAssignment(t *testing.T) {
+	db, factory, members, task := roundRobinRunFixture(t)
+	orgID := factory.OrganizationID
+	run := createRoundRobinAutomationRun(t, db, factory, members[0].OwnerUserID, task.ID)
+	owner, err := models.RequireSubscriptionRunOwner(db, orgID, factory.ID, run.ID)
+	require.NoError(t, err)
+
+	// The same member connects Cursor, but the earlier run has no Cursor
+	// workspace trigger, linked task or intake.
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	now := time.Now()
+	login, started, err := models.BeginCursorLogin(db, orgID, owner, now)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, login.CompleteLogin(db, []byte("fixture"), now.Add(time.Hour), now))
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		MemberSubscriptionProvider: new("cursor"), CodexDefaultOwnerID: new(owner.String()),
+	}))
+	_, err = models.RequireSubscriptionRunOwnerFor(db, models.SubscriptionProviderCursor, orgID, factory.ID, run.ID)
+	require.ErrorIs(t, err, models.ErrSubscriptionTaskAssociation)
+}
+
 func TestRoundRobinRunSkipsRevokedClaudeLeaseWhenChoosingOwner(t *testing.T) {
 	db, factory, members, task := roundRobinRunFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(factory.OrganizationID, features.FeatureClaudeCodeBYOS))
 	provider := string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &provider}))
 	seat := claudeFixture{db: db, organization: factory.OrganizationID, factory: factory.ID, owner: members[0].OwnerUserID}

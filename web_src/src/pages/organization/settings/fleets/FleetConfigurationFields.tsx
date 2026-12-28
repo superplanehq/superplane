@@ -22,7 +22,6 @@ export function FleetConfigurationFields({
       { key: "cpuMillicores", label: "CPU millicores", placeholder: "1000" },
       { key: "memoryMb", label: "Memory MB", placeholder: "1024" },
       { key: "diskGb", label: "Disk GB", placeholder: "20" },
-      { key: "capabilities", label: "Capabilities (comma-separated)", placeholder: "docker, gpu" },
     ],
   } as const;
   return (
@@ -40,7 +39,7 @@ export function FleetConfigurationFields({
               aria-describedby={descriptionId}
               value={draft[key]}
               disabled={disabled}
-              required={key !== "capabilities"}
+              required
               type={numeric ? "number" : "text"}
               min={numeric ? 1 : undefined}
               step={numeric ? 1 : undefined}

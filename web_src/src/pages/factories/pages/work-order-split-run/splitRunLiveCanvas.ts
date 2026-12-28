@@ -303,7 +303,7 @@ function streamLineForNode(
   };
 }
 
-function runnerOutputError(outputs: CanvasesCanvasNodeExecution["outputs"]): string | undefined {
+function runnerOutputError(outputs: CanvasesCanvasNodeExecution["outputs"], eventType?: string): string | undefined {
   const failed = outputs?.failed;
   if (!Array.isArray(failed) || failed.length === 0) {
     return undefined;
@@ -312,15 +312,37 @@ function runnerOutputError(outputs: CanvasesCanvasNodeExecution["outputs"]): str
     if (!output || typeof output !== "object" || !("data" in output)) {
       continue;
     }
-    const payload = output.data;
-    if (!payload || typeof payload !== "object" || !("error" in payload)) {
-      continue;
-    }
-    if (typeof payload.error === "string" && payload.error.trim()) {
-      return payload.error.trim();
+    if (eventType && (output as { type?: unknown }).type !== eventType) continue;
+    const error = failedOutputErrorMessage(output.data);
+    if (error !== undefined) {
+      return error;
     }
   }
-  return "The agent failed without an error message.";
+  return eventType ? undefined : "The agent failed without an error message.";
+}
+
+function failedOutputErrorMessage(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || !("error" in payload)) {
+    return undefined;
+  }
+  const { error } = payload;
+  return typeof error === "string" ? error.trim() || undefined : undefined;
+}
+
+export function grokPlanningOutputError(
+  run: CanvasesCanvasRun | undefined,
+  fullExecutions: CanvasesCanvasNodeExecution[] = [],
+): string | undefined {
+  const finished = new Set(
+    run?.executions
+      ?.filter((execution) => execution.state === "STATE_FINISHED" && execution.result !== "RESULT_CANCELLED")
+      .map((execution) => execution.id),
+  );
+  for (const execution of [...fullExecutions].reverse()) {
+    if (!execution.id || !finished.has(execution.id)) continue;
+    const error = runnerOutputError(execution.outputs, "runnerCursor.finished");
+    if (error && error !== "Refinement runner task failed. See the run activity.") return error;
+  }
 }
 
 export function splitRunCanvasFromLive(input: {

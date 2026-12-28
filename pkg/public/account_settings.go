@@ -25,6 +25,7 @@ import (
 )
 
 const maxAccountNameLength = 80
+const maxAccountJSONBodyBytes = 16 * 1024
 
 var (
 	errAccountNameRequired = errors.New("name is required")
@@ -38,6 +39,19 @@ type updateAccountRequest struct {
 
 type deleteAccountRequest struct {
 	Email string `json:"email"`
+}
+
+func readAccountJSONBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAccountJSONBodyBytes))
+	if isMaxBytesError(err) {
+		http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+		return nil, err
+	}
+	if err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return nil, err
+	}
+	return body, nil
 }
 
 func accountProviderResponses(providers []models.AccountProvider) []AccountProviderResponse {
@@ -63,9 +77,8 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccountJSONBody(w, r)
 	if err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
@@ -170,9 +183,8 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccountJSONBody(w, r)
 	if err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 

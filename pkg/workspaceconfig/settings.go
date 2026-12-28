@@ -11,7 +11,7 @@ func AllowsResourceBinding(uses string) bool {
 	switch uses {
 	case "@superplane/intake/sentry-exceptions", "@superplane/intake/jira-issues",
 		"@superplane/intake/linear-issues", "@superplane/intake/pagerduty-incidents",
-		"@superplane/intake/datadog", "@superplane/intake/webhook":
+		"@superplane/intake/datadog", "@superplane/intake/webhook", "@superplane/intake/slack-mentions":
 		return true
 	default:
 		return false
@@ -26,6 +26,10 @@ type SettingsFieldError struct {
 
 func (e *SettingsFieldError) Error() string {
 	return fmt.Sprintf("Invalid workspace YAML:\nline %d, column %d: %s: %s", e.node.Line, e.node.Column, e.Field, e.Message)
+}
+
+func (e *SettingsFieldError) Location() (int, int) {
+	return e.node.Line, e.node.Column
 }
 
 // RestrictedSettingsField rejects a selection even when its value is empty or

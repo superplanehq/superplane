@@ -1,8 +1,9 @@
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { ReactNode } from "react";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
 import { IntakeAutomaticIntakeSetting } from "./IntakeAutomaticIntakeSetting";
+import { IntakeFilterFields, type IntakeFilterFieldsProps } from "./IntakeFilterFields";
 import { IntakeSettingsHeader } from "./IntakeSettingsHeader";
 import { IntakeSourceSettingsFooter } from "./IntakeSourceSettingsFooter";
 import { FactoryAutomationHistory } from "./FactoryAutomationHistory";
@@ -13,14 +14,7 @@ import {
   type IntakeSettingsTab,
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
-import { DependabotIntakeFilterFields } from "./DependabotIntakeFilterFields";
-import { DatadogIntakeFilterFields } from "./DatadogIntakeFilterFields";
-import { LinearIntakeFilterFields } from "./LinearIntakeFilterFields";
 import { IntakeSourceDefaultOwner } from "./IntakeDefaultOwnerField";
-import { GitHubIntakeFilterFields } from "./GitHubIntakeFilterFields";
-import { JiraIntakeFilterFields } from "./JiraIntakeFilterFields";
-import { SentryIntakeFilterFields } from "./SentryIntakeFilterFields";
-import { WebhookIntakeFilterFields } from "./WebhookIntakeFilterFields";
 import { PlanningReviewEditor, type PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import { PopupShell } from "./work-order-popup-redesign/popupShared";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
@@ -127,13 +121,15 @@ export function IntakeSourceSettingsPopup({
           loading={automationLoading}
           error={automationError}
           onRetry={onRetryAutomation}
+          runRetryEnabled={sourceId === "slack-mentions" ? canEdit && !paused : undefined}
         />
       ) : (
         <IntakeSettingsTabPanel
           automaticIntakeSetting={
-            sourceId === "github-issues" && onPausedChange ? (
+            onPausedChange ? (
               <IntakeAutomaticIntakeSetting
                 paused={paused}
+                help={sourceId === "slack-mentions" ? "When paused, new mentions do not create tasks." : undefined}
                 disabled={!canEdit || savePending || deletePending}
                 onPausedChange={onPausedChange}
               />
@@ -280,26 +276,15 @@ function IntakeSettingsTabPanel({
   );
 }
 
-type IntakeGeneralTabProps = {
+type IntakeGeneralTabProps = IntakeFilterFieldsProps & {
   automaticIntakeSetting?: ReactNode;
   repository?: string;
-  sourceId: LineIntakeSourceId;
-  organizationId?: string;
-  integrationId?: string;
-  resourceId?: string;
-  labelOptions?: string[];
-  labelOptionsLoading?: boolean;
-  draft: IntakeSourceSettings;
-  linearFilterChoices: LinearFilterChoices;
-  onLinearFilterChoicesChange: (choices: LinearFilterChoices) => void;
-  canEdit: boolean;
   accessLoading: boolean;
   savePending?: boolean;
   saveError?: string;
   deletePending: boolean;
   deleteError?: string;
   onDelete?: () => Promise<void> | void;
-  onDraftChange: Dispatch<SetStateAction<IntakeSourceSettings>>;
   getDraft: () => IntakeSourceSettings;
   onSave: (next: IntakeSourceSettings) => Promise<void> | void;
   onClose: () => void;
@@ -339,8 +324,12 @@ function IntakeGeneralTab({
       onDraftChange={onDraftChange}
     />
   );
-  const isGitHub = sourceId === "github-issues";
   const ownerAtBottom = intakeOwnerAfterFilters(sourceId);
+  const { linearLabelsRequired, linearProjectsRequired } = linearIntakeSelectionRequirements(
+    sourceId,
+    linearFilterChoices,
+    draft,
+  );
 
   return (
     <>
@@ -359,7 +348,7 @@ function IntakeGeneralTab({
           <FactoryConfigurationReadOnlyTooltip>
             <div className="flex min-w-0 flex-col gap-6">
               {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
-              {isGitHub && automaticIntakeSetting ? (
+              {automaticIntakeSetting ? (
                 <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
               ) : null}
               {!ownerAtBottom ? ownerField : null}
@@ -384,12 +373,8 @@ function IntakeGeneralTab({
       <IntakeSourceSettingsFooter
         sourceId={sourceId}
         draft={draft}
-        linearLabelsRequired={
-          sourceId === "linear-issues" && linearFilterChoices.labels && draft.linearLabels.length === 0
-        }
-        linearProjectsRequired={
-          sourceId === "linear-issues" && linearFilterChoices.projects && draft.linearProjectIds.length === 0
-        }
+        linearLabelsRequired={linearLabelsRequired}
+        linearProjectsRequired={linearProjectsRequired}
         canEdit={canEdit}
         savePending={savePending}
         saveError={saveError}
@@ -408,94 +393,14 @@ function intakeOwnerAfterFilters(sourceId: LineIntakeSourceId): boolean {
   return sourceId === "github-issues" || sourceId === "linear-issues";
 }
 
-function IntakeFilterFields({
-  sourceId,
-  draft,
-  onDraftChange,
-  organizationId,
-  integrationId,
-  resourceId,
-  labelOptions,
-  labelOptionsLoading,
-  canEdit,
-  linearFilterChoices,
-  onLinearFilterChoicesChange,
-}: Pick<
-  IntakeGeneralTabProps,
-  | "sourceId"
-  | "draft"
-  | "onDraftChange"
-  | "organizationId"
-  | "integrationId"
-  | "resourceId"
-  | "labelOptions"
-  | "labelOptionsLoading"
-  | "canEdit"
-  | "linearFilterChoices"
-  | "onLinearFilterChoicesChange"
->) {
-  if (sourceId === "sentry-exceptions") {
-    return (
-      <SentryIntakeFilterFields
-        disabled={!canEdit}
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-      />
-    );
-  }
-  if (sourceId === "datadog") {
-    return (
-      <DatadogIntakeFilterFields
-        disabled={!canEdit}
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-        resourceId={resourceId}
-      />
-    );
-  }
-  return (
-    <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-6 border-0 p-0">
-      <GitHubIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        labelOptions={labelOptions}
-        labelOptionsLoading={labelOptionsLoading}
-        disabled={!canEdit}
-      />
-      <JiraIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-        projectId={resourceId}
-      />
-
-      <DependabotIntakeFilterFields sourceId={sourceId} settings={draft} onSettingsChange={onDraftChange} />
-
-      <LinearIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        integrationId={integrationId}
-        filterChoices={linearFilterChoices}
-        onFilterChoicesChange={onLinearFilterChoicesChange}
-      />
-      <WebhookIntakeFilterFields
-        sourceId={sourceId}
-        settings={draft}
-        onSettingsChange={onDraftChange}
-        organizationId={organizationId}
-        disabled={!canEdit}
-      />
-    </fieldset>
-  );
+function linearIntakeSelectionRequirements(
+  sourceId: LineIntakeSourceId,
+  linearFilterChoices: LinearFilterChoices,
+  draft: IntakeSourceSettings,
+) {
+  return {
+    linearLabelsRequired: sourceId === "linear-issues" && linearFilterChoices.labels && draft.linearLabels.length === 0,
+    linearProjectsRequired:
+      sourceId === "linear-issues" && linearFilterChoices.projects && draft.linearProjectIds.length === 0,
+  };
 }

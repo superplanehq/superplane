@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,7 +44,7 @@ const (
 	appBootstrapDescription = `
 To complete the GitHub app setup:
 
-1. The "**Continue**" button/link will take you to GitHub with the app manifest pre-filled.
+1. Click **Open GitHub** to open the prefilled app manifest.
 2. **Create GitHub App**: Give the new app a name, and click the "Create" button.
 3. **Install GitHub App**: Install the new GitHub app in the user/organization.
 `
@@ -269,7 +270,7 @@ func (g *GitHub) HandleRequest(ctx core.HTTPRequestContext) {
 	}
 
 	if strings.HasSuffix(ctx.Request.URL.Path, "/webhook") {
-		g.handleWebhook(ctx)
+		g.handleWebhook(ctx, common.MaxAppWebhookBodyBytes)
 		return
 	}
 
@@ -296,16 +297,25 @@ func (g *GitHub) findWebhookSecret(ctx core.HTTPRequestContext) (string, error) 
 	return ctx.Integration.Secrets().Get(common.SecretAppWebhookSecret)
 }
 
-func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext) {
+func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext, maxBodyBytes int64) {
 	webhookSecret, err := g.findWebhookSecret(ctx)
+	if errors.Is(err, core.ErrSecretKeyNotFound) || (err == nil && strings.TrimSpace(webhookSecret) == "") {
+		http.NotFound(ctx.Response, ctx.Request)
+		return
+	}
 	if err != nil {
 		ctx.Logger.Errorf("Error finding webhook secret: %v", err)
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	payload, err := github.ValidatePayload(ctx.Request, []byte(webhookSecret))
+	payload, err := common.ValidateAppWebhookPayload(ctx.Response, ctx.Request, webhookSecret, maxBodyBytes)
 	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Error(ctx.Response, "webhook body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		ctx.Logger.Errorf("Error validating webhook payload: %v", err)
 		http.Error(ctx.Response, "invalid webhook payload", http.StatusBadRequest)
 		return
@@ -553,6 +563,11 @@ func (g *GitHub) handleInstallationRepositoriesEvent(ctx core.HTTPRequestContext
 	// so this is a no-op for them.
 	//
 	if !ctx.Integration.LegacySetup() {
+		return
+	}
+
+	if metadata.InstallationID == "" || metadata.InstallationID != strconv.FormatInt(event.GetInstallation().GetID(), 10) {
+		ctx.Logger.Info("Ignoring repository event for an unbound installation")
 		return
 	}
 
@@ -828,6 +843,33 @@ func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 		return
 	}
 
+	appID, err := ctx.Integration.Properties().GetString(common.PropertyAppID)
+	if err != nil {
+		ctx.Logger.Errorf("failed to get app ID: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	appIDNumber, err := strconv.ParseInt(appID, 10, 64)
+	if err != nil {
+		ctx.Logger.Errorf("failed to parse app ID: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	client, err := newClientForAppInstallation(ctx.HTTP, ctx.Integration, appIDNumber, installationID)
+	if err != nil {
+		writeInstallationClientError(ctx, err)
+		return
+	}
+
+	repos, err := listInstallationRepositories(context.Background(), client)
+	if err != nil {
+		ctx.Logger.Errorf("failed to list repos: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
 	err = ctx.Integration.Properties().CreateMany([]core.IntegrationPropertyDefinition{
 		{
 			Name:     common.PropertyAppInstallationID,
@@ -847,34 +889,6 @@ func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 
 	if err != nil {
 		ctx.Logger.Errorf("failed to save installation ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	appID, err := ctx.Integration.Properties().GetString(common.PropertyAppID)
-	if err != nil {
-		ctx.Logger.Errorf("failed to get app ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	appIDNumber, err := strconv.ParseInt(appID, 10, 64)
-	if err != nil {
-		ctx.Logger.Errorf("failed to parse app ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	client, err := newClientForAppInstallation(ctx.HTTP, ctx.Integration, appIDNumber, installationID)
-	if err != nil {
-		ctx.Logger.Errorf("failed to create client: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	repos, err := listInstallationRepositories(context.Background(), client)
-	if err != nil {
-		ctx.Logger.Errorf("failed to list repos: %v", err)
 		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
 		return
 	}
@@ -944,8 +958,7 @@ func (g *GitHub) afterAppInstallationLegacy(ctx core.HTTPRequestContext) {
 	}
 
 	if err := g.bindLegacyInstallation(ctx, metadata, installationID); err != nil {
-		ctx.Logger.Errorf("%v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		writeInstallationClientError(ctx, err)
 		return
 	}
 
@@ -1070,6 +1083,10 @@ func gitHubAppAlreadyCreated(ctx core.HTTPRequestContext) bool {
 // A present state must match. A missing state is accepted only for a private App
 // whose installation belongs to this integration's App.
 func setupCallbackAccepted(ctx core.HTTPRequestContext, requestState, expectedState, installationID string) bool {
+	id, err := strconv.ParseInt(installationID, 10, 64)
+	if err != nil || id <= 0 {
+		return false
+	}
 	if strings.TrimSpace(requestState) != "" {
 		return requestState == expectedState
 	}
@@ -1475,6 +1492,17 @@ func newClientForApp(httpCtx core.HTTPContext, ctx core.IntegrationContext, appI
 	return common.ApplyHostToGitHubClient(github.NewClient(&http.Client{Transport: itr}), host)
 }
 
+var errInvalidAppPrivateKey = errors.New("invalid GitHub App private key")
+
+func writeInstallationClientError(ctx core.HTTPRequestContext, err error) {
+	if errors.Is(err, errInvalidAppPrivateKey) || errors.Is(err, core.ErrSecretKeyNotFound) {
+		http.Error(ctx.Response, "Check the GitHub App private key and try again.", http.StatusConflict)
+		return
+	}
+	ctx.Logger.WithError(err).Error("Failed to connect the GitHub App")
+	http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+}
+
 func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationContext, appID int64, installationID string) (*github.Client, error) {
 	installationNumber, err := strconv.ParseInt(installationID, 10, 64)
 	if err != nil {
@@ -1483,7 +1511,7 @@ func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationC
 
 	pem, err := findAppPrivateKey(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find PEM: %v", err)
+		return nil, fmt.Errorf("failed to find PEM: %w", err)
 	}
 
 	base, err := common.HTTPRoundTripper(httpCtx)
@@ -1492,7 +1520,7 @@ func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationC
 	}
 	itr, err := ghinstallation.New(base, appID, installationNumber, []byte(pem))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create apps transport: %v", err)
+		return nil, errInvalidAppPrivateKey
 	}
 
 	host := common.HostFromIntegration(ctx)
@@ -1513,7 +1541,7 @@ func findAppPrivateKey(ctx core.IntegrationContext) (string, error) {
 }
 
 func (g *GitHub) ResolveSecrets(ctx core.IntegrationSecretContext) (core.IntegrationSecrets, error) {
-	token, err := resolveAccessToken(ctx.HTTP, ctx.Integration)
+	token, err := resolveAccessToken(ctx)
 	if err != nil {
 		return core.IntegrationSecrets{}, err
 	}
@@ -1530,13 +1558,15 @@ func (g *GitHub) ResolveSecrets(ctx core.IntegrationSecretContext) (core.Integra
 		values["GH_ENTERPRISE_TOKEN"] = []byte(token)
 	}
 	usage := githubSecretUsage(host)
-	contextToken, err := resolveContextAccessToken(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		return core.IntegrationSecrets{}, err
-	}
-	if contextToken != "" {
-		values[integrationSecretGitHubContextToken] = []byte(contextToken)
-		usage += "\nRead-only workspace repositories are checked out with a read-only token. GITHUB_TOKEN writes to the other workspace repositories."
+	if !ctx.ReadOnlyRepositoryAccess {
+		contextToken, err := resolveContextAccessToken(ctx.HTTP, ctx.Integration)
+		if err != nil {
+			return core.IntegrationSecrets{}, err
+		}
+		if contextToken != "" {
+			values[integrationSecretGitHubContextToken] = []byte(contextToken)
+			usage += "\nRead-only workspace repositories are checked out with a read-only token. GITHUB_TOKEN writes to the other workspace repositories."
+		}
 	}
 
 	return core.IntegrationSecrets{

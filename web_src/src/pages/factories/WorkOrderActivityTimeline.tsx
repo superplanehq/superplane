@@ -8,11 +8,13 @@ import type {
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
+import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 import { cn } from "@/lib/utils";
 import { useMemo, type ReactNode } from "react";
-import { Clock, FileText, Gauge, GitPullRequest, MessageSquare, Play, UserRound, type LucideIcon } from "lucide-react";
+import { Clock, FileText, Gauge, GitPullRequest, MessageSquare, Play, Tag, UserRound } from "lucide-react";
 import { buildLatestArtifactDataById } from "./lib/workOrderArtifact";
+import { visibleTaskEvents } from "./lib/taskLabels";
 import { indexPullRequestsById } from "./lib/workOrderPullRequest";
 import {
   buildWorkOrderTimelineView,
@@ -66,7 +68,7 @@ export function WorkOrderActivityTimeline({
   organizationId,
   factoryKey,
   order,
-  events,
+  events: allEvents,
   eventsError = null,
   isLoading = false,
   hasMoreEvents = false,
@@ -78,6 +80,8 @@ export function WorkOrderActivityTimeline({
   footer,
 }: WorkOrderTimelineProps) {
   const { data: users = [] } = useOrganizationUsers(organizationId);
+  const showLabels = useTaskLabelsEnabled(organizationId);
+  const events = allEvents && visibleTaskEvents(allEvents, showLabels);
   const resolveUserName = useMemo(() => buildWorkOrderUserNameLookup(users, order), [users, order]);
   const resolveUserDisplay = useMemo(() => buildWorkOrderUserDisplayLookup(users, order), [users, order]);
   const latestArtifactDataById = useMemo(() => buildLatestArtifactDataById(artifacts), [artifacts]);
@@ -240,6 +244,7 @@ function TimelineActivityEmpty() {
 const AVATAR_MARKER_KINDS: WorkOrderTimelineEventKind[] = [
   "created",
   "assigned",
+  "labelsUpdated",
   "statusChanged",
   "closed",
   "commented",
@@ -289,7 +294,7 @@ function TimelineItem({
       <div className="flex gap-3 py-0.5">
         <TimelineMarker
           display={useAvatar ? actorDisplay : null}
-          icon={useAvatar ? undefined : getFallbackMarkerIcon(event.kind)}
+          icon={useAvatar ? undefined : (markerIcons[event.kind] ?? UserRound)}
         />
         <div className="min-w-0 flex-1 pt-0.5">
           <TimelineItemBody
@@ -517,22 +522,14 @@ function SourceRunAttribution({
   );
 }
 
-function getFallbackMarkerIcon(kind: WorkOrderTimelineEventKind): LucideIcon {
-  switch (kind) {
-    case "artifactAdded":
-    case "artifactsCleared":
-      return FileText;
-    case "pullRequestAdded":
-    case "pullRequestUpdated":
-      return GitPullRequest;
-    case "checkReported":
-      return Gauge;
-    case "queued":
-      return Clock;
-    case "statusChanged":
-    case "closed":
-      return Play;
-    default:
-      return UserRound;
-  }
-}
+const markerIcons: Partial<Record<WorkOrderTimelineEventKind, typeof UserRound>> = {
+  labelsUpdated: Tag,
+  artifactAdded: FileText,
+  artifactsCleared: FileText,
+  pullRequestAdded: GitPullRequest,
+  pullRequestUpdated: GitPullRequest,
+  checkReported: Gauge,
+  queued: Clock,
+  statusChanged: Play,
+  closed: Play,
+};

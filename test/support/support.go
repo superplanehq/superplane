@@ -79,6 +79,13 @@ func Setup(t require.TestingT) *ResourceRegistry {
 	})
 }
 
+// SetRunnerAccess sets the organization grant used by runner lifecycle fixtures.
+func SetRunnerAccess(tx *gorm.DB, organizationID uuid.UUID, enabled bool) error {
+	return billingmodels.SetOrganizationFeatureGrant(tx, billingmodels.OrganizationFeatureGrant{
+		OrganizationID: organizationID, FeatureKey: billing.FeatureOrganizationRunners, Enabled: enabled,
+	})
+}
+
 // SetHostedDefaultModel configures the installation's hosted default for a test.
 // An empty model clears the default. No provider connection is needed.
 func SetHostedDefaultModel(t *testing.T, model string) {

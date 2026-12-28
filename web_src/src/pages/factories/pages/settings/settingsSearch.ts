@@ -31,13 +31,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("account", "profile", "Account", undefined, ["identity", "name", "avatar", "preferences"]),
   entry("account", "profile", "Identity", "account-redesign-identity", ["name", "primary email", "email", "avatar"]),
   entry("account", "profile", "Appearance", "account-redesign-appearance", ["theme", "light", "dark", "system"]),
-  entry("account", "profile", "Security", "account-redesign-security", [
-    "sign in",
-    "password",
-    "token",
-    "sso",
-    "login",
-  ]),
+  entry("account", "profile", "Security", "account-redesign-security", ["log in", "password", "token", "sso", "login"]),
   entry("account", "profile", "Associated accounts", "account-redesign-associated-accounts", [
     "linked accounts",
     "github",
@@ -45,12 +39,9 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "pull requests",
     "pr credit",
   ]),
-  entry("account", "profile", "Sign in methods", "account-redesign-signin", [
-    "security",
-    "password",
-    "change password",
-  ]),
-  entry("account", "profile", "Personal tokens", "account-redesign-tokens", [
+  entry("account", "profile", "Login methods", "account-redesign-signin", ["security", "password", "change password"]),
+  entry("account", "profile", "API tokens", "account-redesign-tokens", [
+    "personal API token",
     "create token",
     "revoke",
     "cli",
@@ -68,6 +59,10 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "comments",
   ]),
 
+  // Subscriptions · Codex
+  entry("account", "codex-usage", "Codex", undefined, ["chatgpt", "subscription", "quota", "remaining", "limits"]),
+
+  // Subscriptions · Claude Code
   entry("account", "claude-code", "Claude Code", undefined, [
     "personal connection",
     "subscription",
@@ -75,8 +70,8 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "usage",
   ]),
 
-  // Account · Cursor
-  entry("account", "cursor", "Cursor", undefined, ["personal connection", "subscription", "sign-in"]),
+  // Subscriptions · Grok Build
+  entry("account", "cursor", "Grok Build", undefined, ["personal connection", "subscription", "sign-in"]),
 
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
@@ -110,6 +105,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("workspace", "superplane-mcp-server", "MCP Server", undefined, [
     "superplane mcp",
     "mcp client",
+    "grok build",
     "cursor",
     "claude code",
     "vscode",
@@ -211,11 +207,12 @@ function entry(
   anchor: string | undefined,
   keywords: string[],
 ): FactorySettingsSearchResult {
-  const pageLabel =
-    FACTORY_SETTINGS_NAV_GROUPS.find((group) => group.id === scope)?.items.find((item) => item.section === section)
-      ?.label ?? title;
+  const navGroup = FACTORY_SETTINGS_NAV_GROUPS.find((group) =>
+    group.items.some((item) => item.scope === scope && item.section === section),
+  );
+  const pageLabel = navGroup?.items.find((item) => item.scope === scope && item.section === section)?.label ?? title;
 
-  const groupLabel = GROUP_LABEL[scope];
+  const groupLabel = navGroup?.id === "subscriptions" ? "Subscriptions" : GROUP_LABEL[scope];
   const showPageLabel = pageLabel !== title && pageLabel !== groupLabel;
 
   return {
@@ -311,7 +308,7 @@ export function searchFactorySettings(
 
 /**
  * If Identity (Account › Profile) matches, do not also list Profile (Account).
- * Keep the page hit when the query matches the page title (Security + Sign in methods).
+ * Keep the page hit when the query matches the page title (Security + Login methods).
  * Page-level entries have no anchor; section/integration entries do.
  */
 function dropRedundantPageHits(

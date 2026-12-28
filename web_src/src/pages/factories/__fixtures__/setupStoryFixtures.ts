@@ -4,6 +4,14 @@ import type { StorybookOrgIntegration } from "@/pages/home/__fixtures__/handlers
 import { defaultFactoriesFixture, PRIMARY_FACTORY_ID, type FactoriesFixture } from "./factoryPageResponses";
 import type { StorybookUsageReport } from "./usageReportFixtures";
 
+const providerKeys = [{ id: "anthropic" }, { id: "openai" }, { id: "openrouter" }];
+export const HOSTED_AND_KEYS = { showConnectAgent: true, ready: [{ id: "hosted" }], connectable: providerKeys };
+export const CONNECT_AGENT = {
+  showConnectAgent: true,
+  browserSetupRequired: true,
+  connectable: [{ id: "subscription" }, { id: "claude-subscription" }, ...providerKeys],
+};
+
 /** GitHub connection every workspace story shares. */
 export const GITHUB_CONNECTION_ID = "storybook-github-connection";
 const CLAUDE_CONNECTION_ID = "storybook-claude-connection";

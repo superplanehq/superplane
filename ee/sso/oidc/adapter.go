@@ -22,6 +22,9 @@ import (
 const (
 	providerCacheTTL    = time.Hour
 	jwksRefreshInterval = time.Minute
+	logoutTokenMaxAge   = 5 * time.Minute
+	logoutTokenSkew     = time.Minute
+	logoutReplayGrace   = 2*logoutTokenSkew + time.Second
 )
 
 // Doer performs one outbound HTTP request. Production uses the SSRF-safe client.
@@ -299,14 +302,14 @@ func (a *Adapter) BeginLogout(ctx context.Context, conn *models.SSOConnection, i
 }
 
 // VerifyLogoutToken checks an OIDC back-channel logout token.
-func (a *Adapter) VerifyLogoutToken(ctx context.Context, conn *models.SSOConnection, raw string) (string, string, error) {
+func (a *Adapter) VerifyLogoutToken(ctx context.Context, conn *models.SSOConnection, raw string) (core.VerifiedLogoutToken, error) {
 	cfg, err := conn.OIDCConfig()
 	if err != nil {
-		return "", "", err
+		return core.VerifiedLogoutToken{}, err
 	}
 	provider, err := a.provider(ctx, conn, cfg.Issuer)
 	if err != nil {
-		return "", "", err
+		return core.VerifiedLogoutToken{}, err
 	}
 	// A logout token may omit exp. Signature, issuer, and audience stay checked.
 	// A present exp is checked below. iat limits how old the token can be.
@@ -315,27 +318,36 @@ func (a *Adapter) VerifyLogoutToken(ctx context.Context, conn *models.SSOConnect
 		SkipExpiryCheck: true,
 	})
 	if err != nil {
-		return "", "", err
+		return core.VerifiedLogoutToken{}, err
 	}
 	now := a.now()
-	if now.Sub(idToken.IssuedAt) > 5*time.Minute || idToken.IssuedAt.After(now.Add(time.Minute)) {
-		return "", "", fmt.Errorf("logout token is too old")
+	validUntil := idToken.IssuedAt.Add(logoutTokenMaxAge)
+	if validUntil.Before(now) || idToken.IssuedAt.After(now.Add(logoutTokenSkew)) {
+		return core.VerifiedLogoutToken{}, fmt.Errorf("logout token is too old")
 	}
 	claims := map[string]any{}
 	if err := idToken.Claims(&claims); err != nil {
-		return "", "", err
+		return core.VerifiedLogoutToken{}, err
 	}
-	if rawExp, ok := claims["exp"]; ok {
-		if err := requireLogoutUnexpired(rawExp, now); err != nil {
-			return "", "", err
+	if _, present := claims["exp"]; present {
+		exp, ok := claimTime(claims, "exp")
+		if !ok || exp.Before(now) {
+			return core.VerifiedLogoutToken{}, fmt.Errorf("logout token is expired")
+		}
+		if exp.Before(validUntil) {
+			validUntil = exp
 		}
 	}
 	if _, hasNonce := claims["nonce"]; hasNonce {
-		return "", "", fmt.Errorf("logout token must not include a nonce")
+		return core.VerifiedLogoutToken{}, fmt.Errorf("logout token must not include a nonce")
 	}
 	events, _ := claims["events"].(map[string]any)
 	if _, ok := events["http://schemas.openid.net/event/backchannel-logout"]; !ok {
-		return "", "", fmt.Errorf("logout token is missing the back-channel event")
+		return core.VerifiedLogoutToken{}, fmt.Errorf("logout token is missing the back-channel event")
+	}
+	jti, _ := claims["jti"].(string)
+	if strings.TrimSpace(jti) == "" {
+		return core.VerifiedLogoutToken{}, fmt.Errorf("logout token needs a token ID")
 	}
 	sessionID, _ := claims["sid"].(string)
 	subject := idToken.Subject
@@ -343,20 +355,15 @@ func (a *Adapter) VerifyLogoutToken(ctx context.Context, conn *models.SSOConnect
 		subject, _ = claims["sub"].(string)
 	}
 	if subject == "" && sessionID == "" {
-		return "", "", fmt.Errorf("logout token needs a subject or a session id")
+		return core.VerifiedLogoutToken{}, fmt.Errorf("logout token needs a subject or a session id")
 	}
-	return subject, sessionID, nil
-}
-
-func requireLogoutUnexpired(raw any, now time.Time) error {
-	seconds, ok := raw.(float64)
-	if !ok {
-		return fmt.Errorf("logout token is expired")
-	}
-	if time.Unix(int64(seconds), 0).Before(now) {
-		return fmt.Errorf("logout token is expired")
-	}
-	return nil
+	// The verifier and cleanup worker can have different clocks, and validUntil is inclusive.
+	return core.VerifiedLogoutToken{
+		Subject:           subject,
+		SessionID:         sessionID,
+		ID:                jti,
+		ReplayRetainUntil: validUntil.Add(logoutReplayGrace),
+	}, nil
 }
 
 func (a *Adapter) client(ctx context.Context, conn *models.SSOConnection) (models.OIDCConnectionConfig, string, error) {

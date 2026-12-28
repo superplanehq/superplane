@@ -3,7 +3,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ruby -ryaml -e '
+ruby -ryaml -r "${REPO_ROOT}/release/lib/pipeline_cache_assertions.rb" -e '
+  assert_release_cache(YAML.safe_load(File.read(ARGV[0])), "Prepare immutable artifacts", images: "fleet-runtime fleet-docker")
   def job_commands(path)
     YAML.safe_load(File.read(path)).fetch("blocks").flat_map { |block|
       block.dig("task", "jobs").flat_map { |job| job.fetch("commands") }

@@ -20,15 +20,18 @@ import {
   type PROpenedConfig,
 } from "./customAutomation";
 
-type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
+const automationHarnesses = ["superplane", "claude-code", "codex", "cursor", "openrouter"] as const;
+type AutomationHarness = (typeof automationHarnesses)[number];
 type AutomationCredentials = { source: "subscription" | "hosted" };
 type AutomationAgent = {
   harness?: AutomationHarness;
   model?: string;
+  cursor_variant?: string;
   credentials?: AutomationCredentials;
   additional_instructions?: string;
   thinking_level?: string;
   timeout?: string;
+  enable_reviewer?: boolean;
   skip_setup_commands?: boolean;
   skip_repository_checkout?: boolean;
 };
@@ -269,38 +272,48 @@ function validateTriggerIdentities(triggers: AutomationTrigger[]) {
 function parseAgent(value: unknown): AutomationAgent {
   const entry = mapping(value, "agent", [
     "harness",
+    "cursor_variant",
     "model",
     "credentials",
     "additional_instructions",
     "thinking_level",
     "timeout",
+    "enable_reviewer",
     "skip_setup_commands",
     "skip_repository_checkout",
   ]);
-  const harness = entry.harness;
-  if (
-    harness !== undefined &&
-    harness !== "superplane" &&
-    harness !== "claude-code" &&
-    harness !== "codex" &&
-    harness !== "openrouter"
-  ) {
+  const harness = automationHarnesses.find((name) => name === entry.harness);
+  if (entry.harness !== undefined && !harness) {
     problem("agent.harness", "Choose a supported agent.");
   }
   if (entry.additional_instructions !== undefined && typeof entry.additional_instructions !== "string")
     problem("agent.additional_instructions", "Enter a string.");
   const timeout = optionalText(entry.timeout, "agent.timeout");
   automationTimeoutSeconds(timeout, "agent.timeout");
+  validateCursorAgent(entry);
   return {
     harness,
     model: optionalText(entry.model, "agent.model"),
+    cursor_variant: optionalText(entry.cursor_variant, "agent.cursor_variant"),
     credentials: entry.credentials === undefined ? undefined : parseAgentCredentials(entry.credentials, harness),
     additional_instructions: entry.additional_instructions,
     thinking_level: optionalText(entry.thinking_level, "agent.thinking_level"),
     timeout,
+    enable_reviewer: optionalBoolean(entry.enable_reviewer, "agent.enable_reviewer"),
     skip_setup_commands: optionalBoolean(entry.skip_setup_commands, "agent.skip_setup_commands"),
     skip_repository_checkout: optionalBoolean(entry.skip_repository_checkout, "agent.skip_repository_checkout"),
   };
+}
+
+function validateCursorAgent(entry: Record<string, unknown>) {
+  const hasVariant = entry.cursor_variant !== undefined;
+  if (hasVariant && entry.model === undefined) problem("agent.model", "Select a model for the Grok Build variant.");
+  if (hasVariant && entry.harness !== undefined && entry.harness !== "cursor") {
+    problem("agent.cursor_variant", "Only Grok Build supports this variant.");
+  }
+  if ((hasVariant || entry.harness === "cursor") && entry.thinking_level !== undefined) {
+    problem("agent.thinking_level", "Grok Build does not support a thinking level. Select a variant.");
+  }
 }
 
 function parseAgentCredentials(value: unknown, harness?: AutomationHarness): AutomationCredentials {
@@ -314,11 +327,12 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
   if (harness === undefined) problem("agent.harness", "Select a harness for explicit credentials.");
   if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
-    if (harness !== "codex" && harness !== "claude-code") {
+    if (harness !== "codex" && harness !== "claude-code" && harness !== "cursor") {
       problem("agent.credentials.source", "This harness does not support member subscriptions.");
     }
     return { source: "subscription" };
   }
+  if (harness === "cursor") problem("agent.credentials.source", "Grok Build requires a member subscription.");
   if (credentials.source === "hosted") return { source: "hosted" };
   return problem("agent.credentials.source", "Use hosted or subscription.");
 }
@@ -405,7 +419,14 @@ export function automationDefinitionCanvas(
   const draft = customAutomationDraft(
     {
       settings: {
-        agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
+        agent: {
+          ...agent,
+          model:
+            agent?.component === "runnerCursor" || definition.agent?.harness === "cursor"
+              ? definition.agent?.model
+              : hostedModelForPicker(definition.agent?.model, hosted),
+          cursorVariant: definition.agent?.cursor_variant,
+        },
         fleetId: definition.fleet,
         maxSimultaneousRuns: definition.max_simultaneous_runs,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),

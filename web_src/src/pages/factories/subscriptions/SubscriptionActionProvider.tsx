@@ -11,9 +11,13 @@ import {
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
 import { MODEL_SOURCE_UNAVAILABLE, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { ClaudeSubscriptionAccessContext, SubscriptionActionContext } from "./subscriptionActionContext";
+import {
+  CursorSubscriptionAccessContext,
+  SubscriptionActionContext,
+  type SubscriptionAccess,
+} from "./subscriptionActionContext";
 
 type PendingConnection = {
   organizationId: string;
@@ -25,7 +29,7 @@ type PendingConnection = {
 
 export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
   const layout = useOptionalFactoriesLayout();
-  const access = useClaudeSubscriptionAccess(layout?.organizationId);
+  const cursor = useCursorSubscriptionAccess(layout?.organizationId);
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
   const requestConnection = useCallback(
@@ -54,9 +58,10 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(undefined), []);
 
-  const blocked = pending?.provider === "claude" && access.enabled !== true;
+  const requiredAccess = pending?.provider === "cursor" ? cursor : undefined;
+  const blocked = requiredAccess && requiredAccess.enabled !== true;
   return (
-    <ClaudeSubscriptionAccessContext.Provider value={access}>
+    <CursorSubscriptionAccessContext.Provider value={cursor}>
       <SubscriptionActionContext.Provider value={requestConnection}>
         {children}
         <Dialog
@@ -67,7 +72,7 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
         >
           <SubscriptionPrompt
             provider={pending?.provider ?? "codex"}
-            accessBlock={blocked ? access : undefined}
+            accessBlock={blocked ? requiredAccess : undefined}
             onCancel={() => finish(false)}
             onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
           />
@@ -85,7 +90,7 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
           />
         ) : null}
       </SubscriptionActionContext.Provider>
-    </ClaudeSubscriptionAccessContext.Provider>
+    </CursorSubscriptionAccessContext.Provider>
   );
 }
 
@@ -96,7 +101,7 @@ function SubscriptionPrompt({
   onConnect,
 }: {
   provider: SubscriptionProvider;
-  accessBlock?: ReturnType<typeof useClaudeSubscriptionAccess>;
+  accessBlock?: SubscriptionAccess;
   onCancel: () => void;
   onConnect: () => void;
 }) {
@@ -106,9 +111,9 @@ function SubscriptionPrompt({
   const retry = accessBlock?.retry;
   return (
     <DialogContent className="sm:max-w-md">
-      <IntegrationIcon integrationName={provider === "claude" ? "claude" : "openai"} className="size-9" size={36} />
+      <IntegrationIcon integrationName={provider === "codex" ? "openai" : provider} className="size-9" size={36} />
       <DialogHeader>
-        <DialogTitle>{accessBlock ? "Claude subscription access" : `Connect ${name} to continue`}</DialogTitle>
+        <DialogTitle>{accessBlock ? `${name} subscription access` : `Connect ${name} to continue`}</DialogTitle>
         <DialogDescription>
           {accessMessage ??
             `This workspace uses ${name} subscriptions. Connect your ${name} account to take ownership of this task.`}

@@ -122,7 +122,7 @@ function Details() {
 function renderDetails() {
   render(
     <QueryClientProvider client={queryClient}>
-      <WebhookSetupListener organizationId="org-1" />
+      <WebhookSetupListener organizationId="org-1" organizationSlug="acme" />
       <MemoryRouter>
         <Details />
       </MemoryRouter>

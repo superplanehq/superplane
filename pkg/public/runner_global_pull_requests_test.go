@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
@@ -215,6 +216,10 @@ func TestRunnerTaskPullRequests(t *testing.T) {
 	assert.Equal(t, []runnerPullRequestView{{
 		ID: pr.ID, Repository: "acme/api", Number: 7, URL: "https://github.com/acme/api/pull/7", Title: "Change the API", State: "open",
 	}}, listed.PullRequests)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests",
+		`{"repository":"acme/api","head":"feature","base":"main","title":"Change","body":"Provider output"}`)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "an unbound token cannot publish a pull request")
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests",
 		`{"repository":"acme/other","head":"feature","base":"main","title":"Change other"}`)

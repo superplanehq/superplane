@@ -150,6 +150,11 @@ func LockSSOConnection(tx *gorm.DB, id uuid.UUID) (*SSOConnection, error) {
 	return &connection, nil
 }
 
+// ShareSSOConnection keeps the connection stable while a sign-in records its proof.
+func ShareSSOConnection(tx *gorm.DB, id uuid.UUID) (*SSOConnection, error) {
+	return FindSSOConnectionByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), id)
+}
+
 func FindSSOConnectionByOrganization(tx *gorm.DB, orgID uuid.UUID) (*SSOConnection, error) {
 	var connection SSOConnection
 	err := tx.Where("organization_id = ?", orgID).First(&connection).Error
@@ -208,6 +213,22 @@ func (c *SSOConnection) CountIdentities(tx *gorm.DB) (int64, error) {
 
 func (c *SSOConnection) ClearIdentityIDTokens(tx *gorm.DB) error {
 	return tx.Model(&SSOIdentity{}).Where("connection_id = ?", c.ID).Update("id_token", nil).Error
+}
+
+// RevokeIdentitySessions clears proofs and logout mappings without unlinking accounts.
+// The caller must hold the connection lock and commit both updates together.
+func (c *SSOConnection) RevokeIdentitySessions(tx *gorm.DB, at time.Time) error {
+	err := tx.Model(&SSOIdentity{}).Where("connection_id = ?", c.ID).Updates(map[string]any{
+		"sessions_revoked_at": gorm.Expr("GREATEST(sessions_revoked_at, last_login_at, ?)", at),
+		"idp_subject":         nil,
+		"idp_session_id":      nil,
+		"id_token":            nil,
+	}).Error
+	if err != nil {
+		return err
+	}
+	return tx.Model(&SSOIdentitySession{}).Where("connection_id = ? AND revoked_at IS NULL", c.ID).
+		Update("revoked_at", at).Error
 }
 
 // ValidSSOPreset reports whether the preset name is one this release stores.

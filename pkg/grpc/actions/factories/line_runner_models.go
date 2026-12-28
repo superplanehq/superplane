@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -39,7 +41,16 @@ func ListFactoryLineRunnerModels(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to resolve model owner")
 	}
-	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), ownerID)
+	owners := lineRunnerModelOwners{subscription: ownerID}
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		owners.cursor = ownerID
+	}
+	if req.GetOrderId() != "" {
+		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
+			owners.cursor = subscriptionOrderOwnerID(db, order)
+		}
+	}
+	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), owners)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
@@ -47,6 +58,14 @@ func ListFactoryLineRunnerModels(
 	response := &pb.ListFactoryLineRunnerModelsResponse{
 		Models:            serializeLineRunnerModels(catalog.ids(), catalog.names),
 		UsesHostedFunding: catalog.usesHostedFunding,
+	}
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		for _, m := range response.Models {
+			m.CursorVariants = organizations.SerializeCursorVariants(catalog.variants[m.Id])
+		}
+		response.CatalogStatus = catalog.cursorStatus
+		response.EffectiveDefaultModelId = catalog.cursorDefault
+		return response, nil
 	}
 	if factory.SubscriptionProvider() != models.SubscriptionProviderClaude || ownerID == uuid.Nil {
 		return response, nil
@@ -91,7 +110,11 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 	if err != nil {
 		return nil, false, err
 	}
-	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, ownerIDs...)
+	var owners lineRunnerModelOwners
+	if len(ownerIDs) == 1 {
+		owners = lineRunnerModelOwners{subscription: ownerIDs[0], cursor: ownerIDs[0]}
+	}
+	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners)
 	return catalog.ids(), catalog.usesHostedFunding, err
 }
 
@@ -99,13 +122,21 @@ type lineRunnerModelCatalog struct {
 	line              *models.FactoryLine
 	names             map[string]string
 	usesHostedFunding bool
+	cursorDefault     string
+	cursorStatus      string
+	variants          map[string][]cursor.Variant
 }
 
 func (c lineRunnerModelCatalog) ids() []string {
 	return slices.Sorted(maps.Keys(c.names))
 }
 
-func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, ownerIDs ...uuid.UUID) (lineRunnerModelCatalog, error) {
+type lineRunnerModelOwners struct {
+	subscription uuid.UUID
+	cursor       uuid.UUID
+}
+
+func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
 	lineName = strings.TrimSpace(lineName)
 	if lineName == "" {
 		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
@@ -117,19 +148,77 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 	}
 
 	catalog := lineRunnerModelCatalog{line: line, names: map[string]string{}}
-	for _, step := range line.Steps {
-		if step.AppID == uuid.Nil {
-			continue
+	steps := []models.FactoryLineStep(line.Steps)
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		// Custom stages add agents to the plan even when the line has no saved steps.
+		steps, err = line.ExecutionPlan(tx)
+		var stageErr *models.FactoryLineStageAutomationError
+		if errors.Is(err, models.ErrFactoryLineHasNoSteps) || errors.As(err, &stageErr) {
+			return catalog, nil
 		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
 		if err != nil {
 			return lineRunnerModelCatalog{}, err
 		}
-		for _, node := range []models.Node(version.Nodes) {
+	}
+	appIDs := make([]uuid.UUID, 0, len(steps))
+	for _, step := range steps {
+		if step.AppID != uuid.Nil {
+			appIDs = append(appIDs, step.AppID)
+		}
+	}
+	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(tx.Where("workflows.deleted_at IS NULL"), appIDs)
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
+	var selection *models.CursorModelSelection
+	var cursorDefaults []string
+	for _, appID := range appIDs {
+		spec, ok := specs[appID]
+		if !ok {
+			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
+		}
+		for _, node := range spec.Nodes {
+			if node.ComponentName() == models.CursorRunnerComponent {
+				if selection == nil {
+					// A Grok Build line offers models for its Grok Build runners.
+					clear(catalog.names)
+					catalog.cursorStatus = models.CursorCatalogUnavailable
+					if owners.cursor == uuid.Nil {
+						continue
+					}
+					selected, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, owners.cursor, "")
+					if errors.Is(err, models.ErrCursorMemberIneligible) {
+						continue
+					}
+					if err != nil {
+						return lineRunnerModelCatalog{}, err
+					}
+					selection = &selected
+					catalog.cursorStatus = selected.Status
+					catalog.variants = map[string][]cursor.Variant{}
+					for _, model := range selected.Models {
+						catalog.names[model.Model.ID] = model.Label
+						catalog.variants[model.Model.ID] = model.CursorVariants
+					}
+				}
+				requested, err := models.RequestedAutomationModel(node.ComponentName(), node.Configuration)
+				if err != nil {
+					return lineRunnerModelCatalog{}, err
+				}
+				choice, err := selection.Choice(requested, configString(node.Configuration, "cursorVariant"))
+				if err != nil {
+					choice = models.CursorChoice{}
+				}
+				cursorDefaults = append(cursorDefaults, choice.Model)
+				continue
+			}
 			if lineRunnerNodeUsesHostedFunding(node) {
 				catalog.usesHostedFunding = true
 			}
-			ids, names, err := lineRunnerModelsForNode(tx, factory.OrganizationID, factory.ID, node, ownerIDs...)
+			if catalog.cursorStatus != "" {
+				continue
+			}
+			ids, names, err := lineRunnerModelsForNode(tx, factory, node, owners)
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}
@@ -139,6 +228,9 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 				}
 			}
 		}
+	}
+	if len(cursorDefaults) > 0 && len(slices.Compact(cursorDefaults)) == 1 {
+		catalog.cursorDefault = cursorDefaults[0]
 	}
 	return catalog, nil
 }
@@ -156,13 +248,14 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 	return runnerFundingSource(node.Configuration) == models.UsageFundingSourceHosted
 }
 
-func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, map[string]string, error) {
+func lineRunnerModelsForNode(tx *gorm.DB, factory *models.Factory, node models.Node, owners lineRunnerModelOwners) ([]string, map[string]string, error) {
+	orgID, factoryID := factory.OrganizationID, factory.ID
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
-		if len(ownerIDs) != 1 {
+		if owners.subscription == uuid.Nil {
 			return nil, nil, nil
 		}
-		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, ownerIDs[0])
+		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, owners.subscription)
 	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		ids, err := hostedSelectableLineRunnerModels(tx, orgID, factoryID)
@@ -240,6 +333,8 @@ func runnerNodeProvider(node models.Node) (string, bool) {
 
 func runnerComponentProvider(component string) (string, bool) {
 	switch component {
+	case models.CursorRunnerComponent:
+		return models.UsageProviderCursor, true
 	case runnerClaudeCode:
 		return models.UsageProviderAnthropic, true
 	case runnerCodex:

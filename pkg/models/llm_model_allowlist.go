@@ -71,6 +71,24 @@ func NormalizeBYOKLLMProvider(provider string) (string, error) {
 	return "", fmt.Errorf("unsupported byok llm provider: %s", provider)
 }
 
+func NormalizeFactoryLLMPolicyScope(provider, fundingSource string) (string, string, error) {
+	source, err := normalizeLLMFundingSource(fundingSource)
+	if err != nil {
+		return "", "", err
+	}
+	if source == UsageFundingSourceSubscription && strings.EqualFold(strings.TrimSpace(provider), UsageProviderCursor) {
+		return UsageProviderCursor, source, nil
+	}
+	normalized, err := NormalizeBYOKLLMProvider(provider)
+	if err != nil {
+		return "", "", err
+	}
+	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
+		return "", "", errors.New("subscription model policies require provider openai, anthropic, or cursor")
+	}
+	return normalized, source, nil
+}
+
 func BYOKIntegrationAppName(provider string) (string, error) {
 	normalized, err := NormalizeBYOKLLMProvider(provider)
 	if err != nil {
@@ -81,6 +99,20 @@ func BYOKIntegrationAppName(provider string) (string, error) {
 		return "", fmt.Errorf("unsupported byok llm provider: %s", provider)
 	}
 	return appName, nil
+}
+
+// ListOrganizationBYOKModelAllowlists returns only saved policies. An empty
+// list disables a provider, while a missing policy inherits its catalog.
+func ListOrganizationBYOKModelAllowlists(tx *gorm.DB, orgID uuid.UUID) (map[string][]string, error) {
+	var rows []OrganizationBYOKModelAllowlist
+	if err := tx.Where("organization_id = ?", orgID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	policies := make(map[string][]string, len(rows))
+	for _, row := range rows {
+		policies[row.Provider] = row.AllowedModels
+	}
+	return policies, nil
 }
 
 func FindOrganizationBYOKModelAllowlist(tx *gorm.DB, orgID uuid.UUID, provider string) (*OrganizationBYOKModelAllowlist, error) {
@@ -188,16 +220,9 @@ func UpsertOrganizationBYOKModelAllowlist(tx *gorm.DB, orgID uuid.UUID, provider
 }
 
 func FindFactoryLLMModelAllowlist(tx *gorm.DB, factoryID uuid.UUID, provider, fundingSource string) (*FactoryLLMModelAllowlist, error) {
-	normalized, err := NormalizeBYOKLLMProvider(provider)
+	normalized, source, err := NormalizeFactoryLLMPolicyScope(provider, fundingSource)
 	if err != nil {
 		return nil, err
-	}
-	source, err := normalizeLLMFundingSource(fundingSource)
-	if err != nil {
-		return nil, err
-	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
-		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 
 	var row FactoryLLMModelAllowlist
@@ -215,11 +240,7 @@ func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, pro
 	if _, err := FindFactory(tx, orgID, factoryID); err != nil {
 		return nil, err
 	}
-	normalized, err := NormalizeBYOKLLMProvider(provider)
-	if err != nil {
-		return nil, err
-	}
-	source, err := normalizeLLMFundingSource(fundingSource)
+	normalized, source, err := NormalizeFactoryLLMPolicyScope(provider, fundingSource)
 	if err != nil {
 		return nil, err
 	}
@@ -233,9 +254,6 @@ func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, pro
 	}
 	if inheritParent != nil && *inheritParent && len(normalizedModels) > 0 {
 		return nil, ErrInheritedModelSelection
-	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
-		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 	if source == UsageFundingSourceBYOK {
 		if err := RequireOrganizationBYOKAccess(tx, orgID, normalized); err != nil {
@@ -364,7 +382,7 @@ func parentSelectableLLMModels(tx *gorm.DB, orgID uuid.UUID, provider, fundingSo
 			}
 			return nil, err
 		}
-		if !row.OffersHostedModels() {
+		if !row.CanRunHosted() {
 			return nil, nil
 		}
 		selection, err := FindOrganizationHostedModelAllowlist(tx, orgID, provider)
@@ -385,22 +403,23 @@ func parentSelectableLLMModels(tx *gorm.DB, orgID uuid.UUID, provider, fundingSo
 }
 
 func FindReadyBYOKIntegration(tx *gorm.DB, orgID uuid.UUID, provider string) (*Integration, error) {
+	integrations, err := ListReadyBYOKIntegrations(tx.Limit(1), orgID, provider)
+	if err != nil || len(integrations) == 0 {
+		return nil, err
+	}
+	return &integrations[0], nil
+}
+
+func ListReadyBYOKIntegrations(tx *gorm.DB, orgID uuid.UUID, provider string) ([]Integration, error) {
 	appName, err := BYOKIntegrationAppName(provider)
 	if err != nil {
 		return nil, err
 	}
-
 	var integrations []Integration
 	err = tx.Where("organization_id = ? AND app_name = ? AND state = ?", orgID, appName, IntegrationStateReady).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Find(&integrations).Error
-	if err != nil {
-		return nil, err
-	}
-	if len(integrations) == 0 {
-		return nil, nil
-	}
-	return &integrations[0], nil
+	return integrations, err
 }
 
 func normalizeLLMFundingSource(source string) (string, error) {

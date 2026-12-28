@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/githubapp"
@@ -70,7 +71,7 @@ func CreateFactoryAgentResource(
 		return nil, factoryErrorToStatus(err, "failed to create agent resource")
 	}
 
-	config, err := protoAgentResourceConfig(req)
+	config, err := protoAgentResourceConfig(ctx, req)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create agent resource")
 	}
@@ -133,6 +134,13 @@ func UpdateFactoryAgentResource(
 		value := req.GetEnabled()
 		enabled = &value
 	}
+	if resource.Kind == models.FactoryAgentResourceKindMCPServer {
+		if err := updateMCPResource(ctx, deps, db, resource, req, name, enabled); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update agent resource")
+		}
+		return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil
+	}
+
 	var config *models.FactoryAgentResourceConfig
 	if resource.Kind == models.FactoryAgentResourceKindSkill {
 		if req.Markdown != nil {
@@ -164,25 +172,6 @@ func UpdateFactoryAgentResource(
 			}
 			config = &merged
 		}
-	} else if req.Url != nil || req.Auth != nil || len(req.GetHeaders()) > 0 || req.GetReplaceDisabledTools() {
-		merged := resource.Config.Data()
-		if req.Url != nil {
-			merged.URL = req.GetUrl()
-		}
-		if req.Auth != nil {
-			merged.Auth = protoAuthToModel(req.GetAuth())
-		}
-		if len(req.GetHeaders()) > 0 || (req.Auth != nil && req.GetAuth() == pb.FactoryAgentResource_AUTH_OAUTH) {
-			merged.Headers = protoHeadersToModel(req.GetHeaders())
-		}
-		if req.GetReplaceDisabledTools() {
-			merged.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
-			merged.ToolsDefaultApplied = true
-		}
-		if err := validateMCPURL(merged.URL); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update agent resource")
-		}
-		config = &merged
 	}
 
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo && (config != nil || (enabled != nil && *enabled)) {
@@ -195,18 +184,57 @@ func UpdateFactoryAgentResource(
 		}
 	}
 
-	var revocation *oauthRevocation
-	if config != nil && resource.Config.Data().InvalidatesOAuth(*config) {
-		revocation = captureOAuthRevocation(ctx, deps, db, resource)
-	}
 	if err := resource.Update(db, name, enabled, config); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update agent resource")
 	}
-	revocation.run(ctx, deps)
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}
 	return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil
+}
+
+func updateMCPResource(ctx context.Context, deps IntakeDependencies, db *gorm.DB, resource *models.FactoryAgentResource,
+	req *pb.UpdateFactoryAgentResourceRequest, name *string, enabled *bool,
+) error {
+	if req.Url == nil && req.Auth == nil && len(req.GetHeaders()) == 0 && !req.GetReplaceDisabledTools() {
+		return resource.Update(db, name, enabled, nil)
+	}
+
+	var revocation *oauthRevocation
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+			return err
+		}
+		if err := resource.ReloadForConfigUpdate(tx); err != nil {
+			return err
+		}
+		current := resource.Config.Data()
+		next := current
+		if req.Url != nil {
+			next.URL = strings.TrimSpace(req.GetUrl())
+		}
+		if req.Auth != nil {
+			next.Auth = protoAuthToModel(req.GetAuth())
+		}
+		if len(req.GetHeaders()) > 0 || (req.Auth != nil && req.GetAuth() == pb.FactoryAgentResource_AUTH_OAUTH) {
+			next.Headers = protoHeadersToModel(req.GetHeaders())
+		}
+		if req.GetReplaceDisabledTools() {
+			next.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
+			next.ToolsDefaultApplied = true
+		}
+		if err := validateMCPURL(ctx, next.URL); err != nil {
+			return err
+		}
+		if current.InvalidatesOAuth(next) {
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+		}
+		return resource.Update(tx, name, enabled, &next)
+	})
+	if err == nil {
+		revocation.run(ctx, mcpHTTPClient(deps))
+	}
+	return err
 }
 
 // authorizeContextRepository rejects a GitHub context repository the caller
@@ -323,11 +351,22 @@ func DeleteFactoryAgentResource(
 	if err := requireAgentResourceKindFeature(orgID, resource.Kind); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation := captureOAuthRevocation(ctx, deps, db, resource)
-	if err := resource.Delete(db); err != nil {
+	var revocation *oauthRevocation
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if resource.Kind == models.FactoryAgentResourceKindMCPServer {
+			if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+				return err
+			}
+			if err := resource.ReloadForUpdate(tx); err != nil {
+				return err
+			}
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+		}
+		return resource.Delete(tx)
+	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation.run(ctx, deps)
+	revocation.run(ctx, mcpHTTPClient(deps))
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}
@@ -378,7 +417,7 @@ func serializeFactoryAgentResource(resource *models.FactoryAgentResource) *pb.Fa
 	return out
 }
 
-func protoAgentResourceConfig(req *pb.CreateFactoryAgentResourceRequest) (models.FactoryAgentResourceConfig, error) {
+func protoAgentResourceConfig(ctx context.Context, req *pb.CreateFactoryAgentResourceRequest) (models.FactoryAgentResourceConfig, error) {
 	switch req.GetKind() {
 	case pb.FactoryAgentResource_KIND_SKILL:
 		return models.FactoryAgentResourceConfig{
@@ -397,24 +436,28 @@ func protoAgentResourceConfig(req *pb.CreateFactoryAgentResourceRequest) (models
 			Access:      req.GetAccess(),
 		}, nil
 	}
-	return protoMCPConfig(req.GetUrl(), req.GetAuth(), req.GetHeaders())
+	return protoMCPConfig(ctx, req.GetUrl(), req.GetAuth(), req.GetHeaders())
 }
 
-func protoMCPConfig(rawURL string, auth pb.FactoryAgentResource_Auth, headers []*pb.FactoryAgentResource_Header) (models.FactoryAgentResourceConfig, error) {
+func protoMCPConfig(ctx context.Context, rawURL string, auth pb.FactoryAgentResource_Auth, headers []*pb.FactoryAgentResource_Header) (models.FactoryAgentResourceConfig, error) {
 	config := models.FactoryAgentResourceConfig{
 		Transport: "http",
 		URL:       strings.TrimSpace(rawURL),
 		Auth:      protoAuthToModel(auth),
 		Headers:   protoHeadersToModel(headers),
 	}
-	if err := validateMCPURL(config.URL); err != nil {
+	if err := validateMCPURL(ctx, config.URL); err != nil {
 		return models.FactoryAgentResourceConfig{}, err
 	}
 	return config, nil
 }
 
-func validateMCPURL(rawURL string) error {
+func validateMCPURL(ctx context.Context, rawURL string) error {
 	if err := mcp.ValidatePublicHTTPSURL(rawURL); err != nil {
+		var denial core.NetworkDenial
+		if errors.As(err, &denial) {
+			core.NoteNetworkDenial(ctx)
+		}
 		return invalidArgument(err.Error())
 	}
 	return nil

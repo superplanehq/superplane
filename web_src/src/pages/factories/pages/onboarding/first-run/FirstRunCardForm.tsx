@@ -7,6 +7,7 @@ import { FirstRunCardLayout, type CardPresentation } from "./FirstRunCardLayout"
 import { FirstRunHeading } from "./FirstRunShell";
 import type { FirstRunChrome } from "./firstRunTypes";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
+import { creditPrimaryButton } from "./FirstRunStartingCredits";
 
 export function FirstRunCardForm({
   session,
@@ -124,7 +125,11 @@ export function FirstRunCardForm({
           <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
-          <Button variant="outline" onClick={onRetry}>
+          <Button
+            variant={presentation.inline ? "default" : "outline"}
+            className={presentation.inline ? creditPrimaryButton : undefined}
+            onClick={onRetry}
+          >
             Try again
           </Button>
         </div>

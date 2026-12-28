@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/billing"
-	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -30,8 +29,10 @@ var (
 	ErrRunnerFleetNotFound         = errors.New("runner fleet not found")
 	ErrRunnerFleetIDConflict       = errors.New("runner fleet ID conflicts with an existing fleet")
 	ErrRunnerFleetIDReserved       = errors.New("runner fleet ID uses a prefix reserved for installation fleets")
+	ErrRunnerFleetInUse            = errors.New("fleet has active runners")
+	ErrRunnerFleetHasTasks         = errors.New("fleet has unfinished tasks")
 	ErrRunnerFleetDisabled         = errors.New("fleet is disabled")
-	ErrOrganizationRunnersDisabled = errors.New("organization_runners feature is disabled")
+	ErrOrganizationRunnersDisabled = errors.New("self-hosted runners are unavailable for this organization")
 )
 
 type RunnerFleetSpec struct {
@@ -222,10 +223,14 @@ func ListInstallationRunnerFleets(tx *gorm.DB) ([]RunnerFleet, error) {
 }
 
 func ListEnabledRunnerFleetsForOrganization(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
+	if err != nil {
+		return nil, err
+	}
 	var fleets []RunnerFleet
-	err := tx.
+	err = tx.
 		Where("enabled = ?", true).
-		Where(organizationFleetFeatureAvailable).
+		Where("scope_type = ? OR ?", RunnerFleetScopeInstallation, allowed).
 		Where(
 			"(scope_type = ? AND scope_id IS NULL) OR (scope_type = ? AND scope_id = ?)",
 			RunnerFleetScopeInstallation,
@@ -276,7 +281,7 @@ func FindEnabledRunnerFleetForOrganization(
 		return nil, err
 	}
 	if fleet.ScopeType == RunnerFleetScopeOrganization {
-		enabled, err := OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureOrganizationRunners)
+		enabled, err := OrganizationRunnerAccess(tx, organizationID)
 		if err != nil {
 			return nil, err
 		}
@@ -286,12 +291,6 @@ func FindEnabledRunnerFleetForOrganization(
 	}
 	return &fleet, nil
 }
-
-// Selection reads persisted owner state instead of cached authorization.
-const organizationFleetFeatureAvailable = `(scope_type = 'installation' OR EXISTS (
- SELECT 1 FROM organizations owner WHERE owner.id = runner_fleets.scope_id
- AND owner.deleted_at IS NULL
- AND owner.enabled_experimental_features @> '["organization_runners"]'::jsonb))`
 
 func ListOrganizationRunnerFleets(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
 	var fleets []RunnerFleet
@@ -308,6 +307,43 @@ func FindOrganizationRunnerFleet(tx *gorm.DB, organizationID uuid.UUID, slug str
 		return nil, ErrRunnerFleetNotFound
 	}
 	return &fleet, err
+}
+
+// DeleteOrganizationFleet locks the fleet against new admissions until deletion commits.
+func (f *RunnerFleet) DeleteOrganizationFleet(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var current RunnerFleet
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND scope_type = ? AND scope_id = ?", f.ID, RunnerFleetScopeOrganization, f.ScopeID).
+			First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrRunnerFleetNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		tasks, err := countFleetRecords(tx, &RunnerTask{}, current.ID, []string{
+			RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning,
+		})
+		if err != nil {
+			return err
+		}
+		if tasks > 0 {
+			return ErrRunnerFleetHasTasks
+		}
+
+		var runners int64
+		err = tx.Model(&Runner{}).Where("fleet_id = ? AND state <> ?", current.ID, RunnerStateTerminated).
+			Count(&runners).Error
+		if err != nil {
+			return err
+		}
+		if runners > 0 {
+			return ErrRunnerFleetInUse
+		}
+		return tx.Delete(&current).Error
+	})
 }
 
 // LockAdmission establishes organization -> fleet ordering. The locks last
@@ -340,7 +376,11 @@ func RequireOrganizationRunnerFeature(tx *gorm.DB, organizationID uuid.UUID) err
 		First(&organization, "id = ?", organizationID).Error; err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureOrganizationRunners) {
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrOrganizationRunnersDisabled
 	}
 	return nil
@@ -582,6 +622,15 @@ func (f *RunnerFleet) SetEnabled(tx *gorm.DB, enabled bool) error {
 	f.Enabled = enabled
 	f.UpdatedAt = now
 	return nil
+}
+
+// OrganizationRunnerAccess reports plan and grant access without locking the organization.
+func OrganizationRunnerAccess(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+	if !billing.Enabled() {
+		return true, nil
+	}
+	resolved, err := billing.ResolveProductFeatures(tx, organizationID)
+	return resolved[billing.FeatureOrganizationRunners], err
 }
 
 // List both ASCII cases explicitly because Go's case folding also matches some Unicode letters.

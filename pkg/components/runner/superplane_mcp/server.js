@@ -16,6 +16,15 @@ const SERVER_NAME = "superplane_global";
 // much longer. Every tool call must return before the shortest agent limit.
 const TOOL_CALL_TIMEOUT_MS = 270000;
 
+function definitionForRun({ definition, inputGrants }, names) {
+  if (!inputGrants) return definition;
+  const properties = { ...definition.inputSchema.properties };
+  for (const [input, grant] of Object.entries(inputGrants)) {
+    if (!names.has(grant)) delete properties[input];
+  }
+  return { ...definition, inputSchema: { ...definition.inputSchema, properties } };
+}
+
 function createHandler({
   client = createClient(),
   tools = registry.allTools(),
@@ -26,7 +35,8 @@ function createHandler({
   let prepared = false;
 
   // A failed lookup is not cached, so the next request can retry it.
-  function allowedNames() {
+  function allowedNames(refresh = false) {
+    if (refresh) allowed = undefined;
     if (!allowed) {
       allowed = client.request("GET", "/api/v1/runner/tools").then((result) => {
         const names = new Set(Array.isArray(result.tools) ? result.tools : []);
@@ -47,15 +57,10 @@ function createHandler({
     return allowed;
   }
 
-  async function allowedTools(refresh = false) {
-    if (refresh) allowed = undefined;
-    const names = await allowedNames();
-    return tools.filter((tool) => names.has(tool.definition.name));
-  }
-
   async function callTool(id, params, transport) {
     const name = params && params.name;
-    const tool = (await allowedTools()).find((candidate) => candidate.definition.name === name);
+    const names = await allowedNames();
+    const tool = names.has(name) && tools.find((candidate) => candidate.definition.name === name);
     if (!tool) {
       transport.sendError(id, -32601, `Unknown tool: ${name}`);
       return;
@@ -91,9 +96,12 @@ function createHandler({
       case "ping":
         transport.sendResult(id, {});
         return;
-      case "tools/list":
-        transport.sendResult(id, { tools: (await allowedTools(true)).map((tool) => tool.definition) });
+      case "tools/list": {
+        const names = await allowedNames(true);
+        const visible = tools.filter((tool) => names.has(tool.definition.name));
+        transport.sendResult(id, { tools: visible.map((tool) => definitionForRun(tool, names)) });
         return;
+      }
       case "tools/call":
         await callTool(id, params, transport);
         return;

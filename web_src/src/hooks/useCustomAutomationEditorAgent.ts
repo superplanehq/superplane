@@ -1,6 +1,6 @@
 import { useContext, useMemo } from "react";
 import type { FactoriesFactoryAppTemplateAgent, FactoriesFactoryOnboarding } from "@/api-client";
-import { ClaudeSubscriptionAccessContext } from "@/pages/factories/subscriptions/subscriptionActionContext";
+import { CursorSubscriptionAccessContext } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { workspaceAgentFromOnboarding } from "@/pages/factories/lib/customAutomation";
 import { useConnectedIntegrations } from "./useIntegrations";
 
@@ -20,26 +20,20 @@ function automationEditorNeedsConnections(
   );
 }
 
-function usesClaudeSubscription(agent: FactoriesFactoryAppTemplateAgent | undefined): boolean {
-  return agent?.component === "runnerClaudeCode" && agent.credentialSource === "subscription";
-}
-
 export function useCustomAutomationEditorAgent(
   organizationId: string,
   onboarding: FactoriesFactoryOnboarding | undefined,
   automationId: string | undefined,
   saved: FactoriesFactoryAppTemplateAgent | undefined,
 ) {
-  const access = useContext(ClaudeSubscriptionAccessContext);
   const needsConnections = automationEditorNeedsConnections(onboarding, automationId, saved);
   const { data: connections, isError } = useConnectedIntegrations(organizationId, { enabled: needsConnections });
   const agent = useMemo(
     () => (automationId ? saved : workspaceAgentFromOnboarding(onboarding, connections)),
     [automationId, saved, onboarding, connections],
   );
-  if (usesClaudeSubscription(agent) && !access.enabled) {
-    return { agent: undefined, customProvider: false, ready: false, blockedAccess: access };
-  }
+  const blocked = useBlockedAgent(agent);
+  if (blocked) return { agent: undefined, customProvider: false, ready: false, ...blocked };
   const needsProvider = agent?.component === "runnerOpenRouter" && agent.credentialSource === "integration";
   const connection = needsProvider
     ? connections?.find(({ metadata }) => metadata?.name === agent.credentialIntegrationName)
@@ -47,6 +41,16 @@ export function useCustomAutomationEditorAgent(
   return {
     agent,
     customProvider: connection?.metadata?.integrationName === "customLlm",
+    blockedAccess: undefined,
+    blockedProvider: undefined,
     ready: !!agent?.component && (!needsConnections || (!!connections && !isError)) && (!needsProvider || !!connection),
   };
+}
+
+function useBlockedAgent(agent?: FactoriesFactoryAppTemplateAgent) {
+  const cursor = useContext(CursorSubscriptionAccessContext);
+  if (agent?.component === "runnerCursor" && !cursor.enabled) {
+    return { blockedAccess: cursor, blockedProvider: "cursor" as const };
+  }
+  return undefined;
 }

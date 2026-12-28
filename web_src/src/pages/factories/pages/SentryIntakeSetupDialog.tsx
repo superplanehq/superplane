@@ -73,6 +73,7 @@ export function SentryIntakeSetupDialog(props: SentryIntakeSetupDialogProps) {
         <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.sentryDefinition}

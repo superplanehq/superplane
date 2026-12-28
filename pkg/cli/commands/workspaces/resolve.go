@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 func ResolveWorkspaceID(ctx core.CommandContext, workspaceFlag string) (string, error) {
@@ -22,6 +23,26 @@ func ResolveWorkspaceID(ctx core.CommandContext, workspaceFlag string) (string, 
 	return trimmed, nil
 }
 
+// ScopedWorkspaceRef uses the active workspace only when --workspace was omitted.
+func ScopedWorkspaceRef(ctx core.CommandContext, workspace string) (string, error) {
+	if ctx.Cmd.Flags().Changed("workspace") && strings.TrimSpace(workspace) == "" {
+		return "", errWorkspaceRequired()
+	}
+	return ResolveWorkspaceID(ctx, workspace)
+}
+
+func DescribeWorkspace(ctx core.CommandContext, ref string) (openapi_client.FactoriesFactory, error) {
+	response, _, err := ctx.API.FactoryAPI.FactoriesDescribeFactory(ctx.Context, ref).Execute()
+	if err != nil {
+		return openapi_client.FactoriesFactory{}, err
+	}
+	factory := response.GetFactory()
+	if factory.GetId() == "" {
+		return factory, fmt.Errorf("workspace %q is missing an id", ref)
+	}
+	return factory, nil
+}
+
 func errWorkspaceRequired() error {
 	return fmt.Errorf("workspace is required; pass --workspace or set one with \"superplane workspace active\"")
 }
@@ -35,17 +56,9 @@ func FindWorkspaceID(ctx core.CommandContext, nameOrID string) (string, error) {
 		return trimmed, nil
 	}
 
-	response, _, err := ctx.API.FactoryAPI.FactoriesDescribeFactory(ctx.Context, trimmed).Execute()
+	factory, err := DescribeWorkspace(ctx, trimmed)
 	if err != nil {
 		return "", err
 	}
-	if response == nil || !response.HasFactory() {
-		return "", fmt.Errorf("workspace %q is missing an id", trimmed)
-	}
-	factory := response.GetFactory()
-	if !factory.HasId() {
-		return "", fmt.Errorf("workspace %q is missing an id", trimmed)
-	}
-
 	return factory.GetId(), nil
 }

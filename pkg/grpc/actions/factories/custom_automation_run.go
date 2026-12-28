@@ -76,14 +76,17 @@ func RunFactoryCustomAutomation(
 	if len(events) == 0 {
 		return nil, factoryErrorToStatus(errors.New("custom automation did not create a run"), "failed to run custom automation")
 	}
+	runIDs := make([]string, 0, len(events))
 	for _, event := range events {
+		runIDs = append(runIDs, event.RunID.String())
 		if err := messages.PublishCanvasEventCreatedMessage(event); err != nil {
 			log.WithError(err).Warnf("custom automation: failed to publish event %s", event.ID)
 		}
 	}
 	return &pb.RunFactoryCustomAutomationResponse{
-		RunId:   events[0].RunID.String(),
+		RunId:   runIDs[0],
 		EventId: events[0].ID.String(),
+		RunIds:  runIDs,
 	}, nil
 }
 
@@ -219,6 +222,7 @@ func startColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas) (*pb.RunFac
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
@@ -266,6 +270,7 @@ func emitColumnCustomAutomation(db *gorm.DB, canvas *models.Canvas, triggerID st
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   event.RunID.String(),
 		EventId: event.ID.String(),
+		RunIds:  []string{event.RunID.String()},
 	}, nil
 }
 
@@ -426,6 +431,7 @@ func startCustomStageAutomation(db *gorm.DB, factory *models.Factory, canvas *mo
 	response := &pb.RunFactoryCustomAutomationResponse{}
 	if result != nil && result.Run != nil {
 		response.RunId = result.Run.ID.String()
+		response.RunIds = []string{response.RunId}
 	}
 	if result != nil && result.QueueItem != nil {
 		response.QueueItemId = result.QueueItem.ID.String()
@@ -559,11 +565,7 @@ func bitbucketCustomAutomationEventData(
 			"title":       pullRequest.Title,
 			"state":       pullRequest.State,
 		},
-		"workOrder": map[string]any{
-			"id":          order.ID.String(),
-			"title":       order.Title,
-			"description": order.Description,
-		},
+		"workOrder": verifyTaskPayload(order),
 	}
 }
 
@@ -662,4 +664,10 @@ func triggerMetadataHasMode(template map[string]any, mode string) bool {
 
 func grpcFailedPrecondition(message string) error {
 	return grpcerrors.FailedPrecondition(errors.New(message), message)
+}
+
+func verifyTaskPayload(order *models.FactoryWorkOrder) map[string]any {
+	task := map[string]any{"id": order.ID.String(), "title": order.Title, "description": order.Description}
+	order.AddLabelsToPayload(task)
+	return task
 }

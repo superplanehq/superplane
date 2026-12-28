@@ -513,34 +513,24 @@ func Test__FactoryResourceCleaner__LargeFactoryStaysWithinBudget(t *testing.T) {
 	require.NoError(t, factory.SoftDelete(db))
 
 	const limit = 500
-	start := time.Now()
-	var deleted int64
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		var complete bool
-		var cleanErr error
-		deleted, complete, cleanErr = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
-		require.NoError(t, cleanErr)
-		assert.False(t, complete)
-		assert.LessOrEqual(t, deleted, int64(limit))
-		assert.Greater(t, deleted, int64(0))
-		return nil
-	}))
-	// A 500-row delete can take several seconds on a loaded CI runner.
-	assert.Less(t, time.Since(start), 10*time.Second, "single budgeted tick should stay fast on large factory")
-
-	start = time.Now()
-	for {
-		var complete bool
+	// The fixture contains only the factory, its orders, and their events.
+	// Every incomplete tick must delete at least one row.
+	totalRows := int64(1 + len(orders) + len(events))
+	var totalDeleted int64
+	var complete bool
+	for !complete && totalDeleted < totalRows {
+		var deleted int64
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-			_, complete, err = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
-			return err
+			var cleanErr error
+			deleted, complete, cleanErr = models.NewFactoryResourceCleaner(tx, factory).WithLimit(limit).Run()
+			return cleanErr
 		}))
-		if complete {
-			break
-		}
-		require.Less(t, time.Since(start), 30*time.Second, "large factory cleanup should finish across ticks quickly")
+		require.Positive(t, deleted, "each cleanup tick must make progress")
+		require.LessOrEqual(t, deleted, int64(limit), "each cleanup tick must respect the row budget")
+		totalDeleted += deleted
 	}
-	assert.Less(t, time.Since(start), 30*time.Second)
+	require.True(t, complete, "cleanup must finish after deleting the fixture rows")
+	assert.Equal(t, totalRows, totalDeleted)
 
 	var remainingOrders int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrder{}).Where("factory_id = ?", factory.ID).Count(&remainingOrders).Error)

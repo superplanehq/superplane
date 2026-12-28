@@ -22,11 +22,12 @@ type AccessDecision struct {
 
 // CheckOrganizationAccess applies the session rules for an active connection.
 // A nil decision means the request may continue.
-func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.User, session authentication.AccountSession) (*AccessDecision, error) {
+func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.User, session authentication.AccountSession, browserDeadline time.Time) (*AccessDecision, error) {
 	if user == nil || user.OrganizationID == uuid.Nil {
 		return nil, nil
 	}
-	conn, err := models.FindActiveSSOConnection(database.DB(ctx), user.OrganizationID)
+	db := database.DB(ctx)
+	conn, err := models.FindActiveSSOConnection(db, user.OrganizationID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -35,19 +36,14 @@ func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.Use
 	}
 
 	now := p.now()
-	entry, ok := entryFor(session.SSO, conn.ID.String())
+	entry, ok := sessionProofFor(session.SSO, conn.ID)
 	if ok {
-		var identity *models.SSOIdentity
-		if user.AccountID != nil {
-			identity, err = models.FindSSOIdentityByAccount(database.DB(ctx), conn.ID, *user.AccountID)
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				identity = nil
-			}
+		pastBrowserDeadline := !browserDeadline.IsZero() && !now.Before(browserDeadline)
+		valid, err := validSessionProof(db, user.AccountID, entry, pastBrowserDeadline)
+		if err != nil {
+			return nil, err
 		}
-		if identity == nil || !identity.Active || revoked(identity, entry.AuthUnix) {
+		if !valid {
 			return required(conn), nil
 		}
 		authAt := time.Unix(entry.AuthUnix, 0)
@@ -78,13 +74,38 @@ func required(conn *models.SSOConnection) *AccessDecision {
 	}
 }
 
-func entryFor(raw, connectionID string) (authentication.SSOSession, bool) {
+// sessionProofFor finds the account session's SSO proof for one connection.
+func sessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSession, bool) {
 	for _, session := range authentication.ParseSSOSessions(raw) {
-		if session.ConnectionID.String() == connectionID {
+		if session.ConnectionID == connectionID {
 			return session, true
 		}
 	}
 	return authentication.SSOSession{}, false
+}
+
+// validSessionProof also requires a way to match back-channel logout after the browser deadline.
+func validSessionProof(db *gorm.DB, accountID *uuid.UUID, proof authentication.SSOSession, pastBrowserDeadline bool) (bool, error) {
+	if accountID == nil {
+		return false, nil
+	}
+	identity, err := models.FindSSOIdentityByAccount(db, proof.ConnectionID, *accountID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !identity.Active || revoked(identity, proof.AuthUnix) {
+		return false, nil
+	}
+	if !pastBrowserDeadline {
+		return true, nil
+	}
+	if proof.SubjectOnly {
+		return identity.IDPSubject != nil && *identity.IDPSubject != "", nil
+	}
+	return identity.HasUnrevokedProviderSession(db, time.Unix(proof.AuthUnix, 0))
 }
 
 // SessionStillOpensOrganization reports whether a sign-in at authAt can still

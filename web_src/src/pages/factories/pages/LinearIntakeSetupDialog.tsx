@@ -76,6 +76,7 @@ export function LinearIntakeSetupDialog(props: LinearIntakeSetupDialogProps) {
         <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.linearDefinition}

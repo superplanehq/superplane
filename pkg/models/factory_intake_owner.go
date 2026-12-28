@@ -20,38 +20,69 @@ func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 	if err != nil {
 		return uuid.Nil, err
 	}
-	canvas, err := FindCanvasInTransaction(tx, organizationID, run.WorkflowID)
+	nodes, provider, err := subscriptionIntakeNodes(tx, organizationID, factoryID, run, provider)
 	if err != nil {
 		return uuid.Nil, err
 	}
+	ownerID, err := subscriptionIntakeDefaultOwner(nodes)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	// Cursor admission locks the account before the member. Do not take a
+	// shared member lock here and then try to upgrade it during admission.
+	if provider == SubscriptionProviderCursor {
+		if err := CheckCursorMemberForRead(tx, organizationID, ownerID); err != nil {
+			if errors.Is(err, ErrCursorMemberIneligible) {
+				return uuid.Nil, ErrCursorSubscriptionOwner
+			}
+			return uuid.Nil, err
+		}
+		return ownerID, nil
+	}
+	if _, err := ActiveCodexMember(tx, organizationID, ownerID); err != nil {
+		if errors.Is(err, ErrCodexConnectionNotEligible) {
+			return uuid.Nil, ErrSubscriptionOwnerInvalid
+		}
+		return uuid.Nil, err
+	}
+	return ownerID, nil
+}
+
+// Verify the intake independently of its default owner. A rotating intake
+// can have no default, or a saved default outside the rotation.
+func subscriptionIntakeNodes(tx *gorm.DB, organizationID, factoryID uuid.UUID, run *CanvasRun, provider SubscriptionProvider) ([]Node, SubscriptionProvider, error) {
+	canvas, err := FindCanvasInTransaction(tx, organizationID, run.WorkflowID)
+	if err != nil {
+		return nil, "", err
+	}
 	if canvas.FactoryID == nil || *canvas.FactoryID != factoryID {
-		return uuid.Nil, ErrSubscriptionTaskAssociation
+		return nil, "", ErrSubscriptionTaskAssociation
 	}
 	version, err := FindCanvasVersionInTransaction(tx, canvas.ID, run.VersionID)
 	if err != nil {
-		return uuid.Nil, err
+		return nil, "", err
 	}
 	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
 	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {
-		return uuid.Nil, err
+		return nil, "", err
 	}
 	if intake != nil {
 		if intake.OrganizationID != organizationID || intake.FactoryID != factoryID || !ValidFactoryIntakeSource(intake.Source) {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
+			return nil, "", ErrSubscriptionTaskAssociation
 		}
 	} else {
 		if FactoryAppTemplateID(version.Nodes) != "scheduled-intake" {
-			return uuid.Nil, gorm.ErrRecordNotFound
+			return nil, "", gorm.ErrRecordNotFound
 		}
 		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
+			return nil, "", ErrSubscriptionTaskAssociation
 		}
 		// A source switch publishes a new live version. Queued executions still use
 		// their saved agent, even when the new version uses a different provider.
 		if provider == "" && canvas.LiveVersionID != nil && *canvas.LiveVersionID == run.VersionID {
 			factory, err := FindFactory(tx, organizationID, factoryID)
 			if err != nil {
-				return uuid.Nil, err
+				return nil, "", err
 			}
 			provider = factory.SubscriptionProvider()
 		}
@@ -60,7 +91,7 @@ func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
 				markers++
 				if node.ID != "schedule" || metadata["id"] != "scheduled-intake" {
-					return uuid.Nil, ErrSubscriptionTaskAssociation
+					return nil, "", ErrSubscriptionTaskAssociation
 				}
 			}
 			if node.ID == "schedule" && node.ComponentName() == "schedule" {
@@ -74,20 +105,10 @@ func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 			}
 		}
 		if schedules != 1 || agents != 1 || markers != 1 {
-			return uuid.Nil, ErrSubscriptionTaskAssociation
+			return nil, "", ErrSubscriptionTaskAssociation
 		}
 	}
-	ownerID, err := subscriptionIntakeDefaultOwner(version.Nodes)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if _, err := ActiveCodexMember(tx, organizationID, ownerID); err != nil {
-		if errors.Is(err, ErrCodexConnectionNotEligible) {
-			return uuid.Nil, ErrSubscriptionOwnerInvalid
-		}
-		return uuid.Nil, err
-	}
-	return ownerID, nil
+	return version.Nodes, provider, nil
 }
 
 // RunUsesSupersededVersion reports whether a newer live version replaced the

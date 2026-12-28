@@ -180,8 +180,8 @@ function useSentryConnect(params: SentryConnectParams) {
     }
 
     const action = integration?.status?.browserAction;
-    rememberIntegrationSetupReturn(params.organizationId, returnPath);
     if (isHostedSentryInstallAction(action?.url)) {
+      rememberIntegrationSetupReturn(params.organizationId, returnPath);
       followBrowserAction(action);
       return;
     }

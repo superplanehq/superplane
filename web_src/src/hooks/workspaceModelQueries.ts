@@ -39,13 +39,34 @@ export function invalidateSubscriptionState(
   provider?: SubscriptionProvider,
 ) {
   void invalidateWorkspaceModelQueries(queryClient, organizationId, factoryId);
-  if (provider !== "claude") {
+  if (!provider || provider === "codex") {
     void queryClient.invalidateQueries({ queryKey: ["factory-codex-connection", organizationId] });
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "codex-usage"] });
     void queryClient.invalidateQueries({ queryKey: ["me", organizationId] });
   }
-  if (provider !== "codex") {
+  if (!provider || provider === "claude") {
     void queryClient.invalidateQueries({ queryKey: ["claude-connection", organizationId] });
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "claude-usage"] });
   }
+  if (!provider || provider === "cursor") {
+    void queryClient.invalidateQueries({ queryKey: ["cursor-connection", organizationId] });
+    void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "cursor-usage"] });
+  }
+}
+
+/** A member can use one Cursor catalog across the organization's workspaces. */
+export function invalidateCursorModels(queryClient: QueryClient, organizationId: string) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [scope, organization, resource, query, provider] }) => {
+      if (organization !== organizationId) return false;
+      if (scope === "organizations") return resource === "selectable-llm-models";
+      if (scope !== "factories") return false;
+      return (
+        query === "owner-eligibility" ||
+        query === "cursor-usage" ||
+        query === "line-runner-models" ||
+        (query === "llm-models" && provider === "cursor")
+      );
+    },
+  });
 }

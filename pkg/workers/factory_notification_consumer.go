@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -162,13 +163,26 @@ func (c *FactoryNotificationConsumer) process(db *gorm.DB, message messages.Fact
 		return false, nil
 	}
 
+	var organizationSlug string
+	if len(plan.emailRecipients) > 0 {
+		// Resolve the slug before delivery so a lookup error can be retried safely.
+		organization, err := models.FindOrganizationByIDInTransaction(db, orgID.String())
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("lookup organization for task notification email: %w", err)
+		}
+		organizationSlug = organization.Slug
+	}
+
 	actorName := c.actorDisplayName(db, orgID, message)
 	executions := loadWorkOrderExecutionsForEmail(db, order.ID)
 	c.publishBrowserNotifications(factoryModel, order, message, actorName, plan.browserRecipients)
 	if len(plan.emailRecipients) == 0 {
 		return false, nil
 	}
-	return c.sendWorkOrderNotificationEmails(factoryModel, order, message, actorName, executions, plan.emailRecipients), nil
+	return c.sendWorkOrderNotificationEmails(organizationSlug, factoryModel, order, message, actorName, executions, plan.emailRecipients), nil
 }
 
 type workOrderEmailRecipient struct {
@@ -187,6 +201,7 @@ type workOrderNotificationPlan struct {
 }
 
 func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
+	organizationSlug string,
 	factoryModel *models.Factory,
 	order *models.FactoryWorkOrder,
 	message messages.FactoryWorkOrderNotificationMessage,
@@ -194,6 +209,8 @@ func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
 	executions []workOrderEmailExecution,
 	recipients []workOrderEmailRecipient,
 ) bool {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	taskURL := fmt.Sprintf("%s/%s/workspaces/%s/task/%d", base, organizationSlug, factoryModel.RouteSegment(), order.Number)
 	contentByType := map[string]workOrderNotificationContent{}
 	sent := false
 	for _, recipient := range recipients {
@@ -206,7 +223,7 @@ func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
 				actorName,
 			)
 			applyWorkOrderEmailCard(&content.Data, order, executions, time.Now())
-			content.Data.WorkOrderLink = c.BaseURL + order.URLPath(factoryModel.RouteSegment())
+			content.Data.WorkOrderLink = taskURL
 			contentByType[recipient.notificationType] = content
 		}
 		if err := c.EmailService.SendWorkOrderNotificationEmail(recipient.email, content.Subject, content.Data); err != nil {
