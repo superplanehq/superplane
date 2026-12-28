@@ -62,17 +62,21 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 func WorkspaceLinkAndFollowupArgs(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) (link, args string) {
 	org, err := workspaceOrganizationID(ctx)
 	if err != nil {
-		base, err := ctx.API.GetConfig().ServerURL(0, nil)
-		if err != nil || base == "" || workspace.GetId() == "" {
-			return "", ""
-		}
-		return "", " --hostname " + core.QuoteShellArgument(base) + workspaceCommandArgs(ctx, workspace.GetId())
+		return "", workspaceIDCommandArgs(ctx, workspace.GetId())
 	}
 	link = WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
 	if target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId()); target != "" {
 		args = workspaceCommandArgs(ctx, target)
 	}
 	return link, args
+}
+
+func workspaceIDCommandArgs(ctx core.CommandContext, id string) string {
+	base, err := ctx.API.GetConfig().ServerURL(0, nil)
+	if err != nil || base == "" || id == "" {
+		return ""
+	}
+	return " --hostname " + core.QuoteShellArgument(base) + workspaceCommandArgs(ctx, id)
 }
 
 func workspaceCommandArgs(ctx core.CommandContext, target string) string {
