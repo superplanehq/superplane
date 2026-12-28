@@ -169,11 +169,6 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwner(tx *gorm.DB, nonblocking boo
 // RequireSubscriptionOwnerFor requires one assignee with a usable connection
 // for the provider.
 func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider SubscriptionProvider, nonblocking bool) (uuid.UUID, error) {
-	if provider == SubscriptionProviderClaude {
-		if err := RequireClaudeSubscriptionAccess(tx, o.OrganizationID); err != nil {
-			return uuid.Nil, err
-		}
-	}
 	locking := clause.Locking{Strength: "UPDATE"}
 	if nonblocking {
 		locking.Options = "SKIP LOCKED"
@@ -488,11 +483,6 @@ func requireSubscriptionRunOwner(tx *gorm.DB, provider SubscriptionProvider, org
 			return uuid.Nil, err
 		}
 		return lease.OwnerUserID, nil
-	}
-	if provider == SubscriptionProviderClaude {
-		if err := RequireClaudeSubscriptionAccess(tx, orgID); err != nil {
-			return uuid.Nil, err
-		}
 	}
 	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {

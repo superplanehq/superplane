@@ -1,11 +1,13 @@
 package public
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -36,7 +38,52 @@ const (
 	minPlanningHoldSeconds   = 1
 	maxPlanningHoldSeconds   = 60
 	maxPlanningActivityBytes = 256 * 1024
+	maxPlanningUpdateBytes   = 512 * 1024
+	maxPlanningSpecBytes     = 256 * 1024
+	maxPlanningSurveyBytes   = 64 * 1024
+	maxPlanningMessageBytes  = 256 * 1024
+	maxPlanningScoreBytes    = 8 * 1024
 )
+
+type planningBodyLimits struct {
+	update, spec, survey, agentMessage, score int64
+}
+
+func defaultPlanningBodyLimits() planningBodyLimits {
+	return planningBodyLimits{
+		update:       maxPlanningUpdateBytes,
+		spec:         maxPlanningSpecBytes,
+		survey:       maxPlanningSurveyBytes,
+		agentMessage: maxPlanningMessageBytes,
+		score:        maxPlanningScoreBytes,
+	}
+}
+
+func decodePlanningBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if r.ContentLength > limit {
+		writePlanningBodyTooLarge(w, r)
+		return false
+	}
+	// Count the entire body even though the decoder only reads the first JSON value.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if isMaxBytesError(err) {
+		writePlanningBodyTooLarge(w, r)
+		return false
+	}
+	if err != nil || json.NewDecoder(bytes.NewReader(body)).Decode(dst) != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func writePlanningBodyTooLarge(w http.ResponseWriter, r *http.Request) {
+	// Let net/http send the response before it drains the unread body.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+}
 
 type planningSurveyRequest struct {
 	Questions []models.PlanningSessionSurveyQuestion `json:"questions"`
@@ -317,8 +364,7 @@ func (s *Server) handleRunnerPlanningUpdate(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, scope *runneraction.PlanningSessionScope) {
 	var req planningUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.update, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -364,8 +410,7 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req planningSpecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.spec, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -402,8 +447,7 @@ func (s *Server) handleRunnerPlanningScore(
 		return
 	}
 	var req planningScoreRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.score, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -439,8 +483,7 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req planningSurveyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.survey, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)
@@ -469,8 +512,7 @@ func (s *Server) handleRunnerPlanningAgentMessage(w http.ResponseWriter, r *http
 		return
 	}
 	var req planningAgentMessageRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodePlanningBody(w, r, s.planningBodyLimits.agentMessage, &req) {
 		return
 	}
 	session, err := s.loadAnalysisPlanningSessionForRunner(r, scope)

@@ -160,12 +160,6 @@ func (p *CanvasPublisher) Publish(ctx context.Context) error {
 		}
 		return err
 	}
-	if err := models.RequireClaudeCodeBYOSNodes(p.tx, p.canvas.OrganizationID, p.live.Nodes, p.draft.Nodes); err != nil {
-		if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
-			return grpcerrors.PermissionDenied(err, err.Error())
-		}
-		return err
-	}
 	if err := validateMergeConfidencePublication(p.canvas, p.draft); err != nil {
 		return err
 	}

@@ -351,6 +351,109 @@ func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	require.Contains(t, plan.Diagnostics[0].Field, ".binding")
 }
 
+func TestFactoryConfigurationUpgradesReviewFixesOnce(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, prFeedbackDiscussionTemplateID)
+	automation.With = map[string]any{"pr_feedback": map[string]any{"fix_superplane_reviews": true, "mention": "@team"}}
+	bundle := configurationCatalogBundle(t, f, automation, prFeedbackDiscussionTemplateID)
+	applyConfigurationBundle(t, f, bundle)
+	canvas := configurationCanvasByName(t, f, automation.Name)
+	live := resetTestLiveVersion(t, canvas)
+	// Simulate an installation from before the managed fix steps existed.
+	trigger := findIntakeNode(live.Nodes, prFeedbackReviewTriggerNodeID)
+	delete(trigger.Metadata, prFeedbackFixVersionKey)
+	runner := findIntakeNode(live.Nodes, prFeedbackReviewRunnerNodeID)
+	runner.Configuration["steps"] = findIntakeNode(live.Nodes, prFeedbackRunnerNodeID).Configuration["steps"]
+	require.NoError(t, database.DB(t.Context()).Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.Changes)
+	_, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	live = resetTestLiveVersion(t, canvas)
+	runner = findIntakeNode(live.Nodes, prFeedbackReviewRunnerNodeID)
+	require.Equal(t, "@team", checkoutEnvironmentValue(t, *runner, "REVIEW_MENTION"))
+	require.True(t, slices.ContainsFunc(runner.Configuration["steps"].([]any), func(step any) bool {
+		return step.(map[string]any)["name"] == "Read SuperPlane review"
+	}))
+	plan = f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+}
+
+func TestFactoryConfigurationDisablesReviewFixesOnce(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, prFeedbackDiscussionTemplateID)
+	automation.With = map[string]any{"pr_feedback": map[string]any{
+		"fix_superplane_reviews": true, "allowed_bots": []any{"greptile-apps"},
+	}}
+	bundle := configurationCatalogBundle(t, f, automation, prFeedbackDiscussionTemplateID)
+	applyConfigurationBundle(t, f, bundle)
+	configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+		a.With["pr_feedback"] = map[string]any{"fix_superplane_reviews": false, "mention": "@superplaneagent"}
+	})
+	applyConfigurationBundle(t, f, bundle)
+
+	live := resetTestLiveVersion(t, configurationCanvasByName(t, f, automation.Name))
+	spec := models.LiveCanvasSpec{Nodes: live.Nodes, Edges: live.Edges}
+	settings := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec)
+	require.False(t, settings.FixSuperPlaneReviews)
+	require.Empty(t, settings.AllowedBots)
+	require.Equal(t, "@superplaneagent", settings.Mention)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+}
+
+func TestFactoryConfigurationReenablesReviewRequestCheck(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, reviewRequestTemplateID)
+	bundle := configurationCatalogBundle(t, f, automation, reviewRequestTemplateID)
+	sync := func(template map[string]any) {
+		t.Helper()
+		configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+			a.With = map[string]any{"template": template}
+		})
+		plan := f.plan(t, bundle)
+		require.Empty(t, plan.Diagnostics)
+		require.NotEmpty(t, plan.Changes)
+		_, err := f.apply(bundle, plan.BaseStateToken)
+		require.NoError(t, err)
+	}
+	assertCheck := func(enabled bool, generation int) {
+		t.Helper()
+		canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
+		require.NoError(t, err)
+		live := resetTestLiveVersion(t, canvas)
+		agent := findIntakeNode(live.Nodes, reviewRequestAgentNodeID)
+		check := findIntakeNode(live.Nodes, "pr-check-pending")
+		require.NotNil(t, agent)
+		require.NotNil(t, check)
+		require.EqualValues(t, generation, agent.Configuration["prCheckActivationGeneration"])
+		require.Equal(t, enabled, check.Configuration["enabled"])
+		require.EqualValues(t, generation, check.Configuration["activationGeneration"])
+	}
+
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 1)
+	sync(map[string]any{"publish_pr_check": false})
+	assertCheck(false, 1)
+	// A disabled check rejects its old generation, so re-enabling needs a new one.
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 2)
+
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+	result, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.False(t, result.Changed)
+
+	sync(map[string]any{"publish_pr_check": true, "review_threshold": "critical"})
+	assertCheck(true, 2)
+}
+
 func configurationAssertCatalogBindingChange(t *testing.T, f configurationFixture, canvas *models.Canvas, automation factoryConfigurationAutomation, bundle *pb.FactoryConfigurationBundle, templateID string) {
 	t.Helper()
 	db := database.DB(t.Context())

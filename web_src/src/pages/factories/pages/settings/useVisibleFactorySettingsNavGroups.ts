@@ -4,7 +4,6 @@ import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess
 import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
 import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
@@ -27,7 +26,6 @@ const WORKSPACE_SUPERPLANE_MCP_SERVER_NAV_ITEM_ID = "workspace-superplane-mcp-se
 function visibleFactorySettingsNavGroups(
   groups: FactorySettingsNavGroup[],
   hasExperimentalFeature: (featureId: string) => boolean,
-  claudeAvailable: boolean,
   cursorAvailable: boolean,
 ): FactorySettingsNavGroup[] {
   const hiddenNavItemIds = new Set<string>();
@@ -40,7 +38,6 @@ function visibleFactorySettingsNavGroups(
   if (!hasExperimentalFeature(FEATURE_MODEL_STATUS)) {
     hiddenNavItemIds.add("organization-model-status");
   }
-  if (!claudeAvailable) hiddenNavItemIds.add("account-claude-code");
   if (hiddenNavItemIds.size === 0) {
     return groups;
   }
@@ -73,14 +70,12 @@ export function useVisibleFactorySettingsNavGroups(organizationId: string): Fact
   );
   const cursor = useCursorStatus(organizationId, currentUserId ?? "", checkCleanup, "navigation");
   const cursorCleanup = checkCleanup && Boolean(cursor.data?.status && cursor.data.status !== "disconnected");
-  const claude = useClaudeSubscriptionAccess(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
   const fleetAccess = useOrganizationFleetAccess(organizationId);
   const permitted = filterFactorySettingsNavGroupsByPermission(settingsNavGroups, hasPermission, permissionsLoading);
   const featureVisible = visibleFactorySettingsNavGroups(
     permitted,
     hasExperimentalFeature,
-    claude.enabled === true,
     cursorAccess.enabled === true || cursorCleanup,
   );
   const visible = fleetAccess.showNavigation

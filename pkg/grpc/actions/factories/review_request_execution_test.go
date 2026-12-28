@@ -640,7 +640,14 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 	return recorded, agentRuns, err
 }
 
+const publicationTestBaseURL = "https://superplane.example"
+
+func (f publicationFixture) workspaceRunURL(canvas *models.Canvas, runID uuid.UUID) string {
+	return fmt.Sprintf("%s/%s/workspaces/%s/automations/%s?run=%s", publicationTestBaseURL, canvas.OrganizationID, f.workspace.RouteSegment(), canvas.ID, runID)
+}
+
 func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for _, publishCheck := range []bool{false, true} {
 		for _, scenario := range []string{"favorable", "favorable policy", "favorable no candidates", "concerning", "status write denied", "hosted agent", "instructions changed before dispatch", "concerning no review", "fallback", "no candidate", "no suitable candidate", "ineligible fallback", "malformed output", "reported lookup error", "agent failure", "author selected", "bot selected", "reader selected", "duplicate reviewer", "additional reviewer without reason", "additional reviewer", "discovery error", "permission error", "lost permission", "identity changed", "qualifying approval", "old approval", "withdrawn approval", "request error", "already requested", "head moved", "head moved during lookups", "stale report", "closed before selection", "closed during selection"} {
 			t.Run(fmt.Sprintf("publish_check=%t/%s", publishCheck, scenario), func(t *testing.T) {
@@ -722,6 +729,9 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.NoError(t, pulls.RefreshReviewCheck(core.IntegrationHookContext{Parameters: map[string]any{"key": records[0].Key}, Integration: integration, HTTP: host}))
 					require.NotEmpty(t, host.statuses)
 					require.Equal(t, "superplane/review-request", host.statuses[len(host.statuses)-1].GetContext())
+					if scenario == "concerning" {
+						require.Equal(t, f.workspaceRunURL(consumer, root.RunID), host.statuses[len(host.statuses)-1].GetTargetURL())
+					}
 					want := "pending"
 					switch scenario {
 					case "favorable", "favorable no candidates", "qualifying approval":

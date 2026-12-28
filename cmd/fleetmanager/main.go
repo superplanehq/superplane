@@ -269,6 +269,7 @@ func buildProvider(
 			SubnetIDs:            fleet.AWS.SubnetIDs,
 			SecurityGroupIDs:     fleet.AWS.SecurityGroupIDs,
 			IAMInstanceProfile:   fleet.AWS.IAMInstanceProfile,
+			TaskEgress:           fleet.AWS.TaskEgress,
 			KeyName:              fleet.AWS.KeyName,
 			VolumeSizeGB:         fleet.AWS.VolumeSizeGB,
 			VolumeIOPS:           fleet.AWS.VolumeIOPS,

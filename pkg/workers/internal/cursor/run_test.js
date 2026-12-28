@@ -14,8 +14,9 @@ const fs = require("node:fs");
 const standard = { id: "native-model", params: [{id: "thinking", value: "high"}], maxMode: true };
 const custom = { id: "native-model", params: [{id: "style", value: "a+b & c"}, {id: "effort", value: "low"}], maxMode: true };
 const credential = "fixture-cursor-proxy-token";
-const scenario = process.argv[3];
-const planning = scenario === "planning" || scenario === "rewind";
+const scenario = process.env.FIXTURE_SCENARIO || process.argv[3];
+const failingPlan = scenario.startsWith("plan-");
+const planning = failingPlan || scenario === "planning" || scenario === "rewind";
 const planningDescendant = scenario === "planning-descendant";
 const task = scenario === "task";
 const noDefault = scenario === "no-default" || scenario === "parameters-only";
@@ -24,7 +25,25 @@ const expected = scenario === "saved-empty" ? { id: "native-model", params: [], 
   : scenario === "variant" || noDefault ? custom : standard;
 if (planning) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
+  let finalSaveFailed = false;
   global.fetch = async (url, options) => {
+    if (url.includes("/activities/")) {
+      const status = JSON.parse(options.body).status;
+      if (!finalSaveFailed && status === "failed") {
+        if (scenario === "plan-reject") {
+          finalSaveFailed = true;
+          return {ok: false, status: 503};
+        }
+        if (scenario === "plan-stuck") {
+          finalSaveFailed = true;
+          return new Promise((_, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
+          });
+        }
+      }
+      fs.writeFileSync("snapshot", options.body);
+      return {ok: true};
+    }
     assert.equal(url, "http://localhost/api/v1/runner/planning-sessions/agent-messages");
     fs.writeFileSync("published", options.body);
     return { ok: true, text: async () => "{}" };
@@ -77,6 +96,11 @@ function agent(options, resumed) {
   assert.equal(env.DRAFT_PULL_REQUESTS, task ? "true" : undefined);
   assert.equal(env.UNRELATED_SECRET, undefined);
   assert.equal(env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY, undefined);
+  if (scenario === "planning") {
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY"]) {
+      assert.equal(env[name], process.env[name], name);
+    }
+  }
   if (task) {
     // SDK 1.5.3 rejects shell with local.fs and mounts an in-memory /tmp there.
     assert.equal(options.local.fs, undefined);
@@ -84,16 +108,48 @@ function agent(options, resumed) {
   }
   return {
     model: expected, agentId: "local-agent",
-    [Symbol.asyncDispose]: async () => {},
+    [Symbol.asyncDispose]: async () => {
+      if (scenario === "plan-reject") throw new Error("secondary disposal error " + credential);
+      if (scenario === "plan-stuck") await new Promise(() => {});
+      if (scenario === "plan-handle") setInterval(() => {}, 1000);
+    },
     async send(prompt, send) {
       assert.deepEqual(send.model, expected);
       assert.equal(send.mode, options.mode);
       assert.deepEqual(send.mcpServers, options.mcpServers);
+      if (planning && !failingPlan) {
+        const resultBeforeTurn = fs.readFileSync(process.env.SUPERPLANE_RESULT_FILE, "utf8");
+        assert.equal(resultBeforeTurn, scenario === "planning" ? "" : "{}");
+      }
       let stop;
       const canceled = new Promise((resolve) => { stop = resolve; });
       return {
         usage: scenario === "stream-failed" ? { inputTokens: 8 } : undefined,
         async *stream() {
+          if (failingPlan) {
+            yield {type: "usage", usage: {inputTokens: 8}};
+            yield {type: "tool_call", call_id: "pending", name: "mcp", status: "running", args: {query: "a local-token", password: "omit-this-password"}};
+            yield {type: "tool_call", call_id: "unknown", name: "glob", status: "future_status"};
+            yield {type: "tool_call", call_id: "passed", name: "read", status: "completed", args: {path: "file.txt"},
+              result: {text: "some fixture-task-access", content: [{image: {data: "omit-this-image"}}]}};
+            yield {type: "tool_call", call_id: "failed", name: "grep", status: "error", args: {query: "index"},
+              result: {status: "error", error: {message: "Cannot read local-token", headers: {authorization: "omit-this-header"}}}, truncated: {result: true}};
+            if (scenario === "plan-cancel") {
+              setInterval(() => {}, 1000);
+              process.send("running");
+              await new Promise(() => {});
+            }
+            const message = "Provider lost the stream: " + credential + " local-token fixture-task-access " + "漢".repeat(1000) + "\\n    at omit-this-stack";
+            if (scenario === "plan-handle") {
+              yield {type: "status", status: "ERROR"};
+              return;
+            }
+            if (scenario === "plan-stuck") {
+              yield {type: "status", status: "ERROR", message};
+              await new Promise(() => {});
+            }
+            throw new Error(message);
+          }
           if (task) {
             const [diff, output] = prompt.split(" ");
             assert.equal(fs.readFileSync(diff, "utf8"), "change");
@@ -156,8 +212,13 @@ function agent(options, resumed) {
           await options.local.fs.write("/fixture.txt", resumed ? text + "-second" : "first");
           yield { type: "assistant", message: {content: [{type: "text", text: credential}]} };
         },
-        async cancel() { fs.writeFileSync("canceled", "yes"); stop(); },
+        async cancel() {
+          fs.writeFileSync("canceled", "yes");
+          if (scenario === "plan-cancel") await new Promise(() => {});
+          stop();
+        },
         async wait() {
+          if (scenario === "plan-handle") return {status: "error", error: {message: "Provider lost the stream"}};
           if (scenario === "no-usage") return { status: "finished", model: expected };
           if (scenario === "zero-usage") return { status: "finished", model: expected,
             usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
@@ -171,6 +232,13 @@ function agent(options, resumed) {
     },
   };
 }
+if (failingPlan) {
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function(name, ...args) {
+    return name === "/opt/cursor-sdk/node_modules/@cursor/sdk" ? sdk : load.call(this, name, ...args);
+  };
+} else {
 const variant = {
   "saved-empty": "",
   variant: "effort=low&maxMode=true&style=a%2Bb+%26+c",
@@ -179,6 +247,7 @@ const variant = {
 }[scenario];
 require("./run").runPrompt(() => sdk, process.argv[2], "native-model",
   {url: "http://127.0.0.1:12345/session", credential}, variant).then((code) => { process.exitCode = code; });
+}
 `;
 
 test("Cursor adapter edits the checkout, resumes, cancels and rejects provider failures", async (t) => {
@@ -206,7 +275,11 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   async function prompt(text, scenario) {
     const promptPath = path.join(task, "prompt");
     fs.writeFileSync(promptPath, text);
-    const child = spawn(process.execPath, [path.join(task, "fixture.js"), promptPath, scenario], {
+    const failingPlan = scenario.startsWith("plan-");
+    const fixturePath = path.join(task, "fixture.js");
+    const args = failingPlan ? ["--require", fixturePath, path.join(task, "run.js"), promptPath, "native-model"]
+      : [fixturePath, promptPath, scenario];
+    const child = spawn(process.execPath, args, {
       cwd: checkout, stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: {...process.env, SUPERPLANE_TASK_DIR: task, SUPERPLANE_RESULT_FILE: resultFile,
         SUPERPLANE_CURSOR_TASK_TOOLS: ["task", "planning", "planning-descendant"].includes(scenario) ? "yes" : "no",
@@ -214,9 +287,19 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
         SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
         SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
         BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",
-        ...(["planning", "rewind"].includes(scenario) && {
+        ...(scenario === "planning" && {
+          HTTP_PROXY: "http://127.0.0.1:3128", HTTPS_PROXY: "http://127.0.0.1:3128", NO_PROXY: "localhost,127.0.0.1",
+          http_proxy: "http://127.0.0.1:3128", https_proxy: "http://127.0.0.1:3128", no_proxy: "localhost,127.0.0.1",
+          NODE_USE_ENV_PROXY: "1",
+        }),
+        ...((failingPlan || ["planning", "rewind"].includes(scenario)) && {
           SUPERPLANE_PLANNING_SESSION_KIND: "work_order_analysis", SUPERPLANE_PLANNING_SESSION_ID: "session",
           SUPERPLANE_ANALYSIS_REWIND: scenario === "rewind" ? "yes" : "",
+        }),
+        ...(failingPlan && {
+          FIXTURE_SCENARIO: scenario,
+          SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY: JSON.stringify({url: "http://127.0.0.1:12345/session", credential: "fixture-cursor-proxy-token"}),
+          SUPERPLANE_SECRET_ENV_NAMES: '["DESIGN_ACCESS"]', DESIGN_ACCESS: "fixture-task-access",
         }),
         CURSOR_API_BASE_URL: "http://untrusted.test", CURSOR_BACKEND_URL: "http://untrusted.test",
         SUPERPLANE_RUNNER_TOKEN_FILE: path.join(root, "tool-token")},
@@ -226,11 +309,13 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
-    if (scenario === "cancel") child.once("message", () => child.kill("SIGTERM"));
+    if (scenario === "cancel" || scenario === "plan-cancel") child.once("message", () => child.kill("SIGTERM"));
+    const deadline = setTimeout(() => child.kill("SIGKILL"), 17500);
     const [exit] = await once(child, "close");
+    clearTimeout(deadline);
     const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
     assert.doesNotMatch(stdout + stderr + JSON.stringify(result), /fixture-cursor-proxy-token/);
-    return {exit, result, stdout};
+    return {exit, result, stdout, stderr};
   }
 
   function afterShell(output) {
@@ -356,9 +441,14 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   }});
 
   reset();
+  // Both paths must keep referring to the same result file, as with a bind mount.
+  const hostResultFile = path.join(root, "host-result.json");
+  fs.writeFileSync(resultFile, "");
+  fs.linkSync(resultFile, hostResultFile);
   for (const scenario of ["planning", "rewind"]) {
     const {exit, result, stdout} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
     assert.equal(exit, 0, JSON.stringify(result));
+    assert.deepEqual(JSON.parse(fs.readFileSync(hostResultFile, "utf8")), result);
     const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
     const file = path.join(checkout, "published");
@@ -370,6 +460,37 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   const descendant = await prompt("Read the checkout", "planning-descendant");
   assert.equal(descendant.exit, 0, JSON.stringify(descendant.result));
   assert.equal(fs.existsSync(path.join(checkout, "published")), false);
+
+  for (const scenario of ["plan-reject", "plan-stuck", "plan-handle", "plan-cancel"]) {
+    reset();
+    fs.rmSync(path.join(checkout, "snapshot"), { force: true });
+    const {exit, result, stdout, stderr} = await prompt("Read the checkout", scenario);
+    assert.equal(exit, 1, scenario);
+    const canceled = scenario === "plan-cancel";
+    assert.match(result.error, canceled ? /canceled/ : /Provider lost the stream/);
+    assert.ok(Buffer.byteLength(result.error) <= 2048);
+    assert.deepEqual(result.usage, {input_tokens: 8});
+    assert.equal(result.usage_partial, true);
+    const saved = fs.readFileSync(path.join(checkout, "snapshot"), "utf8");
+    assert.doesNotMatch(stdout + stderr + saved + JSON.stringify(result), /fixture-cursor-proxy-token|local-token|fixture-task-access|omit-this-|secondary disposal error/);
+    const snapshot = JSON.parse(saved);
+    assert.equal(snapshot.status, canceled ? "cancelled" : "failed");
+    assert.ok(snapshot.items.some((item) => item.type === "notice" && item.text === result.error));
+    const tools = Object.fromEntries(snapshot.items.filter((item) => item.type === "tool").map((item) => [item.id, item]));
+    assert.equal(tools.pending.status, canceled ? "cancelled" : "interrupted");
+    assert.match(tools.pending.input, /a \[REDACTED\]/);
+    assert.equal(tools.unknown.status, tools.pending.status);
+    assert.equal(tools.unknown.provider_status, "future_status");
+    assert.equal(tools.passed.status, "passed");
+    assert.match(tools.passed.input, /file\.txt/);
+    assert.match(tools.passed.output, /some \[REDACTED\]/);
+    assert.equal(tools.failed.status, "failed");
+    assert.equal(tools.failed.truncated, true);
+    assert.equal(tools.failed.output_streams[0].stream, "stderr");
+    assert.match(tools.failed.output_streams[0].text, /Cannot read \[REDACTED\]/);
+    const records = stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(records.some((event) => event.id === "unknown" && event.status === tools.unknown.status && event.provider_status === "future_status"));
+  }
 });
 
 test("review isolates the selected Grok Build variant and accounts for each turn", async (t) => {

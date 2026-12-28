@@ -71,9 +71,10 @@ it.each<{ scenario: string; props: EditorProps; agent?: FactoriesFactoryAppTempl
     ready: true,
   },
   {
-    scenario: "a Claude subscription workspace after access is removed",
+    scenario: "a new automation with Claude subscription onboarding",
     props: { onboarding: { codexSubscription: true, subscriptionProvider: "claude" } },
-    ready: false,
+    agent: { component: "runnerClaudeCode", credentialSource: "subscription" },
+    ready: true,
   },
   {
     scenario: "a Cursor subscription workspace after access is removed",

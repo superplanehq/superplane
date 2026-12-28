@@ -48,7 +48,13 @@ func (r *gitRepo) git(args ...string) (string, error) {
 		options = append(options, "--literal-pathspecs")
 	}
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...) // #nosec G204 -- fixed Git commands and verified revisions.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C"}
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		// Factory puts its Git wrapper first on PATH. It needs the task directory even for reads.
+		"SUPERPLANE_TASK_DIR=" + os.Getenv("SUPERPLANE_TASK_DIR"),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C",
+	}
 	b, err := cmd.Output()
 	var exit *exec.ExitError
 	if err != nil && !(args[0] == "grep" && errors.As(err, &exit) && exit.ExitCode() == 1) {

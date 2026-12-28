@@ -213,6 +213,16 @@ describe("App legacy settings routes", () => {
     expect(screen.getByRole("heading", { name: "Permission denied" })).toBeInTheDocument();
   });
 
+  for (const path of ["/admin/accounts?search=deadbeef-1000-4000-8000-000000000001", "/admin/organizations/org-123"]) {
+    it(`preserves the alert destination through sign-in for ${path}`, async () => {
+      access.authenticated = false;
+      visit(path);
+
+      expect(await screen.findByText("Login page")).toBeInTheDocument();
+      expect(new URLSearchParams(window.location.search).get("redirect")).toBe(path);
+    });
+  }
+
   it("retains authentication before checking factories access", async () => {
     access.authenticated = false;
     visit("/org-123/settings/general");

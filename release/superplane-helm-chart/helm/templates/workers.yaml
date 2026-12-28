@@ -78,6 +78,8 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            - name: SUPERPLANE_MCP_REGISTRATION_RETENTION
+              value: {{ ternary "yes" "no" .Values.mcpRegistrationRetention | quote }}
             - name: START_CONSUMERS
               value: "yes"
             - name: START_EVENT_ROUTER
@@ -90,6 +92,8 @@ spec:
               value: "yes"
             - name: SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING
               value: {{ ternary "yes" "no" .Values.workers.codexSubscriptionPlanning | quote }}
+            - name: SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT
+              value: {{ ternary "yes" "no" .Values.workers.codexSubscriptionImplement | quote }}
             - name: START_EXECUTION_TERMINATOR
               value: "yes"
             - name: START_NODE_QUEUE_WORKER

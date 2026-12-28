@@ -1,4 +1,5 @@
 import { FactoryTaskScope } from "../FactoryTaskScope";
+import { TaskLabels } from "../TaskLabels";
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -440,7 +441,8 @@ function MobileRefineBody({
 
 function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: MobileTaskModel }) {
   const { fixture, ownerEdits } = model;
-  const { factoryKey, organizationId } = useFactoriesLayout();
+  const { factoryKey, factoryId, organizationId } = useFactoriesLayout();
+  const labelEditor = { organizationId, factoryId, orderId: order.id, canUpdate: model.canUpdate };
   const statusMeta = getWorkOrderDisplayStatusMeta(getWorkOrderDisplayStatus(order));
   const identifier = fixture.identifier?.trim() || formatWorkOrderIdentifier(factoryKey, order.number);
 
@@ -478,6 +480,7 @@ function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: 
           {fixture.lineName} · {fixture.startedLabel}
         </span>
       </OwnerTimeCostRow>
+      <TaskLabels {...labelEditor} labels={order.labels} />
     </header>
   );
 }

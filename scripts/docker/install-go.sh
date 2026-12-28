@@ -16,7 +16,8 @@ if [ "$ARCH" != "arm64" ]; then
 fi
 
 # Retry TLS handshake failures as well as connection timeouts.
-curl --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 120 \
+# Leave time to start a retry after a full attempt timeout.
+curl --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 240 \
   --connect-timeout 15 --max-time 120 -fsSL \
   -o go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
 

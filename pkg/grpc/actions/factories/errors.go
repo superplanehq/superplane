@@ -47,6 +47,12 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 	}
 
 	switch {
+	case errors.Is(err, models.ErrTaskLabelsDisabled):
+		return grpcerrors.NotFound(err, err.Error())
+	case errors.Is(err, models.ErrTaskLabelMembersChanged):
+		return grpcerrors.Conflict(err, "Label assignments changed. Try again.")
+	case errors.Is(err, models.ErrInvalidTaskLabel):
+		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, models.ErrFactoryCodexAssignmentModeInvalid), errors.Is(err, models.ErrFactoryCodexAssignmentMembersInvalid):
 		return grpcerrors.InvalidArgument(err, err.Error())
 	case errors.Is(err, errCodexConnectionRequired):
@@ -65,7 +71,7 @@ func factoryErrorToStatus(err error, internalMessage string) error {
 		return grpcerrors.FailedPrecondition(err, err.Error())
 	case errors.Is(err, models.ErrCursorMemberIneligible), errors.Is(err, models.ErrCursorFeatureDisabled), errors.Is(err, models.ErrCursorRunIneligible), errors.Is(err, models.ErrCursorRunConnection), errors.Is(err, models.ErrCursorCatalogRefreshRequired), errors.Is(err, models.ErrCursorModelChoiceRequired):
 		return grpcerrors.FailedPrecondition(err, err.Error())
-	case errors.Is(err, models.ErrBYOKAccessDenied), errors.Is(err, models.ErrClaudeCodeBYOSDisabled):
+	case errors.Is(err, models.ErrBYOKAccessDenied):
 		return grpcerrors.PermissionDenied(err, err.Error())
 	case errors.Is(err, models.ErrFactoryNameAlreadyExists):
 		return grpcerrors.AlreadyExists(err, "factory with the same name already exists")

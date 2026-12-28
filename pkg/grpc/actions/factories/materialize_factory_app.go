@@ -88,11 +88,6 @@ func MaterializeFactoryAppTemplate(
 			return nil, factoryErrorToStatus(err, "failed to validate Grok Build model")
 		}
 	}
-	if input.agent != nil && input.agent.credentialSource == runner.CredentialsSourceSubscription && models.SubscriptionProviderForRunner(input.agent.component) == models.SubscriptionProviderClaude {
-		if err := models.CheckClaudeSubscriptionAccess(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to materialize factory app template")
-		}
-	}
 	provider := factory.OnboardingConfigValue().EffectiveVCSProvider()
 	result, err := materializeFactoryTemplate(req.GetTemplateId(), provider, input)
 	if err != nil {

@@ -207,6 +207,14 @@ the archive, verifies its SHA-256, extracts it, and runs the bundled installer.
 Set `aws.region` on every AWS fleet. Fleet Manager currently uses one AWS
 SDK credential configuration and creates a regional EC2 client for each fleet.
 
+Set `aws.taskEgress.mode` for each AWS fleet. Use `public` for public web
+access, `allowlist` for exact DNS names and ports, or `offline` for no task
+internet access. An omitted mode preserves existing behavior. An empty
+destination list disables internet access unless the mode is `public`.
+The separate `aws.taskEgress.images` list accepts only fully qualified image
+digests. See [EC2 task isolation](ec2-task-egress-handoff.md) for the network
+requirements and rollout procedure.
+
 Set `aws.cloudWatch.logGroupName` on a fleet to send
 runner output, system journal entries, and cloud-init logs to CloudWatch Logs.
 The runner AMI must contain an Amazon CloudWatch Agent with native `journald`

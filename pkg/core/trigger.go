@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -134,6 +135,7 @@ type EventContext interface {
 }
 
 type WebhookRequestContext struct {
+	Context       context.Context
 	Body          []byte
 	Headers       http.Header
 	Query         url.Values

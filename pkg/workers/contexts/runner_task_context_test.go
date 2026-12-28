@@ -51,6 +51,7 @@ func TestRunnerTaskContextAddsDefaultLogUploadPolicy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerTaskStatePending, task.State)
 	assert.Nil(t, task.ReadyAt)
+	assert.Nil(t, task.LogContainsSecrets, "only the runner API can confirm log redaction at dispatch")
 	var stored runnerapi.TaskPayload
 	require.NoError(t, json.Unmarshal(task.PayloadCiphertext, &stored))
 	require.NotNil(t, stored.LogUploadPolicy)

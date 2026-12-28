@@ -92,8 +92,8 @@ func sentryRequestAuthorization(binding *intakeBinding) map[string]any {
 var intakeAnalysisComponents = intakeAgentComponents()
 
 func intakeAgentComponents() []string {
-	components := make([]string, 0, len(intakeAgentSpecs)+1)
-	components = append(components, models.SuperPlaneRunnerComponent)
+	components := make([]string, 0, len(intakeAgentSpecs)+2)
+	components = append(components, models.SuperPlaneRunnerComponent, models.CursorRunnerComponent)
 	for _, spec := range intakeAgentSpecs {
 		components = append(components, spec.component)
 	}
@@ -381,6 +381,9 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 	}
 	if request.Source == models.FactoryIntakeSourceSlackMentions {
 		createConfiguration["originUrl"] = "{{ previous().data.threadUrl }}"
+	}
+	if request.Settings.TaskLabels != nil {
+		createConfiguration["labels"] = request.Settings.TaskLabels
 	}
 	nodes = append(nodes, yaml.Node{
 		ID:            intakeCreateNodeID,

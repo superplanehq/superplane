@@ -45,7 +45,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
   -e 's|http://security.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list && \
   apt-get update && \
-  apt-get install -y --no-install-recommends bash ca-certificates git make unzip && \
+  apt-get install -y --no-install-recommends bash ca-certificates git jq make unzip && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
@@ -212,19 +212,6 @@ FROM ${ARTIFACTS_STAGE} AS artifacts
 
 FROM ${APPLICATION_IMAGE} AS runner
 
-ARG SUPERPLANE_VERSION=dev
-ARG SOURCE_REVISION=unknown
-ENV SUPERPLANE_VERSION=${SUPERPLANE_VERSION}
-
-LABEL org.opencontainers.image.title="superplane" \
-  org.opencontainers.image.description="SuperPlane" \
-  org.opencontainers.image.vendor="SuperPlane" \
-  org.opencontainers.image.source="https://github.com/superplanehq/superplane" \
-  org.opencontainers.image.url="https://superplane.com" \
-  org.opencontainers.image.documentation="https://docs.superplane.com" \
-  org.opencontainers.image.version="${SUPERPLANE_VERSION}" \
-  org.opencontainers.image.revision="${SOURCE_REVISION}"
-
 # Use native client tools; Ubuntu executables depend on glibc.
 RUN apk add --no-cache bash ca-certificates curl nodejs postgresql17-client=17.12-r0 \
   'busybox>=1.37.0-r32' 'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
@@ -249,6 +236,19 @@ COPY --from=artifacts --chown=nobody:root /app/rbac /app/rbac
 COPY --from=artifacts --chown=nobody:root /app/templates /app/templates
 COPY --from=artifacts --chown=nobody:root /app/LICENSE /app/NOTICE /app/
 COPY --from=artifacts --chown=nobody:root /app/ee/LICENSE /app/ee/LICENSE
+
+# Keep release metadata out of the runtime dependency layers.
+ARG SUPERPLANE_VERSION=dev
+ARG SOURCE_REVISION=unknown
+ENV SUPERPLANE_VERSION=${SUPERPLANE_VERSION}
+LABEL org.opencontainers.image.title="superplane" \
+  org.opencontainers.image.description="SuperPlane" \
+  org.opencontainers.image.vendor="SuperPlane" \
+  org.opencontainers.image.source="https://github.com/superplanehq/superplane" \
+  org.opencontainers.image.url="https://superplane.com" \
+  org.opencontainers.image.documentation="https://docs.superplane.com" \
+  org.opencontainers.image.version="${SUPERPLANE_VERSION}" \
+  org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 USER nobody
 

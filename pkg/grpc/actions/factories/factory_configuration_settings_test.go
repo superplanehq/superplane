@@ -198,6 +198,53 @@ func TestFactoryConfigurationResetKeepsReboundIntakeTrigger(t *testing.T) {
 	}
 }
 
+func TestFactoryConfigurationRebuildPreservesIntakeTaskLabels(t *testing.T) {
+	for _, templateID := range []string{scheduledIntakeTemplateID, intakeTemplateID(models.FactoryIntakeSourceSentryExceptions)} {
+		for _, tc := range []struct {
+			name   string
+			labels []any
+		}{
+			{name: "saved labels", labels: []any{"triage", "follow up"}},
+			{name: "explicit empty list", labels: []any{}},
+		} {
+			t.Run(templateID+"/"+tc.name, func(t *testing.T) {
+				f := configurationCatalogFixture(t)
+				var canvas *models.Canvas
+				createNode := intakeCreateNodeID
+				section, field, value := "intake", "sentry_new_issues", any(true)
+				if templateID == scheduledIntakeTemplateID {
+					canvas = configurationOwnerCanvas(t, f, templateID, "")
+					createNode = "create-task"
+					section, field, value = "template", "hour", 11
+				} else {
+					automation, _ := configurationCatalogInstalledIntake(t, f, templateID)
+					canvas = configurationCanvasByName(t, f, automation.Name)
+				}
+				encoded, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, resetTestLiveVersion(t, canvas))
+				require.NoError(t, err)
+				document, err := yaml.CanvasFromYAML([]byte(encoded))
+				require.NoError(t, err)
+				findYAMLNode(t, document, createNode).Configuration["labels"] = tc.labels
+				resetTestPublishCanvas(t, f.r, canvas, document)
+
+				bundle := f.export(t)
+				configurationUpdateCatalogAutomation(t, bundle, configurationMapping(t, canvas).ManifestID, func(automation *factoryConfigurationAutomation) {
+					automation.With[section].(map[string]any)[field] = value
+				})
+				plan := f.plan(t, bundle)
+				require.Empty(t, plan.Diagnostics)
+				require.NotEmpty(t, plan.Changes)
+				result, err := f.apply(bundle, plan.BaseStateToken)
+				require.NoError(t, err)
+				require.True(t, result.Changed)
+				create := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, createNode)
+				require.NotNil(t, create)
+				require.Equal(t, tc.labels, create.Configuration["labels"])
+			})
+		}
+	}
+}
+
 func TestFactoryConfigurationRestoresLegacyPublicationSetting(t *testing.T) {
 	f := newConfigurationFixture(t)
 	canvas := resetTestTemplate(t, f.r, f.factory, "risk-score", models.ProviderGitHub, func(doc *yaml.Canvas) {
@@ -230,4 +277,16 @@ func TestSuperPlaneReviewFixesRequireDiscussionOptIn(t *testing.T) {
 	require.Equal(t, section["allowed_bots"], exported["allowed_bots"])
 	_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, map[string]any{"fix_superplane_reviews": true})
 	require.Error(t, err)
+}
+
+func TestFeedbackCheckSettingRoundTripsOnlyForDiscussion(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		section := map[string]any{"publish_check": enabled}
+		discussion := models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion
+		settings, err := parseFactoryConfigurationPRFeedbackSettings(discussion, section)
+		require.NoError(t, err)
+		require.Equal(t, enabled, exportFactoryConfigurationPRFeedbackSettings(discussion, settings)["publish_check"])
+		_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, section)
+		require.Error(t, err)
+	}
 }

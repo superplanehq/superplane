@@ -3,7 +3,6 @@ import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/Text/text";
 import { useSelectablePickerModels } from "@/hooks/useSelectablePickerModels";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { cursorModelPicker } from "@/lib/cursorModelPicker";
 import { HOSTED_MODEL_ALL_PROVIDERS, shortClaudeModelLabel } from "@/lib/hostedLLMModels";
@@ -148,13 +147,6 @@ const SUBSCRIPTION_MODEL_FIELDS = {
 } as const;
 
 function ClaudeSubscriptionModelField(props: FieldRendererProps) {
-  const access = useClaudeSubscriptionAccess(props.organizationId);
-  if (access.message) return <Text role="status">{access.message}</Text>;
-  if (!access.enabled) {
-    return (
-      <Text className="text-sm text-muted-foreground">Choose an available credential source to select a model.</Text>
-    );
-  }
   return <SubscriptionModelField {...props} provider="anthropic" />;
 }
 
@@ -374,6 +366,8 @@ function commitModelAndThinking(
   onChange(modelValue);
 }
 
+type UnavailableModelSeverity = "warning" | "error";
+
 function ModelThinkingSelect({
   fieldName,
   model,
@@ -400,14 +394,13 @@ function ModelThinkingSelect({
   options: Array<{ value: string; label: string }>;
   modelOnly: boolean;
   thinkingOptions?: ReadonlyArray<{ value: string; label: string }>;
-  unavailableSeverity?: "warning" | "error";
+  unavailableSeverity?: UnavailableModelSeverity;
   unavailableMessage?: string;
   triggerClassName?: string;
   onCommit: (model: string, thinkingLevel: string) => void;
 }) {
   const { unavailable, label: selectedLabel } = modelSelectionLabel(model, options, placeholder);
-  const thinkingLabel =
-    savedThinkingLabel ?? thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
+  const thinkingLabel = thinkingSelectionLabel(thinkingLevel, thinkingOptions, savedThinkingLabel);
   const modelListTestId = modelFieldTestId(fieldName, "model-list");
   const thinkingTestId = modelFieldTestId(fieldName, "thinking");
 
@@ -462,18 +455,29 @@ function ModelThinkingSelect({
               ]}
         </DropdownMenuContent>
       </DropdownMenu>
-      {unavailable ? (
-        <Text
-          role={unavailableSeverity === "warning" ? "status" : "alert"}
-          className={cn(
-            "text-sm",
-            unavailableSeverity === "warning" ? "text-amber-700 dark:text-amber-400" : "text-content-error",
-          )}
-        >
-          {unavailableMessage}
-        </Text>
-      ) : null}
+      <UnavailableModelNotice unavailable={unavailable} severity={unavailableSeverity} message={unavailableMessage} />
     </>
+  );
+}
+
+function UnavailableModelNotice({
+  unavailable,
+  severity,
+  message,
+}: {
+  unavailable: boolean;
+  severity: UnavailableModelSeverity;
+  message: string;
+}) {
+  if (!unavailable) return null;
+  const isWarning = severity === "warning";
+  return (
+    <Text
+      role={isWarning ? "status" : "alert"}
+      className={cn("text-sm", isWarning ? "text-amber-700 dark:text-amber-400" : "text-content-error")}
+    >
+      {message}
+    </Text>
   );
 }
 
@@ -483,6 +487,14 @@ function modelSelectionLabel(model: string, options: Array<{ value: string; labe
   if (model === "") return { unavailable: false, label: placeholder };
   const savedLabel = shortClaudeModelLabel(model) ?? selectableLLMModelLabelFromKey(model);
   return { unavailable: true, label: `${savedLabel} (unavailable)` };
+}
+
+function thinkingSelectionLabel(
+  thinkingLevel: string,
+  thinkingOptions: ReadonlyArray<{ value: string; label: string }>,
+  savedThinkingLabel?: string,
+) {
+  return savedThinkingLabel ?? thinkingOptions.find((level) => level.value === thinkingLevel)?.label ?? "Default";
 }
 
 function modelFieldTestId(fieldName: string | undefined, control: string) {

@@ -1,6 +1,7 @@
 export const MOBILE_BOTTOM_BAR_COPY = {
   board: "Board",
   velocity: "Velocity",
+  metrics: "Metrics",
   createTask: "Create task",
   more: "More",
 } as const;

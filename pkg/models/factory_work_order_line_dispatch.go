@@ -413,7 +413,7 @@ func (l *FactoryWorkOrderLineDispatch) enqueueOrStartStep(tx *gorm.DB, order *Fa
 		return l.enqueueStep(tx, order, stepIndex)
 	}
 
-	return l.startStep(tx, order, stepIndex, subscriptions)
+	return l.startStep(tx, order, stepIndex, subscriptions, uuid.New())
 }
 
 // enqueueStep parks the dispatch in the step's queue and records the
@@ -457,10 +457,10 @@ func (l *FactoryWorkOrderLineDispatch) enqueueStep(tx *gorm.DB, order *FactoryWo
 // snapshot — not the line's live steps — so a line edited mid-traversal
 // can't change what runs next for an in-flight dispatch.
 func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int) (*FactoryLineStepResult, error) {
-	return l.startStep(tx, order, stepIndex, &lineDispatchSubscriptions{})
+	return l.startStep(tx, order, stepIndex, &lineDispatchSubscriptions{}, uuid.New())
 }
 
-func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions) (*FactoryLineStepResult, error) {
+func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions, runID uuid.UUID) (*FactoryLineStepResult, error) {
 	steps := []FactoryLineStep(l.Steps)
 	if stepIndex < 0 || stepIndex >= len(steps) {
 		return nil, fmt.Errorf("step index %d out of range", stepIndex)
@@ -510,7 +510,7 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 
 	now := time.Now()
 	run := &CanvasRun{
-		ID:         uuid.New(),
+		ID:         runID,
 		WorkflowID: step.AppID,
 		NodeID:     step.Entrypoint,
 		VersionID:  liveVersion.ID,

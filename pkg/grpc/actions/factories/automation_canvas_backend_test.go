@@ -15,14 +15,21 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+func TestIncompleteCustomAutomationRequiresCanvasRepair(t *testing.T) {
+	_, err := readCustomAutomationVersion(&models.Factory{}, &models.Canvas{}, &models.CanvasVersion{})
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
 
 func TestCanvasAutomationScheduleEditMatchesForm(t *testing.T) {
 	r := support.Setup(t)
@@ -527,6 +534,68 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	queueItems, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{queuedDispatch.ID})
 	require.NoError(t, err)
 	require.Equal(t, queueItems[queuedDispatch.ID].ID.String(), queuedResponse.QueueItemId)
+	owner, err := ResolveStageRunFactoryID(ctx, r.Organization.ID.String(), queuedResponse.QueueItemId)
+	require.NoError(t, err)
+	require.Equal(t, factory.ID, owner)
+	lookup := &pb.DescribeFactoryStageRunRequest{FactoryId: factory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true, IncludeTrace: true}
+	queued, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup, StageRunReadAccess{Tasks: true})
+	require.NoError(t, err)
+	require.Nil(t, queued.GetRun())
+	require.Equal(t, created.ID.String(), queued.GetQueuedAutomationId())
+	require.Equal(t, queuedResponse.QueueItemId, queued.GetTrace().GetQueueItemId())
+	require.Equal(t, factory.ID.String(), queued.GetTrace().GetWorkspaceId())
+	require.Equal(t, []string{queuedOrder.ID.String()}, queued.GetTrace().GetTaskIds())
+	require.Empty(t, queued.GetTrace().GetAttempts())
+	history := &pb.ListFactoryStageRunsRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: queuedOrder.ID.String(), WorkspaceHistory: true, TaskHistory: true,
+		AutomationId: created.ID.String(), StageKey: stageKey, Status: "queued", Limit: 1,
+	}
+	assertReceipt := func() {
+		t.Helper()
+		page, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, page.GetTotalCount())
+		require.Empty(t, page.GetNextCursor())
+		require.Len(t, page.GetRuns(), 1)
+		require.Equal(t, queuedResponse.QueueItemId, page.Runs[0].GetRun().GetId())
+		require.Equal(t, "queued", page.Runs[0].GetStatus())
+	}
+	assertReceipt()
+	queuedCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, queuedCanvas.SetDisplayColumn(db, "verify"))
+	assertReceipt()
+	history.StageKey = "verify"
+	movedPage, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+	require.NoError(t, err)
+	require.Empty(t, movedPage.GetRuns())
+	require.NoError(t, queuedCanvas.SetDisplayColumn(db, ""))
+	history.StageKey = stageKey
+	history.Status = "active"
+	assertReceipt()
+	history.Before = queued.GetTrace().GetQueuedAt()
+	page, err := ListFactoryStageRuns(ctx, r.Organization.ID.String(), history)
+	require.NoError(t, err)
+	require.Empty(t, page.GetRuns())
+	history.Status, history.Before = "queued", nil
+	_, err = DescribeFactoryStageRun(ctx, r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{
+		FactoryId: foreignFactory.ID.String(), RunId: queuedResponse.QueueItemId, IncludeQueued: true,
+	}, StageRunReadAccess{})
+	require.Error(t, err)
+
+	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, automaticRuns[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := models.AdmitQueuedForStep(tx, line.ID, created.ID, stageKey)
+		return err
+	}))
+	admitted, err := DescribeFactoryStageRun(ctx, r.Organization.ID.String(), lookup, StageRunReadAccess{Tasks: true})
+	require.NoError(t, err)
+	require.Empty(t, admitted.GetQueuedAutomationId())
+	require.Equal(t, queuedResponse.QueueItemId, admitted.GetRun().GetRun().GetId())
+	require.Equal(t, queuedOrder.ID.String(), admitted.GetRun().GetWorkOrderId())
+	assertReceipt()
 }
 
 func TestCanvasAutomationImportsMixedBacklogEntries(t *testing.T) {
@@ -790,6 +859,14 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				require.Len(t, version.Edges, 1)
 				require.Equal(t, opened.ID, version.Edges[0].SourceID)
 				require.Equal(t, customAutomationPROpenedRunnerID, version.Edges[0].TargetID)
+				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
+				require.NoError(t, err)
+				saved := described.GetCustomAutomation().GetSettings()
+				require.Equal(t, pb.FactoryCustomAutomation_START_MODE_PR_OPENED, saved.GetStartMode())
+				require.Equal(t, strings.TrimSpace(newPrompt), saved.Steps[0].Prompt)
+				require.Len(t, saved.Triggers, 1)
+				require.Equal(t, doc.Triggers[0].Config.IncludeDrafts, saved.Triggers[0].IncludeDrafts)
+				require.Equal(t, doc.Triggers[0].Config.OnlyOrgMembers, saved.Triggers[0].OnlyOrgMembers)
 			}
 			if tc.name == "leave" {
 				stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
@@ -1061,12 +1138,12 @@ func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T)
 	db := database.DB(t.Context())
 	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	subscription, owner := true, r.User.String()
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &vcsID, CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
 	}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
 	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
@@ -1169,6 +1246,7 @@ func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	db := database.DB(t.Context())
 	seedAutomationTestFleets(t, "e1-large-amd64")
 	factory := seedHandOffFactory(t, r, db)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())

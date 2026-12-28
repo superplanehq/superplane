@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"maps"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
@@ -26,6 +26,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
+	goyaml "gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -494,15 +495,19 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			prompt := "Find accessibility defects."
+			labels := []any{"maintenance", "scheduled"}
 			if provider == models.ProviderBitbucket {
 				prompt = ""
+				labels = []any{}
 			}
 			repository := "acme/app"
 			require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{AppRepository: &repository, VCSProvider: &provider}))
 			canvas := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, provider, func(doc *yaml.Canvas) {
 				schedule := findYAMLNode(t, doc, "schedule")
 				schedule.Configuration = map[string]any{"type": "cron", "cronExpression": "15 6 * * 1", "timezone": "5.5"}
-				findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = r.User.String()
+				create := findYAMLNode(t, doc, "create-task")
+				create.Configuration["defaultOwnerId"] = r.User.String()
+				create.Configuration["labels"] = labels
 				agent := findYAMLNode(t, doc, "scheduled-agent")
 				agent.Configuration["executionTimeoutSeconds"] = 600
 				agent.Configuration["machineType"] = "team-builds"
@@ -514,7 +519,10 @@ func TestResetScheduledIntakeKeepsScheduleAndUserPrompt(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "done", reloaded.DisplayColumnKey)
 			version := resetTestLiveVersion(t, canvas)
-			assert.Equal(t, r.User.String(), findIntakeNode(version.Nodes, "create-task").Configuration["defaultOwnerId"])
+			create := findIntakeNode(version.Nodes, "create-task")
+			require.NotNil(t, create)
+			assert.Equal(t, r.User.String(), create.Configuration["defaultOwnerId"])
+			assert.Equal(t, labels, create.Configuration["labels"])
 			restored, err := materializeNonIntakeFactoryAppDefaults(database.DB(t.Context()), factory, canvas, version, nil)
 			require.NoError(t, err)
 			restoredDoc, err := yaml.CanvasFromYAML([]byte(restored.canvasYAML))
@@ -649,6 +657,13 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
+			labels := []any{"triage"}
+			if tc.paused {
+				labels = []any{}
+			}
+			if source == models.FactoryIntakeSourceGitHubIssues && !tc.paused {
+				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+			}
 			settings := intakeSettingsOrDefault(source, intakeSettings{})
 			settings.DefaultOwnerID = r.User.String()
 			switch source {
@@ -702,6 +717,9 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				Settings: settings, Binding: binding,
 			})
 			require.NoError(t, err)
+			if source != models.FactoryIntakeSourcePagerDutyIncidents {
+				findYAMLNode(t, doc, intakeCreateNodeID).Configuration["labels"] = labels
+			}
 			if source == models.FactoryIntakeSourceGitHubIssues {
 				// Older installations can use different generated node ids.
 				for i := range doc.Spec.Nodes {
@@ -769,8 +787,16 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 			assert.Equal(t, tc.paused, listed.Intakes[0].GetPaused())
 			version := resetTestLiveVersion(t, canvas)
 			spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
-			actual := intakeSettingsFromGraph(source, resolveIntakeGraph(source, spec), spec)
+			graph := resolveIntakeGraph(source, spec)
+			actual := intakeSettingsFromGraph(source, graph, spec)
 			assert.Equal(t, expected, serializeIntakeSettings(source, actual))
+			create := findIntakeNode(version.Nodes, graph.CreateNodeID)
+			require.NotNil(t, create)
+			if source == models.FactoryIntakeSourcePagerDutyIncidents {
+				assert.NotContains(t, create.Configuration, "labels")
+			} else {
+				assert.Equal(t, labels, create.Configuration["labels"])
+			}
 			if source == models.FactoryIntakeSourceGitHubIssues && !tc.paused {
 				payload, err := gitHubIssueEvent(&github.Issue{Number: github.Ptr(42), HTMLURL: github.Ptr("https://github.com/acme/app/issues/42"), Title: github.Ptr("Community issue"), State: github.Ptr("open"), User: &github.User{Login: github.Ptr("community")}}, "acme/app")
 				require.NoError(t, err)
@@ -794,6 +820,12 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 				orders, err := models.ListWorkOrdersBySourceRunIDs(db, factory.ID, []uuid.UUID{events[0].RunID})
 				require.NoError(t, err)
 				require.Len(t, orders, 1)
+				filtered, err := ListWorkOrders(ctx, r.Organization.ID.String(), &pb.ListWorkOrdersRequest{
+					FactoryId: factory.ID.String(), LabelNames: []string{"triage"},
+				})
+				require.NoError(t, err)
+				require.Len(t, filtered.Orders, 1)
+				assert.Equal(t, orders[events[0].RunID].ID.String(), filtered.Orders[0].Id)
 			}
 			if source == models.FactoryIntakeSourceLinearIssues {
 				assertResetLinearIntakeScope(t, version)
@@ -845,6 +877,61 @@ func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 	}
 }
 
+func TestPRFeedbackManifestAndResetWithScopedGitHubConnection(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	vcsID := uuid.MustParse(f.factory.OnboardingConfigValue().VCSIntegrationID)
+	integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, vcsID)
+	require.NoError(t, err)
+	const checkComponent = "github.setPullRequestCheckRun"
+	require.True(t, integration.HasCapabilityEnabled(checkComponent))
+	capabilities := integration.Capabilities
+	scopedCapabilities := slices.DeleteFunc(slices.Clone(capabilities), func(capability models.CapabilityState) bool {
+		return capability.Name == checkComponent
+	})
+	require.NoError(t, db.Model(integration).Update("capabilities", scopedCapabilities).Error)
+
+	bundle := f.export(t)
+	var manifest factoryConfigurationManifest
+	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+	const name = "Handle pull request feedback"
+	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
+		ID: "handle-feedback", Name: name, Uses: "@superplane/pr-discussion",
+		With: map[string]any{"pr_feedback": map[string]any{"publish_check": true}},
+	})
+	content, err := goyaml.Marshal(manifest)
+	require.NoError(t, err)
+	bundle.Files[0].Content = string(content)
+	applyConfigurationBundle(t, f, bundle)
+	canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, name)
+	require.NoError(t, err)
+	require.NoError(t, resetTestOrganization(t, f.r))
+	live := resetTestLiveVersion(t, canvas)
+	require.Contains(t, live.Edges, models.Edge{SourceID: prFeedbackActivityNodeID, TargetID: prFeedbackRunnerNodeID, Channel: "default"})
+	require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	bundle = f.export(t)
+	require.Contains(t, bundle.Files[0].Content, "publish_check: true")
+
+	require.NoError(t, db.Model(integration).Update("capabilities", capabilities).Error)
+	applyConfigurationBundle(t, f, bundle)
+	live = resetTestLiveVersion(t, canvas)
+	require.NotNil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	require.NoError(t, db.Model(integration).Update("capabilities", scopedCapabilities).Error)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.Changes)
+	applied, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.NotEmpty(t, applied.Changes)
+	live = resetTestLiveVersion(t, canvas)
+	require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
+	configurationUpdateCatalogAutomation(t, bundle, "handle-feedback", func(automation *factoryConfigurationAutomation) {
+		automation.With["pr_feedback"] = map[string]any{"publish_check": false}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	require.NotContains(t, f.export(t).Files[0].Content, "publish_check: true")
+}
+
 func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 	nonDefaultModel := models.FormatHostedLLMModelKey(models.UsageProviderOpenRouter, "anthropic/claude-opus-5")
 	for _, model := range []string{nonDefaultModel, ""} {
@@ -858,6 +945,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
 						FixSuperPlaneReviews: provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+						PublishCheck:         provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
 						CheckNames:           checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
@@ -908,6 +996,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					version := resetTestLiveVersion(t, canvas)
 					spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 					actual := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec).withRepositoryDefaults(factory, nil)
+					assert.Equal(t, request.PublishCheck, actual.PublishCheck)
 					assert.Equal(t, "acme/app", actual.Repository)
 					if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
 						assert.Equal(t, "@review", actual.Mention)
@@ -1304,7 +1393,6 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 		t.Run(tc.saved, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 			planner := support.CreateFactoryCanvas(t, r, factory.ID, "Planner")
 			doc := buildBacklogCanvas(backlogCanvasRequest{Agent: &intakeAgent{Component: "runnerCodex"}})
 			findYAMLNode(t, doc, backlogRefinementNodeID).Configuration["thinkingLevel"] = tc.saved
@@ -1385,7 +1473,7 @@ func TestCursorResetKeepsSavedModelInstructionsAndOwner(t *testing.T) {
 
 func TestResetPreservesClaudeSubscriptionModelAndEffort(t *testing.T) {
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	enabled, provider := true, string(models.SubscriptionProviderClaude)
 	owner, repository := r.User.String(), "acme/app"

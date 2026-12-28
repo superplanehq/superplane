@@ -312,7 +312,6 @@ func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	subscription, provider := true, string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,

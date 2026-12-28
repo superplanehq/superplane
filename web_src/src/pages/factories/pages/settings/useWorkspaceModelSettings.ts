@@ -1,5 +1,4 @@
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -9,6 +8,7 @@ import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
+import { isFactoryOnboardingComplete } from "../onboarding/onboardingStatus";
 import type {
   LLMModelsSwitchProvider,
   LLMModelsSwitchTarget,
@@ -37,6 +37,7 @@ function useModelProviderConnections(organizationId: string, factoryId: string, 
     providers,
     byokQueries,
     connected,
+    noHostedDefault: access.noHostedDefault,
     planRestrictsKeys: access.planRestrictsKeys,
     planRestrictsCustom: access.planRestrictsCustom,
   };
@@ -79,11 +80,9 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
 
 function switchFromSource(
   selection: ReturnType<typeof useCommittedModelSource>,
-  claudeEnabled: boolean,
   cursorEnabled: boolean,
 ): LLMModelsSwitchSource {
   if (selection.source === "cursor-subscription" && !cursorEnabled) return "unavailable";
-  if (selection.source === "claude-subscription" && !claudeEnabled) return "unavailable";
   if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
   return selection.source;
 }
@@ -97,20 +96,17 @@ export function useWorkspaceModelSettings() {
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
-  const usesClaude = selection.source === "claude-subscription";
-  const access = useClaudeSubscriptionAccess(organizationId, usesClaude ? "use" : "switch");
   const cursorAccess = useCursorSubscriptionAccess(organizationId);
-  const subscriptionAccess = selection.source === "cursor-subscription" ? cursorAccess : access;
   const subscription = {
     offered: canRead,
-    claudeEnabled: access.enabled === true,
+    claudeAndCodexOffered: canRead && (isFactoryOnboardingComplete(factory) || providers.noHostedDefault),
     cursorEnabled: cursorAccess.enabled === true,
   };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
-    { claudeEnabled: access.enabled, cursorEnabled: cursorAccess.enabled },
+    cursorAccess.enabled,
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
@@ -157,9 +153,8 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
-    claudeAccess: access,
-    sourceAccess: usesClaude || selection.source === "cursor-subscription" ? subscriptionAccess : undefined,
-    switchFrom: switchFromSource(selection, subscription.claudeEnabled, subscription.cursorEnabled),
+    sourceAccess: selection.source === "cursor-subscription" ? cursorAccess : undefined,
+    switchFrom: switchFromSource(selection, subscription.cursorEnabled),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),

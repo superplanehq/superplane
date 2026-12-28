@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -128,6 +129,71 @@ func TestReconcileFactoryRepositoryPublishesManagedRunnerCredentials(t *testing.
 			}, managedRunner.Configuration["environmentFrom"])
 			assert.Equal(t, "echo "+previousName, managedRunner.Configuration["script"])
 			assert.Equal(t, nodes[2].Configuration, custom.Configuration)
+		})
+	}
+}
+
+func TestReconcileFactoryRepositoryMovesFeedbackChecks(t *testing.T) {
+	for _, scenario := range []string{"inherited", "pinned", "without check capability"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newConfigurationFixture(t)
+			db := database.DB(t.Context())
+			previous := f.factory.OnboardingConfigValue()
+			bundle := f.export(t)
+			const name = "Handle pull request feedback"
+			editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+				manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
+					ID: "handle-feedback", Name: name, Uses: "@superplane/pr-discussion",
+					With: map[string]any{"pr_feedback": map[string]any{"publish_check": true}},
+				})
+			})
+			applyConfigurationBundle(t, f, bundle)
+			canvas := configurationCanvasByName(t, f, name)
+			before := resetTestLiveVersion(t, canvas)
+			if scenario == "pinned" {
+				owner := configurationMapping(t, canvas)
+				owner.Binding = datatypes.JSONMap{"integration_id": previous.VCSIntegrationID, "resource_id": previous.AppRepository}
+				require.NoError(t, owner.Save(db))
+			}
+			connection := createReadyOnboardingIntegration(t, f.factory.OrganizationID, models.ProviderGitHub)
+			if scenario == "without check capability" {
+				old, err := models.FindIntegrationInTransaction(db, f.factory.OrganizationID, uuid.MustParse(previous.VCSIntegrationID))
+				require.NoError(t, err)
+				capabilities := slices.DeleteFunc(slices.Clone(old.Capabilities), func(capability models.CapabilityState) bool {
+					return capability.Name == prFeedbackCheckComponent
+				})
+				require.NotEmpty(t, capabilities)
+				require.NoError(t, db.Model(&models.Integration{ID: uuid.MustParse(connection)}).Update("capabilities", capabilities).Error)
+			}
+			repository := "new-org/new-repo"
+			require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &connection, AppRepository: &repository}))
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				return reconcileFactoryRepository(f.ctx, tx, testIntakeDependencies(f.r), f.factory, f.r.User,
+					previous.VCSIntegrationID, connection, previous.AppRepository, previous.BacklogRepository, previous.DefaultBranch, repository, false)
+			}))
+			live := resetTestLiveVersion(t, canvas)
+			wantConnection := connection
+			if scenario == "pinned" {
+				wantConnection = previous.VCSIntegrationID
+			}
+			for _, flow := range []struct{ activity, runner string }{
+				{prFeedbackActivityNodeID, prFeedbackRunnerNodeID},
+				{prFeedbackReviewActivityNodeID, prFeedbackReviewRunnerNodeID},
+				{prFeedbackReplyActivityNodeID, prFeedbackReplyRunnerNodeID},
+			} {
+				checkID := flow.runner + "-check"
+				require.NotNil(t, findIntakeNode(before.Nodes, checkID))
+				check := findIntakeNode(live.Nodes, checkID)
+				if scenario == "without check capability" {
+					require.Nil(t, check)
+					require.Contains(t, live.Edges, models.Edge{SourceID: flow.activity, TargetID: flow.runner, Channel: "default"})
+					continue
+				}
+				require.NotNil(t, check)
+				require.NotNil(t, check.IntegrationID)
+				require.Equal(t, wantConnection, *check.IntegrationID)
+			}
+			require.Contains(t, f.export(t).Files[0].Content, "publish_check: true")
 		})
 	}
 }

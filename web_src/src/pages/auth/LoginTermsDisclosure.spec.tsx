@@ -47,7 +47,7 @@ describe("Sign up terms disclosure", () => {
 
   it("shows the terms disclosure in direct sign-up mode", async () => {
     renderLogin("/signup", "signup");
-    await screen.findByRole("heading", { name: "Create your account" });
+    await screen.findByRole("heading", { name: "Sign up" });
     expect(screen.getByText(/By creating an account, you agree to the/)).toBeInTheDocument();
     const tosLink = screen.getByRole("link", { name: "Terms of Service" });
     expect(tosLink).toHaveAttribute("href", "https://superplane.com/terms/");

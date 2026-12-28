@@ -16,7 +16,6 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -117,7 +116,6 @@ func TestDispatchThinkingLevelsFollowClaudeTaskOwnerModel(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	subscription, provider := true, string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,

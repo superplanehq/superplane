@@ -206,7 +206,7 @@ export function OrganizationSettings() {
     },
     {
       id: "api-keys",
-      label: "API Keys",
+      label: "API keys",
       href: `/${organizationId}/settings/api-keys`,
       Icon: KeyRound,
       permission: { resource: "api_keys", action: "read" },
@@ -243,7 +243,7 @@ export function OrganizationSettings() {
 
   const userLinks: NavLink[] = [
     { id: "profile", label: "Profile", href: `/${organizationId}/settings/profile`, Icon: CircleUser },
-    { id: "sign-out", label: "Sign Out", action: () => submitSignOut(), Icon: LogOut },
+    { id: "sign-out", label: "Log out", action: () => submitSignOut(), Icon: LogOut },
   ];
 
   const isLinkActive = (link: NavLink) => {
@@ -308,7 +308,7 @@ export function OrganizationSettings() {
       description: "Store and manage secrets.",
     },
     "api-keys": {
-      title: "API Keys",
+      title: "API keys",
       description: "Create and manage API keys for programmatic access.",
     },
     profile: {

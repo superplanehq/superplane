@@ -148,7 +148,6 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	upsertHostedOnboardingProvider(t, db)
 	deps := testIntakeDependencies(r)
 	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces", ModelSource: "openai"}
-	key := createReadyOnboardingIntegration(t, org, "openai")
 	check := func() *pb.WorkspaceModelSources {
 		t.Helper()
 		result, err := CheckWorkspaceSetup(ctx, db, deps, org.String(), request.Repository, "")
@@ -162,17 +161,22 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	require.False(t, hosted.BrowserSetupRequired)
 	require.Equal(t, []string{"hosted"}, sourceIDs(hosted.Ready))
 	require.Empty(t, hosted.Connectable)
-	_, err := PreviewWorkspaceSetup(ctx, deps, org.String(), request)
+	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, hosted, web)
+	key := createReadyOnboardingIntegration(t, org, "openai")
+	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 
 	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	choices := check()
 	require.True(t, choices.ShowConnectAgent)
 	require.Equal(t, "hosted", choices.DefaultSource)
 	require.Equal(t, []string{"hosted", "openai"}, sourceIDs(choices.Ready))
 	require.Equal(t, []string{"anthropic", "openrouter"}, sourceIDs(choices.Connectable))
-	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
+	web, err = ListWorkspaceModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, choices, web)
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
@@ -221,7 +225,10 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 		_, err := models.UpsertOrganizationHostedModelAllowlist(db, org, provider, []string{})
 		require.NoError(t, err)
 	}
-	require.Equal(t, []string{"openai"}, sourceIDs(check().Ready))
+	web, err = ListWorkspaceModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, []string{"openai"}, sourceIDs(web.Ready))
+	require.Equal(t, []string{"anthropic", "openrouter"}, sourceIDs(web.Connectable))
 	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenAI, []string{})
 	require.NoError(t, err)
 	require.Empty(t, check().Ready)
@@ -264,6 +271,9 @@ func TestWorkspaceSetupUsesTheMembersSubscription(t *testing.T) {
 	require.True(t, check.GetModelSources().GetBrowserSetupRequired())
 	require.Empty(t, check.ModelSources.Ready)
 	require.Equal(t, []string{"subscription", "claude-subscription", "anthropic", "openai", "openrouter"}, sourceIDs(check.ModelSources.Connectable))
+	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.ElementsMatch(t, append(sourceIDs(check.ModelSources.Connectable), "cursor-subscription"), sourceIDs(web.Connectable))
 	_, err = CreateWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 
@@ -281,6 +291,13 @@ func TestWorkspaceSetupUsesTheMembersSubscription(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"subscription", "claude-subscription"}, sourceIDs(check.ModelSources.Ready))
 	require.Empty(t, check.ModelSources.DefaultSource)
+	t.Run("hosted default hides connected subscriptions", func(t *testing.T) {
+		upsertHostedOnboardingProvider(t, db)
+		web, err := ListWorkspaceModelSources(ctx, deps, org.String())
+		require.NoError(t, err)
+		require.Equal(t, []string{"hosted"}, sourceIDs(web.Ready))
+		require.Empty(t, web.Connectable)
+	})
 	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 	request.ModelSource = "claude-subscription"
@@ -414,7 +431,6 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 				draftID = draft.ID
 			}
 			if !tc.cli {
-				require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureClaudeCodeBYOS))
 				draft, err := models.FindFactory(db, org.ID, draftID)
 				require.NoError(t, err)
 				enabled, oldKey, oldProvider := true, uuid.NewString(), string(models.SubscriptionProviderClaude)

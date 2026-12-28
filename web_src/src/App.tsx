@@ -64,6 +64,7 @@ import {
   LegacyWorkOrderDetailRedirect,
   LegacyWorkOrderPermalinkRedirect,
   LegacyWorkOrdersRedirect,
+  MetricsPage,
   MissionsPage,
   NewWorkspacePage,
   OnboardingGate,
@@ -188,6 +189,7 @@ function organizationScopedRouteTree() {
             <Route path="missions" element={<MissionsPage />} />
             <Route path="wiki" element={<WikiPage />} />
             <Route path="velocity" element={<VelocityPage />} />
+            <Route path="metrics" element={<MetricsPage />} />
             {agentSectionRoute}
             <Route path="more" element={<FactoryMoreRouteSwitch />} />
             <Route path="tasks">
@@ -298,7 +300,7 @@ function AppRouter() {
               <Route path="welcome" element={withAuthOnly(WelcomeRedirect)} />
               <Route path="onboarding" element={withAuthOnly(OrganizationOnboardingRoute)} />
               <Route path="setup" element={<OwnerSetup />} />
-              <Route path="admin" element={<AdminLayout />}>
+              <Route path="admin" element={withAuthOnly(AdminLayout)}>
                 <Route index element={<OrganizationsListAdmin />} />
                 <Route path="stats" element={<RegistrationStats />} />
                 <Route path="accounts" element={<AccountsListAdmin />} />
@@ -463,7 +465,7 @@ export function OrganizationScope() {
     <PermissionsProvider>
       <TeamUpgradeReturn organizationId={resolvedId} />
       <UserNotificationsListener organizationId={resolvedId} />
-      <WebhookSetupListener organizationId={resolvedId} />
+      <WebhookSetupListener organizationId={resolvedId} organizationSlug={resolvedSlug} />
       <Outlet />
     </PermissionsProvider>
   );

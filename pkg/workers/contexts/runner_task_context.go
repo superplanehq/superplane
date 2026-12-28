@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/encryption"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
@@ -21,6 +25,7 @@ type RunnerTaskContext struct {
 	tx             *gorm.DB
 	encryptor      crypto.Encryptor
 	organizationID uuid.UUID
+	runID          uuid.UUID
 	snapshotID     string
 	snapshot       *core.RunnerTask
 	snapshotError  error
@@ -37,6 +42,32 @@ func NewRunnerTaskContext(
 		encryptor:      encryption.ForDB(tx, encryptor),
 		organizationID: organizationID,
 	}
+}
+
+func (c *RunnerTaskContext) WithRun(runID uuid.UUID) *RunnerTaskContext {
+	c.runID = runID
+	return c
+}
+
+func (c *RunnerTaskContext) admitCodexImplement(id uuid.UUID, stored *runner.StoredRunnerTaskPayload) error {
+	implement, err := runner.IsImplementRun(c.tx, c.runID)
+	if err != nil || !implement {
+		return err
+	}
+	if os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT") != "yes" {
+		return errors.New("use an API key for Codex Implement until ChatGPT subscription pull requests are enabled")
+	}
+	for _, variable := range stored.Environment {
+		if variable.Name != runner.EnvCodexSubscriptionToken {
+			continue
+		}
+		scope, err := runner.ParseCodexSubscriptionToken(jwt.NewSigner(strings.TrimSpace(os.Getenv("JWT_SECRET"))), variable.Value)
+		if err != nil {
+			return models.ErrCodexConnectionStale
+		}
+		return stored.AdmitCodexImplement(c.tx, id, c.organizationID, c.runID, *scope)
+	}
+	return models.ErrCodexConnectionStale
 }
 
 func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error {
@@ -59,11 +90,21 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 			return models.ErrCursorRunIneligible
 		}
 	}
+	if _, err := spec.LogSecrets(); err != nil {
+		return err
+	}
 	policy := runnerapi.DefaultLogUploadPolicy()
 	spec.LogUploadPolicy = &policy
-	payload, err = json.Marshal(spec)
+	stored := runner.StoredRunnerTaskPayload{TaskPayload: spec}
+	// ChatGPT sign-in and catalog refresh use login leases without a canvas run.
+	if c.runID != uuid.Nil && runner.UsesCodexSubscription(spec.Environment) && !spec.IsolateRefinementEnv {
+		if err := c.admitCodexImplement(id, &stored); err != nil {
+			return err
+		}
+	}
+	payload, err = json.Marshal(stored)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal runner task payload: %w", err)
 	}
 	return c.tx.Transaction(func(tx *gorm.DB) error {
 		fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, c.organizationID, fleetID)

@@ -179,11 +179,11 @@ func (s *accountBlockingSteps) visitLoginPage() {
 }
 
 func (s *accountBlockingSteps) signInWithPassword(email, password string) {
-	s.session.Click(q.Text("Sign in with password instead"))
+	s.session.Click(q.Text("Log in with password instead"))
 	s.session.Sleep(300)
 	s.session.FillIn(q.Locator(`input[type="email"]`), email)
 	s.session.FillIn(q.Locator(`input[type="password"]`), password)
-	s.session.Click(q.Text("Login"))
+	s.session.Click(q.Locator(`button:text-is("Log in")`))
 	s.session.Sleep(1000)
 }
 
@@ -212,7 +212,7 @@ func (s *accountBlockingSteps) insertKnownMagicCode(email, code string) {
 
 func (s *accountBlockingSteps) enterMagicCodeAndSubmit(code string) {
 	s.session.FillIn(q.Locator(`input[name="code"]`), code)
-	s.session.Click(q.Text("Sign in"))
+	s.session.Click(q.Locator(`button:text-is("Log in")`))
 	s.session.Sleep(1000)
 }
 

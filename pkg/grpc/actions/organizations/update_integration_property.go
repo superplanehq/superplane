@@ -56,7 +56,7 @@ func UpdateIntegrationProperty(
 	}
 
 	logrus.WithField("integration_id", integration.ID).WithField("source", "property_update").Info("Integration operation may write secrets")
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		setupStep, err := setupProvider.OnPropertyUpdate(core.PropertyUpdateContext{
 			PropertyName: propertyName,
 			Value:        value,

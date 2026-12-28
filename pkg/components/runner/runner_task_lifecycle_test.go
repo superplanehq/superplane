@@ -271,6 +271,37 @@ func TestPollTaskFinishesLostTask(t *testing.T) {
 	assert.Equal(t, "runner task was lost", result["error"])
 }
 
+func TestPollTaskPreservesGrokPlanningFailureThroughTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result json.RawMessage
+		want   string
+	}{
+		{"earlier SDK cause", json.RawMessage(`{"type":"result","is_error":true,"terminal_failure":true,"error":"Provider lost the stream","result":"private plan"}`), "Provider lost the stream"},
+		{"fallback only", json.RawMessage(`{"type":"result","is_error":true,"error":"Grok Build could not run this prompt."}`), "execution timed out"},
+		{"no result", nil, "execution timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &contexts.ExecutionStateContext{KVs: map[string]string{}}
+			markAnalysisSession(state)
+			require.NoError(t, pollTask(core.ActionHookContext{
+				RunnerTasks: &contexts.RunnerTaskContext{Task: &core.RunnerTask{
+					ID: "task-1", State: "failed", ExitCode: intPtr(124),
+					ErrorMessage: "execution timed out", Result: tc.result,
+				}},
+				ExecutionState: state,
+				Parameters:     map[string]any{"task_id": "task-1"},
+			}, "runnerCursor.finished"))
+			assert.Equal(t, FailedOutputChannel, state.Channel)
+			require.Len(t, state.Payloads, 1)
+			payload := state.Payloads[0].(map[string]any)["data"].(map[string]any)
+			assert.Equal(t, tc.want, payload["error"])
+			assert.Equal(t, 124, payload["exit_code"])
+			assert.NotContains(t, payload, "result")
+		})
+	}
+}
+
 func TestPollTaskExposesCodexFailureCause(t *testing.T) {
 	const providerError = "Your ChatGPT subscription has reached its usage limit."
 	for _, tc := range []struct {

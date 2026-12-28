@@ -409,47 +409,43 @@ func normalizeServiceURL(serviceURL string) string {
 	return serviceURL
 }
 
-// JWTValidator validates Bot Framework JWT tokens.
+const (
+	signingKeyTTL             = 24 * time.Hour
+	signingKeyRefreshCooldown = time.Minute
+)
+
+var botFrameworkSigningKeys = &signingKeyCache{
+	httpClient: &http.Client{Timeout: 10 * time.Second},
+	now:        time.Now,
+}
+
+// JWTValidator validates Bot Framework JWT tokens for one app.
 type JWTValidator struct {
-	appID     string
-	mu        sync.RWMutex
-	keys      map[string]*rsa.PublicKey
-	lastFetch time.Time
+	appID string
+	keys  *signingKeyCache
 }
 
 // NewJWTValidator creates a new JWT validator for a given app ID.
 func NewJWTValidator(appID string) *JWTValidator {
 	return &JWTValidator{
 		appID: appID,
-		keys:  make(map[string]*rsa.PublicKey),
+		keys:  botFrameworkSigningKeys,
 	}
 }
 
 // ValidateToken validates a Bot Framework JWT token.
 func (v *JWTValidator) ValidateToken(tokenString string) (*jwt.Token, error) {
-	if err := v.ensureKeys(); err != nil {
-		return nil, fmt.Errorf("failed to fetch signing keys: %w", err)
-	}
-
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+		if len(token.Signature) == 0 {
+			return nil, fmt.Errorf("token signature is empty")
 		}
 
 		kid, ok := token.Header["kid"].(string)
-		if !ok {
-			return nil, fmt.Errorf("kid header not found")
+		if !ok || kid == "" {
+			return nil, fmt.Errorf("token key ID is missing or empty")
 		}
 
-		v.mu.RLock()
-		key, exists := v.keys[kid]
-		v.mu.RUnlock()
-
-		if !exists {
-			return nil, fmt.Errorf("signing key not found for kid: %s", kid)
-		}
-
-		return key, nil
+		return v.keys.signingKey(kid)
 	}, jwt.WithValidMethods([]string{"RS256"}),
 		jwt.WithAudience(v.appID),
 		jwt.WithIssuer("https://api.botframework.com"),
@@ -462,15 +458,71 @@ func (v *JWTValidator) ValidateToken(tokenString string) (*jwt.Token, error) {
 	return token, nil
 }
 
-func (v *JWTValidator) ensureKeys() error {
-	v.mu.RLock()
-	if len(v.keys) > 0 && time.Since(v.lastFetch) < 24*time.Hour {
-		v.mu.RUnlock()
+type signingKeyCache struct {
+	httpClient *http.Client
+	now        func() time.Time
+
+	mu          sync.Mutex
+	keys        map[string]*rsa.PublicKey
+	expiresAt   time.Time
+	nextRefresh time.Time
+	refreshDone chan struct{}
+}
+
+func (c *signingKeyCache) signingKey(kid string) (*rsa.PublicKey, error) {
+	c.mu.Lock()
+	now := c.now()
+	if key := c.freshKey(kid, now); key != nil {
+		c.mu.Unlock()
+		return key, nil
+	}
+
+	switch {
+	case c.refreshDone != nil:
+		done := c.refreshDone
+		c.mu.Unlock()
+		<-done
+	case now.Before(c.nextRefresh):
+		c.mu.Unlock()
+		return nil, fmt.Errorf("no fresh signing key available")
+	default:
+		c.refreshDone = make(chan struct{})
+		c.mu.Unlock()
+		if err := c.refresh(); err != nil {
+			return nil, fmt.Errorf("failed to refresh signing keys: %w", err)
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if key := c.freshKey(kid, c.now()); key != nil {
+		return key, nil
+	}
+	return nil, fmt.Errorf("no fresh signing key available")
+}
+
+// freshKey requires c.mu to be held.
+func (c *signingKeyCache) freshKey(kid string, now time.Time) *rsa.PublicKey {
+	if !now.Before(c.expiresAt) {
 		return nil
 	}
-	v.mu.RUnlock()
+	return c.keys[kid]
+}
 
-	return v.fetchKeys()
+func (c *signingKeyCache) refresh() error {
+	keys, err := c.fetchKeys()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if err == nil {
+		c.keys = keys
+		c.expiresAt = now.Add(signingKeyTTL)
+	}
+	c.nextRefresh = now.Add(signingKeyRefreshCooldown)
+	close(c.refreshDone)
+	c.refreshDone = nil
+	return err
 }
 
 // OpenIDConfiguration represents the OpenID Connect discovery document.
@@ -491,55 +543,20 @@ type JWK struct {
 	Kty string `json:"kty"`
 }
 
-func (v *JWTValidator) fetchKeys() error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	// Double-check after acquiring write lock
-	if len(v.keys) > 0 && time.Since(v.lastFetch) < 24*time.Hour {
-		return nil
-	}
-
-	client := &http.Client{Timeout: 10 * time.Second}
-
-	// Fetch OpenID configuration
-	resp, err := client.Get(botFrameworkOpenIDURL)
-	if err != nil {
-		return fmt.Errorf("failed to fetch OpenID config: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read OpenID config: %w", err)
-	}
-
+func (c *signingKeyCache) fetchKeys() (map[string]*rsa.PublicKey, error) {
 	var config OpenIDConfiguration
-	if err := json.Unmarshal(body, &config); err != nil {
-		return fmt.Errorf("failed to parse OpenID config: %w", err)
-	}
-
-	// Fetch JWKS
-	resp, err = client.Get(config.JWKSURI)
-	if err != nil {
-		return fmt.Errorf("failed to fetch JWKS: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err = io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read JWKS: %w", err)
+	if err := c.fetchJSON(botFrameworkOpenIDURL, &config); err != nil {
+		return nil, fmt.Errorf("failed to load OpenID configuration: %w", err)
 	}
 
 	var jwks JWKS
-	if err := json.Unmarshal(body, &jwks); err != nil {
-		return fmt.Errorf("failed to parse JWKS: %w", err)
+	if err := c.fetchJSON(config.JWKSURI, &jwks); err != nil {
+		return nil, fmt.Errorf("failed to load JWKS: %w", err)
 	}
 
-	// Parse RSA public keys
 	keys := make(map[string]*rsa.PublicKey)
 	for _, jwk := range jwks.Keys {
-		if jwk.Kty != "RSA" {
+		if jwk.Kty != "RSA" || jwk.KID == "" {
 			continue
 		}
 
@@ -551,9 +568,26 @@ func (v *JWTValidator) fetchKeys() error {
 		keys[jwk.KID] = key
 	}
 
-	v.keys = keys
-	v.lastFetch = time.Now()
-	return nil
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("JWKS contains no usable signing keys")
+	}
+	return keys, nil
+}
+
+func (c *signingKeyCache) fetchJSON(endpoint string, dst any) error {
+	resp, err := c.httpClient.Get(endpoint)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, dst)
 }
 
 func parseRSAPublicKey(jwk JWK) (*rsa.PublicKey, error) {
@@ -569,6 +603,9 @@ func parseRSAPublicKey(jwk JWK) (*rsa.PublicKey, error) {
 
 	n := new(big.Int).SetBytes(nBytes)
 	e := new(big.Int).SetBytes(eBytes)
+	if n.BitLen() < 1024 || n.Bit(0) == 0 || e.BitLen() < 2 || e.BitLen() > 31 || e.Bit(0) == 0 {
+		return nil, fmt.Errorf("invalid RSA modulus or exponent")
+	}
 
 	return &rsa.PublicKey{
 		N: n,

@@ -217,8 +217,9 @@ func TestChangePassword_RejectsConcurrentMCPConsent(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
 	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "Consent fixture", "", "CNS")
 	require.NoError(t, err)
-	consent, err := mcpserver.MintConsentToken(server.jwt, mcpserver.ConsentClaims{ClientID: mcpserver.LocalClientID, RedirectURI: mcpserver.CursorRedirectURIs[0], Resource: "http://localhost:8000/mcp", CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code", RequestedScopes: []string{"work_orders:read"}, ReviewedOrgID: r.Organization.ID.String(), ReviewedScopes: []string{"work_orders:read"}})
-	require.NoError(t, err)
+	review := submitMCPAuthorization(server, token, http.MethodGet, mcpAuthorizationQuery())
+	require.Equal(t, http.StatusOK, review.Code)
+	consent := mcpConsentToken(t, review.Body.String())
 	type consentRaceKey struct{}
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), consentRaceKey{}, true), 15*time.Second)
 	defer cancel()

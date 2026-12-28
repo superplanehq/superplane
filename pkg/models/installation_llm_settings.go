@@ -12,7 +12,6 @@ import (
 
 const installationLLMSettingsID = 1
 
-var ErrHostedDefaultWouldDisableClaude = errors.New("the hosted default would disable Claude subscriptions in existing workspaces")
 var ErrHostedDefaultWouldDisableCursor = errors.New("the hosted default would disable Grok Build subscriptions in existing workspaces")
 
 // InstallationLLMSettings is the singleton hosted-provider selection policy.
@@ -49,9 +48,6 @@ func UpdateInstallationLLMSettings(tx *gorm.DB, settings InstallationLLMSettings
 			return err
 		}
 		if defaultModel.IsSet() && !InstallationDefaultHostedLLMModel(current).IsSet() {
-			if err := checkHostedDefaultClaudeAccess(tx); err != nil {
-				return err
-			}
 			if err := checkHostedDefaultCursorAccess(tx); err != nil {
 				return err
 			}
@@ -71,26 +67,6 @@ func UpdateInstallationLLMSettings(tx *gorm.DB, settings InstallationLLMSettings
 		return nil, err
 	}
 	return saved, nil
-}
-
-func checkHostedDefaultClaudeAccess(tx *gorm.DB) error {
-	if features.IsReleased(features.FeatureClaudeCodeBYOS) {
-		return nil
-	}
-	workspaces := tx.Model(&Factory{}).Select("1").
-		Joins("JOIN organizations ON organizations.id = factories.organization_id AND organizations.deleted_at IS NULL").
-		Where("factories.onboarding_completed_at IS NOT NULL").
-		Where("factories.onboarding_config->>'codex_subscription' = 'true'").
-		Where("factories.onboarding_config->>'subscription_provider' = ?", SubscriptionProviderClaude).
-		Where("NOT COALESCE(jsonb_exists(organizations.enabled_experimental_features, ?), false)", features.FeatureClaudeCodeBYOS)
-	var blocked bool
-	if err := tx.Raw("SELECT EXISTS (?)", workspaces).Scan(&blocked).Error; err != nil {
-		return err
-	}
-	if blocked {
-		return ErrHostedDefaultWouldDisableClaude
-	}
-	return nil
 }
 
 func checkHostedDefaultCursorAccess(tx *gorm.DB) error {

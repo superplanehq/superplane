@@ -405,7 +405,7 @@ it.each([
   expect(screen.getByRole("textbox", { name: "Automation YAML" })).toHaveValue(source);
 });
 
-it("blocks saving a Claude harness that inherits disabled subscription credentials", async () => {
+it("saves a Claude harness that inherits subscription credentials", async () => {
   automation = { settings: { agent: { component: "runnerClaudeCode", credentialSource: "subscription" } } };
   const source = [
     "apiVersion: v2",
@@ -422,6 +422,5 @@ it("blocks saving a Claude harness that inherits disabled subscription credentia
     </AutomationModalProviders>,
   );
   await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
-  expect(save).not.toHaveBeenCalled();
-  expect(screen.getByRole("alert")).toBeVisible();
+  expect(save).toHaveBeenCalledOnce();
 });

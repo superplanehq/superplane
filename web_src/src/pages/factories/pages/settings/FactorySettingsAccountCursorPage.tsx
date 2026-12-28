@@ -61,7 +61,7 @@ export function FactorySettingsAccountCursorPage({ enabled = true }: { enabled?:
               ? SUPPORT_SESSION_READ_ONLY_MESSAGE
               : isLoading
                 ? "Loading Grok Build connection…"
-                : "Sign in as an organization member to manage your Grok Build connection."}
+                : "Log in as an organization member to manage your Grok Build connection."}
           </p>
         </CursorConnectionCard>
       )}

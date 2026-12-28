@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/core"
 )
 
 func ValidateBaseURL(raw string) error {
@@ -28,12 +30,12 @@ func ValidateBaseURL(raw string) error {
 		return fmt.Errorf("LLM base URL must have a host")
 	}
 	if strings.EqualFold(host, "localhost") {
-		return fmt.Errorf("LLM base URL must not use a private host")
+		return core.NetworkDenial("LLM base URL must not use a private host")
 	}
 
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return fmt.Errorf("LLM base URL must not use a private IP")
+			return core.NetworkDenial("LLM base URL must not use a private IP")
 		}
 	}
 

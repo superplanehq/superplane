@@ -100,7 +100,7 @@ export function OrganizationMenuButton({ organizationId, className }: Organizati
       : []),
     ...(account?.installation_admin ? [{ label: "Installation Admin", href: "/admin", Icon: Shield }] : []),
     {
-      label: "Sign Out",
+      label: "Log out",
       Icon: LogOut,
       onClick: () => handleSignOut(),
     },
@@ -128,7 +128,7 @@ export function OrganizationMenuButton({ organizationId, className }: Organizati
             permission: { resource: "members", action: "read" },
           },
           {
-            label: "API Keys",
+            label: "API keys",
             href: organizationId ? `/${organizationId}/settings/api-keys` : "#",
             Icon: KeyRound,
             permission: { resource: "api_keys", action: "read" },

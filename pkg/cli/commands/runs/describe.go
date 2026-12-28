@@ -4,30 +4,51 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 type DescribeRunCommand struct {
-	AppID *string
+	AppID     *string
+	workspace string
+	attempts  bool
+	full      bool
+	trace     bool
 }
 
 func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
-	appID, err := core.ResolveAppID(ctx, *c.AppID)
-	if err != nil {
-		return err
+	if c.trace || !c.hasExplicitAutomation() || useWorkspace(ctx, c.AppID, "workspace", "attempts", "full") {
+		return c.describeWorkspace(ctx)
 	}
+	return c.describeAutomation(ctx, strings.TrimSpace(*c.AppID))
+}
 
+func (c *DescribeRunCommand) describeAutomation(ctx core.CommandContext, appID string) error {
 	runID := ctx.Args[0]
-	response, _, err := ctx.API.CanvasRunAPI.
+	response, httpResponse, err := ctx.API.CanvasRunAPI.
 		CanvasesDescribeRun(ctx.Context, appID, runID).
 		Execute()
 	if err != nil {
-		return err
+		if !c.hasExplicitAutomation() || httpResponse == nil || httpResponse.StatusCode != http.StatusNotFound {
+			return err
+		}
+		id, parseErr := uuid.Parse(strings.TrimSpace(runID))
+		if parseErr != nil {
+			return err
+		}
+		// The automation endpoint only describes persisted runs.
+		queued, _, lookupErr := workspaces.TraceStageRun(ctx, "", id.String())
+		if lookupErr != nil || queued.GetQueuedAutomationId() == "" {
+			return err
+		}
+		return c.renderWorkspaceRun(ctx, "", id, queued)
 	}
 
 	run, ok := response.GetRunOk()
@@ -35,12 +56,10 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 		return fmt.Errorf("run %q not found", runID)
 	}
 
-	rootEvent, ok := run.GetRootEventOk()
-	if !ok || rootEvent == nil || rootEvent.GetId() == "" {
-		return fmt.Errorf("run %q has no root event", runID)
-	}
-
+	rootEvent, _ := run.GetRootEventOk()
+	hasRootEvent := rootEvent != nil && rootEvent.GetId() != ""
 	executions := run.GetExecutions()
+	runErrors := run.GetErrors()
 
 	description := map[string]any{
 		"id":         run.GetId(),
@@ -51,8 +70,13 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 		"createdAt":  formatTimestamp(run.GetCreatedAt()),
 		"updatedAt":  formatTimestamp(run.GetUpdatedAt()),
 		"finishedAt": formatTimestamp(run.GetFinishedAt()),
-		"rootEvent":  rootEvent,
 		"executions": describeExecutionRefs(executions),
+	}
+	if hasRootEvent {
+		description["rootEvent"] = rootEvent
+	}
+	if len(runErrors) > 0 {
+		description["errors"] = runErrors
 	}
 
 	if !ctx.Renderer.IsText() {
@@ -62,21 +86,29 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
 		writeAlignedField(writer, "ID", run.GetId())
-		writeAlignedField(writer, "Custom Name", formatRunCustomName(rootEvent.GetCustomName()))
-		writeAlignedField(writer, "Node ID", rootEvent.GetNodeId())
+		if hasRootEvent {
+			writeAlignedField(writer, "Custom Name", formatRunCustomName(rootEvent.GetCustomName()))
+			writeAlignedField(writer, "Node ID", rootEvent.GetNodeId())
+		} else if run.GetNodeId() != "" {
+			writeAlignedField(writer, "Node ID", run.GetNodeId())
+		}
 		writeAlignedField(writer, "State", formatRunState(run.GetState()))
 		writeAlignedField(writer, "Result", formatRunResult(run.GetResult()))
 		writeAlignedField(writer, "Created", formatRelativeTime(run.GetCreatedAt()))
 		writeAlignedField(writer, "Finished", formatRelativeTime(run.GetFinishedAt()))
 		writeAlignedField(writer, "Duration", formatRunDuration(run.GetCreatedAt(), run.GetFinishedAt()))
+		if len(runErrors) > 0 {
+			writeAlignedField(writer, "Errors", strings.Join(runErrors, "; "))
+		}
 
 		if err := writer.Flush(); err != nil {
 			return err
 		}
 
-		_, _ = fmt.Fprintln(stdout)
-		_, _ = fmt.Fprintln(stdout, "Event:")
-		writeEventPayload(stdout, rootEvent.GetData())
+		if hasRootEvent {
+			_, _ = fmt.Fprintln(stdout, "\nEvent:")
+			writeEventPayload(stdout, rootEvent.GetData())
+		}
 
 		_, _ = fmt.Fprintln(stdout)
 		if len(executions) == 0 {
@@ -103,12 +135,16 @@ func (c *DescribeRunCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
+func (c *DescribeRunCommand) hasExplicitAutomation() bool {
+	return c.AppID != nil && strings.TrimSpace(*c.AppID) != ""
+}
+
 func formatTimestamp(value time.Time) string {
 	if value.IsZero() {
 		return ""
 	}
 
-	return value.Format(time.RFC3339)
+	return value.Format(time.RFC3339Nano)
 }
 
 func describeExecutionRefs(executions []openapi_client.CanvasesCanvasNodeExecutionRef) []map[string]any {

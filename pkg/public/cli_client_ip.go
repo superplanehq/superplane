@@ -71,6 +71,6 @@ func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	return peer
 }
 
-func cliClientIP(r *http.Request) string {
+func trustedClientIP(r *http.Request) string {
 	return resolveClientIP(r, parseTrustedProxies(os.Getenv(TrustedProxiesEnv)))
 }

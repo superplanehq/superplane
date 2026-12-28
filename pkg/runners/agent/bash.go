@@ -78,12 +78,15 @@ func runBashHost(
 		return 1, truncateString(combinedOut.String(), max), fmt.Errorf("bash not available on this runner: %w", err)
 	}
 
-	scriptDir := filepath.Join(workDir, ".superplane", task.ID)
+	scriptDir, err := hostScriptDir(ctx, workDir, task.ID)
+	if err != nil {
+		return 1, "", err
+	}
+	defer os.RemoveAll(scriptDir)
 	files, err := writeBashTaskFiles(scriptDir, task.Script, task.MessageChain)
 	if err != nil {
 		return 1, truncateString(combinedOut.String(), max), err
 	}
-	defer os.RemoveAll(scriptDir)
 
 	cmd := exec.CommandContext(ctx, bash, files.scriptPath) // #nosec G204 -- the runner intentionally executes the generated task script.
 	cmd.Dir = workDir
@@ -91,6 +94,11 @@ func runBashHost(
 	defer killTaskProcessGroup(cmd)
 	applyCmdEnv(cmd, env, resultHostPath)
 	setPayloadEnv(cmd, files.payloadPath)
+	cleanup, err := hostCommand(ctx, cmd, scriptDir)
+	if err != nil {
+		return 1, "", err
+	}
+	defer cleanup()
 
 	var buf bytes.Buffer
 	if live != nil {

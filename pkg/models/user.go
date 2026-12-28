@@ -20,23 +20,24 @@ var ErrAPIKeyNameAlreadyExists = errors.New("API key name already exists")
 var ErrManagedServiceCredentials = errors.New("managed service users cannot hold credentials")
 
 type User struct {
-	ID              uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
-	OrganizationID  uuid.UUID
-	AccountID       *uuid.UUID
-	Account         *Account `gorm:"foreignKey:AccountID"`
-	Email           *string
-	Name            string
-	Type            string
-	Description     *string
-	CreatedBy       *uuid.UUID
-	TokenHash       string
-	APIKeyExpiresAt *time.Time                  `gorm:"column:api_key_expires_at"`
-	APIKeyCanvasIDs datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
-	IsOwner         bool
-	ProvisionedBy   *string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	DeletedAt       gorm.DeletedAt
+	ID                    uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
+	OrganizationID        uuid.UUID
+	AccountID             *uuid.UUID
+	Account               *Account `gorm:"foreignKey:AccountID"`
+	Email                 *string
+	Name                  string
+	Type                  string
+	Description           *string
+	CreatedBy             *uuid.UUID
+	TokenHash             string
+	APIKeyExpiresAt       *time.Time                  `gorm:"column:api_key_expires_at"`
+	APIKeyCanvasIDs       datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
+	IsOwner               bool
+	ProvisionedBy         *string
+	MCPCredentialsVersion int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	DeletedAt             gorm.DeletedAt
 }
 
 func (u *User) IsAPIKey() bool {
@@ -118,10 +119,35 @@ func (u *User) Restore() error {
 }
 
 func (u *User) RestoreInTransaction(tx *gorm.DB) error {
-	return tx.Unscoped().
-		Model(u).
-		Update("deleted_at", nil).
-		Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		var current User
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", u.ID).Error; err != nil {
+			return err
+		}
+		if !current.DeletedAt.Valid {
+			return nil
+		}
+		if current.IsHuman() {
+			if err := current.RevokeMCPCredentials(tx); err != nil {
+				return err
+			}
+		}
+		return tx.Unscoped().Model(u).Update("deleted_at", nil).Error
+	})
+}
+
+// RevokeMCPCredentials invalidates issued tokens and deletes grants on the caller's transaction.
+func (u *User) RevokeMCPCredentials(tx *gorm.DB) error {
+	result := tx.Unscoped().Model(&User{}).
+		Where("id = ? AND organization_id = ?", u.ID, u.OrganizationID).
+		UpdateColumn("mcp_credentials_version", gorm.Expr("mcp_credentials_version + 1"))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return deleteMCPOAuthCredentialsForMember(tx, u.OrganizationID, u.ID)
 }
 
 func (u *User) SetProvisionedBy(tx *gorm.DB, provisionedBy string) error {
@@ -131,6 +157,43 @@ func (u *User) SetProvisionedBy(tx *gorm.DB, provisionedBy string) error {
 
 func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
+}
+
+func FindCredentialAccount(tx *gorm.DB, userID uuid.UUID) (*Account, error) {
+	var account Account
+	err := tx.Where("id IN (?)", credentialOwnerQuery(tx, userID).Select("account_id")).First(&account).Error
+	return &account, err
+}
+
+// LockCredentialAccount returns the human owner's user ID and serializes
+// issuance with account suspension. Call it before taking the organization lock.
+func LockCredentialAccount(tx *gorm.DB, userID uuid.UUID) (uuid.UUID, error) {
+	var owner User
+	if err := credentialOwnerQuery(tx, userID).Select("id", "account_id").First(&owner).Error; err != nil {
+		return uuid.Nil, err
+	}
+	account, err := LockAccount(tx, *owner.AccountID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if account.IsBlocked() {
+		return uuid.Nil, ErrAccountBlocked
+	}
+	return owner.ID, nil
+}
+
+// Include removed memberships and intermediate keys. UNION stops cycles.
+func credentialOwnerQuery(tx *gorm.DB, userID uuid.UUID) *gorm.DB {
+	return tx.Unscoped().Model(&User{}).Where(`id IN (
+		WITH RECURSIVE owners AS (
+			SELECT id, organization_id, account_id, created_by, type FROM users WHERE id = ?
+			UNION
+			SELECT u.id, u.organization_id, u.account_id, u.created_by, u.type FROM users u
+			JOIN owners o ON u.id = o.created_by AND u.organization_id = o.organization_id
+			WHERE o.type = ?
+		)
+		SELECT id FROM owners WHERE type = ? AND account_id IS NOT NULL
+	)`, userID, UserTypeAPIKey, UserTypeHuman)
 }
 
 func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
@@ -166,13 +229,18 @@ func ClearTokenHashesForAccountInTransaction(tx *gorm.DB, accountID uuid.UUID) e
 		Error
 }
 
-// ClearAPIKeyTokenHashesCreatedByAccount wipes token hashes on org API keys
-// created by any human user belonging to the given account.
+// ClearAPIKeyTokenHashesCreatedByAccount also revokes keys created by other keys.
 func ClearAPIKeyTokenHashesCreatedByAccount(tx *gorm.DB, accountID uuid.UUID) error {
-	humanIDs := tx.Unscoped().Model(&User{}).Select("id").Where("account_id = ?", accountID)
-	return tx.Model(&User{}).
+	return tx.Unscoped().Model(&User{}).
 		Where("type = ?", UserTypeAPIKey).
-		Where("created_by IN (?)", humanIDs).
+		Where(`id IN (
+			WITH RECURSIVE owned(id) AS (
+				SELECT id FROM users WHERE account_id = ?
+				UNION
+				SELECT u.id FROM users u JOIN owned ON u.created_by = owned.id WHERE u.type = ?
+			)
+			SELECT id FROM owned
+		)`, accountID, UserTypeAPIKey).
 		Updates(map[string]any{
 			"token_hash": "",
 			"updated_at": time.Now(),
@@ -270,17 +338,6 @@ func FindUnscopedUsersByIDs(tx *gorm.DB, ids []uuid.UUID) ([]User, error) {
 	var users []User
 	err := PreloadRemovedMember(tx).Where("id IN ?", ids).Find(&users).Error
 	return users, err
-}
-
-func FindUnscopedUserByID(id string) (*User, error) {
-	var user User
-	userUUID, err := uuid.Parse(id)
-	if err != nil {
-		return nil, err
-	}
-
-	err = database.Conn().Unscoped().Where("id = ?", userUUID).First(&user).Error
-	return &user, err
 }
 
 func FindUsersByIDs(ids []string) ([]User, error) {

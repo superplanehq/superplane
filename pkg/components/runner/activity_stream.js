@@ -39,12 +39,15 @@ function secretValues(env) {
     // Keep credential-pattern masking when registration metadata is malformed.
   }
   const selected = new Set(Array.isArray(selectedNames) ? selectedNames : []);
-  return Object.entries(env || {})
+  const secrets = Object.entries(env || {})
     .filter(([name, value]) =>
       String(value || "").length > 0 &&
-      (selected.has(name) || (SECRET_NAME_PATTERN.test(name) && String(value).length >= 8)))
-    .map(([, value]) => String(value))
-    .sort((left, right) => right.length - left.length);
+      (selected.has(name) || name === "SUPERPLANE_CURSOR_PROXY_TOKEN" || (SECRET_NAME_PATTERN.test(name) && String(value).length >= 8)))
+    .map(([, value]) => String(value));
+  if (env?.SUPERPLANE_RUNNER_TOKEN_FILE) {
+    try { secrets.push(readRunnerToken(env)); } catch { /* The token is unavailable. */ }
+  }
+  return secrets.sort((left, right) => right.length - left.length);
 }
 
 function escapeRegExp(value) {
@@ -100,6 +103,31 @@ function sanitizeLogValue(value, env = process.env) {
   return sanitizeValue(value, createTextRedactor(env));
 }
 
+function sanitizeDiagnostic(value, env) {
+  const redact = createTextRedactor(env);
+  const omitField = /authorization|headers?|cookies?|stack|^image$|image[_-]?data|base64|binary|private[_-]?key/i;
+  function clean(item) {
+    if (typeof item === "string") {
+      try {
+        if (/^\s*[\[{]/.test(item)) return JSON.stringify(clean(JSON.parse(item)));
+      } catch { /* The diagnostic contains plain text. */ }
+      return redact(item)
+        .replace(/^\s*at\s+.*$/gm, "")
+        .replace(/\b(?:[\w-]*headers?|[\w-]*authorization|[\w-]*cookie|[\w-]*(?:api[_-]?key|token|secret|password|credential))["']?\s*[:=][^\r\n]*/gi, "[REDACTED]")
+        .replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[binary content omitted]");
+    }
+    if (Buffer.isBuffer(item) || ArrayBuffer.isView(item) || item instanceof ArrayBuffer ||
+        ["image", "audio", "resource", "Buffer"].includes(item?.type)) return "[binary content omitted]";
+    if (Array.isArray(item)) return item.map(clean);
+    if (!item || typeof item !== "object") return item;
+    return Object.fromEntries(Object.entries(item)
+      .filter(([key]) => !SECRET_NAME_PATTERN.test(key) && !omitField.test(key))
+      .map(([key, field]) => [redact(key), clean(field)]));
+  }
+  const safe = clean(value);
+  return typeof safe === "string" ? safe : JSON.stringify(safe);
+}
+
 function sanitizeValue(value, redact) {
   if (typeof value === "string") return sanitizeText(value, redact);
   if (Array.isArray(value)) return value.map((item) => sanitizeValue(item, redact));
@@ -142,7 +170,14 @@ function sliceBytes(value, maxBytes, fromEnd = false) {
     return text;
   }
   const buffer = Buffer.from(text, "utf8");
-  return (fromEnd ? buffer.subarray(buffer.length - maxBytes) : buffer.subarray(0, maxBytes)).toString("utf8");
+  if (fromEnd) {
+    let start = buffer.length - maxBytes;
+    while ((buffer[start] & 0xc0) === 0x80) start++;
+    return buffer.subarray(start).toString("utf8");
+  }
+  let end = maxBytes;
+  while ((buffer[end] & 0xc0) === 0x80) end--;
+  return buffer.subarray(0, end).toString("utf8");
 }
 
 function boundedText(value, maxBytes) {
@@ -377,15 +412,21 @@ function createActivityStream(options = {}) {
     return id;
   }
 
-  function updateToolInput(id, rawInput, complete = false) {
+  function updateToolInput(id, rawInput, complete = false, details = {}) {
     const item = tools.get(id);
     if (!item || item.status !== "running") {
       return;
     }
-    const input = boundedText(redactSensitiveText(rawInput, env), limits.commandBytes);
-    item.input = input.text;
-    item.truncated ||= input.truncated;
-    emit({ type: "tool_input_delta", id, input: input.text, complete, truncated: item.truncated });
+    if (rawInput !== undefined) {
+      const input = boundedText(redactSensitiveText(rawInput, env), limits.commandBytes);
+      item.input = input.text;
+      item.truncated ||= input.truncated;
+    }
+    if (details.providerStatus) {
+      item.provider_status = boundedText(redactSensitiveText(details.providerStatus, env), 256).text;
+    }
+    item.truncated ||= details.truncated === true;
+    emit({ type: "tool_input_delta", id, input: item.input, complete, truncated: item.truncated, provider_status: item.provider_status });
   }
 
   function appendToolOutput(id, rawText, outputStream = "stdout") {
@@ -404,7 +445,7 @@ function createActivityStream(options = {}) {
     );
     queueLine(`tool:${id}:${outputStream}`, {
       type: "line",
-      text,
+      text: boundedOutput(text, limits.toolOutputBytes, limits.toolOutputHeadBytes).text,
       channel: "tool_output",
       tool_id: id,
       output_stream: outputStream,
@@ -436,6 +477,7 @@ function createActivityStream(options = {}) {
         duration_ms: item.duration_ms,
         exit_code: item.exit_code,
         signal: item.signal,
+        provider_status: item.provider_status,
         truncated: item.truncated,
       },
       true,
@@ -464,7 +506,7 @@ function createActivityStream(options = {}) {
     }
     for (const item of tools.values()) {
       if (item.status === "running") {
-        endTool(item.id, { status: nextStatus === "passed" ? "passed" : nextStatus });
+        endTool(item.id, { status: details.pendingToolStatus ?? nextStatus });
       }
     }
     status = terminalStatus(nextStatus);
@@ -528,9 +570,10 @@ function createActivityStream(options = {}) {
     notice,
     end,
     snapshot,
-    flush: () => {
+    flush: ({ finalDeadline } = {}) => {
       flushLines();
-      return persistence ? persistence.flush() : Promise.resolve();
+      if (!persistence) return Promise.resolve();
+      return finalDeadline === undefined ? persistence.flush() : persistence.flushFinal(finalDeadline);
     },
   };
 }
@@ -588,9 +631,12 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
   const enabled = Boolean(baseURL && (hasRunnerCredentials(env) || env.SUPERPLANE_RUN_TOKEN) && typeof request === "function");
   let timer;
   let dirty = false;
+  let finalizing = false;
   let pending = Promise.resolve();
 
-  async function persist() {
+  const requestTimeoutMs = 10000;
+
+  async function persist(timeoutMs = requestTimeoutMs) {
     if (!enabled) {
       return;
     }
@@ -605,11 +651,11 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
           "ngrok-skip-browser-warning": "1",
         },
         body: JSON.stringify(getSnapshot()),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (!response.ok) {
-      throw new Error(`activity snapshot request failed (${response.status})`);
+      throw Object.assign(new Error(`activity snapshot request failed (${response.status})`), { status: response.status });
     }
   }
 
@@ -618,7 +664,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
       return;
     }
     dirty = false;
-    pending = pending.catch(() => undefined).then(persist).catch(() => {
+    pending = pending.then(() => finalizing ? undefined : persist()).catch(() => {
       dirty = true;
     });
   }
@@ -645,11 +691,15 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
     }
   }
 
-  async function flush() {
+  function stopTimer() {
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
     }
+  }
+
+  async function flush() {
+    stopTimer();
     queue();
     await pending;
     if (dirty) {
@@ -658,15 +708,38 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
     }
   }
 
-  return { schedule, flush };
+  async function flushFinal(deadline) {
+    finalizing = true;
+    stopTimer();
+    // Reserve time for a retry even if the first request times out.
+    const firstTimeout = Math.min(requestTimeoutMs, Math.floor((deadline - performance.now()) / 2));
+    if (firstTimeout < 1) return;
+    try {
+      await persist(firstTimeout);
+    } catch (error) {
+      const retryTimeout = Math.min(requestTimeoutMs, Math.floor(deadline - performance.now()));
+      if (retryTimeout < 1 || !isRetryableSnapshotError(error)) throw error;
+      await persist(retryTimeout);
+    }
+  }
+
+  return { schedule, flush, flushFinal };
+}
+
+function isRetryableSnapshotError(error) {
+  // Node fetch rejects with TypeError for network failures.
+  return error instanceof TypeError || error?.name === "TimeoutError" ||
+    error?.status === 408 || (error?.status >= 500 && error.status < 600);
 }
 
 module.exports = {
   ACTIVITY_SCHEMA_VERSION,
   analysisActivityEnabled,
+  boundedText,
   createActivityStream,
   normalizeTerminalText,
   redactSensitiveText,
+  sanitizeDiagnostic,
   sanitizeLogText,
   sanitizeLogValue,
 };

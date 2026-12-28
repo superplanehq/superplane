@@ -62,7 +62,7 @@ export const ENTERPRISE_FEATURES = [
   {
     key: "sso",
     label: "Single Sign-On",
-    description: "Sign in through an identity provider and provision members with SCIM.",
+    description: "Log in through an identity provider and provision members with SCIM.",
   },
   {
     key: FEATURE_GITHUB_ENTERPRISE,

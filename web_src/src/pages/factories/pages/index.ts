@@ -8,6 +8,7 @@ export { FactoryAppSplitRunPage } from "./work-order-split-run/FactoryAppSplitRu
 export { FactoryBoardIndex } from "./FactoryBoardIndex";
 export { FactoryLineEditPage } from "./FactoryLineEditPage";
 export { LinesPage } from "./LinesPage";
+export { MetricsPage } from "./MetricsPage";
 export { MissionsPage } from "./MissionsPage";
 export { OverviewPage } from "./OverviewPage";
 export { OnboardingGate } from "./onboarding/OnboardingGate";

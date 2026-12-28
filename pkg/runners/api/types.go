@@ -11,6 +11,7 @@ import (
 
 const RunnerTokenRotationCapability = "runner_token_rotation_v1"
 const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
+const RunnerWholeLogLinesCapability = "runner_whole_log_lines_v1"
 const RefinementEnvironmentCapability = "refinement_environment_v2"
 const CodexRefinementCapability = "codex_subscription_refinement_v1"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"

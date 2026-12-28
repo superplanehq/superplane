@@ -38,14 +38,10 @@ vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({ canAct: () => true, currentUserId: "me", isLoading: false }),
 }));
 
-let claudeEnabled = false;
-let organizationReady = true;
-const retryOrganization = vi.fn();
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    organizationReady,
-    retryOrganization,
-    has: (id: string) => id === "claude_code_byos" && claudeEnabled,
+    organizationReady: true,
+    has: () => false,
   }),
 }));
 
@@ -102,15 +98,12 @@ function mount(save: (title: string) => Promise<void>) {
       </SubscriptionActionProvider>
     </QueryClientProvider>
   );
-  const view = render(workspace());
-  return { client, refresh: () => view.rerender(workspace()) };
+  render(workspace());
+  return { client };
 }
 
 describe("Codex assignment continuation", () => {
   beforeEach(() => {
-    claudeEnabled = false;
-    organizationReady = true;
-    retryOrganization.mockReset();
     connection = { status: "disconnected", eligible: true };
     vi.mocked(meStartCodexConnection).mockReset();
     vi.mocked(showErrorToast).mockClear();
@@ -123,7 +116,6 @@ describe("Codex assignment continuation", () => {
   });
 
   it("resumes a task after connecting the Claude subscription required by the workspace", async () => {
-    claudeEnabled = true;
     vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
     const save = vi
       .fn()
@@ -135,50 +127,6 @@ describe("Codex assignment continuation", () => {
     await user.click(await screen.findByRole("button", { name: "Connect Claude" }));
     await waitFor(() => expect(save.mock.calls).toEqual([["My task draft"], ["My task draft"]]));
     expect(meDescribeCodexConnection).not.toHaveBeenCalled();
-  });
-
-  it.each(["before", "after"])(
-    "recovers a Claude connection request when the access check fails %s the prompt opens",
-    async (when) => {
-      claudeEnabled = true;
-      organizationReady = when === "after";
-      vi.mocked(meDescribeClaudeConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
-      const save = vi
-        .fn()
-        .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }] })
-        .mockResolvedValue(undefined);
-      const { refresh } = mount(save);
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Create task" }));
-      if (when === "after") {
-        await screen.findByRole("button", { name: "Connect Claude" });
-        organizationReady = false;
-        refresh();
-      }
-      expect(screen.queryByRole("button", { name: "Connect Claude" })).not.toBeInTheDocument();
-      retryOrganization.mockImplementation(() => {
-        organizationReady = true;
-        refresh();
-      });
-      await user.click(await screen.findByRole("button", { name: "Try again" }));
-      await user.click(await screen.findByRole("button", { name: "Connect Claude" }));
-      await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    },
-  );
-
-  it("shows the unavailable state when Claude access is revoked", async () => {
-    const message = "This task requires a Claude subscription.";
-    const save = vi.fn().mockRejectedValue({
-      message,
-      details: [{ domain: "superplane.com", reason: "CLAUDE_CONNECTION_REQUIRED" }],
-    });
-    mount(save);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Create task" }));
-    expect(
-      await screen.findByText("Select another model source in workspace settings to run tasks."),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
-    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("opens connection setup directly for reconnection", async () => {

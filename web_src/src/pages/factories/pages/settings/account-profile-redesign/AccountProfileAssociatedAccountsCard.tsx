@@ -42,7 +42,7 @@ export function AccountProfileAssociatedAccountsCard({
     <>
       <FactorySettingsCard title="Associated accounts" data-testid="account-redesign-associated-accounts">
         <p className="text-[12px] text-muted-foreground">
-          Link accounts from other services. Each account has its own use. This does not change how you sign in.
+          Link accounts from other services. Each account has its own use. This does not change how you log in.
         </p>
         <ul className="mt-4 space-y-4 empty:hidden">
           {githubAccounts.map((account, index) => (
@@ -195,8 +195,8 @@ function RemoveAssociatedBitbucketDialog({
         <DialogHeader>
           <DialogTitle>Remove {username}?</DialogTitle>
           <DialogDescription>
-            Velocity reports will no longer credit pull requests from this Bitbucket account. Your sign-in methods do
-            not change.
+            Velocity reports will no longer credit pull requests from this Bitbucket account. Your login methods do not
+            change.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -229,7 +229,7 @@ function RemoveAssociatedGithubDialog({
         <DialogHeader>
           <DialogTitle>Remove {username}?</DialogTitle>
           <DialogDescription>
-            Velocity reports will no longer credit pull requests from this GitHub account. Your sign-in methods do not
+            Velocity reports will no longer credit pull requests from this GitHub account. Your login methods do not
             change.
           </DialogDescription>
         </DialogHeader>

@@ -57,6 +57,7 @@ RUN apt-get update \
     "playwright@${PLAYWRIGHT_VERSION}" \
   && playwright install --with-deps chromium \
   && chmod -R a+rX /ms-playwright \
+  && npm cache clean --force \
   && rm -rf /var/lib/apt/lists/*
 
 # ffmpeg, ffprobe, whisper-cli, the baked Whisper model, and the pinned
