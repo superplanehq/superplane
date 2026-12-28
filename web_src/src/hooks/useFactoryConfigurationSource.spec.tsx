@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -98,6 +98,65 @@ describe("workspace configuration source", () => {
       await result.current.mutateAsync();
     });
     expect(client.getQueryState(appsKey)?.isInvalidated).toBe(false);
+  });
+
+  it("refreshes workspace configuration while an active Spend request finishes", async () => {
+    const { client, wrapper } = setup();
+    const listKey = factoryQueryKeys.list("org");
+    const day = new Date().toISOString().slice(0, 10);
+    const spendKey = [
+      ...factoryQueryKeys.metrics("org", "workspace"),
+      "spend",
+      false,
+      { from: day, to: day, labels: [], automationIds: [], ownerIds: [] },
+    ];
+    const cachedSpend = { view: "spend", current: { modelMicros: "1000000" } };
+    const refreshedSpend = { view: "spend", current: { modelMicros: "2000000" } };
+    const refreshedWorkspace = { id: "workspace", name: "After", configurationSource: success };
+    client.setQueryData(listKey, [{ id: "workspace", name: "Before" }]);
+    client.setQueryData(spendKey, cachedSpend);
+
+    let finishSpend: (report: typeof refreshedSpend) => void = () => {};
+    const requestSpend = vi.fn(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise<typeof refreshedSpend>((resolve, reject) => {
+          finishSpend = resolve;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const { result: spend } = renderHook(
+      () => {
+        useQuery({ queryKey: detailKey(), staleTime: Infinity, queryFn: async () => refreshedWorkspace });
+        return useQuery({ queryKey: spendKey, queryFn: requestSpend });
+      },
+      { wrapper },
+    );
+    await waitFor(() => expect(requestSpend).toHaveBeenCalledTimes(1));
+    const [{ signal }] = requestSpend.mock.calls[0];
+    expect(spend.current.isRefetching).toBe(true);
+
+    describeSource.mockResolvedValue({ data: { source: success } });
+    const { result: source } = renderHook(() => useFactoryConfigurationSource("org", "workspace"), { wrapper });
+    await waitFor(() => expect(source.current.data).toEqual(success));
+
+    expect(signal.aborted).toBe(false);
+    expect(requestSpend).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(client.getQueryData(listKey)).toEqual([refreshedWorkspace]));
+    expect(client.getQueryData(detailKey())).toEqual(refreshedWorkspace);
+    expect(spend.current.data).toEqual(cachedSpend);
+
+    await act(async () => finishSpend(refreshedSpend));
+    await waitFor(() => expect(spend.current.data).toEqual(refreshedSpend));
+
+    const nextSpend = { view: "spend", current: { modelMicros: "3000000" } };
+    requestSpend.mockResolvedValueOnce(nextSpend);
+    describeSource.mockResolvedValue({
+      data: { source: { ...success, successfulAt: new Date(Date.parse(success.successfulAt) + 1_000).toISOString() } },
+    });
+    await act(async () => {
+      await source.current.refetch();
+    });
+    await waitFor(() => expect(spend.current.data).toEqual(nextSpend));
   });
 
   it("resumes polling after an initial error when the loaded workspace has sync enabled", async () => {
