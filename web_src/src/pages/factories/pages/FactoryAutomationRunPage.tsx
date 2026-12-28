@@ -1,4 +1,14 @@
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useRunFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
 import { parseFactoryAppNavFrom } from "../lib/factoryPagePaths";
 import { factoryAutomationRunHistoryPath } from "../lib/factoryAutomationRunHistoryPath";
@@ -11,6 +21,7 @@ export function FactoryAutomationRunPage() {
   const route = useFactoryAppCanvasRoute();
   const { runId } = useParams<{ runId: string }>();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   if (route.shouldRedirect) {
     return <FactoryAppCanvasRedirect organizationId={route.organizationId} factoryKey={route.factoryKey} />;
   }
@@ -22,6 +33,7 @@ export function FactoryAutomationRunPage() {
         backHref={route.back.href}
         backLabel={route.back.label}
       />
+      {route.canvas && runId && params.get("retrigger") === "review" && <RetriggerReview route={route} runId={runId} />}
       {route.canvasLoading ? (
         <p role="status" className="p-6 text-sm text-muted-foreground">
           Loading run history…
@@ -44,5 +56,50 @@ export function FactoryAutomationRunPage() {
         />
       )}
     </div>
+  );
+}
+
+function RetriggerReview({ route, runId }: { route: ReturnType<typeof useFactoryAppCanvasRoute>; runId: string }) {
+  const navigate = useNavigate();
+  const { organizationId, factoryId, factoryKey, appId } = route;
+  const start = useRunFactoryCustomAutomation(organizationId, factoryId);
+  const showRun = (id: string) =>
+    navigate(factoryAutomationRunHistoryPath(organizationId, factoryKey, appId, id), { replace: true });
+  const cancel = () => {
+    if (!start.isPending) showRun(runId);
+  };
+  const retrigger = () =>
+    start.mutate(
+      { automationId: appId, reviewRunId: runId },
+      {
+        onSuccess: (data) => {
+          if (data.runId) showRun(data.runId);
+        },
+      },
+    );
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) cancel();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Retrigger review?</DialogTitle>
+          <DialogDescription>Review the latest commit on this pull request.</DialogDescription>
+        </DialogHeader>
+        {start.isError && <p role="alert">{start.error.message}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={start.isPending} onClick={cancel}>
+            Cancel
+          </Button>
+          <Button disabled={start.isPending} onClick={retrigger}>
+            {start.isPending ? "Starting…" : "Retrigger"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
