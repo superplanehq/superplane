@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -47,10 +49,15 @@ type runnerCloseTaskRequest struct {
 }
 
 var (
-	errRunnerTaskClosed        = errors.New("Task is closed or archived")
-	errRunnerArchiveTaskActive = errors.New("Task has a running stage or an open pull request")
-	errRunnerTaskNotCreator    = errors.New("This automation did not create the task")
-	errRunnerTaskScope         = errors.New("Runner scope is invalid")
+	errRunnerTaskClosed             = errors.New("Task is closed or archived")
+	errRunnerArchiveTaskActive      = errors.New("Task has a running stage or an open pull request")
+	errRunnerTaskNotCreator         = errors.New("This automation did not create the task")
+	errRunnerTaskScope              = errors.New("Runner scope is invalid")
+	errRunnerTaskCredentialCoverage = errors.New("cannot verify credential protection for this task")
+	errRunnerTaskOriginCredential   = errors.New("Use an origin URL without credentials or invalid escapes")
+	errRunnerTaskLabelCredential    = errors.New("Use label names without credentials")
+	errRunnerTaskTitleTooLong       = fmt.Errorf("title must be at most %d characters", runnerTaskTitleMaxRunes)
+	errRunnerTaskDescriptionTooLong = fmt.Errorf("description must be at most %d characters", runnerTaskDescriptionMaxRunes)
 )
 
 type runnerRemoveArtifactRequest struct {
@@ -136,17 +143,9 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	title := strings.TrimSpace(request.Title)
-	if title == "" {
-		http.Error(w, "title is required", http.StatusBadRequest)
-		return
-	}
-	if utf8.RuneCountInString(title) > runnerTaskTitleMaxRunes {
-		http.Error(w, fmt.Sprintf("title must be at most %d characters", runnerTaskTitleMaxRunes), http.StatusBadRequest)
-		return
-	}
 	description := strings.TrimSpace(request.Description)
-	if utf8.RuneCountInString(description) > runnerTaskDescriptionMaxRunes {
-		http.Error(w, fmt.Sprintf("description must be at most %d characters", runnerTaskDescriptionMaxRunes), http.StatusBadRequest)
+	if err := validateRunnerTaskContent(title, description); err != nil {
+		writeRunnerTaskError(w, err)
 		return
 	}
 
@@ -185,6 +184,23 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 				return nil
 			}
 		}
+		redact := s.loadRunnerRedactor(tx, scope, bearerToken(r.Header.Get("Authorization")), taskPublication)
+		if redact == nil {
+			return errRunnerTaskCredentialCoverage
+		}
+		if origin != "" && !runnerTaskOriginIsSafe(origin, redact) {
+			return errRunnerTaskOriginCredential
+		}
+		for _, name := range request.Labels {
+			display := models.TaskLabelDisplayName(name)
+			if redact(name) != name || redact(display) != display {
+				return errRunnerTaskLabelCredential
+			}
+		}
+		title, description := redact(title), redact(description)
+		if err := validateRunnerTaskContent(title, description); err != nil {
+			return err
+		}
 		assignees, err := factoryModel.TasklessCreationAssignees(tx, sourceRunID)
 		if err != nil {
 			return err
@@ -218,6 +234,43 @@ func (s *Server) handleRunnerCreateTask(w http.ResponseWriter, r *http.Request) 
 	workersctx.EmitWorkOrderCreated(db, factoryModel, order)
 	publishRunnerTaskUpdate(factoryModel, order, factoryevents.EventTypeOrderStatusUpdated)
 	_ = writeJSON(w, http.StatusCreated, runnerCreateTaskView{runnerTaskViewFrom(s.BaseURL, factoryModel, order), true})
+}
+
+func runnerTaskOriginIsSafe(origin string, redact func(string) string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	values := []string{origin, parsed.Host, parsed.Path, "?" + parsed.Fragment, models.OriginLabelFromURL(origin)}
+	if slices.ContainsFunc(values, func(value string) bool {
+		return redact(value) != value
+	}) {
+		return false
+	}
+	for param := range strings.SplitSeq(parsed.RawQuery, "&") {
+		key, value, _ := strings.Cut(param, "=")
+		decodedKey, keyErr := url.QueryUnescape(key)
+		decodedValue, valueErr := url.QueryUnescape(value)
+		// Apply the query key rules before decoded value delimiters change its shape.
+		query := "?" + decodedKey + "=" + value
+		if keyErr != nil || valueErr != nil || redact(query) != query || redact(decodedKey) != decodedKey || redact(decodedValue) != decodedValue {
+			return false
+		}
+	}
+	return true
+}
+
+func validateRunnerTaskContent(title, description string) error {
+	if title == "" {
+		return models.ErrFactoryWorkOrderTitleRequired
+	}
+	if utf8.RuneCountInString(title) > runnerTaskTitleMaxRunes {
+		return errRunnerTaskTitleTooLong
+	}
+	if utf8.RuneCountInString(description) > runnerTaskDescriptionMaxRunes {
+		return errRunnerTaskDescriptionTooLong
+	}
+	return nil
 }
 
 // Created is false when a task that is not closed already had the origin.
@@ -584,13 +637,14 @@ func writeRunnerTaskError(w http.ResponseWriter, err error) {
 		http.Error(w, "Task not found", http.StatusNotFound)
 	case errors.Is(err, errRunnerTaskClosed), errors.Is(err, errRunnerArchiveTaskActive):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, errRunnerTaskNotCreator), errors.Is(err, errRunnerTaskScope):
+	case errors.Is(err, errRunnerTaskNotCreator), errors.Is(err, errRunnerTaskScope), errors.Is(err, errRunnerTaskCredentialCoverage):
 		http.Error(w, err.Error(), http.StatusForbidden)
-	case errors.Is(err, models.ErrInvalidTaskLabel):
+	case errors.Is(err, models.ErrInvalidTaskLabel), errors.Is(err, errRunnerTaskOriginCredential), errors.Is(err, errRunnerTaskLabelCredential):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound):
 		http.Error(w, "Artifact not found", http.StatusNotFound)
-	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired):
+	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired),
+		errors.Is(err, errRunnerTaskTitleTooLong), errors.Is(err, errRunnerTaskDescriptionTooLong):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, models.ErrSubscriptionOwnerRequired), errors.Is(err, models.ErrSubscriptionOwnerInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)

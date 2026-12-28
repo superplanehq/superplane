@@ -51,16 +51,17 @@ type TaskLabelChange struct {
 
 func (c TaskLabelChange) Changed() bool { return len(c.Added)+len(c.Removed) > 0 }
 
+// TaskLabelDisplayName returns the label name as it appears in the workspace.
+func TaskLabelDisplayName(name string) string {
+	return norm.NFC.String(strings.Join(strings.Fields(name), " "))
+}
+
 func orderedTaskLabels(tx *gorm.DB) *gorm.DB {
 	return tx.Order("normalized_name")
 }
 
-func taskLabelDisplayName(name string) string {
-	return norm.NFC.String(strings.Join(strings.Fields(name), " "))
-}
-
 func taskLabelKey(name string) string {
-	return norm.NFC.String(cases.Fold().String(taskLabelDisplayName(name)))
+	return norm.NFC.String(cases.Fold().String(TaskLabelDisplayName(name)))
 }
 
 func taskLabelNames(names []string) (map[string]string, error) {
@@ -69,7 +70,7 @@ func taskLabelNames(names []string) (map[string]string, error) {
 		if strings.IndexFunc(raw, unicode.IsControl) >= 0 || !utf8.ValidString(raw) {
 			return nil, fmt.Errorf("%w: use text without control characters", ErrInvalidTaskLabel)
 		}
-		display := taskLabelDisplayName(raw)
+		display := TaskLabelDisplayName(raw)
 		if display == "" || utf8.RuneCountInString(display) > 64 {
 			return nil, fmt.Errorf("%w: use 1 to 64 characters", ErrInvalidTaskLabel)
 		}

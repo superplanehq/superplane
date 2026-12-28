@@ -1,8 +1,6 @@
 package runner
 
 import (
-	"encoding/json"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,41 +14,16 @@ var credentialName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|password|c
 // NewOutputRedactor uses credentials from the encrypted task payload. A nil
 // result means that the caller cannot verify credential coverage.
 func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) string {
-	for _, file := range spec.Files {
-		if path.Clean(file.Path) != WorkspaceMCPConfigPath {
-			continue
-		}
-		var config struct {
-			Servers []struct {
-				URL     string
-				Headers map[string]string
-			}
-		}
-		if json.Unmarshal([]byte(file.Content), &config) != nil {
-			return nil
-		}
-		for _, server := range config.Servers {
-			credentials, err := api.MCPURLCredentials(server.URL)
-			if err != nil {
-				return nil
-			}
-			secrets = append(secrets, credentials...)
-			for _, value := range server.Headers {
-				secrets = append(secrets, value)
-				if scheme, credential, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
-					secrets = append(secrets, strings.TrimSpace(credential))
-				}
-			}
-		}
+	credentials, err := spec.LogSecrets()
+	if err != nil {
+		return nil
 	}
-	var selected []string
-	for _, variable := range spec.Environment {
-		if variable.Name == EnvSecretNames && json.Unmarshal([]byte(variable.Value), &selected) != nil {
-			return nil
-		}
+	for _, value := range credentials {
+		secrets = append(secrets, value, strings.TrimSpace(value))
 	}
+	// Publication also covers short values with credential names and private keys.
 	for _, variable := range spec.Environment {
-		if variable.Name != EnvSecretNames && (credentialName.MatchString(variable.Name) || api.IsCustomLLMProviderSetting(variable.Name) || slices.Contains(selected, variable.Name)) {
+		if variable.Name != EnvSecretNames && credentialName.MatchString(variable.Name) {
 			secrets = append(secrets, variable.Value, strings.TrimSpace(variable.Value))
 		}
 	}
