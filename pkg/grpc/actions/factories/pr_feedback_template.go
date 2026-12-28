@@ -874,7 +874,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Use the GitHub token in GITHUB_TOKEN.",
 		strings.Join(prFeedbackGitHubReadInstructions(request), "\n"),
 		"",
-		"Act only on the request at FEEDBACK_URL. Use other comments as context. Make only safe, requested changes and run focused tests.",
+		"Act only on the request at FEEDBACK_URL. A review URL includes its inline comments. Use unrelated comments as context. Make only safe, requested changes and run focused tests.",
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not post comments, summaries, test logs, or work-order updates. The final step sends the reply after a successful run.",
 		prFeedbackCompletionInstructions,

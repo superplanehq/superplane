@@ -989,11 +989,20 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	require.Equal(t, prior["repository"], payload["repository"])
 	trigger, err = models.FindCanvasNode(db, uuid.MustParse(automationID), customAutomationTriggerID)
 	require.NoError(t, err)
-	payload["action"] = "ready_for_review"
-	for _, want := range []bool{true, false} {
-		_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
-		require.NoError(t, err)
-		require.Equal(t, want, created)
+	for _, action := range []string{"ready_for_review", "edited"} {
+		payload["action"] = action
+		if action == "edited" {
+			payload["changes"] = map[string]any{"title": map[string]any{"from": "old title"}}
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.False(t, created)
+			payload["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+		}
+		for _, want := range []bool{true, false} {
+			_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
+			require.NoError(t, err)
+			require.Equal(t, want, created)
+		}
 	}
 	repo := payload["repository"].(map[string]any)["full_name"].(string)
 	require.Equal(t, map[string]string{"acme/app": "updated-api", "acme/web": "updated-web"}[repo],

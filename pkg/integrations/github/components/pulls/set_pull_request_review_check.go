@@ -315,7 +315,12 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 		sameAttempt := sameCommit && (comparison == 0 || config.Context == CodeReviewCheckName)
 		checkRun := previous.CheckRun
 		if config.CheckRun && (!sameAttempt || checkRun == nil) {
-			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration))).String()
+			identity := fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration)
+			if config.Context == CodeReviewCheckName {
+				// Find the original check when a force-push restores an earlier head.
+				identity = fmt.Sprintf("%s/%s/%s", ctx.Integration.ID(), key, config.AssessedSHA)
+			}
+			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(identity)).String()
 			checkRun = &pullRequestCheckRun{ExternalID: externalID}
 		}
 		if !config.CheckRun {

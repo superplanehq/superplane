@@ -22,7 +22,8 @@ export async function collect(revision, policy) {
   for (const f of findings) {
     if (!f || typeof f.kind !== "string" || typeof f.severity !== "string")
       throw new Error("RoboRev returned an incomplete finding.");
-    if (f.kind !== "defect") continue;
+    if (f.kind === "improvement") continue;
+    if (f.kind !== "defect") throw new Error("RoboRev returned an invalid finding kind.");
     if (!Object.hasOwn(priority, f.severity)) throw new Error("RoboRev returned an invalid defect severity.");
     if (f.nit || f.unlikely || (f.severity === "low" && minimumSeverity() !== "low")) continue;
     if (

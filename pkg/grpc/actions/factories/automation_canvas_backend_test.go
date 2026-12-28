@@ -998,6 +998,7 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	trigger := findIntakeNode(live.Nodes, customAutomationTriggerID)
 	require.NotNil(t, trigger)
 	require.Contains(t, trigger.Configuration["actions"], "ready_for_review")
+	require.Contains(t, trigger.Configuration["actions"], "edited")
 	agent := selectCustomAutomationAgent(live.Nodes)
 	require.NotNil(t, agent)
 	require.NotNil(t, agent.Concurrency)
