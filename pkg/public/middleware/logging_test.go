@@ -214,6 +214,7 @@ func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
 	badgeQuery := safeQuery + "&link=" + url.QueryEscape("/api/v1/public/badges/"+queryCredential+".svg")
 	artifactQuery := safeQuery + "&link=" + url.QueryEscape("/api/v1/public/artifacts/"+queryCredential+"/report.pdf")
 	verifyQuery := safeQuery + "&token=" + queryCredential
+	callbackQuery := "code=" + queryCredential + "&state=" + queryCredential
 	routes := []struct {
 		name      string
 		method    string
@@ -232,9 +233,12 @@ func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
 		{"artifact HEAD", http.MethodHead, "/api/v1/public/artifacts/" + pathCredential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", "", artifactQuery, ""},
 		{"magic link GET", http.MethodGet, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
 		{"magic code POST", http.MethodPost, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
+		{"OAuth sign-in callback", http.MethodGet, "/auth/github/callback", "/auth/github/callback", "", callbackQuery, ""},
+		{"SSO sign-in callback", http.MethodGet, "/auth/sso/connection/callback", "/auth/sso/connection/callback", "", callbackQuery, ""},
 		{"unrelated badge prefix", http.MethodGet, "/api/v1/public/badges-preview", "/api/v1/public/badges-preview", "", safeQuery, safeQuery},
 		{"unrelated artifact prefix", http.MethodGet, "/api/v1/public/artifacts-preview", "/api/v1/public/artifacts-preview", "", safeQuery, safeQuery},
 		{"unrelated verification prefix", http.MethodGet, "/auth/magic-code/verify-preview", "/auth/magic-code/verify-preview", "", safeQuery, safeQuery},
+		{"unrelated sign-in route", http.MethodGet, "/auth/github/callback-preview", "/auth/github/callback-preview", "", safeQuery, safeQuery},
 	}
 	for _, route := range routes {
 		for _, failure := range []string{"500", "panic"} {
