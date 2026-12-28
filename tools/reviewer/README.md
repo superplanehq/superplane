@@ -46,46 +46,50 @@ uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
 hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
 report a configuration error. A direct Codex run requires a Linux runner
 that supports the Codex sandbox. All agent routes request high reasoning.
-OpenCode has a 40-minute review limit. Codex and Claude Code each have a
-10-minute limit. The automation has a 50-minute limit to allow time for
-checkout, setup, and publication. Set provider spending limits to control
-API charges.
+Each OpenCode pass has a 40-minute limit. Each Codex or Claude Code pass
+has a 10-minute limit. The automation has a 90-minute limit. A second
+pass uses the same route in a new session. Set provider spending limits
+to control API charges.
 
-The automation reviews the current head against its merge base. The GitHub
-App submits a review for each pull request, head, and base. The review records
-all open P0–P2 findings, even when there are no new inline comments. A retry
-of the same comparison reuses the submitted review and skips the model.
+### Configure the review
+
+Edit the [shared automation](../../.superplane/automations/review-pull-request.yaml)
+to change the review policy. The first Bash step collects possible
+defects. The second step checks each claim against the source and checks
+previous findings against the current commit. It skips the model call
+when there is nothing to verify. Both steps run RoboRev without GitHub
+credentials. The final step publishes the verified results.
+
+The worker supplies the [review scripts](../../pkg/components/runner/review)
+with the task. Deploy the API and workers before you sync the automation.
+The GitHub App needs write access to Checks and Pull requests. The
+runner token needs pull request write access. Keep the check optional
+until you verify delivery on the installation.
+
+### Read or repeat a review
+
+A linked pull request starts a review when it opens, reopens, leaves
+draft status, or receives commits. To review the same commit again,
+run **Review pull request** from its SuperPlane task. Runs for one pull
+request execute in sequence. Other pull requests can run concurrently.
+
+Open **SuperPlane / Code review** on the assessed commit. A successful
+check means the review completed with no active defects. A failed check
+shows active P0, P1, and P2 counts or explains why the review is incomplete.
+Follow the run link for details. If the check is missing, inspect the
+check step for a GitHub App permission error.
+
+The reviewer posts only new inline defects. It leaves the PR description
+unchanged. A clean run adds no conversation items. A verified fix can
+resolve an unchanged thread that the bot started and nobody replied to.
+A clean model response alone cannot resolve a thread. The reviewer
+respects human dismissals and leaves discussions open. A verified fix
+clears the defect from the check even if the discussion stays open.
 
 Both [SuperPlane](../../.superplane/super.yml) and
-[Codex](../../.superplane/codex.yml) keep Address PR feedback enabled.
-The GitHub App must have pull request write access to publish findings.
-The automation does not use GitHub commit statuses. The feedback trigger
-authenticates the review author and binds the batch to its head. The fixer
-checks the findings and pushes at most one signed-off fix commit per batch.
-New P0–P2 findings can start another fix on the same pull request.
-After 10 consecutive automatic fixes, RoboRev still reports findings.
-A commit without the review batch trailer resets the limit. Forks and
-reviews with only repeated findings do not start automatic fixes.
-
-RoboRev checks open threads from the current series of automatic fixes.
-Each eligible batch gets a share of the patch space. RoboRev must use an
-`L` citation from the finding's fix batch and explain how it fixes the
-problem. The cited line can be in another file. Later reviews can cite
-that line if it survives subsequent fixes, even if its line number changes.
-
-The automation checks the latest pull request and thread before it
-resolves a finding. It leaves human comments, threads with replies,
-and uncertain findings open. A clean review alone does not resolve a
-thread.
-
-Update the Address PR feedback built-in before you sync the new review
-automation. Older versions reject all fixes after the first round.
-
-Run a manual review in a test factory before syncing production
-configuration. Confirm the configured agent can use its selected
-model, including for a subscription route. The quality benchmark used
-RoboRev commit `a46595b`, Codex CLI 0.153.2 and GPT-5.4 High. The pinned
-release, runner CLI and inherited model can differ from that benchmark.
+[Codex](../../.superplane/codex.yml) disable automatic fixes for
+SuperPlane reviews. Ask the feedback agent to fix a specific finding
+when necessary. The reviewer never pushes changes.
 
 ## Run locally
 
