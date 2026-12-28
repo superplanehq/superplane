@@ -76,8 +76,8 @@ func TestCodexImplementPullRequest(t *testing.T) {
 	require.NoError(t, err)
 	var stored runner.StoredRunnerTaskPayload
 	require.NoError(t, json.Unmarshal(task.PayloadCiphertext, &stored))
-	require.NotNil(t, stored.CodexImplement)
-	require.NoError(t, stored.CodexImplement.RecordOffer(codex))
+	require.NotNil(t, stored.CodexPublication)
+	require.NoError(t, stored.CodexPublication.RecordOffer(codex))
 	save := func() {
 		encoded, err := json.Marshal(stored)
 		require.NoError(t, err)
@@ -111,6 +111,12 @@ func TestCodexImplementPullRequest(t *testing.T) {
 	beforeRestore := open("before restore")
 	require.Equal(t, http.StatusForbidden, beforeRestore.Code)
 	require.Contains(t, beforeRestore.Body.String(), "credential protection")
+	createTask := func(text string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(runnerCreateTaskRequest{Title: "Follow-up " + text, Description: "Details " + text})
+		require.NoError(t, err)
+		return runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", string(body))
+	}
+	require.Equal(t, http.StatusForbidden, createTask("before restore").Code)
 	restore := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/codex-subscription/credentials", nil)
 		req.Header.Set("Authorization", "Bearer "+codex)
@@ -149,6 +155,13 @@ func TestCodexImplementPullRequest(t *testing.T) {
 		}
 	}
 	require.NotNil(t, next)
+	created := createTask(next["id_token"])
+	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	createdTask := decodeRunnerTask(t, created.Body.Bytes())
+	assert.Equal(t, "Follow-up [REDACTED]", createdTask.Title)
+	storedTask, err := factory.FindWorkOrder(db, uuid.MustParse(createdTask.ID))
+	require.NoError(t, err)
+	assert.Equal(t, "Details [REDACTED]", storedTask.Description)
 	lifecycle, err := task.FindLifecycle(db)
 	require.NoError(t, err)
 	logRedactor, err := runnerlogs.OpenRedaction(t.Context(), r.Encryptor, task.ID, lifecycle.RedactionCiphertext)
@@ -205,10 +218,11 @@ func TestCodexImplementPullRequest(t *testing.T) {
 	require.Contains(t, recovered.Body.String(), "identity-value-4")
 	require.NoError(t, db.First(task, "id = ?", id).Error)
 	require.NoError(t, json.Unmarshal(task.PayloadCiphertext, &stored))
-	stored.CodexImplement.Scope.Generation++
+	stored.CodexPublication.Scope.Generation++
 	save()
 	require.Equal(t, 403, open("wrong generation").Code)
-	stored.CodexImplement = nil
+	require.Equal(t, http.StatusForbidden, createTask("wrong generation").Code)
+	stored.CodexPublication = nil
 	save()
 	legacy := refresh(next)
 	require.Equal(t, 200, legacy.Code, legacy.Body.String())

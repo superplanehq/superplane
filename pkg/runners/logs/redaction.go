@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
@@ -129,7 +129,7 @@ func newRedactor(values []string) *Redactor {
 			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 				patterns = append(patterns, encoding.EncodeToString([]byte(value)))
 			}
-			patterns = append(patterns, url.QueryEscape(value), url.PathEscape(value))
+			patterns = append(patterns, redaction.URLEscapedForms(value)...)
 		}
 		// The spool trims and splits process output on newlines before encoding it.
 		for _, part := range append([]string{value}, strings.Split(value, "\n")...) {

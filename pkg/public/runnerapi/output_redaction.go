@@ -23,7 +23,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	}
 	// A legacy Implement task has no history. Check the pinned run before
 	// preserving the existing completion behavior for other subscriptions.
-	if spec.CodexImplement == nil && !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+	if spec.CodexPublication == nil && !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
 		execution, err := task.FindExecution(tx)
 		if err != nil {
 			return withheldTaskCompletion(complete)
@@ -33,18 +33,18 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 			return withheldTaskCompletion(complete)
 		}
 	}
-	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexImplement == nil {
+	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription && spec.CodexPublication == nil {
 		return complete.Result, complete.Error
 	}
 	redact := spec.OutputRedactor()
-	if spec.CodexImplement != nil {
-		redact = spec.ImplementCompletionRedactor(tx, task)
+	if spec.CodexPublication != nil {
+		redact = spec.CodexCompletionRedactor(tx, task)
 	}
 	if redact == nil {
 		return withheldTaskCompletion(complete)
 	}
 	if len(complete.Result) == 0 {
-		return nil, redact(complete.Error)
+		return nil, redact.RedactText(complete.Error)
 	}
 	var result any
 	decoder := json.NewDecoder(bytes.NewReader(complete.Result))
@@ -52,11 +52,11 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	if decoder.Decode(&result) != nil {
 		return withheldTaskCompletion(complete)
 	}
-	encoded, err := json.Marshal(redactResultStrings(result, redact))
+	encoded, err := json.Marshal(redactResultStrings(result, redact.RedactText))
 	if err != nil {
 		return withheldTaskCompletion(complete)
 	}
-	return encoded, redact(complete.Error)
+	return encoded, redact.RedactText(complete.Error)
 }
 
 func withheldTaskCompletion(complete completeMessage) (json.RawMessage, string) {

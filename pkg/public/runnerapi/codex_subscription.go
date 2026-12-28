@@ -18,8 +18,8 @@ import (
 func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.RunnerTask, payload []byte, stored runneraction.StoredRunnerTaskPayload) (delivery []byte, untrackedCodexCredentials bool, err error) {
 	db := database.DB(ctx)
 	spec := stored.TaskPayload
-	if stored.CodexImplement != nil {
-		if _, err := stored.ValidateCodexImplement(db, task.ID, task.OrganizationID); err != nil {
+	if stored.CodexPublication != nil {
+		if _, err := stored.ValidateCodexPublication(db, task.ID, task.OrganizationID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -74,13 +74,13 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 			Refinement:     spec.IsolateRefinementEnv,
 		}
 		token, err := runneraction.MintCodexSubscriptionToken(s.signer, scope, ttl)
-		if err != nil || stored.CodexImplement == nil {
+		if err != nil || stored.CodexPublication == nil {
 			return token, err
 		}
-		if stored.CodexImplement.Scope != scope {
+		if stored.CodexPublication.Scope != scope {
 			return "", models.ErrCodexConnectionStale
 		}
-		if err := stored.CodexImplement.RecordOffer(token); err != nil {
+		if err := stored.CodexPublication.RecordOffer(token); err != nil {
 			return "", err
 		}
 		plain, err := json.Marshal(stored)

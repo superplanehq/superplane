@@ -50,7 +50,7 @@ func (s *Server) recordCodexIssuedCredentials(ctx context.Context, scope *runner
 		if json.Unmarshal(plain, &stored) != nil || stored.ID != task.ID.String() || stored.IsolateRefinementEnv != scope.Refinement {
 			return models.ErrCodexConnectionStale
 		}
-		if !scope.Refinement && stored.CodexImplement == nil {
+		if !scope.Refinement && stored.CodexPublication == nil {
 			// Other subscription runs and legacy tasks cannot gain publication access.
 			return nil
 		}
@@ -63,13 +63,13 @@ func (s *Server) recordCodexIssuedCredentials(ctx context.Context, scope *runner
 				return err
 			}
 		} else {
-			if stored.CodexImplement.Scope != *scope {
+			if stored.CodexPublication.Scope != *scope {
 				return models.ErrCodexConnectionStale
 			}
-			if _, err := stored.ValidateCodexImplement(tx, task.ID, task.OrganizationID); err != nil {
+			if _, err := stored.ValidateCodexPublication(tx, task.ID, task.OrganizationID); err != nil {
 				return err
 			}
-			if err := stored.CodexImplement.RecordCredentials(issued, offer); err != nil {
+			if err := stored.CodexPublication.RecordCredentials(issued, offer); err != nil {
 				return err
 			}
 			plain, err = json.Marshal(stored)

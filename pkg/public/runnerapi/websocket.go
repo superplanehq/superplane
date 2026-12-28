@@ -448,7 +448,7 @@ func (s *Server) reconcileRunnerConnection(
 			return errors.New("runner task payload is invalid")
 		}
 		spec = stored.TaskPayload
-		if shouldSendTask && (stored.CodexImplement != nil || len(stored.CodexRefinementCredentials) > 0) {
+		if shouldSendTask && (stored.CodexPublication != nil || len(stored.CodexRefinementCredentials) > 0) {
 			// A retry must never send the server's historical redaction values.
 			payload, err = json.Marshal(spec)
 			if err != nil {

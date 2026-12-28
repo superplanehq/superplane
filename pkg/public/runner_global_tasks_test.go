@@ -1,6 +1,7 @@
 package public
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,8 +16,11 @@ import (
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	testencryption "github.com/superplanehq/superplane/test/encryption"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
@@ -131,6 +135,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
 	assert.Equal(t, []string{"list_tasks", "get_task", "list_task_labels", "update_task_labels", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, listRunnerTools(t, server, token))
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{
@@ -161,10 +166,12 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 			require.NoError(t, db.Model(connection).Update("status", status).Error)
 			var task *models.RunnerTask
 			if tc.subscription && tc.wantStatus == http.StatusCreated {
+				// An API key step creates the task while a Codex step holds the run's lease.
+				codexExecution := createExecutionForCanvasRun(t, run, event.ID, "agent")
 				runnerTask := createSessionRunnerTask(t, r)
 				task = &runnerTask
 				require.NoError(t, db.Model(task).Update("state", models.RunnerTaskStateRunning).Error)
-				require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, canvas.ID, "agent", execution.ID, "task_id", task.ID.String()))
+				require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, canvas.ID, "agent", codexExecution.ID, "task_id", task.ID.String()))
 				_, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, run.ID, task.ID, time.Now(), r.Encryptor)
 				require.NoError(t, err)
 				require.NoError(t, task.RequireSubscriptionLeaseContinuation(db))
@@ -229,12 +236,137 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	assert.Contains(t, forbidden.Body.String(), "Only workspace runs")
 }
 
+func TestRunnerRedactsNewTaskContentBeforePublication(t *testing.T) {
+	r := support.Setup(t)
+	r.Encryptor = testencryption.NewEncryptor()
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	const secret = "fixture-opaque-task-value"
+	const urlSecret = "fixture+opaque/task value"
+	const bitbucketEmail = "runner@example.com"
+	const bitbucketToken = "fixture-bitbucket-task-value"
+	basic := base64.StdEncoding.EncodeToString([]byte(bitbucketEmail + ":" + bitbucketToken))
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{
+		Environment: []api.EnvironmentVariable{
+			{Name: "EXAMPLE_API_KEY", Value: secret},
+			{Name: "DIAGNOSTIC_API_KEY", Value: urlSecret},
+			{Name: "BITBUCKET_EMAIL", Value: bitbucketEmail},
+			{Name: "BITBUCKET_TOKEN", Value: bitbucketToken},
+		},
+	})
+
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	require.NoError(t, db.Model(factory).Updates(map[string]any{"onboarding_completed_at": time.Now(), "public": true}).Error)
+	line, err := factory.CreateLine(db, "Public line", nil)
+	require.NoError(t, err)
+
+	encodedQuery := url.QueryEscape(urlSecret)
+	encodedPath := url.PathEscape(urlSecret)
+	body := fmt.Sprintf(`{"title":%q,"description":%q}`,
+		"Check https://example.com/report?reference="+encodedQuery+" and remove Authorization: Basic "+basic+" from logs",
+		"Rotate "+secret+" and "+bitbucketToken+" after checking https://example.com/report/"+encodedPath+" and https://example.com/status.")
+	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	created := decodeRunnerTask(t, rec.Body.Bytes())
+	const wantTitle = "Check https://example.com/report?reference=[REDACTED] and remove Authorization: Basic [REDACTED] from logs"
+	assert.Equal(t, wantTitle, created.Title)
+	order, err := factory.FindWorkOrder(db, uuid.MustParse(created.ID))
+	require.NoError(t, err)
+	assert.Equal(t, wantTitle, order.Title)
+	assert.Equal(t, "Rotate [REDACTED] and [REDACTED] after checking https://example.com/report/[REDACTED] and https://example.com/status.", order.Description)
+
+	rec = execRequest(server, requestParams{method: http.MethodGet, path: publicBoardPath(r, factory, line)})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), basic)
+	assert.NotContains(t, rec.Body.String(), secret)
+	assert.NotContains(t, rec.Body.String(), encodedQuery)
+	var board publicBoard
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &board))
+	var draftTitles []string
+	for _, column := range board.Columns {
+		for _, card := range column.Cards {
+			if card.State == "STATE_DRAFT" {
+				draftTitles = append(draftTitles, card.Title)
+			}
+		}
+	}
+	assert.Contains(t, draftTitles, wantTitle)
+}
+
+func TestRunnerRejectsCredentialsInNewTaskMetadata(t *testing.T) {
+	r := support.Setup(t)
+	enableRunnerTaskLabels(t, r.Organization.ID)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, source := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	const secret = "fixture-opaque-task-metadata"
+	const shortSecret = "rMq8kf27"
+	const derivedLabel = "example/repo#fixture-issue"
+	const displayLabel = "fixture Café label"
+	encoded := "%66" + secret[1:]
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{
+		Environment: []api.EnvironmentVariable{
+			{Name: "EXAMPLE_API_KEY", Value: secret},
+			{Name: "CUSTOM_LLM_API_TYPE", Value: "openai"},
+			{Name: "CUSTOM_LLM_API_KEY", Value: shortSecret},
+			{Name: "EXAMPLE_LABEL_SECRET", Value: derivedLabel},
+			{Name: "EXAMPLE_DISPLAY_SECRET", Value: displayLabel},
+		},
+	})
+
+	for _, test := range []struct {
+		name   string
+		origin string
+		label  string
+	}{
+		{name: "raw origin", origin: "https://example.com/" + secret + "/issue"},
+		{name: "hyphenated origin", origin: "https://example.com/repo/openai-" + shortSecret + "-issue"},
+		{name: "decoded path", origin: "https://example.com/" + encoded + "/issue"},
+		{name: "decoded query", origin: "https://example.com/issue?reference=" + encoded},
+		{name: "decoded query key", origin: "https://example.com/issue?%74oken=fixture-untracked-value"},
+		{name: "decoded fragment", origin: "https://example.com/issue#" + encoded},
+		{name: "user info", origin: "https://fixture-username@example.com/issue"},
+		{name: "derived origin label", origin: "https://github.com/example/repo/issues/fixture-issue"},
+		{name: "label", label: "Triage " + secret},
+		{name: "hyphenated label", label: "triage-" + shortSecret + "-issue"},
+		{name: "normalized label", label: "fixture  Cafe\u0301 label"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := runnerCreateTaskRequest{Title: "Follow-up", Origin: test.origin}
+			if test.label != "" {
+				request.Labels = []string{test.label}
+			}
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", string(body))
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), secret)
+			assert.NotContains(t, rec.Body.String(), shortSecret)
+			for _, value := range []string{test.origin, test.label, derivedLabel, displayLabel} {
+				if value != "" {
+					assert.NotContains(t, rec.Body.String(), value)
+				}
+			}
+		})
+	}
+	db := database.DB(t.Context())
+	orders, err := factory.ListWorkOrderSummaries(db, models.ListFactoryWorkOrdersFilters{})
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	assert.Equal(t, source.ID, orders[0].ID)
+	labels, _, err := factory.ListTaskLabels(db, "", 20, 0)
+	require.NoError(t, err)
+	assert.Empty(t, labels)
+}
+
 func TestRunnerCreatedTasksLinkToTheCreatingRun(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{})
 
 	db := database.DB(t.Context())
 	var createdIDs []uuid.UUID
@@ -258,7 +390,7 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{})
 
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", `{"title":" Ship the fix ","description":"Stop the retry loop."}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -271,6 +403,7 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 	db := database.DB(t.Context())
 	order, err := factory.FindWorkOrder(db, uuid.MustParse(created.ID))
 	require.NoError(t, err)
+	assert.Equal(t, "Stop the retry loop.", order.Description)
 	assert.Nil(t, order.CreatedByID)
 	assignees, err := order.ListAssignees(db)
 	require.NoError(t, err)
@@ -286,30 +419,101 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 }
 
+func TestRunnerRejectsNewTasksWithoutCredentialCoverage(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, factory, source := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	const path = "/api/v1/runner/tasks"
+	const body = `{"title":"Unverified title","description":"Unverified description"}`
+	assertRejected := func(token, reason string) {
+		rec := runnerRequest(t, server, http.MethodPost, token, path, body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", reason, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "credential protection")
+		assert.NotContains(t, rec.Body.String(), "Unverified")
+	}
+	assertRejected(token, "no active runner task")
+	bound := bindPublicationTask(t, r, token, api.TaskPayload{
+		Environment: []api.EnvironmentVariable{{Name: runner.EnvCodexSubscriptionToken, Value: "fixture-subscription"}},
+	})
+	assertRejected(bound, "untracked subscription credentials")
+	bound = bindPublicationTask(t, r, token, api.TaskPayload{
+		Files: []api.TaskFile{{Path: api.AttachmentManifestPath, Content: "invalid attachment manifest"}},
+	})
+	assertRejected(bound, "invalid attachment manifest")
+	bindPublicationTask(t, r, token, api.TaskPayload{})
+	assertRejected(token, "ambiguous legacy runner task")
+
+	orders, err := factory.ListWorkOrderSummaries(database.DB(t.Context()), models.ListFactoryWorkOrdersFilters{})
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	assert.Equal(t, source.ID, orders[0].ID)
+}
+
+func TestRunnerRejectsTaskContentThatExceedsLimitsAfterRedaction(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	const secret = "demo"
+	token := bindPublicationTask(t, r, runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60)), api.TaskPayload{
+		Environment: []api.EnvironmentVariable{{Name: "EXAMPLE_API_KEY", Value: secret}},
+	})
+	for field, limit := range map[string]int{"title": runnerTaskTitleMaxRunes, "description": runnerTaskDescriptionMaxRunes} {
+		t.Run(field, func(t *testing.T) {
+			request := map[string]string{"title": "Follow-up"}
+			request[field] = strings.Repeat("a", limit-len(secret)-1) + " " + secret
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", string(body))
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), field+" must be at most")
+		})
+	}
+}
+
 func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	r := support.Setup(t)
 	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
-	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	ctx, factory, source := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
-	origin := "https://app.datadoghq.com/monitors/ALERT-1"
-	body := `{"title":"Fix latency","origin":"` + origin + `","labels":["alert"]}`
+	// Keep the legacy token to exercise lookup by execution.
+	const secret = "fixture-opaque-origin-task-value"
+	payload := api.TaskPayload{
+		Environment: []api.EnvironmentVariable{
+			{Name: "CUSTOM_LLM_API_KEY", Value: secret},
+			{Name: "CUSTOM_LLM_API_TYPE", Value: "openai"},
+		},
+	}
+	bindPublicationTask(t, r, token, payload)
+	origin := "https://github.com/openai/openai-python/issues/%31?view=issue%20details"
+	body := fmt.Sprintf(`{"title":%q,"description":%q,"origin":%q,"labels":["alert"]}`, "Fix latency in "+secret, "Check "+secret+" first.", origin)
 
 	invalid := strings.Replace(body, `["alert"]`, `["alert"," "]`, 1)
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", invalid)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	first := decodeRunnerTask(t, rec.Body.Bytes())
+	var first runnerCreateTaskView
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &first))
+	assert.Equal(t, "Fix latency in [REDACTED]", first.Title)
+	require.NotNil(t, first.Origin)
+	assert.Equal(t, origin, first.Origin.URL)
 	require.Len(t, first.Labels, 1)
 	assert.Equal(t, "alert", first.Labels[0].Name)
-	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", strings.Replace(body, "alert", "ignored", 1))
-	require.Equal(t, http.StatusOK, rec.Code, "an open task with the origin is reused: %s", rec.Body.String())
-	existing := decodeRunnerTask(t, rec.Body.Bytes())
+	uncoveredToken := noTaskRunnerToken(t, source, models.CanvasColumnKeyBacklog)
+	rec = runnerRequest(t, server, http.MethodPost, uncoveredToken, "/api/v1/runner/tasks",
+		fmt.Sprintf(`{"title":"Ignored title","description":"Ignored description","origin":%q,"labels":[%q]}`, origin, secret))
+	require.Equal(t, http.StatusOK, rec.Code, "a task with the origin is reused: %s", rec.Body.String())
+	var existing runnerCreateTaskView
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &existing))
 	assert.Equal(t, first.ID, existing.ID)
+	assert.Equal(t, first.Title, existing.Title)
 	assert.Equal(t, first.Labels, existing.Labels)
-	assert.Contains(t, rec.Body.String(), `"created":false`)
+	assert.False(t, existing.Created)
 
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape(origin), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -320,14 +524,18 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	db := database.DB(t.Context())
 	order, err := factory.FindWorkOrder(db, uuid.MustParse(first.ID))
 	require.NoError(t, err)
+	assert.Equal(t, "Check [REDACTED] first.", order.Description)
 	_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultRejected})
 	require.NoError(t, err)
 	// Closing the created task also ends its source run. A fresh run can create a replacement.
-	token = noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	rec = runnerRequest(t, server, http.MethodPost, uncoveredToken, "/api/v1/runner/tasks", body)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	token = bindPublicationTask(t, r, uncoveredToken, payload)
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/tasks", body)
 	require.Equal(t, http.StatusCreated, rec.Code, "a closed task does not block a new one: %s", rec.Body.String())
 	second := decodeRunnerTask(t, rec.Body.Bytes())
 	assert.NotEqual(t, first.ID, second.ID)
+	assert.Equal(t, first.Title, second.Title)
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/get?origin="+url.QueryEscape(origin), "")
 	assert.Equal(t, second.ID, decodeRunnerTask(t, rec.Body.Bytes()).ID, "the open task comes first")
 
