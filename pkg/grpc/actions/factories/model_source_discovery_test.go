@@ -47,7 +47,7 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	for _, want := range []struct{ id, connection, creation, reason string }{
 		{"hosted", "not_applicable", "eligible", ""},
 		{"subscription", "connected", "ineligible", "hosted default"},
-		{"cursor-subscription", "connected", "ineligible", ""},
+		{"cursor-subscription", "connected", "ineligible", "hosted default"},
 		{"claude-subscription", "disconnected", "ineligible", "hosted default"},
 	} {
 		t.Run(want.id, func(t *testing.T) {
@@ -56,8 +56,6 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 			require.Equal(t, want.creation, source.GetWorkspaceCreation())
 			if want.reason != "" {
 				require.Contains(t, source.GetReason(), want.reason)
-			} else if want.creation == "ineligible" {
-				require.NotEmpty(t, source.GetReason())
 			}
 		})
 	}

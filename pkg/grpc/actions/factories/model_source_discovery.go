@@ -117,11 +117,16 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		claudeReason = "Wait for active Claude Code runs to finish or stop them before you reconnect."
 	}
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, claudeReason)
-	cursorReason := "Select a default task owner in the browser to use Grok Build."
-	if enabled, err := models.CursorSubscriptionAvailable(db, c.organization.ID); err != nil {
+	cursorEnabled, err := models.CursorSubscriptionAvailable(db, c.organization.ID)
+	if err != nil {
 		return nil, err
-	} else if !enabled {
+	}
+	cursorReason := "Select a default task owner in the browser to use Grok Build."
+	switch {
+	case !cursorEnabled:
 		cursorReason = "Grok Build is not enabled for this organization."
+	case hosted.IsSet():
+		cursorReason = "Grok Build is unavailable during workspace setup when a hosted default is configured."
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
