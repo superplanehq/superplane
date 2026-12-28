@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/react";
+import { authUrlPath, sanitizeAuthParams, sanitizeAuthUrl } from "./lib/sanitizeAuthUrl";
 
 interface SentryWindow extends Window {
   SUPERPLANE_SENTRY_DSN?: string;
@@ -172,7 +173,42 @@ export function filterSentryEvent(event: Sentry.ErrorEvent): Sentry.ErrorEvent |
     return null;
   }
 
+  if (event.request) sanitizeRequestUrls(event.request);
+  event.breadcrumbs?.forEach(sanitizeBreadcrumbUrls);
   return normalizeSentryFingerprint(event);
+}
+
+function sanitizeRequestUrls(request: NonNullable<Sentry.Event["request"]>): void {
+  const path = authUrlPath(request.url);
+  if (request.url) request.url = sanitizeAuthUrl(request.url);
+
+  const query = request.query_string;
+  if (query !== undefined) {
+    const params = sanitizeAuthParams(new URLSearchParams(query), path);
+    request.query_string =
+      typeof query === "string" ? params.toString() : Array.isArray(query) ? [...params] : Object.fromEntries(params);
+  }
+
+  if (!request.headers) return;
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (name.toLowerCase() === "referer") request.headers[name] = sanitizeAuthUrl(value);
+  }
+}
+
+function sanitizeBreadcrumbUrls(breadcrumb: Sentry.Breadcrumb): void {
+  const data = breadcrumb.data;
+  if (!data) return;
+
+  const path = typeof data.url === "string" ? authUrlPath(data.url) : "";
+  for (const key of ["url", "from", "to"]) {
+    const value: unknown = data[key];
+    if (typeof value === "string") data[key] = sanitizeAuthUrl(value);
+  }
+  for (const key of ["http.query", "http.fragment"]) {
+    const value: unknown = data[key];
+    if (typeof value === "string")
+      data[key] = sanitizeAuthParams(new URLSearchParams(value.replace(/^#/, "")), path).toString();
+  }
 }
 
 export function filterSentryBreadcrumb(breadcrumb: Sentry.Breadcrumb): Sentry.Breadcrumb | null {
@@ -180,6 +216,7 @@ export function filterSentryBreadcrumb(breadcrumb: Sentry.Breadcrumb): Sentry.Br
     return null;
   }
 
+  sanitizeBreadcrumbUrls(breadcrumb);
   return breadcrumb;
 }
 
