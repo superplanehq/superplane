@@ -18,14 +18,15 @@ import (
 )
 
 const (
-	sourceConnected     = "connected"
-	sourceDisconnected  = "disconnected"
-	sourcePending       = "pending"
-	sourceReconnect     = "reconnect_required"
-	sourceNotApplicable = "not_applicable"
-	sourceUnknown       = "unknown"
-	creationEligible    = "eligible"
-	creationIneligible  = "ineligible"
+	sourceConnected        = "connected"
+	sourceDisconnected     = "disconnected"
+	sourcePending          = "pending"
+	sourceReconnect        = "reconnect_required"
+	sourceNotApplicable    = "not_applicable"
+	sourceUnknown          = "unknown"
+	creationEligible       = "eligible"
+	creationIneligible     = "ineligible"
+	providerDisabledReason = "This provider is not enabled for the organization."
 )
 
 func ListModelSources(ctx context.Context, deps IntakeDependencies, organizationID string) (*pb.ListModelSourcesResponse, error) {
@@ -43,7 +44,14 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	_, scoped := md[authentication.TokenScopesMetadataKey]
 	supportSession := authentication.IsSupportSessionFromMetadata(ctx)
 	personalStatusHidden := scoped || supportSession
-	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{skipSubscriptions: personalStatusHidden})
+	canReadIntegrations, err := c.canReadProviderKeyStatus(ctx, deps)
+	if err != nil {
+		return nil, err
+	}
+	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
+		skipSubscriptions: personalStatusHidden,
+		skipProviderKeys:  !canReadIntegrations,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +73,11 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
-	view := &pb.ListModelSourcesResponse{DefaultSource: setup.view.GetDefaultSource()}
-	if personalStatusHidden && !hosted.IsSet() {
-		// A personal connection could change the default when hosted models are unavailable.
-		view.DefaultSource = ""
+	view := &pb.ListModelSourcesResponse{}
+	defaultSource := setup.view.GetDefaultSource()
+	if !hosted.IsSet() && (personalStatusHidden || !canReadIntegrations) {
+		// A hidden connection could change the default when no hosted default is configured.
+		defaultSource = ""
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
@@ -80,6 +89,9 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		}
 		if blockedReason != "" && state != creationIneligible {
 			state, reason = creationIneligible, blockedReason
+		}
+		if state == creationEligible && id == defaultSource {
+			view.DefaultSource = id
 		}
 		view.Sources = append(view.Sources, &pb.ModelSourceStatus{
 			Id: id, DisplayName: name, ConnectionStatus: connection, WorkspaceCreation: state, Reason: reason,
@@ -101,12 +113,25 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
-	canReadIntegrations, err := c.canReadProviderKeyStatus(ctx, deps)
-	if err != nil {
-		return nil, err
-	}
 	for _, source := range workspaceProviderSources() {
-		connection, reason, err := c.providerSourceStatus(db, setup, source.id, canReadIntegrations)
+		allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, source.id)
+		if err != nil {
+			return nil, err
+		}
+		if !canReadIntegrations {
+			state, reason := creationIneligible, providerDisabledReason
+			if allowed {
+				state, reason = sourceUnknown, "You need permission to read integrations to check the provider connection."
+				if blockedReason != "" {
+					state, reason = creationIneligible, blockedReason
+				}
+			}
+			view.Sources = append(view.Sources, &pb.ModelSourceStatus{
+				Id: source.id, DisplayName: source.name, ConnectionStatus: sourceUnknown, WorkspaceCreation: state, Reason: reason,
+			})
+			continue
+		}
+		connection, reason, err := c.providerSourceStatus(db, setup, source.id, allowed)
 		if err != nil {
 			return nil, err
 		}
@@ -214,19 +239,7 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	}
 }
 
-func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string, canReadIntegrations bool) (string, string, error) {
-	const disabledReason = "This provider is not enabled for the organization."
-	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
-	if err != nil {
-		return "", "", err
-	}
-	if !canReadIntegrations {
-		if !allowed {
-			return sourceUnknown, disabledReason, nil
-		}
-		return sourceUnknown, "You need permission to read integrations to check the provider connection.", nil
-	}
-
+func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string, allowed bool) (string, string, error) {
 	app, err := models.BYOKIntegrationAppName(id)
 	if err != nil {
 		return "", "", err
@@ -244,7 +257,7 @@ func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspac
 	}
 	switch {
 	case !allowed:
-		return connection, disabledReason, nil
+		return connection, providerDisabledReason, nil
 	case connection == sourceDisconnected:
 		return connection, "Connect a provider key.", nil
 	case connection == sourceUnknown:

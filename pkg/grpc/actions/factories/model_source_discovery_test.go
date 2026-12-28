@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -13,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T) {
@@ -21,8 +23,22 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	db := database.DB(ctx)
 	org := r.Organization.ID
 	deps := onboardingDeps(r)
-	support.AssignOpenSystemTrial(t, org)
 	upsertHostedOnboardingProvider(t, db)
+	t.Run("billing blocks creation", func(t *testing.T) {
+		t.Setenv(billing.BillingEnabledEnv, "yes")
+		response, err := ListModelSources(ctx, deps, org.String())
+		require.NoError(t, err)
+		require.Empty(t, response.GetDefaultSource())
+		for _, source := range response.GetSources() {
+			if source.GetId() == "hosted" {
+				require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+				require.Contains(t, source.GetReason(), "/organization/billing")
+				return
+			}
+		}
+		t.Fatal("missing hosted model source")
+	})
+	support.AssignOpenSystemTrial(t, org)
 	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
 	connectCursorForTest(t, db, org, r.User, cursor.Model{ID: "grok", Default: true})
 	other := support.CreateUser(t, r, org)
@@ -67,6 +83,7 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	scoped := metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", r.User.String(), authentication.TokenScopesMetadataKey, `["factories:read"]`))
 	response, err = ListModelSources(scoped, deps, org.String())
 	require.NoError(t, err)
+	require.Empty(t, response.GetDefaultSource())
 	for _, source := range response.GetSources() {
 		if source.GetId() == "subscription" || source.GetId() == "cursor-subscription" {
 			require.Equal(t, "unknown", source.GetConnectionStatus())
@@ -75,6 +92,37 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 			require.Equal(t, "ineligible", source.GetWorkspaceCreation())
 		}
 	}
+}
+
+func TestListModelSourcesHidesProviderReadinessWithoutIntegrationRead(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	operator := support.CreateUser(t, r, org)
+	operatorContext := authentication.SetUserIdInMetadata(t.Context(), operator.ID.String())
+	deps := onboardingDeps(r)
+	support.SetHostedDefaultModel(t, "")
+	support.AssignOpenSystemTrial(t, org)
+	stubProviderModels(deps.Registry, "openai", []string{"gpt-5"})
+
+	before, err := ListModelSources(operatorContext, deps, org.String())
+	require.NoError(t, err)
+	createReadyOnboardingIntegration(t, org, "openai")
+	after, err := ListModelSources(operatorContext, deps, org.String())
+	require.NoError(t, err)
+	require.True(t, proto.Equal(before, after), "provider readiness changed the discovery response")
+
+	admin, err := ListModelSources(onboardingContext(r), deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, "openai", admin.GetDefaultSource())
+	for _, source := range after.GetSources() {
+		if source.GetId() == "openai" {
+			require.Equal(t, "unknown", source.GetConnectionStatus())
+			require.Equal(t, "ineligible", source.GetWorkspaceCreation())
+			require.Contains(t, source.GetReason(), "permission is required")
+			return
+		}
+	}
+	t.Fatal("missing OpenAI model source")
 }
 
 func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) {
