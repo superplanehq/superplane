@@ -939,6 +939,59 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 	require.ErrorContains(t, err, "Reopen it before you save")
 }
 
+func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AgentIntegrationID: &agentID}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
+	const source = `apiVersion: v2
+kind: Automation
+name: Review changes
+publish_review_check: true
+agent:
+  enable_reviewer: true
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Check
+    bash: git status --short
+`
+	created, err := service.Create(ctx, placement, r.User, source)
+	require.NoError(t, err)
+	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	exported, err := backend.ImportLegacy(ctx, db, legacy)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, exported, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	check := findIntakeNode(live.Nodes, "code-review-check")
+	require.NotNil(t, check)
+	require.Equal(t, "github.setPullRequestCheckRun", check.ComponentName())
+	require.Equal(t, "verify", check.Configuration["followStep"])
+	trigger := findIntakeNode(live.Nodes, customAutomationTriggerID)
+	require.NotNil(t, trigger)
+	require.Contains(t, trigger.Configuration["actions"], "ready_for_review")
+	agent := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, agent)
+	require.NotNil(t, agent.Concurrency)
+	require.Equal(t, 1, agent.Concurrency.EffectiveMax())
+	require.Contains(t, agent.Concurrency.Key, "pull_request")
+	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
+	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
+}
+
 func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

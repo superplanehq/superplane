@@ -161,7 +161,7 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 		}
 		requested, err := json.Marshal(requestedUsers)
 		require.NoError(h.t, err)
-		return mocks.GitHubResponse(200, fmt.Sprintf(`{"state":%q,"user":{"id":1,"login":"author"},"head":{"sha":%q},"requested_reviewers":%s}`, state, h.head, requested)), nil
+		return mocks.GitHubResponse(200, fmt.Sprintf(`{"state":%q,"user":{"id":1,"login":"author"},"head":{"sha":%q},"base":{"sha":"main-tip"},"requested_reviewers":%s}`, state, h.head, requested)), nil
 	}
 	return nil, fmt.Errorf("unexpected GitHub request: %s %s", request.Method, request.URL)
 }

@@ -195,6 +195,12 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	for _, scenario := range []struct {
 		name, summary, conclusion string
 	}{
+		{"clean review", "No verified defects", "success"},
+		{"review findings", "P1: 1", "failure"},
+		{"review missing", "incomplete", "failure"},
+		{"review base changed", "base changed", "failure"},
+		{"review unplaced", "inline", "failure"},
+		{"review superseded", "head changed", "failure"},
 		{"push", "pushed changes", "success"},
 		{"no changes", "No code changes were needed", "success"},
 		{"GitHub lookup outage", "No code changes were needed", "success"},
@@ -207,7 +213,11 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newPullRequestCheckFixture(t, "github.setPullRequestCheckRun")
-			f.checkContext = strings.ToLower(pulls.FeedbackCheckName)
+			context := pulls.FeedbackCheckName
+			if strings.Contains(scenario.name, "review") {
+				context = pulls.CodeReviewCheckName
+			}
+			f.checkContext = strings.ToLower(context)
 			f.http.checkPermission = "write"
 			if scenario.name == "missing permission" {
 				f.http.checkPermission = "read"
@@ -216,7 +226,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			f.ctx.Integration = f.integration
 			const runURL = "https://superplane.example/run"
 			f.ctx.Configuration = map[string]any{
-				"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+				"repository": "hello", "pullNumber": 42, "context": context,
 				"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
 			}
 			require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
@@ -232,7 +242,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 				require.Error(t, f.processDue())
 				f.attempt(f.root)
 				f.ctx.Configuration = map[string]any{
-					"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+					"repository": "hello", "pullNumber": 42, "context": context,
 					"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
 				}
 				require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
@@ -246,6 +256,23 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
+			case "clean review", "review findings", "review missing", "review superseded", "review base changed", "review unplaced":
+				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "unplaced": 0}
+				switch scenario.name {
+				case "review findings":
+					outcome["p1"] = 1
+				case "review base changed":
+					outcome["target"] = "old-tip"
+				case "review unplaced":
+					outcome["unplaced"] = 1
+				case "review missing":
+					delete(outcome, "p0")
+				case "review superseded":
+					f.http.head = "def"
+				}
+				require.NoError(t, stepCtx.ExecutionState.Emit("passed", "runnerClaudeCode.finished", []any{map[string]any{
+					"result": map[string]any{"codeReview": outcome},
+				}}))
 			case "removed while running":
 				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
 				require.NoError(t, err)

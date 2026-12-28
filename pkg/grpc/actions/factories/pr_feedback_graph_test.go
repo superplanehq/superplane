@@ -413,6 +413,7 @@ func Test__BuildPRFeedbackCanvas(t *testing.T) {
 						assert.Contains(t, prompt, prFeedbackCompletionInstructions)
 						if provider == models.ProviderGitHub {
 							assert.Contains(t, prompt, "Do not resolve GitHub review threads. The reviewer controls resolution.")
+							assert.Contains(t, prompt, "For a requested fix to a SuperPlane or RoboRev finding, finish silently after a successful push.")
 						}
 					})
 				}
