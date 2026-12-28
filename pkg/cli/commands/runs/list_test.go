@@ -66,7 +66,7 @@ func TestListRunsReturnsSummaryJSON(t *testing.T) {
 	require.Equal(t, "Finished", result[0]["state"])
 	require.Equal(t, "Passed", result[0]["result"])
 	require.Equal(t, float64(2), result[0]["executions"])
-	require.Contains(t, result[0]["createdAt"], " ago")
+	require.Equal(t, "2025-01-15T10:00:00Z", result[0]["createdAt"])
 
 	raw := stdout.String()
 	require.NotContains(t, raw, "large-payload")

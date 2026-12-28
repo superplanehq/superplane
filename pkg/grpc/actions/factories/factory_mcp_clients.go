@@ -74,13 +74,15 @@ func RevokeFactoryMCPClient(
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// Serialize revocation with password changes, consent, and exchanges.
-		_, err := models.LockMCPOAuthAccount(tx, &models.MCPOAuthRefreshToken{}, "id", clientID.String())
+		_, ownerOrgID, err := models.LockMCPOAuthOwner(tx, &models.MCPOAuthRefreshToken{}, "id", clientID.String())
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return models.ErrMCPOAuthRefreshNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if ownerOrgID != orgID {
+			return models.ErrMCPOAuthRefreshNotFound
 		}
 		locked, err := models.FindMCPOAuthRefreshTokenForFactory(tx, orgID, factory.ID, clientID)
 		if err != nil {

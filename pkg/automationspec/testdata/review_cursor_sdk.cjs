@@ -20,13 +20,13 @@ const sdk = {
       assert.deepEqual(local.settingSources, []);
       assert.equal(fs.existsSync(`${local.cwd}/.git`), false);
       return { model, async [Symbol.asyncDispose]() {}, async send(prompt) {
-        assert.match(prompt, /@@ -3 \+3 @@\n-old\n\+new/);
+        const locations = prompt.includes("@@ -3 +3 @@") ? [3, 12, 100] : [29];
         return { async *stream() {}, async wait() {
           return { status: "finished", model, usage: { inputTokens: 20 }, result: JSON.stringify({
-            schema_version: 4, verdict: "fail", findings: [{
-              kind: "defect", severity: "high", topic: "correctness", file: "service.go", start_line: 3,
-              problem: `Restore validation. ${credential}`, fix: "Restore the guard.",
-            }],
+            schema_version: 4, verdict: "fail", findings: locations.map(line => ({
+              kind: "defect", severity: "high", topic: "correctness", file: "service.go", start_line: line,
+              problem: `Restore validation at ${line}. ${credential}`, fix: "LOCAL: Restore the guard.",
+            })),
           }) };
         } };
       } };

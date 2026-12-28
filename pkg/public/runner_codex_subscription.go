@@ -126,7 +126,8 @@ func (s *Server) handleRunnerCodexSubscriptionCredentials(w http.ResponseWriter,
 		}
 		return
 	}
-	if err := s.recordCodexIssuedCredentials(operation, scope, runneraction.CodexBundleCredentials(bundle)); err != nil {
+	offer := bearerToken(r.Header.Get("Authorization"))
+	if err := s.recordCodexIssuedCredentials(operation, scope, runneraction.CodexBundleCredentials(bundle), offer); err != nil {
 		writeCodexRefreshFailure(w, err)
 		return
 	}
@@ -358,7 +359,7 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		writeCodexRefreshFailure(w, permanent)
 		return
 	}
-	if err := s.recordCodexIssuedCredentials(operation, issuedScope, []string{accessToken, idToken, secret}); err != nil {
+	if err := s.recordCodexIssuedCredentials(operation, issuedScope, []string{accessToken, idToken, secret}, ""); err != nil {
 		writeCodexRefreshFailure(w, err)
 		return
 	}
@@ -549,7 +550,10 @@ func writeCodexSubscriptionError(w http.ResponseWriter, err error) {
 }
 
 func codexSubscriptionErrorResponse(err error) (string, int) {
+	var busy *models.CodexConnectionBusyError
 	switch {
+	case errors.As(err, &busy):
+		return "Another task is using the ChatGPT subscription", http.StatusConflict
 	case errors.Is(err, models.ErrCodexConnectionNotFound):
 		return "ChatGPT subscription connection not found", http.StatusNotFound
 	case errors.Is(err, models.ErrCodexConnectionStale):

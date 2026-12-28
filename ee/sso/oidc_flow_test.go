@@ -121,6 +121,10 @@ func (f *fakeOIDC) claims() jwtLib.MapClaims {
 		}
 	}
 	for key, value := range f.extraClaims {
+		if value == nil {
+			delete(claims, key)
+			continue
+		}
 		claims[key] = value
 	}
 	return claims
@@ -153,6 +157,23 @@ func TestOIDCSignIn(t *testing.T) {
 		require.Equal(t, http.StatusFound, response.Code)
 		require.Contains(t, response.Header().Get("Location"), f.r.Organization.Slug)
 		require.NotEmpty(t, response.Result().Cookies())
+	})
+
+	t.Run("attributes blocked sign-ins only after verification", func(t *testing.T) {
+		db := database.DB(t.Context())
+		require.NoError(t, f.r.Account.Block(db, time.Now()))
+		t.Cleanup(func() { require.NoError(t, f.r.Account.Unblock(database.DB(f.ctx()))) })
+
+		fields := log.Fields{}
+		response := f.callback(t, conn, fake, callbackOptions{fields: fields})
+		require.Equal(t, "/login?auth_error=account_blocked", response.Header().Get("Location"))
+		require.Equal(t, f.r.Account.ID.String(), fields["attempted_account_id"])
+
+		fields = log.Fields{}
+		fake.nonce = "wrong-nonce"
+		response = f.callback(t, conn, fake, callbackOptions{keepNonce: true, fields: fields})
+		require.Equal(t, "/login?auth_error=sso_failed", response.Header().Get("Location"))
+		require.NotContains(t, fields, "attempted_account_id")
 	})
 
 	t.Run("keeps the return fragment", func(t *testing.T) {

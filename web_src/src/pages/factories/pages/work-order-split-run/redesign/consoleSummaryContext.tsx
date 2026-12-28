@@ -20,11 +20,13 @@ type OwnerProps = {
 
 /** Reference details at the bottom of the panel: owner, start, duration, and spend. */
 export function ConsoleSummaryContext({
+  labelControl,
   fixture,
   duration,
   spend,
   ...owner
 }: OwnerProps & {
+  labelControl?: ReactNode;
   fixture: SplitRunFixture;
   duration?: string;
   spend: { costUsd: string; tokensLabel: string };
@@ -40,6 +42,7 @@ export function ConsoleSummaryContext({
       <SummaryRow label="Owner" truncate={false}>
         <OwnerSummaryValue {...owner} />
       </SummaryRow>
+      {labelControl}
       <StartSummaryRow fixture={fixture} />
       {duration ? <SummaryRow label="Duration">{duration}</SummaryRow> : null}
       <SummaryRow label="Spend">

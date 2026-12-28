@@ -134,6 +134,13 @@ func UpdateFactoryAgentResource(
 		value := req.GetEnabled()
 		enabled = &value
 	}
+	if resource.Kind == models.FactoryAgentResourceKindMCPServer {
+		if err := updateMCPResource(ctx, deps, db, resource, req, name, enabled); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update agent resource")
+		}
+		return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil
+	}
+
 	var config *models.FactoryAgentResourceConfig
 	if resource.Kind == models.FactoryAgentResourceKindSkill {
 		if req.Markdown != nil {
@@ -165,25 +172,6 @@ func UpdateFactoryAgentResource(
 			}
 			config = &merged
 		}
-	} else if req.Url != nil || req.Auth != nil || len(req.GetHeaders()) > 0 || req.GetReplaceDisabledTools() {
-		merged := resource.Config.Data()
-		if req.Url != nil {
-			merged.URL = req.GetUrl()
-		}
-		if req.Auth != nil {
-			merged.Auth = protoAuthToModel(req.GetAuth())
-		}
-		if len(req.GetHeaders()) > 0 || (req.Auth != nil && req.GetAuth() == pb.FactoryAgentResource_AUTH_OAUTH) {
-			merged.Headers = protoHeadersToModel(req.GetHeaders())
-		}
-		if req.GetReplaceDisabledTools() {
-			merged.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
-			merged.ToolsDefaultApplied = true
-		}
-		if err := validateMCPURL(ctx, merged.URL); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to update agent resource")
-		}
-		config = &merged
 	}
 
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo && (config != nil || (enabled != nil && *enabled)) {
@@ -196,18 +184,57 @@ func UpdateFactoryAgentResource(
 		}
 	}
 
-	var revocation *oauthRevocation
-	if config != nil && resource.Config.Data().InvalidatesOAuth(*config) {
-		revocation = captureOAuthRevocation(ctx, deps, db, resource)
-	}
 	if err := resource.Update(db, name, enabled, config); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update agent resource")
 	}
-	revocation.run(ctx, deps)
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}
 	return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil
+}
+
+func updateMCPResource(ctx context.Context, deps IntakeDependencies, db *gorm.DB, resource *models.FactoryAgentResource,
+	req *pb.UpdateFactoryAgentResourceRequest, name *string, enabled *bool,
+) error {
+	if req.Url == nil && req.Auth == nil && len(req.GetHeaders()) == 0 && !req.GetReplaceDisabledTools() {
+		return resource.Update(db, name, enabled, nil)
+	}
+
+	var revocation *oauthRevocation
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+			return err
+		}
+		if err := resource.ReloadForConfigUpdate(tx); err != nil {
+			return err
+		}
+		current := resource.Config.Data()
+		next := current
+		if req.Url != nil {
+			next.URL = strings.TrimSpace(req.GetUrl())
+		}
+		if req.Auth != nil {
+			next.Auth = protoAuthToModel(req.GetAuth())
+		}
+		if len(req.GetHeaders()) > 0 || (req.Auth != nil && req.GetAuth() == pb.FactoryAgentResource_AUTH_OAUTH) {
+			next.Headers = protoHeadersToModel(req.GetHeaders())
+		}
+		if req.GetReplaceDisabledTools() {
+			next.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
+			next.ToolsDefaultApplied = true
+		}
+		if err := validateMCPURL(ctx, next.URL); err != nil {
+			return err
+		}
+		if current.InvalidatesOAuth(next) {
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+		}
+		return resource.Update(tx, name, enabled, &next)
+	})
+	if err == nil {
+		revocation.run(ctx, mcpHTTPClient(deps))
+	}
+	return err
 }
 
 // authorizeContextRepository rejects a GitHub context repository the caller
@@ -324,11 +351,22 @@ func DeleteFactoryAgentResource(
 	if err := requireAgentResourceKindFeature(orgID, resource.Kind); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation := captureOAuthRevocation(ctx, deps, db, resource)
-	if err := resource.Delete(db); err != nil {
+	var revocation *oauthRevocation
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if resource.Kind == models.FactoryAgentResourceKindMCPServer {
+			if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+				return err
+			}
+			if err := resource.ReloadForUpdate(tx); err != nil {
+				return err
+			}
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+		}
+		return resource.Delete(tx)
+	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation.run(ctx, deps)
+	revocation.run(ctx, mcpHTTPClient(deps))
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}

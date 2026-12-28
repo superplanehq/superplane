@@ -96,6 +96,11 @@ function agent(options, resumed) {
   assert.equal(env.DRAFT_PULL_REQUESTS, task ? "true" : undefined);
   assert.equal(env.UNRELATED_SECRET, undefined);
   assert.equal(env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY, undefined);
+  if (scenario === "planning") {
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY"]) {
+      assert.equal(env[name], process.env[name], name);
+    }
+  }
   if (task) {
     // SDK 1.5.3 rejects shell with local.fs and mounts an in-memory /tmp there.
     assert.equal(options.local.fs, undefined);
@@ -112,6 +117,10 @@ function agent(options, resumed) {
       assert.deepEqual(send.model, expected);
       assert.equal(send.mode, options.mode);
       assert.deepEqual(send.mcpServers, options.mcpServers);
+      if (planning && !failingPlan) {
+        const resultBeforeTurn = fs.readFileSync(process.env.SUPERPLANE_RESULT_FILE, "utf8");
+        assert.equal(resultBeforeTurn, scenario === "planning" ? "" : "{}");
+      }
       let stop;
       const canceled = new Promise((resolve) => { stop = resolve; });
       return {
@@ -278,6 +287,11 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
         SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
         SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
         BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",
+        ...(scenario === "planning" && {
+          HTTP_PROXY: "http://127.0.0.1:3128", HTTPS_PROXY: "http://127.0.0.1:3128", NO_PROXY: "localhost,127.0.0.1",
+          http_proxy: "http://127.0.0.1:3128", https_proxy: "http://127.0.0.1:3128", no_proxy: "localhost,127.0.0.1",
+          NODE_USE_ENV_PROXY: "1",
+        }),
         ...((failingPlan || ["planning", "rewind"].includes(scenario)) && {
           SUPERPLANE_PLANNING_SESSION_KIND: "work_order_analysis", SUPERPLANE_PLANNING_SESSION_ID: "session",
           SUPERPLANE_ANALYSIS_REWIND: scenario === "rewind" ? "yes" : "",
@@ -427,9 +441,14 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   }});
 
   reset();
+  // Both paths must keep referring to the same result file, as with a bind mount.
+  const hostResultFile = path.join(root, "host-result.json");
+  fs.writeFileSync(resultFile, "");
+  fs.linkSync(resultFile, hostResultFile);
   for (const scenario of ["planning", "rewind"]) {
     const {exit, result, stdout} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
     assert.equal(exit, 0, JSON.stringify(result));
+    assert.deepEqual(JSON.parse(fs.readFileSync(hostResultFile, "utf8")), result);
     const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
     const file = path.join(checkout, "published");

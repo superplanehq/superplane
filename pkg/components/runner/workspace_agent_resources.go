@@ -1028,7 +1028,8 @@ func assembleWorkspaceMCPServer(
 ) (workspaceMCPServer, bool) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	config := resource.Config.Data()
-	if strings.TrimSpace(config.URL) == "" || resource.Name == models.ReservedFactoryAgentResourceName {
+	endpoint := strings.TrimSpace(config.URL)
+	if endpoint == "" || resource.Name == models.ReservedFactoryAgentResourceName {
 		return workspaceMCPServer{}, false
 	}
 	if !config.ToolsDefaultApplied {
@@ -1076,7 +1077,7 @@ func assembleWorkspaceMCPServer(
 
 	return workspaceMCPServer{
 		Name:          resource.Name,
-		URL:           config.URL,
+		URL:           endpoint,
 		Headers:       headers,
 		DisabledTools: effectiveMCPDisabledTools(config.DisabledTools, enabledOverride, automationDisabledTools),
 	}, true

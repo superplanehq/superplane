@@ -7,11 +7,13 @@ import (
 	"maps"
 
 	"github.com/google/uuid"
+	"github.com/mitchellh/mapstructure"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -75,6 +77,11 @@ func UpdateIntegration(
 	}
 
 	existingConfig := instance.Configuration.Data()
+	if instance.AppName == "jira" {
+		if err := validateJiraOAuthAppUpdate(instance, configuration); err != nil {
+			return nil, err
+		}
+	}
 	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
 	if err != nil {
 		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
@@ -98,9 +105,12 @@ func UpdateIntegration(
 	previousAction := instance.BrowserAction
 	previousDescription := instance.StateDescription
 	instance.StateDescription = ""
+	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
+		Context:         ctx,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            registry.HTTPContext().ForRequest(ctx),
+		HTTP:            network.ForRequest(ctx),
+		DialTCP:         network.DialTCP,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         baseURL,
 		WebhooksBaseURL: webhooksBaseURL,
@@ -136,4 +146,27 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func validateJiraOAuthAppUpdate(instance *models.Integration, configuration map[string]any) error {
+	clientID, changed := configuration["clientId"]
+	if !changed {
+		return nil
+	}
+	var metadata jira.Metadata
+	if err := mapstructure.Decode(instance.Metadata.Data(), &metadata); err != nil {
+		return grpcerrors.Internal(err, "failed to read Jira connection metadata")
+	}
+	if metadata.CloudID == "" && metadata.WebhookID == nil {
+		return nil
+	}
+
+	// A webhook belongs to its original OAuth app. A new integration gets
+	// its own grant and webhook registration without interrupting this one.
+	existingID, _ := instance.Configuration.Data()["clientId"].(string)
+	requestedID, valid := clientID.(string)
+	if (valid || clientID == nil) && requestedID == existingID {
+		return nil
+	}
+	return grpcerrors.FailedPrecondition(nil, "Connect a new Jira integration to use a different OAuth app. Move your Jira triggers to the new integration.")
 }

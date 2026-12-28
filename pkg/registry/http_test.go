@@ -225,6 +225,85 @@ func Test__HTTPContext__Do__RedirectLimit(t *testing.T) {
 	assert.GreaterOrEqual(t, hits.Load(), int32(10))
 }
 
+func TestHTTPContextSameOriginRedirectsForBearerPOST(t *testing.T) {
+	const origin = "https://service.example"
+	for _, test := range []struct {
+		name, destination string
+		wantStatus        int
+	}{
+		{"same origin", origin + "/final", http.StatusOK},
+		{"subdomain", "https://sub.service.example/final", http.StatusTemporaryRedirect},
+		{"other origin", "https://other.example/final", http.StatusTemporaryRedirect},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			httpCtx, err := NewHTTPContext(HTTPOptions{})
+			require.NoError(t, err)
+			var paths []string
+			httpCtx.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, "service.example", req.URL.Host)
+				require.Equal(t, http.MethodPost, req.Method)
+				require.Equal(t, "Bearer dummy-token", req.Header.Get("Authorization"))
+				paths = append(paths, req.URL.Path)
+				response := &http.Response{StatusCode: http.StatusTemporaryRedirect, Body: http.NoBody}
+				switch req.URL.Path {
+				case "/mcp":
+					response.Header = http.Header{"Location": {"/intermediate"}}
+				case "/intermediate":
+					response.Header = http.Header{"Location": {test.destination}}
+				case "/final":
+					response.StatusCode = http.StatusOK
+				default:
+					t.Fatalf("unexpected redirect path: %s", req.URL.Path)
+				}
+				return response, nil
+			})
+
+			ctx := core.WithSameOriginRedirects(t.Context())
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/mcp", strings.NewReader("{}"))
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer dummy-token")
+			resp, err := httpCtx.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, test.wantStatus, resp.StatusCode)
+			wantPaths := []string{"/mcp", "/intermediate"}
+			if test.wantStatus == http.StatusOK {
+				wantPaths = append(wantPaths, "/final")
+			}
+			assert.Equal(t, wantPaths, paths)
+		})
+	}
+}
+
+func TestHTTPContextChecksEachRedirectBeforeSending(t *testing.T) {
+	httpContext, err := NewHTTPContext(HTTPOptions{})
+	require.NoError(t, err)
+	httpContext.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var location string
+		switch req.URL.Path {
+		case "/mcp":
+			location = "/mcp/"
+		case "/mcp/":
+			location = "/other"
+		default:
+			t.Fatalf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Body: http.NoBody, Header: http.Header{"Location": {location}}}, nil
+	})
+	ctx := core.WithRedirectCheck(t.Context(), func(req *http.Request, _ []*http.Request) error {
+		if req.URL.Path != "/mcp/" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://service.example/mcp", strings.NewReader("{}"))
+	require.NoError(t, err)
+	resp, err := httpContext.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "/other", resp.Header.Get("Location"))
+}
+
 func Test__HTTPContext__Do__KeepsAuthorizationOnOriginalOrigin(t *testing.T) {
 	const originalURL = "https://service.example:8443/graphql"
 	const authorization = "Bearer dummy-token"

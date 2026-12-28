@@ -52,7 +52,7 @@ func ListFactoryAgentResourceTools(
 		return nil, factoryErrorToStatus(err, "failed to list MCP tools")
 	}
 	listed := resource.Config.Data()
-	tools, err := mcp.ListTools(ctx, mcpHTTPClient(deps), listed.URL, headers)
+	tools, err := listMCPTools(ctx, deps, resource, headers)
 	if err != nil {
 		return nil, factoryErrorToStatus(errors.Join(errListMCPTools, err), "failed to list MCP tools")
 	}
@@ -89,7 +89,7 @@ func applyDefaultMCPWriteTools(
 		return
 	}
 	listed := resource.Config.Data()
-	tools, err := mcp.ListTools(ctx, mcpHTTPClient(deps), listed.URL, headers)
+	tools, err := listMCPTools(ctx, deps, resource, headers)
 	if err != nil {
 		return
 	}
@@ -173,6 +173,16 @@ func mcpHTTPClient(deps IntakeDependencies) mcp.HTTPDoer {
 		return mcp.DoerFromCore(nil)
 	}
 	return mcp.DoerFromCore(deps.Registry.HTTPContext())
+}
+
+func listMCPTools(ctx context.Context, deps IntakeDependencies, resource *models.FactoryAgentResource, headers map[string]string) ([]mcp.Tool, error) {
+	config := resource.Config.Data()
+	endpoint := strings.TrimSpace(config.URL)
+	client := mcpHTTPClient(deps)
+	if config.MCPAuth() == models.FactoryAgentResourceAuthOAuth {
+		return mcp.ListOAuthTools(ctx, client, endpoint, resource.OAuthMetadata.Data().Resource, headers)
+	}
+	return mcp.ListTools(ctx, client, endpoint, headers)
 }
 
 func mcpHeadersForResource(

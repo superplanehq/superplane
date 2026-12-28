@@ -1,7 +1,11 @@
 package workers
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -180,6 +184,127 @@ func TestPullRequestCheckRunCompletesSameRun(t *testing.T) {
 			require.NoError(t, f.applyCheckRun("pending", "abc"))
 			require.NoError(t, f.refresh())
 			require.Len(t, f.http.checkWrites, writes, "delayed start cannot reopen a final check")
+		})
+	}
+}
+
+func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	for _, scenario := range []struct {
+		name, summary, conclusion string
+	}{
+		{"push", "pushed changes", "success"},
+		{"no changes", "No code changes were needed", "success"},
+		{"GitHub lookup outage", "No code changes were needed", "success"},
+		{"checkout failed", "could not complete", "neutral"},
+		{"time limit", "timed out", "neutral"},
+		{"cancelled", "cancelled", "neutral"},
+		{"unrelated push", "head changed", "neutral"},
+		{"missing permission", "", ""},
+		{"removed while running", "canvas or check was removed", "neutral"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newPullRequestCheckFixture(t, "github.setPullRequestCheckRun")
+			f.checkContext = strings.ToLower(pulls.FeedbackCheckName)
+			f.http.checkPermission = "write"
+			if scenario.name == "missing permission" {
+				f.http.checkPermission = "read"
+			}
+			f.integration.IntegrationContext = mocks.IntegrationContextForLegacySetupFlow(privateKey)
+			f.ctx.Integration = f.integration
+			const runURL = "https://superplane.example/run"
+			f.ctx.Configuration = map[string]any{
+				"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+				"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
+			}
+			require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+			var start models.CanvasEvent
+			require.NoError(t, f.db.First(&start, "execution_id = ? AND channel = ?", f.ctx.ID, "default").Error)
+			if scenario.name == "missing permission" {
+				require.Contains(t, start.Data.Data().(map[string]any)["data"].(map[string]any)["message"], "Checks write")
+				require.Empty(t, pendingActionRequests(t, f.installation.ID, pulls.ReviewCheckHook))
+				return
+			}
+			if scenario.name == "push" {
+				f.http.loseCheckResponse = true
+				require.Error(t, f.processDue())
+				f.attempt(f.root)
+				f.ctx.Configuration = map[string]any{
+					"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+					"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
+				}
+				require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+			}
+			require.NoError(t, f.processDue())
+			require.Len(t, f.http.checkRuns, 1)
+			started := f.http.checkRuns[0]
+			require.Equal(t, "in_progress", started.GetStatus())
+			require.Equal(t, "abc", started.GetHeadSHA())
+
+			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
+			stepCtx := f.executionContext(step, &f.nodes[1])
+			switch scenario.name {
+			case "removed while running":
+				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
+				require.NoError(t, err)
+			case "cancelled":
+				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
+			case "checkout failed", "time limit":
+				message := "checkout failed"
+				if scenario.name == "time limit" {
+					message = "execution timed out"
+				}
+				require.NoError(t, stepCtx.ExecutionState.Emit("failed", "runnerClaudeCode.finished", []any{map[string]any{"error": message}}))
+			default:
+				head := "abc"
+				if scenario.name != "no changes" && scenario.name != "GitHub lookup outage" {
+					f.http.head = "new-head"
+					require.NoError(t, f.processDue())
+					require.Equal(t, "completed", f.http.checkRuns[0].GetStatus())
+					if scenario.name == "push" {
+						head = f.http.head
+					}
+				}
+				require.NoError(t, stepCtx.ExecutionState.Emit("passed", "runnerClaudeCode.finished", []any{map[string]any{
+					"result": map[string]any{"feedbackStart": "abc", "feedbackHead": head},
+				}}))
+			}
+			if scenario.name == "GitHub lookup outage" {
+				f.http.failPR = true
+				writes := len(f.http.checkWrites)
+				// Outlast the integration worker's normal ten-attempt retry limit.
+				for range 11 {
+					require.NoError(t, f.processDue())
+					require.NotNil(t, f.record().WakeAt)
+					require.True(t, f.record().WakeAt.After(time.Now().Add(10*time.Second)))
+				}
+				require.Len(t, f.http.checkWrites, writes)
+				f.http.failPR = false
+			}
+			require.NoError(t, f.processDue())
+			require.Len(t, f.http.checkRuns, 1)
+			finished := f.http.checkRuns[0]
+			require.Equal(t, started.GetID(), finished.GetID())
+			require.Equal(t, "completed", finished.GetStatus())
+			require.Equal(t, "abc", finished.GetHeadSHA())
+			require.Equal(t, scenario.conclusion, finished.GetConclusion())
+			require.Equal(t, runURL, finished.GetDetailsURL())
+			require.Contains(t, finished.GetOutput().GetSummary(), scenario.summary)
+			require.Nil(t, f.record().WakeAt)
+			if scenario.name == "push" || scenario.name == "checkout failed" {
+				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
+				require.NoError(t, err)
+				require.NoError(t, f.processDue())
+				require.Len(t, f.http.checkRuns, 1)
+				preserved := f.http.checkRuns[0]
+				require.Equal(t, finished.GetID(), preserved.GetID())
+				require.Equal(t, "abc", preserved.GetHeadSHA())
+				require.Equal(t, scenario.conclusion, preserved.GetConclusion())
+				require.Contains(t, preserved.GetOutput().GetSummary(), scenario.summary)
+				require.Nil(t, f.record().WakeAt)
+			}
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -66,13 +67,16 @@ func (c *failedTaskDeliveryConnection) Write(frame []byte) (int, error) {
 }
 
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "queued subscription", "legacy queued subscription", "Codex sign-in", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
+	for _, scenario := range []string{"complete", "cancel", "queued subscription", "legacy queued subscription", "Codex sign-in", "managed Codex Implement", "managed Codex Implement restore failure", "managed legacy Implement", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
 		t.Run(scenario, func(t *testing.T) {
 			cancelOnHeartbeat := scenario == "cancel" || scenario == "managed early cancellation"
 			managed := strings.HasPrefix(scenario, "managed")
 			claudeSignIn := strings.HasPrefix(scenario, "Claude sign-in")
 			codexSignIn := scenario == "Codex sign-in"
-			codexReceipt := scenario == "queued subscription"
+			restoreFailed := scenario == "managed Codex Implement restore failure"
+			implement := scenario == "managed Codex Implement" || restoreFailed
+			legacy := scenario == "managed legacy Implement"
+			codexReceipt := scenario == "queued subscription" || implement || legacy
 			upgradeRequired := strings.HasSuffix(scenario, "runner upgrade required")
 			resource := support.Setup(t)
 			signer := jwt.NewSigner("registration-secret")
@@ -93,12 +97,25 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				subscription, err = models.CreateCodexConnection(db, resource.Organization.ID, resource.User, time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				require.NoError(t, db.Model(subscription).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
-				subscription, err = models.ReserveFactoryCodexConnection(db, resource.Organization.ID, factory.ID, support.CreateCodexOwnedRun(t, db, subscription, taskID), taskID, time.Now().Add(-time.Hour), resource.Encryptor)
+				runID := support.CreateCodexOwnedRun(t, db, subscription, taskID)
+				run, err := models.FindUnscopedCanvasRun(db, runID)
+				require.NoError(t, err)
+				if legacy || implement {
+					version, err := models.FindCanvasVersionInTransaction(db, run.WorkflowID, run.VersionID)
+					require.NoError(t, err)
+					version.Nodes[0].Metadata = models.FactoryAppTemplateMetadata("line-implementation", 1)
+					require.NoError(t, db.Model(version).Update("nodes", version.Nodes).Error)
+				}
+				subscription, err = models.ReserveFactoryCodexConnection(db, resource.Organization.ID, factory.ID, runID, taskID, time.Now().Add(-time.Hour), resource.Encryptor)
 				require.NoError(t, err)
 				expired, err := signer.GenerateWithClaims(-time.Minute, map[string]string{"purpose": runneraction.CodexSubscriptionTokenPurpose})
 				require.NoError(t, err)
 				document["environment"] = []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: expired}}
 				document["execution_timeout_seconds"] = 30
+				if implement {
+					document["authorization"] = runneraction.RunnerScope{RunnerTaskID: taskID, OrganizationID: resource.Organization.ID, FactoryID: factory.ID, CanvasID: run.WorkflowID, CanvasRunID: runID, NodeID: "agent", NodeExecutionID: uuid.New(), WorkOrderID: uuid.New(), Flow: runneraction.RunnerFlowTask, Scopes: []runneraction.RunnerToolScope{runneraction.ScopePullRequestsWrite}}
+					document["codex_implement"] = runneraction.CodexImplementCoverage{Version: 1, Scope: runneraction.CodexSubscriptionScope{TaskID: taskID, OrganizationID: resource.Organization.ID, FactoryID: factory.ID, ConnectionID: subscription.ID, Generation: subscription.ReservationGeneration}, Offers: []string{"previous-offer"}}
+				}
 			}
 			if codexSignIn {
 				login, err := models.CreateCodexConnection(db, resource.Organization.ID, resource.User, time.Now())
@@ -110,7 +127,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				document["environment"] = []runneraction.TaskEnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: token}}
 			}
-			if scenario == "runner upgrade required" || managed {
+			if scenario == "runner upgrade required" || (managed && !implement) {
 				document["authorization"] = map[string]any{"RunnerTaskID": taskID.String()}
 			}
 			if claudeSignIn {
@@ -199,7 +216,10 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				hello.Capabilities = []string{api.RunnerTaskReceiptCapability}
 			}
 			if codexReceipt || codexSignIn {
-				hello.Capabilities = []string{api.RunnerTaskReceiptCapability, api.RunnerWholeLogLinesCapability}
+				if !managed {
+					hello.Capabilities = append(hello.Capabilities, api.RunnerTaskReceiptCapability)
+				}
+				hello.Capabilities = append(hello.Capabilities, api.RunnerWholeLogLinesCapability)
 			}
 			require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
 			require.NoError(t, socket.WriteJSON(hello))
@@ -246,6 +266,9 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, models.RunnerTaskStateRunning, stored.State)
 			}
+			result := json.RawMessage(`{"value":"ok"}`)
+			const reconnect = "SuperPlane could not refresh your ChatGPT connection. Reconnect ChatGPT to continue."
+			failure := ""
 			if subscription != nil {
 				var received struct {
 					Environment []runneraction.TaskEnvironmentVariable `json:"environment"`
@@ -256,6 +279,25 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, task.ID, scope.TaskID)
 				assert.Equal(t, subscription.ID, scope.ConnectionID)
+				if restoreFailed {
+					failure = reconnect + " " + received.Environment[0].Value
+					result, err = json.Marshal(map[string]string{"error": failure, "detail": "previous-offer"})
+					require.NoError(t, err)
+				} else if implement {
+					require.NotContains(t, string(delivered.Task), "codex_implement")
+					require.NotContains(t, string(delivered.Task), "previous-offer")
+					current, err := models.FindRunnerTask(db, task.ID)
+					require.NoError(t, err)
+					var saved runneraction.StoredRunnerTaskPayload
+					require.NoError(t, json.Unmarshal(current.PayloadCiphertext, &saved))
+					require.NoError(t, saved.CodexImplement.RecordCredentials([]string{"initial-credential", "identity-credential", "lease-secret"}, received.Environment[0].Value))
+					require.NoError(t, saved.CodexImplement.RecordCredentials([]string{"rotated-credential"}, ""))
+					encoded, err := json.Marshal(saved)
+					require.NoError(t, err)
+					require.NoError(t, current.UpdateRunningPayload(db, encoded))
+					result, err = json.Marshal(map[string]string{"value": "ok previous-offer " + received.Environment[0].Value + " initial-credential rotated-credential"})
+					require.NoError(t, err)
+				}
 				claims, err := signer.ValidateAndGetClaims(received.Environment[0].Value)
 				require.NoError(t, err)
 				assert.GreaterOrEqual(t, int64(claims["exp"].(float64)), time.Now().Add(29*time.Second).Unix())
@@ -291,7 +333,12 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 
 			requestID := uuid.New()
 			exitCode := int32(0)
-			failure := ""
+			if restoreFailed {
+				exitCode = 1
+			}
+			if legacy {
+				failure = "untracked-credential"
+			}
 			if scenario == "managed early failure" {
 				exitCode = 1
 				failure = "credentials unavailable"
@@ -303,7 +350,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				ExitCode:  exitCode,
 				Error:     failure,
 				Canceled:  cancelOnHeartbeat,
-				Result:    json.RawMessage(`{"value":"ok"}`),
+				Result:    result,
 			}))
 
 			var ack ackMessage
@@ -317,7 +364,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			reloadedTask, err := models.FindRunnerTask(db, task.ID)
 			require.NoError(t, err)
 			expectedState := models.RunnerTaskStateSucceeded
-			if scenario == "managed early failure" {
+			if scenario == "managed early failure" || legacy || restoreFailed {
 				expectedState = models.RunnerTaskStateFailed
 			}
 			if cancelOnHeartbeat {
@@ -327,7 +374,19 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 			if codexSignIn {
 				assert.True(t, reloadedTask.HasUnclassifiedLogs(), "sign-in can obtain credentials outside the proxy")
 			}
-			assert.JSONEq(t, `{"value":"ok"}`, string(reloadedTask.Result))
+			if restoreFailed {
+				assert.JSONEq(t, `{"error":"`+reconnect+` [REDACTED]","detail":"[REDACTED]"}`, string(reloadedTask.Result))
+				require.NotNil(t, reloadedTask.ErrorMessage)
+				assert.Equal(t, reconnect+" [REDACTED]", *reloadedTask.ErrorMessage)
+			} else if implement {
+				assert.JSONEq(t, `{"value":"ok [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, string(reloadedTask.Result))
+			} else if legacy {
+				assert.Empty(t, reloadedTask.Result)
+				require.NotNil(t, reloadedTask.ErrorMessage)
+				assert.NotContains(t, *reloadedTask.ErrorMessage, "untracked-credential")
+			} else {
+				assert.JSONEq(t, `{"value":"ok"}`, string(reloadedTask.Result))
+			}
 			lifecycle, err := reloadedTask.FindLifecycle(db)
 			require.NoError(t, err)
 			assert.Equal(t, runnerlogs.StoreFS, lifecycle.ActiveStore)
@@ -784,35 +843,104 @@ func TestCompleteRunnerTaskDoesNotWaitForSlowExecutionRequest(t *testing.T) {
 }
 
 func TestCompleteRunnerTaskRedactsCredentialsBeforeDownstreamPublication(t *testing.T) {
-	resource := support.Setup(t)
-	db := database.DB(t.Context())
-	runner, task, fleet, socketID := createRunningRunnerTask(t, resource)
-	payload, err := json.Marshal(api.TaskPayload{
-		ID: task.ID.String(), Authorization: json.RawMessage(`{"flow":"task"}`),
-		Environment: []api.EnvironmentVariable{
-			{Name: "DESIGN_ACCESS", Value: "fixture-opaque-credential"},
-			{Name: "SUPERPLANE_SECRET_ENV_NAMES", Value: `["DESIGN_ACCESS"]`},
+	const secret = "fixture-opaque-credential"
+	secretEnvironment := []api.EnvironmentVariable{
+		{Name: "DESIGN_ACCESS", Value: secret},
+		{Name: runneraction.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
+	}
+	for _, tc := range []struct {
+		name          string
+		authorization json.RawMessage
+		environment   []api.EnvironmentVariable
+		comment       string
+		errorMessage  string
+		wantComment   string
+		wantError     string
+	}{
+		{
+			name:          "with tool authorization",
+			authorization: json.RawMessage(`{"flow":"task"}`),
+			environment:   secretEnvironment,
+			comment:       `Ready: fixture-opaque-\u0063redential`,
+			wantComment:   "Ready: [REDACTED]",
 		},
-	})
-	require.NoError(t, err)
-	ciphertext, err := resource.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
-	require.NoError(t, err)
-	require.NoError(t, db.Model(task).Update("payload_ciphertext", ciphertext).Error)
-	server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, nil)
-	require.NoError(t, err)
-	completion := completeMessage{
-		RequestID: uuid.NewString(), TaskID: task.ID.String(),
-		Result: json.RawMessage(`{"comment":"Ready: fixture-opaque-\u0063redential"}`),
+		{
+			name:         "Run Bash with a secret and no tool authorization",
+			environment:  secretEnvironment,
+			comment:      "Ready: " + secret,
+			errorMessage: "Step failed: " + secret,
+			wantComment:  "Ready: [REDACTED]",
+			wantError:    "Step failed: [REDACTED]",
+		},
+		{
+			name:         "Run Bash without credentials",
+			comment:      "Ready: report saved",
+			errorMessage: "Step failed: report incomplete",
+			wantComment:  "Ready: report saved",
+			wantError:    "Step failed: report incomplete",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := support.Setup(t)
+			db := database.DB(t.Context())
+			runner, task, fleet, socketID := createRunningRunnerTask(t, resource)
+			execution, request := createRunnerTaskPoll(t, resource, task)
+			payload, err := json.Marshal(api.TaskPayload{
+				ID:            task.ID.String(),
+				RunMode:       runneraction.RunModeBash,
+				Authorization: tc.authorization,
+				Environment:   tc.environment,
+			})
+			require.NoError(t, err)
+			ciphertext, err := resource.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
+			require.NoError(t, err)
+			require.NoError(t, db.Model(task).Update("payload_ciphertext", ciphertext).Error)
+			executor := workers.NewNodeRequestExecutor(resource.Encryptor, resource.Registry, "", resource.AuthService)
+			server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, executor)
+			require.NoError(t, err)
+
+			const resultJSON = `{"comment":"%s","items":[true,2,null],"label":"unchanged"}`
+			completion := completeMessage{
+				RequestID: uuid.NewString(), TaskID: task.ID.String(),
+				Result: json.RawMessage(fmt.Sprintf(resultJSON, tc.comment)),
+				Error:  tc.errorMessage,
+			}
+			for range 2 {
+				require.NoError(t, server.completeRunnerTask(t.Context(), runner, socketID, completion, fleet.Slug, fleet.ScopeType))
+			}
+			wantResult := fmt.Sprintf(resultJSON, tc.wantComment)
+			stored, err := models.FindRunnerTask(db, task.ID)
+			require.NoError(t, err)
+			assert.JSONEq(t, wantResult, string(stored.Result))
+			if tc.wantError != "" && assert.NotNil(t, stored.ErrorMessage) {
+				assert.Equal(t, tc.wantError, *stored.ErrorMessage)
+			}
+			assert.Empty(t, stored.PayloadCiphertext)
+			if len(tc.authorization) > 0 {
+				assert.True(t, stored.HasUnclassifiedLogs())
+				assertRetainedLogRedaction(t, stored, resource.Encryptor, secret)
+			}
+
+			require.Eventually(t, func() bool {
+				updated, err := models.FindCanvasNodeRequest(db, request.ID)
+				return err == nil && updated.State == models.NodeExecutionRequestStateCompleted
+			}, 5*time.Second, 10*time.Millisecond)
+			events, err := models.FindCanvasEventsForExecutions(db, []string{execution.ID.String()})
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			eventJSON, err := events[0].Data.MarshalJSON()
+			require.NoError(t, err)
+			var event struct {
+				Data struct {
+					Result json.RawMessage
+					Error  string
+				}
+			}
+			require.NoError(t, json.Unmarshal(eventJSON, &event))
+			assert.JSONEq(t, wantResult, string(event.Data.Result))
+			assert.Equal(t, tc.wantError, event.Data.Error)
+		})
 	}
-	for range 2 {
-		require.NoError(t, server.completeRunnerTask(t.Context(), runner, socketID, completion, fleet.Slug, fleet.ScopeType))
-	}
-	stored, err := models.FindRunnerTask(db, task.ID)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"comment":"Ready: [REDACTED]"}`, string(stored.Result))
-	assert.Empty(t, stored.PayloadCiphertext)
-	assert.True(t, stored.HasUnclassifiedLogs())
-	assertRetainedLogRedaction(t, stored, resource.Encryptor, "fixture-opaque-credential")
 }
 
 func createRunningRunnerTask(t *testing.T, resource *support.ResourceRegistry) (*models.Runner, *models.RunnerTask, *models.RunnerFleet, uuid.UUID) {

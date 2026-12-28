@@ -96,7 +96,11 @@ function scopedMCP(taskTools) {
   // The SDK cannot filter tools on external servers. Only mount our server,
   // which checks the task token's restricted grants for discovery and calls.
   if (!process.env.SUPERPLANE_RUNNER_TOKEN_FILE) return {};
-  const names = ["PATH", "SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN_FILE", "SUPERPLANE_TASK_DIR", "SUPERPLANE_TASK_ID"];
+  const names = [
+    "PATH", "SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN_FILE", "SUPERPLANE_TASK_DIR", "SUPERPLANE_TASK_ID",
+    // The SDK does not inherit these settings when it starts a stdio MCP server.
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY",
+  ];
   // open_pull_request runs Git in the checkout. It needs the same credential
   // helpers, commit identity and draft policy as the trusted shell steps.
   if (taskTools) names.push(
@@ -143,7 +147,7 @@ function preparePrompt(promptPath, planning, fresh, taskTools) {
   if (instructions && !prompt.includes(instructions)) prompt += "\n\n" + instructions;
   prompt = protocol.withAnalysisContinuation(taskDir, fresh ? 0 : 1, prompt);
   // SDK 1.5.3 restricts systemPrompt to specially enabled accounts.
-  return protocol.analysisProtocol(process.env) + "\n\n" + prompt;
+  return protocol.analysisProtocol() + "\n\n" + prompt;
 }
 
 function cursorFailure(error) {
@@ -296,12 +300,13 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   }
 
   async function execute() {
-    if (planning && resultFile) fs.rmSync(resultFile, { force: true });
     state = readMeasurements();
     const cwd = checkoutDirectory();
     const countFile = path.join(taskDir, "prompt_count");
     const sessionFile = path.join(taskDir, "cursor_session");
     const turn = Number(fs.readFileSync(countFile, "utf8")) + 1;
+    // Clear the previous turn's output without removing the EC2 bind mount.
+    if (planning && turn > 1 && resultFile) fs.writeFileSync(resultFile, "{}");
     redactionEnv = { ...process.env, SUPERPLANE_CURSOR_PROXY_TOKEN: proxy?.credential };
     activity = createActivityStream({ provider: "cursor", turn, env: redactionEnv });
     activity.start();

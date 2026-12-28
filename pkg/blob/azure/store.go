@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
@@ -107,6 +109,8 @@ func (s *Store) download(
 	key string,
 	httpRange azblob.HTTPRange,
 ) (io.ReadCloser, error) {
+	// An explicit Accept-Encoding stops the Go transport from decompressing the blob.
+	ctx = policy.WithHTTPHeader(ctx, http.Header{"Accept-Encoding": []string{"gzip"}})
 	response, err := s.client.DownloadStream(ctx, s.container, key, &azblob.DownloadStreamOptions{
 		Range: httpRange,
 	})

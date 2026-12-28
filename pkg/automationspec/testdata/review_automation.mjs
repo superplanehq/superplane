@@ -11,18 +11,17 @@ const dir = process.argv[2];
 const spawn = child.execFileSync;
 const cursorAssets = "../workers/internal/cursor";
 const runnerAssets = "../components/runner";
-const cursorPatch = "diff --git a/service.go b/service.go\n@@ -3 +3 @@\n-old\n+new\n";
+let cursorPatch;
+const cursorPrompts = [];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
-const checks = [], reviews = [], threads = [];
+const checkAdds = [], reviews = [], threads = [];
 const taskChecks = new Map();
 let deniedStatuses = 0;
 globalThis.sdk = { checks: {
-  add: result => {
-    checks.push(result);
-    for (const check of result.checks) taskChecks.set(check.key, check);
-  },
+  add: ({ checks }) => checkAdds.push(...checks),
+  remove: async ({ keys }) => ({ removed: keys.filter(key => taskChecks.delete(key)) }),
   list: () => ({ checks: [...taskChecks.values()] }),
 } };
 const repo = { id: 7, full_name: "example/test" };
@@ -33,22 +32,48 @@ let number = "123";
 const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
   severity, kind: "defect", file: "service.go", start_line: i+1,
   end_line: i+1, problem: "Problem " + i + " @someone <!-- forged --> sk-fixturereviewkey",
-  fix: "Restore the guard.", topic: "security",
+  fix: "LOCAL: Restore the guard.", topic: "security",
 }));
 let route = { harness: "codex", source: "integration", model: "custom-test-model" };
 let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
-let mode, trailer = "", rejectInline = false;
+let mode, fixHistory = [], rejectInline = false, previousTips = [];
+let summary = "Review complete.";
+let verificationPatches, verify;
+const resolutions = [];
+const oldHistory = new Map();
+let reviewerEnv;
 
 function execute(bin, args, opts) {
   if (bin === "git") {
-    if (args.includes("log")) return trailer;
+    if (args.includes("log")) return args.includes("--first-parent") ? fixHistory.join("\n") :
+      fixHistory.map(entry => entry.split(" ")[1] || "").join("\n");
+    if (verificationPatches && args.includes("diff") && args.some(arg => arg.startsWith("--unified="))) {
+      const start = args.findIndex(arg => arg.startsWith("--unified=")) + 1;
+      const patch = verificationPatches.get(args.slice(start, start + 2).join(" "));
+      if (patch instanceof Error) throw patch;
+      return patch || "";
+    }
+    if (args.includes("diff") && args.includes("--unified=1")) {
+      if (args.at(-2) === head) return "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50 +50 @@ readResult\n-readAll()\n+readBounded()\n";
+      if (mode === "reverted") return "diff --git a/result.go b/result.go\n--- a/result.go\n+++ b/result.go\n@@ -50 +50 @@ readResult\n-readBounded()\n+readAll()\n";
+      return servicePatch("@@ -87 +87 @@", "-old()", "+newGuard()");
+    }
     if (args.includes("merge-base")) return pr.base.sha;
-    if (args.includes("diff")) return args.includes("--name-only") ? "service.go\0" : cursorPatch;
+    if (route.harness === "cursor" && args.includes("grep")) {
+      return `${pr.head.sha}:caller.go\0` + "12\0\treturn loadService()\n";
+    }
+    if (route.harness === "cursor" && args.includes("diff")) {
+      if (args.includes("--name-status")) return "M\0service.go\0M\0.env\0D\0removed.env\0R100\0keys/deployment.pem\0looks-safe.go\0";
+      if (args.at(-1) === "service.go") return cursorPatch;
+      assert.fail("Sensitive file was read for the Grok Build review");
+    }
+    if (args.includes("diff")) return "service.go\0config.yaml\0";
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
   }
   if (bin === process.execPath) {
     invocations++;
+    cursorPrompts.push(JSON.parse(opts.input).prompt);
     return spawn(bin, args, { ...opts, env: { ...opts.env,
       NODE_OPTIONS: "--require=" + path.resolve("testdata/review_cursor_sdk.cjs") } });
   }
@@ -66,7 +91,8 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "20m" : "10m"]);
+    reviewerEnv = opts.env;
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "40m" : "10m"]);
     const flag = name => args[args.indexOf(name) + 1];
     assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
@@ -74,13 +100,35 @@ function execute(bin, args, opts) {
     assert.equal(flag("--min-severity"), "medium");
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"]) assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
+    if (mode === "reply") threads.at(-1).comments.totalCount++;
     if (mode === "advance") pr.head.sha = "d".repeat(40);
+    if (mode === "concurrent") {
+      reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: pr.head.sha },
+        body: `<!-- superplane-reviewer:v1 verification=${pr.head.sha} -->\n<!-- superplane-reviewer:v1 base=${pr.base.sha} -->` });
+    }
     if (mode === "malformed") return "No result";
     if (mode === "timeout") {
       const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
       throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
     }
-    const doc = { schema_version: 4, verdict: findings.length ? "fail" : "pass", findings };
+    if (mode === "retry-evidence" || mode === "reverted") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      if (mode === "reverted") {
+        assert.doesNotMatch(config, /L\d+ readBounded\(\)/, "a reverted fix cannot be used as evidence");
+      } else {
+        assert.ok(config.includes(findingID(open)) && config.includes("readBounded()"), "the reviewer needs the older thread and its patch");
+        assert.ok(config.includes(findingID(recurring)) && config.includes("newGuard()"), "include the latest patch too");
+        const ref = code => config.match(new RegExp("(L[0-9]+) " + code))[1];
+        summary = "- FIXED " + findingID(open) + " " + ref("readBounded") + " readBounded prevents the oversized read.\n" +
+          "FIXED " + findingID(recurring) + " " + ref("readBounded") + " This cites a different batch.";
+      }
+    }
+    if (verify) {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      const prefix = "review_guidelines = ";
+      summary = verify(JSON.parse(config.split("\n").find(line => line.startsWith(prefix)).slice(prefix.length)));
+    }
+    const doc = { schema_version: 4, summary, verdict: findings.length ? "fail" : "pass", findings };
     if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
     if (route.harness === "openrouter") return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
     return [
@@ -90,18 +138,35 @@ function execute(bin, args, opts) {
   }
   assert.equal(bin, "gh");
   const body = opts.input && JSON.parse(opts.input);
+  if (body?.query?.includes("resolveReviewThread")) {
+    const thread = threads.find(t => t.id === body.variables.id);
+    assert.ok(thread && thread.viewerCanResolve && !thread.isResolved);
+    if (mode === "revoked") throw new Error("Forbidden");
+    resolutions.push(thread.id);
+    thread.isResolved = true;
+    return JSON.stringify({ data: { resolveReviewThread: { thread } } });
+  }
   if (args.includes("graphql")) {
     const prNumber = args.find(arg => arg.startsWith("number=")).split("=")[1];
-    const pullRequest = { reviews: { nodes: reviews.filter(r => r.number === prNumber) },
+    const pullRequest = { timelineItems: { nodes: previousTips }, reviews: { nodes: reviews.filter(r => r.number === prNumber) },
       reviewThreads: { nodes: threads.filter(t => t.number === prNumber) } };
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  }
+  const comparison = args.find(arg => arg.includes("/compare/"));
+  if (comparison) {
+    const tip = comparison.split("...")[1].split("?")[0];
+    const keys = comparison.includes("/compare/" + base + "...") ? oldHistory.get(tip) : [];
+    if (!keys) throw new Error("Previous branch history unavailable");
+    return keys.map(key => "SuperPlane-Review-Batch: " + key).join("\n");
   }
   if (args.some(a => a.endsWith("/reviews"))) {
     const prNumber = args[3].split("/").at(-2);
     if (rejectInline && body.comments) throw Object.assign(new Error("position"), { stderr: "HTTP 422" });
-    reviews.push({ ...body, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
+    reviews.push({ ...body, id: "review-" + reviews.length, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
     for (const comment of body.comments || []) {
-      threads.push({ number: prNumber, comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
+      threads.push({ id: "thread-" + threads.length, number: prNumber, viewerCanResolve: true, isResolved: false,
+        comments: { totalCount: 1, nodes: [{ viewerDidAuthor: true, body: comment.body, path: comment.path,
+          originalLine: comment.line, pullRequestReview: reviews.at(-1) }] } });
     }
     if (mode === "lost") throw new Error("Accepted before the connection closed");
   } else if (args.some(a => a.includes("/statuses/"))) {
@@ -130,7 +195,10 @@ exports.buildOpenCodeConfig = () => ({});
 exports.openRouterModelId = model => "openrouter/" + model;
 exports.reportSubscriptionUsage = async () => {};
 exports.readSessionUsage = () => ({ input_tokens: 20, output_tokens: 8 });
-exports.ensureOpenCodeModelCatalog = () => "bundled";
+exports.ensureOpenCodeModelCatalog = (_, model, env) => {
+  globalThis.catalogEnv = env;
+  return "bundled";
+};
 `);
   if (route.harness === "cursor") {
     for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(cursorAssets, file), path.join(work, file));
@@ -143,12 +211,8 @@ exports.ensureOpenCodeModelCatalog = () => "bundled";
   return work;
 }
 
-function openFindings() {
-  return Object.fromEntries([...taskChecks.values()].flatMap(check => {
-    const match = check.reason.match(/Open findings: (\d+)\./);
-    return match ? [[check.key, Number(match[1])]] : [];
-  }));
-}
+const servicePatch = (...lines) => ["diff --git a/service.go b/service.go", "--- a/service.go", "+++ b/service.go", ...lines].join("\n");
+const cite = (guide, code) => guide.split("\n").find(line => /^L\d+ /.test(line) && line.endsWith(" " + code))?.split(" ")[0];
 
 pr.draft = true;
 await review();
@@ -157,7 +221,7 @@ pr.draft = false;
 
 mode = "advance";
 await review();
-assert.equal(reviews.length + checks.length, 0);
+assert.equal(reviews.length, 0);
 pr.head.sha = head;
 mode = "lost";
 await assert.rejects(review());
@@ -172,32 +236,27 @@ mode = undefined;
 await review();
 assert.equal(reviews.length, 1);
 assert.equal(invocations, 2);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 3, "code-review-performance": 0,
-}, "a retry preserves finding categories");
 
 // Re-anchor a confirmed outdated finding. Keep a live finding without duplicating it.
 threads[0].isOutdated = true;
 threads[1].isResolved = true;
 pr.head.sha = "c".repeat(40);
-trailer = "SuperPlane-Review-Batch: " + batch;
 findings = [...issues, { ...issues[1], topic: "performance", problem: "New defect", start_line: 6, end_line: 6 }];
 mode = "lost";
 await assert.rejects(review());
 assert.equal(reviews.length, 2);
-assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 batch=/);
 assert.deepEqual(reviews[1].comments.map(c => c.line).sort(), [2, 6], "only the outdated and new findings get a comment");
 mode = undefined;
+const afterSecondSubmission = invocations;
 await review();
 assert.equal(reviews.length, 2);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 2, "code-review-performance": 1,
-}, "a retry includes the retained live finding and excludes the resolved finding");
+assert.equal(invocations, afterSecondSubmission);
 
 // Invalid inline positions fall back to the review body. Forks never autofix.
 pr.head.sha = "e".repeat(40);
 pr.head.repo = { id: 8 };
-trailer = "";
+fixHistory = [];
 rejectInline = true;
 findings = [{ ...issues[2], topic: undefined, problem: "Fork finding" }];
 mode = "lost";
@@ -207,9 +266,6 @@ await review();
 assert.equal(reviews.length, 3);
 assert.match(reviews[2].body, /^<!-- superplane-reviewer:v1 verification=/);
 assert.match(reviews[2].body, /finding=[a-z0-9-]+ priority=P1/);
-assert.deepEqual(openFindings(), {
-  "code-review-confidence": 1, "code-review-correctness": 1, "code-review-security": 0, "code-review-performance": 0,
-}, "a retry also recovers findings published in the review body");
 
 pr.head.sha = "f".repeat(40);
 mode = "malformed";
@@ -229,13 +285,32 @@ assert.equal(reviews.at(-1).body.split("\n").slice(2).join("\n"),
   "**SuperPlane Review · RoboRev**\n\nNo actionable findings.");
 assert.equal(reviews.at(-1).comments, undefined);
 mode = undefined;
+// An earlier automation version could have left scores on this task.
+for (const key of ["code-review-confidence", "code-review-correctness", "code-review-security", "code-review-performance"]) {
+  taskChecks.set(key, { key, level: "critical" });
+}
+const unrelatedCheck = { key: "code-review-coverage", level: "positive" };
+taskChecks.set(unrelatedCheck.key, unrelatedCheck);
 await review();
 assert.equal(invocations, afterCleanSubmission, "a clean review is recovered after GitHub accepts it");
 assert.equal(reviews.length, 4);
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a retry removes only the legacy review checks");
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
+const proxy = "http://127.0.0.1:3128";
+const proxyEnv = {
+  HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost",
+  http_proxy: proxy, https_proxy: proxy, no_proxy: "127.0.0.1,localhost", NODE_USE_ENV_PROXY: "1",
+};
+Object.assign(process.env, proxyEnv);
+taskChecks.set("code-review-confidence", { key: "code-review-confidence", level: "critical" });
 await review();
+for (const [key, value] of Object.entries(proxyEnv)) {
+  assert.equal(globalThis.catalogEnv[key], value, "OpenCode catalog needs " + key);
+  assert.equal(reviewerEnv[key], value, "RoboRev needs " + key);
+}
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a new comparison also removes legacy review checks");
 const afterFirstCleanReview = invocations;
 await review();
 assert.equal(invocations, afterFirstCleanReview, "a clean review is reused with a read-only commit status token");
@@ -264,9 +339,9 @@ assert.equal(deniedStatuses, 0, "review completion does not need to update GitHu
 
 pr.head.sha = "5".repeat(40);
 mode = "timeout";
-const beforeTimeout = checks.length;
-await assert.rejects(review(), /RoboRev timed out after 20 minutes using opencode/);
-assert.equal(checks.length, beforeTimeout, "an incomplete review does not record a completed check");
+const beforeTimeout = reviews.length;
+await assert.rejects(review(), { message: "RoboRev timed out after 40 minutes using opencode." });
+assert.equal(reviews.length, beforeTimeout, "an incomplete review does not publish a GitHub review");
 mode = undefined;
 await review();
 assert.equal(invocations, afterRetarget + 2, "retry runs again after timeout");
@@ -281,12 +356,30 @@ mode = undefined;
 pr.head.sha = "2".repeat(40);
 route = { harness: "cursor", source: "subscription", model: "grok-test", cursor_variant: "effort=high" };
 rejectInline = false;
+const fixtureSecret = "unique-fixture-assignment-value";
+const fixtureKeyBody = "fixture-private-key-body";
+cursorPatch = servicePatch("@@ -3 +3 @@ func loadService()", '-api_token = "' + fixtureSecret + '"', "+new()",
+  "@@ -10,4 +12 @@", "------BEGIN PRIVATE KEY-----", "-" + fixtureKeyBody, "------END PRIVATE KEY-----", " survives",
+  "@@ -20 +19 @@", "-old", "+" + "x + ".repeat(37_500),
+  "@@ -30 +29 @@", "-old", "+" + "x + ".repeat(37_500));
 const cursorTask = await review();
-assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [["service.go", 3]]);
+assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [["service.go", 3], ["service.go", 12], ["service.go", 29]]);
 assert.match(reviews.at(-1).comments[0].body, /Grok Build · P1/);
 assert.doesNotMatch(JSON.stringify(reviews.at(-1)), /fixture-proxy-credential/);
-assert.equal(openFindings()["code-review-confidence"], 1);
-assert.equal(JSON.parse(fs.readFileSync(path.join(cursorTask, "cursor_usage.json"))).usage.input_tokens, 20);
+assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.equal(cursorPrompts.length, 2);
+assert.doesNotMatch(cursorPrompts.join("\n"), new RegExp(fixtureSecret));
+assert.doesNotMatch(cursorPrompts.join("\n"), new RegExp(fixtureKeyBody));
+assert.match(cursorPrompts[0], /@@ -3 \+3 @@.*\n-api_token = "\[REDACTED\]"\n\+new\(\)/);
+assert.match(cursorPrompts[0], /"caller\.go":12.*return loadService\(\)/);
+assert.equal(JSON.parse(fs.readFileSync(path.join(cursorTask, "cursor_usage.json"))).usage.input_tokens, 40);
+
+pr.head.sha = "12".repeat(20);
+cursorPatch = servicePatch("@@ -3 +3 @@", "-old", "+" + "x + ".repeat(75_000));
+const beforeOversized = reviews.length;
+await assert.rejects(review(), /Grok Build cannot review a diff hunk of this size/);
+assert.equal(reviews.length, beforeOversized, "an oversized hunk cannot produce a clean review");
+assert.equal(cursorPrompts.length, 2);
 const before = invocations;
 
 // A retarget can change the comparison without moving the head.
@@ -303,35 +396,294 @@ mode = undefined;
 await review();
 assert.equal(invocations, before + 1, "the previous review does not cover the new base");
 assert.equal(reviews.length, beforeRetargetedFindings + 1);
-assert.equal(openFindings()["code-review-confidence"], 1, "recovery excludes findings from the old comparison");
+assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [2], "only the new comparison's finding gets a comment");
 
 // A second pull request can share both revisions and still needs its own result.
 number = "124";
 await review();
 assert.equal(reviews.length, beforeRetargetedFindings + 2);
 assert.equal(reviews.at(-1).number, "124");
-assert.match(taskChecks.get("code-review-confidence").reason, /PR #124 /);
+assert.deepEqual(reviews.at(-1).comments.map(c => c.line), [2]);
 await review();
 number = "123";
 await review();
 assert.equal(invocations, before + 2, "a completed comparison for this pull request is reused");
 
-// A comparison with only existing threads must still restore its scores after a clean review.
+// A new comparison can confirm a finding without duplicating its existing thread.
 const reusedBase = "6".repeat(40);
 pr.base.sha = reusedBase;
 const beforeExistingThreads = threads.length;
 await review();
 assert.equal(threads.length, beforeExistingThreads, "existing threads are not duplicated");
-assert.equal(taskChecks.get("code-review-security").score, 1);
-pr.base.sha = "7".repeat(40);
-findings = [];
-await review();
-assert.equal(taskChecks.get("code-review-security").score, 5);
-
-pr.base.sha = reusedBase;
+assert.match(reviews.at(-1).body, /All actionable findings appear in earlier reviews\./);
+assert.match(reviews.at(-1).body, /result=[a-z0-9-]+ priority=P0 area=security/);
 const beforeReuse = { invocations, reviews: reviews.length };
 await review();
-assert.equal(invocations, beforeReuse.invocations, "returning to a completed comparison skips the model");
-assert.equal(reviews.length, beforeReuse.reviews, "returning to a completed comparison skips publication");
-assert.equal(taskChecks.get("code-review-security").score, 1, "the reused comparison restores its score");
-assert.equal(openFindings()["code-review-confidence"], 1);
+assert.equal(invocations, beforeReuse.invocations, "a completed comparison skips the model");
+assert.equal(reviews.length, beforeReuse.reviews, "a completed comparison skips publication");
+
+pr.base.sha = "7".repeat(40);
+findings = [];
+mode = "concurrent";
+await review();
+assert.equal(invocations, beforeReuse.invocations + 1);
+assert.equal(reviews.length, beforeReuse.reviews + 1, "only the concurrent run publishes a review");
+
+// Reproduce the new follow-up finding from #10334 with a second, unfixed issue in the same file.
+number = "125";
+pr.base.sha = base;
+pr.head.sha = head;
+mode = undefined;
+findings = issues.slice(0, 2);
+await review();
+const [fixed, open] = threads.slice(-2);
+const findingID = thread => thread.comments.nodes[0].body.match(/finding=(roborev-[a-f0-9]+)/)[1];
+const parentBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+fixed.isOutdated = true;
+pr.head.sha = "8".repeat(40);
+fixHistory = [pr.head.sha + " " + parentBatch, head];
+findings = [issues[0], { ...issues[2], problem: "A stalled append blocks later requests" }];
+verify = guide => {
+  const ref = cite(guide, "readBounded()");
+  return "FIXED " + findingID(fixed) + " " + ref + " readBounded() prevents the invalid call.\n" +
+    "FIXED " + findingID(open) + " " + ref + " This conflicts with a current finding.";
+};
+await review();
+verify = undefined;
+assert.deepEqual(resolutions, [fixed.id]);
+assert.equal(open.isResolved, false);
+assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 batch=/);
+assert.equal(reviews.at(-1).comments.length, 1);
+await review();
+assert.deepEqual(resolutions, [fixed.id], "retry does not resolve twice");
+
+// An outdated duplicate alone must not send the same issue back to the fixer.
+const recurring = threads.at(-1);
+recurring.isOutdated = true;
+const previous = reviews.at(-1);
+pr.head.sha = "0".repeat(40);
+fixHistory = [pr.head.sha + " " + previous.body.match(/batch=([a-f0-9]+)/)[1], previous.commit.oid, head];
+findings = [findings[1]];
+summary = "Review complete.";
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.equal(reviews.at(-1).comments, undefined);
+
+// #10399: verify an earlier fix in a helper after a later batch changed another file.
+mode = "reverted";
+pr.base.sha = "4".repeat(40);
+fixHistory = [fixHistory[0], previous.commit.oid + " " + parentBatch, head];
+findings = [];
+await review();
+assert.equal(open.isResolved, false);
+pr.base.sha = "5".repeat(40);
+mode = "retry-evidence";
+await review();
+assert.equal(open.isResolved, true, "the next review can confirm a fix outside the original hunk");
+assert.equal(recurring.isResolved, false, "a citation from another batch cannot resolve this issue");
+pr.base.sha = base;
+
+const observed = {};
+for (const scenario of ["numeric", "moved", "shifted", "short", "punctuation", "large", "generated", "long", "oversized", "oversized-older"]) {
+  number = String(Number(number) + 1);
+  pr.head.sha = head;
+  mode = undefined;
+  fixHistory = [];
+  findings = [issues[1]];
+  await review();
+  const older = threads.at(-1);
+  const olderBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+  const firstFix = "8".repeat(40), secondFix = "9".repeat(40);
+  pr.head.sha = firstFix;
+  fixHistory = [firstFix + " " + olderBatch, head];
+  findings = [issues[2]];
+  await review();
+  const newer = threads.at(-1);
+  const newerBatch = reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+
+  pr.head.sha = secondFix;
+  fixHistory = [secondFix + " " + newerBatch, ...fixHistory];
+  findings = [];
+  const code = { short: "if (!ok) {", punctuation: "++" }[scenario] ?? "firstGuard()";
+  const overflow = Object.assign(new Error("spawnSync git ENOBUFS"), { code: "ENOBUFS" });
+  const generated = ["diff --git a/generated.txt b/generated.txt", "--- a/generated.txt", "+++ b/generated.txt",
+    "@@ -0,0 +1,90 @@", ...Array(90).fill("+" + "x".repeat(700))].join("\n");
+  const firstPatch = scenario === "oversized-older" ? overflow : servicePatch("@@ -10 +10 @@ first", "-old()", "+" + code);
+  const secondPatch = {
+    numeric: servicePatch("@@ -2 +2 @@", "-broken()", "+laterGuard()"),
+    moved: servicePatch("@@ -10 +9,0 @@ first", "-firstGuard()", "@@ -20,0 +20 @@ second", "+firstGuard()"),
+    shifted: servicePatch("@@ -9,2 +9,3 @@", " beforeGuard()", "+laterGuard()", " firstGuard()"),
+    large: servicePatch("@@ -3,0 +4,90 @@", "+laterGuard()", ...Array(89).fill("+" + "x".repeat(700))),
+    generated: generated + "\n" + servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()") + "\n" +
+      ["diff --git a/result.go b/result.go", "--- a/result.go", "+++ b/result.go", "@@ -50 +50 @@ readResult", "-readAll()", "+readBounded()"].join("\n"),
+    long: servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard() // " + "x".repeat(5000)),
+    oversized: overflow,
+  }[scenario] || servicePatch("@@ -3 +3 @@", "-old()", "+laterGuard()");
+  const cumulativePatch = scenario === "moved"
+    ? servicePatch("@@ -10 +9,0 @@ first", "-old()", "@@ -20,0 +20 @@ second", "+firstGuard()")
+    : (scenario === "numeric" ? secondPatch : firstPatch);
+  verificationPatches = new Map([
+    [head + " " + firstFix, firstPatch], [firstFix + " " + secondFix, secondPatch],
+    [head + " " + secondFix, cumulativePatch],
+  ]);
+  const checkBoth = ["large", "generated", "long", "oversized", "oversized-older"].includes(scenario);
+  if (scenario === "oversized") findings = [{ ...issues[0], problem: "New defect after an oversized fix" }];
+  verify = guide => {
+    const newerRef = scenario === "long" ? guide.match(/^(L\d+) laterGuard\(\).*\[excerpt; HEAD line 3\]$/m)?.[1]
+      : cite(guide, scenario === "generated" ? "readBounded()" : "laterGuard()");
+    return [
+      "FIXED " + findingID(older) + " " + (scenario === "numeric" ? "2" : cite(guide, code)) + " This prevents the old failure.",
+      checkBoth && "FIXED " + findingID(newer) + " " + newerRef + " This prevents the new failure.",
+    ].filter(Boolean).join("\n");
+  };
+  await review();
+  if (scenario === "oversized") assert.match(reviews.at(-1).comments[0].body, /New defect after an oversized fix/);
+  observed[scenario] = checkBoth ? [older.isResolved, newer.isResolved] : older.isResolved;
+  verify = verificationPatches = undefined;
+}
+assert.deepEqual(observed, { numeric: false, moved: false, shifted: true, short: true, punctuation: true,
+  large: [true, true], generated: [true, true], long: [true, true], oversized: [false, false], "oversized-older": [false, true] });
+
+// The next review is clean. Only explicit evidence for the new guard can close a thread.
+for (const scenario of ["clean", "wrong-line", "different-defect", "conflicting", "reply", "human", "denied", "advance", "wrong-batch", "revoked", "guard"]) {
+  number = String(Number(number) + 1);
+  pr.head.sha = head;
+  fixHistory = [];
+  findings = [scenario === "different-defect" ? issues[0] : issues[1]];
+  mode = undefined;
+  await review();
+  const thread = threads.at(-1);
+  if (scenario === "human") thread.comments.nodes[0].viewerDidAuthor = false;
+  if (scenario === "denied") thread.viewerCanResolve = false;
+  const trailer = scenario === "wrong-batch" ? parentBatch : reviews.at(-1).body.match(/batch=([a-f0-9]+)/)[1];
+  pr.head.sha = "8".repeat(40);
+  fixHistory = [pr.head.sha + " " + trailer, head];
+  mode = scenario;
+  findings = [];
+  verify = guide => {
+    if (scenario === "clean") return "Review complete.";
+    const ref = scenario === "wrong-line" ? "L999" : cite(guide, "readBounded()");
+    const id = scenario === "different-defect" ? findingID(fixed) : findingID(thread);
+    return "FIXED " + id + " " + ref + " readBounded() prevents the call." +
+      (scenario === "conflicting" ? "\nOPEN " + id : "");
+  };
+  await review();
+  verify = undefined;
+  assert.equal(thread.isResolved, scenario === "guard", scenario);
+  if (scenario === "revoked") assert.match(reviews.at(-1).body, /:v1 verification=/);
+}
+mode = undefined;
+
+// A confirmed defect can require a product decision. Never publish prescriptions,
+// including in the fallback body when GitHub rejects an inline location.
+number = "808";
+fixHistory = [];
+summary = "Review complete.";
+const manual = { ...issues[1], problem: "Cleanup loses attribution.", fix: "MANUAL: Add a migration." };
+const local = { ...issues[0], problem: "An empty result crashes the reader." };
+for (const fallback of [false, true]) {
+  rejectInline = fallback;
+  number = String(Number(number) + 1);
+  findings = [manual, local, { ...local, file: "config.yaml" }];
+  await review();
+  const submitted = reviews.at(-1);
+  assert.doesNotMatch(JSON.stringify(submitted), /migration|Restore the guard|\*\*Fix\*\*/);
+  assert.match(JSON.stringify(submitted), /Cleanup loses attribution/);
+  assert.match(JSON.stringify(submitted), /config.yaml/);
+  assert.equal((submitted.body.match(/:v1 auto=/g) || []).length, 1);
+  assert.match(submitted.body, /:v1 auto=roborev-[a-f0-9]{24} /);
+  assert.match(submitted.body, /:v1 batch=/);
+}
+rejectInline = false;
+number = "811";
+findings = [manual, { ...local, fix: "Add a CLI flag." }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.equal(reviews.at(-1).comments.length, 2);
+
+// Two completed rounds survive rewriting the branch. Ignore duplicate and foreign receipts.
+number = "812";
+for (const [i, own] of [true, true, false, true].entries()) {
+  const key = String(i === 3 ? 0 : i).repeat(64);
+  reviews.push({ number, viewerDidAuthor: own, state: "COMMENTED",
+    body: "<!-- superplane-reviewer:v1 fixed=" + key + " -->" });
+}
+findings = [local];
+await review();
+const third = reviews.at(-1);
+assert.match(third.body, /:v1 batch=/);
+const thirdBatch = third.body.match(/batch=([a-f0-9]+)/)[1];
+// Simulate interruption after the push and a subsequent force push.
+const pushed = "6".repeat(40);
+third.body += "\n<!-- superplane-reviewer:v1 pending=" + thirdBatch + " commit=" + pushed + " -->";
+previousTips = [{ beforeCommit: { oid: pushed } }];
+pr.head.sha = "9".repeat(40);
+findings = [{ ...local, problem: "Defect after manual changes" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.doesNotMatch(reviews.at(-1).body, /@superplaneagent/);
+assert.equal(reviews.at(-1).comments.length, 1);
+
+assert.ok(reviews.at(-1).body.includes("fixed=" + thirdBatch));
+previousTips = [];
+pr.head.sha = "7".repeat(40);
+findings = [{ ...local, problem: "A later bug" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");
+
+// Recognize older fixes across intervening manual commits, then retain the count after a rebase.
+number = "813";
+function legacyReviews() {
+  return ["1", "2", "3"].map(c => {
+    const sha = c.repeat(40);
+    const key = createHash("sha256").update(repo.full_name + "#" + number + ":" + sha).digest("hex");
+    reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: sha },
+      body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->\n<!-- superplane-reviewer:v1 base=${base} -->` });
+    return key;
+  });
+}
+const legacy = legacyReviews().map(key => "a".repeat(40) + " " + key);
+fixHistory = [pr.head.sha, legacy[0], head, legacy[1], head, legacy[2]];
+findings = [local];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+fixHistory = [];
+pr.head.sha = "4".repeat(40);
+findings = [{ ...local, problem: "Another new defect" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+
+// The first upgraded review runs after the original commits have been rewritten.
+const earlierTip = "a".repeat(40), laterTip = "b".repeat(40);
+// The new target branch already contains all three fix commits.
+pr.base.sha = "5".repeat(40);
+number = String(Number(number) + 1);
+const retargeted = legacyReviews();
+oldHistory.set(pr.head.sha, retargeted);
+await review();
+for (const key of retargeted) assert.ok(reviews.at(-1).body.includes("fixed=" + key));
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+oldHistory.set(pr.head.sha, []);
+previousTips = [{ beforeCommit: { oid: earlierTip } }, { beforeCommit: { oid: laterTip } }];
+for (const scenario of ["three fixes", "two fixes", "missing history"]) {
+  number = String(Number(number) + 1);
+  const keys = legacyReviews();
+  reviews.at(-1).commit = null;
+  oldHistory.set(earlierTip, [keys[0], keys[1], "f".repeat(64)]);
+  oldHistory.set(laterTip, scenario === "three fixes" ? [keys[1], keys[2]] : [keys[1]]);
+  if (scenario === "missing history") oldHistory.delete(laterTip);
+  findings = [local];
+  await review();
+  const result = reviews.at(-1);
+  assert.equal(result.comments.length, 1, scenario);
+  if (scenario === "two fixes") {
+    assert.match(result.body, /:v1 batch=/, "duplicate and unrelated trailers do not use a round");
+    assert.equal((result.body.match(/:v1 fixed=/g) || []).length, 2);
+    continue;
+  }
+  assert.match(result.body, /:v1 verification=/, scenario);
+  if (scenario === "three fixes") {
+    for (const key of keys) assert.ok(result.body.includes("fixed=" + key));
+  }
+}

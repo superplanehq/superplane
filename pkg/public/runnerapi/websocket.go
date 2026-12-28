@@ -437,18 +437,18 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	var payload []byte
+	var stored runneraction.StoredRunnerTaskPayload
 	var spec api.TaskPayload
 	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		var stored runneraction.StoredRunnerTaskPayload
 		if json.Unmarshal(payload, &stored) != nil {
 			return errors.New("runner task payload is invalid")
 		}
 		spec = stored.TaskPayload
-		if shouldSendTask && len(stored.CodexRefinementCredentials) > 0 {
+		if shouldSendTask && (stored.CodexImplement != nil || len(stored.CodexRefinementCredentials) > 0) {
 			// A retry must never send the server's historical redaction values.
 			payload, err = json.Marshal(spec)
 			if err != nil {
@@ -504,7 +504,7 @@ func (s *Server) reconcileRunnerConnection(
 			return lease.RequireDelivery(tx, task, runner)
 		})
 	} else {
-		payload, untrackedCodexCredentials, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+		payload, untrackedCodexCredentials, err = s.refreshSubscriptionTaskToken(ctx, task, payload, stored)
 	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
@@ -668,7 +668,8 @@ func (s *Server) completeRunnerTask(
 	var completedNow bool
 	var loginConnections []models.FactoryCodexConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// Keep completion's runner-before-task lock order before touching the log lifecycle.
+		// Lock the runner before the task. Read credential history and log state
+		// only after outstanding issuance writes have committed.
 		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err

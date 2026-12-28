@@ -5,6 +5,32 @@ import { buildWorkOrderTimelineViewFromEvents } from "./workOrderTimelineFromEve
 import { stepExecutionEvent } from "./workOrderTimelineFromEvents.testHelpers";
 
 describe("buildWorkOrderTimelineViewFromEvents: steps and lifecycle", () => {
+  it("attributes label changes to the user or automation run and preserves the changed names", () => {
+    const { events } = buildWorkOrderTimelineViewFromEvents([
+      {
+        type: "order.labels.updated",
+        timestamp: "2026-08-04T12:00:00Z",
+        event: { user: { id: "user-1" }, added: [{ id: "a", name: "Security" }] },
+      },
+      {
+        type: "order.labels.updated",
+        timestamp: "2026-08-04T12:01:00Z",
+        event: {
+          app: { id: "app-1" },
+          run: { id: "run-1" },
+          added: [{ id: "b", name: "Fix" }],
+          removed: [{ id: "a", name: "Security" }],
+        },
+      },
+    ]);
+    expect(events[0]).toMatchObject({ actorUserId: "user-1", title: "added label “Security”" });
+    expect(events[1]).toMatchObject({
+      sourceAppId: "app-1",
+      sourceRunId: "run-1",
+      title: "added label “Fix” and removed label “Security”",
+    });
+  });
+
   it("hydrates timeline steps with execution usage", () => {
     const view = buildWorkOrderTimelineView(
       [stepExecutionEvent("step.execution.finished", "2026-08-04T12:00:00.000Z", "finished", "passed")],

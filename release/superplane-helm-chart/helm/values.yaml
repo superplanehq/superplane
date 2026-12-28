@@ -16,6 +16,7 @@ workers:
   # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
   startFactoryConfigurationSyncWorker: true
   codexSubscriptionPlanning: false
+  codexSubscriptionImplement: false
   replicas: 1
   dbPoolSize: 5
   resources:

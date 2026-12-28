@@ -42,7 +42,7 @@ func (s *Service) CheckOrganizationAccess(ctx context.Context, user *models.User
 	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, authentication.AccountSession{
 		AccountID: session.AccountID.String(),
 		SSO:       session.SSO,
-	})
+	}, session.BrowserDeadline)
 	if err != nil || decision == nil || !decision.Required {
 		return nil, err
 	}
@@ -291,6 +291,9 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.pipeline().SignIn(r.Context(), conn, *identity, state.Redirect, existing)
 	if err != nil {
+		if failure, ok := err.(*core.Failure); ok && failure.AttemptedAccountID != uuid.Nil {
+			logging.AddRequestLogFields(r.Context(), map[string]any{"attempted_account_id": failure.AttemptedAccountID.String()})
+		}
 		code := core.CodeOf(err)
 		if code == "" {
 			code = core.CodeFailed
@@ -417,6 +420,7 @@ func findLogoutIdentity(tx *gorm.DB, conn *models.SSOConnection, subject, sessio
 		conn.ID,
 		sessionID,
 		now.Add(-authentication.AccountSessionMaxAge()),
+		now,
 	)
 	if err != nil {
 		return nil, err
@@ -455,7 +459,7 @@ func (s *Service) allowTest(w http.ResponseWriter, r *http.Request, conn *models
 		s.failTest(w, r, conn, "test_member", redirect, nil)
 		return uuid.Nil, false
 	}
-	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session)
+	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session, time.Time{})
 	if err != nil || (decision != nil && decision.Required) {
 		s.failTestSession(w, r, conn, redirect)
 		return uuid.Nil, false

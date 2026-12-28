@@ -556,7 +556,7 @@ func (w *NodeExecutor) executeActionNode(
 			tx,
 			w.encryptor,
 			workflow.OrganizationID,
-		),
+		).WithRun(execution.RunID),
 		CodexSubscription:  contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
 		ClaudeSubscription: contexts.NewClaudeSubscriptionContext(tx, workflow, execution.RunID),
 		Logger:             logger,
@@ -622,7 +622,7 @@ func (w *NodeExecutor) executeActionNode(
 	}
 	if executeErr == nil {
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
-		if componentName == models.CursorRunnerComponent || (componentName == "runnerClaudeCode" && credentials["source"] == "subscription") {
+		if componentName == models.CursorRunnerComponent || (slices.Contains([]string{"runnerClaudeCode", "runnerCodex"}, componentName) && credentials["source"] == "subscription") {
 			// Roll back the lease and its task together if setup fails before
 			// recording the execution. The outer transaction records the failure.
 			executeErr = tx.Transaction(func(_ *gorm.DB) error { return action.Execute(ctx) })

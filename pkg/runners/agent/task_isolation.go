@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/runners/egress"
+	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 )
 
 const taskUID = 65534
@@ -39,6 +40,19 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 	if err != nil {
 		return nil, err
 	}
+	if config.Mode == egress.ModePublic {
+		address, err := hosttags.EC2PublicIPv4(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		vpcNetworks, err := hosttags.EC2VPCNetworks(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if err := policy.SetPublicNetwork(address, vpcNetworks); err != nil {
+			return nil, err
+		}
+	}
 	isolation := &TaskIsolation{policy: policy, binary: binary, images: append([]string(nil), config.Images...)}
 	for _, path := range []string{binary, "/usr/bin/bwrap", "/usr/bin/setpriv"} {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
@@ -51,7 +65,7 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 func (i *TaskIsolation) Prepare() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	ctx, cleanupNetwork, err := i.network(ctx, nil)
+	ctx, cleanupNetwork, err := i.network(ctx, "preflight", nil)
 	if err != nil {
 		return err
 	}
@@ -101,7 +115,7 @@ type taskNetwork struct {
 
 type taskNetworkKey struct{}
 
-func (i *TaskIsolation) network(ctx context.Context, subscription http.Handler) (context.Context, func(), error) {
+func (i *TaskIsolation) network(ctx context.Context, taskID string, subscription http.Handler) (context.Context, func(), error) {
 	if i.policy == nil {
 		return ctx, nil, errors.New("missing EC2 task egress policy")
 	}
@@ -125,7 +139,7 @@ func (i *TaskIsolation) network(ctx context.Context, subscription http.Handler) 
 	for _, service := range []struct {
 		name    string
 		handler http.Handler
-	}{{"egress", i.policy.Handler()}, {"subscription", subscription}} {
+	}{{"egress", i.policy.Handler(ctx, taskID)}, {"subscription", subscription}} {
 		if service.handler == nil || (service.name == "egress" && !i.policy.Online()) {
 			continue
 		}
@@ -150,8 +164,11 @@ func (n taskNetwork) environment() []string {
 		return nil
 	}
 	endpoint := "http://" + egress.ProxyAddress
+	// Node matches the bracket form of the IPv6 loopback. curl, Go, and Python match the bare form.
+	const loopback = "127.0.0.1,localhost,::1,[::1]"
+	// Node fetch ignores HTTP(S)_PROXY unless NODE_USE_ENV_PROXY is set.
 	return []string{"HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint,
-		"https_proxy=" + endpoint, "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1"}
+		"https_proxy=" + endpoint, "NO_PROXY=" + loopback, "no_proxy=" + loopback, "NODE_USE_ENV_PROXY=1"}
 }
 
 // Script and task files are staged before launch. Keep credentials runner-owned;
@@ -219,15 +236,31 @@ func hostCommand(ctx context.Context, cmd *exec.Cmd, assets ...string) (func(), 
 	}
 	// Pass task environment only after privilege drop. LD_* and other task
 	// settings must never reach the privileged sandbox setup executables.
-	environment := append(append([]string(nil), cmd.Env...), network.environment()...)
+	// The task identity has a nologin shell in /etc/passwd. Bash and agent tools
+	// use it when SHELL is not set. A task value comes later and takes priority.
+	environment := append(append([]string{"SHELL=/bin/bash"}, cmd.Env...), network.environment()...)
 	args := []string{"bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-		"--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev", "--bind", sandbox.temp, "/tmp",
-		"--ro-bind", "/usr", "/usr", "--ro-bind-try", "/opt/cursor-sdk", "/opt/cursor-sdk",
+		"--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev",
+		// The default /dev/shm belongs to root. POSIX semaphores and shared memory need it.
+		"--perms", "1777", "--tmpfs", "/dev/shm", "--bind", sandbox.temp, "/tmp",
+		"--ro-bind", "/usr", "/usr",
+		// Bubblewrap creates missing parent directories with mode 0700.
+		"--perms", "0755", "--dir", "/opt", "--ro-bind-try", "/opt/cursor-sdk", "/opt/cursor-sdk",
 		"--ro-bind-try", "/opt/ms-playwright", "/opt/ms-playwright",
 		"--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
 		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs", "--ro-bind", "/etc/passwd", "/etc/passwd",
-		"--ro-bind", "/etc/group", "/etc/group",
+		"--perms", "0755", "--dir", "/etc",
+		"--perms", "0755", "--dir", "/etc/ssl",
+		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",
+		"--ro-bind-try", "/etc/ssl/openssl.cnf", "/etc/ssl/openssl.cnf",
+		"--ro-bind", "/etc/passwd", "/etc/passwd", "--ro-bind", "/etc/group", "/etc/group",
+		// Ubuntu tools such as awk are symlinks through /etc/alternatives.
+		"--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
+		// Without /etc/hosts, localhost does not resolve. There is no DNS in the sandbox.
+		"--ro-bind-try", "/etc/hosts", "/etc/hosts",
+		"--ro-bind-try", "/etc/os-release", "/etc/os-release",
+		// Without the font configuration, browser screenshots use the wrong font families.
+		"--ro-bind-try", "/etc/fonts", "/etc/fonts",
 		"--perms", "0755", "--dir", "/var", "--perms", "0755", "--dir", hostIsolationStagingDir,
 		"--bind", sandbox.work, sandbox.work,
 		"--chmod", "0755", filepath.Dir(sandbox.work), "--chdir", sandbox.work}
