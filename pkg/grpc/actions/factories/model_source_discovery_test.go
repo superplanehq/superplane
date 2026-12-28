@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
@@ -18,6 +19,7 @@ import (
 )
 
 func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
@@ -25,7 +27,6 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	deps := onboardingDeps(r)
 	upsertHostedOnboardingProvider(t, db)
 	t.Run("billing blocks creation", func(t *testing.T) {
-		t.Setenv(billing.BillingEnabledEnv, "yes")
 		response, err := ListModelSources(ctx, deps, org.String())
 		require.NoError(t, err)
 		require.Empty(t, response.GetDefaultSource())
@@ -95,10 +96,15 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 }
 
 func TestListModelSourcesHidesProviderReadinessWithoutIntegrationRead(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
 	org := r.Organization.ID
 	operator := support.CreateUser(t, r, org)
 	operatorContext := authentication.SetUserIdInMetadata(t.Context(), operator.ID.String())
+	creatorContext := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		"x-user-id", r.User.String(),
+		authentication.TokenScopesMetadataKey, `["factories:read","factories:create","factories:update"]`,
+	))
 	deps := onboardingDeps(r)
 	support.SetHostedDefaultModel(t, "")
 	support.AssignOpenSystemTrial(t, org)
@@ -106,10 +112,15 @@ func TestListModelSourcesHidesProviderReadinessWithoutIntegrationRead(t *testing
 
 	before, err := ListModelSources(operatorContext, deps, org.String())
 	require.NoError(t, err)
+	creatorBefore, err := ListModelSources(creatorContext, deps, org.String())
+	require.NoError(t, err)
 	createReadyOnboardingIntegration(t, org, "openai")
 	after, err := ListModelSources(operatorContext, deps, org.String())
 	require.NoError(t, err)
-	require.True(t, proto.Equal(before, after), "provider readiness changed the discovery response")
+	require.True(t, proto.Equal(before, after), "provider readiness changed the operator response")
+	creatorAfter, err := ListModelSources(creatorContext, deps, org.String())
+	require.NoError(t, err)
+	require.True(t, proto.Equal(creatorBefore, creatorAfter), "provider readiness changed the scoped creator response")
 
 	admin, err := ListModelSources(onboardingContext(r), deps, org.String())
 	require.NoError(t, err)
@@ -126,10 +137,18 @@ func TestListModelSourcesHidesProviderReadinessWithoutIntegrationRead(t *testing
 }
 
 func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
 	org := r.Organization.ID
 	operator := support.CreateUser(t, r, org)
+	deps := onboardingDeps(r)
+	stubProviderModels(deps.Registry, "openai", []string{"gpt-5"})
 	createReadyOnboardingIntegration(t, org, "openai")
+	db := database.DB(t.Context())
+	for _, app := range []string{"openai", "claude"} {
+		key := models.NewIntegration(uuid.New(), org, app, support.RandomName(app), map[string]any{})
+		require.NoError(t, db.Create(key).Error)
+	}
 	support.AssignOpenSystemTrial(t, org)
 
 	for _, provider := range []struct {
@@ -145,11 +164,14 @@ func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) 
 			} else {
 				support.SetHostedDefaultModel(t, "")
 			}
-			for _, caller := range []struct{ name, member, scopes, connection string }{
-				{"admin session", r.User.String(), "", "connected"},
-				{"workspace read scope only", r.User.String(), `["factories:read"]`, "unknown"},
-				{"admin with integration read scope", r.User.String(), `["factories:read","integrations:read"]`, "connected"},
-				{"operator with integration read scope", operator.ID.String(), `["factories:read","integrations:read"]`, "unknown"},
+			for _, caller := range []struct {
+				name, member, scopes string
+				canReadIntegrations  bool
+			}{
+				{"admin session", r.User.String(), "", true},
+				{"workspace read scope only", r.User.String(), `["factories:read"]`, false},
+				{"admin with integration read scope", r.User.String(), `["factories:read","integrations:read"]`, true},
+				{"operator with integration read scope", operator.ID.String(), `["factories:read","integrations:read"]`, false},
 			} {
 				t.Run(caller.name, func(t *testing.T) {
 					md := metadata.Pairs("x-user-id", caller.member)
@@ -157,20 +179,30 @@ func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) 
 						md.Set(authentication.TokenScopesMetadataKey, caller.scopes)
 					}
 					ctx := metadata.NewIncomingContext(t.Context(), md)
-					response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+					response, err := ListModelSources(ctx, deps, org.String())
 					require.NoError(t, err)
+					connections := map[string]string{
+						"anthropic":  "unknown",
+						"openai":     "unknown",
+						"openrouter": "unknown",
+					}
+					if caller.canReadIntegrations {
+						connections["openai"] = "connected"
+						connections["openrouter"] = "disconnected"
+					}
 					for _, source := range response.GetSources() {
-						if source.GetId() != "openai" {
+						connection, providerListed := connections[source.GetId()]
+						if !providerListed {
 							continue
 						}
-						require.Equal(t, caller.connection, source.GetConnectionStatus())
+						require.Equal(t, connection, source.GetConnectionStatus(), source.GetId())
 						if provider.hosted {
 							require.Equal(t, "ineligible", source.GetWorkspaceCreation())
 							require.Contains(t, source.GetReason(), "not enabled")
 						}
-						return
+						delete(connections, source.GetId())
 					}
-					t.Fatal("missing OpenAI model source")
+					require.Empty(t, connections, "missing provider model sources")
 				})
 			}
 		})
