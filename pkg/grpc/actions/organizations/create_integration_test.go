@@ -370,7 +370,7 @@ func Test__CreateIntegration(t *testing.T) {
 
 		stored, err := models.FindIntegrationByName(database.Conn(), org.ID, name)
 		require.NoError(t, err)
-		serialized, err := serializeIntegration(r.Registry, stored, nil)
+		serialized, err := serializeIntegration(ctx, r.Registry, stored, nil)
 		require.NoError(t, err)
 		assert.True(t, serialized.GetStatus().GetBrowserAction().GetOpenInNewTab())
 	})

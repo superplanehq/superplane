@@ -11,6 +11,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -113,14 +114,15 @@ func CreateIntegration(
 	//
 	// Otherwise, use the old flow.
 	//
-	configuration, err := encryptConfigurationIfNeeded(ctx, registry, integration, configMap, integrationID, nil)
+	configuration, err := encryptConfigurationIfNeeded(ctx, registry.Encryptor, integration, configMap, integrationID, nil)
 	if err != nil {
 		integrationLogger.WithError(err).Error("failed to encrypt sensitive configuration")
 		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
 	}
 
 	newIntegration := models.NewIntegration(integrationID, org, integrationName, name, configuration)
-	if !requiresVerifiedAPIKey(integrationName) {
+	// Publish a new Linear connection together with its first browser action.
+	if integrationName != "linear" && !requiresVerifiedAPIKey(integrationName) {
 		newIntegration, err = models.CreateIntegration(integrationID, org, integrationName, name, configuration)
 		if err != nil {
 			integrationLogger.WithError(err).Error("failed to create integration")
@@ -190,7 +192,7 @@ func setupIntegration(ctx context.Context, registry *registry.Registry, setupPro
 		return nil, grpcerrors.Internal(err, "failed to setup integration next setup step")
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, newIntegration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -213,8 +215,9 @@ func syncIntegration(
 
 	sentry.EnableHostedInstallBind(registry.Encryptor)
 
+	db := database.DB(ctx)
 	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
+		db,
 		nil,
 		newIntegration,
 		registry.Encryptor,
@@ -225,17 +228,19 @@ func syncIntegration(
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
 	network := registry.HTTPContext()
 	syncErr := integrationImpl.Sync(core.SyncContext{
-		Context:         ctx,
-		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            network.ForRequest(ctx),
-		DialTCP:         network.DialTCP,
-		Integration:     integrationCtx,
-		Configuration:   newIntegration.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     actorUserID,
-		OIDC:            oidcProvider,
+		Context:            ctx,
+		DB:                 db,
+		Logger:             logging.ForIntegration(*newIntegration),
+		HTTP:               network.ForRequest(ctx),
+		DialTCP:            network.DialTCP,
+		Integration:        integrationCtx,
+		Configuration:      newIntegration.Configuration.Data(),
+		BaseURL:            baseURL,
+		WebhooksBaseURL:    webhooksBaseURL,
+		OrganizationID:     orgID,
+		ActorUserID:        actorUserID,
+		LinearOAuthSession: linearOAuthWriter(ctx, newIntegration),
+		OIDC:               oidcProvider,
 	})
 	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
 		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
@@ -255,7 +260,7 @@ func syncIntegration(
 		}
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, newIntegration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -265,7 +270,7 @@ func syncIntegration(
 	}, nil
 }
 
-func serializeIntegration(registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
+func serializeIntegration(ctx context.Context, registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
 		return nil, err
@@ -280,6 +285,15 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	}
 
 	metadataMap := instance.Metadata.Data()
+	if instance.AppName == "linear" {
+		metadataMap = maps.Clone(metadataMap)
+		delete(metadataMap, "state")
+		delete(metadataMap, "linearOAuthState")
+		delete(metadataMap, "oauthAccountId")
+		delete(metadataMap, "oauthSessionId")
+		delete(metadataMap, "linearOAuthClaim")
+		delete(metadataMap, "setupReturnPath")
+	}
 	if metadataMap == nil {
 		metadataMap = map[string]any{}
 	}
@@ -299,7 +313,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 			Configuration: config,
 		},
 		Status: &pb.Integration_Status{
-			State:            instance.State,
+			State:            integrationStatusState(instance),
 			StateDescription: instance.StateDescription,
 			Metadata:         metadata,
 			UsedIn:           []*pb.Integration_NodeRef{},
@@ -308,7 +322,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		},
 	}
 
-	if instance.BrowserAction != nil {
+	if instance.BrowserAction != nil && canShareBrowserAction(ctx, instance) {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
 			OpenInNewTab: browserAction.OpenInNewTab,
@@ -520,7 +534,7 @@ func isClearedSensitiveValue(value any) bool {
 	return ok && s == ""
 }
 
-func encryptConfigurationIfNeeded(ctx context.Context, registry *registry.Registry, integration core.Integration, config map[string]any, installationID uuid.UUID, existingConfig map[string]any) (map[string]any, error) {
+func encryptConfigurationIfNeeded(ctx context.Context, encryptor crypto.Encryptor, integration core.Integration, config map[string]any, installationID uuid.UUID, existingConfig map[string]any) (map[string]any, error) {
 	result := maps.Clone(config)
 
 	for _, field := range integration.Configuration() {
@@ -548,7 +562,7 @@ func encryptConfigurationIfNeeded(ctx context.Context, registry *registry.Regist
 		// If the value is not <redacted>, encrypt it, since it's new.
 		//
 		if s != "<redacted>" {
-			encrypted, err := registry.Encryptor.Encrypt(ctx, []byte(s), []byte(installationID.String()))
+			encrypted, err := encryptor.Encrypt(ctx, []byte(s), []byte(installationID.String()))
 			if err != nil {
 				return nil, fmt.Errorf("failed to encrypt field %s: %v", field.Name, err)
 			}

@@ -1,7 +1,6 @@
 package linear
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
@@ -58,7 +56,9 @@ func init() {
 type Linear struct{}
 
 type Metadata struct {
-	State                *string `json:"state,omitempty" mapstructure:"state,omitempty"`
+	State                *string `json:"linearOAuthState,omitempty" mapstructure:"linearOAuthState"`
+	OAuthAccountID       string  `json:"oauthAccountId,omitempty" mapstructure:"oauthAccountId"`
+	OAuthSessionID       string  `json:"oauthSessionId,omitempty" mapstructure:"oauthSessionId"`
 	User                 *User   `json:"user,omitempty" mapstructure:"user,omitempty"`
 	Teams                []Team  `json:"teams" mapstructure:"teams"`
 	Organization         string  `json:"organization,omitempty" mapstructure:"organization,omitempty"`
@@ -193,6 +193,19 @@ func (l *Linear) Triggers() []core.Trigger {
 }
 
 func (l *Linear) Sync(ctx core.SyncContext) error {
+	connected, err := l.PrepareSync(ctx)
+	if err != nil || !connected {
+		return err
+	}
+	if err := l.LoadWorkspaceMetadata(ctx.HTTP, ctx.Integration); err != nil {
+		ctx.Integration.Error(err.Error())
+		return nil
+	}
+	return l.FinishSync(ctx)
+}
+
+// PrepareSync updates authorization and credentials. Commit its writes before loading the workspace.
+func (l *Linear) PrepareSync(ctx core.SyncContext) (bool, error) {
 	app := resolveOAuthApp(ctx.Integration)
 	callbackURL := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), app.Hosted)
 
@@ -210,7 +223,7 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 			Method:       "GET",
 		})
 
-		return nil
+		return false, nil
 	}
 
 	//
@@ -218,23 +231,18 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 	//
 	accessToken, _ := findSecret(ctx.Integration, OAuthAccessToken)
 	if accessToken == "" {
-		return l.requestAuthorization(ctx, app, callbackURL)
+		return false, l.requestAuthorization(ctx, app, callbackURL)
 	}
 
-	//
-	// Linear access tokens expire after 24 hours,
-	// so refresh on every scheduled resync.
-	//
 	if err := l.refreshToken(ctx, app.ClientID, app.ClientSecret); err != nil {
 		ctx.Logger.Errorf("Failed to refresh token: %v", err)
-		return err
+		return false, err
 	}
+	return true, nil
+}
 
-	if err := l.updateMetadata(ctx); err != nil {
-		ctx.Integration.Error(err.Error())
-		return nil
-	}
-
+// FinishSync reconciles webhook delivery after a successful workspace lookup.
+func (l *Linear) FinishSync(ctx core.SyncContext) error {
 	if err := l.reconcileWebhookDelivery(ctx); err != nil {
 		if errors.Is(err, errNeedsAdminAuthorization) {
 			return nil
@@ -266,16 +274,21 @@ func appCreateURL(baseURL, callbackURL string) string {
 }
 
 func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callbackURL string) error {
+	if ctx.LinearOAuthSession == nil {
+		ctx.Integration.Error("Authorize the Linear connection in integration settings.")
+		return nil
+	}
+
 	metadata := readMetadata(ctx.Integration)
 	rememberSetupReturnPath(ctx, &metadata)
 
-	if metadata.State == nil {
-		state, err := crypto.Base64String(32)
-		if err != nil {
-			return fmt.Errorf("failed to generate state: %v", err)
-		}
-		metadata.State = &state
+	state, err := crypto.Base64String(32)
+	if err != nil {
+		return fmt.Errorf("failed to generate state: %v", err)
 	}
+	metadata.State = &state
+	metadata.OAuthAccountID = ctx.LinearOAuthSession.AccountID
+	metadata.OAuthSessionID = ctx.LinearOAuthSession.SessionID
 	metadata.HostedOAuth = app.Hosted
 	scopes := OAuthScopes(ctx.Integration)
 	metadata.OAuthScopes = scopes
@@ -289,7 +302,7 @@ func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callba
 		url.QueryEscape(clientID),
 		url.QueryEscape(callbackURL),
 		url.QueryEscape(scopes),
-		url.QueryEscape(*metadata.State),
+		url.QueryEscape(state),
 	)
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
@@ -297,6 +310,7 @@ func (l *Linear) requestAuthorization(ctx core.SyncContext, app oauthApp, callba
 		URL:         authorizeURL,
 		Method:      "GET",
 	})
+	ctx.Integration.Pending()
 
 	return nil
 }
@@ -410,8 +424,9 @@ func storeTokens(integration core.IntegrationContext, tokenResponse *TokenRespon
 	return nil
 }
 
-func (l *Linear) updateMetadata(ctx core.SyncContext) error {
-	client, err := NewClient(ctx.HTTP, ctx.Integration)
+// LoadWorkspaceMetadata reads the workspace with the stored access token.
+func (l *Linear) LoadWorkspaceMetadata(httpClient core.HTTPContext, integration core.IntegrationContext) error {
+	client, err := NewClient(httpClient, integration)
 	if err != nil {
 		return fmt.Errorf("error creating client: %v", err)
 	}
@@ -430,12 +445,12 @@ func (l *Linear) updateMetadata(ctx core.SyncContext) error {
 	// The recorded token expiration carries over, since it drives when the next
 	// sync refreshes and is unrelated to the workspace data loaded here.
 	//
-	previous := readMetadata(ctx.Integration)
+	previous := readMetadata(integration)
 	organizationID := viewer.Organization.ID
 	if organizationID == "" {
 		organizationID = previous.OrganizationID
 	}
-	ctx.Integration.SetMetadata(Metadata{
+	integration.SetMetadata(Metadata{
 		User:                 viewer.User,
 		Teams:                teams,
 		Organization:         viewer.Organization.Name,
@@ -456,7 +471,7 @@ func (l *Linear) updateMetadata(ctx core.SyncContext) error {
 // can be created.
 func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 	wantAppLevel := AppWebhookSigningSecret(ctx.Integration) != ""
-	webhooks, err := models.ListIntegrationWebhooks(database.DB(context.Background()), ctx.Integration.ID())
+	webhooks, err := models.ListIntegrationWebhooks(ctx.DB, ctx.Integration.ID())
 	if err != nil {
 		return fmt.Errorf("failed to list webhooks: %v", err)
 	}
@@ -475,7 +490,7 @@ func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 				continue
 			}
 			config.AppLevel = wantAppLevel
-			if err := webhook.UpdateConfiguration(database.DB(context.Background()), config); err != nil {
+			if err := webhook.UpdateConfiguration(ctx.DB, config); err != nil {
 				return fmt.Errorf("failed to update webhook configuration: %v", err)
 			}
 			continue
@@ -519,7 +534,7 @@ func (l *Linear) reconcileWebhookDelivery(ctx core.SyncContext) error {
 			return fmt.Errorf("failed to decode webhook config: %v", err)
 		}
 		config.AppLevel = wantAppLevel
-		updated, err := webhook.Reprovision(database.DB(context.Background()), config)
+		updated, err := webhook.Reprovision(ctx.DB, config)
 		if err != nil {
 			return fmt.Errorf("failed to reprovision webhook: %v", err)
 		}
@@ -587,19 +602,22 @@ func linearWebhookMissing(err error) bool {
 }
 
 func (l *Linear) HandleRequest(ctx core.HTTPRequestContext) {
+	l.HandleOAuthCallback(ctx)
+}
+
+// HandleOAuthCallback exchanges consent for tokens and queues workspace sync.
+// It reports whether the caller should load workspace metadata after commit.
+func (l *Linear) HandleOAuthCallback(ctx core.HTTPRequestContext) bool {
 	if !strings.HasSuffix(ctx.Request.URL.Path, "/callback") {
 		ctx.Response.WriteHeader(http.StatusNotFound)
-		return
+		return false
 	}
 
 	metadata := readMetadata(ctx.Integration)
 	app := resolveOAuthApp(ctx.Integration)
-	if metadata.HostedOAuth {
-		app.Hosted = true
-	}
-	if !app.configured() {
+	if !app.configured() || metadata.HostedOAuth != app.Hosted {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
+		return false
 	}
 
 	expectedState := ""
@@ -609,46 +627,30 @@ func (l *Linear) HandleRequest(ctx core.HTTPRequestContext) {
 
 	settingsURL := fmt.Sprintf("%s/%s/settings/integrations/%s", ctx.BaseURL, ctx.OrganizationID, ctx.Integration.ID())
 	redirectURL := callbackRedirectURL(ctx, settingsURL)
-	redirectURI := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), app.Hosted && metadata.HostedOAuth)
+	redirectURI := oauthCallbackURL(ctx.BaseURL, ctx.Integration.ID(), metadata.HostedOAuth)
 
 	auth := NewAuth(ctx.HTTP)
 	tokenResponse, err := auth.HandleCallback(ctx.Request, app.ClientID, app.ClientSecret, expectedState, redirectURI)
 	if err != nil {
 		ctx.Logger.Errorf("Callback error: %v", err)
 		http.Redirect(ctx.Response, ctx.Request, redirectURL, http.StatusSeeOther)
-		return
+		return false
 	}
 
 	if err := storeTokens(ctx.Integration, tokenResponse); err != nil {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
+		return false
 	}
 
-	if err := ctx.Integration.ScheduleResync(tokenResponse.GetExpiration()); err != nil {
+	// The worker must be able to finish setup if the browser leaves or the lookup fails.
+	if err := ctx.Integration.ScheduleResync(min(time.Minute, tokenResponse.GetExpiration())); err != nil {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
+		return false
 	}
 
-	//
-	// The tokens are stored and a resync is scheduled at this point, so a
-	// metadata failure must not strand the user on a bare error page: surface
-	// it through the integration state and send them back to settings, where
-	// a manual or scheduled sync retries with the saved tokens.
-	//
-	if err := l.updateMetadata(core.SyncContext{
-		HTTP:        ctx.HTTP,
-		Integration: ctx.Integration,
-	}); err != nil {
-		ctx.Logger.Errorf("Callback error: failed to update metadata: %v", err)
-		ctx.Integration.Error(fmt.Sprintf("connected, but failed to load workspace data: %v", err))
-		http.Redirect(ctx.Response, ctx.Request, redirectURL, http.StatusSeeOther)
-		return
-	}
-
-	ctx.Integration.RemoveBrowserAction()
-	ctx.Integration.Ready()
-
+	ctx.Integration.Pending()
 	http.Redirect(ctx.Response, ctx.Request, redirectURL, http.StatusSeeOther)
+	return true
 }
 
 func findSecret(integration core.IntegrationContext, name string) (string, error) {

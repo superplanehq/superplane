@@ -9,6 +9,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/oidc"
+	"gorm.io/gorm"
 )
 
 type Integration interface {
@@ -168,17 +169,24 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
-	Context         context.Context
-	Logger          *logrus.Entry
-	Configuration   any
-	BaseURL         string
-	WebhooksBaseURL string
-	OrganizationID  string
-	ActorUserID     string
-	HTTP            HTTPContext
-	DialTCP         TCPDialer
-	Integration     IntegrationContext
-	OIDC            oidc.Provider
+	Context            context.Context
+	DB                 *gorm.DB
+	Logger             *logrus.Entry
+	Configuration      any
+	BaseURL            string
+	WebhooksBaseURL    string
+	OrganizationID     string
+	ActorUserID        string
+	LinearOAuthSession *BrowserSessionBinding
+	HTTP               HTTPContext
+	DialTCP            TCPDialer
+	Integration        IntegrationContext
+	OIDC               oidc.Provider
+}
+
+type BrowserSessionBinding struct {
+	AccountID string
+	SessionID string
 }
 
 type IntegrationCleanupContext struct {
@@ -214,6 +222,7 @@ type IntegrationContext interface {
 	// Control the state of the integration
 	//
 	Ready()
+	Pending()
 	Error(message string)
 
 	//

@@ -47,7 +47,7 @@ func UpdateIntegrationSecret(
 		return nil, grpcerrors.Internal(err, "failed to update integration secret")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, integration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, err
 	}
