@@ -1,8 +1,6 @@
 package runs
 
 import (
-	"strings"
-
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
@@ -61,16 +59,6 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	root.AddCommand(listCmd, describeCmd, traceCmd, newLogsCommand(options))
 
 	return root
-}
-
-func useWorkspace(ctx core.CommandContext, automation *string, workspaceFlags ...string) bool {
-	if ctx.Workspace != "" || hasAnyFlag(ctx.Cmd, workspaceFlags...) {
-		return true
-	}
-	if automation != nil && strings.TrimSpace(*automation) != "" {
-		return false
-	}
-	return ctx.Config == nil || strings.TrimSpace(ctx.Config.GetActiveApp()) == ""
 }
 
 func hasAnyFlag(cmd *cobra.Command, names ...string) bool {
