@@ -96,11 +96,6 @@ func CursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, e
 	return cursorSubscriptionAvailable(tx, organizationID, nil)
 }
 
-// CursorSubscriptionAvailableWithHostedDefault checks access using the loaded hosted default.
-func CursorSubscriptionAvailableWithHostedDefault(tx *gorm.DB, organizationID uuid.UUID, defaultModel DefaultHostedLLMModel) (bool, error) {
-	return cursorSubscriptionAvailable(tx, organizationID, &defaultModel)
-}
-
 // ActiveCursorMember locks account, organization, then membership to match
 // account deletion and member removal. Account blocking locks the account first.
 // Call inside a transaction; the membership lock also serializes first starts.
