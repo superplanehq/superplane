@@ -456,13 +456,34 @@ func (a *Integration) LockInTransaction(tx *gorm.DB) error {
 }
 
 func (a *Integration) CreateSyncRequest(tx *gorm.DB, runAt *time.Time) error {
+	return a.createSyncRequest(tx, IntegrationRequestTypeSync, IntegrationRequestStatePending, *runAt)
+}
+
+// EnqueueSyncRetry uses the lock from saving the installation in the same transaction.
+func (a *Integration) EnqueueSyncRetry(tx *gorm.DB) error {
+	requestType, state := IntegrationRequestTypeSync, IntegrationRequestStatePending
+	if a.AppName == "dash0" {
+		requestType = IntegrationRequestTypeDash0SyncRetry
+		state = integrationRequestStateDash0Sync
+	}
+	var count int64
+	err := tx.Model(&IntegrationRequest{}).
+		Where("app_installation_id = ? AND type = ? AND state = ?", a.ID, requestType, state).
+		Count(&count).Error
+	if err != nil || count > 0 {
+		return err
+	}
+	return a.createSyncRequest(tx, requestType, state, time.Now().Add(2*time.Second))
+}
+
+func (a *Integration) createSyncRequest(tx *gorm.DB, requestType, state string, runAt time.Time) error {
 	now := time.Now()
 	return tx.Create(&IntegrationRequest{
 		ID:                uuid.New(),
 		AppInstallationID: a.ID,
-		State:             IntegrationRequestStatePending,
-		Type:              IntegrationRequestTypeSync,
-		RunAt:             *runAt,
+		State:             state,
+		Type:              requestType,
+		RunAt:             runAt,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}).Error
