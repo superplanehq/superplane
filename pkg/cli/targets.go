@@ -134,6 +134,7 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		}
 	}
 	var environmentWorkspaceHost string
+	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
 	if raw := strings.TrimSpace(os.Getenv(envWorkspace)); raw != "" {
 		parsed, parseErr := parseWorkspaceTarget(raw)
 		// Even an unused workspace can scope the environment organization default.
@@ -148,15 +149,20 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	credentialID := flagTarget(ctx, "credential-id")
 	explicitHost := mostSpecificHost(explicit.host, host)
 	envHostname := strings.TrimSpace(os.Getenv(envHost))
-	if environment.host != "" && envHostname != "" && !compatibleHosts(envHostname, environment.host) {
+	environmentTargetHost := environment.host
+	if !installation && org == "" && explicit.org == "" && envOrganization != "" {
+		// Select the installation that scopes SUPERPLANE_ORG, even without a workspace flag.
+		environmentTargetHost = environmentWorkspaceHost
+	}
+	if environmentTargetHost != "" && envHostname != "" && !compatibleHosts(envHostname, environmentTargetHost) {
 		if credentialID == "" && (explicitHost == "" ||
-			(compatibleHosts(explicitHost, envHostname) && compatibleHosts(explicitHost, environment.host))) {
+			(compatibleHosts(explicitHost, envHostname) && compatibleHosts(explicitHost, environmentTargetHost))) {
 			return commandTarget{}, errors.New("SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE; pass a full installation URL with --hostname or --workspace")
 		}
 		// An explicit installation or credential takes precedence over SUPERPLANE_HOST.
 		envHostname = ""
 	}
-	environmentHost := mostSpecificHost(environment.host, envHostname)
+	environmentHost := mostSpecificHost(environmentTargetHost, envHostname)
 	environmentURL := normalizeBaseURL(os.Getenv(EnvURL))
 	if environmentHost == "" || compatibleHosts(environmentHost, environmentURL) {
 		// Use the credential's full installation URL to scope unqualified defaults.
@@ -177,15 +183,20 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if environmentHostOverridden {
 		environment = workspaceTarget{}
 	}
-	result := commandTarget{credential: credential, selected: credential, environment: envCredential, workspace: firstTarget(explicit.ref, environment.ref)}
-	if installation {
-		return result, nil
-	}
-	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
 	if environmentHostOverridden || (environmentWorkspaceHost != "" && !compatibleHosts(environmentWorkspaceHost, credential.URL)) {
 		envOrganization = ""
 	}
 	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
+	if !installation && orgRef != "" && !envCredential && credentialID == "" {
+		credential, err = savedInlineTokenForOrganization(credential, orgRef)
+		if err != nil {
+			return commandTarget{}, err
+		}
+	}
+	result := commandTarget{credential: credential, selected: credential, environment: envCredential, workspace: firstTarget(explicit.ref, environment.ref)}
+	if installation {
+		return result, nil
+	}
 	if orgRef != "" {
 		result.organizationSelected = true
 		result.selected, err = resolveOrganization(ctx.Context, credential, orgRef)
@@ -339,7 +350,7 @@ func configureOrganizationTarget(ctx *core.CommandContext) error {
 
 func shouldInferWorkspace(ctx core.CommandContext, target commandTarget) bool {
 	if target.workspace != "" || ctx.Config == nil || ctx.Config.GetActiveWorkspace() != "" ||
-		ctx.Cmd.Flags().Lookup("workspace") == nil || flagTarget(ctx, "automation") != "" {
+		ctx.Cmd.Flags().Lookup("workspace") == nil {
 		return false
 	}
 	parent := ctx.Cmd.Parent()
@@ -350,9 +361,10 @@ func shouldInferWorkspace(ctx core.CommandContext, target commandTarget) bool {
 	case "workspace active", "workspace apply", "workspace plan", "workspace export", "runs describe", "automations list":
 		return false
 	case "runs list":
-		return ctx.Config.GetActiveApp() == ""
+		automation := flagTarget(ctx, "automation")
+		return runs.ListUsesWorkspace(ctx, &automation)
 	default:
-		return true
+		return flagTarget(ctx, "automation") == ""
 	}
 }
 
