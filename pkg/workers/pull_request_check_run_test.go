@@ -348,11 +348,22 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			require.Nil(t, f.record().WakeAt)
 			if scenario.name == "clean review" {
 				configuration := f.ctx.Configuration
-				f.attempt(support.EmitCanvasEventForNode(t, f.canvas.ID, "trigger", "default", nil))
-				f.ctx.Configuration = configuration
-				require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
-				require.NoError(t, f.processDue())
+				reviewHead := func(sha string) {
+					f.http.head = sha
+					f.attempt(support.EmitCanvasEventForNode(t, f.canvas.ID, "trigger", "default", nil))
+					f.ctx.Configuration = configuration
+					require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+					require.NoError(t, f.processDue())
+				}
+				reviewHead("abc")
 				require.Len(t, f.http.checkRuns, 1, "a retrigger must update the existing verdict for this commit")
+				require.Equal(t, "in_progress", f.http.checkRuns[0].GetStatus())
+				reviewHead("def")
+				require.NoError(t, f.processDue()) // After the previous spinner retires.
+				require.Len(t, f.http.checkRuns, 2)
+				reviewHead("abc")
+				require.NoError(t, f.processDue())
+				require.Len(t, f.http.checkRuns, 2, "a reset must reuse the original check")
 				require.Equal(t, "in_progress", f.http.checkRuns[0].GetStatus())
 			}
 			if scenario.name == "push" || scenario.name == "checkout failed" {
