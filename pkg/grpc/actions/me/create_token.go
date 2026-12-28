@@ -2,12 +2,10 @@ package me
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
@@ -50,18 +48,11 @@ func CreateToken(ctx context.Context, req *pb.CreateTokenRequest) (*pb.CreateTok
 
 	token := models.NewUserAPIToken(user.ID, name, crypto.HashToken(plainToken))
 
-	db := database.DB(ctx)
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, err := models.LockCredentialAccount(tx, user.ID); err != nil {
-			return err
-		}
+	err = issuePersonalToken(ctx, user, func(tx *gorm.DB) error {
 		return models.CreateUserAPIToken(tx, token)
 	})
-	if errors.Is(err, models.ErrAccountBlocked) {
-		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
-	}
 	if err != nil {
-		return nil, grpcerrors.Internal(err, "failed to create personal token")
+		return nil, err
 	}
 
 	return &pb.CreateTokenResponse{

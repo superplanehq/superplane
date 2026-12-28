@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -18,7 +19,19 @@ import (
 
 func Test__CreateToken(t *testing.T) {
 	r := support.Setup(t)
-	ctx := meContext(r)
+	ctx := authentication.WithPersonalTokenCredential(meContext(r), authentication.PersonalTokenCredential{
+		Kind:            authentication.PersonalTokenBrowserSession,
+		SubjectID:       r.Account.ID,
+		PasswordVersion: r.Account.PasswordVersion(),
+	})
+
+	t.Run("identity metadata alone cannot issue tokens", func(t *testing.T) {
+		metadataOnly := meContext(r)
+		_, err := CreateToken(metadataOnly, &pb.CreateTokenRequest{Name: "not allowed"})
+		require.Equal(t, codes.Unauthenticated, grpcerrors.Code(err))
+		_, err = RegenerateToken(metadataOnly)
+		require.Equal(t, codes.Unauthenticated, grpcerrors.Code(err))
+	})
 
 	t.Run("returns the plaintext once and stores only the hash", func(t *testing.T) {
 		response, err := CreateToken(ctx, &pb.CreateTokenRequest{Name: "CI token"})
