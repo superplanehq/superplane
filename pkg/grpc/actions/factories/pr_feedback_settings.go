@@ -135,6 +135,15 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 	return settings.normalized()
 }
 
+func prFeedbackFixVersion(nodes []models.Node) string {
+	trigger := findIntakeNode(nodes, prFeedbackReviewTriggerNodeID)
+	if trigger == nil {
+		return ""
+	}
+	version, _ := trigger.Metadata[prFeedbackFixVersionKey].(string)
+	return version
+}
+
 func prFeedbackCheckSkipReason(nodes []models.Node) string {
 	trigger := findIntakeNode(nodes, prFeedbackCommentTriggerNodeID)
 	if trigger == nil {

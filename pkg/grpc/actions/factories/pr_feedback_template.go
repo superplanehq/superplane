@@ -38,6 +38,7 @@ const (
 	prFeedbackDefaultMention      = "@superplaneagent"
 	prFeedbackCommentScopeReplies = "replies"
 	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
+	prFeedbackFixVersionKey       = "factoryReviewFixVersion"
 	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
 	prFeedbackCheckSkipCapability = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
 
@@ -434,6 +435,7 @@ func prFeedbackDiscussionFlowNodes(
 	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
 	if request.FixSuperPlaneReviews {
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
+		flow.Trigger.Metadata = map[string]any{prFeedbackFixVersionKey: "1"}
 	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
 	request.PublishCheck = request.PublishCheck && prFeedbackVCSProvider(request) == models.ProviderGitHub
@@ -646,6 +648,7 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 
 	if request.FixSuperPlaneReviews {
 		configuration["environment"] = append(configuration["environment"].([]any),
+			checkoutEnvironmentVar("REVIEW_MENTION", prFeedbackPromptMention(request)),
 			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
@@ -730,9 +733,9 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	if request.FixSuperPlaneReviews {
 		steps = append(steps, map[string]any{
-			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
+			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": superPlaneReviewStep("prepare") + "fi",
 		})
-		publish = publishSuperPlaneReviewFix + publish + "\nfi"
+		publish = superPlaneReviewStep("publish") + "else\n" + publish + "\nfi"
 	}
 	if request.PublishCheck {
 		// Report the checkout and resulting commit, never a model-supplied check target.
@@ -909,6 +912,9 @@ func prFeedbackPromptMention(request prFeedbackBuildRequest) string {
 }
 
 func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedbackBuildRequest) {
+	if mention := factoryEnvironmentEntry(configuration, "REVIEW_MENTION"); mention != nil {
+		mention["value"] = prFeedbackPromptMention(request)
+	}
 	steps, ok := configuration["steps"].([]any)
 	if !ok {
 		return

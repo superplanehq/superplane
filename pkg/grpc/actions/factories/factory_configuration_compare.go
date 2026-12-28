@@ -85,10 +85,23 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || factoryConfigurationFeedbackCheckAvailabilityChanged(current, desired)
+		return factoryConfigurationBuiltInChanged(current, desired)
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
 	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
+}
+
+func factoryConfigurationBuiltInChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
+	return !equalCanvasJSON(current.settings, desired.With) ||
+		factoryConfigurationBindingChanged(current, desired) ||
+		factoryConfigurationReviewSourceChanged(current, desired) ||
+		factoryConfigurationFeedbackCheckAvailabilityChanged(current, desired) ||
+		factoryConfigurationReviewFixVersionChanged(current, desired)
+}
+
+func factoryConfigurationReviewFixVersionChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
+	return current.templateID == prFeedbackDiscussionTemplateID && desired.prepared != nil &&
+		prFeedbackFixVersion(current.version.Nodes) != prFeedbackFixVersion(desired.prepared.Nodes)
 }
 
 func factoryConfigurationFeedbackCheckAvailabilityChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
@@ -166,6 +179,9 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 					previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
 					requested := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].with.template.merge_confidence", stagePath, j), previous.Configuration["app"], requested.Configuration["app"]))
+				}
+				if factoryConfigurationReviewFixVersionChanged(current, automation) && equalCanvasJSON(current.settings["pr_feedback"], automation.With["pr_feedback"]) {
+					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].review_fix_version", stagePath, j), prFeedbackFixVersion(current.version.Nodes), prFeedbackFixVersion(automation.prepared.Nodes)))
 				}
 				if factoryConfigurationFeedbackCheckAvailabilityChanged(current, automation) && equalCanvasJSON(current.settings["pr_feedback"], automation.With["pr_feedback"]) {
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("stages[%d].automations[%d].feedback_check_available", i, j), prFeedbackCheckSkipReason(current.version.Nodes) == "", prFeedbackCheckSkipReason(automation.prepared.Nodes) == ""))

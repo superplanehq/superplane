@@ -175,7 +175,8 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	configurationPreparedRecordSettings(prepared, generated)
 	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
 	if keepInstalled && templateID == prFeedbackDiscussionTemplateID {
-		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes)
+		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes) &&
+			prFeedbackFixVersion(current.version.Nodes) == prFeedbackFixVersion(prepared.Nodes)
 	}
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
