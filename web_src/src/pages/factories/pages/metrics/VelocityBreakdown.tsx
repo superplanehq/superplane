@@ -16,8 +16,7 @@ const options = [
 const dimensions = { Sources: "Source", Labels: "Label", People: "Person" };
 const outcomes = [
   { key: "completed", label: "Completed", color: "bg-emerald-500" },
-  { key: "open", label: "Open", color: "bg-sky-400" },
-  { key: "draft", label: "Draft", color: "bg-indigo-400" },
+  { key: "open", label: "Open", color: "bg-indigo-400" },
   { key: "rejected", label: "Rejected", color: "bg-red-400" },
   { key: "failed", label: "Failed", color: "bg-red-600" },
   { key: "archived", label: "Archived", color: "bg-slate-400" },
@@ -34,7 +33,7 @@ function OutcomeCells({ counts, columns }: { counts: TaskOutcomes; columns: Outc
           {formatCount(counts[key])}
         </td>
       ))}
-      <td className="w-[18%] pr-5 pl-3">
+      <td className="w-[18%] pr-5 pl-3 text-right">
         <div className="flex items-center justify-end gap-2">
           <div className="flex h-2 min-w-20 flex-1 overflow-hidden rounded-full" aria-hidden>
             {columns.map(({ key, color, label }) => (
@@ -78,7 +77,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityR
       ) : (
         <div className="overflow-x-auto">
           <table
-            className="w-full min-w-[920px] text-right text-[13px] whitespace-nowrap tabular-nums"
+            className="w-full min-w-[920px] text-center text-[13px] whitespace-nowrap tabular-nums"
             aria-label={`Velocity by ${dimension.toLowerCase()}`}
           >
             <thead className="text-xs text-muted-foreground">
@@ -97,7 +96,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityR
                 ))}
                 <th
                   scope="col"
-                  className="last:pr-5"
+                  className="text-right last:pr-5"
                   title="Completed tasks divided by all tasks created in this period"
                 >
                   Completion rate

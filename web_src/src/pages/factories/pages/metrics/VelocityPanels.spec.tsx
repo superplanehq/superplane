@@ -40,16 +40,19 @@ it("compares completion rates for tasks created in each period and counts overla
   expect(screen.getByRole("table", { name: "Velocity by source" })).toBeVisible();
 });
 
-it("counts tasks with PRs closed without a merge as rejected in each row and the total", () => {
-  const totals = { createdTasks: { total: 5, completed: 2, prClosed: 2, rejected: 1 } };
+it("groups drafts under Open and unmerged PR closures under Rejected in each row and the total", () => {
+  const totals = { createdTasks: { total: 10, completed: 2, open: 1, draft: 4, prClosed: 2, rejected: 1 } };
   const current = { hasTaskActivity: true, totals, sources: [{ id: "api", name: "API", totals }] };
   render(<VelocityPanels current={current} labelsEnabled={false} />);
   const table = within(screen.getByRole("table", { name: "Velocity by source" }));
+  expect(table.getByRole("columnheader", { name: "Open" })).toBeVisible();
   expect(table.getByRole("columnheader", { name: "Rejected" })).toBeVisible();
   for (const name of [/API/, /Total/]) {
     const row = within(table.getByRole("row", { name }));
+    expect(row.getByRole("cell", { name: "5" })).toBeVisible();
     expect(row.getByRole("cell", { name: "3" })).toBeVisible();
   }
+  expect(table.queryByRole("columnheader", { name: "Draft" })).toBeNull();
   expect(table.queryByRole("columnheader", { name: "PR closed" })).toBeNull();
 });
 

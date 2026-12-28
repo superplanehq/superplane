@@ -14,8 +14,7 @@ function taskOutcomes(value?: FactoriesFactoryMetricVelocityOutcomes | null) {
   return {
     total,
     completed,
-    open: counts.open ?? 0,
-    draft: counts.draft ?? 0,
+    open: (counts.open ?? 0) + (counts.draft ?? 0),
     rejected: (counts.rejected ?? 0) + (counts.prClosed ?? 0),
     archived: counts.archived ?? 0,
     failed: counts.failed ?? 0,
