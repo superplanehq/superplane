@@ -1,7 +1,8 @@
 # Review pull requests with RoboRev
 
-The shared Factory automation uses RoboRev v0.79.0 in local mode. Its
-Linux AMD64 and ARM64 downloads use pinned checksums. The runner needs
+The shared Factory automation uses RoboRev v0.79.0 in local mode.
+Each task downloads the Linux AMD64 or ARM64 archive once and checks
+its pinned checksum before each use. The runner needs
 HTTPS access to GitHub release assets and the configured model endpoint.
 
 The review uses the model and credentials from the Factory agent. It
@@ -31,6 +32,10 @@ command in **Collect RoboRev findings**. Change the first policy
 line to include P3. The same verification rules apply. Open P3
 findings count in the check even if you restore the default policy.
 
+Use one check publisher per workspace. Keep the pull request
+update trigger and the manual task trigger. The manual trigger lets
+authorized users retry a review from the check.
+
 The worker supplies the scripts in this directory with the task.
 Deploy the API, UI, and workers before you sync the automation.
 The GitHub App needs write access to Checks and Pull requests. The
@@ -41,7 +46,8 @@ until you verify delivery on the installation.
 
 A linked pull request starts a review when it opens, reopens, leaves
 draft status, or receives commits. Runs for one pull request execute
-in sequence. Other pull requests can run concurrently.
+in sequence. Other pull requests can run concurrently. A retry on
+the same commit updates its existing code review check.
 
 Open **SuperPlane / Code review** on the assessed commit. A successful
 check means the review completed with no active defects. A failed check
@@ -54,18 +60,21 @@ permission error.
   commit on this pull request. This action requires manual start
   access. It does not start reviews for other pull requests on the task.
 
-The reviewer groups new inline defects in one review without a
-preamble. It leaves the PR description unchanged. A clean run
+The reviewer compares each candidate with previous findings by cause.
+A change to the wording or line number does not establish a new defect.
+The reviewer groups new inline defects in one review without a preamble. It leaves the PR description unchanged. A clean run
 adds no conversation items. A verified fix can
 resolve an unchanged thread that the bot started and nobody replied to.
 A clean model response alone cannot resolve a thread. The reviewer
 respects human dismissals and leaves discussions open. A verified fix
 clears the defect from the check even if the discussion stays open.
+When the bot can edit its own comment, it records the verification
+in a hidden marker so that future runs can skip that discussion.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for
 SuperPlane reviews. Ask the feedback agent to fix a specific finding
-when necessary. The reviewer never pushes changes.
+when necessary. The reviewer never pushes changes or starts a fix.
 
 ## Request a fix on GitHub
 

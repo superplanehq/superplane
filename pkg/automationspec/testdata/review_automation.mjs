@@ -46,10 +46,14 @@ let mode,
   summary,
   policy,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
+let downloads = 0;
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
     if (args.includes("merge-base")) return pr.base.sha;
+    if (mode === "shallow" && args.includes("cat-file")) throw new Error("missing commit");
+    if (mode === "shallow" && args.includes("fetch") && args.at(-1) === head) mode = undefined;
+    if (mode === "shallow" && args.includes("diff")) throw new Error("missing commit");
     if (args.includes("--unified=0")) return patch;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
@@ -58,6 +62,7 @@ function execute(bin, args, opts) {
   }
   if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
   if (bin === "curl") {
+    downloads++;
     assert.ok(args.at(-1).startsWith("https://github.com/kenn-io/roborev/releases/download/v0.79.0/"));
     fs.writeFileSync(args[args.indexOf("--output") + 1], "verified fixture");
     return "";
@@ -119,6 +124,14 @@ function execute(bin, args, opts) {
   }
   assert.equal(bin, "gh");
   const body = opts.input && JSON.parse(opts.input);
+  if (body?.query?.includes("node(id:")) {
+    return JSON.stringify({ data: { node: threads.find((t) => t.id === body.variables.id) } });
+  }
+  if (body?.query?.includes("updatePullRequestReviewComment")) {
+    const root = threads.flatMap((t) => t.comments.nodes).find((c) => c.id === body.variables.id);
+    root.body = body.variables.body;
+    return JSON.stringify({ data: { updatePullRequestReviewComment: { pullRequestReviewComment: root } } });
+  }
   if (body?.query?.includes("resolveReviewThread")) {
     const thread = threads.find((t) => t.id === body.variables.id);
     assert.ok(thread && !thread.isResolved);
@@ -142,12 +155,19 @@ function execute(bin, args, opts) {
   for (const c of body.comments) {
     threads.push({
       id: "thread-" + threads.length,
-      viewerCanResolve: false,
+      viewerCanResolve: true,
       isResolved: false,
       comments: {
         totalCount: 1,
         nodes: [
-          { ...c, viewerDidAuthor: true, author: { login: "bot" }, originalCommit: { oid: pr.head.sha } },
+          {
+            ...c,
+            id: "root-" + threads.length,
+            viewerCanUpdate: true,
+            viewerDidAuthor: true,
+            author: { login: "bot" },
+            originalCommit: { oid: pr.head.sha },
+          },
         ],
       },
     });
@@ -231,7 +251,7 @@ findings = [];
 await assert.rejects(review(), /incomplete/);
 mode = undefined;
 findings = [issues[0]];
-summary = "C1|DROP";
+summary = ["C1|KEEP|No problem", "C1|DROP"];
 await review();
 assert.equal(reviews.length, 0);
 const beforeMalformed = invocations;
@@ -242,11 +262,14 @@ assert.equal(reviews.length, 0);
 findings = [...issues, issues[0]];
 summary = [
   "Checked all defects.",
-  "C1|KEEP|Critical|Fails on empty.\nC2|KEEP|High|" + issues[0].problem + "\nC3|DROP",
+  "C1|KEEP|Critical|Fails for a || b.\nC2|KEEP|High|" + issues[0].problem + "\nC3|DROP",
 ];
 mode = "lost";
+downloads = 0;
+fs.rmSync(path.join(dir, "roborev.tar.gz"), { force: true });
 assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0 });
 assert.equal(reviews.length, 1);
+assert.equal(downloads, 1, "collection, verification and retry share one verified download");
 assert.deepEqual(
   reviews[0].comments.map((c) => c.line),
   [2, 3],
@@ -260,6 +283,30 @@ const repeat = await review();
 assert.equal(invocations, callsBeforeRetry + 1);
 assert.equal(repeat.p0 + repeat.p1, 2);
 assert.equal(reviews.length, 1);
+// A saved thread from before badges uses a different finding ID.
+const oldRoot = threads[0].comments.nodes[0];
+const originalBody = oldRoot.body;
+oldRoot.body =
+  originalBody.split("\n")[0].replace(/roborev-[a-f0-9]{24}/, "roborev-" + "0".repeat(24)) +
+  "\n\n**RoboRev · P0**\n\nFails for a \\|\\| b.";
+findings = [{ ...issues[1], problem: "Fails for a || b." }];
+summary = "C1|KEEP|A new title|Rephrased explanation.";
+assert.equal((await review()).p0, 1);
+assert.equal(reviews.length, 1);
+oldRoot.body = originalBody;
+// New wording in collection cannot duplicate a verified comment.
+findings = [{ ...issues[1], problem: "Rephrased failure" }];
+summary = "C1|KEEP|Critical|Fails for a || b.";
+assert.equal((await review()).p0, 1);
+assert.equal(reviews.length, 1);
+summary = "C1|SAME|R1";
+assert.equal((await review()).p0, 1);
+assert.equal(reviews.length, 1);
+pr.base.sha = "f".repeat(40);
+patch = "@@ -0,0 +1 @@\n+first";
+findings = [];
+assert.equal((await review()).p0, 0, "A retargeted PR no longer introduces the problem.");
+pr.base.sha = base;
 threads[1].isResolved = true;
 threads[1].resolvedBy = { login: "human" };
 findings = [issues[0]];
@@ -276,12 +323,23 @@ patch = "@@ -1 +1 @@\n-old()\n+guard()";
 mode = "reply";
 assert.equal((await review()).p0, 0, "A verified fix must not count a preserved discussion as a defect.");
 assert.deepEqual(resolutions, []);
+const original = threads[0].comments.nodes[0].body.split("\n<!-- superplane-reviewer:v1 verified=")[0];
+mode = undefined;
+patch = "";
+assert.equal((await review()).p0, 0, "A verified fix stays cleared without the old diff.");
+threads[0].comments.nodes[0].body = original;
 threads[0].comments.totalCount = 1;
-patch = "@@ -1 +0,0 @@\n-old()";
+threads[0].viewerCanResolve = false;
+patch = "@@ -1 +0,0 @@\n-" + "x".repeat(600);
+assert.equal((await review()).p0, 0);
+assert.deepEqual(resolutions, []);
+threads[0].comments.nodes[0].body = original;
+threads[0].viewerCanResolve = true;
 mode = "revoked";
 await assert.rejects(review(), /incomplete/);
-mode = undefined;
+mode = "shallow";
 assert.equal((await review()).p0, 0);
+assert.equal(mode, undefined);
 assert.deepEqual(resolutions, ["thread-0"]);
 threads[0].resolvedBy = { login: "bot[bot]" };
 assert.equal(reviews.length, 1);
@@ -312,12 +370,15 @@ for (route.harness of ["claude-code", "openrouter", "codex"]) {
 }
 assert.equal(usage.at(-1).usage.input_tokens, 15);
 assert.equal(reviews.length, 2);
-findings = [issues[1], { ...issues[1], problem: "Different failure" }];
+findings = [
+  { ...issues[1], problem: "Fails on Foo" },
+  { ...issues[1], problem: "Fails on foo" },
+];
 summary = "C1|KEEP|One|First trigger.\nC2|KEEP|Two|Second trigger.";
 assert.equal((await review()).p0, 2);
 assert.equal(reviews[2].comments.length, 2);
 
-findings = [{ ...issues[0], severity: "High" }];
+findings = [{ ...issues[0], severity: "High", nit: true }];
 await assert.rejects(review(), /invalid defect severity/);
 
 // P3 is opt-in. A subsequent run still tracks an existing low-priority thread.
