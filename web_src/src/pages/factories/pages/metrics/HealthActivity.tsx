@@ -208,7 +208,7 @@ function OutlierValue({ metric, value, baseline }: { metric: Sort; value: number
 const taskLine = "grid grid-cols-[minmax(0,1fr)_3rem_4rem_4.25rem] items-center gap-2 px-5 text-right tabular-nums";
 export function TaskOutliers({ report }: { report: HealthReport }) {
   const openOnlyId = useId();
-  const [openOnly, setOpenOnly] = useState(true);
+  const [openOnly, setOpenOnly] = useState(false);
   const [sort, setSort] = useState<Sort>("spend");
   const visible = taskOutliers(report)
     .filter((row) => !openOnly || row.outcome === "Open")
