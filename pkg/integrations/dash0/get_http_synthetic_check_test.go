@@ -125,7 +125,7 @@ func Test__GetHTTPSyntheticCheck__Setup(t *testing.T) {
 func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 	component := GetHTTPSyntheticCheck{}
 
-	t.Run("successful fetch with all metrics", func(t *testing.T) {
+	t.Run("emits safe configuration with all metrics", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
 				// GetSyntheticCheck response
@@ -171,9 +171,13 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 											"degradedAssertions": []
 										},
 										"request": {
-											"headers": [],
-											"method": "get",
-											"queryParameters": [],
+											"headers": [
+												{"name": "Authorization", "value": "dummy-authorization"},
+												{"name": "X-Check-Key", "value": "dummy-custom-header"}
+											],
+											"method": "post",
+											"queryParameters": [{"name": "key", "value": "dummy-query-parameter"}],
+											"body": "dummy-body",
 											"redirects": "follow",
 											"tls": {
 												"allowInsecure": false
@@ -181,7 +185,7 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 											"tracing": {
 												"addTracingHeaders": true
 											},
-											"url": "https://example.com/health"
+											"url": "https://dummy-user:dummy-password@example.com/health?key=dummy-url-query#dummy-fragment"
 										}
 									}
 								},
@@ -384,29 +388,24 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 		assert.True(t, execCtx.Passed)
 		assert.Equal(t, ChannelNameHealthy, execCtx.Channel)
 		assert.Equal(t, "dash0.syntheticCheck.fetched", execCtx.Type)
-		require.Len(t, execCtx.Payloads, 1)
+		payload := emittedSyntheticCheckData(t, execCtx)
+		check := payload["configuration"].(map[string]any)
+		spec := check["spec"].(map[string]any)
+		assertSafeSyntheticCheck(t, check, "64617368-3073-796e-7468-73599f287bf4")
+		assert.Equal(t, map[string]any{"name": "New synthetic check"}, spec["display"])
+		assert.Contains(t, spec, "notifications")
+		assert.Contains(t, spec, "retries")
 
-		// Payloads are wrapped in a structure with type, timestamp, and data
-		wrappedPayload := execCtx.Payloads[0].(map[string]any)
-		payload := wrappedPayload["data"].(map[string]any)
-		assert.NotNil(t, payload["configuration"])
-		assert.NotNil(t, payload["metrics"])
-
-		config := payload["configuration"].(*SyntheticCheckResponse)
-		assert.Equal(t, "Dash0SyntheticCheck", config.Kind)
-		assert.Equal(t, "New synthetic check", config.Metadata.Name)
-		assert.Equal(t, "https://example.com/health", config.Spec.Plugin.Spec.Request.URL)
-
-		metrics := payload["metrics"].(*SyntheticCheckMetrics)
-		assert.Equal(t, 61, metrics.TotalRuns24h)
-		assert.Equal(t, 58, metrics.HealthyRuns24h)
-		assert.Equal(t, 3, metrics.CriticalRuns24h)
-		assert.InDelta(t, 540.0, metrics.AvgDuration24h, 1.0)
-
-		assert.Equal(t, 402, metrics.TotalRuns7d)
-		assert.Equal(t, 390, metrics.HealthyRuns7d)
-		assert.Equal(t, 12, metrics.CriticalRuns7d)
-		assert.InDelta(t, 520.0, metrics.AvgDuration7d, 1.0)
+		metrics := payload["metrics"].(map[string]any)
+		assert.Equal(t, "Healthy", metrics["lastOutcome"])
+		assert.EqualValues(t, 61, metrics["totalRuns24h"])
+		assert.EqualValues(t, 58, metrics["healthyRuns24h"])
+		assert.EqualValues(t, 3, metrics["criticalRuns24h"])
+		assert.InDelta(t, 540.0, metrics["avgDuration24hMs"], 1.0)
+		assert.EqualValues(t, 402, metrics["totalRuns7d"])
+		assert.EqualValues(t, 390, metrics["healthyRuns7d"])
+		assert.EqualValues(t, 12, metrics["criticalRuns7d"])
+		assert.InDelta(t, 520.0, metrics["avgDuration7dMs"], 1.0)
 	})
 
 	t.Run("successful fetch with partial metrics", func(t *testing.T) {
@@ -436,7 +435,7 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 									"kind": "http",
 									"spec": {
 										"assertions": {"criticalAssertions": [], "degradedAssertions": []},
-										"request": {"url": "https://test.com", "method": "get"}
+										"request": {"url": "https://[invalid-host", "method": "get"}
 									}
 								},
 								"retries": {"kind": "off", "spec": {}},
@@ -596,9 +595,12 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 		assert.NotNil(t, payload["configuration"])
 		assert.NotNil(t, payload["metrics"])
 
-		config := payload["configuration"].(*SyntheticCheckResponse)
-		assert.Equal(t, "Dash0SyntheticCheck", config.Kind)
-		assert.Equal(t, "Test Check", config.Metadata.Name)
+		check := emittedSyntheticCheckData(t, execCtx)["configuration"].(map[string]any)
+		assert.Equal(t, "Dash0SyntheticCheck", check["kind"])
+		assert.Equal(t, "Test Check", check["metadata"].(map[string]any)["name"])
+		request := syntheticCheckRequestFields(check)
+		assert.Equal(t, "get", request["method"])
+		assert.NotContains(t, request, "url")
 
 		metrics := payload["metrics"].(*SyntheticCheckMetrics)
 		// Verify metrics are empty/zero values when no data is available

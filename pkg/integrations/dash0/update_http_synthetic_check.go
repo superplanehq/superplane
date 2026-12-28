@@ -43,7 +43,11 @@ func (c *UpdateHTTPSyntheticCheck) Documentation() string {
 
 - **Check ID**: The Dash0 synthetic check ID to update (required).
 - **Dataset**: The dataset the check belongs to (defaults to "default").
-- **Name**, **Request**, **Schedule**, **Assertions**, **Retries**: Same as Create HTTP Synthetic Check; the full spec is sent to replace the existing check.`
+- **Name**, **Request**, **Schedule**, **Assertions**, **Retries**: Same as Create HTTP Synthetic Check; the full spec is sent to replace the existing check.
+
+## Output
+
+Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.`
 }
 
 func (c *UpdateHTTPSyntheticCheck) Icon() string {
@@ -214,6 +218,7 @@ func (c *UpdateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return fmt.Errorf("failed to update synthetic check: %v", err)
 	}
+	sanitizeSyntheticCheckOutput(data)
 
 	return ctx.ExecutionState.Emit(
 		core.DefaultOutputChannel.Name,
