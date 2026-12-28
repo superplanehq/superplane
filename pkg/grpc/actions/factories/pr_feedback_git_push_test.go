@@ -30,13 +30,15 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		},
 	}
 	cases := []struct {
-		name                       string
-		build                      func(prFeedbackBuildRequest) *yaml.Canvas
-		mention, noChanges, reject bool
-		event                      map[string]any
-		reply, destination         string
+		name                                     string
+		build                                    func(prFeedbackBuildRequest) *yaml.Canvas
+		mention, noChanges, reject, replyFailure bool
+		event                                    map[string]any
+		reply, destination                       string
 	}{
 		{name: "discussion", event: issue, reply: "Fixed the timeout.", destination: "issues/7/comments"},
+		{name: "reply failed after push", event: issue, reply: "Fixed.", destination: "issues/7/comments", replyFailure: true},
+		{name: "answer failed", event: issue, reply: "No change.", destination: "issues/7/comments", replyFailure: true, noChanges: true},
 		{name: "thread reply", event: thread, reply: "Which timeout should apply?", destination: "pulls/7/comments/32/replies", noChanges: true},
 		{name: "different mention", event: map[string]any{"comment": map[string]any{
 			"body": "@team-other", "user": request["user"],
@@ -83,6 +85,7 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			sent := filepath.Join(taskDir, "sent")
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/bash
 printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
+[[ -z "${FAIL_REPLY:-}" ]]
 `), 0755))
 			for _, file := range []agentrunner.TaskFile{agentrunner.ActivityStreamTaskFile(), agentrunner.RunnerCredentialFile()} {
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, file.Path), []byte(file.Content), 0600))
@@ -98,6 +101,9 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 				"REMOTE_HEAD_FIXTURE=" + base, "TEST_API_KEY=fixture-secret-key",
 				"SUPERPLANE_RESULT_FILE=" + resultFile,
 				"SUPERPLANE_TASK_DIR=" + taskDir,
+			}
+			if testCase.replyFailure {
+				env = append(env, "FAIL_REPLY=1")
 			}
 			setup := exec.Command("bash", "-c", runnerStepCommand(t, runner, "Set Up DCO Signing"))
 			setup.Dir, setup.Env = work, env
@@ -153,6 +159,13 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 				got, readErr := os.ReadFile(sent)
 				require.NoError(t, readErr, "%s", output)
 				require.Equal(t, "api repos/acme/app/"+testCase.destination+" -f body=@alex "+testCase.reply+"\n", string(got))
+			}
+			if testCase.replyFailure {
+				require.Contains(t, string(output), "Could not post the reply")
+				if testCase.noChanges {
+					require.Error(t, err)
+					return
+				}
 			}
 			if testCase.reject {
 				require.Error(t, err, "%s", output)
