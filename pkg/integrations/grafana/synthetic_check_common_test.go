@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -9,6 +10,71 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const syntheticCheckTargetWithCredentials = "https://dummy-url-user:dummy-url-password@api.example.com/health?token=dummy-query-token#dummy-fragment"
+
+const syntheticCheckHTTPWithCredentials = `{
+	"method": "GET",
+	"ipVersion": "V6",
+	"compression": "gzip",
+	"noFollowRedirects": true,
+	"validStatusCodes": [200],
+	"headers": ["Authorization:dummy-header"],
+	"body": "  {\"secret\": \"dummy-body\"}\n",
+	"bearerToken": "dummy-bearer-token",
+	"basicAuth": {"username": "dummy-basic-user", "password": "dummy-basic-password"},
+	"tlsConfig": {
+		"caCert": "dummy-ca-cert",
+		"clientCert": "dummy-client-cert",
+		"clientKey": "dummy-client-key",
+		"serverName": "api.example.com",
+		"insecureSkipVerify": true
+	}
+}`
+
+const syntheticCheckWithCredentials = `{
+	"id": 101,
+	"tenantId": 1,
+	"job": "API health",
+	"target": "` + syntheticCheckTargetWithCredentials + `",
+	"frequency": 60000,
+	"timeout": 3000,
+	"enabled": true,
+	"basicMetricsOnly": true,
+	"settings": {"http": ` + syntheticCheckHTTPWithCredentials + `},
+	"probes": [1]
+}`
+
+func assertSafeSyntheticCheckEvent(t *testing.T, event any, checkKey, wantTarget string) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(event)
+	require.NoError(t, err)
+	eventJSON := string(encoded)
+	for _, key := range []string{"headers", "body", "bearerToken", "basicAuth", "caCert", "clientCert", "clientKey"} {
+		assert.False(t, strings.Contains(eventJSON, `"`+key+`":`), "event contains %s", key)
+	}
+	assert.False(t, strings.Contains(eventJSON, "dummy-"), "event contains a dummy credential or raw request value")
+
+	var envelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(encoded, &envelope))
+	require.Contains(t, envelope.Data, checkKey)
+	var check map[string]any
+	require.NoError(t, json.Unmarshal(envelope.Data[checkKey], &check))
+	assert.Equal(t, float64(101), check["id"])
+	assert.Equal(t, float64(1), check["tenantId"])
+	assert.Equal(t, true, check["enabled"])
+	assert.Equal(t, wantTarget, check["target"])
+	settings := check["settings"].(map[string]any)["http"].(map[string]any)
+	assert.Equal(t, "GET", settings["method"])
+	assert.Equal(t, "V6", settings["ipVersion"])
+	assert.Equal(t, "gzip", settings["compression"])
+	assert.Equal(t, true, settings["noFollowRedirects"])
+	assert.Equal(t, []any{float64(200)}, settings["validStatusCodes"])
+	assert.Equal(t, map[string]any{"serverName": "api.example.com", "insecureSkipVerify": true}, settings["tlsConfig"])
+	return check
+}
 
 func TestNormalizeSyntheticFrequency_treatsInputAsSeconds(t *testing.T) {
 	assert.Equal(t, int64(1000000), normalizeSyntheticFrequency(1000))
@@ -60,21 +126,9 @@ func grafanaSyntheticCheckGetResponse(checkJSON string) *http.Response {
 }
 
 func grafanaGetCheckResponses(reachability string) []*http.Response {
-	checkJSON := `{
-		"id": 101,
-		"job": "API health",
-		"target": "https://api.example.com/health",
-		"frequency": 60000,
-		"timeout": 3000,
-		"enabled": true,
-		"basicMetricsOnly": true,
-		"settings": {"http": {"method": "GET"}},
-		"probes": [1]
-	}`
-
 	return []*http.Response{
 		grafanaSyntheticDataSourceResponse(),
-		grafanaSyntheticCheckGetResponse(checkJSON),
+		grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
 		grafanaSyntheticHTTPResponse(`{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":1,"period":"5m"}]}`),
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[1438]]}}]}}}`),
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[1440]]}}]}}}`),

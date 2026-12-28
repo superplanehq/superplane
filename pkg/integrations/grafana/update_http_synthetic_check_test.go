@@ -135,26 +135,16 @@ func Test__UpdateHTTPSyntheticCheck__Execute(t *testing.T) {
 	assert.Equal(t, true, headerNotMatch["allowMissing"])
 }
 
-func Test__UpdateHTTPSyntheticCheck__Execute__PreservesExistingAlertsWhenAlertsSectionOmitted(t *testing.T) {
+func Test__UpdateHTTPSyntheticCheck__Execute__PreservesOmittedSettings(t *testing.T) {
 	component := &UpdateHTTPSyntheticCheck{}
-	checkJSON := `{
-		"id": 101,
-		"tenantId": 1,
-		"job": "API health",
-		"target": "https://api.example.com/health",
-		"frequency": 30000,
-		"timeout": 5000,
-		"enabled": true,
-		"basicMetricsOnly": true,
-		"settings": {"http": {"method": "GET"}},
-		"probes": [1,2]
-	}`
+	const updatedJob = "Updated API health"
+	updatedCheckJSON := strings.Replace(syntheticCheckWithCredentials, "API health", updatedJob, 1)
 	alertsJSON := `{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":2,"period":"5m"}]}`
 	httpContext := &contexts.HTTPContext{
 		Responses: []*http.Response{
 			grafanaSyntheticDataSourceResponse(),
-			grafanaSyntheticCheckGetResponse(checkJSON),
-			grafanaSyntheticHTTPResponse(checkJSON),
+			grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
+			grafanaSyntheticHTTPResponse(updatedCheckJSON),
 			grafanaSyntheticHTTPResponse(alertsJSON),
 		},
 	}
@@ -163,16 +153,7 @@ func Test__UpdateHTTPSyntheticCheck__Execute__PreservesExistingAlertsWhenAlertsS
 	err := component.Execute(core.ExecutionContext{
 		Configuration: map[string]any{
 			"syntheticCheck": "101",
-			"job":            "API health",
-			"request": map[string]any{
-				"target": "https://api.example.com/health",
-				"method": "GET",
-			},
-			"schedule": map[string]any{
-				"probes":    []string{"1", "2"},
-				"timeout":   5000,
-				"frequency": 30,
-			},
+			"job":            updatedJob,
 		},
 		HTTP: httpContext,
 		Integration: &contexts.IntegrationContext{
@@ -186,17 +167,33 @@ func Test__UpdateHTTPSyntheticCheck__Execute__PreservesExistingAlertsWhenAlertsS
 
 	require.NoError(t, err)
 	require.Len(t, httpContext.Requests, 4)
+	body, err := io.ReadAll(httpContext.Requests[2].Body)
+	require.NoError(t, err)
+	var request map[string]any
+	require.NoError(t, json.Unmarshal(body, &request))
+	assert.Equal(t, updatedJob, request["job"])
+	assert.Equal(t, float64(101), request["id"])
+	assert.Equal(t, float64(1), request["tenantId"])
+	assert.Equal(t, syntheticCheckTargetWithCredentials, request["target"])
+	var existingHTTP map[string]any
+	require.NoError(t, json.Unmarshal([]byte(syntheticCheckHTTPWithCredentials), &existingHTTP))
+	assert.Equal(t, existingHTTP, request["settings"].(map[string]any)["http"])
+
 	assert.Equal(t, http.MethodGet, httpContext.Requests[3].Method)
 	assert.True(t, strings.HasSuffix(httpContext.Requests[3].URL.Path, "/sm/check/101/alerts"))
 
+	assert.Equal(t, "grafana.syntheticCheck.updated", execCtx.Type)
+	assert.Equal(t, core.DefaultOutputChannel.Name, execCtx.Channel)
 	require.Len(t, execCtx.Payloads, 1)
+	check := assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "check", "https://api.example.com/health")
+	assert.Equal(t, updatedJob, check["job"])
 	payload := execCtx.Payloads[0].(map[string]any)
 	data := payload["data"].(map[string]any)
 	alerts := data["alerts"].([]SyntheticCheckAlert)
 	require.Len(t, alerts, 1)
 	assert.Equal(t, "ProbeFailedExecutionsTooHigh", alerts[0].Name)
 
-	check := data["check"].(*SyntheticCheck)
-	require.Len(t, check.Alerts, 1)
-	assert.Equal(t, int64(2), check.Alerts[0].Threshold)
+	checkAlerts := check["alerts"].([]any)
+	require.Len(t, checkAlerts, 1)
+	assert.Equal(t, float64(2), checkAlerts[0].(map[string]any)["threshold"])
 }

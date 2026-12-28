@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 func Test__GetHTTPSyntheticCheck__Execute__EmptyChannelWhenNoOutcome(t *testing.T) {
 	component := &GetHTTPSyntheticCheck{}
 	responses := grafanaGetCheckResponses("1")
+	responses[1] = grafanaSyntheticCheckGetResponse(strings.Replace(syntheticCheckWithCredentials, syntheticCheckTargetWithCredentials, "https://%zz.example.com/dummy-malformed-target", 1))
 	responses[7] = grafanaSyntheticHTTPResponse(`{"results":{}}`)
 
 	httpContext := &contexts.HTTPContext{Responses: responses}
@@ -32,6 +34,8 @@ func Test__GetHTTPSyntheticCheck__Execute__EmptyChannelWhenNoOutcome(t *testing.
 
 	require.NoError(t, err)
 	assert.Equal(t, "", execCtx.Channel)
+	require.Len(t, execCtx.Payloads, 1)
+	assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "configuration", "")
 }
 
 func Test__GetHTTPSyntheticCheck__Execute__ReturnsConfigurationAndMetrics(t *testing.T) {
@@ -69,9 +73,9 @@ func Test__GetHTTPSyntheticCheck__Execute__ReturnsConfigurationAndMetrics(t *tes
 			assert.Equal(t, "grafana.syntheticCheck", execCtx.Type)
 			assert.Equal(t, tt.wantChannel, execCtx.Channel)
 			require.Len(t, execCtx.Payloads, 1)
+			assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "configuration", "https://api.example.com/health")
 			payload := execCtx.Payloads[0].(map[string]any)
 			data := payload["data"].(map[string]any)
-			assert.Contains(t, data, "configuration")
 			assert.Contains(t, data, "metrics")
 			metrics := data["metrics"].(*SyntheticCheckMetrics)
 			require.NotNil(t, metrics.ReachabilityPercent24h)

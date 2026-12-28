@@ -39,17 +39,7 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 	httpContext := &contexts.HTTPContext{
 		Responses: []*http.Response{
 			grafanaSyntheticDataSourceResponse(),
-			grafanaSyntheticHTTPResponse(`{
-				"id": 101,
-				"job": "API health",
-				"target": "https://api.example.com/health",
-				"frequency": 60000,
-				"timeout": 3000,
-				"enabled": true,
-				"basicMetricsOnly": true,
-				"settings": {"http": {"method": "GET"}},
-				"probes": [1]
-			}`),
+			grafanaSyntheticHTTPResponse(syntheticCheckWithCredentials),
 			grafanaSyntheticHTTPResponse(`{}`),
 		},
 	}
@@ -94,7 +84,9 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "grafana.syntheticCheck.created", execCtx.Type)
+	assert.Equal(t, core.DefaultOutputChannel.Name, execCtx.Channel)
 	require.Len(t, execCtx.Payloads, 1)
+	assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "check", "https://api.example.com/health")
 	payload := execCtx.Payloads[0].(map[string]any)
 	data := payload["data"].(map[string]any)
 	assert.Equal(t, "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101", data["checkUrl"])

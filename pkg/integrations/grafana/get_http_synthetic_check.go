@@ -45,9 +45,12 @@ func (g *GetHTTPSyntheticCheck) Documentation() string {
 
 Returns a combined payload containing:
 
-- **configuration**: the Grafana synthetic check definition
+- **configuration**: the check ID, status, and safe settings
 - **alerts**: the configured per-check synthetic alerts when available
-- **metrics**: best-effort operational metrics derived from Grafana synthetic monitoring metrics; when present, **lastOutcome** is one of **Up**, **Partial**, or **Down**, matching the output channels`
+- **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
+
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme, host, and path. An invalid target appears as an empty string.`
 }
 
 func (g *GetHTTPSyntheticCheck) Icon() string {
@@ -127,7 +130,7 @@ func (g *GetHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	metrics := fetchSyntheticCheckMetrics(ctx, check, client.MetricsDataSourceUID)
 
 	output := map[string]any{
-		"configuration": check,
+		"configuration": projectSyntheticCheck(check),
 		"metrics":       metrics,
 		"checkUrl":      buildSyntheticCheckWebURL(ctx.Integration, check.ID),
 		"alerts":        check.Alerts,
