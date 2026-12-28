@@ -54,6 +54,10 @@ func UpdateFactoryOnboarding(
 			return err
 		}
 		wasComplete = factory.IsOnboardingComplete()
+		// Keep the saved source so first apply can reject it if it is no longer available.
+		if factory.IsAwaitingFirstApply() && !req.GetComplete() && !updatesOnboardingModelSettings(req, patch) {
+			return factory.UpdateOnboarding(tx, patch)
+		}
 		if err := setOnboardingSubscriptionChoice(tx, factory, &patch); err != nil {
 			return err
 		}
@@ -154,12 +158,31 @@ func UpdateFactoryOnboarding(
 	}, nil
 }
 
+const onboardingHostedOrAPIKeyRequired = "Choose hosted models or an API key during workspace setup"
+
+func updatesOnboardingModelSettings(req *pb.UpdateFactoryOnboardingRequest, patch models.FactoryOnboardingPatch) bool {
+	return patch.AgentHarness != nil || patch.AgentIntegrationID != nil || patch.CodexSubscription != nil ||
+		req.DefaultOwnerId != nil || patch.CodexAssignmentMode != nil || patch.CodexAssignmentMemberIDs != nil
+}
+
+func hasOnboardingHostedDefault(tx *gorm.DB) (bool, error) {
+	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx)
+	return defaultModel.IsSet(), err
+}
+
+func onboardingSubscriptionBlockedByHostedDefault(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) (bool, error) {
+	if factory.IsOnboardingComplete() || (provider != models.SubscriptionProviderClaude && provider != models.SubscriptionProviderCodex) {
+		return false, nil
+	}
+	return hasOnboardingHostedDefault(tx)
+}
+
 func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch *models.FactoryOnboardingPatch) error {
 	if factory.IsOnboardingComplete() {
 		patch.CodexSubscription = nil
 		return nil
 	}
-	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx.Clauses(clause.Locking{Strength: "SHARE"}))
+	hasHostedDefault, err := hasOnboardingHostedDefault(tx.Clauses(clause.Locking{Strength: "SHARE"}))
 	if err != nil {
 		return err
 	}
@@ -171,14 +194,18 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 	keepSubscription := patch.CodexSubscription == nil
 	cursorChoice := harness == models.FactoryOnboardingAgentHarnessCursor &&
 		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderCursor))
-	claudeChoice := harness == models.FactoryOnboardingAgentHarnessClaudeCode &&
-		(subscriptionRequested || (keepSubscription && current.SubscriptionProvider() == models.SubscriptionProviderClaude))
-	if defaultModel.IsSet() && !cursorChoice && !claudeChoice {
+	if hasHostedDefault && !cursorChoice {
 		if subscriptionRequested {
-			return invalidArgument("Choose hosted models or an API key during workspace setup")
+			return invalidArgument(onboardingHostedOrAPIKeyRequired)
 		}
 		subscription := false
 		patch.CodexSubscription = &subscription
+		if factory.IsAwaitingFirstApply() && current.CodexSubscription && current.SubscriptionProvider() != models.SubscriptionProviderCursor {
+			if !selectsOnboardingHostedOrAPIKey(*patch) {
+				return invalidArgument(onboardingHostedOrAPIKeyRequired)
+			}
+			return nil
+		}
 		if current.CodexSubscription && patch.AgentHarness == nil {
 			patch.AgentHarness = &unset
 			patch.AgentIntegrationID = &unset
@@ -209,6 +236,14 @@ func setOnboardingSubscriptionChoice(tx *gorm.DB, factory *models.Factory, patch
 		}
 	}
 	return nil
+}
+
+func selectsOnboardingHostedOrAPIKey(patch models.FactoryOnboardingPatch) bool {
+	if patch.AgentHarness != nil && *patch.AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
+		return true
+	}
+	return (patch.AgentHarness == nil || *patch.AgentHarness != "") &&
+		patch.AgentIntegrationID != nil && strings.TrimSpace(*patch.AgentIntegrationID) != ""
 }
 
 func requireOnboardingAgentBYOK(tx *gorm.DB, orgID uuid.UUID, integrationID string) error {

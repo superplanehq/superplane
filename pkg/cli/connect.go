@@ -21,7 +21,7 @@ func (c *ConnectCommand) Execute(ctx core.CommandContext) error {
 	if apiToken == "" {
 		return fmt.Errorf("API token is required")
 	}
-	if cliauth.IsCredential(apiToken) {
+	if cliauth.IsCredential(apiToken) || strings.HasPrefix(apiToken, cliauth.RefreshPrefix) {
 		return fmt.Errorf("use an API token, or run superplane auth login for browser sign-in")
 	}
 

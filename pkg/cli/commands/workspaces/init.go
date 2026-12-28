@@ -55,6 +55,7 @@ Review the template in the terminal before you create the workspace.
 Use superplane organizations list to find an organization to select.
 Use superplane workspace repositories list and superplane workspace templates list
 to find values for --repo and --template. Supply both flags to skip the wizard.
+Use superplane workspace model-sources list --repo <repository> to find ready source IDs.
 Use --model-source with a ready source ID to override the default.
 If multiple sources are ready without a default, supply --model-source.
 If your CLI sign-in requires browser setup, the command prints
@@ -102,23 +103,18 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	if ctx.Config == nil {
 		return errors.New("no organization selected. " + core.OrganizationSelectionHint + " To connect the CLI, run superplane connect <base-url> <api-token>.")
 	}
-	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
-	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)
-	host, valid := workspaceconfig.WorkspaceRepositoryHost(c.host)
-	if !valid {
-		return errors.New("use --host with github.com, bitbucket.org, or a GitHub Enterprise Cloud host")
+	repository, host, err := normalizeWorkspaceRepository(c.repository, c.host)
+	if err != nil {
+		return err
 	}
+	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
 	if repository != "" {
-		name, remoteHost := workspaceRepositoryReference(repository, host)
-		if name == "" || (c.host != "" && remoteHost != host) {
-			return errors.New("use --repo with owner/name or a repository URL that matches --host")
-		}
-		repository, host = name, remoteHost
 		request.SetRepository(repository)
 	}
 	if host != workspaceconfig.GitHubRepositoryHost || c.host != "" {
 		request.SetRepositoryHost(host)
 	}
+	template := strings.TrimSpace(c.template)
 	if template != "" {
 		request.SetTemplate(template)
 	}
@@ -128,7 +124,6 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	unattended := repository != "" && template != ""
 	var session *SetupSession
 	if c.options.Resolve != nil {
-		var err error
 		session, err = c.options.Resolve(&ctx, unattended)
 		if err != nil {
 			return err
@@ -245,15 +240,22 @@ const (
 )
 
 func (step workspaceBrowserStep) requiredActionError() error {
+	if action := step.requiredAction(); action != "" {
+		return fmt.Errorf("%s, then run superplane workspace init again", action)
+	}
+	return errors.New("workspace setup is incomplete")
+}
+
+func (step workspaceBrowserStep) requiredAction() string {
 	switch step {
 	case grantRepositoryAccess:
-		return errors.New("grant repository access to this organization in SuperPlane, then run superplane workspace init again")
+		return "grant repository access to this organization in SuperPlane"
 	case completeBilling:
-		return errors.New("ask your organization admin to complete billing setup in SuperPlane, then run superplane workspace init again")
+		return "ask your organization admin to complete billing setup in SuperPlane"
 	case connectAgent:
-		return errors.New("connect an agent in SuperPlane, then run superplane workspace init again")
+		return "connect an agent in SuperPlane"
 	default:
-		return errors.New("workspace setup is incomplete")
+		return ""
 	}
 }
 
@@ -438,6 +440,21 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 			terminalText(result.GetWorkspaceName()), terminalText(output.WorkspaceKey), terminalText(output.Repository), output.ManifestPath, terminalText(output.NextCommands[0]), terminalText(output.NextCommands[1]))
 		return err
 	})
+}
+
+func normalizeWorkspaceRepository(repository, hostFlag string) (string, string, error) {
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(hostFlag)
+	if !valid {
+		return "", "", errors.New("use --host with github.com, bitbucket.org, or a GitHub Enterprise Cloud host")
+	}
+	if strings.TrimSpace(repository) == "" {
+		return "", host, nil
+	}
+	name, remoteHost := workspaceRepositoryReference(repository, host)
+	if name == "" || (hostFlag != "" && remoteHost != host) {
+		return "", "", errors.New("use --repo with owner/name or a repository URL that matches --host")
+	}
+	return name, remoteHost, nil
 }
 
 func workspaceRepositoryReference(remote, defaultHost string) (string, string) {

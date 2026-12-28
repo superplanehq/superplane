@@ -11,6 +11,7 @@ type Approval = {
   account_id: string;
   email: string;
   requested_at: string;
+  renewable?: boolean;
   state: "pending" | "approved" | "denied" | "cancelled" | "redeemed" | "revoked";
 };
 
@@ -157,6 +158,12 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
             </dd>
           </div>
         </dl>
+
+        {approval.renewable && (
+          <p className="text-sm text-muted-foreground">
+            This CLI sign-in renews automatically. Sign in again after 180 days without renewal.
+          </p>
+        )}
 
         <div className="space-y-2">
           <Label htmlFor="cli-terminal-code" className="text-muted-foreground dark:text-muted-foreground">

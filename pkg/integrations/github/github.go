@@ -299,6 +299,10 @@ func (g *GitHub) findWebhookSecret(ctx core.HTTPRequestContext) (string, error) 
 
 func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext, maxBodyBytes int64) {
 	webhookSecret, err := g.findWebhookSecret(ctx)
+	if errors.Is(err, core.ErrSecretKeyNotFound) || (err == nil && strings.TrimSpace(webhookSecret) == "") {
+		http.NotFound(ctx.Response, ctx.Request)
+		return
+	}
 	if err != nil {
 		ctx.Logger.Errorf("Error finding webhook secret: %v", err)
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
@@ -559,6 +563,11 @@ func (g *GitHub) handleInstallationRepositoriesEvent(ctx core.HTTPRequestContext
 	// so this is a no-op for them.
 	//
 	if !ctx.Integration.LegacySetup() {
+		return
+	}
+
+	if metadata.InstallationID == "" || metadata.InstallationID != strconv.FormatInt(event.GetInstallation().GetID(), 10) {
+		ctx.Logger.Info("Ignoring repository event for an unbound installation")
 		return
 	}
 
@@ -834,6 +843,33 @@ func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 		return
 	}
 
+	appID, err := ctx.Integration.Properties().GetString(common.PropertyAppID)
+	if err != nil {
+		ctx.Logger.Errorf("failed to get app ID: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	appIDNumber, err := strconv.ParseInt(appID, 10, 64)
+	if err != nil {
+		ctx.Logger.Errorf("failed to parse app ID: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	client, err := newClientForAppInstallation(ctx.HTTP, ctx.Integration, appIDNumber, installationID)
+	if err != nil {
+		writeInstallationClientError(ctx, err)
+		return
+	}
+
+	repos, err := listInstallationRepositories(context.Background(), client)
+	if err != nil {
+		ctx.Logger.Errorf("failed to list repos: %v", err)
+		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
 	err = ctx.Integration.Properties().CreateMany([]core.IntegrationPropertyDefinition{
 		{
 			Name:     common.PropertyAppInstallationID,
@@ -853,34 +889,6 @@ func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 
 	if err != nil {
 		ctx.Logger.Errorf("failed to save installation ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	appID, err := ctx.Integration.Properties().GetString(common.PropertyAppID)
-	if err != nil {
-		ctx.Logger.Errorf("failed to get app ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	appIDNumber, err := strconv.ParseInt(appID, 10, 64)
-	if err != nil {
-		ctx.Logger.Errorf("failed to parse app ID: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	client, err := newClientForAppInstallation(ctx.HTTP, ctx.Integration, appIDNumber, installationID)
-	if err != nil {
-		ctx.Logger.Errorf("failed to create client: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	repos, err := listInstallationRepositories(context.Background(), client)
-	if err != nil {
-		ctx.Logger.Errorf("failed to list repos: %v", err)
 		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
 		return
 	}
@@ -950,8 +958,7 @@ func (g *GitHub) afterAppInstallationLegacy(ctx core.HTTPRequestContext) {
 	}
 
 	if err := g.bindLegacyInstallation(ctx, metadata, installationID); err != nil {
-		ctx.Logger.Errorf("%v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+		writeInstallationClientError(ctx, err)
 		return
 	}
 
@@ -1076,6 +1083,10 @@ func gitHubAppAlreadyCreated(ctx core.HTTPRequestContext) bool {
 // A present state must match. A missing state is accepted only for a private App
 // whose installation belongs to this integration's App.
 func setupCallbackAccepted(ctx core.HTTPRequestContext, requestState, expectedState, installationID string) bool {
+	id, err := strconv.ParseInt(installationID, 10, 64)
+	if err != nil || id <= 0 {
+		return false
+	}
 	if strings.TrimSpace(requestState) != "" {
 		return requestState == expectedState
 	}
@@ -1481,6 +1492,17 @@ func newClientForApp(httpCtx core.HTTPContext, ctx core.IntegrationContext, appI
 	return common.ApplyHostToGitHubClient(github.NewClient(&http.Client{Transport: itr}), host)
 }
 
+var errInvalidAppPrivateKey = errors.New("invalid GitHub App private key")
+
+func writeInstallationClientError(ctx core.HTTPRequestContext, err error) {
+	if errors.Is(err, errInvalidAppPrivateKey) || errors.Is(err, core.ErrSecretKeyNotFound) {
+		http.Error(ctx.Response, "Check the GitHub App private key and try again.", http.StatusConflict)
+		return
+	}
+	ctx.Logger.WithError(err).Error("Failed to connect the GitHub App")
+	http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+}
+
 func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationContext, appID int64, installationID string) (*github.Client, error) {
 	installationNumber, err := strconv.ParseInt(installationID, 10, 64)
 	if err != nil {
@@ -1489,7 +1511,7 @@ func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationC
 
 	pem, err := findAppPrivateKey(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find PEM: %v", err)
+		return nil, fmt.Errorf("failed to find PEM: %w", err)
 	}
 
 	base, err := common.HTTPRoundTripper(httpCtx)
@@ -1498,7 +1520,7 @@ func newClientForAppInstallation(httpCtx core.HTTPContext, ctx core.IntegrationC
 	}
 	itr, err := ghinstallation.New(base, appID, installationNumber, []byte(pem))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create apps transport: %v", err)
+		return nil, errInvalidAppPrivateKey
 	}
 
 	host := common.HostFromIntegration(ctx)

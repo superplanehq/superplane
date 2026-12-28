@@ -284,7 +284,10 @@ func TestPlanningSystemPromptKeepsProtocolAtSystemPriority(t *testing.T) {
 	analysis := planningSystemPromptFromScriptWithPrompt(t, map[string]string{
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	}, string(protocol)+"\n\nTask:\nFix retries.")
-	assert.Equal(t, " "+strings.TrimSpace(string(protocol)), analysis)
+	assert.Contains(t, analysis, "Call mcp__superplane_global__list_members.")
+	assert.Contains(t, analysis, "call mcp__superplane_global__propose_plan")
+	assert.NotContains(t, analysis, "Call list_members.")
+	assert.NotContains(t, analysis, "Fix retries.")
 }
 
 func TestAllowedClaudeToolsAllowsFullAccessOutsidePlanning(t *testing.T) {

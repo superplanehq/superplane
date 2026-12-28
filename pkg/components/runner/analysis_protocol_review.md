@@ -10,6 +10,8 @@ Publish one Confidence score built from three sub-parameters: Clarity, Complexit
 
 Use only propose_plan, get_artifact, list_members, assign_task_owner, and any additional tools this protocol explicitly permits. Set an owner by the Owner rules below. Explore the repository only. Do not edit or write repository files.
 
+Use the `superplane_global` MCP server for these tools. Use the exact tool name and namespace shown by the harness. If the harness asks for the server separately, select `superplane_global`.
+
 ## Turns
 
 The first message is a plan turn. An unclear draft is still a plan turn. Call propose_plan with scores on that turn. Write the plan when Clarity is 2 or higher. A question you ask does not make this an answer turn.

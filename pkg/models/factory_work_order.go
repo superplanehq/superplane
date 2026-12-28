@@ -482,6 +482,7 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 		}
 
 		run, app := update.Run, update.App
+		var runAttributed *bool
 		if fromState == FactoryWorkOrderStateDraft && toState == FactoryWorkOrderStateOpen && o.SourceRunID != nil {
 			// Snapshot the originating canvas run so downstream consumers can
 			// trace back to the trigger without needing to load the order.
@@ -496,17 +497,20 @@ func (o *FactoryWorkOrder) UpdateStatus(db *gorm.DB, update FactoryWorkOrderStat
 			if app == nil {
 				app = sourceApp
 			}
+			explicit := update.Run != nil
+			runAttributed = &explicit
 		}
 
 		return o.RecordStatusUpdated(tx, statusUpdatedRecord{
-			Actor:      update.Actor,
-			Automation: update.Automation,
-			Run:        run,
-			App:        app,
-			FromState:  fromState,
-			ToState:    toState,
-			FromResult: fromResult,
-			ToResult:   nextResult,
+			Actor:         update.Actor,
+			Automation:    update.Automation,
+			Run:           run,
+			RunAttributed: runAttributed,
+			App:           app,
+			FromState:     fromState,
+			ToState:       toState,
+			FromResult:    fromResult,
+			ToResult:      nextResult,
 		})
 	})
 	if err != nil {
@@ -833,26 +837,28 @@ func (o *FactoryWorkOrder) Ref() *factory.WorkOrderRef {
 // `order.status.updated`. Keeps RecordStatusUpdated's signature small so
 // callers (UpdateStatus, CreateWorkOrder) read cleanly at the call site.
 type statusUpdatedRecord struct {
-	Actor      *uuid.UUID
-	Automation *factory.AutomationRef
-	Run        *factory.RunRef
-	App        *factory.AppRef
-	FromState  string
-	ToState    string
-	FromResult string
-	ToResult   string
+	Actor         *uuid.UUID
+	Automation    *factory.AutomationRef
+	Run           *factory.RunRef
+	RunAttributed *bool
+	App           *factory.AppRef
+	FromState     string
+	ToState       string
+	FromResult    string
+	ToResult      string
 }
 
 func (o *FactoryWorkOrder) RecordStatusUpdated(tx *gorm.DB, r statusUpdatedRecord) error {
 	data := factory.WorkOrderStatusUpdated{
-		Order:      o.Ref(),
-		Automation: r.Automation,
-		Run:        r.Run,
-		App:        r.App,
-		FromState:  r.FromState,
-		ToState:    r.ToState,
-		FromResult: r.FromResult,
-		ToResult:   r.ToResult,
+		Order:         o.Ref(),
+		Automation:    r.Automation,
+		Run:           r.Run,
+		RunAttributed: r.RunAttributed,
+		App:           r.App,
+		FromState:     r.FromState,
+		ToState:       r.ToState,
+		FromResult:    r.FromResult,
+		ToResult:      r.ToResult,
 	}
 	if r.Actor != nil {
 		data.User = &factory.UserRef{ID: *r.Actor}

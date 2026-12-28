@@ -52,7 +52,16 @@ export function factoryPublicBoardPath(organizationId: string, factoryKey: strin
   return `${factoryDetailPath(organizationId, factoryKey)}/lines/${lineId}`;
 }
 
-const WORKSPACE_PAGES_TO_KEEP = ["/more", "/settings", "/velocity", "/agent", "/overview", "/missions", "/wiki"];
+const WORKSPACE_PAGES_TO_KEEP = [
+  "/more",
+  "/settings",
+  "/velocity",
+  "/metrics",
+  "/agent",
+  "/overview",
+  "/missions",
+  "/wiki",
+];
 const WORKSPACE_LIST_PAGES_TO_KEEP = ["/work-orders", "/automations"];
 
 function workspacePageToKeep(pathnameRest: string): boolean {
@@ -602,6 +611,10 @@ export function factoryWikiPath(organizationId: string, factoryKey: string) {
 
 export function factoryVelocityPath(organizationId: string, factoryKey: string) {
   return `${factoryDetailPath(organizationId, factoryKey)}/velocity`;
+}
+
+export function factoryMetricsPath(organizationId: string, factoryKey: string) {
+  return `${factoryDetailPath(organizationId, factoryKey)}/metrics`;
 }
 
 export function factoryAgentPath(organizationId: string, factoryKey: string) {

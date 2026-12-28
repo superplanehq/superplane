@@ -313,6 +313,35 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	}
 }
 
+func TestFactoryMetricsRequireFeatureAndTaskRead(t *testing.T) {
+	for _, report := range []string{"spend", "health", "health/failures", "velocity"} {
+		t.Run(report, func(t *testing.T) {
+			checkFactoryMetricsAccess(t, report)
+		})
+	}
+}
+
+func checkFactoryMetricsAccess(t *testing.T, report string) {
+	t.Helper()
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("metrics-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/" + report}
+	authorize := func(permission string) codes.Code {
+		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+		_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request, route, nil)
+		return status.Code(err)
+	}
+
+	require.Equal(t, codes.PermissionDenied, authorize("work_orders:read"))
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryMetrics))
+	clearOrgExperimentalFeatureCacheForTest()
+	require.Equal(t, codes.NotFound, authorize("factories:read"))
+	require.Equal(t, codes.OK, authorize("work_orders:read"))
+}
+
 func TestDeleteTaskLabelRequiresWorkspaceUpdate(t *testing.T) {
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	t.Cleanup(clearOrganizationPermissionCacheForTest)
