@@ -148,12 +148,17 @@ func removeCredentialContext(ctx context.Context, selected ConfigContext) error 
 				remaining = append(remaining, existing)
 			}
 		}
+		if len(remaining) == len(contexts) {
+			return fmt.Errorf("the selected CLI context is no longer saved")
+		}
 		config.Set(ConfigKeyContexts, remaining)
 		accounts := config.GetStringMapString(activeAccountsKey)
-		if accounts[hostKey(selected.URL)] == selector {
-			delete(accounts, hostKey(selected.URL))
-			config.Set(activeAccountsKey, accounts)
+		for _, key := range []string{activeAccountKey(selected.URL), hostKey(selected.URL)} {
+			if accounts[key] == selector {
+				delete(accounts, key)
+			}
 		}
+		config.Set(activeAccountsKey, accounts)
 		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
 			config.Set(ConfigKeyCurrentContext, "")
 		}

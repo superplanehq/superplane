@@ -75,12 +75,19 @@ func TestPersonalTokenGatewayRejectsScopedCredentials(t *testing.T) {
 		Subject: r.User.String(),
 		OrgID:   r.Organization.ID.String(),
 		Purpose: "gateway test",
-		Scopes:  []string{"canvases:read"},
+		Scopes:  []string{"factories:read"},
 	}, time.Hour)
 	require.NoError(t, err)
 
 	me := execRequest(server, requestParams{method: http.MethodGet, path: "/api/v1/me", authToken: scopedToken})
 	require.Equal(t, http.StatusOK, me.Code)
+	var identity struct {
+		User struct{ OrganizationID, OrganizationSlug string }
+	}
+	require.NoError(t, json.Unmarshal(me.Body.Bytes(), &identity))
+	require.Equal(t, r.Organization.ID.String(), identity.User.OrganizationID)
+	require.NotEmpty(t, r.Organization.Slug)
+	require.Equal(t, r.Organization.Slug, identity.User.OrganizationSlug)
 
 	for _, tc := range []struct{ name, method, path, body string }{
 		{"create", http.MethodPost, "/api/v1/me/tokens", `{"name":"new token"}`},

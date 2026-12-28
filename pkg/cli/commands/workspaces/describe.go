@@ -62,17 +62,19 @@ func (c *describeCommand) Execute(ctx core.CommandContext) error {
 		if repository := onboarding.GetAppRepository(); repository != "" {
 			_, _ = fmt.Fprintf(writer, "Repository\t%s\n", repository)
 		}
-		if link := WorkspaceLink(ctx, workspace); link != "" {
+		org, _ := workspaceOrganizationID(ctx)
+		if link := WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace)); link != "" {
 			_, _ = fmt.Fprintf(writer, "Link\t%s\n", link)
 		}
 		if err := writer.Flush(); err != nil {
 			return err
 		}
-		key := workspace.GetKey()
-		if key == "" {
-			key = workspace.GetId()
+		target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId())
+		if target == "" {
+			return nil
 		}
-		_, err := fmt.Fprintf(stdout, "\n  superplane automations list --workspace %s\n  superplane tasks list --workspace %s\n", key, key)
+		args := terminalText(workspaceCommandArgs(ctx, target))
+		_, err := fmt.Fprintf(stdout, "\n  superplane automations list%s\n  superplane tasks list%s\n", args, args)
 		return err
 	})
 }

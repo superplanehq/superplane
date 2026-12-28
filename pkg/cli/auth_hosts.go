@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"sort"
@@ -16,7 +18,11 @@ import (
 const activeAccountsKey = "activeAccounts"
 
 func commandHost(ctx core.CommandContext) string {
-	return firstTarget(flagTarget(ctx, "hostname"), strings.TrimSpace(os.Getenv(envHost)))
+	host := flagTarget(ctx, "hostname")
+	if flagTarget(ctx, "credential-id") != "" {
+		return host
+	}
+	return firstTarget(host, strings.TrimSpace(os.Getenv(envHost)))
 }
 
 func hostSelector(raw string) (*url.URL, error) {
@@ -30,11 +36,19 @@ func hostSelector(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("enter a valid SuperPlane hostname")
 	}
 	u.Host = strings.ToLower(u.Host)
-	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
-		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
-	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u, nil
+}
+
+func hostWithDefaultPortOmitted(u *url.URL, scheme string) string {
+	if (scheme == "https" && u.Port() == "443") || (scheme == "http" && u.Port() == "80") {
+		return strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+	return u.Host
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 func compatibleHosts(a, b string) bool {
@@ -43,13 +57,24 @@ func compatibleHosts(a, b string) bool {
 		return false
 	}
 	right, err := hostSelector(b)
-	if err != nil || left.Host != right.Host {
+	if err != nil {
 		return false
 	}
-	return left.Scheme == "" || right.Scheme == "" || (left.Scheme == right.Scheme && left.Path == right.Path)
+	if left.Scheme != "" && right.Scheme != "" && (left.Scheme != right.Scheme || left.Path != right.Path) {
+		return false
+	}
+	scheme := firstTarget(left.Scheme, right.Scheme)
+	if scheme == "http" && (left.Scheme == "" || right.Scheme == "") && !isLoopbackHost(left.Hostname()) {
+		return false
+	}
+	return hostWithDefaultPortOmitted(left, scheme) == hostWithDefaultPortOmitted(right, scheme)
 }
 
 func credentialForHost(host string) (ConfigContext, bool, error) {
+	return credentialForTarget(host, "")
+}
+
+func credentialForTarget(host, credentialID string) (ConfigContext, bool, error) {
 	environment, usingEnv, err := environmentContext()
 	if err != nil {
 		return ConfigContext{}, false, err
@@ -59,6 +84,25 @@ func credentialForHost(host string) (ConfigContext, bool, error) {
 			return ConfigContext{}, false, err
 		}
 	}
+	if credentialID != "" {
+		var selected ConfigContext
+		for _, account := range GetContexts() {
+			if account.CredentialID != credentialID || (host != "" && !compatibleHosts(host, account.URL)) {
+				continue
+			}
+			if selected.URL != "" {
+				return ConfigContext{}, false, fmt.Errorf("multiple saved sign-ins match --credential-id %q", credentialID)
+			}
+			selected = account
+		}
+		if selected.URL == "" {
+			return ConfigContext{}, false, fmt.Errorf("no saved sign-in matches --credential-id %q on the selected installation", credentialID)
+		}
+		if usingEnv && compatibleHosts(selected.URL, environment.URL) {
+			return ConfigContext{}, false, fmt.Errorf("cannot use --credential-id with environment authentication on this installation")
+		}
+		return selected, false, nil
+	}
 	if usingEnv && (host == "" || compatibleHosts(host, environment.URL)) {
 		// A legacy connect entry can identify the same inline token. Never use
 		// the organization of a different credential as the token's scope.
@@ -66,6 +110,11 @@ func credentialForHost(host string) (ConfigContext, bool, error) {
 			environment.OrganizationID, environment.OrganizationSlug, environment.Organization = saved.OrganizationID, saved.OrganizationSlug, saved.Organization
 		}
 		return environment, true, nil
+	}
+	if host != "" {
+		if err := validateUnambiguousInstallation(host, GetContexts()); err != nil {
+			return ConfigContext{}, false, err
+		}
 	}
 	saved, ok := savedAccountForHost(host)
 	if ok {
@@ -75,6 +124,29 @@ func credentialForHost(host string) (ConfigContext, bool, error) {
 		return ConfigContext{}, false, fmt.Errorf("no saved sign-in for %s; run superplane auth login --hostname %s", host, host)
 	}
 	return ConfigContext{URL: DefaultAPIURL}, false, nil
+}
+
+func savedInlineTokenForOrganization(active ConfigContext, org string) (ConfigContext, error) {
+	if active.credentialType() != apiTokenCredential || active.CredentialID != "" {
+		return active, nil
+	}
+	var selected ConfigContext
+	for _, account := range GetContexts() {
+		if account.CredentialID != "" || account.credentialType() != apiTokenCredential ||
+			!compatibleHosts(active.URL, account.URL) || !strings.EqualFold(account.OrganizationID, org) {
+			continue
+		}
+		if selected.URL != "" && selected.APIToken != account.APIToken {
+			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization ID %q on the selected installation", org)
+		}
+		if selected.URL == "" || ContextSelector(account) == ContextSelector(active) {
+			selected = account
+		}
+	}
+	if selected.URL == "" {
+		return active, nil
+	}
+	return selected, nil
 }
 
 func savedAccountForHost(host string) (ConfigContext, bool) {
@@ -93,7 +165,7 @@ func savedAccountForHost(host string) (ConfigContext, bool) {
 		if !compatibleHosts(host, account.URL) {
 			continue
 		}
-		if accounts[hostKey(account.URL)] == ContextSelector(account) {
+		if firstTarget(accounts[activeAccountKey(account.URL)], accounts[hostKey(account.URL)]) == ContextSelector(account) {
 			return account, true
 		}
 		if fallback.URL == "" {
@@ -108,30 +180,46 @@ func hostKey(baseURL string) string {
 	if err != nil {
 		return ""
 	}
-	return u.Host
+	return hostWithDefaultPortOmitted(u, u.Scheme)
+}
+
+func installationURL(baseURL string) string {
+	u, err := hostSelector(baseURL)
+	if err != nil {
+		return ""
+	}
+	u.Host = hostWithDefaultPortOmitted(u, u.Scheme)
+	u.RawPath = ""
+	return u.String()
+}
+
+func activeAccountKey(baseURL string) string {
+	// Viper lowercases map keys. Encode the URL to preserve path case.
+	return "installation:" + hex.EncodeToString([]byte(installationURL(baseURL)))
 }
 
 func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent bool) {
 	selector := ContextSelector(selected)
+	selectedKey := activeAccountKey(selected.URL)
 	accounts := config.GetStringMapString(activeAccountsKey)
 	if accounts == nil {
 		accounts = make(map[string]string)
 	}
-	// Preserve the active account on the previous host when first upgrading
+	// Preserve the active account on the previous installation when first upgrading
 	// a configuration that only has a global current context.
 	current := normalizeContextSelector(config.GetString(ConfigKeyCurrentContext))
 	for _, account := range readContexts(config) {
 		if ContextSelector(account) != current {
 			continue
 		}
-		key := hostKey(account.URL)
+		key := activeAccountKey(account.URL)
 		if accounts[key] == "" {
 			accounts[key] = current
 		}
-		makeCurrent = makeCurrent || key == hostKey(selected.URL)
+		makeCurrent = makeCurrent || key == selectedKey
 		break
 	}
-	accounts[hostKey(selected.URL)] = selector
+	accounts[selectedKey] = selector
 	config.Set(activeAccountsKey, accounts)
 	if makeCurrent || current == "" {
 		config.Set(ConfigKeyCurrentContext, selector)
@@ -139,13 +227,14 @@ func setActiveAccount(config *viper.Viper, selected ConfigContext, makeCurrent b
 }
 
 type authAccount struct {
-	Hostname     string `json:"hostname"`
-	URL          string `json:"url"`
-	User         string `json:"user"`
-	Kind         string `json:"kind"`
-	CredentialID string `json:"credentialId,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Active       bool   `json:"active"`
+	Hostname       string `json:"hostname"`
+	URL            string `json:"url"`
+	User           string `json:"user"`
+	Kind           string `json:"kind"`
+	CredentialID   string `json:"credentialId,omitempty"`
+	OrganizationID string `json:"organizationId,omitempty"`
+	Organization   string `json:"organization,omitempty"`
+	Active         bool   `json:"active"`
 }
 
 type authStatusCommand struct{}
@@ -158,20 +247,23 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 		}
 	}
 	accounts := make(map[string][]authAccount)
-	activeByHost := make(map[string]string)
-	for _, saved := range GetContexts() {
+	activeByInstallation := make(map[string]string)
+	contexts := GetContexts()
+	for _, saved := range contexts {
 		if host != "" && !compatibleHosts(host, saved.URL) {
 			continue
 		}
-		key := hostKey(saved.URL)
-		if _, ok := activeByHost[key]; !ok {
-			active, _ := savedAccountForHost(key)
-			activeByHost[key] = ContextSelector(active)
+		installation := installationURL(saved.URL)
+		if _, ok := activeByInstallation[installation]; !ok {
+			active, _ := savedAccountForHost(installation)
+			activeByInstallation[installation] = ContextSelector(active)
 		}
+		key := hostKey(saved.URL)
 		account := authAccount{Hostname: key, URL: saved.URL, User: saved.Email, Kind: saved.credentialType(),
-			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByHost[key]}
+			CredentialID: saved.CredentialID, Active: ContextSelector(saved) == activeByInstallation[installation]}
 		if account.Kind == apiTokenCredential {
 			account.Organization = firstTarget(saved.OrganizationSlug, saved.OrganizationID, saved.Organization)
+			account.OrganizationID = saved.OrganizationID
 		}
 		accounts[key] = append(accounts[key], account)
 	}
@@ -190,12 +282,17 @@ func (authStatusCommand) Execute(ctx core.CommandContext) error {
 		sort.Strings(hosts)
 		for _, host := range hosts {
 			fmt.Fprintln(out, host)
+			showInstallation := validateUnambiguousInstallation(host, contexts) != nil
 			for _, account := range accounts[host] {
 				active := " "
 				if account.Active {
 					active = "*"
 				}
-				fmt.Fprintf(out, "  %s %s\n", active, strings.Join(nonemptyAccountFields(account), "  "))
+				fields := nonemptyAccountFields(account)
+				if showInstallation {
+					fields = append(fields, installationURL(account.URL))
+				}
+				fmt.Fprintf(out, "  %s %s\n", active, strings.Join(fields, "  "))
 			}
 		}
 		return nil
@@ -210,7 +307,29 @@ func nonemptyAccountFields(account authAccount) []string {
 	if account.CredentialID != "" {
 		fields = append(fields, account.CredentialID)
 	}
+	if account.Kind == apiTokenCredential && account.CredentialID == "" && account.OrganizationID != "" && account.OrganizationID != account.Organization {
+		fields = append(fields, account.OrganizationID)
+	}
 	return fields
+}
+
+func validateUnambiguousInstallation(host string, contexts []ConfigContext) error {
+	selector, err := hostSelector(host)
+	if err != nil || selector.Scheme != "" {
+		return err
+	}
+	var installation string
+	for _, account := range contexts {
+		if !compatibleHosts(host, account.URL) {
+			continue
+		}
+		candidate := installationURL(account.URL)
+		if installation != "" && candidate != installation {
+			return fmt.Errorf("multiple installations match %s; pass a full installation URL with --hostname", host)
+		}
+		installation = candidate
+	}
+	return nil
 }
 
 func switchAccount(cmd *cobra.Command, _ []string) error {
@@ -226,6 +345,12 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("pass --hostname and --user to select an account")
 	}
 	contexts := GetContexts()
+	if err := validateUnambiguousInstallation(host, contexts); err != nil {
+		return err
+	}
+	if environment, ok := GetEnvironmentContext(); ok && compatibleHosts(host, environment.URL) {
+		return fmt.Errorf("environment authentication takes precedence; unset %s and %s to switch saved accounts", EnvURL, EnvToken)
+	}
 	var selected ConfigContext
 	for i := len(contexts) - 1; i >= 0; i-- {
 		account := contexts[i]
@@ -237,14 +362,15 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 			break
 		}
 		login, _, _ := strings.Cut(account.Email, "@")
-		if !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
+		inlineOrganizationMatch := account.credentialType() == apiTokenCredential && account.CredentialID == "" && strings.EqualFold(account.OrganizationID, user)
+		if !inlineOrganizationMatch && !strings.EqualFold(account.Email, user) && !strings.EqualFold(login, user) {
 			continue
 		}
 		if selected.URL == "" {
 			selected = account
 			continue
 		}
-		if !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
+		if inlineOrganizationMatch || !strings.EqualFold(selected.Email, account.Email) || selected.credentialType() != account.credentialType() ||
 			(account.credentialType() == apiTokenCredential && selected.OrganizationID != account.OrganizationID) {
 			return fmt.Errorf("multiple sign-ins match %q; run superplane auth status and pass a full email or credential ID", user)
 		}
@@ -263,6 +389,6 @@ func switchAccount(cmd *cobra.Command, _ []string) error {
 	}); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, hostKey(selected.URL))
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected %s on %s.\n", user, installationURL(selected.URL))
 	return err
 }
