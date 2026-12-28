@@ -228,6 +228,7 @@ func TruncateTables() error {
 			organization_invitations,
 			organization_invite_links,
 			app_installations,
+			gitlab_oauth_attempts,
 			app_installation_secrets,
 			app_installation_requests,
 			app_installation_subscriptions,

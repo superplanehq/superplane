@@ -57,12 +57,12 @@ export function followBrowserAction(action: OrganizationsBrowserAction | undefin
     return true;
   }
 
-  if (action.method?.toUpperCase() === "POST" && action.formFields) {
+  if (action.method?.toUpperCase() === "POST") {
     const form = document.createElement("form");
     form.method = "POST";
     form.action = action.url;
     form.style.display = "none";
-    Object.entries(action.formFields).forEach(([key, value]) => {
+    Object.entries(action.formFields ?? {}).forEach(([key, value]) => {
       const input = document.createElement("input");
       input.type = "hidden";
       input.name = key;

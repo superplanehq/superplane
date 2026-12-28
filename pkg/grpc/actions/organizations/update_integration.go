@@ -99,6 +99,18 @@ func UpdateIntegration(
 		registry,
 		nil,
 	)
+	var syncContext core.IntegrationContext = integrationCtx
+	var gitLabSync *contexts.GitLabSyncContext
+	if instance.AppName == "gitlab" {
+		gitLabSync, err = contexts.NewGitLabSyncContext(integrationCtx)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, grpcerrors.Conflict(err, "The GitLab connection changed. Reload it and try again.")
+		}
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to load GitLab credentials")
+		}
+		syncContext = gitLabSync
+	}
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	logging.ForIntegration(*instance).WithField("source", "integration_update").Info("Integration operation may write secrets")
@@ -116,7 +128,7 @@ func UpdateIntegration(
 		WebhooksBaseURL: webhooksBaseURL,
 		OrganizationID:  orgID,
 		ActorUserID:     userID,
-		Integration:     integrationCtx,
+		Integration:     syncContext,
 		OIDC:            oidcProvider,
 	})
 
@@ -131,7 +143,20 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	if gitLabSync != nil {
+		err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			saved, err := gitLabSync.Persist(tx)
+			if err == nil && !saved {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, grpcerrors.Conflict(err, "The GitLab connection changed. Reload it and try again.")
+		}
+	} else {
+		err = database.Conn().Save(instance).Error
+	}
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")
@@ -142,6 +167,7 @@ func UpdateIntegration(
 		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
+	AddGitLabOAuthSetupAction(proto, baseURL)
 
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,

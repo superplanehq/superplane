@@ -159,6 +159,18 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// go through a non-transactional context (database.Conn()).
 	//
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
+	var syncContext core.IntegrationContext = integrationCtx
+	var gitLabSync *contexts.GitLabSyncContext
+	if instance.AppName == "gitlab" {
+		gitLabSync, err = contexts.NewGitLabSyncContext(integrationCtx)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return request.Complete(db)
+		}
+		if err != nil {
+			return err
+		}
+		syncContext = gitLabSync
+	}
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
 	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
@@ -166,7 +178,7 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 		Logger:          logging.ForIntegration(*instance),
 		HTTP:            network,
 		DialTCP:         network.DialTCP,
-		Integration:     integrationCtx,
+		Integration:     syncContext,
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         w.baseURL,
 		WebhooksBaseURL: w.webhooksBaseURL,
@@ -185,7 +197,11 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// Phase 3: persist instance state and complete the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(instance).Error; err != nil {
+		if gitLabSync != nil {
+			if _, err := gitLabSync.Persist(tx); err != nil {
+				return err
+			}
+		} else if err := tx.Save(instance).Error; err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}
 
