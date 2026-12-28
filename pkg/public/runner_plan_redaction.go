@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"gorm.io/gorm"
 )
 
 func (s *Server) planningRedactor(w http.ResponseWriter, r *http.Request, scope *runner.PlanningSessionScope) (func(string) string, bool) {
@@ -34,7 +35,7 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 	if err != nil {
 		return nil
 	}
-	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
+	spec := s.loadPublicationPayload(db, task, scope.OrganizationID)
 	if spec == nil || !spec.IsolateRefinementEnv {
 		return nil
 	}
@@ -48,12 +49,12 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
 }
 
-func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask, orgID uuid.UUID) *runner.StoredRunnerTaskPayload {
+func (s *Server) loadPublicationPayload(db *gorm.DB, task *models.RunnerTask, orgID uuid.UUID) *runner.StoredRunnerTaskPayload {
 	if task.OrganizationID != orgID || task.State != models.RunnerTaskStateRunning || task.StartedAt == nil ||
 		task.CancelRequestedAt != nil || len(task.PayloadCiphertext) == 0 || s.encryptor == nil {
 		return nil
 	}
-	payload, err := encryption.ForDB(database.DB(r.Context()), s.encryptor).Decrypt(r.Context(), task.PayloadCiphertext, []byte(task.ID.String()))
+	payload, err := encryption.ForDB(db, s.encryptor).Decrypt(db.Statement.Context, task.PayloadCiphertext, []byte(task.ID.String()))
 	var spec runner.StoredRunnerTaskPayload
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() || api.ValidateEnvironment(spec.Environment) != "" {
 		return nil
@@ -67,10 +68,11 @@ const (
 	artifactPublication publicationKind = iota
 	commentPublication
 	openPullRequestPublication
+	taskPublication
 )
 
 func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope, kind publicationKind) (func(string) string, bool) {
-	redact := s.loadRunnerRedactor(r, scope, kind)
+	redact := s.loadRunnerRedactor(database.DB(r.Context()), scope, bearerToken(r.Header.Get("Authorization")), kind)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this pull request publication", http.StatusForbidden)
 		return nil, false
@@ -78,21 +80,26 @@ func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, sco
 	return redact, true
 }
 
-func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, kind publicationKind) func(string) string {
-	if scope.RunnerTaskID == uuid.Nil {
+func (s *Server) loadRunnerRedactor(db *gorm.DB, scope *runner.RunnerScope, token string, kind publicationKind) func(string) string {
+	var task *models.RunnerTask
+	var err error
+	switch {
+	case scope.RunnerTaskID != uuid.Nil:
+		task, err = models.FindRunnerTask(db, scope.RunnerTaskID)
+	case kind == taskPublication:
+		task, err = models.FindActiveRunnerTaskForExecution(db, scope.OrganizationID, scope.CanvasRunID, scope.NodeExecutionID)
+	default:
 		return nil
 	}
-	task, err := models.FindRunnerTask(database.DB(r.Context()), scope.RunnerTaskID)
 	if err != nil {
 		return nil
 	}
-	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
+	spec := s.loadPublicationPayload(db, task, scope.OrganizationID)
 	if spec == nil {
 		return nil
 	}
-	token := bearerToken(r.Header.Get("Authorization"))
-	if kind == openPullRequestPublication && spec.CodexImplement != nil {
-		return spec.ImplementPublicationRedactor(database.DB(r.Context()), task, scope, token)
+	if spec.CodexImplement != nil && (kind == openPullRequestPublication || kind == taskPublication) {
+		return spec.ImplementPublicationRedactor(db, task, scope, token)
 	}
 	if !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
 		return nil

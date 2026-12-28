@@ -73,12 +73,14 @@ type runnerArtifactTarget struct {
 }
 
 func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, target *runnerArtifactTarget) (func(string) string, bool) {
+	db := database.DB(r.Context())
+	token := bearerToken(r.Header.Get("Authorization"))
 	taskID := target.RunnerTaskID
 	if taskID == uuid.Nil {
 		// Legacy tokens identify the execution, not its runner task.
-		task, err := models.FindActiveRunnerTaskForExecution(database.DB(r.Context()), target.OrganizationID, target.CanvasRunID, target.NodeExecutionID)
+		task, err := models.FindActiveRunnerTaskForExecution(db, target.OrganizationID, target.CanvasRunID, target.NodeExecutionID)
 		if errors.Is(err, models.ErrRunnerTaskNotFound) {
-			return runneraction.NewOutputRedactor(api.TaskPayload{}, bearerToken(r.Header.Get("Authorization"))), true
+			return runneraction.NewOutputRedactor(api.TaskPayload{}, token), true
 		}
 		if err != nil {
 			http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
@@ -86,9 +88,9 @@ func (s *Server) runnerArtifactRedactor(w http.ResponseWriter, r *http.Request, 
 		}
 		taskID = task.ID
 	}
-	redact := s.loadRunnerRedactor(r, &runneraction.RunnerScope{
+	redact := s.loadRunnerRedactor(db, &runneraction.RunnerScope{
 		RunnerTaskID: taskID, OrganizationID: target.OrganizationID,
-	}, artifactPublication)
+	}, token, artifactPublication)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this artifact", http.StatusForbidden)
 		return nil, false
