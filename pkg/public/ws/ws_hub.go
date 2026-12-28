@@ -132,6 +132,16 @@ func (h *Hub) BroadcastAll(message []byte) {
 }
 
 func (h *Hub) BroadcastToWorkflow(workflowID string, message []byte) {
+	h.broadcastToWorkflow(workflowID, message, false)
+}
+
+// BroadcastAndCloseTopic queues the final message and removes the subscribers
+// under one lock. The write pump sends queued messages before closing.
+func (h *Hub) BroadcastAndCloseTopic(topic string, message []byte) {
+	h.broadcastToWorkflow(topic, message, true)
+}
+
+func (h *Hub) broadcastToWorkflow(workflowID string, message []byte, closeTopic bool) {
 	kind := KindFromTopic(workflowID)
 
 	// Hold the write lock for the whole send pass so unregister cannot close
@@ -151,6 +161,10 @@ func (h *Hub) BroadcastToWorkflow(workflowID string, message []byte) {
 		case client.send <- message:
 			recipients++
 		default:
+			h.unregisterClientLocked(client)
+			continue
+		}
+		if closeTopic {
 			h.unregisterClientLocked(client)
 		}
 	}

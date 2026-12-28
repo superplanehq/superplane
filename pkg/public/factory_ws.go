@@ -2,14 +2,13 @@ package public
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
-	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -42,44 +41,26 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	enabled, err := models.HasExperimentalFeature(user.OrganizationID, features.FeatureFactories)
-	if err != nil {
-		http.Error(w, "failed to load organization", http.StatusInternalServerError)
-		return
+	canSubscribe := func(ctx context.Context, user *models.User) (bool, error) {
+		return s.canSubscribeToFactory(ctx, user, factoryID)
 	}
-	if !enabled {
-		telemetry.RecordWebSocketConnectionOutcome(
-			r.Context(),
-			ws.KindFactory,
-			telemetry.WebSocketConnectionOutcomeAuthError,
-		)
-		http.Error(w, "factories are not enabled", http.StatusForbidden)
-		return
-	}
-
-	allowed, err := s.canSubscribeToFactory(r.Context(), user)
+	allowed, err := canSubscribe(r.Context(), user)
 	if err != nil || !allowed {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
 			ws.KindFactory,
 			telemetry.WebSocketConnectionOutcomeAuthError,
 		)
+		if errors.Is(err, models.ErrFactoryNotFound) {
+			http.Error(w, "factory not found", http.StatusNotFound)
+			return
+		}
 		if err != nil {
 			middleware.SetServerError(r.Context(), err, nil)
 			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
 			return
 		}
 		http.Error(w, "Forbidden", http.StatusForbidden)
-		return
-	}
-
-	if _, err := models.FindFactory(database.DB(r.Context()), user.OrganizationID, factoryID); err != nil {
-		telemetry.RecordWebSocketConnectionOutcome(
-			r.Context(),
-			ws.KindFactory,
-			telemetry.WebSocketConnectionOutcomeAuthError,
-		)
-		http.Error(w, "factory not found", http.StatusNotFound)
 		return
 	}
 
@@ -97,32 +78,23 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
-	s.waitForSession(r, conn, client)
+	s.waitForSession(r, conn, client, canSubscribe)
 }
 
-func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
-	if user.HasAPIKeyCanvasScope() {
-		return false, nil
+func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User, factoryID uuid.UUID) (bool, error) {
+	db := database.DB(ctx)
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, user.OrganizationID, features.FeatureFactories)
+	if err != nil || !enabled {
+		return false, err
 	}
-
-	var scopesJSON string
-	if claims, ok := middleware.GetScopedTokenClaimsFromContext(ctx); ok {
-		encoded, err := json.Marshal(claims.Scopes)
-		if err != nil {
-			return false, err
-		}
-		scopesJSON = string(encoded)
+	allowed, err := s.canReadOrganizationResource(ctx, user, "factories")
+	if err != nil || !allowed {
+		return false, err
 	}
-
-	for _, resource := range []string{"factories", "work_orders"} {
-		rule := authorization.AuthorizationRule{Resource: resource, Action: "read"}
-		if !authorization.HasRequiredScopedTokenPermissionForScopes(scopesJSON, nil, rule) {
-			return false, nil
-		}
-		allowed, err := s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), rule.Resource, rule.Action)
-		if err != nil || !allowed {
-			return false, err
-		}
+	allowed, err = s.canReadOrganizationResource(ctx, user, "work_orders")
+	if err != nil || !allowed {
+		return false, err
 	}
-	return true, nil
+	_, err = models.FindFactory(db, user.OrganizationID, factoryID)
+	return err == nil, err
 }
