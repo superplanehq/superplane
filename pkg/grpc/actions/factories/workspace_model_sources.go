@@ -35,6 +35,9 @@ type workspaceModelSources struct {
 	view                      *pb.WorkspaceModelSources
 	ready                     map[string]workspaceModelSource
 	providersExcludedByPolicy []string
+	hostedConfigured          bool
+	byokAllowed               bool
+	customBYOKAllowed         bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -74,7 +77,8 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 	if err != nil {
 		return nil, err
 	}
-	if hosted.IsSet() {
+	sources.hostedConfigured = hosted.IsSet()
+	if sources.hostedConfigured {
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
@@ -175,7 +179,8 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	if err != nil || !allowed {
 		return err
 	}
-	custom, err := models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
+	s.byokAllowed = true
+	s.customBYOKAllowed, err = models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
 	if err != nil {
 		return err
 	}
@@ -195,7 +200,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		if options.requested != "" && options.requested != source.id {
 			continue
 		}
-		if source.id == modelSourceCustom && !custom {
+		if source.id == modelSourceCustom && !s.customBYOKAllowed {
 			continue
 		}
 		ids, saved := policies[source.id]

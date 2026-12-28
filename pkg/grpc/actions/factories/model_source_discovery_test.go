@@ -88,7 +88,7 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	require.Contains(t, grok.GetReason(), "uses your connection")
 }
 
-func TestListModelSourcesRequiresIntegrationReadForDisabledProviderStatus(t *testing.T) {
+func TestListModelSourcesRequiresIntegrationReadForProviderStatus(t *testing.T) {
 	r := support.Setup(t)
 	org := r.Organization.ID
 	ctx := onboardingContext(r)
@@ -99,13 +99,19 @@ func TestListModelSourcesRequiresIntegrationReadForDisabledProviderStatus(t *tes
 
 	for _, tc := range []struct {
 		name, memberID, scopes, connection string
+		providerEnabled                    bool
 	}{
-		{"operator", operator.ID.String(), "", "unknown"},
-		{"admin", r.User.String(), "", "connected"},
-		{"admin with discovery scope", r.User.String(), `["factories:read"]`, "unknown"},
-		{"admin with integration scope", r.User.String(), `["factories:read","integrations:read"]`, "connected"},
+		{"operator", operator.ID.String(), "", "unknown", false},
+		{"admin", r.User.String(), "", "connected", false},
+		{"admin with discovery scope", r.User.String(), `["factories:read"]`, "unknown", false},
+		{"admin with integration scope", r.User.String(), `["factories:read","integrations:read"]`, "connected", false},
+		{"enabled provider without integration scope", r.User.String(), `["factories:read"]`, "unknown", true},
+		{"enabled provider with integration scope", r.User.String(), `["factories:read","integrations:read"]`, "connected", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.providerEnabled {
+				support.SetHostedDefaultModel(t, "")
+			}
 			md := metadata.Pairs("x-user-id", tc.memberID)
 			if tc.scopes != "" {
 				md.Set(authentication.TokenScopesMetadataKey, tc.scopes)
@@ -115,7 +121,9 @@ func TestListModelSourcesRequiresIntegrationReadForDisabledProviderStatus(t *tes
 			provider := findDiscoveredModelSource(t, response, "openai")
 			require.Equal(t, tc.connection, provider.GetConnectionStatus())
 			require.Equal(t, "ineligible", provider.GetWorkspaceCreation())
-			require.Contains(t, provider.GetReason(), "not enabled")
+			if !tc.providerEnabled {
+				require.Contains(t, provider.GetReason(), "not enabled")
+			}
 		})
 	}
 }

@@ -49,10 +49,6 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := models.GetInstallationDefaultHostedLLMModel(db)
-	if err != nil {
-		return nil, err
-	}
 	blocker := c.checkDiscoveryCreationAccess(ctx, db, deps, supportSession)
 	checkedBilling := blocker == nil
 	if checkedBilling {
@@ -77,13 +73,13 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	view := &pb.ListModelSourcesResponse{}
 	defaultSource := setup.view.GetDefaultSource()
-	if personalStatusHidden && !hosted.IsSet() {
+	if personalStatusHidden && !setup.hostedConfigured {
 		// A personal connection could change the default when hosted models are unavailable.
 		defaultSource = ""
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
-		if connection == sourceUnknown && !hosted.IsSet() && (id == modelSourceSubscription || id == modelSourceClaudeSubscription) {
+		if connection == sourceUnknown && !setup.hostedConfigured && (id == modelSourceSubscription || id == modelSourceClaudeSubscription) {
 			state = sourceUnknown
 		}
 		if _, ready := setup.ready[id]; ready {
@@ -103,17 +99,17 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 
 	hostedReason := "No hosted default is configured."
-	if hosted.IsSet() {
+	if setup.hostedConfigured {
 		hostedReason = "No hosted model is available under the current model policy."
 	}
 	add(modelSourceHosted, "SuperPlane-hosted models", sourceNotApplicable, hostedReason)
-	codexReason := subscriptionSetupReason(connections.codex, hosted.IsSet())
-	if connections.codexRunBlocksReconnect && !hosted.IsSet() {
+	codexReason := subscriptionSetupReason(connections.codex, setup.hostedConfigured)
+	if connections.codexRunBlocksReconnect && !setup.hostedConfigured {
 		codexReason = "Wait for active Codex runs to finish or stop them before you reconnect."
 	}
 	add(modelSourceSubscription, "Codex subscription", connections.codex, codexReason)
-	claudeReason := subscriptionSetupReason(connections.claude, hosted.IsSet())
-	if connections.claudeRunBlocksReconnect && !hosted.IsSet() {
+	claudeReason := subscriptionSetupReason(connections.claude, setup.hostedConfigured)
+	if connections.claudeRunBlocksReconnect && !setup.hostedConfigured {
 		claudeReason = "Wait for active Claude Code runs to finish or stop them before you reconnect."
 	}
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, claudeReason)
@@ -125,7 +121,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	switch {
 	case !cursorEnabled:
 		cursorReason = "Grok Build is not enabled for this organization."
-	case hosted.IsSet():
+	case setup.hostedConfigured:
 		cursorReason = "Grok Build is unavailable during workspace setup when a hosted default is configured."
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
@@ -137,10 +133,19 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			return nil, err
 		}
 	}
-	for _, source := range workspaceProviderSources() {
-		connection, reason, err := c.providerSourceStatus(db, setup, source.id, canReadIntegrations)
+	providers := workspaceProviderSources()
+	var keyStatuses map[string]string
+	if canReadIntegrations {
+		keyStatuses, err = c.providerKeyStatuses(db, providers)
 		if err != nil {
 			return nil, err
+		}
+	}
+	for _, source := range providers {
+		allowed := setup.byokAllowed && (source.id != modelSourceCustom || setup.customBYOKAllowed)
+		connection, reason := setup.providerSourceStatus(source.id, allowed, keyStatuses)
+		if allowed && !canReadIntegrations && accessState == creationIneligible {
+			reason = accessReason
 		}
 		add(source.id, source.name, connection, reason)
 	}
@@ -315,42 +320,54 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	}
 }
 
-func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string, canReadIntegrations bool) (string, string, error) {
-	const disabledReason = "This provider is not enabled for the organization."
-	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
+func (c *workspaceSetupCaller) providerKeyStatuses(db *gorm.DB, providers []workspaceModelSource) (map[string]string, error) {
+	providerByApp := make(map[string]string, len(providers))
+	apps := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		app, err := models.BYOKIntegrationAppName(provider.id)
+		if err != nil {
+			return nil, err
+		}
+		providerByApp[app] = provider.id
+		apps = append(apps, app)
+	}
+	keys, err := models.ListIntegrations(db.Select("app_name", "state").Where("app_name IN ?", apps), c.organization.ID)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	if !allowed && !canReadIntegrations {
-		return sourceUnknown, disabledReason, nil
+	statuses := make(map[string]string, len(apps))
+	for _, key := range keys {
+		provider := providerByApp[key.AppName]
+		if key.State == models.IntegrationStateReady {
+			statuses[provider] = sourceConnected
+		} else if statuses[provider] == "" {
+			statuses[provider] = sourceUnknown
+		}
 	}
-	app, err := models.BYOKIntegrationAppName(id)
-	if err != nil {
-		return "", "", err
-	}
-	keys, err := models.ListIntegrations(db.Select("state").Where("app_name = ?", app), c.organization.ID)
-	if err != nil {
-		return "", "", err
-	}
-	connection := sourceDisconnected
-	if len(keys) > 0 {
+	return statuses, nil
+}
+
+func (s *workspaceModelSources) providerSourceStatus(id string, allowed bool, keyStatuses map[string]string) (string, string) {
+	connection := keyStatuses[id]
+	if keyStatuses == nil {
 		connection = sourceUnknown
-	}
-	if slices.ContainsFunc(keys, func(key models.Integration) bool { return key.State == models.IntegrationStateReady }) {
-		connection = sourceConnected
+	} else if connection == "" {
+		connection = sourceDisconnected
 	}
 	switch {
 	case !allowed:
-		return connection, disabledReason, nil
-	case slices.Contains(setup.providersExcludedByPolicy, id):
-		return connection, "Ask an administrator to allow a model for this provider.", nil
+		return connection, "This provider is not enabled for the organization."
+	case slices.Contains(s.providersExcludedByPolicy, id):
+		return connection, "Ask an administrator to allow a model for this provider."
+	case keyStatuses == nil:
+		return connection, "You need permission to read integrations to check the provider connection."
 	case connection == sourceDisconnected:
-		return connection, "Connect a provider key.", nil
+		return connection, "Connect a provider key."
 	case connection == sourceUnknown:
-		return connection, "No provider key is ready. Check the connection in SuperPlane.", nil
-	case slices.ContainsFunc(setup.view.Unavailable, func(option *pb.WorkspaceModelSource) bool { return option.GetId() == id }):
-		return connection, "SuperPlane could not find a usable agent model. Check the connection and model access.", nil
+		return connection, "No provider key is ready. Check the connection in SuperPlane."
+	case slices.ContainsFunc(s.view.Unavailable, func(option *pb.WorkspaceModelSource) bool { return option.GetId() == id }):
+		return connection, "SuperPlane could not find a usable agent model. Check the connection and model access."
 	default:
-		return connection, "No agent model is available under the current model policy.", nil
+		return connection, "No agent model is available under the current model policy."
 	}
 }
