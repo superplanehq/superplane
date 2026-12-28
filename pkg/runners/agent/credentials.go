@@ -276,6 +276,9 @@ func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, t
 		defer cleanup()
 	}
 	exit, _, runErr := executor.Execute(accessContext, task, live, resultPath)
+	if _, ok := errors.AsType[*taskMemoryError](runErr); ok {
+		return exit, runErr
+	}
 	select {
 	case err := <-failures:
 		return 1, err
