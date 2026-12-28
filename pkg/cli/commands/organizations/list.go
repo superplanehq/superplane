@@ -2,7 +2,6 @@ package organizations
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"io"
 	"slices"
@@ -19,11 +18,11 @@ type ListItem struct {
 }
 
 type listCommand struct {
-	list func(context.Context) ([]ListItem, error)
+	list func(core.CommandContext) ([]ListItem, error)
 }
 
 func (c *listCommand) Execute(ctx core.CommandContext) error {
-	items, err := c.list(ctx.Context)
+	items, err := c.list(ctx)
 	if err != nil {
 		return err
 	}
