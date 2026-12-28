@@ -392,3 +392,36 @@ export const FEATURE_CI_WORK_ORDER: FactoriesWorkOrder = {
     ]),
   ],
 };
+
+export function kickoffDraft(index: number): FactoriesWorkOrder {
+  const createdAt = new Date(Date.now() - (10 - index) * 1000).toISOString();
+  return {
+    id: `wo-kickoff-${index}`,
+    number: `${200 + index}`,
+    title: `Kickoff task ${index}`,
+    state: "STATE_DRAFT",
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+export function dispatchDraftToImplement(order: FactoriesWorkOrder, at: string): FactoriesWorkOrder {
+  return {
+    ...order,
+    state: "STATE_OPEN",
+    updatedAt: at,
+    lineDispatches: [
+      planLineActiveDispatch(order.id!, [
+        {
+          id: `exec-${order.id}`,
+          step: "Implement",
+          stepIndex: 0,
+          state: "STATE_STARTED",
+          createdAt: at,
+          updatedAt: at,
+          run: { id: `run-${order.id}`, appId: "app-refund-implementer", appName: "Implement" },
+        },
+      ]),
+    ],
+  };
+}

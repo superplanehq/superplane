@@ -84,6 +84,9 @@ func renderCompactTask(ctx core.CommandContext, task openapi_client.FactoriesWor
 		writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
 		writeAlignedField(writer, "Key", taskDisplayID(&task))
 		writeAlignedField(writer, "Title", task.GetTitle())
+		if len(task.GetLabels()) > 0 {
+			writeAlignedField(writer, "Labels", formatTaskLabels(task.GetLabels()))
+		}
 		writeAlignedField(writer, "State", formatTaskState(task.GetState()))
 		writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
 		if link := workspaces.TaskLink(workspaceLink, task.GetNumber()); link != "" {
@@ -147,6 +150,9 @@ func renderTaskDescribeText(
 	writeAlignedField(writer, "Number", task.GetNumber())
 	writeAlignedField(writer, "Key", task.GetKey())
 	writeAlignedField(writer, "Title", task.GetTitle())
+	if len(task.GetLabels()) > 0 {
+		writeAlignedField(writer, "Labels", formatTaskLabels(task.GetLabels()))
+	}
 	writeAlignedField(writer, "State", formatTaskState(task.GetState()))
 	writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
 	writeAlignedField(writer, "Created", formatRelativeTime(task.GetCreatedAt()))

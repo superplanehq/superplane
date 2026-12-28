@@ -47,6 +47,9 @@ func (f *Factory) FindWorkOrderByOriginURL(tx *gorm.DB, originURL string) (*Fact
 	if err != nil {
 		return nil, err
 	}
+	if err := loadTaskLabels(tx, &order); err != nil {
+		return nil, err
+	}
 	return &order, nil
 }
 
@@ -65,6 +68,9 @@ func (f *Factory) FindLatestWorkOrderByOriginURL(tx *gorm.DB, originURL string) 
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := loadTaskLabels(tx, &order); err != nil {
 		return nil, err
 	}
 	return &order, nil

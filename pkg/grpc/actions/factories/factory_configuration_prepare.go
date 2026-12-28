@@ -175,7 +175,8 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	configurationPreparedRecordSettings(prepared, generated)
 	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
 	if keepInstalled && templateID == prFeedbackDiscussionTemplateID {
-		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes)
+		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes) &&
+			prFeedbackFixVersion(current.version.Nodes) == prFeedbackFixVersion(prepared.Nodes)
 	}
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
@@ -604,7 +605,14 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 		if _, explicit := section["sentry_project_ids"]; source == models.FactoryIntakeSourceSentryExceptions && !explicit {
 			intakeSettings.SentryProjectIDs = sentryProjectIDsFromResource(binding.ResourceID)
 		}
-		intakeSettings.DefaultOwnerID = configurationBuiltInOwner(factory, templateID, installed)
+		if installed == nil {
+			intakeSettings.DefaultOwnerID = configurationBuiltInOwner(factory, templateID, nil)
+		} else {
+			spec := models.LiveCanvasSpec{Nodes: installed.Nodes, Edges: installed.Edges}
+			saved := intakeSettingsFromGraph(source, resolveIntakeGraph(source, spec), spec)
+			intakeSettings.DefaultOwnerID = saved.DefaultOwnerID
+			intakeSettings.TaskLabels = saved.TaskLabels
+		}
 		if prepared != nil {
 			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID); err != nil {
 				return nil, err
@@ -733,6 +741,11 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	}
 	if templateID == scheduledIntakeTemplateID {
 		input.installParams["defaultOwnerId"] = configurationBuiltInOwner(factory, templateID, installed)
+		if installed != nil {
+			if create := findIntakeNode(installed.Nodes, "create-task"); create != nil {
+				input.taskLabels = create.Configuration["labels"]
+			}
+		}
 	}
 	section, err := configurationSettingsSection(settings, "template")
 	if err != nil {

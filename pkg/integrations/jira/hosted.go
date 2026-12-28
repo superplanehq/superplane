@@ -39,26 +39,39 @@ func HostedOAuthCallbackURL(baseURL string) string {
 
 func resolveOAuthApp(integration core.IntegrationContext) oauthApp {
 	if integration != nil {
-		clientID, _ := integration.GetConfig("clientId")
-		clientSecret, _ := integration.GetConfig("clientSecret")
-		if len(clientID) > 0 && len(clientSecret) > 0 {
-			return oauthApp{
-				ClientID:     string(clientID),
-				ClientSecret: string(clientSecret),
-			}
+		metadata := readMetadata(integration)
+		if metadata.hasOAuthConnection() {
+			return connectedOAuthApp(integration, metadata)
+		}
+		if app := oauthAppForMode(integration, false); app.ClientID != "" {
+			return app
 		}
 	}
+	return oauthAppForMode(integration, true)
+}
 
-	cfg := config.LoadJiraHostedOAuthConfig()
-	if !cfg.Enabled() {
+func connectedOAuthApp(integration core.IntegrationContext, metadata Metadata) oauthApp {
+	app := oauthAppForMode(integration, metadata.HostedOAuth)
+	if metadata.OAuthClientID != "" && app.ClientID != metadata.OAuthClientID {
 		return oauthApp{}
 	}
+	return app
+}
 
-	return oauthApp{
-		ClientID:     cfg.ClientID,
-		ClientSecret: cfg.ClientSecret,
-		Hosted:       true,
+func oauthAppForMode(integration core.IntegrationContext, hosted bool) oauthApp {
+	if hosted {
+		cfg := config.LoadJiraHostedOAuthConfig()
+		if cfg.Enabled() {
+			return oauthApp{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Hosted: true}
+		}
+		return oauthApp{}
 	}
+	clientID, idErr := integration.GetConfig("clientId")
+	secret, secretErr := integration.GetConfig("clientSecret")
+	if idErr != nil || secretErr != nil || strings.TrimSpace(string(clientID)) == "" || strings.TrimSpace(string(secret)) == "" {
+		return oauthApp{}
+	}
+	return oauthApp{ClientID: string(clientID), ClientSecret: string(secret)}
 }
 
 func oauthCallbackURL(baseURL string, integrationID fmt.Stringer, hosted bool) string {

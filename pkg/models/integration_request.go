@@ -128,9 +128,8 @@ func ListIntegrationRequests(tx *gorm.DB, integrationNames []string) ([]Integrat
 	return requests, nil
 }
 
-// EnqueueDash0WebhookBackfill recovers legacy channels even if an older worker
-// completed their generic sync during the upgrade. Let pending syncs finish,
-// honor terminal failures, and use a stable request ID to keep recovery bounded.
+// EnqueueDash0WebhookBackfill recovers legacy channels that the migration skipped
+// because a generic sync was pending. Only retry after that sync completes.
 func EnqueueDash0WebhookBackfill(db *gorm.DB) error {
 	return db.Exec(`
 		INSERT INTO app_installation_requests

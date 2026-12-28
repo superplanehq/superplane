@@ -82,7 +82,7 @@ func (s *IntegrationSecretStorage) findSecret(name string) (*models.IntegrationS
 		}
 	}
 
-	return nil, fmt.Errorf("secret %s not found: %w", name, core.ErrIntegrationSecretNotFound)
+	return nil, fmt.Errorf("secret %s not found: %w", name, core.ErrSecretKeyNotFound)
 }
 
 func (s *IntegrationSecretStorage) Get(name string) (string, error) {
@@ -150,7 +150,7 @@ func (s *IntegrationSecretStorage) Create(def core.IntegrationSecretDefinition) 
 	if err == nil {
 		return fmt.Errorf("secret %s already exists", def.Name)
 	}
-	if !errors.Is(err, core.ErrIntegrationSecretNotFound) {
+	if !errors.Is(err, core.ErrSecretKeyNotFound) {
 		return err
 	}
 

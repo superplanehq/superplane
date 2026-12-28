@@ -25,6 +25,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 type mockedDash0Sync struct {
@@ -45,34 +46,39 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 		require.NoError(t, err)
 		return integration
 	}
-	legacy, pending, deleted, unrelated, migrated := create("dash0"), create("dash0"), create("dash0"), create("dummy"), create("dash0")
+	legacy, pending, recoverable := create("dash0"), create("dash0"), create("dash0")
+	deleted, unrelated, migrated := create("dash0"), create("dummy"), create("dash0")
 	now := time.Now()
-	for _, installation := range []*models.Integration{legacy, pending, deleted, unrelated} {
+	for _, installation := range []*models.Integration{legacy, pending, recoverable, deleted, unrelated} {
 		installation.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel"})
 		require.NoError(t, database.Conn().Save(installation).Error)
 	}
 	require.NoError(t, pending.CreateSyncRequest(database.Conn(), &now))
+	require.NoError(t, recoverable.CreateSyncRequest(database.Conn(), &now))
 	require.NoError(t, database.Conn().Delete(deleted).Error)
 	migrated.Metadata = datatypes.NewJSONType(map[string]any{"notificationChannelId": "existing-channel", "authenticatedWebhook": true})
 	require.NoError(t, database.Conn().Save(migrated).Error)
-	migration, err := os.ReadFile("../../db/migrations/20261224100640_authenticate-dash0-webhooks.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/20261228173933_authenticate-dash0-webhooks.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)
 	require.NoError(t, database.Conn().Exec(string(migration)).Error)
 	for _, test := range []struct {
 		integration *models.Integration
 		count       int64
-	}{{legacy, 1}, {pending, 1}, {deleted, 0}, {unrelated, 0}, {migrated, 0}} {
+	}{{legacy, 1}, {pending, 1}, {recoverable, 1}, {deleted, 0}, {unrelated, 0}, {migrated, 0}} {
 		var count int64
 		require.NoError(t, database.Conn().Model(&models.IntegrationRequest{}).Where("app_installation_id = ?", test.integration.ID).Count(&count).Error)
 		require.Equal(t, test.count, count)
 	}
+	// Pre-upgrade workers only lease rows in the generic pending state.
+	_, err = models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	ciphertext, err := r.Encryptor.Encrypt(context.Background(), []byte("dummy-provider-token"), []byte(legacy.ID.String()))
 	require.NoError(t, err)
 	legacy.Configuration = datatypes.NewJSONType(map[string]any{"apiToken": base64.StdEncoding.EncodeToString(ciphertext), "baseURL": "https://dash0.invalid"})
 	require.NoError(t, database.Conn().Save(legacy).Error)
 	worker := NewIntegrationRequestWorker(r.Encryptor, r.Registry, nil, "https://superplane.invalid", "https://superplane.invalid")
-	oldRequest, err := models.FindPendingRequestForIntegration(database.Conn(), legacy.ID)
+	oldRequest, err := models.FindPendingRequestForIntegration(database.Conn(), recoverable.ID)
 	require.NoError(t, err)
 	require.NoError(t, oldRequest.Complete(database.Conn()))
 
@@ -87,15 +93,19 @@ func TestDash0MigrationProvisionsAuthenticationAndRecovers(t *testing.T) {
 	due, err := models.ListIntegrationRequests(database.Conn(), []string{"dash0"})
 	require.NoError(t, err)
 	var eligible []models.IntegrationRequest
+	recoveryCount := 0
 	for _, candidate := range due {
 		if candidate.AppInstallationID == legacy.ID {
 			eligible = append(eligible, candidate)
 		}
+		if candidate.AppInstallationID == recoverable.ID && candidate.Type == models.IntegrationRequestTypeDash0WebhookBackfill {
+			recoveryCount++
+		}
 	}
+	require.Equal(t, 1, recoveryCount)
 	require.Len(t, eligible, 1)
 	request := eligible[0]
-	// Pre-upgrade workers only lease rows in the generic pending state.
-	require.NotEqual(t, models.IntegrationRequestStatePending, request.State)
+	require.Equal(t, models.IntegrationRequestTypeDash0WebhookBackfill, request.Type)
 	var persistedSecret string
 	const providerErrorBody = `{"message":"synthetic provider error body"}`
 	for attempt, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {

@@ -80,12 +80,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	}
-	if c.user.IsHuman() {
 		if err := sources.addClaudeSubscription(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-		if !hosted.IsSet() && options.webOnboarding {
+		if options.webOnboarding {
 			// Grok Build needs the owner selected in the browser before it can run.
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -10,8 +11,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/oidc"
 )
-
-var ErrIntegrationSecretNotFound = errors.New("integration secret not found")
 
 // ErrRetryIntegrationSync marks a transient sync failure eligible for a queued retry.
 var ErrRetryIntegrationSync = errors.New("retry integration sync")
@@ -175,6 +174,7 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
+	Context         context.Context
 	Logger          *logrus.Entry
 	Configuration   any
 	BaseURL         string
@@ -182,6 +182,7 @@ type SyncContext struct {
 	OrganizationID  string
 	ActorUserID     string
 	HTTP            HTTPContext
+	DialTCP         TCPDialer
 	Integration     IntegrationContext
 	OIDC            oidc.Provider
 }

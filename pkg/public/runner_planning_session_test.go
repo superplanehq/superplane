@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -161,6 +162,105 @@ func TestRunnerPlanningSessionClarityWithoutSpec(t *testing.T) {
 	checks, err := order.ListChecks(db)
 	require.NoError(t, err)
 	assert.Empty(t, checks)
+}
+
+func TestRunnerPlanningSessionBodyLimits(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, factoryModel, token := mustPlanningRunnerSession(t, r)
+	globalToken := bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
+	server.planningBodyLimits = planningBodyLimits{update: 256, spec: 128, survey: 96, agentMessage: 64, score: 48}
+
+	const prefix = "/api/v1/runner/planning-sessions/"
+	const update = `{"spec":"# Retry refunds","scores":{"clarity":{"score":3,"summary":"Clear"},"complexity":{"score":2,"summary":"Small"},"verifiability":{"score":3,"summary":"Testable"}},"survey":{"questions":[{"prompt":"Priority?","options":["High","Low"]}]}}`
+	const agentMessage = `{"text":"Ready."}`
+	const agentMessagePath = prefix + "agent-messages"
+	const score = `{"score":3,"summary":"Clear"}`
+
+	send := func(method, path, token, body string, unknownLength bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if unknownLength {
+			req.ContentLength = -1
+		}
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, route := range []struct {
+		method, path, token, body string
+		limit                     int
+	}{
+		{http.MethodPost, prefix + "updates", token, update, 256},
+		{http.MethodPut, "/api/v1/runner/task/plan", globalToken, update, 256},
+		{http.MethodPost, prefix + "specs", token, `{"body":"# Retry refunds"}`, 128},
+		{http.MethodPost, prefix + "surveys", token, `{"questions":[{"prompt":"Priority?","options":["High","Low"]}]}`, 96},
+		{http.MethodPost, agentMessagePath, token, agentMessage, 64},
+		{http.MethodPost, prefix + "clarity", token, score, 48},
+		{http.MethodPost, prefix + "confidence", token, score, 48},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			body := route.body + strings.Repeat(" ", route.limit+1-len(route.body))
+			for _, unknownLength := range []bool{false, true} {
+				rec := send(route.method, route.path, route.token, body, unknownLength)
+				assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "unknown length: %t, response: %s", unknownLength, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("rejects unfinished chunked upload", func(t *testing.T) {
+		httpServer := httptest.NewServer(server.httpHandler())
+		defer httpServer.Close()
+		defer httpServer.CloseClientConnections()
+		body, writer := io.Pipe()
+		defer writer.Close()
+		defer body.Close()
+		// Send more than the limit without ending the upload.
+		go io.WriteString(writer, agentMessage+strings.Repeat(" ", 64))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(ctx, func() { _ = writer.CloseWithError(ctx.Err()) })
+		defer stop()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, httpServer.URL+agentMessagePath, body)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		resp, err := httpServer.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		assert.True(t, resp.Close)
+	})
+
+	for _, body := range []string{"", `{"text":`} {
+		rec := send(http.MethodPost, agentMessagePath, token, body, false)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	db := database.DB(t.Context())
+	require.NotNil(t, session.DraftWorkOrderID)
+	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
+	require.NoError(t, err)
+	artifacts, err := order.ListArtifacts(db)
+	require.NoError(t, err)
+	assert.Empty(t, artifacts)
+	checks, err := order.ListChecks(db)
+	require.NoError(t, err)
+	assert.Empty(t, checks)
+	reloaded, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	assert.Nil(t, reloaded.SurveyID)
+	storedMessages, err := models.ListPlanningSessionMessages(db, session.ID)
+	require.NoError(t, err)
+	assert.Empty(t, storedMessages)
+
+	body := agentMessage + strings.Repeat(" ", 64-len(agentMessage))
+	rec := send(http.MethodPost, agentMessagePath, token, body, true)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	storedMessages, err = models.ListPlanningSessionMessages(db, session.ID)
+	require.NoError(t, err)
+	require.Len(t, storedMessages, 1)
+	assert.Equal(t, "Ready.", storedMessages[0].Text)
 }
 
 func TestWriteRunnerPlanningError(t *testing.T) {

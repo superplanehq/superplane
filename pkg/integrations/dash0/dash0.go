@@ -178,6 +178,10 @@ func isTransientDash0Error(err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsTemporary && !dnsErr.IsNotFound {
+		return true
+	}
 	var networkErr net.Error
 	return errors.As(err, &networkErr) && networkErr.Timeout()
 }
@@ -307,7 +311,7 @@ func (d *Dash0) HandleRequest(ctx core.HTTPRequestContext) {
 	}
 
 	secret, err := ctx.Integration.Secrets().Get(webhookSecretName)
-	if err != nil && !errors.Is(err, core.ErrIntegrationSecretNotFound) {
+	if err != nil && !errors.Is(err, core.ErrSecretKeyNotFound) {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		return
 	}

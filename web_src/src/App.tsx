@@ -64,6 +64,7 @@ import {
   LegacyWorkOrderDetailRedirect,
   LegacyWorkOrderPermalinkRedirect,
   LegacyWorkOrdersRedirect,
+  MetricsPage,
   MissionsPage,
   NewWorkspacePage,
   OnboardingGate,
@@ -188,6 +189,7 @@ function organizationScopedRouteTree() {
             <Route path="missions" element={<MissionsPage />} />
             <Route path="wiki" element={<WikiPage />} />
             <Route path="velocity" element={<VelocityPage />} />
+            <Route path="metrics" element={<MetricsPage />} />
             {agentSectionRoute}
             <Route path="more" element={<FactoryMoreRouteSwitch />} />
             <Route path="tasks">

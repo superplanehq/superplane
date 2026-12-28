@@ -170,6 +170,8 @@ func TestDash0SyncRetriesTransientChannelUpdateFailures(t *testing.T) {
 	}{
 		{name: "connection reset", transportError: syscall.ECONNRESET, retry: true},
 		{name: "connection refused", transportError: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, retry: true},
+		{name: "temporary DNS failure", transportError: &net.DNSError{Name: "dash0.invalid", Err: "server misbehaving", IsTemporary: true}, retry: true},
+		{name: "unknown DNS name", transportError: &net.DNSError{Name: "dash0.invalid", Err: "no such host", IsNotFound: true}},
 		{name: "truncated success response", status: http.StatusOK, readError: io.ErrUnexpectedEOF, retry: true},
 		{name: "unreadable 503 response", status: http.StatusServiceUnavailable, readError: io.ErrClosedPipe, retry: true},
 		{name: "truncated 401 response", status: http.StatusUnauthorized, readError: io.ErrUnexpectedEOF},

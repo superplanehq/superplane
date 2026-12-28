@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -842,35 +843,104 @@ func TestCompleteRunnerTaskDoesNotWaitForSlowExecutionRequest(t *testing.T) {
 }
 
 func TestCompleteRunnerTaskRedactsCredentialsBeforeDownstreamPublication(t *testing.T) {
-	resource := support.Setup(t)
-	db := database.DB(t.Context())
-	runner, task, fleet, socketID := createRunningRunnerTask(t, resource)
-	payload, err := json.Marshal(api.TaskPayload{
-		ID: task.ID.String(), Authorization: json.RawMessage(`{"flow":"task"}`),
-		Environment: []api.EnvironmentVariable{
-			{Name: "DESIGN_ACCESS", Value: "fixture-opaque-credential"},
-			{Name: "SUPERPLANE_SECRET_ENV_NAMES", Value: `["DESIGN_ACCESS"]`},
+	const secret = "fixture-opaque-credential"
+	secretEnvironment := []api.EnvironmentVariable{
+		{Name: "DESIGN_ACCESS", Value: secret},
+		{Name: runneraction.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
+	}
+	for _, tc := range []struct {
+		name          string
+		authorization json.RawMessage
+		environment   []api.EnvironmentVariable
+		comment       string
+		errorMessage  string
+		wantComment   string
+		wantError     string
+	}{
+		{
+			name:          "with tool authorization",
+			authorization: json.RawMessage(`{"flow":"task"}`),
+			environment:   secretEnvironment,
+			comment:       `Ready: fixture-opaque-\u0063redential`,
+			wantComment:   "Ready: [REDACTED]",
 		},
-	})
-	require.NoError(t, err)
-	ciphertext, err := resource.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
-	require.NoError(t, err)
-	require.NoError(t, db.Model(task).Update("payload_ciphertext", ciphertext).Error)
-	server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, nil)
-	require.NoError(t, err)
-	completion := completeMessage{
-		RequestID: uuid.NewString(), TaskID: task.ID.String(),
-		Result: json.RawMessage(`{"comment":"Ready: fixture-opaque-\u0063redential"}`),
+		{
+			name:         "Run Bash with a secret and no tool authorization",
+			environment:  secretEnvironment,
+			comment:      "Ready: " + secret,
+			errorMessage: "Step failed: " + secret,
+			wantComment:  "Ready: [REDACTED]",
+			wantError:    "Step failed: [REDACTED]",
+		},
+		{
+			name:         "Run Bash without credentials",
+			comment:      "Ready: report saved",
+			errorMessage: "Step failed: report incomplete",
+			wantComment:  "Ready: report saved",
+			wantError:    "Step failed: report incomplete",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := support.Setup(t)
+			db := database.DB(t.Context())
+			runner, task, fleet, socketID := createRunningRunnerTask(t, resource)
+			execution, request := createRunnerTaskPoll(t, resource, task)
+			payload, err := json.Marshal(api.TaskPayload{
+				ID:            task.ID.String(),
+				RunMode:       runneraction.RunModeBash,
+				Authorization: tc.authorization,
+				Environment:   tc.environment,
+			})
+			require.NoError(t, err)
+			ciphertext, err := resource.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
+			require.NoError(t, err)
+			require.NoError(t, db.Model(task).Update("payload_ciphertext", ciphertext).Error)
+			executor := workers.NewNodeRequestExecutor(resource.Encryptor, resource.Registry, "", resource.AuthService)
+			server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, executor)
+			require.NoError(t, err)
+
+			const resultJSON = `{"comment":"%s","items":[true,2,null],"label":"unchanged"}`
+			completion := completeMessage{
+				RequestID: uuid.NewString(), TaskID: task.ID.String(),
+				Result: json.RawMessage(fmt.Sprintf(resultJSON, tc.comment)),
+				Error:  tc.errorMessage,
+			}
+			for range 2 {
+				require.NoError(t, server.completeRunnerTask(t.Context(), runner, socketID, completion, fleet.Slug, fleet.ScopeType))
+			}
+			wantResult := fmt.Sprintf(resultJSON, tc.wantComment)
+			stored, err := models.FindRunnerTask(db, task.ID)
+			require.NoError(t, err)
+			assert.JSONEq(t, wantResult, string(stored.Result))
+			if tc.wantError != "" && assert.NotNil(t, stored.ErrorMessage) {
+				assert.Equal(t, tc.wantError, *stored.ErrorMessage)
+			}
+			assert.Empty(t, stored.PayloadCiphertext)
+			if len(tc.authorization) > 0 {
+				assert.True(t, stored.HasUnclassifiedLogs())
+				assertRetainedLogRedaction(t, stored, resource.Encryptor, secret)
+			}
+
+			require.Eventually(t, func() bool {
+				updated, err := models.FindCanvasNodeRequest(db, request.ID)
+				return err == nil && updated.State == models.NodeExecutionRequestStateCompleted
+			}, 5*time.Second, 10*time.Millisecond)
+			events, err := models.FindCanvasEventsForExecutions(db, []string{execution.ID.String()})
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			eventJSON, err := events[0].Data.MarshalJSON()
+			require.NoError(t, err)
+			var event struct {
+				Data struct {
+					Result json.RawMessage
+					Error  string
+				}
+			}
+			require.NoError(t, json.Unmarshal(eventJSON, &event))
+			assert.JSONEq(t, wantResult, string(event.Data.Result))
+			assert.Equal(t, tc.wantError, event.Data.Error)
+		})
 	}
-	for range 2 {
-		require.NoError(t, server.completeRunnerTask(t.Context(), runner, socketID, completion, fleet.Slug, fleet.ScopeType))
-	}
-	stored, err := models.FindRunnerTask(db, task.ID)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"comment":"Ready: [REDACTED]"}`, string(stored.Result))
-	assert.Empty(t, stored.PayloadCiphertext)
-	assert.True(t, stored.HasUnclassifiedLogs())
-	assertRetainedLogRedaction(t, stored, resource.Encryptor, "fixture-opaque-credential")
 }
 
 func createRunningRunnerTask(t *testing.T, resource *support.ResourceRegistry) (*models.Runner, *models.RunnerTask, *models.RunnerFleet, uuid.UUID) {

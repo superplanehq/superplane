@@ -565,11 +565,7 @@ func bitbucketCustomAutomationEventData(
 			"title":       pullRequest.Title,
 			"state":       pullRequest.State,
 		},
-		"workOrder": map[string]any{
-			"id":          order.ID.String(),
-			"title":       order.Title,
-			"description": order.Description,
-		},
+		"workOrder": verifyTaskPayload(order),
 	}
 }
 
@@ -668,4 +664,10 @@ func triggerMetadataHasMode(template map[string]any, mode string) bool {
 
 func grpcFailedPrecondition(message string) error {
 	return grpcerrors.FailedPrecondition(errors.New(message), message)
+}
+
+func verifyTaskPayload(order *models.FactoryWorkOrder) map[string]any {
+	task := map[string]any{"id": order.ID.String(), "title": order.Title, "description": order.Description}
+	order.AddLabelsToPayload(task)
+	return task
 }

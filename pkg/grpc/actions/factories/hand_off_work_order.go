@@ -67,6 +67,7 @@ type parsedHandOffPullRequestURL struct {
 }
 
 type HandOffWorkOrderRequest struct {
+	Labels         []string
 	FactoryID      string
 	Title          string
 	Description    string
@@ -221,6 +222,11 @@ func HandOffWorkOrder(
 			return err
 		}
 		order = created
+		if len(req.Labels) > 0 {
+			if _, err := order.UpdateLabels(tx, req.Labels, nil, models.TaskLabelActor{UserID: createdByID}); err != nil {
+				return err
+			}
+		}
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}

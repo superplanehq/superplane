@@ -442,9 +442,28 @@ CREATE TABLE public.cli_device_sessions (
     token_hash text,
     session_started_at timestamp with time zone,
     session_expires_at timestamp with time zone,
+    renewable boolean DEFAULT false NOT NULL,
+    refresh_token_hash text,
+    refresh_token_expires_at timestamp with time zone,
     CONSTRAINT cli_device_sessions_check CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
     CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
+    CONSTRAINT cli_device_sessions_refresh_pair CHECK (((refresh_token_hash IS NULL) = (refresh_token_expires_at IS NULL))),
     CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: cli_refresh_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_refresh_tokens (
+    hash text NOT NULL,
+    session_id uuid NOT NULL,
+    access_hash text NOT NULL,
+    retain_until timestamp with time zone NOT NULL,
+    retry_until timestamp with time zone,
+    next_access_hash text,
+    next_refresh_hash text
 );
 
 
@@ -1117,6 +1136,19 @@ CREATE TABLE public.factory_run_assignments (
 
 
 --
+-- Name: factory_task_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_task_labels (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    factory_id uuid NOT NULL,
+    name text NOT NULL,
+    normalized_name text NOT NULL,
+    CONSTRAINT factory_task_labels_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 64)))
+);
+
+
+--
 -- Name: factory_velocity_repository_merges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1297,6 +1329,17 @@ CREATE TABLE public.factory_work_order_executions (
 
 
 --
+-- Name: factory_work_order_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_work_order_labels (
+    factory_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    label_id uuid NOT NULL
+);
+
+
+--
 -- Name: factory_work_order_line_dispatches; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1378,6 +1421,7 @@ CREATE TABLE public.factory_work_orders (
     vcs_provider text,
     refinement_model text,
     pending_handoff jsonb,
+    labels_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT factory_work_orders_number_positive_check CHECK ((number > 0))
 );
 
@@ -3207,11 +3251,35 @@ ALTER TABLE ONLY public.cli_device_sessions
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_refresh_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_refresh_token_hash_key UNIQUE (refresh_token_hash);
+
+
+--
 -- Name: cli_device_sessions cli_device_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_access_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_access_hash_key UNIQUE (access_hash);
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_pkey PRIMARY KEY (hash);
 
 
 --
@@ -3551,6 +3619,30 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_task_labels factory_task_labels_factory_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_id_key UNIQUE (factory_id, id);
+
+
+--
+-- Name: factory_task_labels factory_task_labels_factory_id_normalized_name_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_normalized_name_key UNIQUE (factory_id, normalized_name);
+
+
+--
+-- Name: factory_task_labels factory_task_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: factory_velocity_repository_merges factory_velocity_repository_merges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3639,6 +3731,14 @@ ALTER TABLE ONLY public.factory_work_order_executions
 
 
 --
+-- Name: factory_work_order_labels factory_work_order_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_pkey PRIMARY KEY (work_order_id, label_id);
+
+
+--
 -- Name: factory_work_order_line_dispatches factory_work_order_line_dispatches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3668,6 +3768,14 @@ ALTER TABLE ONLY public.factory_work_order_queue_items
 
 ALTER TABLE ONLY public.factory_work_order_refinement_runs
     ADD CONSTRAINT factory_work_order_refinement_runs_pkey PRIMARY KEY (run_id);
+
+
+--
+-- Name: factory_work_orders factory_work_orders_factory_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_orders
+    ADD CONSTRAINT factory_work_orders_factory_id_id_key UNIQUE (factory_id, id);
 
 
 --
@@ -4697,6 +4805,13 @@ CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assign
 
 
 --
+-- Name: factory_work_order_labels_label_id_work_order_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_work_order_labels_label_id_work_order_id_idx ON public.factory_work_order_labels USING btree (label_id, work_order_id);
+
+
+--
 -- Name: factory_work_orders_factory_id_number_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4910,7 +5025,7 @@ CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions US
 -- Name: idx_cli_device_sessions_expiry; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
+CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(refresh_token_expires_at, session_expires_at, expires_at), id);
 
 
 --
@@ -4918,6 +5033,20 @@ CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING 
 --
 
 CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
+
+
+--
+-- Name: idx_cli_refresh_tokens_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_refresh_tokens_expiry ON public.cli_refresh_tokens USING btree (GREATEST(retain_until, retry_until), hash);
+
+
+--
+-- Name: idx_cli_refresh_tokens_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_refresh_tokens_session ON public.cli_refresh_tokens USING btree (session_id);
 
 
 --
@@ -5432,10 +5561,10 @@ CREATE INDEX idx_hosted_model_call_outcomes_occurred_at ON public.hosted_model_c
 
 
 --
--- Name: idx_linear_webhook_receipts_delivery; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_linear_webhook_receipts_processed_delivery; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_linear_webhook_receipts_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = 'accepted'::text));
+CREATE INDEX idx_linear_webhook_receipts_processed_delivery ON public.linear_webhook_receipts USING btree (webhook_id, delivery_key) WHERE ((delivery_key <> ''::text) AND (outcome = ANY (ARRAY['accepted'::text, 'ignored'::text])));
 
 
 --
@@ -6219,7 +6348,7 @@ CREATE UNIQUE INDEX sso_identities_subject ON public.sso_identities USING btree 
 -- Name: sso_identity_sessions_active_session; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id) WHERE (revoked_at IS NULL);
+CREATE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id, created_at DESC) WHERE (revoked_at IS NULL);
 
 
 --
@@ -6607,6 +6736,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_refresh_tokens cli_refresh_tokens_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_refresh_tokens
+    ADD CONSTRAINT cli_refresh_tokens_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.cli_device_sessions(id) ON DELETE CASCADE;
 
 
 --
@@ -7066,6 +7203,14 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_task_labels factory_task_labels_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_task_labels
+    ADD CONSTRAINT factory_task_labels_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_velocity_repository_merges factory_velocity_repository_merges_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7247,6 +7392,22 @@ ALTER TABLE ONLY public.factory_work_order_executions
 
 ALTER TABLE ONLY public.factory_work_order_executions
     ADD CONSTRAINT factory_work_order_executions_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_work_order_labels factory_work_order_labels_factory_id_label_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_factory_id_label_id_fkey FOREIGN KEY (factory_id, label_id) REFERENCES public.factory_task_labels(factory_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_work_order_labels factory_work_order_labels_factory_id_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_work_order_labels
+    ADD CONSTRAINT factory_work_order_labels_factory_id_work_order_id_fkey FOREIGN KEY (factory_id, work_order_id) REFERENCES public.factory_work_orders(factory_id, id) ON DELETE CASCADE;
 
 
 --
@@ -8257,7 +8418,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224100640	f
+20261228173933	f
 \.
 
 

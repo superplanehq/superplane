@@ -19,6 +19,10 @@ type OnIssueAttachmentConfiguration struct {
 	Actions []string `json:"actions" mapstructure:"actions"`
 }
 
+func (c OnIssueAttachmentConfiguration) AcceptsAction(action string) bool {
+	return slices.Contains(c.Actions, action)
+}
+
 func (i *OnIssueAttachment) Name() string {
 	return "linear.onIssueAttachment"
 }
@@ -178,7 +182,7 @@ func (i *OnIssueAttachment) HandleWebhook(ctx core.WebhookRequestContext) (int, 
 	// Fail closed: an empty action list matches nothing, so a trigger that
 	// somehow reaches this state stays silent instead of emitting everything.
 	//
-	if !i.whitelistedAction(ctx.Logger, data, config.Actions) {
+	if !config.whitelistedAction(ctx.Logger, data) {
 		return http.StatusOK, nil, nil
 	}
 
@@ -195,14 +199,14 @@ func (i *OnIssueAttachment) Cleanup(ctx core.TriggerContext) error {
 	return nil
 }
 
-func (i *OnIssueAttachment) whitelistedAction(logger *log.Entry, data map[string]any, allowedActions []string) bool {
+func (c OnIssueAttachmentConfiguration) whitelistedAction(logger *log.Entry, data map[string]any) bool {
 	action, ok := data["action"].(string)
 	if !ok {
 		return false
 	}
 
-	if !slices.Contains(allowedActions, action) {
-		logger.Infof("Action %s is not in the allowed list: %v", action, allowedActions)
+	if !c.AcceptsAction(action) {
+		logger.Infof("Action %s is not in the allowed list: %v", action, c.Actions)
 		return false
 	}
 
@@ -223,19 +227,19 @@ func (i *OnIssueAttachment) enrichWithIssue(ctx core.WebhookRequestContext, data
 		return
 	}
 
-	if ctx.HTTP == nil || ctx.Integration == nil {
-		return
+	var issue *Issue
+	var prepared bool
+	if ctx.Context != nil {
+		issue, prepared = ctx.Context.Value(appAttachmentIssueKey{}).(*Issue)
 	}
-
-	client, err := NewClient(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		ctx.Logger.Warnf("Skipping issue enrichment, failed to create client: %v", err)
-		return
+	if !prepared && ctx.HTTP != nil && ctx.Integration != nil {
+		var err error
+		issue, err = lookupWebhookIssue(ctx.HTTP, ctx.Integration, issueID)
+		if err != nil {
+			ctx.Logger.Warnf("Skipping issue enrichment for issue %s: %v", issueID, err)
+		}
 	}
-
-	issue, err := client.GetIssue(issueID)
-	if err != nil {
-		ctx.Logger.Warnf("Skipping issue enrichment for issue %s: %v", issueID, err)
+	if issue == nil {
 		return
 	}
 
