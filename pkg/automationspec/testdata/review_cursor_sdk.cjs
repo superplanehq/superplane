@@ -20,14 +20,19 @@ const sdk = {
       assert.deepEqual(local.settingSources, []);
       assert.equal(fs.existsSync(`${local.cwd}/.git`), false);
       return { model, async [Symbol.asyncDispose]() {}, async send(prompt) {
-        const locations = prompt.includes("@@ -3 +3 @@") ? [3, 12, 100] : [29];
+        const locations = prompt.includes("completeFirstBatch") ? [3] : prompt.includes("@@ -3 +3 @@") ? [3, 12, 100] : [29];
+        const findings = locations.map(line => ({
+          kind: "defect", severity: "high", topic: "correctness", file: "service.go", start_line: line,
+          problem: `Restore validation at ${line}. ${credential} /callback?token=fixture-value`,
+          fix: "LOCAL: Restore the guard. /callback?token=fixture-value",
+        }));
+        if (prompt.includes("incompleteBatch")) delete findings[0].kind;
+        if (prompt.includes("-deletedFunction()")) findings.splice(0, findings.length, {
+          ...findings[0], file: "deleted.go", start_line: 0, problem: "The deleted function is still called.",
+        });
         return { async *stream() {}, async wait() {
-          return { status: "finished", model, usage: { inputTokens: 20 }, result: JSON.stringify({
-            schema_version: 4, verdict: "fail", findings: locations.map(line => ({
-              kind: "defect", severity: "high", topic: "correctness", file: "service.go", start_line: line,
-              problem: `Restore validation at ${line}. ${credential}`, fix: "LOCAL: Restore the guard.",
-            })),
-          }) };
+          return { status: "finished", model, usage: { inputTokens: 20 },
+            result: "```json\n" + JSON.stringify({ schema_version: 4, verdict: "fail", findings }) + "\n```" };
         } };
       } };
     } };

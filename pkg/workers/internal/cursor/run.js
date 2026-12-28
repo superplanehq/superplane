@@ -508,8 +508,10 @@ async function review(loadSDK, proxy) {
     result = await run.wait();
     if (result.status !== "finished" || (run.model && !matchesModel(run.model, model)) ||
         (result.model && !matchesModel(result.model, model))) throw new Error();
+    const document = JSON.parse(result.result.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    const safe = sanitizeLogValue(document, { SUPERPLANE_CURSOR_PROXY_TOKEN: apiKey });
     succeeded = true;
-    return sanitizeLogText(result.result, { SUPERPLANE_CURSOR_PROXY_TOKEN: apiKey });
+    return JSON.stringify(safe);
   } finally {
     try {
       const state = readMeasurements();
