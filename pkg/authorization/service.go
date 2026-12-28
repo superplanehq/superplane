@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/casbin/casbin/v2"
@@ -237,10 +238,6 @@ func (a *AuthService) UpdateGroup(domainID string, domainType string, groupName 
 
 	domain := prefixDomain(domainType, domainID)
 
-	if _, err := a.GetRoleDefinition(context.Background(), newRole, domainType, domainID); err != nil {
-		return fmt.Errorf("invalid role %s for domain type %s", newRole, domainType)
-	}
-
 	prefixedGroupName := prefixGroupName(groupName)
 
 	currentRole, err := a.GetGroupRole(context.Background(), domainID, domainType, groupName)
@@ -270,6 +267,14 @@ func (a *AuthService) UpdateGroup(domainID string, domainType string, groupName 
 
 	prefixedOldRole := prefixRoleName(currentRole)
 	err = a.writePolicies(tx, domainType, domainID, func(enforcerTx casbin.IEnforcer) error {
+		exists, err := a.roleExistsWithEnforcer(tx, enforcerTx, newRole, domainType, domainID)
+		if err != nil {
+			return fmt.Errorf("failed to check role %s: %w", newRole, err)
+		}
+		if !exists {
+			return fmt.Errorf("invalid role %s for domain type %s", newRole, domainType)
+		}
+
 		ruleRemoved, err := enforcerTx.RemoveGroupingPolicy(prefixedGroupName, prefixedOldRole, domain)
 		if err != nil {
 			return fmt.Errorf("failed to remove old group role: %w", err)
@@ -514,7 +519,7 @@ func (a *AuthService) AssignRoleInTransaction(tx *gorm.DB, userID, role, domainI
 		return err
 	}
 	enforcer.EnableAutoSave(true)
-	return a.assignRoleWithEnforcer(enforcer, userID, role, domainID, domainType)
+	return a.assignRoleWithEnforcer(tx, enforcer, userID, role, domainID, domainType)
 }
 
 func refuseManagedServicePrivileges(tx *gorm.DB, userID string) error {
@@ -535,27 +540,16 @@ func refuseManagedServicePrivileges(tx *gorm.DB, userID string) error {
 	return nil
 }
 
-func (a *AuthService) assignRoleWithEnforcer(enforcer casbin.IEnforcer, userID, role, domainID, domainType string) error {
+func (a *AuthService) assignRoleWithEnforcer(tx *gorm.DB, enforcer casbin.IEnforcer, userID, role, domainID, domainType string) error {
 	domain := prefixDomain(domainType, domainID)
 	prefixedRole := prefixRoleName(role)
 
-	// Check if it's a default role
-	validRoles := map[string][]string{
-		models.DomainTypeOrganization: models.DefaultOrganizationRoles,
+	exists, err := a.roleDefinitionExists(tx, enforcer, role, domainType, domainID)
+	if err != nil {
+		return fmt.Errorf("failed to check role %s: %w", role, err)
 	}
-
-	isValidDefaultRole := false
-	if roles, exists := validRoles[domainType]; exists {
-		isValidDefaultRole = contains(roles, role)
-	}
-
-	// If not a default role, check if it's a custom role that exists
-	if !isValidDefaultRole {
-		policies, _ := enforcer.GetFilteredPolicy(0, prefixedRole, domain)
-		inheritance, _ := enforcer.GetFilteredGroupingPolicy(0, prefixedRole, "", domain)
-		if len(policies) == 0 && len(inheritance) == 0 {
-			return fmt.Errorf("invalid role %s for domain type %s", role, domainType)
-		}
+	if !exists {
+		return fmt.Errorf("invalid role %s for domain type %s", role, domainType)
 	}
 
 	prefixedUserID := prefixUserID(userID)
@@ -705,7 +699,7 @@ func (a *AuthService) SetupOrganization(tx *gorm.DB, orgID, ownerID string) erro
 	//
 	db := a.enforcer.GetAdapter().(*gormadapter.Adapter)
 	err = db.Transaction(a.enforcer, func(enforcerTx casbin.IEnforcer) error {
-		err = a.assignRoleWithEnforcer(enforcerTx, ownerID, models.RoleOrgAdmin, orgID, models.DomainTypeOrganization)
+		err = a.assignRoleWithEnforcer(tx, enforcerTx, ownerID, models.RoleOrgAdmin, orgID, models.DomainTypeOrganization)
 		if err != nil {
 			return fmt.Errorf("failed to assign organization admin: %w", err)
 		}
@@ -802,33 +796,37 @@ func (a *AuthService) GetRoleDefinition(ctx context.Context, roleName string, do
 	return roleDefinition, nil
 }
 
-func (a *AuthService) getRoleDefinition(db *gorm.DB, enforcer casbin.IEnforcer, roleName string, domainType string, domainID string) (*RoleDefinition, error) {
+// Incoming assignments alone are not a role definition.
+func (a *AuthService) roleDefinitionExists(db *gorm.DB, enforcer casbin.IEnforcer, roleName, domainType, domainID string) (bool, error) {
 	if err := models.ValidateDomainType(domainType); err != nil {
-		return nil, err
+		return false, err
+	}
+	if a.IsDefaultRole(roleName, domainType) {
+		return true, nil
 	}
 
 	domain := prefixDomain(domainType, domainID)
 	prefixedRoleName := prefixRoleName(roleName)
+	policies, err := enforcer.GetFilteredPolicy(0, prefixedRoleName, domain)
+	if err != nil || len(policies) > 0 {
+		return len(policies) > 0, err
+	}
+	inheritance, err := enforcer.GetFilteredGroupingPolicy(0, prefixedRoleName, "", domain)
+	if err != nil || len(inheritance) > 0 {
+		return len(inheritance) > 0, err
+	}
 
-	if !a.IsDefaultRole(roleName, domainType) {
-		policies, err := enforcer.GetFilteredPolicy(0, prefixedRoleName, domain)
-		if err != nil {
-			return nil, err
-		}
-		groupingPolicies, err := enforcer.GetFilteredGroupingPolicy(0, prefixedRoleName, "", domain)
-		if err != nil {
-			return nil, err
-		}
-		if len(policies) == 0 && len(groupingPolicies) == 0 {
-			// Clearing a role's permissions and inheritance leaves its metadata intact.
-			exists, err := models.RBACResourceMetadataExists(db, "role", domainType, domainID, roleName)
-			if err != nil {
-				return nil, err
-			}
-			if !exists {
-				return nil, fmt.Errorf("role %s not found in domain %s", roleName, domain)
-			}
-		}
+	return models.RBACResourceMetadataExists(db, "role", domainType, domainID, roleName)
+}
+
+func (a *AuthService) getRoleDefinition(db *gorm.DB, enforcer casbin.IEnforcer, roleName string, domainType string, domainID string) (*RoleDefinition, error) {
+	domain := prefixDomain(domainType, domainID)
+	exists, err := a.roleDefinitionExists(db, enforcer, roleName, domainType, domainID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("role %s not found in domain %s", roleName, domain)
 	}
 
 	// For default roles, show all permissions (including inherited)
@@ -866,6 +864,13 @@ func (a *AuthService) GetAllRoleDefinitions(ctx context.Context, domainType stri
 		if err != nil {
 			return fmt.Errorf("failed to get roles for domain %s: %w", domain, err)
 		}
+		metadataNames, err := models.ListRoleMetadataNames(db, domainType, domainID)
+		if err != nil {
+			return fmt.Errorf("failed to list role metadata for domain %s: %w", domain, err)
+		}
+		roles = append(roles, metadataNames...)
+		slices.Sort(roles)
+		roles = slices.Compact(roles)
 
 		for _, roleName := range roles {
 			roleDef, err := a.getRoleDefinition(db, enforcer, roleName, domainType, domainID)

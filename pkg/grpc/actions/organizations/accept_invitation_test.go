@@ -340,6 +340,36 @@ func TestAcceptInvitationRequiresCurrentCustomRoleLicense(t *testing.T) {
 	require.ElementsMatch(t, []string{"support", models.RoleOrgOperator}, invitationRoleNames(roles))
 }
 
+func TestAcceptInvitationWithEmptyCustomRole(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	t.Setenv(billingmodels.BillingEnabledEnv, "no")
+	ctx := t.Context()
+	orgID := r.Organization.ID.String()
+	account, err := models.CreateAccount("Invitee", "invitee@example.com")
+	require.NoError(t, err)
+	role := &authorization.RoleDefinition{
+		Name: "empty-role", DomainType: models.DomainTypeOrganization,
+		InheritsFrom: &authorization.RoleDefinition{Name: models.RoleOrgOperator},
+	}
+	require.NoError(t, r.AuthService.CreateCustomRole(orgID, role))
+	role.InheritsFrom = nil
+	require.NoError(t, r.AuthService.UpdateCustomRole(orgID, role))
+
+	s := InvitationService{AuthService: r.AuthService, Entitlements: invitationEntitlements(true), BaseURL: "https://example.com"}
+	created, err := s.Create(ctx, orgID, r.User.String(), &pb.CreateInvitationRequest{Email: account.Email, Role: role.Name})
+	require.NoError(t, err)
+	token := strings.TrimPrefix(created.AcceptanceUrl, "https://example.com/invitations/")
+	response, err := s.Accept(ctx, account.ID.String(), token)
+	require.NoError(t, err)
+	require.Equal(t, "joined", response.Fields["status"].GetStringValue())
+	user, err := models.FindActiveUserByEmail(orgID, account.Email)
+	require.NoError(t, err)
+	roles, err := r.AuthService.GetUserRolesForOrg(ctx, user.ID.String(), orgID)
+	require.NoError(t, err)
+	require.Equal(t, []string{role.Name}, invitationRoleNames(roles))
+}
+
 func invitationRoleNames(roles []*authorization.RoleDefinition) []string {
 	names := make([]string, 0, len(roles))
 	for _, role := range roles {
