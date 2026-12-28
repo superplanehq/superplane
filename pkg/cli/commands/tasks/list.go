@@ -17,6 +17,7 @@ type taskListCommand struct {
 	labels     []string
 	workspace  *string
 	user       *string
+	assignee   *string
 	states     *[]string
 	results    *[]string
 	unassigned *bool
@@ -33,6 +34,7 @@ type workOrderListQuery struct {
 	labels      []string
 	workspaceID string
 	userID      string
+	assigneeID  string
 	states      []string
 	results     []string
 	unassigned  bool
@@ -41,6 +43,9 @@ type workOrderListQuery struct {
 const taskListPageSize int64 = 100
 
 func (c *taskListCommand) Execute(ctx core.CommandContext) error {
+	if ctx.Cmd.Flags().Changed("assignee") && strings.TrimSpace(stringValue(c.assignee)) == "" {
+		return fmt.Errorf("--assignee requires a user UUID, email, or me")
+	}
 	workspaceID, err := workspaces.ResolveWorkspaceID(ctx, stringValue(c.workspace))
 	if err != nil {
 		return err
@@ -70,9 +75,9 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 	showLabels := full && slices.ContainsFunc(result.tasks, func(task openapi_client.FactoriesWorkOrderSummary) bool {
 		return len(task.GetLabels()) > 0
 	})
-	header := "KEY\tTITLE"
+	header := "KEY\tTITLE\tSTAGE"
 	if full {
-		header = "NUMBER\tTITLE\tSTATE\tRESULT\tASSIGNEES\tEXECUTIONS\tCREATED"
+		header = "NUMBER\tTITLE\tSTAGE\tSTATE\tRESULT\tASSIGNEES\tEXECUTIONS\tCREATED"
 	}
 	if showLabels {
 		header += "\tLABELS"
@@ -80,14 +85,15 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 	_, _ = fmt.Fprintln(writer, header)
 	for _, task := range result.tasks {
 		if !full {
-			_, _ = fmt.Fprintf(writer, "%s\t%s\n", taskDisplayID(&task), task.GetTitle())
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\n", taskDisplayID(&task), task.GetTitle(), task.GetCurrentStage())
 			continue
 		}
 		_, _ = fmt.Fprintf(
 			writer,
-			"%s\t%s\t%s\t%s\t%s\t%d\t%s",
+			"%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s",
 			taskDisplayID(&task),
 			task.GetTitle(),
+			task.GetCurrentStage(),
 			formatTaskState(task.GetState()),
 			formatTaskResult(task.GetResult()),
 			formatAssigneeList(task.GetAssignees()),
@@ -111,7 +117,7 @@ func renderTaskListText(stdout io.Writer, result taskListResult, full bool) erro
 
 func taskListTruncatedMessage() string {
 	return fmt.Sprintf(
-		"This list shows the first %d matching tasks.\nUse --user, --state, --result, or --unassigned to narrow the list.\nPass --all to show every matching task.",
+		"This list shows the first %d matching tasks.\nUse --user, --assignee, --state, --result, or --unassigned to narrow the list.\nPass --all to show every matching task.",
 		taskListPageSize,
 	)
 }
@@ -134,7 +140,11 @@ func (c *taskListCommand) newWorkOrderListQuery(
 	ctx core.CommandContext,
 	workspaceID string,
 ) (workOrderListQuery, error) {
-	userID, err := c.resolveListUserID(ctx)
+	userID, err := resolveListMemberID(ctx, stringValue(c.user))
+	if err != nil {
+		return workOrderListQuery{}, err
+	}
+	assigneeID, err := c.resolveListAssigneeID(ctx)
 	if err != nil {
 		return workOrderListQuery{}, err
 	}
@@ -157,6 +167,7 @@ func (c *taskListCommand) newWorkOrderListQuery(
 		labels:      c.labels,
 		workspaceID: workspaceID,
 		userID:      userID,
+		assigneeID:  assigneeID,
 		states:      states,
 		results:     results,
 		unassigned:  c.unassigned != nil && *c.unassigned,
@@ -202,6 +213,9 @@ func (q workOrderListQuery) fetchPage(
 	if q.userID != "" {
 		request = request.UserId(q.userID)
 	}
+	if q.assigneeID != "" {
+		request = request.AssigneeId(q.assigneeID)
+	}
 	if q.states != nil {
 		request = request.States(q.states)
 	}
@@ -222,11 +236,19 @@ func (q workOrderListQuery) fetchPage(
 	return response.GetOrders(), response.GetHasNextPage(), nil
 }
 
-func (c *taskListCommand) resolveListUserID(ctx core.CommandContext) (string, error) {
-	if c.user == nil || strings.TrimSpace(*c.user) == "" {
+func (c *taskListCommand) resolveListAssigneeID(ctx core.CommandContext) (string, error) {
+	assignee := strings.TrimSpace(stringValue(c.assignee))
+	if strings.EqualFold(assignee, "me") {
+		return currentTaskUserID(ctx)
+	}
+	return resolveListMemberID(ctx, assignee)
+}
+
+func resolveListMemberID(ctx core.CommandContext, member string) (string, error) {
+	if strings.TrimSpace(member) == "" {
 		return "", nil
 	}
-	userIDs, err := resolveAssigneeIDs(ctx, []string{*c.user})
+	userIDs, err := resolveAssigneeIDs(ctx, []string{member})
 	if err != nil {
 		return "", err
 	}

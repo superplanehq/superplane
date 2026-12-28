@@ -173,8 +173,8 @@ func (s *Server) runnerTaskDetail(tx *gorm.DB, factoryModel *models.Factory, ord
 		view.Stage = &runnerStageView{Key: boardStage}
 	}
 	if order.IsOpen() {
-		dispatch, err := order.LatestLineDispatch(tx)
-		if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderLineDispatchNotFound) {
+		dispatch, err := order.FindCurrentLineDispatch(tx)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return view, err
 		}
 		if dispatch != nil && dispatch.CurrentStageKey != "" {

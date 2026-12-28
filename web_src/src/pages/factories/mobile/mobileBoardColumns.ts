@@ -55,7 +55,7 @@ export function buildMobileBoardColumns(
   totalCounts?: MobileBoardColumnTotalCounts,
 ): MobileBoardColumn[] {
   const fullBoard = buildLinePhaseBoard(line, workOrders, apps);
-  const verifyOrders = collectLineVerifyOrders(fullBoard, workOrders, line);
+  const verifyOrders = collectLineVerifyOrders(workOrders, line);
   const hasVerifyStage = orderedLineBoardStages(line).some((stage) => stage.key === "verify");
   const stageColumns = visibleLineStageColumns(fullBoard, verifyOrders, hasVerifyStage);
   const backlogOrders = collectLineBacklogOrders(workOrders);

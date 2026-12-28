@@ -15,6 +15,8 @@ const (
 	FactoryAppTemplateCustomAutomationID = "custom-verification"
 	FactoryAppTemplateVisualEvidenceID   = "visual-evidence"
 	FactoryAppBacklogTriggerID           = "trigger"
+	FactoryAppBacklogRefinementID        = "refine-task"
+	FactoryAppAnalysisNodeID             = "analyze"
 	PROpenedMembershipWarningKey         = "prOpenedMembershipWarning"
 )
 
@@ -82,25 +84,25 @@ func IsLegacyAnalyzeBacklog(nodes []Node) bool {
 var (
 	backlogVersionOneNodeIDs = map[string]bool{
 		FactoryAppBacklogTriggerID: true,
-		"analyze":                  true,
+		FactoryAppAnalysisNodeID:   true,
 		"report-confidence":        true,
 		"attach-intent":            true,
 		"add-run-error":            true,
 	}
 	backlogVersionTwoNodeIDs = map[string]bool{
-		FactoryAppBacklogTriggerID: true,
-		"task-refinement-enabled":  true,
-		"analyze":                  true,
-		"refine-task":              true,
-		"report-confidence":        true,
-		"attach-intent":            true,
-		"add-run-error":            true,
+		FactoryAppBacklogTriggerID:    true,
+		"task-refinement-enabled":     true,
+		FactoryAppAnalysisNodeID:      true,
+		FactoryAppBacklogRefinementID: true,
+		"report-confidence":           true,
+		"attach-intent":               true,
+		"add-run-error":               true,
 	}
 	backlogVersionThreeNodeIDs = map[string]bool{
-		FactoryAppBacklogTriggerID: true,
-		"task-refinement-enabled":  true,
-		"refine-task":              true,
-		"add-run-error":            true,
+		FactoryAppBacklogTriggerID:    true,
+		"task-refinement-enabled":     true,
+		FactoryAppBacklogRefinementID: true,
+		"add-run-error":               true,
 	}
 )
 
@@ -168,7 +170,7 @@ func matchesBacklogIdentity(nodes []Node, requiredNodeIDs map[string]bool) bool 
 		if !requiredNodeIDs[node.ID] {
 			return false
 		}
-		if node.ID == "analyze" || node.ID == "refine-task" {
+		if node.ID == FactoryAppAnalysisNodeID || node.ID == FactoryAppBacklogRefinementID {
 			if !analysisComponents[node.ComponentName()] {
 				return false
 			}

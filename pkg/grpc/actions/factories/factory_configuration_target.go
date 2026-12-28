@@ -208,16 +208,23 @@ func resolveConfigurationLineID(factory *models.Factory, lines []models.FactoryL
 	if strings.TrimSpace(ref) != "" {
 		return parseLineID(ref)
 	}
-	provisioned := factory.OnboardingConfigValue().ProvisionedLineID
-	for _, line := range lines {
-		if line.ID.String() == provisioned {
-			return line.ID, nil
-		}
+	if line := provisionedWorkspaceLine(factory, lines); line != nil {
+		return line.ID, nil
 	}
 	if len(lines) != 1 {
 		return uuid.Nil, unsupportedConfigurationTarget("Select a workspace with one line or a valid onboarding line. The destination is ambiguous.")
 	}
 	return lines[0].ID, nil
+}
+
+func provisionedWorkspaceLine(factory *models.Factory, lines []models.FactoryLine) *models.FactoryLine {
+	provisioned := factory.OnboardingConfigValue().ProvisionedLineID
+	for i := range lines {
+		if lines[i].ID.String() == provisioned {
+			return &lines[i]
+		}
+	}
+	return nil
 }
 
 func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, line *models.FactoryLine, canvases []models.Canvas, lines []models.FactoryLine) (*factoryConfigurationTarget, error) {

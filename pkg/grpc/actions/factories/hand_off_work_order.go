@@ -169,11 +169,11 @@ func HandOffWorkOrder(
 	var implementStartIndex int
 	var verifyIndex int
 	if column == HandOffColumnImplement {
-		implementIndex, err = resolveImplementationStageIndex(stages)
+		steps, err := line.ExecutionPlan(db)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
 		}
-		implementStartIndex, err = executionPlanIndexForLineStep(db, line, implementIndex)
+		implementIndex, implementStartIndex, err = resolveImplementationStart(line, stages, steps)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
 		}
@@ -719,13 +719,18 @@ func resolveImplementationStageIndex(stages []handOffStage) (int, error) {
 	return 0, invalidArgument("Cannot choose an implementation stage. Stages: " + joinStageNames(stages))
 }
 
-func executionPlanIndexForLineStep(tx *gorm.DB, line *models.FactoryLine, lineStepIndex int) (int, error) {
+func resolveImplementationStart(line *models.FactoryLine, stages []handOffStage, steps []models.FactoryLineStep) (int, int, error) {
+	lineIndex, err := resolveImplementationStageIndex(stages)
+	if err != nil {
+		return 0, 0, err
+	}
+	startIndex, err := executionPlanIndexForLineStep(line, steps, lineIndex)
+	return lineIndex, startIndex, err
+}
+
+func executionPlanIndexForLineStep(line *models.FactoryLine, steps []models.FactoryLineStep, lineStepIndex int) (int, error) {
 	if lineStepIndex < 0 || lineStepIndex >= len(line.Steps) {
 		return 0, models.ErrFactoryLineStepOutOfRange
-	}
-	steps, err := line.ExecutionPlan(tx)
-	if err != nil {
-		return 0, err
 	}
 	stageKey := fmt.Sprintf("phase-%d", lineStepIndex)
 	if len(line.Stages) > 0 {

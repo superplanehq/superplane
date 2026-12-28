@@ -102,7 +102,7 @@ func resolveModelCatalogOwner(ctx context.Context, tx *gorm.DB, f *models.Factor
 	if err != nil {
 		return uuid.Nil, err
 	}
-	return f.ResolveSubscriptionCatalogOwner(tx, callerID, orderRef)
+	return f.ResolveLineSubscriptionCatalogOwner(tx, callerID, orderRef)
 }
 
 func subscriptionOrderOwnerID(tx *gorm.DB, order *models.FactoryWorkOrder) uuid.UUID {

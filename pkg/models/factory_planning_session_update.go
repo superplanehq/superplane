@@ -71,7 +71,7 @@ func (s *FactoryPlanningSession) ProposeUpdate(tx *gorm.DB, update PlanningSessi
 	if !update.hasField() {
 		return fmt.Errorf("%w: scores, spec, or survey is required", ErrFactoryPlanningSessionInvalid)
 	}
-	return s.withLockedSession(tx, func(inner *gorm.DB) error {
+	return s.withLockedPlanningRun(tx, func(inner *gorm.DB) error {
 		if err := s.guardOpen(); err != nil {
 			return err
 		}

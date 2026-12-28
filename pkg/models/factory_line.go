@@ -120,6 +120,26 @@ func (l *FactoryLine) executionStages(tx *gorm.DB) ([]FactoryLineStage, error) {
 }
 
 func (l *FactoryLine) ExecutionPlan(tx *gorm.DB) ([]FactoryLineStep, error) {
+	return l.executionPlan(tx, requireRunnableAutomations)
+}
+
+// VerifyModelCatalogSteps includes usable custom automations even when the line cannot run.
+func (l *FactoryLine) VerifyModelCatalogSteps(tx *gorm.DB) ([]FactoryLineStep, error) {
+	steps, err := l.executionPlan(tx, skipUnrunnableAutomations)
+	if errors.Is(err, ErrFactoryLineHasNoSteps) {
+		return l.Steps, nil
+	}
+	return steps, err
+}
+
+type lineExecutionPlanMode int
+
+const (
+	requireRunnableAutomations lineExecutionPlanMode = iota
+	skipUnrunnableAutomations
+)
+
+func (l *FactoryLine) executionPlan(tx *gorm.DB, mode lineExecutionPlanMode) ([]FactoryLineStep, error) {
 	var canvases []Canvas
 	if err := tx.
 		Where("factory_id = ? AND column_key IS NOT NULL", l.FactoryID).
@@ -166,6 +186,9 @@ func (l *FactoryLine) ExecutionPlan(tx *gorm.DB) ([]FactoryLineStep, error) {
 			for _, canvas := range canvasesByStage[stage.Key] {
 				entrypoint, err := customStageEntrypoint(canvas, specs[canvas.ID])
 				if err != nil {
+					if mode == skipUnrunnableAutomations {
+						continue
+					}
 					return nil, err
 				}
 				if entrypoint == "" {
