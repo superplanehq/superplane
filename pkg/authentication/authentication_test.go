@@ -316,7 +316,7 @@ func TestHandler_handleMagicCodeRequest_BlockedAccount(t *testing.T) {
 	handler.handleMagicCodeRequest(recorder, req)
 
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	count, err := models.CountRecentMagicCodes(account.Email, time.Now().Add(-time.Hour))
+	count, err := models.CountRecentMagicCodes(database.DB(req.Context()), account.Email, time.Now().Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Zero(t, count)
 }
@@ -900,7 +900,7 @@ func TestHandler_checkSignupPolicy(t *testing.T) {
 
 		code := "123456"
 		codeHash := crypto.HashToken(code)
-		_, err = models.CreateAccountMagicCode(account.Email, codeHash, time.Now().Add(time.Hour))
+		_, err = models.CreateAccountMagicCode(database.DB(t.Context()), account.Email, codeHash, time.Now().Add(time.Hour))
 		require.NoError(t, err)
 
 		form := url.Values{"email": {account.Email}, "code": {code}}
@@ -913,7 +913,7 @@ func TestHandler_checkSignupPolicy(t *testing.T) {
 
 		assert.Equal(t, http.StatusForbidden, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), models.AccountBlockedMessage)
-		_, err = models.FindValidAccountMagicCode(account.Email, codeHash, magicCodeMaxVerifyAttempts)
+		_, err = models.FindValidNumericMagicCode(database.DB(t.Context()), account.Email, codeHash, magicCodeMaxVerifyAttempts)
 		assert.NoError(t, err)
 	})
 
@@ -1045,7 +1045,7 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 		handler.handleMagicCodeRequest(recorder, req)
 
 		assert.Equal(t, http.StatusOK, recorder.Code)
-		count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+		count, err := models.CountRecentMagicCodes(database.DB(req.Context()), email, time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), count)
 	})
@@ -1067,7 +1067,7 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 		require.NoError(t, json.NewDecoder(recorder.Body).Decode(&body))
 		assert.Equal(t, authErrorSignupDisabled, body["error"])
 
-		count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+		count, err := models.CountRecentMagicCodes(database.DB(req.Context()), email, time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Zero(t, count)
 	})
@@ -1085,7 +1085,7 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 		handler.handleMagicCodeRequest(recorder, req)
 
 		assert.Equal(t, http.StatusOK, recorder.Code)
-		count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+		count, err := models.CountRecentMagicCodes(database.DB(req.Context()), email, time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), count)
 	})
@@ -1116,7 +1116,7 @@ func TestHandler_handleMagicCodeRequest_AutomaticSignup(t *testing.T) {
 		handler.handleMagicCodeRequest(recorder, req)
 
 		assert.Equal(t, http.StatusOK, recorder.Code)
-		count, err := models.CountRecentMagicCodes(email, time.Now().Add(-time.Hour))
+		count, err := models.CountRecentMagicCodes(database.DB(req.Context()), email, time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), count)
 	})
@@ -1127,7 +1127,7 @@ func TestHandler_handleMagicCodeVerify_AutomaticSignup(t *testing.T) {
 	handler.magicCodeEnabled = true
 	email := "verify-signup-required@example.com"
 	code := "654321"
-	_, err := models.CreateAccountMagicCode(email, crypto.HashToken(code), time.Now().Add(time.Hour))
+	_, err := models.CreateAccountMagicCode(database.DB(t.Context()), email, crypto.HashToken(code), time.Now().Add(time.Hour))
 	require.NoError(t, err)
 
 	form := url.Values{"email": {email}, "code": {code}}
@@ -1150,7 +1150,7 @@ func TestHandler_handleMagicCodeVerify_SignupDisabled(t *testing.T) {
 	email := "verify-signup-disabled@example.com"
 	code := "123456"
 	codeHash := crypto.HashToken(code)
-	_, err := models.CreateAccountMagicCode(email, codeHash, time.Now().Add(time.Hour))
+	_, err := models.CreateAccountMagicCode(database.DB(t.Context()), email, codeHash, time.Now().Add(time.Hour))
 	require.NoError(t, err)
 
 	form := url.Values{"email": {email}, "code": {code}}
@@ -1165,7 +1165,7 @@ func TestHandler_handleMagicCodeVerify_SignupDisabled(t *testing.T) {
 	assert.JSONEq(t, `{"error":"signup_disabled"}`, recorder.Body.String())
 	_, err = models.FindAccountByEmail(email)
 	assert.Error(t, err)
-	_, err = models.FindValidAccountMagicCode(email, codeHash, magicCodeMaxVerifyAttempts)
+	_, err = models.FindValidNumericMagicCode(database.DB(t.Context()), email, codeHash, magicCodeMaxVerifyAttempts)
 	assert.NoError(t, err)
 }
 

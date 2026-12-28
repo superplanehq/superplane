@@ -1,15 +1,9 @@
 {
-  "maxAllowedInTransactionDefinitions": 119,
-  "maxAllowedDatabaseConnCalls": 126,
+  "maxAllowedInTransactionDefinitions": 113,
+  "maxAllowedDatabaseConnCalls": 121,
   "inTransactionDefinitionKeys": [
     "pkg/models/account.go:MarkPasswordChangedInTransaction",
     "pkg/models/account.go:CreateAccountInTransaction",
-    "pkg/models/account_magic_code.go:CreateAccountMagicCodeInTransaction",
-    "pkg/models/account_magic_code.go:FindValidAccountMagicCodeInTransaction",
-    "pkg/models/account_magic_code.go:CountRecentMagicCodesInTransaction",
-    "pkg/models/account_magic_code.go:MarkUsedInTransaction",
-    "pkg/models/account_magic_code.go:InvalidateActiveMagicCodesInTransaction",
-    "pkg/models/account_magic_code.go:IncrementAndMaybeInvalidateCodesInTransaction",
     "pkg/models/account_password_auth.go:CreateAccountPasswordAuthInTransaction",
     "pkg/models/account_password_auth.go:FindAccountPasswordAuthByAccountIDInTransaction",
     "pkg/models/account_password_auth.go:UpdatePasswordHashInTransaction",
@@ -132,11 +126,6 @@
     "pkg/models/account.go:FindAccountProviderByID:database.Conn()#1",
     "pkg/models/account.go:UpdateEmail:database.Conn()#1",
     "pkg/models/account.go:UpdateEmailForProvider:database.Conn()#1",
-    "pkg/models/account_magic_code.go:CreateAccountMagicCode:database.Conn()#1",
-    "pkg/models/account_magic_code.go:FindValidAccountMagicCode:database.Conn()#1",
-    "pkg/models/account_magic_code.go:CountRecentMagicCodes:database.Conn()#1",
-    "pkg/models/account_magic_code.go:MarkUsed:database.Conn()#1",
-    "pkg/models/account_magic_code.go:IncrementAndMaybeInvalidateCodes:database.Conn()#1",
     "pkg/models/account_password_auth.go:CreateAccountPasswordAuth:database.Conn()#1",
     "pkg/models/account_password_auth.go:FindAccountPasswordAuthByAccountID:database.Conn()#1",
     "pkg/models/account_password_auth.go:UpdatePasswordHash:database.Conn()#1",
@@ -250,5 +239,5 @@
     "pkg/models/webhook.go:FindActiveWebhookNodes:database.Conn()#1",
     "pkg/models/webhook.go:ListDeletedWebhooks:database.Conn()#1"
   ],
-  "updatedAt": "2026-12-22T14:02:59Z"
+  "updatedAt": "2026-12-25T18:27:54Z"
 }
