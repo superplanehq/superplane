@@ -19,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/metadata"
@@ -171,6 +172,48 @@ func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T
 			t.Fatal("missing OpenAI model source")
 		})
 	}
+}
+
+func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyRotates(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	org := r.Organization.ID
+	db := database.DB(ctx)
+	support.SetHostedDefaultModel(t, "")
+	support.AssignOpenSystemTrial(t, org)
+	key := uuid.MustParse(createReadyOnboardingIntegration(t, org, "openai"))
+	integration, err := models.FindIntegrationInTransaction(db, org, key)
+	require.NoError(t, err)
+	secrets := contexts.NewIntegrationSecretStorage(db, r.Encryptor, integration)
+	const secretName, oldKey, newKey = "apiKey", "original-test-key", "rotated-test-key"
+	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: secretName, Value: oldKey}))
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			value, err := ctx.Integration.Secrets().Get(secretName)
+			if err != nil {
+				return nil, err
+			}
+			if value == oldKey {
+				// Change the secret in place after the catalog reads it.
+				err = secrets.Update(secretName, newKey)
+			}
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, err
+		},
+	})
+
+	deps := onboardingDeps(r)
+	response, err := ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
+	require.Equal(t, sourceConnected, source.GetConnectionStatus())
+	require.Equal(t, creationIneligible, source.GetWorkspaceCreation())
+	require.Empty(t, response.GetDefaultSource())
+
+	response, err = ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, creationEligible, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetWorkspaceCreation())
+	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
 }
 
 func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
