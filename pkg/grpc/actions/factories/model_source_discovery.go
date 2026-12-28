@@ -101,14 +101,28 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
+	canReadIntegrations, err := c.canReadProviderKeyStatus(ctx, deps)
+	if err != nil {
+		return nil, err
+	}
 	for _, source := range workspaceProviderSources() {
-		connection, reason, err := c.providerSourceStatus(db, setup, source.id)
+		connection, reason, err := c.providerSourceStatus(db, setup, source.id, canReadIntegrations)
 		if err != nil {
 			return nil, err
 		}
 		add(source.id, source.name, connection, reason)
 	}
 	return view, nil
+}
+
+func (c *workspaceSetupCaller) canReadProviderKeyStatus(ctx context.Context, deps IntakeDependencies) (bool, error) {
+	rule := authorization.AuthorizationRule{Resource: "integrations", Action: "read"}
+	for _, scopes := range metadata.ValueFromIncomingContext(ctx, authentication.TokenScopesMetadataKey) {
+		if scopes == "" || !authorization.HasRequiredScopedTokenPermissionForScopes(scopes, nil, rule) {
+			return false, nil
+		}
+	}
+	return deps.AuthService.CheckOrganizationPermission(ctx, c.user.ID.String(), c.organization.ID.String(), rule.Resource, rule.Action)
 }
 
 func (c *workspaceSetupCaller) checkDiscoveryCreationAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) error {
@@ -200,7 +214,19 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 	}
 }
 
-func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string) (string, string, error) {
+func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspaceModelSources, id string, canReadIntegrations bool) (string, string, error) {
+	const disabledReason = "This provider is not enabled for the organization."
+	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
+	if err != nil {
+		return "", "", err
+	}
+	if !canReadIntegrations {
+		if !allowed {
+			return sourceUnknown, disabledReason, nil
+		}
+		return sourceUnknown, "You need permission to read integrations to check the provider connection.", nil
+	}
+
 	app, err := models.BYOKIntegrationAppName(id)
 	if err != nil {
 		return "", "", err
@@ -216,13 +242,9 @@ func (c *workspaceSetupCaller) providerSourceStatus(db *gorm.DB, setup *workspac
 	if slices.ContainsFunc(keys, func(key models.Integration) bool { return key.State == models.IntegrationStateReady }) {
 		connection = sourceConnected
 	}
-	allowed, err := models.OrganizationBYOKAccess(db, c.organization.ID, id)
-	if err != nil {
-		return "", "", err
-	}
 	switch {
 	case !allowed:
-		return connection, "This provider is not enabled for the organization.", nil
+		return connection, disabledReason, nil
 	case connection == sourceDisconnected:
 		return connection, "Connect a provider key.", nil
 	case connection == sourceUnknown:
