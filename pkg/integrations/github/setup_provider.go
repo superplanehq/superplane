@@ -338,13 +338,6 @@ func (g *SetupProvider) OnStepSubmit(ctx core.SetupStepContext) (*core.SetupStep
 	case SetupStepAcceptAppPermissionUpdate:
 		ctx.Capabilities.Enable(ctx.Capabilities.Requested()...)
 		return nil, nil
-
-	//
-	// This step is not submitted, since it's a redirect step.
-	// The GitHub App creation flow will clear the setup state, if successful.
-	//
-	case SetupStepCreateApp:
-		return nil, nil
 	}
 
 	return nil, errors.New("unknown step")

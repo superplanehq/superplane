@@ -1,7 +1,9 @@
 package organizations
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -9,15 +11,17 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
 
-// savedGitHubAppInstallURL replaces creation prompts left by older manifest callbacks.
+// savedGitHubAppInstallURL identifies creation prompts left by older manifest callbacks.
 func savedGitHubAppInstallURL(instance *models.Integration) string {
 	if instance.AppName != models.ProviderGitHub || instance.State != models.IntegrationStatePending || hostedGitHubIntegration(instance) {
 		return ""
@@ -56,9 +60,23 @@ func savedGitHubAppInstallURL(instance *models.Integration) string {
 	return host.InstallAppURLForOwner(owner, slug, state)
 }
 
-func replaceSavedGitHubAppCreationPrompt(instance *models.Integration, status *pb.Integration_Status) {
+func replaceSavedGitHubAppCreationPrompt(reg *registry.Registry, instance *models.Integration, status *pb.Integration_Status, secrets []models.IntegrationSecret) {
 	installURL := savedGitHubAppInstallURL(instance)
 	if installURL == "" {
+		return
+	}
+	if !hasSavedGitHubAppCredentials(reg, instance, secrets) {
+		status.State = models.IntegrationStateError
+		status.StateDescription = "GitHub App credentials are incomplete. Remove this integration. Set up a new GitHub integration."
+		status.BrowserAction = nil
+		if !instance.IsLegacy() {
+			status.SetupState = &pb.Integration_SetupState{CurrentStep: serializeStep(core.SetupStep{
+				Type:         core.SetupStepTypeRedirectPrompt,
+				Name:         github.SetupStepInstallApp,
+				Label:        "GitHub App setup is incomplete",
+				Instructions: status.StateDescription,
+			})}
+		}
 		return
 	}
 	step := github.AppInstallStep(installURL)
@@ -67,6 +85,25 @@ func replaceSavedGitHubAppCreationPrompt(instance *models.Integration, status *p
 		return
 	}
 	status.SetupState = &pb.Integration_SetupState{CurrentStep: serializeStep(*step)}
+}
+
+func hasSavedGitHubAppCredentials(reg *registry.Registry, instance *models.Integration, secrets []models.IntegrationSecret) bool {
+	required := []string{common.SecretAppPEM, common.SecretAppWebhookSecret, common.SecretAppClientSecret}
+	if instance.IsLegacy() {
+		required = []string{common.GitHubAppPEM, common.GitHubAppWebhookSecret, common.GitHubAppClientSecret}
+	}
+	encryptor := encryption.ForDB(database.Conn(), reg.Encryptor)
+	for _, name := range required {
+		index := slices.IndexFunc(secrets, func(secret models.IntegrationSecret) bool { return secret.Name == name })
+		if index < 0 {
+			return false
+		}
+		value, err := encryptor.Decrypt(context.Background(), secrets[index].Value, []byte(instance.ID.String()))
+		if err != nil || strings.TrimSpace(string(value)) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func appendHostedGitHubInstallationURL(instance *models.Integration, proto *pb.Integration) {

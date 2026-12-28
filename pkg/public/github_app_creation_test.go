@@ -28,6 +28,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
+	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
@@ -157,18 +158,41 @@ func TestGitHubAppCreationResumesInstallForAppSavedBeforeUpgrade(t *testing.T) {
 		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
 			i := seedGitHubCreation(t, r.Organization.ID, legacy)
 			installURL := "https://acme.ghe.com/apps/dummy-owner/saved-app/installations/new?state=expected-state"
+			clientSecret, webhookSecret, privateKey := common.SecretAppClientSecret, common.SecretAppWebhookSecret, common.SecretAppPEM
 			if legacy {
 				i.Metadata.Data()["githubApp"] = map[string]any{"id": 123, "slug": "saved-app", "clientId": "saved-client"}
 				installURL = "https://github.com/apps/saved-app/installations/new?state=expected-state"
+				clientSecret, webhookSecret, privateKey = common.GitHubAppClientSecret, common.GitHubAppWebhookSecret, common.GitHubAppPEM
 			} else {
 				for name, value := range map[string]string{"appID": "123", "appSlug": "saved-app", "host": "acme.ghe.com"} {
 					i.Properties = append(i.Properties, core.IntegrationPropertyDefinition{Name: name, Value: value, Type: core.IntegrationPropertyTypeString})
 				}
 			}
 			require.NoError(t, database.Conn().Save(i).Error)
+			secrets := contexts.NewIntegrationSecretStorage(database.DB(t.Context()), server.encryptor, i)
+			require.NoError(t, secrets.CreateMany([]core.IntegrationSecretDefinition{
+				{Name: clientSecret, Value: "dummy-client-secret"},
+				{Name: webhookSecret, Value: "dummy-webhook-secret"},
+			}))
+
+			incomplete, err := organizations.DescribeIntegration(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+			require.NoError(t, err)
+			status := incomplete.Integration.Status
+			assert.Equal(t, models.IntegrationStateError, status.GetState())
+			assert.Contains(t, status.GetStateDescription(), "Set up a new GitHub integration")
+			assert.Nil(t, status.GetBrowserAction())
+			if !legacy {
+				step := status.GetSetupState().GetCurrentStep()
+				require.NotNil(t, step)
+				assert.Nil(t, step.GetRedirectPrompt())
+				assert.Contains(t, step.GetInstructions(), "Set up a new GitHub integration")
+			}
+
+			require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: privateKey, Value: provider.privateKey}))
 			described, err := organizations.DescribeIntegration(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
 			require.NoError(t, err)
-			status := described.Integration.Status
+			status = described.Integration.Status
+			assert.Equal(t, models.IntegrationStatePending, status.GetState())
 			if legacy {
 				action := status.GetBrowserAction()
 				assert.Equal(t, "GET", action.GetMethod())

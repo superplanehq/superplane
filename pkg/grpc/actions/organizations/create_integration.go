@@ -365,7 +365,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		})
 	}
 
-	replaceSavedGitHubAppCreationPrompt(instance, proto.Status)
+	replaceSavedGitHubAppCreationPrompt(registry, instance, proto.Status, secrets)
 	appendHostedGitHubInstallationURL(instance, proto)
 
 	return proto, nil
