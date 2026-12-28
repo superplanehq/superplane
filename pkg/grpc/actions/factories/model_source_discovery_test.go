@@ -118,6 +118,51 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
 }
 
+func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	for _, tc := range []struct {
+		name, status string
+		alternate    bool
+	}{
+		{"last key removed", sourceDisconnected, false},
+		{"unchecked key remains", sourceConnected, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := support.Setup(t)
+			ctx := onboardingContext(r)
+			org := r.Organization.ID
+			db := database.DB(ctx)
+			support.SetHostedDefaultModel(t, "")
+			support.AssignOpenSystemTrial(t, org)
+			key := createReadyOnboardingIntegration(t, org, "openai")
+			if tc.alternate {
+				createReadyOnboardingIntegration(t, org, "openai")
+				require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", key).Update("created_at", time.Now().Add(-time.Minute)).Error)
+			}
+			r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+				ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+					var err error
+					if ctx.Integration.ID().String() == key {
+						err = db.Delete(&models.Integration{}, "id = ?", key).Error
+					}
+					return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, err
+				},
+			})
+			response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+			require.NoError(t, err)
+			require.Empty(t, response.GetDefaultSource())
+			for _, source := range response.GetSources() {
+				if source.GetId() == modelSourceOpenAI {
+					require.Equal(t, tc.status, source.GetConnectionStatus())
+					require.Equal(t, creationIneligible, source.GetWorkspaceCreation())
+					return
+				}
+			}
+			t.Fatal("missing OpenAI model source")
+		})
+	}
+}
+
 func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
