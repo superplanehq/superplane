@@ -2,6 +2,7 @@ package automationspec
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -18,6 +19,9 @@ const schemaName = "automation-v2.schema.json"
 //go:embed automation-v2.schema.json
 var schemaSource string
 
+//go:embed generated/integration-providers.json
+var integrationProvidersJSON []byte
+
 var (
 	definitionSchema = compileDefinitionSchema()
 	schemaMessages   = message.NewPrinter(language.English)
@@ -27,6 +31,15 @@ func compileDefinitionSchema() *jsonschema.Schema {
 	schema, err := jsonschema.UnmarshalJSON(strings.NewReader(schemaSource))
 	if err != nil {
 		panic(err)
+	}
+	properties := schema.(map[string]any)["properties"].(map[string]any)
+	bindings := properties["integrations"].(map[string]any)["properties"].(map[string]any)
+	var providers []string
+	if err := json.Unmarshal(integrationProvidersJSON, &providers); err != nil {
+		panic(err)
+	}
+	for _, provider := range providers {
+		bindings[provider] = map[string]any{"$ref": "#/$defs/integrationBinding"}
 	}
 	compiler := jsonschema.NewCompiler()
 	if err := compiler.AddResource(schemaName, schema); err != nil {
@@ -60,8 +73,8 @@ func (d *Document) validateSchema(value any) error {
 		path, location := d.sourceAt(slices.Concat(segments, []string{strconv.Itoa(issue.Duplicates[1])}))
 		return at(path, location.value, "Enter each value once.")
 	case *kind.MaxContains:
-		// Point at the first repeated event trigger's use field.
-		path, location := d.sourceAt(slices.Concat(segments, []string{strconv.Itoa(issue.Got[issue.Want]), "use"}))
+		// Point at the first repeated event trigger's uses field.
+		path, location := d.sourceAt(slices.Concat(segments, []string{strconv.Itoa(issue.Got[issue.Want]), "uses"}))
 		return at(path, location.value, "Use each event trigger once.")
 	}
 

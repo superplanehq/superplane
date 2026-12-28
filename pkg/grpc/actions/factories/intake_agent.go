@@ -46,10 +46,12 @@ var intakeAgentSpecs = []intakeAgentSpec{
 
 // intakeAgent is the runner a generated analysis node uses.
 type intakeAgent struct {
-	Component   string
-	Credentials map[string]any
-	Model       string
-	LLMProvider string
+	CursorVariant  string
+	Component      string
+	Credentials    map[string]any
+	Model          string
+	LLMProvider    string
+	RequestedModel *string
 }
 
 func (a *intakeAgent) component() string {
@@ -67,6 +69,7 @@ func (a *intakeAgent) credentials() map[string]any {
 }
 
 func (a *intakeAgent) model() string {
+	// Subscription models resolve against the task owner at dispatch.
 	if a != nil && a.subscription() {
 		return ""
 	}
@@ -92,9 +95,13 @@ func defaultIntakeAgentModel(component string) string {
 	return intakeAgentSpecs[index].model
 }
 
-// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
-// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
-// Older workspaces with no harness still fall back to those installations.
+func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
+	if a.subscription() && a.Component == models.CursorRunnerComponent {
+		return models.CheckCursorFeature(tx, factory.OrganizationID)
+	}
+	return nil
+}
+
 func (a *intakeAgent) subscription() bool {
 	if a == nil {
 		return false
@@ -103,13 +110,29 @@ func (a *intakeAgent) subscription() bool {
 	return source == runner.CredentialsSourceSubscription
 }
 
+func (a *intakeAgent) usesOtherSubscriptionProvider(provider models.SubscriptionProvider) bool {
+	return a.subscription() && models.SubscriptionProviderForRunner(a.Component) != provider
+}
+
+// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
+// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
+// Older workspaces with no harness still fall back to those installations.
 func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
+	reads := factoryAutomationReads(tx, factory)
+	if reads == nil {
+		return resolveIntakeAgentUncached(tx, factory)
+	}
+	if !reads.agentResolved {
+		reads.agent = resolveIntakeAgentUncached(tx, factory)
+		reads.agentResolved = true
+	}
+	return cloneFactoryAutomationAgent(reads.agent)
+}
+
+func resolveIntakeAgentUncached(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	config := factory.OnboardingConfigValue()
-	if config.CodexSubscription {
-		return &intakeAgent{
-			Component:   "runnerCodex",
-			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
-		}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := fillCustomProviderModel(tx, factory, intakeAgentFromSetup(tx, factory, config.AgentIntegrationID)); agent != nil {
 		return agent
@@ -138,7 +161,7 @@ func intakeAgentFromSetup(tx *gorm.DB, factory *models.Factory, integrationID st
 		return nil
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		log.Warnf("factory %s: intake ignores the setup agent, integration %s not found: %v", factory.ID, id, err)
 		return nil
@@ -148,15 +171,43 @@ func intakeAgentFromSetup(tx *gorm.DB, factory *models.Factory, integrationID st
 	if agent == nil {
 		return nil
 	}
-	appID, err := uuid.Parse(factory.OnboardingConfigValue().ProvisionedAppID)
+	config := factory.OnboardingConfigValue()
+	if config.InitialAgentModel != "" {
+		agent.Model = config.InitialAgentModel
+		if factory.IsAwaitingFirstApply() {
+			return agent
+		}
+	}
+	appID, err := uuid.Parse(config.ProvisionedAppID)
 	if err != nil {
 		return agent
 	}
-	app, err := models.FindCanvasInTransaction(tx, factory.OrganizationID, appID)
+	var app *models.Canvas
+	if reads := factoryAutomationReads(tx, factory); reads != nil {
+		for i := range reads.canvases {
+			if reads.canvases[i].ID == appID {
+				app = &reads.canvases[i]
+				break
+			}
+		}
+		if app == nil {
+			return agent
+		}
+	} else {
+		app, err = models.FindCanvasInTransaction(tx, factory.OrganizationID, appID)
+	}
 	if err != nil || app.FactoryID == nil || *app.FactoryID != factory.ID || app.LiveVersionID == nil {
 		return agent
 	}
-	version, err := models.FindLiveCanvasVersionInTransaction(tx, appID)
+	var version *models.CanvasVersion
+	if reads := factoryAutomationReads(tx, factory); reads != nil {
+		version = reads.versions[appID]
+		if version == nil {
+			return agent
+		}
+	} else {
+		version, err = models.FindLiveCanvasVersionInTransaction(tx, appID)
+	}
 	if err != nil {
 		log.WithError(err).Warnf("factory %s: intake cannot read the provisioned agent model", factory.ID)
 		return agent
@@ -175,29 +226,45 @@ func intakeAgentFromSetup(tx *gorm.DB, factory *models.Factory, integrationID st
 
 // intakeAgentFromInstallations takes the first ready agent installation.
 func intakeAgentFromInstallations(tx *gorm.DB, factory *models.Factory) *intakeAgent {
-	integrations, err := models.ListIntegrations(tx, factory.OrganizationID)
+	integrations, err := factoryAutomationIntegrations(tx, factory.OrganizationID)
 	if err != nil {
 		log.Warnf("factory %s: intake cannot read the installations of the organization: %v", factory.ID, err)
 		return nil
 	}
 
+	selected := preferredAgentIntegration(integrations)
+	if selected == nil {
+		return nil
+	}
+	return intakeAgentFromIntegration(selected)
+}
+
+func preferredAgentIntegration(integrations []models.Integration) *models.Integration {
 	for _, spec := range intakeAgentSpecs {
 		for i := range integrations {
-			if integrations[i].AppName != spec.integrationApp {
-				continue
-			}
-			if agent := intakeAgentFromIntegration(&integrations[i]); agent != nil {
-				return agent
+			if integrations[i].AppName == spec.integrationApp && integrations[i].State == models.IntegrationStateReady {
+				return &integrations[i]
 			}
 		}
 	}
-
 	return nil
 }
 
 // intakeAgentFromHostedProvider uses Run SuperPlane Agent when no integration
 // is available and the instance has a SuperPlane agent model.
 func intakeAgentFromHostedProvider(tx *gorm.DB, factory *models.Factory) *intakeAgent {
+	reads := factoryAutomationReads(tx, factory)
+	if reads == nil {
+		return intakeAgentFromHostedProviderUncached(tx, factory)
+	}
+	if !reads.hostedAgentResolved {
+		reads.hostedAgent = intakeAgentFromHostedProviderUncached(tx, factory)
+		reads.hostedAgentResolved = true
+	}
+	return cloneFactoryAutomationAgent(reads.hostedAgent)
+}
+
+func intakeAgentFromHostedProviderUncached(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	defaultModel, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	if err != nil {
 		log.Warnf("factory %s: intake cannot read the SuperPlane agent model: %v", factory.ID, err)
@@ -227,6 +294,18 @@ func factoryVCSProviderOrDefault(factory *models.Factory) string {
 // resolveVCSInstallationName returns the integration name that runner steps
 // read repository credentials from.
 func resolveVCSInstallationName(tx *gorm.DB, factory *models.Factory) string {
+	reads := factoryAutomationReads(tx, factory)
+	if reads == nil {
+		return resolveVCSInstallationNameUncached(tx, factory)
+	}
+	if !reads.vcsResolved {
+		reads.vcsName = resolveVCSInstallationNameUncached(tx, factory)
+		reads.vcsResolved = true
+	}
+	return reads.vcsName
+}
+
+func resolveVCSInstallationNameUncached(tx *gorm.DB, factory *models.Factory) string {
 	if tx == nil || factory == nil {
 		return intakeGitHubAppName
 	}
@@ -242,7 +321,7 @@ func resolveVCSInstallationName(tx *gorm.DB, factory *models.Factory) string {
 		return intakeGitHubAppName
 	}
 
-	integrations, err := models.ListIntegrations(tx, factory.OrganizationID)
+	integrations, err := factoryAutomationIntegrations(tx, factory.OrganizationID)
 	if err != nil {
 		log.Warnf("factory %s: backlog cannot read GitHub installations: %v", factory.ID, err)
 		return intakeGitHubAppName
@@ -282,7 +361,7 @@ func bitbucketInstallationNameFromVCS(tx *gorm.DB, factory *models.Factory) stri
 	if err != nil {
 		return models.ProviderBitbucket
 	}
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil || integration.AppName != models.ProviderBitbucket {
 		return models.ProviderBitbucket
 	}
@@ -316,10 +395,18 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 }
 
 func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
-	if a == nil || configuration == nil || a.LLMProvider != models.UsageProviderCustom {
+	if a == nil || configuration == nil {
 		return
 	}
-	configuration["llmProvider"] = models.UsageProviderCustom
+	if a.CursorVariant != "" {
+		configuration["cursorVariant"] = a.CursorVariant
+	}
+	if a.RequestedModel != nil {
+		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel
+	}
+	if a.LLMProvider == models.UsageProviderCustom {
+		configuration["llmProvider"] = models.UsageProviderCustom
+	}
 }
 
 func fillCustomProviderModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent) *intakeAgent {
@@ -346,17 +433,32 @@ func customModelFromFactory(tx *gorm.DB, factory *models.Factory) string {
 	if tx == nil || factory == nil {
 		return ""
 	}
-	canvases, err := factory.ListCanvases(tx)
-	if err != nil {
-		return ""
+	var canvases []models.Canvas
+	if reads := factoryAutomationReads(tx, factory); reads != nil {
+		canvases = reads.canvases
+	} else {
+		var err error
+		canvases, err = factory.ListCanvases(tx)
+		if err != nil {
+			return ""
+		}
 	}
 	for i := range canvases {
 		if canvases[i].LiveVersionID == nil {
 			continue
 		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, canvases[i].ID)
-		if err != nil {
-			continue
+		var version *models.CanvasVersion
+		if reads := factoryAutomationReads(tx, factory); reads != nil {
+			version = reads.versions[canvases[i].ID]
+			if version == nil {
+				continue
+			}
+		} else {
+			var err error
+			version, err = models.FindLiveCanvasVersionInTransaction(tx, canvases[i].ID)
+			if err != nil {
+				continue
+			}
 		}
 		for _, node := range version.Nodes {
 			if node.ComponentName() != "runnerOpenRouter" {

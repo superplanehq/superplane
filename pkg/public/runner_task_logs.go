@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/blob"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -19,6 +20,7 @@ import (
 )
 
 const runnerLogSignedURLTTL = 15 * time.Minute
+const legacyRunnerLogAccessWindow = 30 * 24 * time.Hour
 
 func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetUserFromContext(r.Context())
@@ -26,13 +28,15 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := s.authService.CheckOrganizationPermission(
-		r.Context(),
-		user.ID.String(),
-		user.OrganizationID.String(),
-		"canvases",
-		"read",
-	)
+
+	vars := mux.Vars(r)
+	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
+	if err != nil {
+		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
+		return
+	}
+
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
 	if err != nil {
 		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
@@ -43,12 +47,6 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vars := mux.Vars(r)
-	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
-	if err != nil {
-		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
-		return
-	}
 	executionID, err := uuid.Parse(strings.TrimSpace(vars["execution_id"]))
 	if err != nil {
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
@@ -59,7 +57,56 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		writeRunnerLiveLogSessionError(w, r, err)
 		return
 	}
-	s.serveRunnerTaskLogs(w, r, access.Task, r.URL.Query().Get("after"))
+	if access.Task.IsWaitingForLogs() {
+		writeRunnerLogNotReady(w)
+		return
+	}
+	cursor := r.URL.Query().Get("after")
+	if runnerTaskNeverStarted(access.Task) {
+		if cursor != "" {
+			writeRunnerLogReset(w)
+			return
+		}
+		writeRunnerLogState(w, models.RunnerTaskLogStateArchived, "")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
+		return
+	}
+	s.serveRunnerTaskLogs(w, r, access.Task, cursor)
+}
+
+func runnerTaskNeverStarted(task *models.RunnerTask) bool {
+	return task.Backend == models.RunnerTaskBackendIntegrated && task.StartedAt == nil &&
+		(task.State == models.RunnerTaskStateCanceled || task.State == models.RunnerTaskStateFailed || task.State == models.RunnerTaskStateLost)
+}
+
+func (s *Server) authorizeRunnerLogs(w http.ResponseWriter, r *http.Request, user *models.User, task *models.RunnerTask) bool {
+	if !task.HasUnclassifiedLogs() {
+		return true
+	}
+	// Old logs can contain credentials that are no longer available to redact.
+	finishedAt := task.CreatedAt
+	if task.FinishedAt != nil {
+		finishedAt = *task.FinishedAt
+	}
+	if task.IsTerminal() && time.Since(finishedAt) >= legacyRunnerLogAccessWindow {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "Task logs not found", http.StatusNotFound)
+		return false
+	}
+
+	allowed, err := s.canReadLegacyRunnerLogs(r.Context(), user)
+	if err != nil {
+		middleware.SetServerError(r.Context(), err, nil)
+		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+		return false
+	}
+	if !allowed {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	}
+	return allowed
 }
 
 func (s *Server) serveRunnerTaskLogs(
@@ -80,7 +127,6 @@ func (s *Server) serveRunnerTaskLogs(
 			writeRunnerLogNotReady(w)
 			return
 		}
-		// Tasks rejected or canceled before starting never create logs.
 		if task.Backend == models.RunnerTaskBackendIntegrated && task.StartedAt == nil {
 			writeRunnerLogState(w, models.RunnerTaskLogStateArchived, "")
 			w.WriteHeader(http.StatusNoContent)
@@ -226,16 +272,19 @@ func (s *Server) serveFinalRunnerTaskLog(
 		return
 	}
 
-	signedURL, signErr := provider.SignedGetURL(r.Context(), key, runnerLogSignedURLTTL)
-	if signErr == nil {
-		writeRunnerLogState(w, models.RunnerTaskLogStateArchived, cursor)
-		w.Header().Set(runnerlogs.HeaderURL, signedURL)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if !errors.Is(signErr, blob.ErrSignedURLUnsupported) {
-		writeCouldNotReadTaskLogs(w, r, signErr)
-		return
+	// Use signed URLs only for archives from tasks that did not receive credentials.
+	if !task.HasUnclassifiedLogs() && !*task.LogContainsSecrets {
+		signedURL, signErr := provider.SignedGetURL(r.Context(), key, runnerLogSignedURLTTL)
+		if signErr == nil {
+			writeRunnerLogState(w, models.RunnerTaskLogStateArchived, cursor)
+			w.Header().Set(runnerlogs.HeaderURL, signedURL)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !errors.Is(signErr, blob.ErrSignedURLUnsupported) {
+			writeCouldNotReadTaskLogs(w, r, signErr)
+			return
+		}
 	}
 
 	reader, err := provider.Get(r.Context(), key)
@@ -248,5 +297,7 @@ func (s *Server) serveFinalRunnerTaskLog(
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Encoding", "gzip")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
-	_, _ = io.Copy(w, reader)
+	if _, err := io.Copy(w, reader); err != nil && r.Context().Err() == nil {
+		log.WithError(err).WithField("task_id", task.ID).Error("failed to send archived runner task logs")
+	}
 }

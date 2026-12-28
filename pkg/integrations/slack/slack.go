@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,14 +26,13 @@ import (
 
 const (
 	appBootstrapDescription = `
-To complete the Slack app setup:
-1.  The "**Continue**" button will take you to Slack with the app manifest pre-filled
-2.  Choose the workspace, and click "**Next**"
-3.  Review the manifest, and click "**Create**"
-3.  **Get Signing Secret**: In "Basic Information" section, copy the "**Signing Secret**"
-4.  **Install App**: In OAuth & Permissions, click "**Install to Workspace**" and authorize
-5.  **Get Bot Token**: In "OAuth & Permissions", copy the "**Bot User OAuth Token**"
-6.  **Update Configuration**: Paste the "Bot User OAuth Token" and "Signing Secret" into the app installation configuration fields in SuperPlane and save
+To set up the Slack app:
+1. Select **Open Slack** to open the prefilled app manifest in a new tab.
+2. Select a workspace and click **Next**. Review the manifest and click **Create**.
+3. In **Basic Information**, copy the **Signing Secret**.
+4. In **OAuth & Permissions**, click **Install to Workspace** and authorize the app.
+5. In **OAuth & Permissions**, copy the **Bot User OAuth Token**.
+6. Return to SuperPlane. Enter the **Bot Token** and **Signing Secret**, then save.
 `
 )
 
@@ -68,9 +68,17 @@ func (s *Slack) Description() string {
 }
 
 func (s *Slack) Instructions() string {
-	return `
-You can install the Slack app without the **Bot Token** and **Signing Secret**.
-After installation, follow the setup prompt to create the Slack app and add those values.
+	return appBootstrapDescription + `
+### Create Factory tasks from Slack mentions
+
+1. Connect Slack and invite the Slack app to the channel.
+2. In the Factory, open **Backlog → Add intake → Slack mentions**. Select the Slack connection and channel.
+3. Mention the app in a channel message or in a reply to an existing report.
+
+The Slack app adds 👀 to the message or reply to confirm receipt. Task intake continues if Slack cannot add the reaction.
+If the Slack app does not have the reactions:write bot scope, add it and reinstall the app in Slack.
+
+SuperPlane creates one task per thread. The task links to the thread and includes the original message when Slack allows access. Anyone who can post in the channel can create a task. Use Backlog automations to reply in Slack.
 `
 }
 
@@ -102,6 +110,7 @@ func (s *Slack) Actions() []core.Action {
 	return []core.Action{
 		&SendTextMessage{},
 		&WaitForButtonClick{},
+		&PrepareMention{},
 	}
 }
 
@@ -137,7 +146,7 @@ func (s *Slack) Sync(ctx core.SyncContext) error {
 	// by using the bot token to send a message to the channel.
 	//
 	if botToken != nil && signingSecret != nil {
-		client, err := NewClient(ctx.Integration)
+		client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 		if err != nil {
 			return err
 		}
@@ -174,9 +183,10 @@ func (s *Slack) createAppCreationPrompt(ctx core.SyncContext) error {
 	manifestURL := fmt.Sprintf("https://api.slack.com/apps?new_app=1&manifest_json=%s", encodedManifest)
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
-		Description: appBootstrapDescription,
-		URL:         manifestURL,
-		Method:      "GET",
+		OpenInNewTab: true,
+		Description:  appBootstrapDescription,
+		URL:          manifestURL,
+		Method:       "GET",
 	})
 	return nil
 }
@@ -236,6 +246,11 @@ func (s *Slack) appManifest(ctx core.SyncContext) ([]byte, error) {
 					"channels:read",
 					"groups:read",
 					"users:read",
+					"users:read.email",
+					"im:read",
+					"mpim:read",
+					"files:read",
+					"files:write",
 				},
 			},
 		},
@@ -427,6 +442,17 @@ func (s *Slack) handleInteractivity(ctx core.HTTPRequestContext, body []byte) {
 		ctx.Response.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if strings.HasPrefix(action.ActionID, buttonPrefix) {
+		user, _ := payload.User["id"].(string)
+		click := buttonClick{Channel: channelID, TS: messageTS, Value: action.Value, User: user, At: time.Now().UTC().Format(time.RFC3339Nano)}
+		if err := completeRunnerInteraction(ctx, action, click); err != nil {
+			ctx.Logger.Error("could not save Slack interaction result")
+			ctx.Response.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		ctx.Response.WriteHeader(http.StatusOK)
+		return
+	}
 
 	subscription, err := ctx.Integration.FindSubscription(func(sub core.IntegrationSubscriptionContext) bool {
 		config, ok := sub.Configuration().(map[string]any)
@@ -573,7 +599,7 @@ func (s *Slack) readAndVerify(ctx core.HTTPRequestContext) ([]byte, error) {
 		return nil, fmt.Errorf("signing secret not configured")
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Response, ctx.Request.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("error reading request body: %v", err)
 	}

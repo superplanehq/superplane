@@ -22,7 +22,7 @@ apiVersion: v2
 kind: Automation
 name: Observe
 triggers:
-  - use: manual
+  - uses: manual
 steps:
   - name: Print marker
     bash: echo ready
@@ -35,8 +35,6 @@ func TestServiceKeepsSourceAndBackendRevisionTogether(t *testing.T) {
 	db := database.DB(ctx)
 	factory, err := models.CreateFactory(db, orgID, "Automation test", "", "AAC")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactoryCustomAutomations))
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureAutomationsAsCode))
 
 	service := automations.Service{Backend: backendWithoutCanvases{}}
 	placement := automations.Placement{OrganizationID: orgID, FactoryID: factory.ID, Stage: string(automationspec.Backlog)}
@@ -75,12 +73,12 @@ func TestServiceKeepsSourceAndBackendRevisionTogether(t *testing.T) {
 		return read
 	}
 	require.Equal(t, first, readSource())
-	_, err = service.Update(ctx, orgID, first.ID, resources.User, automationSource+"# A second save\n")
+	_, err = service.Update(ctx, orgID, first.ID, resources.User, automationSource+"# A second save\n", nil)
 	require.NoError(t, err)
 	beforeFailure := readSource()
 	require.EqualValues(t, 2, beforeFailure.Revision)
 
-	_, err = service.Update(ctx, orgID, first.ID, resources.User, failedSource)
+	_, err = service.Update(ctx, orgID, first.ID, resources.User, failedSource, nil)
 	require.ErrorIs(t, err, errCannotPublish)
 	require.Equal(t, beforeFailure, readSource())
 	currentFactory, err = models.FindFactory(db, orgID, factory.ID)
@@ -94,7 +92,7 @@ func TestServiceKeepsSourceAndBackendRevisionTogether(t *testing.T) {
 	saves := make(chan saveResult, 2)
 	for _, command := range []string{"echo alpha", "echo beta"} {
 		go func() {
-			saved, err := service.Update(ctx, orgID, first.ID, resources.User, strings.Replace(automationSource, "echo ready", command, 1))
+			saved, err := service.Update(ctx, orgID, first.ID, resources.User, strings.Replace(automationSource, "echo ready", command, 1), nil)
 			saves <- saveResult{saved, err}
 		}()
 	}
@@ -125,8 +123,6 @@ func TestServiceValidatesSecretsInOneOrganizationScopedQuery(t *testing.T) {
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, "Secrets", "", "SEC")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryCustomAutomations))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureAutomationsAsCode))
 	for _, name := range []string{"FIRST", "SECOND"} {
 		_, err := models.CreateSecret(name, "local", r.User.String(), models.DomainTypeOrganization, r.Organization.ID, []byte("{}"))
 		require.NoError(t, err)
@@ -161,6 +157,34 @@ func TestServiceValidatesSecretsInOneOrganizationScopedQuery(t *testing.T) {
 	_, err = service.Validate(ctx, placement, automationSource)
 	require.NoError(t, err)
 	require.Zero(t, queries)
+}
+
+func TestServiceCustomStageRequiresFactories(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Custom stage", "", "")
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "Main", nil)
+	require.NoError(t, err)
+	stageID := uuid.New()
+	stage := models.FactoryLineStage{ID: stageID, Key: "custom-" + stageID.String(), Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := line.StagesValue()
+	stages = append(stages[:1], append([]models.FactoryLineStage{stage}, stages[1:]...)...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	service := automations.Service{Backend: backendWithoutCanvases{}}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: stage.Key}
+	source := strings.Replace(automationSource, "uses: manual", "uses: task_enters_stage", 1)
+
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	_, err = service.Validate(t.Context(), placement, source)
+	require.ErrorContains(t, err, "Factories")
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, err = service.Validate(t.Context(), placement, source)
+	require.NoError(t, err)
+	placement.Stage = "custom-missing"
+	_, err = service.Validate(t.Context(), placement, source)
+	require.ErrorContains(t, err, "Select a custom stage")
 }
 
 var errCannotPublish = errors.New("backend could not publish")

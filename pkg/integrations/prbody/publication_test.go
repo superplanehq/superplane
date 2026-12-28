@@ -60,6 +60,9 @@ func (m *memoryPublications) Update(key string, apply func(*core.OrderedPublicat
 }
 func (m *memoryPublications) AttemptFinished(uuid.UUID) (bool, error) { return true, nil }
 func (m *memoryPublications) AttemptEnded(uuid.UUID) (bool, error)    { return true, nil }
+func (m *memoryPublications) AttemptStepResult(uuid.UUID, string) (core.PublicationStepResult, error) {
+	return core.PublicationStepResult{}, nil
+}
 func (m *memoryPublications) OwnerStatus(uuid.UUID, string) (core.PublicationOwnerStatus, error) {
 	return core.PublicationOwnerStatus{Available: true}, nil
 }

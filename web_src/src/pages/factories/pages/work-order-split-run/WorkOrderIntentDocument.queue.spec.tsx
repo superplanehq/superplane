@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router";
 import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +15,21 @@ import {
 vi.mock("@/hooks/useOrgUserLookup", () => ({
   useOrgUserLookup: () => ({ resolveUser: () => null, isLoading: false }),
 }));
+
+vi.mock("@/hooks/useOrganizationBilling", () => ({
+  useOrganizationBilling: () => ({
+    data: {
+      billingEnabled: true,
+      occupiedSeats: 3,
+      catalogKey: "pay_as_you_go",
+      availablePlans: [
+        { key: "pay_as_you_go", parallelTaskLimit: 5 },
+        { key: "team", priceCents: "2000", perSeat: true, checkoutAvailable: true },
+      ],
+    },
+  }),
+}));
+vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ canAct: () => true }) }));
 
 describe("queued task planning", () => {
   beforeEach(() => {
@@ -47,14 +63,19 @@ describe("queued task planning", () => {
           })}
         />
       );
-      const rendered = renderIntentDocument(document(runnerState));
+      const rendered = renderIntentDocument(<MemoryRouter>{document(runnerState)}</MemoryRouter>);
 
       const queue = screen.getByRole("status", { name: "Queued for planning" });
       expect(queue).toHaveTextContent(message);
+      expect(Boolean(screen.queryByRole("button", { name: "Increase task capacity" }))).toBe(blockedByParallelismLimit);
       expect(queue).toHaveTextContent("Planning starts automatically when a slot is free.");
       expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
 
-      rendered.rerender(<TooltipProvider>{document("running")}</TooltipProvider>);
+      rendered.rerender(
+        <TooltipProvider>
+          <MemoryRouter>{document("running")}</MemoryRouter>
+        </TooltipProvider>,
+      );
 
       expect(screen.queryByRole("status", { name: "Queued for planning" })).not.toBeInTheDocument();
       expect(screen.getByRole("status")).toBeVisible();

@@ -18,13 +18,18 @@ func CreateCodexOwnedRun(t *testing.T, db *gorm.DB, connection *models.FactoryCo
 
 func CreateCodexOwnedRunInWorkspace(t *testing.T, db *gorm.DB, connection *models.FactoryCodexConnection, factoryID uuid.UUID, runnerTaskIDs ...uuid.UUID) uuid.UUID {
 	t.Helper()
-	canvas, _ := CreateCanvas(t, connection.OrganizationID, connection.OwnerUserID, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	return CreateSubscriptionOwnedRunInWorkspace(t, db, connection.OrganizationID, connection.OwnerUserID, factoryID, runnerTaskIDs...)
+}
+
+func CreateSubscriptionOwnedRunInWorkspace(t *testing.T, db *gorm.DB, organizationID, ownerID, factoryID uuid.UUID, runnerTaskIDs ...uuid.UUID) uuid.UUID {
+	t.Helper()
+	canvas, _ := CreateCanvas(t, organizationID, ownerID, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", factoryID).Error)
 	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "trigger", models.CanvasRunStateStarted, "")
 	require.NoError(t, err)
-	factory, err := models.FindFactory(db, connection.OrganizationID, factoryID)
+	factory, err := models.FindFactory(db, organizationID, factoryID)
 	require.NoError(t, err)
-	_, err = factory.CreateWorkOrder(db, "Run subscription task", "", &connection.OwnerUserID, []uuid.UUID{connection.OwnerUserID}, &run.ID)
+	_, err = factory.CreateWorkOrder(db, "Run subscription task", "", &ownerID, []uuid.UUID{ownerID}, &run.ID)
 	require.NoError(t, err)
 	for _, taskID := range runnerTaskIDs {
 		event := EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)

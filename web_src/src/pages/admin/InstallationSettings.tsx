@@ -8,9 +8,11 @@ import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/ui/switch";
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { HostedLLMSettings } from "./HostedLLMSettings";
 import { InvitationSettingsSection } from "./InvitationSettingsSection";
 import { PastDueGraceSettingsSection } from "./PastDueGraceSettingsSection";
+import { WorkspaceTemplates } from "./WorkspaceTemplates";
 import { ResetBuiltInAutomation } from "./ResetBuiltInAutomation";
 
 type InstallationSettingsResponse = {
@@ -134,29 +136,35 @@ const toSMTPFormState = (data: InstallationSettingsResponse): SMTPFormState => (
   useTLS: data.smtp_enabled ? data.smtp_use_tls : true,
 });
 
+const hasSMTPChanges = (settings: InstallationSettingsResponse | null, form: SMTPFormState): boolean => {
+  if (settings === null) {
+    return false;
+  }
+
+  return (
+    form.enabled !== settings.smtp_enabled ||
+    form.host.trim() !== settings.smtp_host ||
+    normalizeSMTPPort(form.port) !== settings.smtp_port ||
+    form.username.trim() !== settings.smtp_username ||
+    form.fromName.trim() !== settings.smtp_from_name ||
+    form.fromEmail.trim() !== settings.smtp_from_email ||
+    ((form.enabled || settings.smtp_enabled) && form.useTLS !== settings.smtp_use_tls) ||
+    form.password !== ""
+  );
+};
+
 const getDerivedState = (
   settings: InstallationSettingsResponse | null,
   allowPrivateNetworkAccess: boolean,
   signupsEnabled: boolean,
   form: SMTPFormState,
 ): DerivedState => {
-  const hasSMTPSettings = settings?.smtp_enabled ?? false;
-
   return {
     blockedHosts: settings?.effective_blocked_http_hosts ?? [],
     privateRanges: settings?.effective_private_ip_ranges ?? [],
     hasNetworkChanges: settings != null && allowPrivateNetworkAccess !== settings.allow_private_network_access,
     hasSignupChanges: settings != null && signupsEnabled !== settings.signups_enabled,
-    hasSMTPChanges:
-      settings != null &&
-      (form.enabled !== settings.smtp_enabled ||
-        form.host.trim() !== settings.smtp_host ||
-        normalizeSMTPPort(form.port) !== settings.smtp_port ||
-        form.username.trim() !== settings.smtp_username ||
-        form.fromName.trim() !== settings.smtp_from_name ||
-        form.fromEmail.trim() !== settings.smtp_from_email ||
-        ((form.enabled || hasSMTPSettings) && form.useTLS !== settings.smtp_use_tls) ||
-        form.password !== ""),
+    hasSMTPChanges: hasSMTPChanges(settings, form),
   };
 };
 
@@ -653,7 +661,14 @@ const patchInstallationSettings = async (
   return response.json();
 };
 
+function useInitialInstallationSettingsTab() {
+  const [params] = useSearchParams();
+  const tab = params.get("tab");
+  return tab === "templates" || tab === "email" ? tab : "automations";
+}
+
 const InstallationSettings: React.FC = () => {
+  const settingsTab = useInitialInstallationSettingsTab();
   const {
     settings,
     loading,
@@ -694,9 +709,10 @@ const InstallationSettings: React.FC = () => {
     <div>
       <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Installation Settings</h1>
 
-      <Tabs defaultValue="automations" className="mt-5">
+      <Tabs defaultValue={settingsTab} className="mt-5">
         <TabsList aria-label="Installation settings">
           <TabsTrigger value="automations">Automations</TabsTrigger>
+          <TabsTrigger value="templates">Workspace templates</TabsTrigger>
           <TabsTrigger value="email">Email</TabsTrigger>
           <TabsTrigger value="invitations">Invitations</TabsTrigger>
           <TabsTrigger value="hosted-llm">Hosted LLM</TabsTrigger>
@@ -756,6 +772,10 @@ const InstallationSettings: React.FC = () => {
 
           <TabsContent value="hosted-llm">
             <HostedLLMSettings />
+          </TabsContent>
+
+          <TabsContent value="templates">
+            <WorkspaceTemplates />
           </TabsContent>
 
           <TabsContent value="automations">

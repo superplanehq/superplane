@@ -11,6 +11,34 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
+// Store only confirmed execution facts for history. The billing ledger is
+// optional and can be disabled, and analysis runs omit the raw result.
+func saveCursorResult(meta core.MetadataWriter, task *core.RunnerTask, event string) error {
+	if event != "runnerCursor.finished" {
+		return nil
+	}
+	var result struct {
+		Model   string `json:"model"`
+		Partial bool   `json:"usage_partial"`
+		Reason  string `json:"failure_reason"`
+	}
+	if len(task.Result) > 0 {
+		_ = json.Unmarshal(task.Result, &result)
+	}
+	record, measured := ParseRunnerLLMUsage(models.UsageProviderCursor, nil, task.Result)
+	facts := models.CursorExecutionResult{Model: result.Model, UsageMeasured: measured, UsagePartial: result.Partial, TotalTokens: record.TotalTokens}
+	switch strings.ToLower(strings.TrimSpace(task.State)) {
+	case "failed", "lost":
+		switch result.Reason {
+		case "cursor_connection", "cursor_model", "cursor_quota":
+			facts.FailureReason = result.Reason
+		default:
+			facts.FailureReason = "cursor_retry"
+		}
+	}
+	return mergeExecutionMetadata(meta, map[string]any{models.CursorResultKey: facts})
+}
+
 func RecordRunnerLLMUsage(usage core.UsageRecorder, logger *log.Entry, finishedEventType string, configuration any, result json.RawMessage) {
 	if usage == nil {
 		return
@@ -31,20 +59,30 @@ func RecordRunnerLLMUsage(usage core.UsageRecorder, logger *log.Entry, finishedE
 
 func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMessage) (core.UsageRecord, bool) {
 	parsed := parseRunnerResultUsage(result)
-	if parsed.InputTokens == 0 && parsed.OutputTokens == 0 && parsed.CacheReadTokens == 0 && parsed.CacheWriteTokens == 0 && parsed.ReasoningTokens == 0 && parsed.CostMicros == nil {
+	total := parsed.InputTokens + parsed.OutputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens + parsed.ReasoningTokens
+	measuredZero := provider == models.UsageProviderCursor && parsed.Measured
+	if total == 0 && parsed.CostMicros == nil && !measuredZero {
 		return core.UsageRecord{}, false
 	}
 
 	model := modelid.CatalogModelID(parsed.Model)
-	if model == "" {
+	if provider == models.UsageProviderCursor {
+		model = parsed.Model
+	} else if model == "" {
 		model = modelid.CatalogModelID(configurationString(configuration, "model"))
+	}
+	if model == "" && provider == models.UsageProviderAnthropic {
+		model = modelFromClaudeUsage(result, parsed)
 	}
 	if model == "" {
 		model = "unknown"
 	}
 
-	source := configurationCredentialsSource(configuration)
-	total := parsed.InputTokens + parsed.OutputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens + parsed.ReasoningTokens
+	fundingSource := FundingSourceForCredentials(configurationCredentialsSource(configuration))
+	if provider == models.UsageProviderCursor {
+		// Cursor always uses the confirmed funding member's subscription.
+		fundingSource = models.UsageFundingSourceSubscription
+	}
 	return core.UsageRecord{
 		Provider:         provider,
 		Model:            model,
@@ -55,7 +93,7 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 		ReasoningTokens:  parsed.ReasoningTokens,
 		TotalTokens:      total,
 		CostMicros:       parsed.CostMicros,
-		FundingSource:    FundingSourceForCredentials(source),
+		FundingSource:    fundingSource,
 	}, true
 }
 
@@ -65,6 +103,8 @@ func providerForFinishedEvent(finishedEventType string, configuration any) (stri
 		return models.UsageProviderAnthropic, true
 	case "runnerCodex.finished":
 		return models.UsageProviderOpenAI, true
+	case "runnerCursor.finished":
+		return models.UsageProviderCursor, true
 	case "runnerOpenRouter.finished":
 		if configurationString(configuration, "llmProvider") == models.UsageProviderCustom {
 			return models.UsageProviderCustom, true
@@ -82,6 +122,7 @@ func providerForFinishedEvent(finishedEventType string, configuration any) (stri
 }
 
 type parsedRunnerUsage struct {
+	Measured         bool
 	Model            string
 	InputTokens      int64
 	OutputTokens     int64
@@ -99,7 +140,16 @@ func parseRunnerResultUsage(raw json.RawMessage) parsedRunnerUsage {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return parsedRunnerUsage{}
 	}
+	usage, _ := payload["usage"].(map[string]any)
+	measured := false
+	for _, key := range []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens"} {
+		if n, ok := asInt(usage[key]); ok && n >= 0 {
+			measured = true
+			break
+		}
+	}
 	return parsedRunnerUsage{
+		Measured:         measured,
 		Model:            firstString(payload, "model", "model_id"),
 		InputTokens:      firstInt(payload, "input_tokens", "prompt_tokens"),
 		OutputTokens:     firstInt(payload, "output_tokens", "completion_tokens"),
@@ -108,6 +158,38 @@ func parseRunnerResultUsage(raw json.RawMessage) parsedRunnerUsage {
 		ReasoningTokens:  firstInt(payload, "reasoning_tokens"),
 		CostMicros:       costMicrosFromPayload(payload),
 	}
+}
+
+func modelFromClaudeUsage(raw json.RawMessage, usage parsedRunnerUsage) string {
+	type tokenCounts struct {
+		InputTokens      int64 `json:"inputTokens"`
+		OutputTokens     int64 `json:"outputTokens"`
+		CacheReadTokens  int64 `json:"cacheReadInputTokens"`
+		CacheWriteTokens int64 `json:"cacheCreationInputTokens"`
+	}
+	var result struct {
+		ModelUsage map[string]tokenCounts `json:"modelUsage"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || len(result.ModelUsage) != 1 {
+		return ""
+	}
+
+	// Claude's modelUsage may cover only the last prompt, while usage covers the whole run.
+	runTokens := tokenCounts{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+	}
+	if runTokens == (tokenCounts{}) {
+		return ""
+	}
+	for model, tokens := range result.ModelUsage {
+		if tokens == runTokens && models.IsClaudeNativeModelID(model) {
+			return model
+		}
+	}
+	return ""
 }
 
 func costMicrosFromPayload(payload map[string]any) *int64 {

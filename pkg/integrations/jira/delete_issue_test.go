@@ -1,6 +1,7 @@
 package jira
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,16 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
+
+func TestDeleteIssueRejectsAnotherProject(t *testing.T) {
+	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+		{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"1","key":"TEST-1","fields":{"project":{"key":"OTHER"}}}`))},
+		{StatusCode: 204, Body: io.NopCloser(strings.NewReader(``))},
+	}}
+	_, err := (&DeleteIssue{}).Call(core.ActionCallContext{Context: context.Background(), Configuration: map[string]any{"project": "TEST", "issueKey": "TEST-1"}, HTTP: httpContext, Integration: newAuthorizedIntegration()})
+	require.ErrorContains(t, err, "does not belong to project")
+	require.Len(t, httpContext.Requests, 1)
+}
 
 func Test__DeleteIssue__Setup(t *testing.T) {
 	component := DeleteIssue{}
@@ -78,7 +89,7 @@ func Test__DeleteIssue__Execute(t *testing.T) {
 	t.Run("successful delete", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
-				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1"}`))},
+				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(``))},
 			},
 		}
@@ -105,7 +116,7 @@ func Test__DeleteIssue__Execute(t *testing.T) {
 	t.Run("deleteSubtasks flag is forwarded", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
-				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1"}`))},
+				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(``))},
 			},
 		}
@@ -151,7 +162,7 @@ func Test__DeleteIssue__Execute(t *testing.T) {
 	t.Run("delete failure -> error", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{
 			Responses: []*http.Response{
-				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1"}`))},
+				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"10001","key":"TEST-1","fields":{"project":{"key":"TEST"}}}`))},
 				{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"errorMessages":["no permission"]}`))},
 			},
 		}

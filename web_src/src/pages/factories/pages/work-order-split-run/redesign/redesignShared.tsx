@@ -1,10 +1,59 @@
+import { FrameTitle } from "@/components/reui/frame";
 import { cn, resolveIcon } from "@/lib/utils";
-import { FileText, Pencil, Search, SquareTerminal, Sparkles, Wrench, type LucideIcon } from "lucide-react";
+import {
+  Check,
+  Circle,
+  CircleDashed,
+  Clock,
+  FileText,
+  LoaderCircle,
+  Pencil,
+  Search,
+  SquareTerminal,
+  Sparkles,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 
 import { PhaseGlyph } from "../../linePhaseGlyph";
 import type { SplitRunPhaseStatus } from "../splitRunMocks";
+import { STAGE_TONE } from "./stageBoardTone";
 
 /** Small glyph components shared by the Automations tab redesign variants. */
+
+const PLAIN_STATUS_MARK: Record<SplitRunPhaseStatus | "queued", { icon: LucideIcon; className: string }> = {
+  passed: { icon: Check, className: STAGE_TONE.passedIcon },
+  failed: { icon: X, className: STAGE_TONE.failed },
+  cancelled: { icon: X, className: "text-muted-foreground" },
+  running: { icon: LoaderCircle, className: cn("animate-spin", STAGE_TONE.running) },
+  waiting: { icon: Clock, className: STAGE_TONE.waiting },
+  queued: { icon: CircleDashed, className: "text-muted-foreground" },
+  pending: { icon: Circle, className: "text-muted-foreground/40" },
+};
+
+/** A status icon without a disk, for run rows. */
+export function PlainStatusGlyph({
+  status,
+  className,
+}: {
+  status: SplitRunPhaseStatus | "queued";
+  className?: string;
+}) {
+  const mark = PLAIN_STATUS_MARK[status] ?? PLAIN_STATUS_MARK.pending;
+  const Icon = mark.icon;
+  return <Icon className={cn("size-3.5 shrink-0", mark.className, className)} aria-hidden />;
+}
+
+/** Panel header: status glyph and label. The stage board uses the plain glyph in the status tone. */
+export function PanelStatusTitle({ status, label }: { status: SplitRunPhaseStatus | "queued"; label: string }) {
+  return (
+    <FrameTitle className="flex items-center gap-2 text-[15px]">
+      <PlainStatusGlyph status={status} className="size-4" />
+      {label}
+    </FrameTitle>
+  );
+}
 
 export function StageStatusGlyph({
   status,

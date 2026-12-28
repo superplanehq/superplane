@@ -1,11 +1,10 @@
-import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type * as ReactRouterDom from "react-router";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactory } from "@/api-client";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { unmockedPackage } from "@/test/unmockedModule";
 
 import { billingState, defaultBillingState, refetchBilling } from "./FirstRunSetup.chrome.spec.billing";
@@ -38,19 +37,13 @@ vi.mock("../../layout/factoriesLayoutContext", () => ({
 }));
 
 vi.mock("@/contexts/useAccount", () => ({
-  useAccount: () => ({ account: { id: "account-1", name: "Ada Lovelace", email: "ada@example.com" } }),
+  useAccount: () => ({
+    refreshAccount: async () => {},
+    account: { id: "account-1", name: "Ada Lovelace", email: "ada@example.com", available_signup_credit_cents: 1000 },
+  }),
 }));
 
 vi.mock("@/hooks/useMe", () => ({ useMe: () => ({ data: { id: "user-1" } }) }));
-
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({
-    has: (feature: string) => feature === "organization_byok" && billingState.byok,
-    enabledExperimentalFeatures: [],
-    organizationReady: true,
-    isLoading: false,
-  }),
-}));
 
 vi.mock("@/posthog", () => ({ posthog: { reset: vi.fn() } }));
 const openCardSetup = vi.fn(async () => {});
@@ -86,13 +79,12 @@ vi.mock("react-router", () => {
 });
 
 vi.mock("./AgentStep", () => ({
-  AgentStep: ({ showCustomProvider }: { showCustomProvider?: boolean }) => (
-    <div data-testid="agent-step" data-custom-provider={showCustomProvider ? "yes" : "no"} />
+  AgentStep: ({ providers }: { providers: readonly string[] }) => (
+    <div data-testid="agent-step" data-custom-provider={providers.includes("customLlm") ? "yes" : "no"} />
   ),
 }));
 
 function renderStatefulSetup(overrides: Partial<OnboardingPageModel>) {
-  billingState.byok = overrides.bringYourOwnKey ?? false;
   render(
     withFirstRunQuery(
       <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=agent"]}>
@@ -142,7 +134,7 @@ describe("FirstRunSetup chrome", () => {
     await user.click(screen.getByTestId("first-run-workspace-switch"));
     await user.click(screen.getByTestId("first-run-workspace-option-factory-2"));
 
-    expect(navigateSpy).toHaveBeenCalledWith("/org-1/workspaces/core/lines/line-core");
+    expect(navigateSpy).toHaveBeenCalledWith("/org-1/workspaces/core");
   });
 
   it("shows Log out and the organization switch when another organization exists", () => {
@@ -217,9 +209,13 @@ describe("FirstRunSetup chrome", () => {
     { enabled: false, planActive: false },
     { enabled: true, planActive: true },
   ])("keeps repository and intake before the final model choice (%j)", async ({ enabled, planActive }) => {
-    Object.assign(billingState, { enabled, planActive, byok: true, availablePlans: [] });
+    Object.assign(billingState, { enabled, planActive, availablePlans: [] });
     const user = userEvent.setup();
-    const model = pageModel({ hostedModelsAvailable: true, bringYourOwnKey: true, openSection: "vcs" });
+    const model = pageModel({
+      hostedModelsAvailable: true,
+      agentProviders: ["claude", "openai", "openrouter"],
+      openSection: "vcs",
+    });
     render(
       withFirstRunQuery(
         <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=welcome"]}>
@@ -264,19 +260,14 @@ describe("FirstRunSetup chrome", () => {
   });
 
   it("keeps hosted choices without subscriptions when hosted BYOK access is allowed", () => {
-    billingState.byok = true;
-    const { result } = renderHook(() => useBYOKAccess("org-1"));
     renderSetup(
-      pageModel({
-        hostedModelsAvailable: true,
-        bringYourOwnKey: result.current.allowed,
-        subscription: { offered: result.current.noHostedDefault, ready: false, connect: vi.fn() },
-      }),
+      pageModel({ hostedModelsAvailable: true, agentProviders: ["claude"] }),
       "/org-1/workspaces/PAY/setup?step=agent",
     );
 
     expect(screen.queryByRole("button", { name: "Use a ChatGPT subscription" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect ChatGPT" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
     const source = screen.getByTestId("first-run-model-source");
     const buttons = within(source).getAllByRole("button");
     expect(buttons[0]).toHaveAccessibleName(new RegExp(FIRST_RUN_COPY.agent.hostedModels));
@@ -290,7 +281,7 @@ describe("FirstRunSetup chrome", () => {
     const model = pageModel({
       hostedAgentReady: true,
       hostedModelsAvailable: true,
-      bringYourOwnKey: true,
+      agentProviders: ["claude", "openai", "openrouter"],
       openSection: "agent",
     });
     renderStatefulSetup(model);
@@ -300,7 +291,11 @@ describe("FirstRunSetup chrome", () => {
 
   it("shows provider keys when the organization chooses its own key", async () => {
     const user = userEvent.setup();
-    renderStatefulSetup({ hostedAgentReady: true, hostedModelsAvailable: true, bringYourOwnKey: true });
+    renderStatefulSetup({
+      hostedAgentReady: true,
+      hostedModelsAvailable: true,
+      agentProviders: ["claude", "openai", "openrouter"],
+    });
 
     await user.click(screen.getByRole("button", { name: new RegExp(FIRST_RUN_COPY.agent.ownKey) }));
 
@@ -311,7 +306,11 @@ describe("FirstRunSetup chrome", () => {
 
   it("offers hosted and provider keys without subscription setup", async () => {
     const user = userEvent.setup();
-    renderStatefulSetup({ hostedAgentReady: true, hostedModelsAvailable: true, bringYourOwnKey: true });
+    renderStatefulSetup({
+      hostedAgentReady: true,
+      hostedModelsAvailable: true,
+      agentProviders: ["claude", "openai", "openrouter"],
+    });
 
     await user.click(screen.getByRole("button", { name: FIRST_RUN_COPY.agent.ownKey }));
     expect(screen.getByTestId("agent-step")).toBeInTheDocument();
@@ -332,7 +331,7 @@ describe("FirstRunSetup chrome", () => {
     );
     const model = pageModel({
       hostedModelsAvailable: true,
-      bringYourOwnKey: true,
+      agentProviders: ["claude", "openai", "openrouter"],
       agentCredentialChoice: "own-key",
       setup: { ...setupState(), connected: new Set(["github", "claude"]) },
       finish,
@@ -351,7 +350,7 @@ describe("FirstRunSetup chrome", () => {
         pageModel({
           hostedModelsAvailable: true,
           hostedAgentReady: true,
-          bringYourOwnKey: true,
+          agentProviders: ["claude", "openai", "openrouter"],
           agentCredentialChoice,
           agentModelPicker: {
             models: [],
@@ -377,8 +376,7 @@ describe("FirstRunSetup chrome", () => {
     renderStatefulSetup({
       hostedAgentReady: true,
       hostedModelsAvailable: true,
-      bringYourOwnKey: true,
-      customProvider: true,
+      agentProviders: ["claude", "openai", "openrouter", "customLlm"],
     });
 
     await user.click(screen.getByRole("button", { name: new RegExp(FIRST_RUN_COPY.agent.ownKey) }));
@@ -398,7 +396,10 @@ describe("FirstRunSetup chrome", () => {
   });
 
   it("hides the model source when only a provider key can run the agent", () => {
-    renderSetup(pageModel({ bringYourOwnKey: true, openSection: "agent" }), "/org-1/workspaces/PAY/setup?step=agent");
+    renderSetup(
+      pageModel({ agentProviders: ["claude", "openai", "openrouter"], openSection: "agent" }),
+      "/org-1/workspaces/PAY/setup?step=agent",
+    );
 
     expect(screen.getByTestId("first-run-agent")).toBeInTheDocument();
     expect(screen.queryByTestId("first-run-model-source")).not.toBeInTheDocument();
@@ -406,7 +407,7 @@ describe("FirstRunSetup chrome", () => {
 
   it.each(["jira", "linear"] as const)("requires a project before honoring a %s model setup return", (source) => {
     const model = pageModel({
-      bringYourOwnKey: true,
+      agentProviders: ["claude", "openai", "openrouter"],
       setup: { ...setupState(), issuesChoice: source, connected: new Set(["github", source]) },
     });
     renderSetup(model, "/org-1/workspaces/PAY/setup?step=agent");
@@ -415,7 +416,13 @@ describe("FirstRunSetup chrome", () => {
   });
 
   it("keeps intake available while model access loads", () => {
-    renderSetup(pageModel({ hostedAgentReady: true, hostedModelsAvailable: true, bringYourOwnKeyLoading: true }));
+    renderSetup(
+      pageModel({
+        hostedAgentReady: true,
+        hostedModelsAvailable: true,
+        modelAccess: { ready: false, showConnectAgent: false, error: null, verify: async () => ({}) },
+      }),
+    );
     expect(screen.getByTestId("first-run-analyze-tickets")).toBeEnabled();
     expect(screen.queryByTestId("first-run-agent")).not.toBeInTheDocument();
   });
@@ -456,7 +463,7 @@ describe("FirstRunSetup chrome", () => {
       if (step === "issues") await user.click(screen.getByRole("button", { name: "Continue" }));
 
       expect(await screen.findByTestId("first-run-complete")).toHaveTextContent(
-        "Ask an organization admin to select a billing plan before you complete workspace setup.",
+        "Ask an organization admin to complete payment setup.",
       );
       expect(screen.queryByTestId("first-run-card")).not.toBeInTheDocument();
       expect(model.finish).not.toHaveBeenCalled();
@@ -480,7 +487,7 @@ describe("FirstRunSetup chrome", () => {
     const path = "/org-1/workspaces/PAY/setup?step=card";
     const { rerender } = renderSetup(model, path);
 
-    expect(screen.getByRole("button", { name: "Continue with Pay-as-you-go" })).toBeDisabled();
+    expect(screen.getByTestId("first-run-add-card")).toBeDisabled();
     expect(model.finish).not.toHaveBeenCalled();
 
     permissionsLoading = false;
@@ -492,14 +499,13 @@ describe("FirstRunSetup chrome", () => {
         </MemoryRouter>,
       ),
     );
-    expect(await screen.findByTestId("first-run-card")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue with Pay-as-you-go" })).toBeEnabled();
+    await waitFor(() => expect(openCardSetup).toHaveBeenCalledTimes(1));
     expect(model.finish).not.toHaveBeenCalled();
   });
 
   it("finishes a Starter checkout return after the saved GitHub connection restores", async () => {
     Object.assign(billingState, { enabled: true, planActive: true });
-    billingState.availablePlans = [{ key: "starter", name: "Starter", subscriptionRequired: true }];
+    billingState.availablePlans = [{ key: "pay_as_you_go", name: "Pay-as-you-go" }];
     const path = "/org-1/workspaces/PAY/setup?step=card&plan=starter&card_setup=1&subscribed=1";
     const previousUrl = window.location.href;
     window.history.replaceState({}, "", path);
@@ -517,6 +523,7 @@ describe("FirstRunSetup chrome", () => {
         ),
       );
       await waitFor(() => expect(model.finish).toHaveBeenCalledTimes(1));
+      expect(resumeOnboardingPlan).toHaveBeenCalledWith("org-1", "starter", expect.any(String), true);
       expect(activateOnboardingPlan).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, "", previousUrl);
@@ -537,15 +544,14 @@ describe("FirstRunSetup chrome", () => {
   });
 
   it.each([{ availablePlans: undefined }, { availablePlans: [] }, { availablePlans: [{ key: "free", name: "Free" }] }])(
-    "returns unpaid agent setup to billing when starter plans are missing (%j)",
+    "returns unpaid agent setup to billing when Pay-as-you-go is unavailable (%j)",
     async ({ availablePlans }) => {
       Object.assign(billingState, { enabled: true, availablePlans });
       const model = hostedVcsModel();
       renderSetup(model, "/org-1/workspaces/PAY/setup?step=agent");
 
       expect(await screen.findByTestId("first-run-card")).toBeInTheDocument();
-      expect(screen.getByRole("alert")).toHaveTextContent("No starter plans are available");
-      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+      expect(screen.getByRole("alert")).toHaveTextContent("Pay-as-you-go is unavailable");
       expect(model.finish).not.toHaveBeenCalled();
       await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
       expect(refetchBilling).toHaveBeenCalledTimes(1);
@@ -554,7 +560,7 @@ describe("FirstRunSetup chrome", () => {
 
   it.each([false, true])("routes a restored billing URL through model access (own key: %s)", async (byok) => {
     Object.assign(billingState, { enabled: true, planActive: true });
-    const model = hostedVcsModel({ bringYourOwnKey: byok });
+    const model = hostedVcsModel({ agentProviders: byok ? ["claude"] : [] });
     renderSetup(model, "/org-1/workspaces/PAY/setup?step=billing&plan=team&subscribed=1&checkout_id=old");
     expect(screen.queryByTestId("first-run-card")).not.toBeInTheDocument();
     expect(screen.getByTestId("first-run-complete")).toBeInTheDocument();

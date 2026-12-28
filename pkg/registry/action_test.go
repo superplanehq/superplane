@@ -42,6 +42,47 @@ func (p *panickingAction) HandleWebhook(ctx core.WebhookRequestContext) (int, *c
 }
 func (p *panickingAction) Cancel(ctx core.ExecutionContext) error { panic("cancel panic") }
 func (p *panickingAction) Cleanup(ctx core.SetupContext) error    { panic("cleanup panic") }
+func (p *panickingAction) Call(ctx core.ActionCallContext) (any, error) {
+	panic("call panic")
+}
+func (p *panickingAction) CallDefinition() core.ActionCallDefinition {
+	return core.ActionCallDefinition{OutputSchema: core.ObjectCallSchema("", map[string]any{})}
+}
+
+type runnerActionIntegration struct{ core.Integration }
+
+func (runnerActionIntegration) RunnerActions() []core.CallableIntegrationAction {
+	return []core.CallableIntegrationAction{&panickingAction{name: "unitapp.runner"}}
+}
+
+func TestRegistryCallableActionOptInAndPanicRecovery(t *testing.T) {
+	r := &Registry{Integrations: map[string]core.Integration{
+		"unitapp": NewPanicableIntegration(runnerActionIntegration{impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+			Actions: []core.Action{
+				&panickingAction{name: "unitapp.call"},
+				impl.NewDummyAction(impl.DummyActionOptions{Name: "unitapp.async"}),
+			},
+		})}),
+	}}
+	catalog, err := r.CallableActions()
+	require.NoError(t, err)
+	require.Len(t, catalog, 2)
+	require.Equal(t, "unitapp.call", catalog[0].Name)
+	require.Equal(t, "unitapp_runner", catalog[1].ToolName)
+	for _, call := range catalog {
+		callable, err := r.GetCallableAction(call.Name)
+		require.NoError(t, err)
+		_, err = callable.Call(core.ActionCallContext{})
+		require.ErrorContains(t, err, "call panic")
+	}
+	_, err = r.GetAction("unitapp.runner")
+	require.Error(t, err, "runner-only actions must not be accessible as canvas actions")
+	for _, name := range []string{"unitapp.async", "missing"} {
+		callable, err := r.GetCallableAction(name)
+		require.Error(t, err, name)
+		require.Nil(t, callable, name)
+	}
+}
 
 func TestPanicableAction_Setup_CatchesPanic(t *testing.T) {
 	action := &panickingAction{name: "panicking-action"}

@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const { createClient } = require("./superplane_mcp/client");
 const registry = require("./superplane_mcp/registry");
+const integrations = require("./superplane_mcp/modules/integrations");
 
 const labelFlags = ["name", "title", "key"];
 const labelAlias = { name: "title" };
@@ -36,21 +37,57 @@ const COMMANDS = [
   {
     words: ["task", "list"],
     usage: "superplane task list [--state STATE] [--limit N]",
-    flags: ["state", "limit"],
-    repeat: ["state"],
+    labelGrant: "list_task_labels",
+    flags: ["state", "label", "limit"],
+    repeat: ["state", "label"],
+    alias: { label: "labels" },
     tool: "list_tasks",
   },
   {
+    words: ["task", "label", "list"],
+    requiresGrant: true,
+    usage: "superplane task label list [--search TEXT] [--limit N] [--offset N]",
+    flags: ["search", "limit", "offset"],
+    tool: "list_task_labels",
+  },
+  {
+    words: ["task", "label", "update"],
+    requiresGrant: true,
+    usage: "superplane task label update [--task TASK] [--add NAME] [--remove NAME]",
+    flags: ["task", "add", "remove"],
+    repeat: ["add", "remove"],
+    tool: "update_task_labels",
+  },
+  {
+    words: ["task", "get"],
+    usage: "superplane task get (--task TASK | --pull-request URL | --number N [--repository OWNER/NAME] | --commit SHA | --origin URL)",
+    flags: ["task", "pull-request", "number", "repository", "commit", "origin"],
+    alias: { "pull-request": "pull_request" },
+    tool: "get_task",
+  },
+  {
     words: ["task", "create"],
-    usage: "superplane task create --title TITLE [--description TEXT]",
-    flags: ["title", "description"],
+    usage: "superplane task create --title TITLE [--description TEXT] [--origin URL]",
+    labelGrant: "update_task_labels",
+    flags: ["title", "description", "origin", "label"],
+    repeat: ["label"],
+    alias: { label: "labels" },
     required: ["title"],
     tool: "create_task",
   },
   {
+    words: ["task", "import-pull-request"],
+    usage: "superplane task import-pull-request --pull-request URL --line LINE_ID [--owner-from-pr]",
+    flags: ["pull-request", "line", "owner-from-pr"],
+    boolean: ["owner-from-pr"],
+    alias: { "pull-request": "pull_request_url", line: "line_id", "owner-from-pr": "owner_from_pr" },
+    required: ["pull_request_url", "line_id"],
+    tool: "import_pull_request",
+  },
+  {
     words: ["task", "close"],
-    usage: "superplane task close [--result completed|rejected|failed]",
-    flags: ["result"],
+    usage: "superplane task close [--task KEY] [--result completed|rejected|failed|archived]",
+    flags: ["task", "result"],
     tool: "close_task",
   },
   {
@@ -170,15 +207,72 @@ const COMMANDS = [
     tool: "list_pull_requests",
   },
   {
+    words: ["task", "pr", "review-candidates"],
+    usage: "superplane task pr review-candidates [--pull-request-id ID]",
+    flags: ["pull-request-id"],
+    alias: { "pull-request-id": "pull_request_id" },
+    tool: "list_pull_request_review_candidates",
+  },
+  {
+    words: ["task", "pr", "ensure-reviewers"],
+    usage: "superplane task pr ensure-reviewers --reviewers-file PATH [--expected-head-sha SHA] [--pull-request-id ID]",
+    flags: ["reviewers-file", "expected-head-sha", "pull-request-id"],
+    alias: { "reviewers-file": "reviewersFile", "expected-head-sha": "expected_head_sha", "pull-request-id": "pull_request_id" },
+    required: ["reviewersFile"],
+    prepare: ({ reviewersFile, ...input }) => ({ ...input, reviewers: readJSON(reviewersFile) }),
+    tool: "ensure_pull_request_reviewers",
+  },
+  {
+    words: ["task", "pr", "comment"],
+    usage: "superplane task pr comment --body-file PATH [--pull-request-id ID]",
+    flags: ["body-file", "pull-request-id"],
+    alias: { "body-file": "bodyFile", "pull-request-id": "pull_request_id" },
+    required: ["bodyFile"],
+    prepare: pullRequestInput,
+    tool: "add_pull_request_comment",
+  },
+  {
+    words: ["task", "pr", "close"],
+    usage: "superplane task pr close [--pull-request-id ID]",
+    flags: ["pull-request-id"],
+    alias: { "pull-request-id": "pull_request_id" },
+    tool: "close_pull_request",
+  },
+  {
+    words: ["task", "pr", "merge"],
+    usage: "superplane task pr merge --method merge|squash|rebase --expected-head-sha SHA [--pull-request-id ID]",
+    flags: ["method", "expected-head-sha", "pull-request-id"],
+    alias: { "expected-head-sha": "expected_head_sha", "pull-request-id": "pull_request_id" },
+    required: ["method", "expected_head_sha"],
+    tool: "merge_pull_request",
+  },
+  {
     words: ["task", "move"],
-    usage: "superplane task move --column COLUMN",
-    flags: ["column"],
-    required: ["column"],
+    usage: "superplane task move [--task TASK] (--stage STAGE | --next | --previous)",
+    flags: ["task", "stage", "column", "next", "previous"],
+    boolean: ["next", "previous"],
+    alias: { column: "stage" },
+    tool: "move_task",
+  },
+  {
+    words: ["task", "attach"],
+    usage: "superplane task attach --task TASK",
+    flags: ["task"],
+    required: ["task"],
+    tool: "attach_task",
   },
 ];
 
-function usage() {
-  return ["usage:", ...COMMANDS.map((command) => `  ${command.usage}`)].join("\n");
+function usage(grants = []) {
+  const commands = COMMANDS.filter((command) => !command.requiresGrant || grants.includes(command.tool));
+  return ["usage:", ...commands.map((command) => {
+    const labelFlag = grants.includes(command.labelGrant) ? " [--label NAME]" : "";
+    return `  ${command.usage}${labelFlag}`;
+  }),
+    "  superplane integrations list",
+    "  superplane integrations describe PROVIDER.METHOD",
+    "  superplane integrations call PROVIDER.METHOD [--json JSON | --file PATH|-]",
+  ].join("\n");
 }
 
 function findCommand(args) {
@@ -302,12 +396,40 @@ async function callTool(name, input, env, fetchImpl) {
   return tool.handler(input, client);
 }
 
+async function integrationCommand(argv, client) {
+  const [group, operation, name, ...flags] = argv;
+  if (group !== "integrations" || !["list", "describe", "call"].includes(operation)) throw new Error(usage());
+  if (operation === "list" && name !== undefined) throw new Error(usage());
+  if (operation !== "list" && !name) throw new Error(usage());
+  if (operation === "describe" && flags.length) throw new Error(usage());
+  let input = {};
+  if (operation === "call" && flags.length) {
+    if (flags.length !== 2 || !["--json", "--file"].includes(flags[0])) throw new Error(usage());
+    input = flags[0] === "--json" ? JSON.parse(flags[1]) : readJSON(flags[1] === "-" ? 0 : flags[1]);
+  }
+  const actions = await integrations.available(client);
+  if (operation === "list") return actions.map(({ name, description, readOnly }) => ({ name, description, readOnly }));
+  const action = actions.find((action) => action.name === name);
+  if (!action) throw new Error(`Action is unavailable for this run: ${name}`);
+  if (operation === "describe") return action;
+  return integrations.call(action, input, client);
+}
+
 async function main(argv, env = process.env, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr) {
-  if (Array.isArray(argv) && argv[0] === "task" && ["help", "--help", "-h"].includes(argv[1])) {
-    stdout.write(`${usage()}\n`);
+  if (Array.isArray(argv) && ["task", "integrations"].includes(argv[0]) && ["help", "--help", "-h"].includes(argv[1])) {
+    const grants = await createClient(env, fetchImpl, { request: 2000 })
+      .request("GET", "/api/v1/runner/tools")
+      .then((result) => Array.isArray(result.tools) ? result.tools : [])
+      .catch(() => []);
+    stdout.write(`${usage(grants)}\n`);
     return 0;
   }
   try {
+    if (argv?.[0] === "integrations") {
+      const result = await integrationCommand(argv, createClient(env, fetchImpl));
+      stdout.write(`${JSON.stringify(result)}\n`);
+      return 0;
+    }
     const { command, input } = parseCommand(argv, env);
     if (!command.tool) {
       throw new Error(`superplane ${command.words.join(" ")} is not available yet`);

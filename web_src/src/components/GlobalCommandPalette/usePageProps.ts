@@ -1,5 +1,6 @@
 import { useConnectedIntegrations } from "@/hooks/useIntegrations";
 import { useAPIKeys } from "@/hooks/useApiKeys";
+import { submitSignOut } from "@/lib/signOut";
 import { appPath } from "@/lib/appPaths";
 import { Key, Palette, Plug } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -79,7 +80,7 @@ export function useCommandPalettePageProps(model: CommandPaletteModel): CommandP
     },
     onSignOut: () => {
       closePalette();
-      window.location.href = "/logout";
+      submitSignOut();
     },
     onConnectIntegration: () => {
       goTo(`/${organizationId}/settings/integrations`);

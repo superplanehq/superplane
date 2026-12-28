@@ -1,0 +1,2 @@
+CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx
+    ON factory_configuration_webhook_deliveries (created_at);

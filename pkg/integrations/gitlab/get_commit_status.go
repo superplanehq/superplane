@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -128,31 +127,27 @@ func (c *GetCommitStatus) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetCommitStatus) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, CommitPayloadType, c.perform)
+}
+
+func (c *GetCommitStatus) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetCommitStatusConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	ref := strings.TrimSpace(config.Ref)
 	if ref == "" {
-		return errors.New("ref is required")
+		return nil, invalidGitLabInput("ref is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	commit, err := client.GetCommit(context.Background(), config.Project, ref)
-	if err != nil {
-		return fmt.Errorf("failed to get commit status: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		CommitPayloadType,
-		[]any{commit},
-	)
+	commit, err := client.GetCommit(ctx.Context, config.Project, ref)
+	return describeGitLabResult(commit, err, "get commit status")
 }
 
 func (c *GetCommitStatus) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

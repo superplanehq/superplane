@@ -108,6 +108,32 @@ type Edge struct {
 	Channel  string `json:"channel"`
 }
 
+// CanvasTriggerReachesAgentRunner reports whether a trigger has an execution
+// path to an agent runner.
+func CanvasTriggerReachesAgentRunner(nodes []Node, edges []Edge, triggerID string) bool {
+	visited := map[string]bool{}
+	pending := []string{triggerID}
+	for len(pending) > 0 {
+		id := pending[0]
+		pending = pending[1:]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		for _, node := range nodes {
+			if node.ID == id && IsAgentRunnerComponent(node.ComponentName()) {
+				return true
+			}
+		}
+		for _, edge := range edges {
+			if edge.SourceID == id {
+				pending = append(pending, edge.TargetID)
+			}
+		}
+	}
+	return false
+}
+
 type CanvasNode struct {
 	WorkflowID    uuid.UUID `gorm:"primaryKey"`
 	NodeID        string    `gorm:"primaryKey"`

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { factoriesImportFactoryPullRequest, factoriesSearchFactoryPullRequestImportItems } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { useCodexActionGuard } from "@/pages/factories/codex/codexActionContext";
+import { useSubscriptionActionGuard } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { factoryQueryKeys } from "./useFactoryData";
 import { applyWorkOrderToListCaches } from "./workOrderListCache";
 
@@ -34,7 +34,7 @@ export function useSearchFactoryPullRequestImports(
 
 export function useImportFactoryPullRequest(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guard = useCodexActionGuard(organizationId, factoryId);
+  const guard = useSubscriptionActionGuard(organizationId, factoryId);
   return useMutation({
     mutationFn: (input: { lineId: string; pullRequestUrl: string }) =>
       guard(async () => {

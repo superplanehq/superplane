@@ -1,6 +1,21 @@
 #!/bin/bash
 set -euxo pipefail
 
+{{if .CloudLogging -}}
+configure_logging() {
+  install -d -m 0755 /etc/systemd/system/superplane-runner.service.d || return 1
+  cat > /etc/systemd/system/superplane-runner.service.d/20-logging.conf <<'RUNNER_LOGGING' || return 1
+[Service]
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=superplane-runner
+RUNNER_LOGGING
+}
+if ! configure_logging; then
+  logger -p daemon.err -t superplane-logging 'Azure Monitor log setup failed; runner installation will continue'
+fi
+
+{{end -}}
 bundle_dir=$(mktemp -d)
 trap 'rm -rf "$bundle_dir"' EXIT
 

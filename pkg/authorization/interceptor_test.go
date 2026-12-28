@@ -322,22 +322,28 @@ func TestSchedulePreviewRequiresScheduledIntakeFeature(t *testing.T) {
 	assert.Equal(t, []string{features.FeatureFactories, features.FeatureFactoryScheduledIntake}, rule.RequiredExperimentalFeatures)
 }
 
-func TestMergeRoutesRequirePullRequestMergeFeature(t *testing.T) {
+func TestMergeabilityRouteRequiresPullRequestStatusFeature(t *testing.T) {
 	rules := DefaultAuthorizationRules()
-	required := []string{features.FeatureFactories, features.FeatureFactoryPullRequestMerge}
-	routes := []HTTPRoute{
-		{Method: http.MethodGet, Pattern: "/api/v1/factories/{factory_id}/prs/{pr_id}/mergeability"},
-		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/prs/{pr_id}/merge"},
-	}
-	for _, route := range routes {
-		rule, ok := rules[route]
-		require.True(t, ok, route.String())
-		assert.Equal(t, required, rule.RequiredExperimentalFeatures)
-		if route.Method == http.MethodGet {
-			assert.Equal(t, "read", rule.Action)
-			continue
-		}
-		assert.Equal(t, "update", rule.Action)
+	rule, ok := rules[HTTPRoute{Method: http.MethodGet, Pattern: "/api/v1/factories/{factory_id}/prs/{pr_id}/mergeability"}]
+	require.True(t, ok)
+	assert.Equal(t, "work_orders", rule.Resource)
+	assert.Equal(t, "read", rule.Action)
+	assert.Equal(t, []string{features.FeatureFactories, features.FeatureFactoryPullRequestMerge}, rule.RequiredExperimentalFeatures)
+	_, exists := rules[HTTPRoute{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/prs/{pr_id}/merge"}]
+	assert.False(t, exists)
+}
+
+func TestFactoryStageRunRoutesRequireCanvasRead(t *testing.T) {
+	rules := DefaultAuthorizationRules()
+	for _, pattern := range []string{
+		"/api/v1/factories/{factory_id}/stage-runs",
+		"/api/v1/factories/{factory_id}/stage-runs/summary",
+		"/api/v1/factories/{factory_id}/stage-runs/{run_id}",
+	} {
+		rule, ok := rules[HTTPRoute{Method: http.MethodGet, Pattern: pattern}]
+		require.True(t, ok, pattern)
+		assert.Equal(t, "canvases", rule.Resource, pattern)
+		assert.Equal(t, "read", rule.Action, pattern)
 	}
 }
 
@@ -626,29 +632,33 @@ func (c actionPermissionChecker) CheckOrganizationPermission(_ context.Context, 
 func TestPullRequestImportAuthorization(t *testing.T) {
 	org, err := models.CreateOrganization("pr-import-"+uuid.NewString(), "")
 	require.NoError(t, err)
+	// Disabled cache entries fall back to the stored feature setting.
+	require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories))
 	orgID := org.ID.String()
 	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	for _, scenario := range []struct {
-		name, method, path string
-		permissions        actionPermissionChecker
-		scopes             []string
-		enabled, allowed   bool
+		name, method, path        string
+		permissions               actionPermissionChecker
+		scopes                    []string
+		factoriesEnabled, allowed bool
 	}{
-		{"search needs task read", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, nil, true, true},
+		{"search allows task read without import flag", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, nil, true, true},
 		{"search denies create only", "GET", "/candidates", actionPermissionChecker{"work_orders:create": true}, nil, true, false},
-		{"import needs create and update", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, nil, true, true},
+		{"import allows create and update without import flag", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, nil, true, true},
 		{"import denies create only", "POST", "", actionPermissionChecker{"work_orders:create": true}, nil, true, false},
 		{"import denies update only", "POST", "", actionPermissionChecker{"work_orders:update": true}, nil, true, false},
+		{"scoped search token needs read", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, []string{"work_orders:create"}, true, false},
+		{"scoped search token allows read", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, []string{"work_orders:read"}, true, true},
+		{"scoped token needs create", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, []string{"work_orders:update"}, true, false},
 		{"scoped token needs update", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, []string{"work_orders:create"}, true, false},
 		{"scoped token allows both", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, []string{"work_orders:create", "work_orders:update"}, true, true},
-		{"flag off denies search", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, nil, false, false},
-		{"flag off denies import", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, nil, false, false},
+		{"factories off denies search", "GET", "/candidates", actionPermissionChecker{"work_orders:read": true}, nil, false, false},
+		{"factories off denies import", "POST", "", actionPermissionChecker{"work_orders:create": true, "work_orders:update": true}, nil, false, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			clearOrganizationPermissionCacheForTest()
-			SetOrgExperimentalFeatureCache(uuid.MustParse(orgID), features.FeatureFactories, true)
-			SetOrgExperimentalFeatureCache(uuid.MustParse(orgID), features.FeatureFactoryPullRequestImport, scenario.enabled)
+			SetOrgExperimentalFeatureCache(uuid.MustParse(orgID), features.FeatureFactories, scenario.factoriesEnabled)
 			headers := map[string]string{"x-user-id": "22222222-2222-4222-8222-222222222222", "x-organization-id": orgID}
 			if scenario.scopes != nil {
 				headers["x-token-scopes"] = marshalScopes(t, scenario.scopes)

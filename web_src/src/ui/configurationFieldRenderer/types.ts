@@ -12,6 +12,7 @@ export interface FieldRendererProps {
   onChange: (value: unknown) => void;
   onValuesChange?: (patch: Record<string, unknown>) => void;
   allValues?: Record<string, unknown>;
+  integrationName?: string;
   integrationId?: string;
   organizationId?: string;
   factoryId?: string;

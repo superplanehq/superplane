@@ -33,9 +33,11 @@ describe("MCP_CATALOG", () => {
       "vercel",
       "render",
       "railway",
+      "bronto",
       "sentry",
       "datadog",
       "grafana",
+      "logbrew",
       "cloudflare",
       "stripe",
       "supabase",
@@ -241,11 +243,12 @@ describe("filterMCPCatalog", () => {
     expect(filterMCPCatalog(MCP_CATALOG, "linear").map((entry) => entry.id)).toEqual(["linear"]);
     expect(filterMCPCatalog(MCP_CATALOG, "sema").map((entry) => entry.id)).toEqual(["semaphore"]);
     expect(filterMCPCatalog(MCP_CATALOG, "circle").map((entry) => entry.id)).toEqual(["circleci"]);
+    expect(filterMCPCatalog(MCP_CATALOG, "LogBrew").map((entry) => entry.id)).toEqual(["logbrew"]);
     expect(
       filterMCPCatalog(MCP_CATALOG, "observability")
         .map((entry) => entry.id)
         .sort(),
-    ).toEqual(["datadog", "grafana", "sentry"]);
+    ).toEqual(["bronto", "datadog", "grafana", "logbrew", "sentry"]);
   });
 });
 
@@ -286,8 +289,10 @@ describe("groupMCPCatalog", () => {
       "Vercel",
     ]);
     expect(groups.find((group) => group.id === "observability")?.entries.map((entry) => entry.label)).toEqual([
+      "Bronto",
       "Datadog",
       "Grafana",
+      "LogBrew",
       "Sentry",
     ]);
     expect(groups.find((group) => group.id === "infrastructure")?.entries.map((entry) => entry.label)).toEqual([

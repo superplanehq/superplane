@@ -153,6 +153,10 @@ export function isFactoryOnboardingComplete(factory: FactoriesFactory | null | u
   return Boolean(factory?.onboarding?.completedAt);
 }
 
+export function needsFactoryWebOnboarding(factory: FactoriesFactory | null | undefined): boolean {
+  return !factory?.awaitingFirstApply && !isFactoryOnboardingComplete(factory);
+}
+
 export function isWizardStepId(value: string | null | undefined): value is WizardStepId {
   return WIZARD_STEPS.some((step) => step.id === value);
 }

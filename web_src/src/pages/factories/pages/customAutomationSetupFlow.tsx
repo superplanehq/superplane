@@ -1,21 +1,22 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
+import { Code, GripVertical, MessageSquareText, Plus, Terminal, Trash2, Zap } from "lucide-react";
 import type { MouseEvent, MutableRefObject, ReactNode } from "react";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
 import {
-  customAutomationColumnLabel,
+  customAutomationTriggerContexts,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
 } from "../lib/customAutomation";
 import { mergeCheckPromptBody } from "./mergeConfidenceSteps";
 import type { PlanningReviewStep, PlanningReviewStepKind } from "./planningReviewMockup";
+import { useCustomAutomationStageLabel } from "./useCustomAutomationStageLabel";
 
 export function AutomationFlow({
   columnKey = "verify",
   asCode = false,
   triggers,
-  runsOnTask,
   steps,
   selectedStep,
   onSelectTrigger,
@@ -28,7 +29,6 @@ export function AutomationFlow({
   columnKey?: CustomAutomationColumn;
   asCode?: boolean;
   triggers: CustomAutomationTrigger[];
-  runsOnTask: boolean;
   steps: PlanningReviewStep[];
   selectedStep: number | null;
   onSelectTrigger: () => void;
@@ -38,15 +38,18 @@ export function AutomationFlow({
   onRemoveStep: (index: number) => void;
   onAddStep: () => void;
 }) {
+  const stageLabel = useCustomAutomationStageLabel(columnKey);
   return (
     <aside className="relative min-h-0 w-[42%] shrink-0 overflow-y-auto border-r border-border bg-muted/20">
       <div className="absolute inset-0 bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] [background-size:18px_18px] opacity-50" />
       <div className="relative mx-auto flex w-full max-w-lg flex-col items-center px-8 py-10">
         <FlowCard selected={selectedStep === null} onClick={onSelectTrigger}>
           <FlowBadge kind="trigger" />
-          <p className="mt-3 text-sm font-semibold text-foreground">{sidebarTriggerTitle(triggers, columnKey)}</p>
+          <p className="mt-3 text-sm font-semibold text-foreground">
+            {sidebarTriggerTitle(triggers, columnKey, stageLabel)}
+          </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {sidebarTriggerDescription(triggers, columnKey, runsOnTask)}
+            {sidebarTriggerDescription(triggers, columnKey, stageLabel)}
           </p>
         </FlowCard>
         {steps.map((step, index) => (
@@ -84,24 +87,29 @@ export function AutomationFlow({
           </div>
         ))}
         <FlowConnector />
-        <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
-          <Plus className="size-3.5" aria-hidden />
-          Add step
-        </Button>
+        <FactoryConfigurationReadOnlyFields className="flex">
+          <Button type="button" variant="outline" size="sm" className="gap-1.5 bg-background" onClick={onAddStep}>
+            <Plus className="size-3.5" aria-hidden />
+            Add step
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
     </aside>
   );
 }
 
 export function FlowBadge({ kind }: { kind: PlanningReviewStepKind | "trigger" }) {
-  const Icon = kind === "trigger" ? Zap : kind === "prompt" ? MessageSquareText : Terminal;
-  const label = kind === "trigger" ? "Trigger" : kind === "prompt" ? "Prompt" : "Bash";
+  const Icon =
+    kind === "trigger" ? Zap : kind === "prompt" ? MessageSquareText : kind === "javascript" ? Code : Terminal;
+  const label =
+    kind === "trigger" ? "Trigger" : kind === "prompt" ? "Prompt" : kind === "javascript" ? "JavaScript" : "Bash";
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
         kind === "trigger" && "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
         kind === "prompt" && "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-400",
+        kind === "javascript" && "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
         kind === "bash" && "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
       )}
     >
@@ -156,7 +164,7 @@ function StepCardActions({
   onRemove: () => void;
 }) {
   return (
-    <>
+    <FactoryConfigurationReadOnlyFields className="flex items-center">
       {stepCount > 1 ? (
         <Button
           type="button"
@@ -180,31 +188,35 @@ function StepCardActions({
       >
         <Trash2 className="size-3.5" aria-hidden />
       </Button>
-    </>
+    </FactoryConfigurationReadOnlyFields>
   );
 }
 
-function sidebarTriggerTitle(triggers: CustomAutomationTrigger[], columnKey: CustomAutomationColumn): string {
+function sidebarTriggerTitle(
+  triggers: CustomAutomationTrigger[],
+  columnKey: CustomAutomationColumn,
+  stageLabel: string,
+): string {
   const trigger = triggers[0];
   if (!trigger || triggers.length > 1) {
     return "Triggers";
   }
-  return triggerTitle(trigger.mode, columnKey);
+  return triggerTitle(trigger.mode, columnKey, stageLabel);
 }
 
 function sidebarTriggerDescription(
   triggers: CustomAutomationTrigger[],
   columnKey: CustomAutomationColumn,
-  runsOnTask: boolean,
+  stageLabel: string,
 ): string {
   const trigger = triggers[0];
   if (!trigger) {
     return "Add a trigger.";
   }
   if (triggers.length === 1) {
-    return triggerDescription(trigger.mode, columnKey, runsOnTask);
+    return triggerDescription(trigger, columnKey, stageLabel);
   }
-  const titles = triggers.map((item) => triggerTitle(item.mode, columnKey));
+  const titles = triggers.map((item) => triggerTitle(item.mode, columnKey, stageLabel));
   const titlesRepeat = new Set(titles).size !== titles.length;
   return triggers
     .map((item, index) =>
@@ -215,34 +227,45 @@ function sidebarTriggerDescription(
     .join(", ");
 }
 
-function triggerTitle(mode: CustomAutomationTrigger["mode"], columnKey: CustomAutomationColumn): string {
+function triggerTitle(
+  mode: CustomAutomationTrigger["mode"],
+  columnKey: CustomAutomationColumn,
+  stageLabel: string,
+): string {
   if (mode === "scheduled") return "Schedule";
-  if (mode === "leave") return `When a task leaves ${customAutomationColumnLabel(columnKey)}`;
+  if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
+  if (mode === "pr_updated") return "Every pull request commit";
+  if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
-    return columnKey === "verify"
-      ? "Every pull request commit"
-      : `When a task enters ${customAutomationColumnLabel(columnKey)}`;
+    return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
   }
   return "Manual";
 }
 
 function triggerDescription(
-  mode: CustomAutomationTrigger["mode"],
+  trigger: CustomAutomationTrigger,
   columnKey: CustomAutomationColumn,
-  runsOnTask: boolean,
+  stageLabel: string,
 ): string {
+  const { mode } = trigger;
   if (mode === "scheduled") {
     return columnKey === "backlog" ? "Run automation on a schedule." : "Runs on the repository default branch.";
   }
+  if (mode === "webhook") return "Runs when a webhook receives a request.";
+  if (mode === "pr_opened") return "Starts a workspace run when a pull request opens.";
+  if (mode === "pr_updated") return `Runs for new commits when the task is in ${stageLabel}.`;
   if (mode === "leave") {
-    return `Runs when a task leaves ${customAutomationColumnLabel(columnKey)}.`;
+    return `Runs when a task leaves ${stageLabel}.`;
   }
   if (mode === "automatic") {
     return columnKey === "verify"
       ? "Runs for every new pull request commit."
-      : `Runs when a task enters ${customAutomationColumnLabel(columnKey)}.`;
+      : `Runs when a task enters ${stageLabel}.`;
   }
-  return runsOnTask ? "Runs when you start it from a task." : "Runs when you start it from the column.";
+  const contexts = customAutomationTriggerContexts(trigger);
+  if (contexts.length === 2) return "Runs when you start it from a task or the board.";
+  return contexts.includes("task") ? "Runs when you start it from a task." : "Runs when you start it from the board.";
 }
 
 function FlowConnector() {

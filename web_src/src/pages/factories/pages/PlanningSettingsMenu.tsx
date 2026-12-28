@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 import { MoreHorizontal, Pause, Play } from "lucide-react";
 
@@ -21,18 +22,20 @@ export function PlanningSettingsMenu({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-6"
-          disabled={disabled}
-          aria-label={`${title} menu`}
-          data-testid={`${testId}-menu`}
-        >
-          <MoreHorizontal className="size-4" aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
+      <FactoryConfigurationReadOnlyTooltip>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6"
+            disabled={disabled}
+            aria-label={`${title} menu`}
+            data-testid={`${testId}-menu`}
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </FactoryConfigurationReadOnlyTooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem
           disabled={disabled}

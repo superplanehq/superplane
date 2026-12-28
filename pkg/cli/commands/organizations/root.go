@@ -1,11 +1,13 @@
 package organizations
 
 import (
+	"context"
+
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
-func NewCommand(options core.BindOptions) *cobra.Command {
+func NewCommand(options core.BindOptions, listOrganizations func(context.Context) ([]ListItem, error)) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "organizations",
 		Short:   "Manage organizations",
@@ -18,6 +20,15 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	core.Bind(getCmd, &getCommand{}, options)
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List organizations available to the current credential",
+		Args:  cobra.NoArgs,
+	}
+	listOptions := options
+	listOptions.NewAPIClient = nil
+	core.Bind(listCmd, &listCommand{list: listOrganizations}, listOptions)
 
 	var updateName string
 	var updateDescription string
@@ -33,8 +44,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 		description: &updateDescription,
 	}, options)
 
-	root.AddCommand(getCmd)
-	root.AddCommand(updateCmd)
+	root.AddCommand(getCmd, listCmd, updateCmd)
 
 	return root
 }

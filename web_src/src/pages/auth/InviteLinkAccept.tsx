@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
 import { useAccount } from "@/contexts/useAccount";
 import { Button } from "@/components/ui/button";
+import { submitSignOut } from "@/lib/signOut";
 import { getApiErrorMessage, getResponseErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
@@ -103,8 +104,8 @@ export default function InviteLinkAccept() {
             <AlertDescription>
               <p>{errorMessage || "Ask an organization admin for a new invitation."}</p>
               {canSignOut && (
-                <Button asChild variant="outline" className="mt-4">
-                  <a href={`/logout?redirect=${encodeURIComponent(pathname)}`}>Sign out</a>
+                <Button type="button" variant="outline" className="mt-4" onClick={() => submitSignOut(pathname)}>
+                  Log out
                 </Button>
               )}
             </AlertDescription>
@@ -170,7 +171,7 @@ async function invitationRejection(response: Response): Promise<{ message: strin
       const invitedEmail = isRecord(info.metadata) ? info.metadata.invited_email : undefined;
       if (typeof invitedEmail === "string" && invitedEmail) {
         return {
-          message: `This invitation is for ${invitedEmail}. Sign out, then sign in with the invited email address.`,
+          message: `This invitation is for ${invitedEmail}. Log out, then log in with the invited email address.`,
           canSignOut: true,
         };
       }

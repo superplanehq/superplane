@@ -7,6 +7,7 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/yaml"
 )
 
 func TestPrFeedbackCommentActivityDescriptionExpression(t *testing.T) {
@@ -197,4 +198,58 @@ func evalRootDataExpression(t *testing.T, source string, data map[string]any) an
 	got, err := expr.Run(program, map[string]any{})
 	require.NoError(t, err)
 	return got
+}
+
+func TestReviewFixPromptIsIsolatedFromOtherBots(t *testing.T) {
+	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{FixSuperPlaneReviews: true, AllowedBots: []string{"greptile-apps"}})
+	runner := findSpecNode(t, canvas, prFeedbackReviewRunnerNodeID)
+	prompt := runnerStepPrompt(t, runner, "Address PR feedback")
+	requireValidTemplateExpressions(t, prompt)
+	source := templateExpressionSource(t, prompt)
+	fix := evalRootDataExpression(t, source, map[string]any{"superplane_review_batch": "batch"})
+	require.Contains(t, fix, "review-findings")
+	require.NotContains(t, fix, "Push commits")
+	other := evalRootDataExpression(t, source, map[string]any{})
+	require.NotContains(t, other, "review-findings")
+	require.Contains(t, other, "Read unresolved review threads.")
+}
+
+func TestMentionCanReferenceBotReviewFindings(t *testing.T) {
+	for _, mode := range []struct {
+		name           string
+		addressAllBots bool
+	}{
+		{name: "allowlisted bots"},
+		{name: "all bots", addressAllBots: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{
+				Mention:        prFeedbackDefaultMention,
+				IgnoreBots:     true,
+				AddressAllBots: mode.addressAllBots,
+			})
+			prompt := discussionRunnerPrompt(t, canvas.Nodes())
+			require.Contains(t, prompt, "referenced review bodies")
+			require.Contains(t, prompt, "findings without inline comments")
+			if !mode.addressAllBots {
+				require.Contains(t, prompt, "only when a human explicitly requests")
+			}
+		})
+	}
+}
+
+func TestFeedbackCheckStartsAfterExclusiveAdmission(t *testing.T) {
+	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{PublishCheck: true, FixSuperPlaneReviews: true})
+	for _, flow := range []struct{ activity, runner string }{
+		{prFeedbackActivityNodeID, prFeedbackRunnerNodeID},
+		{prFeedbackReviewActivityNodeID, prFeedbackReviewRunnerNodeID},
+		{prFeedbackReplyActivityNodeID, prFeedbackReplyRunnerNodeID},
+	} {
+		check := findSpecNode(t, canvas, flow.runner+"-check")
+		require.Equal(t, "github.setPullRequestCheckRun", check.Component)
+		require.Equal(t, "SuperPlane / Addressing comments", check.Configuration["context"])
+		require.Equal(t, flow.runner, check.Configuration["followStep"])
+		require.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: flow.activity, TargetID: check.ID, Channel: "default"})
+		require.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: check.ID, TargetID: flow.runner, Channel: "default"})
+	}
 }

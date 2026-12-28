@@ -275,7 +275,7 @@ func (o *FactoryWorkOrder) listTaskRunCounts(tx *gorm.DB) ([]TaskRunCount, error
 }
 
 func (o *FactoryWorkOrder) taskRunQuery(tx *gorm.DB) (string, []any, error) {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil {
 		return "", nil, err
 	}

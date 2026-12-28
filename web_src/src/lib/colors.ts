@@ -79,35 +79,39 @@ function getNodeIconDarkTextClass(color: string, shade: 300 | 400): string | und
   return NODE_ICON_DARK_TEXT_CLASS[`${color}-${shade}`];
 }
 
-const COLOR_TEXT_CLASS = new Map<string, string>([
-  ["slate", "text-slate-600 dark:text-slate-400"],
-  ["gray", "text-gray-500 dark:text-gray-400"],
-  ["zinc", "text-gray-500 dark:text-gray-400"],
-  ["neutral", "text-neutral-600 dark:text-neutral-400"],
-  ["stone", "text-stone-600 dark:text-stone-400"],
-  ["red", "text-red-600 dark:text-red-400"],
-  ["orange", "text-orange-600 dark:text-orange-400"],
-  ["amber", "text-amber-600 dark:text-amber-400"],
-  ["yellow", "text-yellow-600 dark:text-yellow-400"],
-  ["lime", "text-lime-600 dark:text-lime-400"],
-  ["green", "text-green-600 dark:text-green-400"],
-  ["emerald", "text-emerald-600 dark:text-emerald-400"],
-  ["teal", "text-teal-600 dark:text-teal-400"],
-  ["cyan", "text-cyan-600 dark:text-cyan-400"],
-  ["sky", "text-sky-600 dark:text-sky-400"],
-  ["blue", "text-blue-600 dark:text-blue-400"],
-  ["indigo", "text-indigo-600 dark:text-indigo-400"],
-  ["violet", "text-violet-600 dark:text-violet-400"],
-  ["purple", "text-purple-600 dark:text-purple-400"],
-  ["fuchsia", "text-fuchsia-600 dark:text-fuchsia-400"],
-  ["pink", "text-pink-600 dark:text-pink-400"],
-  ["rose", "text-rose-600 dark:text-rose-400"],
-  ["white", "text-white dark:text-white"],
-  ["black", "text-gray-900 dark:text-gray-300"],
-]);
+const TEXT_COLOR_CLASS: Record<string, string> = {
+  slate: "text-slate-600 dark:text-slate-400",
+  gray: "text-gray-500 dark:text-gray-400",
+  zinc: "text-gray-500 dark:text-gray-400",
+  neutral: "text-neutral-600 dark:text-neutral-400",
+  stone: "text-stone-600 dark:text-stone-400",
+  red: "text-red-600 dark:text-red-400",
+  orange: "text-orange-600 dark:text-orange-400",
+  amber: "text-amber-600 dark:text-amber-400",
+  yellow: "text-yellow-600 dark:text-yellow-400",
+  lime: "text-lime-600 dark:text-lime-400",
+  green: "text-green-600 dark:text-green-400",
+  emerald: "text-emerald-600 dark:text-emerald-400",
+  teal: "text-teal-600 dark:text-teal-400",
+  cyan: "text-cyan-600 dark:text-cyan-400",
+  sky: "text-sky-600 dark:text-sky-400",
+  blue: "text-blue-600 dark:text-blue-400",
+  indigo: "text-indigo-600 dark:text-indigo-400",
+  violet: "text-violet-600 dark:text-violet-400",
+  purple: "text-purple-600 dark:text-purple-400",
+  fuchsia: "text-fuchsia-600 dark:text-fuchsia-400",
+  pink: "text-pink-600 dark:text-pink-400",
+  rose: "text-rose-600 dark:text-rose-400",
+  white: "text-white dark:text-white",
+  black: "text-gray-900 dark:text-gray-300",
+};
 
 export const getColorClass = (color?: string): string => {
-  return COLOR_TEXT_CLASS.get(color ?? "") ?? "text-gray-500 dark:text-gray-400";
+  if (color === undefined || !Object.prototype.hasOwnProperty.call(TEXT_COLOR_CLASS, color)) {
+    return "text-gray-500 dark:text-gray-400";
+  }
+
+  return TEXT_COLOR_CLASS[color];
 };
 
 /** Ensures canvas node header icons remain visible in dark mode. */
@@ -135,33 +139,37 @@ export function resolveNodeIconColorClass(iconColor?: string): string {
   return `${trimmed} dark:text-gray-300`;
 }
 
-const COLOR_BACKGROUND_CLASS = new Map<string, string>([
-  ["slate", "bg-slate-100"],
-  ["gray", "bg-gray-100"],
-  ["zinc", "bg-gray-100"],
-  ["neutral", "bg-neutral-100"],
-  ["stone", "bg-stone-100"],
-  ["red", "bg-red-100"],
-  ["orange", "bg-orange-100"],
-  ["amber", "bg-amber-100"],
-  ["yellow", "bg-yellow-100"],
-  ["lime", "bg-lime-100"],
-  ["green", "bg-green-100"],
-  ["emerald", "bg-emerald-100"],
-  ["teal", "bg-teal-100"],
-  ["cyan", "bg-cyan-100"],
-  ["sky", "bg-sky-100"],
-  ["blue", "bg-blue-100"],
-  ["indigo", "bg-indigo-100"],
-  ["violet", "bg-violet-100"],
-  ["purple", "bg-purple-100"],
-  ["fuchsia", "bg-fuchsia-100"],
-  ["pink", "bg-pink-100"],
-  ["rose", "bg-rose-100"],
-  ["white", "bg-white"],
-  ["black", "bg-black"],
-]);
+const BACKGROUND_COLOR_CLASSES: Record<string, string> = {
+  slate: "bg-slate-100",
+  gray: "bg-gray-100",
+  zinc: "bg-gray-100",
+  neutral: "bg-neutral-100",
+  stone: "bg-stone-100",
+  red: "bg-red-100",
+  orange: "bg-orange-100",
+  amber: "bg-amber-100",
+  yellow: "bg-yellow-100",
+  lime: "bg-lime-100",
+  green: "bg-green-100",
+  emerald: "bg-emerald-100",
+  teal: "bg-teal-100",
+  cyan: "bg-cyan-100",
+  sky: "bg-sky-100",
+  blue: "bg-blue-100",
+  indigo: "bg-indigo-100",
+  violet: "bg-violet-100",
+  purple: "bg-purple-100",
+  fuchsia: "bg-fuchsia-100",
+  pink: "bg-pink-100",
+  rose: "bg-rose-100",
+  white: "bg-white",
+  black: "bg-black",
+};
 
 export const getBackgroundColorClass = (color?: string): string => {
-  return COLOR_BACKGROUND_CLASS.get(color ?? "") ?? "bg-gray-100";
+  if (!color || !Object.prototype.hasOwnProperty.call(BACKGROUND_COLOR_CLASSES, color)) {
+    return "bg-gray-100";
+  }
+
+  return BACKGROUND_COLOR_CLASSES[color];
 };

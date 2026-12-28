@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -15,7 +15,7 @@ import {
 import type * as canvasData from "@/hooks/useCanvasData";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import { factoryCodexConnectionKey } from "./onboarding/useFactoryCodexConnection";
 
 vi.mock("@/api-client", () => ({
@@ -38,19 +38,17 @@ vi.mock("@monaco-editor/react", () => {
 import {
   ACME_ONBOARDING_FACTORY,
   ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT,
-  ACME_ONBOARDING_LINE_ID,
   DRAFT_WORK_ORDER,
   GITHUB_ISSUES_INTAKE,
   GITHUB_ISSUES_INTAKE_ID,
   PRIMARY_FACTORY_ROUTE_SEGMENT,
   REFUND_FACTORY,
-  REFUND_LINE_PLAN_ID,
 } from "../__fixtures__/factoryPageResponses";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
 import { REVIEW_CANDIDATE_WORK_ORDERS } from "./onboarding/first-run/reviewCandidates";
 
 function renderLinesBoard(
-  path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+  path = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
   openCreateWorkOrder = vi.fn(),
   factory: FactoriesFactory = REFUND_FACTORY,
 ) {
@@ -77,17 +75,20 @@ const importFactoryIntakeItem = vi.fn();
 const enabledExperimentalFeatures = new Set<string>();
 let codexConnection: FactoriesFactoryCodexConnection;
 
-function renderSubscriptionBoard() {
+function renderSubscriptionBoard(subscriptionProvider = "codex") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const openCreateWorkOrder = vi.fn();
   render(
     <QueryClientProvider client={client}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <LinesBoardSpecHarness
           openCreateWorkOrder={openCreateWorkOrder}
-          factory={{ ...REFUND_FACTORY, onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true } }}
+          factory={{
+            ...REFUND_FACTORY,
+            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider },
+          }}
         />
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </QueryClientProvider>,
   );
   return { client, openCreateWorkOrder };
@@ -102,6 +103,7 @@ vi.mock("./planningSessionClient", () => ({
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (featureId: string) => enabledExperimentalFeatures.has(featureId),
+    organizationReady: true,
     enabledExperimentalFeatures: [...enabledExperimentalFeatures],
     isLoading: false,
   }),
@@ -283,10 +285,7 @@ describe("LinesPage backlog create", () => {
     Element.prototype.scrollIntoView = vi.fn();
     const openCreateWorkOrder = vi.fn();
     const user = userEvent.setup();
-    renderLinesBoard(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
-      openCreateWorkOrder,
-    );
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`, openCreateWorkOrder);
 
     const backlog = screen.getByTestId("lines-backlog-column");
     expect(within(backlog).queryByRole("button", { name: "Add task" })).not.toBeInTheDocument();
@@ -328,6 +327,12 @@ describe("LinesPage backlog create", () => {
     },
   );
 
+  it("offers Claude sign-in when a new task requires a Claude owner", async () => {
+    renderSubscriptionBoard("claude");
+    await userEvent.setup().click(screen.getByTestId("lines-backlog-create"));
+    expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeInTheDocument();
+  });
+
   it("opens the menu directly when the current member has a subscription connected", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({
@@ -355,7 +360,7 @@ describe("LinesPage backlog create", () => {
   it("does not refine a backlog draft from the task popup", async () => {
     useFactoryWorkOrders.mockReturnValue({ data: [DRAFT_WORK_ORDER] });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`, vi.fn(), {
+    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`, vi.fn(), {
       ...REFUND_FACTORY,
       onboarding: { ...REFUND_FACTORY.onboarding, appRepository: "acme/payments" },
     });
@@ -413,14 +418,55 @@ describe("LinesPage backlog create", () => {
   });
 
   it("shows a backlog onboarding card on Acme when the backlog is empty", () => {
-    renderLinesBoard(
-      `/org-1/workspaces/${ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT}/lines/${ACME_ONBOARDING_LINE_ID}`,
-      vi.fn(),
-      ACME_ONBOARDING_FACTORY,
-    );
+    renderLinesBoard(`/org-1/workspaces/${ACME_ONBOARDING_FACTORY_ROUTE_SEGMENT}`, vi.fn(), ACME_ONBOARDING_FACTORY);
 
     expect(screen.getByTestId("backlog-onboarding-card")).toBeInTheDocument();
     expect(screen.queryByTestId("lines-backlog-create-ghost")).not.toBeInTheDocument();
     expect(screen.queryByText("No tasks in the backlog.")).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["done", true, false],
+    ["open", true, false],
+    ["open", false, false],
+    ["open", false, true],
+  ] as const)(
+    "paginates an empty %s lane with cursor recovery=%s and active refresh=%s",
+    async (column, canRetryFromStart, isFetching) => {
+      const retry = { ...idleBoardPage(), canRetryFromStart, hasNextPage: !canRetryFromStart, isFetching };
+      useFactoryBoardWorkOrders.mockReturnValue({
+        workOrders: [],
+        isLoading: false,
+        backlog: idleBoardPage(),
+        open: column === "open" ? retry : idleBoardPage(),
+        done: column === "done" ? retry : idleBoardPage(),
+      });
+      renderLinesBoard(undefined, vi.fn(), {
+        ...REFUND_FACTORY,
+        lines: [
+          {
+            ...REFUND_FACTORY.lines![0],
+            steps: [],
+            stages: [
+              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+              { id: "docs", key: "custom-docs", name: "Update docs", kind: "STAGE_KIND_PHASE" },
+              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+            ],
+          },
+        ],
+      });
+
+      const lane = within(
+        screen.getByTestId(column === "done" ? "lines-done-column" : "lines-custom-stage-custom-docs"),
+      );
+      if (column === "done") fireEvent.scroll(lane.getByTestId("lines-done-column-scroll"));
+      expect(retry.fetchNextPage).not.toHaveBeenCalled();
+      if (isFetching) {
+        expect(lane.queryByRole("button", { name: "Load more tasks" })).not.toBeInTheDocument();
+        return;
+      }
+      await userEvent.click(lane.getByRole("button", { name: "Load more tasks" }));
+      expect(retry.fetchNextPage).toHaveBeenCalledTimes(1);
+    },
+  );
 });

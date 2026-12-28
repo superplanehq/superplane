@@ -31,7 +31,7 @@ func insertAuthCode(t *testing.T, r *support.ResourceRegistry, resource string) 
 		UserID:              r.User,
 		OrganizationID:      r.Organization.ID,
 		FactoryID:           uuid.New(),
-		Scopes:              datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:              datatypes.NewJSONSlice(SupportedScopes),
 		ExpiresAt:           time.Now().Add(time.Minute),
 	})
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func insertRefreshToken(t *testing.T, r *support.ResourceRegistry, resource stri
 		OrganizationID: r.Organization.ID,
 		FactoryID:      uuid.New(),
 		Resource:       resource,
-		Scopes:         datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:         datatypes.NewJSONSlice(SupportedScopes),
 		ExpiresAt:      time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
@@ -248,7 +248,7 @@ func TestResolveClientKeepsCursorCallbackExact(t *testing.T) {
 	require.Nil(t, oauthErr)
 	require.Equal(t, LocalClientID, client.ID)
 
-	registered, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`))
+	registered, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), "192.0.2.1", 0)
 	require.Nil(t, oauthErr)
 	_, oauthErr = ResolveClient(t.Context(), database.Conn(), nil, registered.ID, "http://localhost:52291/callback")
 	require.NotNil(t, oauthErr)
@@ -259,7 +259,7 @@ func TestRegisterClientAllowsCursorRedirects(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 
-	client, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`))
+	client, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), "192.0.2.1", 0)
 	require.Nil(t, oauthErr)
 	require.Contains(t, client.RedirectURIs, "http://localhost:8787/callback")
 	require.Contains(t, client.RedirectURIs, "cursor://anysphere.cursor-mcp/oauth/callback")
@@ -423,7 +423,7 @@ func TestExchangeAndRefreshKeepWorkspaceList(t *testing.T) {
 		CodeChallengeMethod: "S256",
 		Resource:            resource,
 		ResponseType:        "code",
-	}, r.User, r.Organization.ID, []uuid.UUID{second, first})
+	}, r.User, r.Organization.ID, []uuid.UUID{second, first}, []string{scopeRead})
 	require.NoError(t, err)
 
 	var refresh string
@@ -441,10 +441,20 @@ func TestExchangeAndRefreshKeepWorkspaceList(t *testing.T) {
 	values.Set("refresh_token", refresh)
 	values.Set("client_id", LocalClientID)
 	values.Set("resource", resource)
+	values.Set("scope", "work_orders:read work_orders:update")
+	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+		_, _, oauthErr := RefreshTokens(tx, values, resource)
+		require.NotNil(t, oauthErr)
+		require.Equal(t, "invalid_scope", oauthErr.Code)
+		return nil
+	})
+	require.NoError(t, err)
+	values.Del("scope")
 	err = database.Conn().Transaction(func(tx *gorm.DB) error {
 		issue, _, oauthErr := RefreshTokens(tx, values, resource)
 		require.Nil(t, oauthErr)
 		require.Equal(t, ids, issue.FactoryIDs)
+		require.Equal(t, []string{"work_orders:read"}, issue.Scopes)
 		return nil
 	})
 	require.NoError(t, err)
@@ -463,7 +473,7 @@ func TestRefreshOldTokenKeepsOriginalWorkspace(t *testing.T) {
 		OrganizationID: r.Organization.ID,
 		FactoryID:      factoryID,
 		Resource:       resource,
-		Scopes:         datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:         datatypes.NewJSONSlice(SupportedScopes),
 		ExpiresAt:      time.Now().Add(time.Hour),
 	}
 	require.NoError(t, models.CreateMCPOAuthRefreshToken(database.Conn(), token))
@@ -474,13 +484,25 @@ func TestRefreshOldTokenKeepsOriginalWorkspace(t *testing.T) {
 	values.Set("refresh_token", raw)
 	values.Set("client_id", LocalClientID)
 	values.Set("resource", resource)
+	values.Set("scope", "work_orders:read")
+	var rotated string
 	err := database.Conn().Transaction(func(tx *gorm.DB) error {
-		issue, _, oauthErr := RefreshTokens(tx, values, resource)
+		issue, next, oauthErr := RefreshTokens(tx, values, resource)
 		require.Nil(t, oauthErr)
 		require.Equal(t, []uuid.UUID{factoryID}, issue.FactoryIDs)
+		require.Equal(t, []string{"work_orders:read"}, issue.Scopes)
+		rotated = next
 		return nil
 	})
 	require.NoError(t, err)
+	values.Set("refresh_token", rotated)
+	values.Del("scope")
+	require.NoError(t, database.Conn().Transaction(func(tx *gorm.DB) error {
+		issue, _, oauthErr := RefreshTokens(tx, values, resource)
+		require.Nil(t, oauthErr)
+		require.ElementsMatch(t, []string{"work_orders:read", "work_orders:create", "work_orders:update"}, issue.Scopes)
+		return nil
+	}))
 }
 
 func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
@@ -495,7 +517,7 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		OrganizationID: r.Organization.ID,
 		FactoryIDs:     datatypes.NewJSONSlice([]string{first.String(), second.String()}),
 		Resource:       "http://localhost:8000/mcp",
-		Scopes:         datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:         datatypes.NewJSONSlice(SupportedScopes),
 		ExpiresAt:      time.Now().Add(time.Hour),
 	}))
 
@@ -505,6 +527,8 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		FactoryID:  first,
 		FactoryIDs: []uuid.UUID{first},
 		ClientID:   LocalClientID,
+		Resource:   "http://localhost:8000/mcp",
+		Scopes:     []string{scopeRead},
 	}, time.Now())
 	require.False(t, active)
 
@@ -515,6 +539,43 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		OrgID:      r.Organization.ID,
 		FactoryIDs: ids,
 		ClientID:   LocalClientID,
+		Resource:   "http://localhost:8000/mcp",
+		Scopes:     []string{scopeRead},
 	}, time.Now())
 	require.True(t, active)
+}
+
+func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Scope fixture", "", "SCP")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Readable task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	old := *toolClaims(r, factory.ID)
+	old.ClientID = LocalClientID
+	grant, err := tokenIssueFromGrant(old.UserID, old.OrgID, old.WorkspaceIDs(), old.ClientID, old.Resource, old.Scopes)
+	require.NoError(t, err)
+	_, err = storeRefreshToken(db, grant)
+	require.NoError(t, err)
+	require.True(t, AccessGrantIsActive(db, &old, time.Now()))
+	require.NoError(t, models.DeleteMCPOAuthRefreshTokensForWorkspaceSet(db, old.OrgID, old.UserID, old.ClientID, old.WorkspaceIDs()))
+
+	grant.Scopes = []string{"work_orders:read"}
+	_, err = storeRefreshToken(db, grant)
+	require.NoError(t, err)
+	require.False(t, AccessGrantIsActive(db, &old, time.Now()))
+	readOnly := old
+	readOnly.Scopes = grant.Scopes
+	require.True(t, AccessGrantIsActive(db, &readOnly, time.Now()))
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(t.Context(), &readOnly, "get_task", map[string]any{"task": order.ID.String()})
+	require.NoError(t, err)
+	require.Contains(t, result.Content[0]["text"], "Readable task")
+	for _, tool := range []string{"create_task", "hand_off_task"} {
+		_, err = runtime.CallTool(t.Context(), &readOnly, tool, map[string]any{"title": "Write denied"})
+		require.EqualError(t, err, "Not found")
+	}
 }

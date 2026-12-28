@@ -22,8 +22,8 @@ import (
 const (
 	// Fallback when the chart does not set a version and GitHub lookup fails.
 	// Keep these equal to componentReleases in the SuperPlane Helm values.
-	defaultStableRunnerVersion       = "v0.2.1"
-	defaultStableFleetManagerVersion = "v0.1.7"
+	defaultStableRunnerVersion       = "v0.3.0"
+	defaultStableFleetManagerVersion = "v0.2.0"
 	fleetManagerReleaseTagPrefix     = "fleet-manager/"
 	fleetManagerChartRepositoryName  = "superplanehq/fleet-manager-chart"
 	fleetManagerChartRepository      = "oci://ghcr.io/" + fleetManagerChartRepositoryName
@@ -407,11 +407,14 @@ func fetchFleetManagerRegistryToken(ctx context.Context, client *http.Client) (s
 }
 
 func fleetManagerChartPublished(ctx context.Context, client *http.Client, token, version string) (bool, error) {
-	manifestURL := fleetManagerChartRegistryBase + "/v2/" + fleetManagerChartRepositoryName + "/manifests/" + url.PathEscape(strings.TrimPrefix(version, "v"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, manifestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, fleetManagerChartRegistryBase, nil)
 	if err != nil {
 		return false, err
 	}
+	manifestPath := "/v2/" + fleetManagerChartRepositoryName + "/manifests/"
+	tag := strings.TrimPrefix(version, "v")
+	req.URL.Path = manifestPath + tag
+	req.URL.RawPath = manifestPath + url.PathEscape(tag)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json")
 	req.Header.Set("User-Agent", "SuperPlane")

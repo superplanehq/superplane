@@ -8,6 +8,7 @@ import (
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type WebhookConfiguration struct {
@@ -148,6 +149,29 @@ func (h *BitbucketWebhookHandler) Setup(ctx core.WebhookHandlerContext) (any, er
 		return nil, fmt.Errorf("failed to decode webhook configuration: %w", err)
 	}
 
+	var source models.FactoryConfigurationSyncWebhookConfiguration
+	if err := mapstructure.Decode(ctx.Webhook.GetConfiguration(), &source); err != nil {
+		return nil, err
+	}
+	if source.Type == models.WebhookTypeFactoryConfigurationSync {
+		if metadata.AuthType != AuthTypeForgeApp || source.Provider != models.ProviderBitbucket || source.InstallationExternalID != metadata.ForgeInstallationID {
+			return nil, fmt.Errorf("Bitbucket source connection does not match the subscription")
+		}
+		_, slug, ok := strings.Cut(source.Repository, "/")
+		if !ok || slug == "" {
+			return nil, fmt.Errorf("source repository is required")
+		}
+		config = WebhookConfiguration{RepositorySlug: slug, Repositories: []string{source.Repository}, EventTypes: []string{"repo:push"}}
+		hook, err := resolveForgeWebhookRepositories(client, metadata, config)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(strings.Trim(hook.RepositoryUUID, "{}"), source.RepositoryExternalID) {
+			return nil, fmt.Errorf("Bitbucket source repository identity changed")
+		}
+		return hook, nil
+	}
+
 	if config.RepositorySlug == "" {
 		return nil, fmt.Errorf("repository is required")
 	}
@@ -189,6 +213,10 @@ func setupForgeWebhook(client *Client, metadata Metadata, config WebhookConfigur
 		}
 	}
 
+	return resolveForgeWebhookRepositories(client, metadata, config)
+}
+
+func resolveForgeWebhookRepositories(client *Client, metadata Metadata, config WebhookConfiguration) (*BitbucketWebhook, error) {
 	repositories := config.Repositories
 	if len(repositories) == 0 {
 		repositories = []string{metadata.Workspace.Slug + "/" + config.RepositorySlug}

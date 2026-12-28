@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 
-import { ChevronDown, FileText } from "lucide-react";
+import { ChevronRight, FileText } from "lucide-react";
 
 import { Link } from "@/components/Link/link";
 import { Frame, FramePanel } from "@/components/reui/frame";
@@ -9,13 +9,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 
 import { ConfidenceAnalyzingIndicator } from "../../workOrders/ConfidenceMeter";
-import { CheckStatusIcon } from "../../workOrders/CheckStatusIcon";
 import { ReadinessDot } from "../../workOrders/ReadinessMark";
 import { workOrderCheckStatus, type WorkOrderCheckPresentation } from "../../lib/workOrderChecks";
 import { ScoreEvidenceRow, type ScoreEvidenceDetails, type ScoreEvidenceValue } from "../../workOrders/ScoreEvidence";
 import { CREATE_WITH_AGENT_COPY } from "../createWithAgentCopy";
 import type { PlanChipStatus } from "./planChipStatus";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
+import { CheckLevelIcon } from "./redesign/CheckLevelIcon";
+import { STAGE_PLAN_CARD, STAGE_SCORE_TONE } from "./redesign/stageChatStyle";
 
 export type ComposerScore = ScoreEvidenceValue;
 
@@ -56,17 +57,22 @@ export function PlanningReview({
 }) {
   const analyzing = isAnalyzing && !creditVerdict;
   const metrics = reviewMetrics?.length ? reviewMetrics : undefined;
-  const checks = useConfidenceChecks({ confidence, metrics, showConfidence, analyzing, questionsPending });
+  const checks = useConfidenceChecks({
+    confidence,
+    metrics,
+    showConfidence,
+    analyzing,
+  });
   return (
     <Frame
       dense
-      className="relative my-3 w-full min-w-0"
+      className={cn("relative my-3 w-full min-w-0", STAGE_PLAN_CARD)}
       role="region"
       aria-label={canTogglePlan ? "Plan" : "Planning assessment"}
       data-testid="split-run-intent-status-card"
     >
       <FramePanel fit className="overflow-hidden p-0" data-testid="split-run-intent-plan-updated">
-        <div className="px-3.5 py-2.5" data-testid="split-run-intent-composer-chips">
+        <div className="px-3.5 py-3" data-testid="split-run-intent-composer-chips">
           <PlanningReviewHeading
             open={open}
             title={title}
@@ -84,8 +90,9 @@ export function PlanningReview({
             showConfidence={showConfidence}
             isAnalyzing={analyzing}
             confidenceDetails={checks}
+            bandTone={STAGE_SCORE_TONE}
             testIds={SCORE_TEST_IDS}
-            className={cn(canTogglePlan && "pl-6")}
+            className="-ml-1.5 mt-1"
           />
         </div>
         {checks?.open && metrics ? <ReviewMetricsSection id={checks.controlsId} metrics={metrics} /> : null}
@@ -135,22 +142,17 @@ function useConfidenceChecks({
   metrics,
   showConfidence,
   analyzing,
-  questionsPending,
 }: {
   confidence?: ComposerScore;
   metrics?: WorkOrderCheckPresentation[];
   showConfidence: boolean;
   analyzing: boolean;
-  questionsPending: boolean;
 }): ScoreEvidenceDetails | undefined {
   const controlsId = useId();
   const maxScore = confidence?.maxScore ?? 3;
   const scoreKey = `${confidence?.score}/${maxScore}:${metrics?.map((metric) => `${metric.key ?? metric.id}:${metric.score}`).join("|")}`;
   const [userChoice, setUserChoice] = useState<{ scoreKey: string; open: boolean }>();
-  const open =
-    userChoice?.scoreKey === scoreKey
-      ? userChoice.open
-      : !questionsPending && (confidence?.score ?? maxScore) < maxScore;
+  const open = userChoice?.scoreKey === scoreKey && userChoice.open;
   if (!metrics || !showConfidence || analyzing || confidence?.score == null) {
     return undefined;
   }
@@ -165,7 +167,7 @@ function ReviewMetricsSection({ id, metrics }: { id: string; metrics: WorkOrderC
       id={id}
       aria-label="Confidence checks"
       data-testid="split-run-intent-review-metrics"
-      className="border-t border-border/70 bg-muted/20 px-4"
+      className="border-t border-border/70 px-3.5 dark:border-[#2C3032]"
     >
       {attentionSummary ? (
         <p className="border-b border-border/60 py-2.5 text-sm font-semibold text-foreground">{attentionSummary}</p>
@@ -197,7 +199,7 @@ function ReviewMetricRow({ metric }: { metric: WorkOrderCheckPresentation }) {
   const status = workOrderCheckStatus(metric);
   return (
     <div className="flex min-w-0 gap-2.5 py-3">
-      <CheckStatusIcon level={metric.level} label={status.label} className="mt-0.5" />
+      <CheckLevelIcon level={metric.level} label={status.label} />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-foreground">{metric.name}</p>
         {metric.summary ? <p className="mt-0.5 text-sm text-foreground/75">{metric.summary}</p> : null}
@@ -281,7 +283,7 @@ function PlanToggle({
       aria-pressed={onToggle ? open : undefined}
       aria-label={open ? "Hide plan" : "Open plan"}
       onClick={onToggle}
-      className="group h-auto min-h-8 max-w-full justify-start gap-2 px-2 py-1 text-left hover:bg-muted/70"
+      className="group -mx-1.5 h-auto min-h-8 w-[calc(100%+0.75rem)] max-w-full justify-between gap-2 px-1.5 py-1 text-left hover:bg-transparent dark:hover:bg-transparent"
     >
       <span className="flex min-w-0 items-center gap-2.5">
         {isAnalyzing ? (
@@ -292,15 +294,15 @@ function PlanToggle({
             className="shrink-0"
           />
         ) : (
-          <FileText aria-hidden className="size-4 shrink-0 text-foreground/65" />
+          <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span className="min-w-0 break-words whitespace-normal text-[14px] leading-5 font-semibold text-foreground">
+        <span className="min-w-0 break-words whitespace-normal text-[15px] leading-5 font-semibold text-foreground">
           {title || "Plan"}
         </span>
       </span>
-      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground/70 group-hover:text-foreground">
+      <span className="inline-flex shrink-0 items-center gap-1 text-[13px] font-normal text-muted-foreground group-hover:text-foreground">
         {open ? "Hide plan" : "Open plan"}
-        <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+        <ChevronRight aria-hidden className="size-3.5" />
         <PlanStatusMark isAnalyzing={isAnalyzing} planStatus={planStatus} />
       </span>
     </Button>

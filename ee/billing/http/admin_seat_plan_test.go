@@ -47,8 +47,8 @@ func TestAdminSeatPlanProductValidation(t *testing.T) {
 		{"variable tiers", strings.Replace(monthlySeatProduct, `"tiers":[`, `"tiers":[{"min_seats":1,"max_seats":10,"price_per_seat":2900},`, 1), 200, 400, "one fixed-rate seat tier"},
 		{"minimum above one", strings.Replace(monthlySeatProduct, `"min_seats":1`, `"min_seats":2`, 1), 200, 400, "cover seats 1 through"},
 		{"maximum too low", strings.ReplaceAll(monthlySeatProduct, `1000`, `49`), 200, 400, "cover seats 1 through"},
-		{"different seat price", strings.Replace(monthlySeatProduct, `2900`, `3000`, 1), 200, 400, "catalog price"},
-		{"flat amount is not a seat price", strings.Replace(monthlySeatProduct, `"price_per_seat":2900`, `"price_amount":2900`, 1), 200, 400, "catalog price"},
+		{"different seat price", strings.Replace(monthlySeatProduct, `2900`, `3000`, 1), 200, 200, ""},
+		{"flat amount is not a seat price", strings.Replace(monthlySeatProduct, `"price_per_seat":2900`, `"price_amount":2900`, 1), 200, 400, "valid amount per seat"},
 		{"missing product", `private provider detail`, 404, 400, "not found"},
 		{"provider failure", `private provider detail`, 503, 502, "try again"},
 		{"unauthorized", `private provider detail`, 401, 502, "try again"},
@@ -102,6 +102,9 @@ func TestAdminSeatPlanProductValidation(t *testing.T) {
 						require.NoError(t, err)
 						require.Equal(t, 50, *stored.SeatLimit)
 						require.Equal(t, plan.Name, stored.Name)
+						if tc.name == "different seat price" && operation == "create" {
+							require.EqualValues(t, 3000, stored.PriceCents)
+						}
 						return
 					}
 					require.Contains(t, requireBillingPlanJSONError(t, response, tc.wantStatus), tc.message)

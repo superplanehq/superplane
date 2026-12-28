@@ -41,7 +41,7 @@ describe("collectCustomStageRuns", () => {
   });
 
   it.each<FactoryLineStage>([
-    { key: "qa", kind: "STAGE_KIND_CUSTOM", stepIndex: 0 },
+    { key: "qa", kind: "STAGE_KIND_PHASE" },
     { key: "custom-qa", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
   ])("excludes custom stage $key even when the snapshot matches", (stage) => {
     const task = taskWithExecution({ stepIndex: 0, stageKey: stage.key, run: { appId: "app-plan" } });
@@ -170,6 +170,60 @@ describe("collectCustomStageRuns", () => {
     expect(collectCustomStageRuns("line-1", "custom-qa", [task])).toHaveLength(1);
   });
 
+  it("places a waiting task in an empty current stage", () => {
+    const task: FactoriesWorkOrder = {
+      id: "wo-empty",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          line: { id: "line-1" },
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "custom-empty",
+          stepExecutions: [
+            {
+              id: "phase-passed",
+              stepIndex: 0,
+              stageKey: "phase-0",
+              state: "STATE_FINISHED",
+              result: "RESULT_PASSED",
+              run: { appId: "app-implement" },
+            },
+          ],
+        },
+      ],
+    };
+    const board = buildLinePhaseBoard(
+      { id: "line-1", steps: [{ app: { app: "app-implement" } }] },
+      [task],
+      [{ id: "app-implement", name: "Implement" }],
+    );
+
+    expect(board[0]?.runs).toHaveLength(0);
+    expect(collectCustomStageRuns("line-1", "custom-empty", [task])).toHaveLength(1);
+  });
+
+  it("places a task that stops in an empty stage before its first run", () => {
+    const task: FactoriesWorkOrder = {
+      id: "wo-stopped",
+      state: "STATE_OPEN",
+      lineDispatches: [
+        {
+          line: { id: "line-1" },
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+          currentStageKey: "custom-empty",
+          stepExecutions: [],
+        },
+      ],
+    };
+
+    expect(collectCustomStageRuns("line-1", "custom-empty", [task]).map((run) => run.workOrderId)).toEqual([
+      "wo-stopped",
+    ]);
+    expect(collectCustomStageRuns("line-1", "custom-other", [task])).toEqual([]);
+  });
+
   it("places a repeated app by its saved phase key, not the shifted step index", () => {
     const task: FactoriesWorkOrder = {
       id: "wo-repeated",
@@ -194,7 +248,7 @@ describe("collectCustomStageRuns", () => {
         id: "line-1",
         steps: [{ app: { app: "app-repeated" } }, { app: { app: "app-repeated" } }],
         stages: [
-          { key: "custom-qa", kind: "STAGE_KIND_CUSTOM" },
+          { key: "custom-qa", kind: "STAGE_KIND_PHASE" },
           { key: "phase-0", kind: "STAGE_KIND_PHASE", stepIndex: 0 },
           { key: "phase-1", kind: "STAGE_KIND_PHASE", stepIndex: 1 },
         ],

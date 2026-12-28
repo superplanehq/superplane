@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -12,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdownMenu";
 import { Check, Funnel } from "lucide-react";
-import type { WorkOrderFilterDimension, WorkOrderListState } from "../../lib/useWorkOrderListState";
+import type { TaskLabelCatalog, WorkOrderFilterDimension, WorkOrderListState } from "../../lib/useWorkOrderListState";
 import {
   buildLabelFilterOptions,
   buildStatusFilterOptions,
@@ -80,9 +81,11 @@ export function FilterMenu({
           options={buildStatusFilterOptions()}
         />
 
+        {state.taskLabels && <TaskLabelSubMenu state={state} catalog={state.taskLabels} />}
+
         <FilterSubMenu
-          label="Label"
-          resetLabel="Any label"
+          label={state.taskLabels ? "Pull request" : "Label"}
+          resetLabel={state.taskLabels ? "Any pull request" : "Any label"}
           dimension="labels"
           state={state}
           options={buildLabelFilterOptions(showPullRequestMerge)}
@@ -116,6 +119,63 @@ export function FilterMenu({
         />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function TaskLabelSubMenu({ state, catalog }: { state: WorkOrderListState; catalog: TaskLabelCatalog }) {
+  const selected = state.filters.taskLabelIds;
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className={MENU_ITEM_CLASSNAME} data-testid="work-orders-filter-taskLabelIds">
+        <span className="flex-1">Labels</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuPortal>
+        <DropdownMenuSubContent className="max-h-[min(21rem,var(--radix-dropdown-menu-content-available-height))] w-56 overflow-y-auto">
+          <DropdownMenuLabel className={MENU_LABEL_CLASSNAME}>Matches any selected label</DropdownMenuLabel>
+          {selected.length > 0 && (
+            <DropdownMenuItem
+              className={MENU_ITEM_CLASSNAME}
+              onSelect={() => state.clearFilterDimension("taskLabelIds")}
+            >
+              Clear label filter
+            </DropdownMenuItem>
+          )}
+          {catalog.isError ? (
+            <DropdownMenuItem
+              className={MENU_ITEM_CLASSNAME}
+              onSelect={(event) => {
+                event.preventDefault();
+                void catalog.refetch();
+              }}
+            >
+              Retry loading labels
+            </DropdownMenuItem>
+          ) : !catalog.data?.length ? (
+            <DropdownMenuItem disabled className={MENU_ITEM_CLASSNAME}>
+              {catalog.isLoading ? "Loading labels…" : "No labels yet"}
+            </DropdownMenuItem>
+          ) : null}
+          {catalog.data?.map(
+            ({ id, name }) =>
+              id &&
+              name && (
+                <DropdownMenuCheckboxItem
+                  key={id}
+                  className="text-xs"
+                  checked={selected.includes(id)}
+                  onSelect={(event) => event.preventDefault()}
+                  onCheckedChange={() => state.toggleFilter("taskLabelIds", id)}
+                  data-testid={`work-orders-filter-taskLabelIds-${id}`}
+                >
+                  <span className="truncate" title={name}>
+                    {name}
+                  </span>
+                </DropdownMenuCheckboxItem>
+              ),
+          )}
+        </DropdownMenuSubContent>
+      </DropdownMenuPortal>
+    </DropdownMenuSub>
   );
 }
 

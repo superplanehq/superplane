@@ -13,7 +13,7 @@ export const componentKeys = {
 };
 
 export const useComponents = (organizationId: string) => {
-  const { enabledExperimentalFeatures } = useExperimentalFeature(organizationId);
+  const { enabledExperimentalFeatures, isLoading } = useExperimentalFeature(organizationId);
   const { data: expRegistry } = useExperimentalFeaturesRegistry();
   const experimentalFeatures =
     expRegistry?.features.filter((feature) => !feature.released).map((feature) => feature.id) || [];
@@ -21,7 +21,7 @@ export const useComponents = (organizationId: string) => {
   return useQuery({
     queryKey: componentKeys.list(organizationId),
     queryFn: async () => {
-      const response = await actionsListActions(withOrganizationHeader({}));
+      const response = await actionsListActions(withOrganizationHeader({ organizationId }));
       return response.data?.actions || [];
     },
     select: (data) => {
@@ -33,7 +33,7 @@ export const useComponents = (organizationId: string) => {
         return !isExperimental || isEnabled;
       });
     },
-    enabled: !!organizationId,
+    enabled: !!organizationId && !isLoading,
   });
 };
 
@@ -43,11 +43,13 @@ export const useComponent = (organizationId: string, componentName: string) => {
     queryFn: async () => {
       const response = await actionsDescribeAction(
         withOrganizationHeader({
+          organizationId,
           path: { name: componentName },
         }),
       );
       return response.data?.action;
     },
-    enabled: !!organizationId && !!componentName,
+    // The factory worker owns Cursor. The public action registry has no entry for it.
+    enabled: !!organizationId && !!componentName && componentName !== "runnerCursor",
   });
 };

@@ -18,12 +18,16 @@ import { DRAFT_WORK_ORDER, createMobileBoardRenderer, stubElementHeights } from 
 
 const idleBoardPage = (): {
   hasNextPage: boolean;
+  canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
+  isFetching?: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
-  totalCount?: number;
+  totalCount?: number | null;
 } => ({ hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, fetchNextPage: vi.fn() });
 const boardWorkOrders = vi.fn((): FactoriesWorkOrder[] => []);
+vi.mock("@/hooks/useTaskLabels", () => ({ useTaskLabels: () => ({ data: [] }) }));
+vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
 const backlogPage = vi.fn(idleBoardPage);
 const openPage = vi.fn(idleBoardPage);
 const donePage = vi.fn(idleBoardPage);
@@ -127,12 +131,7 @@ describe("MobileBoardPage", () => {
     openCreateWorkOrder.mockClear();
     importIntakeItem.mockClear();
     boardWorkOrders.mockReturnValue([]);
-    backlogPage.mockReset();
-    openPage.mockReset();
-    donePage.mockReset();
-    backlogPage.mockImplementation(idleBoardPage);
-    openPage.mockImplementation(idleBoardPage);
-    donePage.mockImplementation(idleBoardPage);
+    for (const page of [backlogPage, openPage, donePage]) page.mockReset().mockImplementation(idleBoardPage);
     factoryIntakes.mockReturnValue([]);
     prFeedbackHandlers.mockReturnValue([]);
     factoryAutomations.mockReturnValue([
@@ -229,6 +228,15 @@ describe("MobileBoardPage", () => {
     expect(screen.getByTestId("mobile-board-column-done")).toHaveTextContent("No tasks in Done.");
   });
 
+  it("omits the Backlog badge when the server total is uncertain", () => {
+    boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+    backlogPage.mockReturnValue({ ...idleBoardPage(), hasNextPage: true, totalCount: null });
+    renderBoard();
+
+    expect(screen.getByRole("tab", { name: "Backlog" })).toBeInTheDocument();
+    expect(screen.getByText(DRAFT_WORK_ORDER.title!)).toBeInTheDocument();
+  });
+
   it("moves the selected column when a tab is tapped", async () => {
     const user = userEvent.setup();
     renderBoard();
@@ -297,7 +305,7 @@ describe("MobileBoardPage", () => {
     await user.click(screen.getByRole("link", { name: /GitHub issues/i }));
 
     expect(screen.getByTestId("mobile-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}?intake=1&intakeId=${GITHUB_ISSUES_INTAKE_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?intake=1&intakeId=${GITHUB_ISSUES_INTAKE_ID}`,
     );
     expect(screen.getByTestId("intake-source-settings")).toHaveTextContent(GITHUB_ISSUES_INTAKE_ID);
     expect(screen.queryByRole("tablist", { name: "Board columns" })).not.toBeInTheDocument();
@@ -355,7 +363,7 @@ describe("MobileBoardPage", () => {
     await user.click(await screen.findByTestId(`mobile-board-line-${REFUND_LINE_HOTFIX_ID}`));
 
     expect(screen.getByTestId("mobile-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?lineId=${REFUND_LINE_HOTFIX_ID}`,
     );
     expect(screen.getByTestId("mobile-board-line-switcher")).toHaveTextContent("Hotfix");
   });
@@ -437,21 +445,21 @@ describe("MobileBoardPage", () => {
     }
   });
 
-  it("shows a loading spinner only while the next page loads", () => {
+  it.each([false, true])("waits for a fetch and only shows the next-page spinner: %s", (isFetchingNextPage) => {
     const fetchNextPage = vi.fn();
     backlogPage.mockReturnValue({
+      ...idleBoardPage(),
       hasNextPage: true,
-      isFetchingNextPage: true,
+      isFetching: true,
+      isFetchingNextPage,
       isFetchNextPageError: false,
       fetchNextPage,
     });
     const view = renderBoard();
 
     const backlog = screen.getByTestId("mobile-board-column-backlog");
-    const spinner = within(backlog).getByRole("status", { name: "Loading more" });
-    const list = within(backlog).getByTestId("mobile-board-column-scroll-backlog");
-    expect(spinner.tagName).not.toBe("BUTTON");
-    expect(list.compareDocumentPosition(spinner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const spinner = within(backlog).queryByRole("status", { name: "Loading more" });
+    expect(Boolean(spinner)).toBe(isFetchingNextPage);
     expect(within(backlog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(fetchNextPage).not.toHaveBeenCalled();
 
@@ -466,7 +474,7 @@ describe("MobileBoardPage", () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
-  it("stops automatic loads after a page error until the user retries", async () => {
+  it.each([false, true])("offers one retry after a page error with cursor recovery=%s", async (canRetryFromStart) => {
     const user = userEvent.setup();
     const fetchNextPage = vi.fn();
     const observers: ResizeObserverCallback[] = [];
@@ -484,9 +492,10 @@ describe("MobileBoardPage", () => {
     globalThis.ResizeObserver = ImmediateResizeObserver as unknown as typeof ResizeObserver;
 
     try {
-      boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+      boardWorkOrders.mockReturnValue(canRetryFromStart ? [] : [DRAFT_WORK_ORDER]);
       backlogPage.mockReturnValue({
-        hasNextPage: true,
+        hasNextPage: !canRetryFromStart,
+        canRetryFromStart,
         isFetchingNextPage: false,
         isFetchNextPageError: true,
         fetchNextPage,
@@ -497,6 +506,7 @@ describe("MobileBoardPage", () => {
       expect(fetchNextPage).not.toHaveBeenCalled();
       expect(within(backlog).getByRole("alert")).toHaveTextContent("SuperPlane could not load more tasks.");
       expect(within(backlog).queryByRole("status", { name: "Loading more" })).not.toBeInTheDocument();
+      expect(within(backlog).queryByRole("button", { name: "Load more tasks" })).not.toBeInTheDocument();
 
       fireEvent.scroll(within(backlog).getByTestId("mobile-board-column-scroll-backlog"));
       observers.at(-1)?.([], {} as ResizeObserver);
@@ -552,8 +562,9 @@ describe("MobileBoardPage", () => {
     expect(location).not.toHaveTextContent("lineId=");
   });
 
-  it("displays server total counts on column tabs instead of loaded card counts", () => {
-    boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+  it.each([{}, { taskLabelIds: ["security"] }])("displays server totals for %j", (filters) => {
+    window.localStorage.setItem(`sp:work-orders:filters:${REFUND_FACTORY.id}`, JSON.stringify(filters));
+    boardWorkOrders.mockReturnValue([{ ...DRAFT_WORK_ORDER, labels: [{ id: "security", name: "Security" }] }]);
     backlogPage.mockReturnValue({ ...idleBoardPage(), totalCount: 80 });
     donePage.mockReturnValue({ ...idleBoardPage(), totalCount: 60 });
     renderBoard();

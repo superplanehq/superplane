@@ -13,6 +13,7 @@ import { useFactoryAutomations } from "@/hooks/useFactoryData";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { submitSignOut } from "@/lib/signOut";
 import { isThemePreference } from "@/lib/themePreference";
 import type { FeedbackCategory } from "@/lib/submitFeedback";
 import { posthog } from "@/posthog";
@@ -72,7 +73,7 @@ export function MobileMorePage() {
   const { hasPermission, isLoading: permissionsLoading } = usePermissions();
   const showAgent = isWorkspaceAgentNavVisible({
     permissionsLoading,
-    canUpdateFactories: hasPermission("factories", "update"),
+    canReadFactories: hasPermission("factories", "read"),
   });
   const { data: organization } = useOrganization(organizationId);
   const { preference, setPreference } = useTheme();
@@ -165,11 +166,11 @@ export function MobileMorePage() {
         className={`${ROW_BUTTON_CLASS} rounded-lg border border-border bg-card`}
         onClick={() => {
           posthog.reset();
-          window.location.href = "/logout";
+          submitSignOut();
         }}
       >
         <LogOut className="size-5 text-muted-foreground" aria-hidden />
-        Sign out
+        Log out
       </Button>
       <FeedbackDialog
         open={feedbackCategory !== undefined}
@@ -222,7 +223,7 @@ function MoreLink({ href, icon, children }: { href: string; icon: ReactNode; chi
 function MobileBoardOptions() {
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { search } = useLocation();
-  const { line, lineId } = useMobileBoardOptionLine(factory?.lines, workOrderBoardLineIdFromSearch(search));
+  const { line } = useMobileBoardOptionLine(factory?.lines, workOrderBoardLineIdFromSearch(search));
   const intakes = useFactoryIntakes(organizationId, factoryId);
   const handlers = useFactoryPRFeedbackHandlers(organizationId, factoryId);
   const automations = useFactoryAutomations(organizationId, factoryId);
@@ -270,12 +271,7 @@ function MobileBoardOptions() {
           onRetry={retry}
         />
       </div>
-      <MobileBoardOptionColumnSections
-        columns={columns}
-        organizationId={organizationId}
-        factoryKey={routeSegment}
-        lineId={lineId}
-      />
+      <MobileBoardOptionColumnSections columns={columns} organizationId={organizationId} factoryKey={routeSegment} />
     </section>
   );
 }
@@ -313,12 +309,10 @@ function MobileBoardOptionColumnSections({
   columns,
   organizationId,
   factoryKey,
-  lineId,
 }: {
   columns: Array<{ key: ColumnKey; title: string; automations: ColumnAutomation[] }>;
   organizationId: string;
   factoryKey: string;
-  lineId: string | undefined;
 }) {
   return (
     <>
@@ -336,7 +330,6 @@ function MobileBoardOptionColumnSections({
                   href={columnAutomationOpenPath(automation, {
                     organizationId,
                     factoryKey,
-                    lineId,
                   })}
                 />
               ))
@@ -379,7 +372,7 @@ function useMobileBoardOptionColumns({
   return useMemo(() => {
     const keys: ColumnKey[] = [
       "backlog",
-      ...board.map((column): ColumnKey => `phase-${column.stepIndex}`),
+      ...board.map((column): ColumnKey => (column.stageKey ?? `phase-${column.stepIndex}`) as ColumnKey),
       "verify",
       "done",
     ];

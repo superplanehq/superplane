@@ -65,12 +65,12 @@ describe("Email invitation acceptance", () => {
   it("shows the rejection without opening the organization", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ message: "Sign in with the invited email address." }, { status: 403 })),
+      vi.fn(async () => Response.json({ message: "Log in with the invited email address." }, { status: 403 })),
     );
 
     renderInvitation();
 
-    expect(await screen.findByText("Sign in with the invited email address.")).toBeInTheDocument();
+    expect(await screen.findByText("Log in with the invited email address.")).toBeInTheDocument();
     expect(screen.queryByText("Organization opened")).not.toBeInTheDocument();
   });
 
@@ -161,7 +161,7 @@ describe("Email invitation acceptance", () => {
     INVITATION_REPLACED: "A new invitation replaced this link. Open the latest invitation email.",
     INVITATION_INVITER_REVOKED: "Ask an organization admin to send this invitation again.",
     INVITATION_EMAIL_MISMATCH:
-      "This invitation is for j***@example.com. Sign out, then sign in with the invited email address.",
+      "This invitation is for j***@example.com. Log out, then log in with the invited email address.",
   })) {
     it(`shows the recovery message for ${reason}`, async () => {
       vi.stubGlobal(
@@ -187,12 +187,17 @@ describe("Email invitation acceptance", () => {
       renderInvitation();
       expect(await screen.findByText(message)).toBeInTheDocument();
       if (reason === "INVITATION_EMAIL_MISMATCH") {
-        expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute(
-          "href",
-          "/logout?redirect=%2Finvitations%2Femail-token",
-        );
+        const submission = vi.fn();
+        const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+          this: HTMLFormElement,
+        ) {
+          submission(this.method, this.getAttribute("action"));
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+        submit.mockRestore();
+        expect(submission).toHaveBeenCalledWith("post", "/logout?redirect=%2Finvitations%2Femail-token");
       } else {
-        expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
       }
     });
   }

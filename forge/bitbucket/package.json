@@ -11,6 +11,7 @@
     "@forge/manifest": {
       "glob": "14.0.2"
     },
+    "css-what": "8.1.0",
     "prosemirror-view": "1.42.6"
   }
 }

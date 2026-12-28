@@ -40,6 +40,7 @@ interface Account {
   has_password: boolean;
   providers?: AccountProviderMethod[];
   linked_accounts?: AccountLinkedAccount[];
+  linkable_providers?: string[];
   organizations_pending_deletion?: AccountOrganizationPendingDeletion[];
   roles?: string[];
   groups?: string[];
@@ -47,6 +48,7 @@ interface Account {
   license?: AccountLicense;
   /** Product billing. False hides Billing. Missing keeps Billing. */
   billing_enabled?: boolean;
+  available_signup_credit_cents?: number;
 }
 
 export interface AccountContextType {

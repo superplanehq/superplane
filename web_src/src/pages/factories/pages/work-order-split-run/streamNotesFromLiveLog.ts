@@ -1,4 +1,5 @@
 import type { AgentActivity, AgentActivityItem, AgentActivityStatus } from "@/lib/agentActivity";
+import { AGENT_HARNESS_COMPONENTS } from "@/lib/agentRunnerSteps";
 import { isHiddenAgentLiveLogText } from "@/lib/agentRunTelemetry";
 import { agentToolDisplayText, isCommandKind } from "@/lib/agentToolLabels";
 import { formatMinutesSecondsDuration } from "@/lib/duration";
@@ -11,10 +12,7 @@ const HIDDEN_KINDS = new Set(["setup"]);
 const TOOL_LINE = /^-> \[([^\]]+)\]/;
 
 export const RUNNER_COMPONENTS = new Set([
-  "runnerSuperPlane",
-  "runnerClaudeCode",
-  "runnerCodex",
-  "runnerOpenRouter",
+  ...AGENT_HARNESS_COMPONENTS,
   "runnerBash",
   "runner",
   "runnerJS",
@@ -126,7 +124,7 @@ function noteFromCommandSection(input: {
   const output = section.kind === "prompt" ? "" : visibleLogText(section.lines);
   const distinctPreview = preview !== name ? preview : "";
   const detail = [distinctPreview, output].filter(Boolean).join("\n\n");
-  const bashScript = section.kind === "bash" ? preview : "";
+  const commandScript = section.kind === "bash" || section.kind === "javascript" ? preview : "";
   const sectionStatus = streamStatus(section.status);
   const prompt = section.kind === "prompt";
   return withCanceledAnalysisWait(
@@ -147,8 +145,8 @@ function noteFromCommandSection(input: {
         : sectionStatus,
       promptStatus: prompt ? sectionStatus : undefined,
       detail: detail || undefined,
-      commandScript: bashScript || undefined,
-      commandStdout: bashScript ? output || undefined : undefined,
+      commandScript: commandScript || undefined,
+      commandStdout: commandScript ? output || undefined : undefined,
       duration: commandSectionDuration(section.duration_ms),
       ...orderKeyProps(orderKey),
     },

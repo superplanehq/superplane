@@ -30,8 +30,9 @@ const (
 	MetaDescOrgOperator   = "Can create tasks and interact with them."
 
 	// User types
-	UserTypeHuman  = "human"
-	UserTypeAPIKey = "api_key"
+	UserTypeHuman          = "human"
+	UserTypeAPIKey         = "api_key"
+	UserTypeManagedService = "managed_service"
 )
 
 var DefaultOrganizationRoles = []string{

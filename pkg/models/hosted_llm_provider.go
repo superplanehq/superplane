@@ -70,13 +70,7 @@ func (p HostedLLMProvider) OffersHostedModels() bool {
 }
 
 func (p HostedLLMProvider) CanRunHosted() bool {
-	if !p.OffersHostedModels() {
-		return false
-	}
-	if p.Provider != UsageProviderOpenRouter {
-		return true
-	}
-	return p.HasManagementKey()
+	return p.Provider == UsageProviderOpenRouter && p.OffersHostedModels() && p.HasManagementKey()
 }
 
 func (p HostedLLMProvider) AllowsModel(model string) bool {

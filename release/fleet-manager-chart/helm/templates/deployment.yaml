@@ -45,6 +45,13 @@ spec:
           env:
             - name: FLEET_MANAGER_CONFIG_FILE
               value: /etc/superplane/fleet-manager.yaml
+            {{- with .Values.daytona.apiKeySecretRef }}
+            - name: DAYTONA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name | quote }}
+                  key: {{ .key | quote }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/superplane

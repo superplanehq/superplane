@@ -1,4 +1,4 @@
-import type { ComponentBaseProps, ComponentBaseSpec } from "@/ui/componentBase";
+import type { ComponentBaseProps, ComponentBaseSpec, ComponentBaseSpecValue } from "@/ui/componentBase";
 import type React from "react";
 import { getBackgroundColorClass } from "@/lib/colors";
 import { getStateMap } from "../mapperLookup";
@@ -80,17 +80,19 @@ function metadataList(node: NodeInfo): MetadataItem[] {
   return metadata;
 }
 
+interface CreateIncidentConfiguration {
+  incidentType?: string;
+  statusRealtime?: string;
+  statusScheduled?: string;
+  body?: string;
+  impactOverride?: string;
+  scheduledFor?: string;
+  scheduledUntil?: string;
+  components?: Array<{ componentId?: string; status?: string }>;
+}
+
 function createIncidentSpecs(node: NodeInfo): ComponentBaseSpec[] {
-  const configuration = node.configuration as {
-    incidentType?: string;
-    statusRealtime?: string;
-    statusScheduled?: string;
-    body?: string;
-    impactOverride?: string;
-    scheduledFor?: string;
-    scheduledUntil?: string;
-    components?: Array<{ componentId?: string; status?: string }>;
-  };
+  const configuration = node.configuration as CreateIncidentConfiguration | undefined;
   const nodeMetadata = node.metadata as StatuspageNodeMetadata | undefined;
   const values: ComponentBaseSpec["values"] = [];
 
@@ -138,18 +140,8 @@ function createIncidentSpecs(node: NodeInfo): ComponentBaseSpec[] {
       ],
     });
   }
-  if (configuration?.components && configuration.components.length > 0) {
-    const componentLabel =
-      nodeMetadata?.componentNames && nodeMetadata.componentNames.length > 0
-        ? nodeMetadata.componentNames.join(", ")
-        : `${configuration.components.length} component(s)`;
-    values.push({
-      badges: [
-        { label: "Components:", bgColor: "bg-gray-100", textColor: "text-gray-700" },
-        { label: truncateForDisplay(componentLabel, 60), bgColor: "bg-gray-100", textColor: "text-gray-800" },
-      ],
-    });
-  }
+  const componentSpecValue = incidentComponentSpecValue(configuration, nodeMetadata);
+  values.push(...[componentSpecValue].filter((value) => value !== undefined));
 
   return [
     {
@@ -159,4 +151,25 @@ function createIncidentSpecs(node: NodeInfo): ComponentBaseSpec[] {
       values,
     },
   ];
+}
+
+function incidentComponentSpecValue(
+  configuration: CreateIncidentConfiguration | undefined,
+  nodeMetadata: StatuspageNodeMetadata | undefined,
+): ComponentBaseSpecValue | undefined {
+  if (!configuration?.components || configuration.components.length === 0) {
+    return undefined;
+  }
+
+  const componentLabel =
+    nodeMetadata?.componentNames && nodeMetadata.componentNames.length > 0
+      ? nodeMetadata.componentNames.join(", ")
+      : `${configuration.components.length} component(s)`;
+
+  return {
+    badges: [
+      { label: "Components:", bgColor: "bg-gray-100", textColor: "text-gray-700" },
+      { label: truncateForDisplay(componentLabel, 60), bgColor: "bg-gray-100", textColor: "text-gray-800" },
+    ],
+  };
 }

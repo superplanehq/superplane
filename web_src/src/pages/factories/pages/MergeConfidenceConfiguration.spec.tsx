@@ -1,11 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import type { SuperplaneComponentsNode } from "@/api-client";
-import { MergeConfidenceConfiguration } from "./MergeConfidenceConfiguration";
-import { MERGE_CONFIDENCE_CHECKS } from "./mergeConfidenceChecks";
+import { renderSettings } from "./MergeConfidenceConfiguration.testHelpers";
 import type { PlanningReviewStep } from "./planningReviewMockup";
 import type { NodeConfigurationUpdate } from "./nodeConfigurationCanvas";
 
@@ -31,7 +28,7 @@ vi.mock("@/hooks/useComponentData", () => ({
     isLoading: false,
   }),
 }));
-const steps: PlanningReviewStep[] = MERGE_CONFIDENCE_CHECKS.map((id) => ({
+const steps: PlanningReviewStep[] = ["risk", "performance", "security", "correctness", "reversibility"].map((id) => ({
   name: id,
   type: "prompt",
   prompt: `Merge check: ${id}.\nSaved ${id} rules.`,
@@ -53,47 +50,33 @@ const legacyReview = [
   "",
 ].join("\n");
 
-function renderSettings(
-  savedSteps = steps,
-  onSave = vi.fn(),
-  onClose = vi.fn(),
-  publishing?: SuperplaneComponentsNode,
-  options: { configuration?: Record<string, unknown>; publicationNodes?: SuperplaneComponentsNode[] } = {},
-) {
-  const agent: SuperplaneComponentsNode = {
-    id: "assess-risk",
-    name: "Assess risk",
-    component: "runnerClaudeCode",
-    configuration: { model: "sonnet", executionTimeoutSeconds: 3600, steps: savedSteps, ...options.configuration },
-    concurrency: { max: 5, key: "pr" },
-  };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
-  const rendered = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <MergeConfidenceConfiguration
-          agent={agent}
-          publishing={publishing}
-          publicationNodes={options.publicationNodes}
-          organizationId="org"
-          factoryId="factory"
-          canvasId="automation"
-          onSave={onSave}
-          onClose={onClose}
-        />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-  return { onSave, onClose, unmount: rendered.unmount };
-}
-
 beforeEach(() => {
   loadDefaults.mockReset();
   checkPermissions.mockReset();
 });
 
 describe("Merge confidence configuration", () => {
+  it("locks YAML-managed checks and publishing settings", async () => {
+    const { onSave } = renderSettings(
+      steps,
+      vi.fn(),
+      vi.fn(),
+      {
+        id: "publish-merge-confidence",
+        component: "github.updatePullRequestBodySection",
+        configuration: { enabled: true },
+      },
+      { yamlManaged: true },
+    );
+    expect(screen.getByText("sonnet")).toBeVisible();
+    const security = screen.getByRole("switch", { name: "Security" });
+    expect(security).toBeChecked();
+    expect(security).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Publish results" })).toBeDisabled();
+    await userEvent.click(security);
+    expect(security).toBeChecked();
+    expect(onSave).not.toHaveBeenCalled();
+  });
   it.each(["granted", "missing", "unavailable"])(
     "checks GitHub access before enabling PR checks: %s",
     async (access) => {
@@ -352,13 +335,19 @@ describe("Merge confidence configuration", () => {
   });
 
   it("saves runner options without rewriting stored prompts and retries a failed save", async () => {
-    const stored = [steps[2], custom, { name: "Setup", type: "bash" as const, command: "git status" }, steps[0]];
+    const drift = {
+      name: "Drift from Specification",
+      type: "prompt" as const,
+      prompt: "Merge check: drift.\nSaved rules.",
+    };
+    const stored = [steps[2], custom, { name: "Setup", type: "bash" as const, command: "git status" }, steps[0], drift];
     let rejectSave = (_error: Error) => {};
     const pending = new Promise<void>((_resolve, reject) => {
       rejectSave = reject;
     });
     const onSave = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
     const { onClose } = renderSettings(stored, onSave);
+    expect(screen.getByRole("switch", { name: "Correctness" })).toBeChecked();
     fireEvent.change(screen.getByDisplayValue("sonnet"), { target: { value: "opus" } });
     const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
     fireEvent.change(concurrency, { target: { value: "3" } });
@@ -393,7 +382,7 @@ describe("Merge confidence configuration", () => {
     expect(screen.getByRole("switch", { name: "Blast radius" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Security" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Performance" })).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Drift from Specification" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Correctness" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "Reversibility" })).not.toBeChecked();
 
     fireEvent.change(screen.getByDisplayValue("sonnet"), { target: { value: "opus" } });
@@ -450,15 +439,15 @@ describe("Merge confidence configuration", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("loads and inserts a newly enabled default in canonical order", async () => {
-    const security: PlanningReviewStep = {
-      name: "Default Security",
+  it("loads and inserts the newly enabled Correctness default in canonical order", async () => {
+    const correctness: PlanningReviewStep = {
+      name: "Default Correctness",
       type: "prompt",
-      prompt: "Merge check: security.\nBundled rules.",
+      prompt: "Merge check: correctness.\nBundled rules.",
     };
-    loadDefaults.mockResolvedValue([security]);
-    const { onSave } = renderSettings(steps.filter((step) => step.name !== "security"));
-    fireEvent.click(screen.getByRole("switch", { name: "Security" }));
+    loadDefaults.mockResolvedValue([correctness]);
+    const { onSave } = renderSettings(steps.filter((step) => step.name !== "correctness"));
+    fireEvent.click(screen.getByRole("switch", { name: "Correctness" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(loadDefaults).toHaveBeenCalledWith({
@@ -469,7 +458,7 @@ describe("Merge confidence configuration", () => {
     });
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
-        configuration: expect.objectContaining({ steps: [steps[0], steps[1], security, steps[3], steps[4]] }),
+        configuration: expect.objectContaining({ steps: [steps[0], steps[1], steps[2], correctness, steps[4]] }),
       }),
     );
   });

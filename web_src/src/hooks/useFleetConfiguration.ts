@@ -4,8 +4,9 @@ import {
   organizationsUpdateRunnerFleet,
   type SuperplaneOrganizationsFleet,
 } from "@/api-client";
+import { getApiErrorMessage } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { draftFromFleet, type FleetDraft, type FleetSection } from "@/lib/organizationFleetConfiguration";
+import { draftFromFleet, type FleetDraft } from "@/lib/organizationFleetConfiguration";
 
 function fleetSpec(draft: FleetDraft) {
   return {
@@ -14,43 +15,39 @@ function fleetSpec(draft: FleetDraft) {
     cpuMillicores: Number(draft.cpuMillicores),
     memoryMb: Number(draft.memoryMb),
     diskGb: Number(draft.diskGb),
-    capabilities: draft.capabilities
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean),
   };
 }
 
-function sectionPatch(draft: FleetDraft, fleet: SuperplaneOrganizationsFleet, section: FleetSection) {
-  if (section === "version") return { runnerVersion: draft.runnerVersion.trim() };
+function metadataPatch(initial: FleetDraft, draft: FleetDraft, fleet: SuperplaneOrganizationsFleet) {
   const spec = fleetSpec(draft);
-  if (section === "platform")
-    return { spec: { ...fleet.spec, operatingSystem: spec.operatingSystem, architecture: spec.architecture } };
+  const keys = Object.keys(spec) as (keyof typeof spec)[];
+  const changed = keys.filter((key) => draft[key] !== initial[key]);
   return {
-    spec: {
-      ...fleet.spec,
-      cpuMillicores: spec.cpuMillicores,
-      memoryMb: spec.memoryMb,
-      diskGb: spec.diskGb,
-      capabilities: spec.capabilities,
-    },
+    runnerVersion: draft.runnerVersion !== initial.runnerVersion ? draft.runnerVersion.trim() : undefined,
+    spec: changed.length ? { ...fleet.spec, ...Object.fromEntries(changed.map((key) => [key, spec[key]])) } : undefined,
   };
+}
+
+function fleetSaveErrorMessage(failure: unknown, action: "create" | "update") {
+  const code = typeof failure === "object" && failure !== null && "code" in failure ? failure.code : undefined;
+  if (code === 6) return "This fleet ID already exists. Choose a different ID.";
+  const fallback = "Could not save the fleet. Check access and settings, then retry.";
+  return action === "create" && code === 3 ? getApiErrorMessage(failure, fallback) : fallback;
 }
 
 export function useFleetConfiguration({
   organizationId,
   fleet,
-  section,
   onSaved,
   refresh,
 }: {
   organizationId: string;
   fleet?: SuperplaneOrganizationsFleet;
-  section?: FleetSection;
   onSaved: (fleetId: string) => void;
   refresh: () => void;
 }) {
-  const [draft, setDraft] = useState(() => draftFromFleet(fleet));
+  const [initial] = useState(() => draftFromFleet(fleet));
+  const [draft, setDraft] = useState(initial);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const abort = useRef<AbortController | null>(null);
@@ -63,12 +60,17 @@ export function useFleetConfiguration({
     setError("");
     const fleetId = fleet?.id ?? draft.fleetId.trim();
     try {
-      if (fleet && section) {
+      if (fleet) {
+        const body = metadataPatch(initial, draft, fleet);
+        if (body.runnerVersion === undefined && !body.spec) {
+          onSaved(fleetId);
+          return;
+        }
         await organizationsUpdateRunnerFleet(
           withOrganizationHeader({
             organizationId,
             path: { id: organizationId, fleetId },
-            body: sectionPatch(draft, fleet, section),
+            body,
             signal: request.signal,
           }),
         );
@@ -88,12 +90,7 @@ export function useFleetConfiguration({
       }
     } catch (failure) {
       if (request.signal.aborted) return;
-      const code = typeof failure === "object" && failure !== null && "code" in failure ? failure.code : undefined;
-      setError(
-        code === 6
-          ? "This fleet ID already exists. Choose a different ID."
-          : "Could not save the fleet. Check access and settings, then retry.",
-      );
+      setError(fleetSaveErrorMessage(failure, fleet ? "update" : "create"));
       refresh();
     } finally {
       if (!request.signal.aborted) setSaving(false);

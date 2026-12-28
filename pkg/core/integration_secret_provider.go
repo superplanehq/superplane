@@ -11,6 +11,8 @@ type IntegrationSecretContext struct {
 	Logger      *logrus.Entry
 	HTTP        HTTPContext
 	Integration IntegrationContext
+	// ReadOnlyRepositoryAccess limits the GitHub credential to repository checkout.
+	ReadOnlyRepositoryAccess bool
 }
 
 /*
@@ -18,10 +20,12 @@ type IntegrationSecretContext struct {
  * credentials, plus optional agent-facing guidance and setup.
  */
 type IntegrationSecrets struct {
-	Values    map[string][]byte
-	Usage     string
-	Setup     string
-	SetupName string
+	Values       map[string][]byte
+	Usage        string
+	Setup        string
+	SetupName    string
+	CheckoutOnly bool
+	Refinement   bool
 }
 
 /*

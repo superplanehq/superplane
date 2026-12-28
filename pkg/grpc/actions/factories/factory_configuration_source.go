@@ -1,0 +1,398 @@
+package factories
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
+)
+
+func DescribeFactoryConfigurationSource(ctx context.Context, organizationID string, req *pb.DescribeFactoryConfigurationSourceRequest) (*pb.DescribeFactoryConfigurationSourceResponse, error) {
+	db := database.DB(ctx)
+	factory, err := configurationSourceFactory(db, organizationID, req.GetFactoryId())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to describe the configuration source.")
+	}
+	source, err := loadFactoryConfigurationSourceSummary(db, factory, true)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to describe the configuration source.")
+	}
+	return &pb.DescribeFactoryConfigurationSourceResponse{Source: source}, nil
+}
+
+func ConfigureFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ConfigureFactoryConfigurationSourceRequest) (*pb.ConfigureFactoryConfigurationSourceResponse, error) {
+	if req.GetBranch() == "" || strings.TrimSpace(req.GetBranch()) != req.GetBranch() || strings.ContainsAny(req.GetBranch(), "\x00\r\n") {
+		return nil, grpcerrors.InvalidArgument(nil, "Select a repository and an exact branch name.")
+	}
+	manifestPath := req.GetManifestPath()
+	if manifestPath == "" {
+		manifestPath = workspaceconfig.ManifestPath
+	}
+	manifestPath, err := workspaceconfig.NormalizePath(manifestPath)
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "Select a relative YAML manifest path inside the repository.")
+	}
+	db := database.DB(ctx)
+	factory, err := configurationSourceFactory(db, organizationID, req.GetFactoryId())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	if err := requireFactoryConfigurationAccess(db, factory.OrganizationID); err != nil {
+		return nil, err
+	}
+	if _, err := requireFactoryConfigurationEditor(ctx, db, deps, factory); err != nil {
+		return nil, err
+	}
+	observed, err := models.FindFactoryConfigurationSource(db, factory.OrganizationID, factory.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	selection, err := selectConfigurationSourceRepository(ctx, db, deps, organizationID, req)
+	if err != nil {
+		return nil, factoryErrorToStatus(configurationSourceRepositoryError(err), "Failed to configure the configuration source.")
+	}
+	var result *pb.FactoryConfigurationSource
+	err = db.Transaction(func(tx *gorm.DB) error {
+		factory, err := configurationSourceFactory(tx, organizationID, factory.ID.String())
+		if err != nil {
+			return err
+		}
+		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if err := requireFactoryConfigurationAccess(tx, factory.OrganizationID); err != nil {
+			return err
+		}
+		actor, err := requireFactoryConfigurationEditor(ctx, tx, deps, factory)
+		if err != nil {
+			return err
+		}
+		integration, currentRepository, err := bindConfigurationSourceRepository(ctx, tx, deps, factory.OrganizationID, selection)
+		if err != nil {
+			return err
+		}
+		target, err := prepareFactoryConfigurationExport(tx, factory.OrganizationID, factory.ID.String(), req.GetLineId())
+		if err != nil {
+			return err
+		}
+		source, err := models.FindFactoryConfigurationSource(tx, factory.OrganizationID, factory.ID)
+		previousIntegration := uuid.Nil
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			source = &models.FactoryConfigurationSource{OrganizationID: factory.OrganizationID, FactoryID: factory.ID}
+		} else if err != nil {
+			return err
+		} else {
+			previousIntegration = source.IntegrationID
+		}
+		// Do not overwrite source controls or a worker claim that changed while the save waited.
+		if source.Generation != observed.Generation || !equalConfigurationSourceTime(source.ClaimExpiresAt, observed.ClaimExpiresAt) || !equalConfigurationSourceID(source.LatestAttemptID, observed.LatestAttemptID) {
+			return grpcerrors.FailedPrecondition(nil, "The configuration source or sync attempt changed. Try again.")
+		}
+		source.LineID = target.line.ID
+		source.IntegrationID = integration.ID
+		source.Provider = currentRepository.ProviderName()
+		source.InstallationExternalID = currentRepository.InstallationExternalID
+		source.RepositoryExternalID = currentRepository.RepositoryExternalID
+		source.InstallationID = currentRepository.InstallationID
+		source.RepositoryID = currentRepository.RepositoryID
+		source.Repository = currentRepository.Repository
+		source.Branch = req.GetBranch()
+		source.ManifestPath = manifestPath
+		source.InitiatingUserID = &actor
+		if err := source.SaveConfiguration(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := reconcileConfigurationSourceBindings(tx, previousIntegration, source.IntegrationID); err != nil {
+			return err
+		}
+		if _, err := models.EnsureFactoryConfigurationSyncWebhook(ctx, tx, encryption.ForDB(tx, deps.Encryptor), source); err != nil {
+			return err
+		}
+		result, err = serializeFactoryConfigurationSource(tx, source, true)
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to configure the configuration source.")
+	}
+	return &pb.ConfigureFactoryConfigurationSourceResponse{Source: result}, nil
+}
+
+func equalConfigurationSourceID(left, right *uuid.UUID) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
+func equalConfigurationSourceTime(left, right *time.Time) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Equal(*right)
+}
+
+func DisableFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.DisableFactoryConfigurationSourceRequest) (*pb.DisableFactoryConfigurationSourceResponse, error) {
+	source, err := changeFactoryConfigurationSource(ctx, deps, organizationID, req.GetFactoryId(), func(tx *gorm.DB, source *models.FactoryConfigurationSource, _ uuid.UUID) error {
+		if err := source.Disable(tx, time.Now()); err != nil {
+			return err
+		}
+		return reconcileConfigurationSourceBindings(tx, source.IntegrationID, uuid.Nil)
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to disable configuration sync.")
+	}
+	return &pb.DisableFactoryConfigurationSourceResponse{Source: source}, nil
+}
+
+func SyncFactoryConfigurationNow(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.SyncFactoryConfigurationNowRequest) (*pb.SyncFactoryConfigurationNowResponse, error) {
+	source, err := changeFactoryConfigurationSource(ctx, deps, organizationID, req.GetFactoryId(), func(tx *gorm.DB, source *models.FactoryConfigurationSource, actor uuid.UUID) error {
+		if !source.Enabled {
+			return grpcerrors.FailedPrecondition(nil, "Configuration sync is disabled.")
+		}
+		if _, err := models.EnsureFactoryConfigurationSyncWebhook(ctx, tx, encryption.ForDB(tx, deps.Encryptor), source); err != nil {
+			return err
+		}
+		return source.Enqueue(tx, models.FactoryConfigurationSyncTriggerManual, &actor, time.Now())
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Failed to queue configuration sync.")
+	}
+	return &pb.SyncFactoryConfigurationNowResponse{Source: source}, nil
+}
+
+func changeFactoryConfigurationSource(ctx context.Context, deps IntakeDependencies, organizationID, factoryRef string, change func(*gorm.DB, *models.FactoryConfigurationSource, uuid.UUID) error) (*pb.FactoryConfigurationSource, error) {
+	var result *pb.FactoryConfigurationSource
+	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		factory, err := configurationSourceFactory(tx, organizationID, factoryRef)
+		if err != nil {
+			return err
+		}
+		if err := factory.LockForUpdate(tx); err != nil {
+			return err
+		}
+		actor, err := requireFactoryConfigurationEditor(ctx, tx, deps, factory)
+		if err != nil {
+			return err
+		}
+		source, err := models.FindFactoryConfigurationSource(tx, factory.OrganizationID, factory.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return grpcerrors.FailedPrecondition(nil, "A configuration source is not configured.")
+		}
+		if err != nil {
+			return err
+		}
+		if err := change(tx, source, actor); err != nil {
+			return err
+		}
+		result, err = serializeFactoryConfigurationSource(tx, source, true)
+		return err
+	})
+	return result, err
+}
+
+func configurationSourceFactory(tx *gorm.DB, organizationID, factoryRef string) (*models.Factory, error) {
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
+		return nil, err
+	}
+	return findFactory(tx, orgID, factoryRef)
+}
+
+func configurationSourceRepositoryError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.PermissionDenied(err, "Repository is not accessible.")
+	}
+	return err
+}
+
+func requireFactoryConfigurationEditor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory) (uuid.UUID, error) {
+	actor := versionOwnerID(ctx)
+	if actor == uuid.Nil || deps.AuthService == nil {
+		return uuid.Nil, grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
+	}
+	user, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), actor.String())
+	if err != nil || user.IsManagedService() {
+		return uuid.Nil, grpcerrors.PermissionDenied(err, "Workspace update permission is required.")
+	}
+	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, actor.String(), factory.OrganizationID.String(), "factories", "update")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if !allowed {
+		return uuid.Nil, grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
+	}
+	return actor, nil
+}
+
+func reconcileConfigurationSourceBindings(tx *gorm.DB, previous, current uuid.UUID) error {
+	ids := []uuid.UUID{}
+	for _, id := range []uuid.UUID{previous, current} {
+		if id == uuid.Nil || (len(ids) > 0 && ids[0] == id) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 2 && ids[1].String() < ids[0].String() {
+		ids[0], ids[1] = ids[1], ids[0]
+	}
+	for _, id := range ids {
+		if err := models.RetireUnusedFactoryConfigurationSyncWebhooks(tx, id); err != nil {
+			return err
+		}
+		binding, err := models.FindVCSProviderIntegrationBinding(tx, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue // A removed installation must not prevent disable.
+		} else if err != nil {
+			return err
+		}
+		if err := models.SyncVCSProviderBindingRepositories(tx, id, binding.Provider); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadFactoryConfigurationSourceSummary(tx *gorm.DB, factory *models.Factory, latest bool) (*pb.FactoryConfigurationSource, error) {
+	source, err := models.FindFactoryConfigurationSource(tx, factory.OrganizationID, factory.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &pb.FactoryConfigurationSource{Status: models.FactoryConfigurationSyncStatusDisabled, WebhookStatus: "disabled"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return serializeFactoryConfigurationSource(tx, source, latest)
+}
+
+func loadFactoryConfigurationSourceAttempts(tx *gorm.DB, organizationID uuid.UUID, sources []models.FactoryConfigurationSource) (map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, error) {
+	ids := make([]uuid.UUID, 0, 3*len(sources))
+	for i := range sources {
+		for _, id := range []*uuid.UUID{sources[i].LatestAttemptID, sources[i].LastSuccessfulAttemptID, sources[i].DiagnosticAttemptID} {
+			if id != nil {
+				ids = append(ids, *id)
+			}
+		}
+	}
+	attempts, err := models.ListFactoryConfigurationSyncAttempts(tx, organizationID, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, len(attempts))
+	for i := range attempts {
+		byID[attempts[i].ID] = &attempts[i]
+	}
+	return byID, nil
+}
+
+func serializeFactoryConfigurationSource(tx *gorm.DB, source *models.FactoryConfigurationSource, latest bool) (*pb.FactoryConfigurationSource, error) {
+	attempts, err := loadFactoryConfigurationSourceAttempts(tx, source.OrganizationID, []models.FactoryConfigurationSource{*source})
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := models.ListFactoryConfigurationSyncWebhooks(tx, []models.FactoryConfigurationSource{*source})
+	if err != nil {
+		return nil, err
+	}
+	return serializeFactoryConfigurationSourceWithAttempts(source, attempts, hooks[source.FactoryID], latest)
+}
+
+func serializeFactoryConfigurationSourceWithAttempts(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, hook *models.Webhook, latest bool) (*pb.FactoryConfigurationSource, error) {
+	result := &pb.FactoryConfigurationSource{
+		Enabled: source.Enabled, Status: source.Status, Generation: source.Generation,
+		Source: &pb.FactoryConfigurationSourceSnapshot{
+			LineId: source.LineID.String(), IntegrationId: source.IntegrationID.String(), InstallationId: source.InstallationID,
+			Provider: source.ProviderName(), RepositoryExternalId: source.RepositoryExternalID, InstallationExternalId: source.InstallationExternalID, RepositoryId: source.RepositoryID, Repository: source.Repository, Branch: source.Branch,
+			ManifestPath: source.ManifestPath, ConfiguredByUserId: serializeOptionalID(source.ConfiguredByUserID),
+		},
+		ServiceActorId: source.ServiceActorID.String(), LatestAttemptId: serializeOptionalID(source.LatestAttemptID),
+		WebhookStatus: "disabled",
+	}
+	if source.Enabled {
+		result.WebhookStatus = "missing"
+		if hook != nil {
+			result.WebhookStatus = hook.State
+			result.WebhookError = hook.SetupError()
+		}
+	}
+	attempt, err := configurationAttemptForSource(source, attempts, source.LatestAttemptID)
+	if err != nil {
+		return nil, err
+	}
+	if attempt != nil {
+		result.LastAttemptAt = timestamppb.New(attempt.StartedAt)
+		result.AttemptedCommit = attempt.Commit
+	}
+	successful, err := configurationAttemptForSource(source, attempts, source.LastSuccessfulAttemptID)
+	if err != nil {
+		return nil, err
+	}
+	if successful != nil {
+		result.SuccessfulCommit = successful.Commit
+		result.SuccessfulAt = configurationSourceTimestamp(successful.FinishedAt)
+		if err := json.Unmarshal(successful.SourceSnapshot, &result.SuccessfulSource); err != nil {
+			return nil, err
+		}
+	}
+	diagnostic, err := configurationAttemptForSource(source, attempts, source.DiagnosticAttemptID)
+	if err != nil {
+		return nil, err
+	}
+	if diagnostic != nil {
+		if err := json.Unmarshal(diagnostic.Diagnostics, &result.Diagnostics); err != nil {
+			return nil, err
+		}
+	}
+	if latest {
+		result.LatestAttempt, err = serializeFactoryConfigurationSyncAttempt(attempt)
+		if err != nil {
+			return nil, err
+		}
+		result.DiagnosticAttempt, err = serializeFactoryConfigurationSyncAttempt(diagnostic)
+	}
+	return result, err
+}
+
+func configurationAttemptForSource(source *models.FactoryConfigurationSource, attempts map[uuid.UUID]*models.FactoryConfigurationSyncAttempt, id *uuid.UUID) (*models.FactoryConfigurationSyncAttempt, error) {
+	if id == nil {
+		return nil, nil
+	}
+	attempt := attempts[*id]
+	if attempt == nil || attempt.OrganizationID != source.OrganizationID || attempt.FactoryID != source.FactoryID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return attempt, nil
+}
+
+func serializeFactoryConfigurationSyncAttempt(attempt *models.FactoryConfigurationSyncAttempt) (*pb.FactoryConfigurationSyncAttempt, error) {
+	if attempt == nil {
+		return nil, nil
+	}
+	item := &pb.FactoryConfigurationSyncAttempt{Id: attempt.ID.String(), Generation: attempt.Generation, Trigger: attempt.Trigger, InitiatingUserId: serializeOptionalID(attempt.InitiatingUserID), Commit: attempt.Commit, Outcome: attempt.Outcome, StartedAt: timestamppb.New(attempt.StartedAt), FinishedAt: configurationSourceTimestamp(attempt.FinishedAt)}
+	if err := json.Unmarshal(attempt.SourceSnapshot, &item.Source); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(attempt.Diagnostics, &item.Diagnostics); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(attempt.Changes, &item.Changes); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+func configurationSourceTimestamp(value *time.Time) *timestamppb.Timestamp {
+	if value == nil {
+		return nil
+	}
+	return timestamppb.New(*value)
+}

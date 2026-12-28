@@ -80,21 +80,33 @@ func Test__ResolveIntakeGraph(t *testing.T) {
 	})
 
 	t.Run("a legacy analysis graph stays healthy", func(t *testing.T) {
-		spec := models.LiveCanvasSpec{
-			Nodes: []models.Node{
-				triggerNode(intakeTriggerNodeID, "github.onIssue"),
-				componentNode(intakeAnalysisNodeID, "runnerCodex"),
-				componentNode(intakeCreateNodeID, intakeCreateComponent),
-			},
-			Edges: []models.Edge{
-				{SourceID: intakeTriggerNodeID, TargetID: intakeAnalysisNodeID},
-				{SourceID: intakeAnalysisNodeID, TargetID: intakeCreateNodeID},
-			},
+		cases := []struct {
+			name      string
+			component string
+			nodeID    string
+		}{
+			{name: "Codex", component: "runnerCodex", nodeID: intakeAnalysisNodeID},
+			{name: "renamed Grok Build", component: models.CursorRunnerComponent, nodeID: "score-with-grok-build"},
 		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				spec := models.LiveCanvasSpec{
+					Nodes: []models.Node{
+						triggerNode(intakeTriggerNodeID, "github.onIssue"),
+						componentNode(testCase.nodeID, testCase.component),
+						componentNode(intakeCreateNodeID, intakeCreateComponent),
+					},
+					Edges: []models.Edge{
+						{SourceID: intakeTriggerNodeID, TargetID: testCase.nodeID},
+						{SourceID: testCase.nodeID, TargetID: intakeCreateNodeID},
+					},
+				}
 
-		graph := resolveIntakeGraph(models.FactoryIntakeSourceGitHubIssues, spec)
-		assert.Equal(t, intakeAnalysisNodeID, graph.AnalysisNodeID)
-		assert.True(t, graph.Healthy(spec.Edges))
+				graph := resolveIntakeGraph(models.FactoryIntakeSourceGitHubIssues, spec)
+				assert.Equal(t, testCase.nodeID, graph.AnalysisNodeID)
+				assert.True(t, graph.Healthy(spec.Edges))
+			})
+		}
 	})
 }
 
@@ -107,23 +119,9 @@ func Test__jiraWebhookHasRemoteID(t *testing.T) {
 	assert.True(t, jiraWebhookHasRemoteID(map[string]any{"webhookId": int64(1000)}))
 }
 
-func Test__productiveWebhookHasRemoteID(t *testing.T) {
-	assert.False(t, productiveWebhookHasRemoteID(nil))
-	assert.False(t, productiveWebhookHasRemoteID(map[string]any{}))
-	assert.False(t, productiveWebhookHasRemoteID(map[string]any{"ids": []any{}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"ids": []any{"555"}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"ids": []string{"555", "556"}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"id": "555"}))
-}
-
 func Test__jiraIntakeWebhookHealth(t *testing.T) {
 	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, jiraIntakeWebhookHealth(nil, uuid.Nil, intakeTriggerNodeID))
 	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, jiraIntakeWebhookHealth(nil, uuid.New(), ""))
-}
-
-func Test__productiveIntakeWebhookHealth(t *testing.T) {
-	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, productiveIntakeWebhookHealth(nil, uuid.Nil, intakeTriggerNodeID))
-	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, productiveIntakeWebhookHealth(nil, uuid.New(), ""))
 }
 
 func Test__IntakeTriggerBinding(t *testing.T) {
@@ -252,22 +250,6 @@ func Test__IntakeHealth(t *testing.T) {
 			t,
 			pb.FactoryIntake_HEALTH_MISSING_INTEGRATION,
 			intakeHealth(nil, intake, graph, unbound, nil),
-		)
-	})
-
-	t.Run("an unbound Productive.io intake needs a connection", func(t *testing.T) {
-		unbound := models.LiveCanvasSpec{
-			Nodes: []models.Node{
-				triggerNode(intakeTriggerNodeID, "productive.onTask"),
-				componentNode(intakeCreateNodeID, intakeCreateComponent),
-			},
-			Edges: []models.Edge{{SourceID: intakeTriggerNodeID, TargetID: intakeCreateNodeID}},
-		}
-		graph := resolveIntakeGraph(models.FactoryIntakeSourceProductiveTasks, unbound)
-		assert.Equal(
-			t,
-			pb.FactoryIntake_HEALTH_MISSING_INTEGRATION,
-			intakeHealth(nil, &models.FactoryIntake{Source: models.FactoryIntakeSourceProductiveTasks}, graph, unbound, nil),
 		)
 	})
 

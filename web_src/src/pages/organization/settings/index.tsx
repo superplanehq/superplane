@@ -1,4 +1,5 @@
 import { Routes, Route, Navigate, Link, useLocation, matchPath } from "react-router";
+import type { ReactElement } from "react";
 import { Sidebar, SidebarBody, SidebarSection } from "../../../components/Sidebar/sidebar";
 import { General } from "./General";
 import { Groups } from "./Groups";
@@ -12,12 +13,14 @@ import { useOrganization } from "../../../hooks/useOrganizationData";
 import { useAccount } from "../../../contexts/useAccount";
 import { useParams } from "react-router";
 import { Members } from "./Members";
+import { SsoSettingsScreen } from "@/pages/factories/pages/settings/sso/FactorySettingsSsoPage";
 import { Integrations } from "./Integrations";
 import { Secrets } from "./Secrets";
 import { SecretDetail } from "./SecretDetail";
 import { APIKeys } from "./ApiKeys";
 import { APIKeyDetail } from "./ApiKeyDetail";
 import SuperplaneLogo from "@/assets/superplane.svg";
+import { submitSignOut } from "@/lib/signOut";
 import { cn } from "@/lib/utils";
 import { appDarkModeClasses } from "@/lib/appDarkModeClasses";
 import {
@@ -27,6 +30,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Menu,
   Plug,
   Settings,
   Shield,
@@ -47,6 +51,9 @@ import { ThemePreferenceControl } from "@/components/ThemePreferenceControl";
 import { Server } from "lucide-react";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
 import { OrganizationFleets, OrganizationFleetDetails } from "./fleets/OrganizationFleets";
+import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/ui/sheet";
 
 function settingsSidebarNavLinkClass(active: boolean) {
   return cn(
@@ -66,6 +73,7 @@ function settingsSidebarNavIconClass(active: boolean) {
 
 export function OrganizationSettings() {
   const location = useLocation();
+  const isMobile = useIsMobile();
   const { account: user, loading: userLoading } = useAccount();
   const { organizationId } = useParams<{ organizationId: string }>();
   const isIntegrationSetupRoute = Boolean(
@@ -126,6 +134,7 @@ export function OrganizationSettings() {
     "profile",
     "general",
     "members",
+    "sso",
     "groups",
     "roles",
     "integrations",
@@ -136,6 +145,7 @@ export function OrganizationSettings() {
   const pathSegments = location.pathname?.split("/").filter(Boolean) || [];
   const settingsIndex = pathSegments.indexOf("settings");
   const segmentsAfterSettings = settingsIndex >= 0 ? pathSegments.slice(settingsIndex + 1) : [];
+  const isFleetDetail = segmentsAfterSettings[0] === "fleets" && segmentsAfterSettings.length > 1;
   const currentSection = segmentsAfterSettings.includes("create-role")
     ? "roles"
     : segmentsAfterSettings.includes("create-group")
@@ -188,8 +198,15 @@ export function OrganizationSettings() {
       permission: { resource: "members", action: "read" },
     },
     {
+      id: "sso",
+      label: "Single Sign-On",
+      href: `/${organizationId}/settings/sso`,
+      Icon: Shield,
+      permission: { resource: "sso", action: "read" },
+    },
+    {
       id: "api-keys",
-      label: "API Keys",
+      label: "API keys",
       href: `/${organizationId}/settings/api-keys`,
       Icon: KeyRound,
       permission: { resource: "api_keys", action: "read" },
@@ -226,7 +243,7 @@ export function OrganizationSettings() {
 
   const userLinks: NavLink[] = [
     { id: "profile", label: "Profile", href: `/${organizationId}/settings/profile`, Icon: CircleUser },
-    { id: "sign-out", label: "Sign Out", action: () => (window.location.href = "/logout"), Icon: LogOut },
+    { id: "sign-out", label: "Log out", action: () => submitSignOut(), Icon: LogOut },
   ];
 
   const isLinkActive = (link: NavLink) => {
@@ -270,6 +287,10 @@ export function OrganizationSettings() {
       title: "Members",
       description: "Invite people and manage who has access to this organization.",
     },
+    sso: {
+      title: "Single Sign-On",
+      description: "Connect one identity provider for this organization.",
+    },
     groups: {
       title: "Groups",
       description: "Organize members into groups to simplify permissions and collaboration.",
@@ -287,7 +308,7 @@ export function OrganizationSettings() {
       description: "Store and manage secrets.",
     },
     "api-keys": {
-      title: "API Keys",
+      title: "API keys",
       description: "Create and manage API keys for programmatic access.",
     },
     profile: {
@@ -301,11 +322,26 @@ export function OrganizationSettings() {
     description: "Manage your organization configuration and resources.",
   };
 
-  return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
-      <Sidebar className={cn("w-60 border-r bg-white", appDarkModeClasses.sidebarEdge, appDarkModeClasses.surface)}>
-        <SidebarBody>
-          <SidebarSection className="px-4 py-2.5">
+  const closeMenuOnSelect = (link: ReactElement) =>
+    isMobile ? (
+      <SheetClose key={link.key} asChild>
+        {link}
+      </SheetClose>
+    ) : (
+      link
+    );
+
+  const sidebar = (
+    <Sidebar
+      aria-label="Organization settings"
+      className={cn(
+        isMobile ? "flex-1" : cn("w-60 shrink-0 border-r bg-white", appDarkModeClasses.sidebarEdge),
+        appDarkModeClasses.surface,
+      )}
+    >
+      <SidebarBody>
+        <SidebarSection className="px-4 py-2.5">
+          {closeMenuOnSelect(
             <Link
               to={homeHref}
               className="block h-7 w-7"
@@ -316,112 +352,152 @@ export function OrganizationSettings() {
                 alt="SuperPlane"
                 className="h-7 w-7 object-contain dark:brightness-0 dark:invert"
               />
-            </Link>
-          </SidebarSection>
-          <SidebarSection className={cn("border-t p-4", appDarkModeClasses.sidebarDivider)}>
-            <div>
-              <p className="inline rounded bg-gray-800 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-gray-100 dark:bg-gray-300 dark:text-gray-950">
-                Org
-              </p>
-              <p className="mt-2 truncate text-sm font-semibold text-gray-800 dark:text-gray-100">{organizationName}</p>
-              <div className="mt-3 flex flex-col">
-                {organizationLinks.map((link) => {
-                  const allowed = canAccessLink(link);
+            </Link>,
+          )}
+        </SidebarSection>
+        <SidebarSection className={cn("border-t p-4", appDarkModeClasses.sidebarDivider)}>
+          <div>
+            <p className="inline rounded bg-gray-800 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-gray-100 dark:bg-gray-300 dark:text-gray-950">
+              Org
+            </p>
+            <p className="mt-2 truncate text-sm font-semibold text-gray-800 dark:text-gray-100">{organizationName}</p>
+            <div className="mt-3 flex flex-col">
+              {organizationLinks.map((link) => {
+                const allowed = canAccessLink(link);
 
-                  if (!allowed) {
-                    return (
-                      <PermissionTooltip
-                        key={link.id}
-                        allowed={false}
-                        message={`You don't have permission to view ${link.label.toLowerCase()}.`}
-                        className="w-full"
-                      >
-                        <button
-                          type="button"
-                          disabled
-                          className={cn(
-                            "group flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-sm font-medium transition-colors",
-                            "cursor-not-allowed text-gray-500 opacity-60 hover:bg-transparent hover:text-gray-500 dark:text-gray-400 dark:hover:bg-transparent dark:hover:text-gray-400",
-                          )}
-                        >
-                          <link.Icon size={16} className="text-gray-500 dark:text-gray-400" />
-                          <span className="truncate">{link.label}</span>
-                          <Lock size={12} className="ml-auto text-gray-400" />
-                        </button>
-                      </PermissionTooltip>
-                    );
-                  }
-
-                  if (link.href) {
-                    return (
-                      <Link key={link.id} to={link.href} className={settingsSidebarNavLinkClass(isLinkActive(link))}>
-                        <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
-                        <span className="truncate">{link.label}</span>
-                      </Link>
-                    );
-                  }
-
+                if (!allowed) {
                   return (
-                    <button
+                    <PermissionTooltip
                       key={link.id}
-                      type="button"
-                      onClick={link.action}
-                      className={settingsSidebarNavLinkClass(isLinkActive(link))}
+                      allowed={false}
+                      message={`You don't have permission to view ${link.label.toLowerCase()}.`}
+                      className="w-full"
                     >
-                      <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
-                      <span className="truncate">{link.label}</span>
-                    </button>
+                      <button
+                        type="button"
+                        disabled
+                        className={cn(
+                          "group flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-sm font-medium transition-colors",
+                          "cursor-not-allowed text-gray-500 opacity-60 hover:bg-transparent hover:text-gray-500 dark:text-gray-400 dark:hover:bg-transparent dark:hover:text-gray-400",
+                        )}
+                      >
+                        <link.Icon size={16} className="text-gray-500 dark:text-gray-400" />
+                        <span className="truncate">{link.label}</span>
+                        <Lock size={12} className="ml-auto text-gray-400" />
+                      </button>
+                    </PermissionTooltip>
                   );
-                })}
-              </div>
-            </div>
-          </SidebarSection>
+                }
 
-          <SidebarSection className={cn("border-t p-4", appDarkModeClasses.sidebarDivider)}>
-            <div>
-              <p className="inline rounded bg-sky-500 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white dark:bg-sky-300 dark:text-sky-950">
-                You
-              </p>
-              <div className="mt-2">
-                <p className="truncate text-sm font-semibold text-gray-800 dark:text-gray-100">{userName}</p>
-                <p className="truncate text-[13px] font-medium text-gray-500 dark:text-gray-400">{userEmail}</p>
-              </div>
-              <div className="mt-3 flex flex-col">
-                {userLinks.map((link) =>
-                  link.href ? (
+                if (link.href) {
+                  return closeMenuOnSelect(
                     <Link key={link.id} to={link.href} className={settingsSidebarNavLinkClass(isLinkActive(link))}>
                       <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
                       <span className="truncate">{link.label}</span>
-                    </Link>
-                  ) : (
-                    <button
-                      key={link.id}
-                      type="button"
-                      onClick={link.action}
-                      className={settingsSidebarNavLinkClass(isLinkActive(link))}
-                    >
+                    </Link>,
+                  );
+                }
+
+                return (
+                  <button
+                    key={link.id}
+                    type="button"
+                    onClick={link.action}
+                    className={settingsSidebarNavLinkClass(isLinkActive(link))}
+                  >
+                    <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
+                    <span className="truncate">{link.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </SidebarSection>
+
+        <SidebarSection className={cn("border-t p-4", appDarkModeClasses.sidebarDivider)}>
+          <div>
+            <p className="inline rounded bg-sky-500 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white dark:bg-sky-300 dark:text-sky-950">
+              You
+            </p>
+            <div className="mt-2">
+              <p className="truncate text-sm font-semibold text-gray-800 dark:text-gray-100">{userName}</p>
+              <p className="truncate text-[13px] font-medium text-gray-500 dark:text-gray-400">{userEmail}</p>
+            </div>
+            <div className="mt-3 flex flex-col">
+              {userLinks.map((link) =>
+                link.href ? (
+                  closeMenuOnSelect(
+                    <Link key={link.id} to={link.href} className={settingsSidebarNavLinkClass(isLinkActive(link))}>
                       <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
                       <span className="truncate">{link.label}</span>
-                    </button>
-                  ),
-                )}
-                <ThemePreferenceControl />
-              </div>
+                    </Link>,
+                  )
+                ) : (
+                  <button
+                    key={link.id}
+                    type="button"
+                    onClick={link.action}
+                    className={settingsSidebarNavLinkClass(isLinkActive(link))}
+                  >
+                    <link.Icon size={16} className={settingsSidebarNavIconClass(isLinkActive(link))} />
+                    <span className="truncate">{link.label}</span>
+                  </button>
+                ),
+              )}
+              <ThemePreferenceControl />
             </div>
-          </SidebarSection>
-        </SidebarBody>
-      </Sidebar>
-
-      <div className={cn("flex-1 overflow-auto bg-slate-100 [scrollbar-gutter:stable]", appDarkModeClasses.surface)}>
-        <div className={cn("mx-auto w-full px-8 pb-8", isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl")}>
-          <div className="pt-10 pb-8">
-            <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
-              {activeMeta.title}
-            </h1>
-            <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
-              {activeMeta.description}
-            </p>
           </div>
+        </SidebarSection>
+      </SidebarBody>
+    </Sidebar>
+  );
+
+  return (
+    <div className="flex h-dvh bg-gray-50 md:h-screen dark:bg-gray-900">
+      {!isMobile && sidebar}
+      <div
+        className={cn(
+          "min-w-0 flex-1 overflow-auto bg-slate-100 md:[scrollbar-gutter:stable]",
+          appDarkModeClasses.surface,
+        )}
+      >
+        <div
+          className={cn(
+            "mx-auto w-full px-4 pt-4 pb-8 md:px-8 md:pt-10",
+            isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl",
+          )}
+        >
+          {isMobile && (
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button type="button" variant="outline" className="mb-4 h-11" aria-label="Open settings menu">
+                  <Menu className="size-4" aria-hidden="true" />
+                  Settings menu
+                </Button>
+              </SheetTrigger>
+              <SheetContent
+                side="left"
+                className={cn(
+                  "flex max-w-80 flex-col gap-0 p-0 [&>button.absolute]:top-2 [&>button.absolute]:right-2 [&>button.absolute]:grid [&>button.absolute]:size-11 [&>button.absolute]:place-items-center",
+                  appDarkModeClasses.surface,
+                )}
+              >
+                <SheetTitle className="px-4 py-4 pr-14">Organization settings</SheetTitle>
+                <SheetDescription className="sr-only">Select a settings page to open.</SheetDescription>
+                {sidebar}
+              </SheetContent>
+            </Sheet>
+          )}
+          {!isFleetDetail && (
+            <div className="pb-8">
+              <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
+                {activeMeta.title}
+              </h1>
+              <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
+                {activeMeta.description}
+              </p>
+            </div>
+          )}
           <Routes>
             <Route
               path="fleets"
@@ -474,6 +550,14 @@ export function OrganizationSettings() {
               element={
                 <RequirePermission resource="members" action="read">
                   <Members organizationId={organizationId || ""} />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="sso"
+              element={
+                <RequirePermission resource="sso" action="read">
+                  <SsoSettingsScreen organizationId={organizationId || ""} />
                 </RequirePermission>
               }
             />

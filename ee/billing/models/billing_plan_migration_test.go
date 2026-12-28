@@ -92,3 +92,40 @@ func TestCatalogMigrationPreservesLegacyBilling(t *testing.T) {
 	require.NoError(t, tx.Raw(`SELECT sum(amount_micros) FROM organization_llm_credit_grants`).Scan(&amount).Error)
 	require.Equal(t, int64(620000), amount)
 }
+
+func TestOnboardingPlanVisibilityPreservesStarterSubscribers(t *testing.T) {
+	tx := database.Conn().Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`
+        CREATE TEMP TABLE billing_plans (LIKE public.billing_plans INCLUDING DEFAULTS);
+        CREATE TEMP TABLE organization_billing_plans (plan_id uuid, polar_subscription_id text);
+        INSERT INTO billing_plans (key,name,category,visibility,price_cents,per_seat,polar_product_id,features)
+        VALUES ('team','Team','paid','public',5000,true,'original-product','["byo_key"]'),
+               ('pay_as_you_go','Pay-as-you-go','paid','private',0,false,NULL,'["byo_subscription"]'),
+               ('starter','Starter','paid','public',2000,false,'starter-product','[]');
+        INSERT INTO organization_billing_plans SELECT id,'original-subscription' FROM billing_plans WHERE key = 'starter';
+        CREATE TEMP TABLE original_plans AS SELECT key,to_jsonb(p) - 'visibility' AS attributes FROM billing_plans p;`).Error)
+	data, err := os.ReadFile("../../../db/data_migrations/20261207161628_update-onboarding-plan-visibility.up.sql")
+	require.NoError(t, err)
+	migration := strings.NewReplacer("BEGIN;", "", "COMMIT;", "").Replace(string(data))
+	require.NoError(t, tx.Exec(migration).Error)
+
+	var offered []string
+	require.NoError(t, tx.Table("billing_plans").Where("visibility = 'public'").Order("key").Pluck("key", &offered).Error)
+	require.Equal(t, []string{"pay_as_you_go", "team"}, offered)
+	var unchanged int64
+	require.NoError(t, tx.Raw(`SELECT count(*) FROM billing_plans p JOIN original_plans o USING (key)
+        WHERE (to_jsonb(p) - 'visibility') = o.attributes`).Scan(&unchanged).Error)
+	require.EqualValues(t, 3, unchanged)
+	var assigned string
+	require.NoError(t, tx.Raw(`SELECT p.key FROM organization_billing_plans o JOIN billing_plans p ON p.id = o.plan_id
+        WHERE o.polar_subscription_id = 'original-subscription'`).Scan(&assigned).Error)
+	require.Equal(t, "starter", assigned)
+
+	require.NoError(t, tx.Exec("UPDATE billing_plans SET visibility = 'private', polar_product_id = 'admin-product' WHERE key = 'pay_as_you_go'").Error)
+	require.NoError(t, tx.Exec(migration).Error)
+	var visibility string
+	require.NoError(t, tx.Table("billing_plans").Where("key = 'pay_as_you_go'").Pluck("visibility", &visibility).Error)
+	require.Equal(t, "private", visibility)
+}

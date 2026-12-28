@@ -115,6 +115,36 @@ function reviewAttentionNote(
   return creditBillingHrefForNote(note, creditBillingHref(organizationId, factoryKey));
 }
 
+type SplitRunReviewProps = {
+  footer: SplitRunFooter;
+  className?: string;
+  organizationId?: string;
+  factoryId?: string;
+  factoryKey?: string;
+  orderId?: string;
+  orderNumber?: string;
+  pullRequests?: FactoriesFactoryPullRequest[];
+  canAct?: boolean;
+  onStart?: () => void | Promise<void>;
+  onArchive?: () => void | Promise<void>;
+  onReject?: () => void | Promise<void>;
+  onContinueFixes?: () => void | Promise<void>;
+  onStop?: (choice: SplitRunStopChoice) => void | Promise<void>;
+  startBusy?: boolean;
+  actionBusy?: boolean;
+  startDisabled?: boolean;
+  modelSelect?: ReactNode;
+  /** `"stacked"` is the compact note in a narrow column: full-width text, actions below. */
+  compact?: boolean | "stacked";
+  actionsOnly?: boolean;
+  /** Pull request title, then optional scores, then the review action. */
+  ctaOnly?: boolean;
+  confirmUnclearStart?: boolean;
+  /** Verdict that sets the Start weight on the refine strip. Defaults to the footer scores. */
+  startTone?: DraftReadinessTone;
+  children?: ReactNode;
+};
+
 /**
  * Decision note under the plan on Description, and under Automations.
  */
@@ -143,35 +173,7 @@ export function SplitRunReview({
   confirmUnclearStart = false,
   startTone,
   children,
-}: {
-  footer: SplitRunFooter;
-  className?: string;
-  organizationId?: string;
-  factoryId?: string;
-  factoryKey?: string;
-  orderId?: string;
-  orderNumber?: string;
-  pullRequests?: FactoriesFactoryPullRequest[];
-  canAct?: boolean;
-  onStart?: () => void | Promise<void>;
-  onArchive?: () => void | Promise<void>;
-  onReject?: () => void | Promise<void>;
-  onContinueFixes?: () => void | Promise<void>;
-  onStop?: (choice: SplitRunStopChoice) => void | Promise<void>;
-  startBusy?: boolean;
-  actionBusy?: boolean;
-  startDisabled?: boolean;
-  modelSelect?: ReactNode;
-  /** `"stacked"` is the compact note in a narrow column: full-width text, actions below. */
-  compact?: boolean | "stacked";
-  actionsOnly?: boolean;
-  /** Pull request title, then optional scores, then the review action. */
-  ctaOnly?: boolean;
-  confirmUnclearStart?: boolean;
-  /** Verdict that sets the Start weight on the refine strip. Defaults to the footer scores. */
-  startTone?: DraftReadinessTone;
-  children?: ReactNode;
-}) {
+}: SplitRunReviewProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [backlogConfirmOpen, setBacklogConfirmOpen] = useState(false);
   if (!footer.attentionCard || !footer.note) {
@@ -183,7 +185,9 @@ export function SplitRunReview({
   const actions = canAct
     ? footer.actions.filter((action) => action.kind !== "refine" && action.kind !== "archive")
     : [];
+  const modelIssue = actions.find((action) => action.kind === "start")?.modelIssue;
   const requestStart = () => {
+    if (modelIssue) return;
     if (confirmUnclearStart && needsStartConfirm(splitRunFooterScores(footer))) {
       setConfirmOpen(true);
       return;
@@ -191,6 +195,7 @@ export function SplitRunReview({
     void onStart?.();
   };
   const confirmStart = (skipNext: boolean) => {
+    if (modelIssue) return;
     if (skipNext) {
       persistSkipStartConfirm();
     }
@@ -211,6 +216,11 @@ export function SplitRunReview({
       className={cn(compact && !actionsOnly && !ctaOnly ? "min-w-0 flex-1" : "shrink-0", className)}
       data-testid={actionsOnly ? undefined : "split-run-review"}
     >
+      {modelIssue ? (
+        <p className="mb-1 text-xs text-muted-foreground" role="status">
+          {modelIssue}
+        </p>
+      ) : null}
       <SplitRunAttentionNote
         note={note}
         tone={splitRunDecisionTone(footer)}
@@ -227,9 +237,7 @@ export function SplitRunReview({
         startEmphasis={startEmphasis}
         organizationId={organizationId}
         factoryId={factoryId}
-        orderId={orderId}
         pullRequests={pullRequests}
-        canAct={canAct}
         onAction={handleAction}
       >
         {children}

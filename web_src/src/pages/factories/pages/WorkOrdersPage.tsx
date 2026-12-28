@@ -5,9 +5,8 @@ import { useWorkOrderCardActions } from "@/hooks/useWorkOrderCardActions";
 import { cn } from "@/lib/utils";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
-import { useBrokenIntegrationsBanner } from "../lib/useBrokenIntegrationsBanner";
 import { useHostedCreditChrome } from "../lib/useHostedCreditEmptyBanner";
-import { useWorkOrderListState } from "../lib/useWorkOrderListState";
+import { useWorkspaceWorkOrderListState } from "@/hooks/useWorkspaceWorkOrderListState";
 import { WorkOrdersLoadedView } from "../workOrders/WorkOrdersLoadedView";
 import { WorkOrdersErrorState, WorkOrdersLoadingState } from "../workOrders/WorkOrdersEmptyStates";
 import { pullRequestsFromWorkOrders } from "../lib/workOrderPullRequest";
@@ -25,7 +24,7 @@ export function WorkOrdersPage() {
 
   usePageTitle(["Tasks", factory?.name ?? "Workspace"]);
 
-  const state = useWorkOrderListState(factoryId);
+  const state = useWorkspaceWorkOrderListState(organizationId, factoryId);
 
   const {
     data: workOrders = [],
@@ -42,7 +41,6 @@ export function WorkOrdersPage() {
   const canDispatch = canAct("work_orders", "update");
   const canAssign = canAct("work_orders", "update");
   const { headerKicker: hostedCreditHeaderKicker } = useHostedCreditChrome(organizationId, routeSegment);
-  const brokenIntegrationsBanner = useBrokenIntegrationsBanner(organizationId, routeSegment);
 
   const isOrdersLoading = workOrdersLoading || (workOrdersFetching && workOrders.length === 0);
 
@@ -84,7 +82,6 @@ export function WorkOrdersPage() {
       canAssign={canAssign}
       permissionsLoading={permissionsLoading}
       hostedCreditHeaderKicker={hostedCreditHeaderKicker}
-      brokenIntegrationsBanner={brokenIntegrationsBanner}
       {...cardActions}
     />
   );

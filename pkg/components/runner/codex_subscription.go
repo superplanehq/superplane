@@ -5,17 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
 	CodexSubscriptionTokenPurpose = "codex_subscription"
-	EnvCodexSubscriptionToken     = "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN"
-	EnvCodexRefreshTokenURL       = "CODEX_REFRESH_TOKEN_URL_OVERRIDE"
+	codexRefinementTokenPurpose   = "codex_refinement"
+	EnvCodexSubscriptionToken     = api.CodexSubscriptionTokenEnvironment
+	EnvCodexRefreshTokenURL       = api.CodexRefreshTokenURLEnvironment
 	CodexSubscriptionRefreshPath  = "/api/v1/runner/codex-subscription/refresh"
 	CodexOAuthClientID            = "app_EMoamEEZ73f0CkXaXp7hrann"
 	CodexOAuthTokenURL            = "https://auth.openai.com/oauth/token"
@@ -30,6 +33,7 @@ type CodexSubscriptionScope struct {
 	ConnectionID   uuid.UUID
 	TaskID         uuid.UUID
 	Generation     int64
+	Refinement     bool
 }
 
 func MintCodexSubscriptionToken(signer *jwt.Signer, scope CodexSubscriptionScope, ttl time.Duration) (string, error) {
@@ -42,8 +46,12 @@ func MintCodexSubscriptionToken(signer *jwt.Signer, scope CodexSubscriptionScope
 	if scope.OrganizationID == uuid.Nil || scope.ConnectionID == uuid.Nil || scope.TaskID == uuid.Nil || scope.Generation < 1 {
 		return "", fmt.Errorf("chatgpt subscription scope is incomplete")
 	}
+	purpose := CodexSubscriptionTokenPurpose
+	if scope.Refinement {
+		purpose = codexRefinementTokenPurpose
+	}
 	return signer.GenerateWithClaims(ttl, map[string]string{
-		"purpose":       CodexSubscriptionTokenPurpose,
+		"purpose":       purpose,
 		"org_id":        scope.OrganizationID.String(),
 		"factory_id":    scope.FactoryID.String(),
 		"connection_id": scope.ConnectionID.String(),
@@ -61,10 +69,10 @@ func ParseCodexSubscriptionToken(signer *jwt.Signer, token string) (*CodexSubscr
 		return nil, err
 	}
 	purpose, _ := claims["purpose"].(string)
-	if purpose != CodexSubscriptionTokenPurpose {
+	if purpose != CodexSubscriptionTokenPurpose && purpose != codexRefinementTokenPurpose {
 		return nil, fmt.Errorf("invalid chatgpt subscription token purpose")
 	}
-	scope := &CodexSubscriptionScope{}
+	scope := &CodexSubscriptionScope{Refinement: purpose == codexRefinementTokenPurpose}
 	scope.OrganizationID, err = parsePlanningClaimUUID(claims, "org_id")
 	if err != nil {
 		return nil, err
@@ -197,6 +205,27 @@ func CodexRunnerAuthBundle(raw []byte, leaseSecret string) ([]byte, error) {
 		return nil, fmt.Errorf("chatgpt subscription credentials are invalid")
 	}
 	return encoded, nil
+}
+
+var codexAccountMetadata = regexp.MustCompile(`(?i)(?:account|user|organization)[_-]?id|email`)
+
+func CodexBundleCredentials(bundle any) []string {
+	var credentials []string
+	switch value := bundle.(type) {
+	case map[string]any:
+		for name, child := range value {
+			if secret, ok := child.(string); ok && (credentialName.MatchString(name) || codexAccountMetadata.MatchString(name)) {
+				credentials = append(credentials, secret)
+			} else {
+				credentials = append(credentials, CodexBundleCredentials(child)...)
+			}
+		}
+	case []any:
+		for _, child := range value {
+			credentials = append(credentials, CodexBundleCredentials(child)...)
+		}
+	}
+	return credentials
 }
 
 // ReplaceCodexAuthTokens writes a refreshed token set into a stored auth bundle.

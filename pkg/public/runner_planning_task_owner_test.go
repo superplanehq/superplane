@@ -272,9 +272,10 @@ func TestRunnerPlanningOwnerRoutesRejectInactiveTarget(t *testing.T) {
 			require.NoError(t, err)
 
 			rec := postPlanningRunner(t, server, token, "/api/v1/runner/planning-sessions/owner", `{"user":"late-dev","reason":"Owns the code."}`)
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			expected := http.StatusForbidden
+			require.Equal(t, expected, rec.Code, rec.Body.String())
 			rec = postPlanningRunner(t, server, token, "/api/v1/runner/planning-sessions/suggest-owners", `{"paths":["pkg"]}`)
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			require.Equal(t, expected, rec.Code, rec.Body.String())
 
 			order, err = factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
 			require.NoError(t, err)

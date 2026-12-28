@@ -24,6 +24,8 @@ export function reviewRequestCanvas(): CanvasesCanvas {
           concurrency: { max: 1 },
           configuration: {
             fallbackReviewer: "saved-reviewer",
+            reviewThreshold: "caution",
+            reviewChecks: [],
             model: "hosted::openai::gpt-5",
             thinkingLevel: "high",
             steps: [{ name: "Select reviewers", type: "prompt", prompt: "Managed reviewer policy" }],

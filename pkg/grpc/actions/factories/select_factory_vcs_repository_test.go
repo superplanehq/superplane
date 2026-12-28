@@ -2,6 +2,10 @@ package factories
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 
 	"github.com/google/uuid"
@@ -97,6 +101,8 @@ func TestSelectFactoryVCSProviderRepositoryFromPublicAppRequiresLinkedAccount(t 
 
 func saveInstallationGitHubApp(t *testing.T) {
 	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
 	encryptor := crypto.NewNoOpEncryptor()
 	crypto.SetProcessEncryptor(encryptor)
 	t.Cleanup(func() { crypto.SetProcessEncryptor(nil) })
@@ -109,7 +115,7 @@ func saveInstallationGitHubApp(t *testing.T) {
 	require.NoError(t, githubapp.Save(t.Context(), database.Conn(), encryptor, config.GitHubHostedAppConfig{
 		ID:            12345,
 		Slug:          "superplane-test",
-		PrivateKey:    "test-private-key",
+		PrivateKey:    string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
 		WebhookSecret: "test-webhook-secret",
 	}))
 }

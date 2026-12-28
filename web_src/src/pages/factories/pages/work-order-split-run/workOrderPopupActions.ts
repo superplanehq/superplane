@@ -45,14 +45,16 @@ export function footerMutationHandlers(
 
 export function draftStartAction(
   kind: SplitRunFixture["footer"]["kind"],
-  onDispatch: ((model?: string, thinkingLevel?: string) => Promise<void>) | undefined,
+  onDispatch: ((model?: string, thinkingLevel?: string, cursorVariant?: string) => Promise<void>) | undefined,
   selectedModel?: string,
   selectedThinking?: string,
+  cursor?: { variant?: string },
 ) {
   if (kind !== "draft") {
     return undefined;
   }
   return async () => {
+    if (cursor) return onDispatch?.(selectedModel, undefined, cursor.variant);
     await onDispatch?.(draftStartModelPayload(selectedModel), startThinkingPayload(selectedThinking));
   };
 }

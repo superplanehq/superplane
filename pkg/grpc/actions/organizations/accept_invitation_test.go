@@ -3,6 +3,9 @@ package organizations
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,12 +13,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
@@ -24,6 +30,55 @@ import (
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
+
+func TestAcceptInvitationAfterPasswordSignupWithoutSMTP(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	t.Setenv("OWNER_SETUP_ENABLED", "yes")
+	t.Setenv(billingmodels.BillingEnabledEnv, "yes")
+	db := database.Conn()
+	require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	setPurchasedSeatPlan(t, db, r.Organization.ID, seatQuantity(2))
+	s := InvitationService{AuthService: r.AuthService, BaseURL: "https://example.com"}
+	created, err := s.Create(context.Background(), r.Organization.ID.String(), r.User.String(), &pb.CreateInvitationRequest{Email: "invitee@example.com", Role: models.RoleOrgMaintainer})
+	require.NoError(t, err)
+	token := strings.TrimPrefix(created.AcceptanceUrl, "https://example.com/invitations/")
+	signer := jwt.NewSigner("test-secret")
+	handler := authentication.NewHandler(signer, r.AuthService, "test", "/templates", true, true, false)
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+	form := url.Values{"name": {"Invitee"}, "email": {"INVITEE@example.com"}, "password": {"password123"}, "invite_token": {token}}
+	request := httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape("/invitations/"+token), strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusSeeOther, recorder.Code, recorder.Body.String())
+	location, err := url.Parse(recorder.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "/invitations/"+token, location.Path)
+	var accountID string
+	for _, cookie := range recorder.Result().Cookies() {
+		if cookie.Name == "account_token" {
+			claims, err := signer.ValidateAndGetClaims(cookie.Value)
+			require.NoError(t, err)
+			accountID = claims["sub"].(string)
+		}
+	}
+	require.NotEmpty(t, accountID)
+	response, err := s.Accept(context.Background(), accountID, token)
+	require.NoError(t, err)
+	require.Equal(t, "joined", response.Fields["status"].GetStringValue())
+	user, err := models.FindActiveUserByEmail(r.Organization.ID.String(), "invitee@example.com")
+	require.NoError(t, err)
+	require.Equal(t, accountID, user.AccountID.String())
+	roles, err := r.AuthService.GetUserRolesForOrg(context.Background(), user.ID.String(), r.Organization.ID.String())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{models.RoleOrgMaintainer, models.RoleOrgOperator}, invitationRoleNames(roles))
+	stored, err := models.FindOrganizationInvitation(db, r.Organization.ID, uuid.MustParse(created.Invitation.Id))
+	require.NoError(t, err)
+	require.Equal(t, models.InvitationStateAccepted, stored.State)
+	require.Equal(t, user.ID, *stored.AcceptedBy)
+}
 
 func TestAcceptInvitationMembershipLifecycle(t *testing.T) {
 	for _, restore := range []bool{false, true} {

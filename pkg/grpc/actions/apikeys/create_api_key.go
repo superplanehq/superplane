@@ -2,6 +2,7 @@ package apikeys
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -55,7 +56,7 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 		return nil, grpcerrors.InvalidArgument(nil, "invalid organization ID")
 	}
 
-	createdByUUID, err := uuid.Parse(userID)
+	actorID, err := uuid.Parse(userID)
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(nil, "invalid user ID")
 	}
@@ -87,8 +88,15 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 
 	var apiKey *models.User
 	err = db.Transaction(func(tx *gorm.DB) error {
+		ownerID, err := models.LockCredentialAccount(tx, actorID)
+		if err != nil {
+			return err
+		}
+		if _, err := models.LockOrganization(tx, orgUUID); err != nil {
+			return err
+		}
 		var txErr error
-		apiKey, txErr = models.CreateAPIKey(tx, orgUUID, name, description, createdByUUID, expiresAt, canvasIDs)
+		apiKey, txErr = models.CreateAPIKey(tx, orgUUID, name, description, ownerID, expiresAt, canvasIDs)
 		if txErr != nil {
 			return txErr
 		}
@@ -104,6 +112,9 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 		return txErr
 	})
 
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
+	}
 	if err != nil {
 		return nil, mapAPIKeyWriteError(err, "failed to create API key")
 	}

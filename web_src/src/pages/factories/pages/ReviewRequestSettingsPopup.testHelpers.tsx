@@ -11,10 +11,12 @@ import { ColumnAutomationViewHost } from "./ColumnAutomationViewPopup";
 
 interface SettingsOptions {
   legacy?: boolean;
+  yamlManaged?: boolean;
   failSave?: boolean;
   failReviewers?: boolean;
   failRetry?: boolean;
   initialPath?: string;
+  mergeCheckSteps?: { name: string; type: "prompt"; prompt: string }[];
 }
 const canvasPath = "/api/v1/canvases/review-request-app";
 const model = (id: string) => ({
@@ -66,6 +68,9 @@ class SettingsServer {
       this.stored.spec.nodes = this.stored.spec.nodes?.filter(
         (node) => node.id !== "pr-check-pending" && !node.id?.startsWith("findings-"),
       );
+      const agent = this.stored.spec.nodes?.find((node) => node.id === "select-reviewers");
+      delete agent?.configuration?.reviewThreshold;
+      delete agent?.configuration?.reviewChecks;
     }
     this.handlers = new Map<string, Handler>([
       [`POST ${canvasPath}/triggers/review-request-trigger/events/report-event/reemit`, () => this.retry()],
@@ -74,6 +79,27 @@ class SettingsServer {
       [`GET ${canvasPath}/staging`, () => this.stagingSummary()],
       [`GET ${canvasPath}/file`, (request) => this.file(request)],
       [`GET ${canvasPath}`, () => Response.json({ canvas: this.stored })],
+      [
+        "GET /api/v1/canvases/merge-confidence-app",
+        () =>
+          Response.json({
+            canvas: {
+              spec: {
+                nodes: [
+                  {
+                    id: "assess-risk",
+                    configuration: {
+                      steps: options.mergeCheckSteps ?? [
+                        { name: "Security", type: "prompt", prompt: "Merge check: security." },
+                        { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+      ],
       [
         `GET ${canvasPath}/versions/version-1`,
         () => Response.json({ version: { metadata: { id: "version-1" }, spec: this.stored.spec } }),
@@ -202,6 +228,7 @@ export function renderSettings(options: SettingsOptions = {}) {
                   factories: [],
                   factory: {
                     id: "factory-1",
+                    configurationSource: { enabled: options.yamlManaged },
                     onboarding: {
                       vcsIntegrationId: "github-1",
                       appRepository: "acme/main",

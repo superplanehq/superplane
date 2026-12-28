@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -150,19 +149,27 @@ func (c *AddPullRequestReviewers) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddPullRequestReviewers) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.pullRequest", []any{result})
+}
+
+func (c *AddPullRequestReviewers) Call(ctx core.ActionCallContext) (any, error) {
 	var config AddPullRequestReviewersConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	input, err := buildAddPullRequestReviewersInput(config)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	request := github.ReviewersRequest{
@@ -171,20 +178,16 @@ func (c *AddPullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	}
 
 	pullRequest, _, err := client.AddPullRequestReviewers(
-		context.Background(),
+		ctx.Context,
 		input.Repository,
 		input.PullNumber,
 		request,
 	)
 	if err != nil {
-		return fmt.Errorf("failed to add pull request reviewers: %w", explainGitHubError(err))
+		return nil, fmt.Errorf("failed to add pull request reviewers: %w", explainGitHubError(err))
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.pullRequest",
-		[]any{pullRequest},
-	)
+	return pullRequest, nil
 }
 
 func (c *AddPullRequestReviewers) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

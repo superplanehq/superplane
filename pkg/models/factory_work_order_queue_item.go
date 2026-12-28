@@ -33,6 +33,80 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 	return tx.Delete(i).Error
 }
 
+func FindFactoryWorkOrderQueueItem(tx *gorm.DB, factoryID, id uuid.UUID) (*FactoryWorkOrderQueueItem, error) {
+	var item FactoryWorkOrderQueueItem
+	err := tx.Where("factory_id = ? AND id = ?", factoryID, id).First(&item).Error
+	return &item, err
+}
+
+// Keep an attempt without a run when a queued Cursor step is canceled. A retry
+// can reuse this dispatch, so its final status cannot represent the old attempt.
+func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int) error {
+	items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end))
+	if err != nil {
+		return err
+	}
+	return recordCancelledQueueAttempts(tx, l.cancelledQueueAttempts(items))
+}
+
+func deleteQueuedItems(query *gorm.DB) ([]FactoryWorkOrderQueueItem, error) {
+	var items []FactoryWorkOrderQueueItem
+	err := query.Clauses(clause.Returning{}).Delete(&items).Error
+	return items, err
+}
+
+func (l *FactoryWorkOrderLineDispatch) cancelledQueueAttempts(items []FactoryWorkOrderQueueItem) []FactoryWorkOrderExecution {
+	var attempts []FactoryWorkOrderExecution
+	now := time.Now()
+	for _, item := range items {
+		if item.StepIndex < 0 || item.StepIndex >= len(l.Steps) || len(l.Steps[item.StepIndex].CursorChoices) == 0 {
+			continue
+		}
+		attempts = append(attempts, FactoryWorkOrderExecution{
+			ID: uuid.New(), OrganizationID: item.OrganizationID, FactoryID: item.FactoryID,
+			WorkOrderID: item.WorkOrderID, LineID: item.LineID, LineDispatchID: l.ID,
+			StepIndex: item.StepIndex, StepName: item.StepName,
+			Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultCancelled,
+			CreatedAt: item.CreatedAt, UpdatedAt: now, FinishedAt: &now,
+		})
+	}
+	return attempts
+}
+
+func recordCancelledQueueAttempts(tx *gorm.DB, attempts []FactoryWorkOrderExecution) error {
+	if len(attempts) == 0 {
+		return nil
+	}
+	return tx.CreateInBatches(&attempts, 500).Error
+}
+
+// CancelQueuedFactoryDispatches removes waiting work before canvas deletion.
+// The caller must hold the admission locks for all factory lines.
+func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
+	var dispatchIDs []uuid.UUID
+	if err := tx.Model(&FactoryWorkOrderQueueItem{}).
+		Where("organization_id = ? AND app_id = ?", c.OrganizationID, c.ID).
+		Distinct().Order("line_dispatch_id").Pluck("line_dispatch_id", &dispatchIDs).Error; err != nil {
+		return err
+	}
+	var attempts []FactoryWorkOrderExecution
+	for _, id := range dispatchIDs {
+		dispatch, err := LockWorkOrderLineDispatch(tx, id)
+		if err != nil {
+			return err
+		}
+		items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ?", id))
+		if err != nil {
+			return err
+		}
+		attempts = append(attempts, dispatch.cancelledQueueAttempts(items)...)
+		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
+			return err
+		}
+	}
+	return recordCancelledQueueAttempts(tx, attempts)
+}
+
 // FactoryWorkOrderQueueItemRecord is a queue item joined with its 1-based
 // position inside the automation's queue, for API serialization.
 type FactoryWorkOrderQueueItemRecord struct {
@@ -176,16 +250,17 @@ func includeLegacyStageKey(query *gorm.DB, expression, stageKey string) *gorm.DB
 func admissionStep(liveLine *FactoryLine, dispatch *FactoryWorkOrderLineDispatch, stepIndex int) *FactoryLineStep {
 	snapshotSteps := []FactoryLineStep(dispatch.Steps)
 	snapshot := &snapshotSteps[stepIndex]
-	if snapshot.StageKind == FactoryLineStageCustom {
-		return snapshot
-	}
 	liveSteps := []FactoryLineStep(liveLine.Steps)
 	if snapshot.StageKey != "" {
 		for _, stage := range liveLine.StagesValue() {
-			if stage.Key == snapshot.StageKey && stage.StepIndex != nil && *stage.StepIndex < len(liveSteps) {
-				return &liveSteps[*stage.StepIndex]
+			if stage.Key == snapshot.StageKey {
+				if stage.StepIndex != nil && *stage.StepIndex >= 0 && *stage.StepIndex < len(liveSteps) {
+					return &liveSteps[*stage.StepIndex]
+				}
+				return snapshot
 			}
 		}
+		return snapshot
 	}
 	if stepIndex < len(liveSteps) && liveSteps[stepIndex].AppID == snapshot.AppID {
 		return &liveSteps[stepIndex]
@@ -252,29 +327,30 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 		}
 	}
 
-	// Re-read under the locks: an item seen above may have been admitted
-	// (and its row deleted) before the lock was acquired.
-	var items []FactoryWorkOrderQueueItem
-	if err := tx.Where("work_order_id = ?", o.ID).Find(&items).Error; err != nil {
+	// Only record cancellations for items still queued under the locks.
+	items, err := deleteQueuedItems(tx.Where("work_order_id = ?", o.ID))
+	if err != nil {
 		return err
 	}
 
-	for i := range items {
-		dispatch, err := FindWorkOrderLineDispatch(tx, items[i].LineDispatchID)
+	itemsByDispatch := make(map[uuid.UUID][]FactoryWorkOrderQueueItem)
+	for _, item := range items {
+		itemsByDispatch[item.LineDispatchID] = append(itemsByDispatch[item.LineDispatchID], item)
+	}
+	var attempts []FactoryWorkOrderExecution
+	for id, items := range itemsByDispatch {
+		dispatch, err := FindWorkOrderLineDispatch(tx, id)
 		if err != nil {
 			return err
 		}
 
-		if err := items[i].Delete(tx); err != nil {
-			return err
-		}
-
+		attempts = append(attempts, dispatch.cancelledQueueAttempts(items)...)
 		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return recordCancelledQueueAttempts(tx, attempts)
 }
 
 // AdmitQueuedForStep admits queued dispatches of (lineID, appID) in
@@ -375,7 +451,8 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 			continue
 		}
 
-		result, err := dispatch.StartStep(tx, order, item.StepIndex)
+		// Keep the receipt ID stable after admission deletes the queue item.
+		result, err := dispatch.startStep(tx, order, item.StepIndex, &lineDispatchSubscriptions{}, item.ID)
 		if err != nil {
 			return nil, err
 		}

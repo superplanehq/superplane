@@ -1,20 +1,23 @@
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
-import { useNavigate, useParams } from "react-router";
-import { firstFactoryLineId, newFactoryPath } from "../lib/factoryPagePaths";
+import { useNavigate } from "react-router";
+import { newFactoryPath } from "../lib/factoryPagePaths";
 import { organizationPlanLabel } from "../lib/hostedCreditEmpty";
 import { FactoriesSidebarNav } from "./FactoriesSidebarNav";
 import { isWorkspaceAgentNavVisible } from "./factoriesRail";
+import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 import { SidebarUserMenu } from "./SidebarUserMenu";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const factoriesSidebarClassName =
-  "sticky top-0 flex h-screen w-[var(--workspace-navigation-width)] shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar text-sidebar-foreground";
+  "relative flex h-screen w-[var(--workspace-navigation-width)] shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar text-sidebar-foreground";
 
 interface FactoriesSidebarProps {
   organizationId: string;
@@ -25,14 +28,15 @@ interface FactoriesSidebarProps {
 
 /**
  * Icon rail shared by the workspace shell and workspace settings.
- * Board, Agent, and Velocity stay on the rail. Workspace settings open from the switcher.
+ * Workspace settings open from the switcher.
  */
 export function FactoriesSidebar({ organizationId, factoryKey, factory, factories }: FactoriesSidebarProps) {
   const navigate = useNavigate();
   const { account } = useAccount();
   const { canAct, hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { data: organization } = useOrganization(organizationId);
-  const { lineId: routeLineId } = useParams<{ lineId?: string }>();
+  const { has } = useExperimentalFeature(organizationId);
+  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const billing = useOrganizationBilling(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
@@ -61,13 +65,14 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
       <FactoriesSidebarNav
         organizationId={organizationId}
         factoryKey={factoryKey}
-        lineId={routeLineId ?? firstFactoryLineId(factory)}
+        showMetrics={showMetrics}
         showAgent={isWorkspaceAgentNavVisible({
           permissionsLoading,
-          canUpdateFactories: hasPermission("factories", "update"),
+          canReadFactories: hasPermission("factories", "read"),
         })}
       />
       <div className="flex-1" />
+      <SidebarSubscriptionUsage organizationId={organizationId} factoryId={factory.id ?? ""} factoryKey={factoryKey} />
       <SidebarUserMenu
         organizationId={organizationId}
         factoryKey={factoryKey}
@@ -82,18 +87,16 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
 
 /**
  * Same rail as the member workspace. The initials open workspace info only.
- * Agent and Velocity stay hidden. A signed-in visitor still gets the user menu.
+ * Only the board link is visible. A signed-in visitor still gets the user menu.
  */
 export function PublicFactoriesSidebar({
   organizationId,
   factoryKey,
-  lineId,
   workspaceName,
   account,
 }: {
   organizationId: string;
   factoryKey: string;
-  lineId: string;
   workspaceName: string;
   account: { name?: string; avatarUrl?: string | null } | null;
 }) {
@@ -114,7 +117,6 @@ export function PublicFactoriesSidebar({
       <FactoriesSidebarNav
         organizationId={organizationId}
         factoryKey={factoryKey}
-        lineId={lineId}
         showAgent={false}
         showVelocity={false}
       />

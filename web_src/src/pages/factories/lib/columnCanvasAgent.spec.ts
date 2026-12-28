@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { CanvasesCanvas } from "@/api-client";
+import { dematerializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
 
 import {
   applyPlanningReviewDraftToCanvas,
@@ -126,7 +127,7 @@ describe("planningReviewDraftFromCanvas", () => {
 
 describe("applyPlanningReviewDraftToCanvas", () => {
   it("round-trips steps, model, environment, and integration refs onto the same node", () => {
-    const original = agentNode();
+    const original = agentNode({ configuration: { ...implementerConfiguration, requestedModel: "sonnet" } });
     const canvas = canvasWith([triggerNode(), original]);
     const draft = planningReviewDraftFromCanvas(canvas, "implementation-agent");
     if (!draft) {
@@ -147,15 +148,26 @@ describe("applyPlanningReviewDraftToCanvas", () => {
     expect(patched?.name).toBe("Agent - Implement");
     expect(patched?.configuration).toMatchObject({
       model: "opus",
+      requestedModel: "opus",
       credentials: { source: "integration", integration: { name: "claude" } },
       environment: [{ name: "REPO", valueSource: "literal", value: "acme/web" }],
       steps: implementerSteps,
     });
     expect(patched?.concurrency).toEqual({ max: 8 });
+
+    const cleared = planningReviewDraftFromCanvas(next, "implementation-agent")!;
+    cleared.components[0].configuration.model = "";
+    const reset = applyPlanningReviewDraftToCanvas(next, "implementation-agent", cleared);
+    expect(reset.spec?.nodes?.find((node) => node.id === "implementation-agent")?.configuration).toMatchObject({
+      model: "",
+      requestedModel: "",
+    });
   });
 
-  it("serializes the patched agent into canvas.yaml", () => {
-    const canvas = canvasWith([triggerNode(), agentNode()]);
+  it.each(["raw Canvas", "legacy automation"])("serializes a patched %s agent into canvas.yaml", (kind) => {
+    const trigger = triggerNode();
+    if (kind === "legacy automation") trigger.metadata = { factoryTemplate: { id: "line-implementation", version: 1 } };
+    const canvas = canvasWith([trigger, agentNode()]);
     const draft = planningReviewDraftFromCanvas(canvas, "implementation-agent");
     if (!draft) {
       throw new Error("expected a draft");
@@ -171,6 +183,15 @@ describe("applyPlanningReviewDraftToCanvas", () => {
     expect(yamlText).toContain("opus");
     expect(yamlText).toContain("Clone Repo");
     expect(yamlText).toContain("name: claude");
+    const configuration = dematerializeCanvasSpec(yamlText)?.nodes?.find(
+      (node) => node.id === "implementation-agent",
+    )?.configuration;
+    expect(configuration?.model).toBe("opus");
+    if (kind === "legacy automation") {
+      expect(configuration?.requestedModel).toBe("opus");
+      return;
+    }
+    expect(configuration).not.toHaveProperty("requestedModel");
   });
 });
 

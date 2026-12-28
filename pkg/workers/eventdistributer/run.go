@@ -208,9 +208,32 @@ func broadcastRunState(workflowID string, runID string, wsHub *ws.Hub) (uuid.UUI
 	}
 
 	wsHub.BroadcastToWorkflow(workflowID, event)
+	if err := broadcastFactoryStageRun(db, wsHub, runUUID); err != nil {
+		return uuid.Nil, "", err
+	}
 	log.Debugf("Broadcasted %s event to workflow %s", eventName, workflowID)
 
 	return runUUID, eventName, nil
+}
+
+func broadcastFactoryStageRun(db *gorm.DB, hub *ws.Hub, runID uuid.UUID) error {
+	run, err := models.FactoryRunForNotification(db, runID)
+	if err != nil {
+		return err
+	}
+	if run == nil {
+		return nil
+	}
+	context := run.FactoryContext.Data()
+	event, err := json.Marshal(struct {
+		Event   string            `json:"event"`
+		Payload map[string]string `json:"payload"`
+	}{Event: "factory_stage_run_updated", Payload: map[string]string{"factoryId": context.FactoryID, "runId": run.ID.String()}})
+	if err != nil {
+		return err
+	}
+	hub.BroadcastToWorkflow(FactoryWebsocketTopic(context.FactoryID), event)
+	return nil
 }
 
 func runBroadcastIncludesUsage(state string) bool {
@@ -233,10 +256,12 @@ func groupChildRunsByExecutionID(runs []models.CanvasRun) map[string][]models.Ca
 
 func broadcastFactoryWorkOrderForRun(wsHub *ws.Hub, runID uuid.UUID, reason string) {
 	execution, err := models.FindWorkOrderExecutionByRunID(database.Conn(), runID)
+	if errors.Is(err, models.ErrFactoryWorkOrderExecutionNotFound) {
+		broadcastAttachedFactoryWorkOrders(wsHub, runID, reason)
+		return
+	}
 	if err != nil {
-		if !errors.Is(err, models.ErrFactoryWorkOrderExecutionNotFound) {
-			log.WithError(err).Warnf("Failed to look up factory work order execution for run %s", runID)
-		}
+		log.WithError(err).Warnf("Failed to look up factory work order execution for run %s", runID)
 		return
 	}
 
@@ -246,6 +271,24 @@ func broadcastFactoryWorkOrderForRun(wsHub *ws.Hub, runID uuid.UUID, reason stri
 		Reason:    reason,
 	}); err != nil {
 		log.WithError(err).Warnf("Failed to broadcast factory work order update for run %s", runID)
+	}
+}
+
+// A run with no task, such as a webhook run, shows on the tasks it attached to.
+func broadcastAttachedFactoryWorkOrders(wsHub *ws.Hub, runID uuid.UUID, reason string) {
+	orders, err := models.ListWorkOrdersAttachedToRun(database.Conn(), runID)
+	if err != nil {
+		log.WithError(err).Warnf("Failed to look up factory work orders attached to run %s", runID)
+		return
+	}
+	for _, order := range orders {
+		if err := BroadcastFactoryWorkOrderUpdated(wsHub, &factoriespb.FactoryWorkOrderUpdatedMessage{
+			FactoryId: order.FactoryID.String(),
+			OrderId:   order.ID.String(),
+			Reason:    reason,
+		}); err != nil {
+			log.WithError(err).Warnf("Failed to broadcast factory work order update for run %s", runID)
+		}
 	}
 }
 

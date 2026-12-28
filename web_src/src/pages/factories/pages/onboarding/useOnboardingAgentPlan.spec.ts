@@ -5,12 +5,10 @@ import { byokModelIds, agentUsableModelIds, useOnboardingAgentPlan } from "./use
 import { useOnboardingAgentModel } from "./onboardingAgentModel";
 import { agentRewriteFromPlan } from "./useOnboardingAgentPlan";
 
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ allowed: true }) }));
-
 const keyModels = { ids: ["claude-sonnet-4-6", "claude-opus-5-5"], fetched: true, error: false };
 
 vi.mock("@/hooks/useLLMModelAllowlists", () => ({
-  useBYOKLLMModels: () => ({
+  useProviderKeyModels: () => ({
     data: { candidates: keyModels.ids.map((id) => ({ id })) },
     isFetched: keyModels.fetched,
     isError: keyModels.error,
@@ -63,13 +61,13 @@ describe("useOnboardingAgentPlan", () => {
   });
   it("uses the hosted agent when credit is empty", () => {
     const { result } = renderHook(() =>
-      useOnboardingAgentPlan("org-1", new Set(), 0, {
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
+      useOnboardingAgentPlan("org-1", new Set(["claude"]), 0, {
+        hostedAvailable: true,
       }),
     );
 
     expect(result.current.remainingCreditCents).toBe(0);
+    expect(result.current.modelPicker).toBeUndefined();
     expect(result.current.plan).toEqual({
       component: "runnerSuperPlane",
       credentialsSource: "hosted",
@@ -79,11 +77,30 @@ describe("useOnboardingAgentPlan", () => {
     });
   });
 
+  it.each([
+    { ready: false, loading: true },
+    { ready: true, loading: false },
+  ])("hides key models for a subscription choice (%j)", (subscription) => {
+    const { result } = renderHook(() => useOnboardingAgentPlan("org-1", new Set(["claude"]), 0, { subscription }));
+
+    expect(result.current.modelPicker).toBeUndefined();
+    expect(result.current.hostedModelsLoading).toBe(subscription.loading);
+  });
+
+  it("shows a loading picker while a connected custom provider has no models", () => {
+    keyModels.ids = [];
+    keyModels.fetched = false;
+    const { result } = renderHook(() => useOnboardingAgentPlan("org-1", new Set(["customLlm"]), 0));
+
+    expect(result.current.plan).toBeUndefined();
+    expect(result.current.modelPicker?.loading).toBe(true);
+    expect(result.current.hostedModelsLoading).toBe(true);
+  });
+
   it("uses a connected provider key when the organization brings its own key", () => {
     const { result } = renderHook(() =>
       useOnboardingAgentPlan("org-1", new Set(["claude"]), 0, {
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
+        hostedAvailable: true,
         preferOwnKey: true,
       }),
     );
@@ -110,8 +127,7 @@ describe("useOnboardingAgentPlan", () => {
         ...useOnboardingAgentPlan("org-1", new Set(["claude"]), 5000, {
           preferOwnKey: true,
           selectedModel,
-          provider: "openrouter",
-          model: "hosted-only-model",
+          hostedAvailable: true,
         }),
       };
     }

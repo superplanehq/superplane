@@ -1,6 +1,7 @@
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useId } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import type { PlanningReviewDraft } from "./planningReviewMockup";
 
 export function AgentAdditionalInstructions({
@@ -16,6 +17,7 @@ export function AgentAdditionalInstructions({
   disabled: boolean;
   onChange: (draft: PlanningReviewDraft) => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const id = useId();
   const component = draft.components[0];
   if (!component) return null;
@@ -30,7 +32,7 @@ export function AgentAdditionalInstructions({
       <Textarea
         id={id}
         aria-describedby={`${id}-help`}
-        disabled={disabled}
+        disabled={disabled || configurationReadOnly}
         rows={5}
         className="min-h-32 resize-y border-border bg-card shadow-none dark:border-border dark:bg-card"
         placeholder={placeholder}
