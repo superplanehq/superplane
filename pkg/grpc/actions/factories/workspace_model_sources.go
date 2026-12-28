@@ -55,11 +55,13 @@ func ListWorkspaceModelSources(ctx context.Context, deps IntakeDependencies, org
 }
 
 func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
-	draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
-	if err != nil {
-		return nil, err
+	if !options.skipEligibility {
+		draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
+		if err != nil {
+			return nil, err
+		}
+		options.draft = draft
 	}
-	options.draft = draft
 	return c.modelSourcesFor(ctx, tx, deps, options)
 }
 
@@ -68,6 +70,7 @@ type workspaceModelOptions struct {
 	requested                      string
 	checked                        *workspaceModelSource
 	webOnboarding                  bool
+	skipEligibility                bool
 	skipSubscriptions              bool
 	includeSubscriptionConnections bool
 	skipProviderKeys               bool
@@ -90,6 +93,12 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			return nil, err
 		}
 	}
+	if err := sources.loadProviderAccess(tx, c.organization.ID); err != nil {
+		return nil, err
+	}
+	if options.skipEligibility {
+		return sources, nil
+	}
 	if hosted.IsSet() {
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
@@ -105,9 +114,6 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			// Grok Build needs the owner selected in the browser before it can run.
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
-	}
-	if err := sources.loadProviderAccess(tx, c.organization.ID); err != nil {
-		return nil, err
 	}
 	if sources.byokAllowed && !options.skipProviderKeys {
 		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
