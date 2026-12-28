@@ -3209,11 +3209,16 @@ message FactoryMetricVelocityPeriod {
   FactoryMetricVelocityPRs imported = 9;
   // This period includes time outside the organization's run retention window.
   bool run_history_incomplete = 10;
+  // UTC date of the current task outcomes, including changes after this period.
+  string as_of = 11;
 }
 
 message FactoryMetricVelocityDay {
   string date = 1;
   FactoryMetricVelocityTotals totals = 2;
+  // Status at period end, grouped by the day SuperPlane first tracked the PR.
+  FactoryMetricVelocityPRStatus workspace = 3;
+  FactoryMetricVelocityPRStatus imported = 4;
 }
 
 message FactoryMetricVelocityTotals {
@@ -3229,6 +3234,20 @@ message FactoryMetricVelocityTotals {
   double median_cycle_minutes = 9;
   int32 finished_runs = 10;
   int32 failed_runs = 11;
+  // Unlike completed above, these outcomes follow tasks created in this window.
+  FactoryMetricVelocityOutcomes created_tasks = 12;
+}
+
+message FactoryMetricVelocityOutcomes {
+  int32 total = 1;
+  int32 completed = 2;
+  int32 open = 3;
+  int32 draft = 4;
+  int32 pr_closed = 5;
+  int32 rejected = 6;
+  int32 archived = 7;
+  int32 failed = 8;
+  bool overlapping_labels = 9;
 }
 
 message FactoryMetricVelocityRow {
@@ -3239,9 +3258,20 @@ message FactoryMetricVelocityRow {
 }
 
 message FactoryMetricVelocityPRs {
+  // Events in this period, including outcomes of PRs linked earlier.
   int32 linked = 1;
   int32 merged = 2;
   int32 closed_unmerged = 3;
+  // Only PRs first tracked in this period contribute to status and merge time.
+  FactoryMetricVelocityPRStatus status = 4;
+  int32 timed_merges = 5;
+  double median_merge_minutes = 6;
+}
+
+message FactoryMetricVelocityPRStatus {
+  int32 open = 1;
+  int32 merged = 2;
+  int32 closed = 3;
 }
 
 // Health and Spend use the same inclusive UTC dates and filter semantics.

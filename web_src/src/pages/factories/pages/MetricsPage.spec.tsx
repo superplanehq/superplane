@@ -80,7 +80,12 @@ describe("Workspace Metrics", () => {
         ],
       },
     };
-    const velocityTotals = { started: 9, completed: 5, timedTasks: 4, medianCycleMinutes: 45 };
+    const velocityTotals = {
+      createdTasks: { total: 9, completed: 3, open: 6 },
+      completed: 5,
+      timedTasks: 4,
+      medianCycleMinutes: 45,
+    };
     const velocity = {
       ...report,
       current: { hasTaskActivity: true, totals: velocityTotals, days: [{ date: today, totals: velocityTotals }] },
@@ -130,7 +135,7 @@ describe("Workspace Metrics", () => {
       expect(reliability).toHaveTextContent("Patch");
       await user.click(screen.getByRole("button", { name: "Velocity" }));
       expect(await screen.findByRole("article", { name: "Tasks completed" })).toHaveTextContent("5");
-      expect(screen.getByRole("article", { name: "Median cycle time" })).toHaveTextContent("45m");
+      expect(screen.getByRole("article", { name: "Median time to complete" })).toHaveTextContent("45m");
       expect(requests.at(-1)?.pathname).toBe(`/api/v1/factories/${PRIMARY_FACTORY_ID}/metrics/velocity`);
       expect(requests.at(-1)?.search).toBe(requests.at(-2)?.search);
       await user.click(screen.getByRole("button", { name: "Spend" }));
