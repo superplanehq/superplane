@@ -365,7 +365,7 @@ func TestRunSuperPlaneReviewerScriptUsesHostedModel(t *testing.T) {
 		"machineType":    testRunnerMachineType,
 		"enableReviewer": true,
 		"thinkingLevel":  "high",
-		"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review --base main"}},
+		"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "roborev review --local"}},
 	}, core.DefaultHostedLLMModel{
 		Provider: models.UsageProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6",
 	}, core.HostedLLMAccess{
@@ -373,7 +373,7 @@ func TestRunSuperPlaneReviewerScriptUsesHostedModel(t *testing.T) {
 		AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 	})
 	require.Equal(t, "sk-or-v1-child", requireEnvironmentValue(t, req.Environment, envOpenRouterAPIKey))
-	require.Equal(t, "0755", requireTaskFile(t, req.Files, "bin/runner").Mode)
+	require.False(t, hasTaskFile(req.Files, "bin/runner"))
 	for _, script := range []string{"review.mjs", "github.mjs", "decisions.mjs", "roborev.mjs"} {
 		require.NotEmpty(t, requireTaskFile(t, req.Files, "review/"+script).Content)
 	}
