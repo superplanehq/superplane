@@ -180,8 +180,8 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
 	}
 	environmentHostOverridden := environmentHost != "" && !compatibleHosts(environmentHost, credential.URL)
-	if environmentHostOverridden {
-		environment = workspaceTarget{}
+	if environmentHostOverridden && environment.ref != "" {
+		return commandTarget{}, errors.New("SUPERPLANE_WORKSPACE belongs to a different installation; pass --workspace for the selected installation")
 	}
 	if environmentHostOverridden || (environmentWorkspaceHost != "" && !compatibleHosts(environmentWorkspaceHost, credential.URL)) {
 		envOrganization = ""

@@ -76,10 +76,10 @@ func TestMethodSafeRedirectPolicyAllowsMethodPreservingRedirect(t *testing.T) {
 }
 
 func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
-	const baseURL = "http://example.test:80"
 	const secureURL = "https://example.test:443/api/v1/test"
 	for _, tc := range []struct {
 		name      string
+		baseURL   string
 		target    string
 		status    int
 		downgrade bool
@@ -87,12 +87,15 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 		wantError string
 	}{
 		{name: "upgrade", target: secureURL, status: http.StatusPermanentRedirect, wantCalls: 2},
+		{name: "canonical HTTPS port", baseURL: "https://example.test:443", target: "https://example.test/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 2},
+		{name: "different HTTPS port", baseURL: "https://example.test:443", target: "https://example.test:8443/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
 		{name: "host change", target: "https://other.example.test/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
 		{name: "unrelated port", target: "https://example.test:8443/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
 		{name: "method change", target: secureURL, status: http.StatusFound, wantCalls: 1, wantError: "changes method"},
 		{name: "downgrade after upgrade", target: secureURL, status: http.StatusPermanentRedirect, downgrade: true, wantCalls: 2, wantError: "refusing to redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			baseURL := firstTarget(tc.baseURL, "http://example.test:80")
 			api, err := clientForContext(ConfigContext{URL: baseURL, APIToken: "test-token"})
 			require.NoError(t, err)
 			config := api.GetConfig()
