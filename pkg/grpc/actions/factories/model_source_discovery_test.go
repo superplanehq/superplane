@@ -10,11 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -22,6 +24,65 @@ import (
 )
 
 type modelSourceQueryCountKey struct{}
+
+func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	org := r.Organization.ID
+	support.SetHostedDefaultModel(t, "")
+	createReadyOnboardingIntegration(t, org, "openai")
+
+	var catalogCalls atomic.Int32
+	catalog := []core.IntegrationResource{{Type: "model", ID: "text-embedding-3-large"}}
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			catalogCalls.Add(1)
+			return catalog, nil
+		},
+	})
+	deps := onboardingDeps(r)
+	scoped := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		"x-user-id", r.User.String(),
+		authentication.TokenScopesMetadataKey, `["factories:read","integrations:read"]`,
+	))
+	for _, blocked := range []struct {
+		name, reason string
+		ctx          context.Context
+	}{
+		{"permissions", "credential does not allow workspace creation", scoped},
+		{"billing", "/organization/billing", ctx},
+	} {
+		t.Run(blocked.name, func(t *testing.T) {
+			before := catalogCalls.Load()
+			response, err := ListModelSources(blocked.ctx, deps, org.String())
+			require.NoError(t, err)
+			require.Equal(t, before, catalogCalls.Load(), "provider catalog calls")
+			require.Empty(t, response.GetDefaultSource())
+			for _, source := range response.GetSources() {
+				if source.GetId() == modelSourceOpenAI {
+					require.Equal(t, sourceConnected, source.GetConnectionStatus())
+					require.Equal(t, creationIneligible, source.GetWorkspaceCreation())
+					require.Contains(t, source.GetReason(), blocked.reason)
+					return
+				}
+			}
+			t.Fatal("missing OpenAI model source")
+		})
+	}
+
+	support.AssignOpenSystemTrial(t, org)
+	before := catalogCalls.Load()
+	response, err := ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, before+1, catalogCalls.Load(), "provider catalog calls")
+	require.Empty(t, response.GetDefaultSource())
+
+	catalog[0].ID = "gpt-5"
+	response, err = ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
+}
 
 func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
