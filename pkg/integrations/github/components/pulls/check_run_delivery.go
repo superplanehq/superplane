@@ -103,5 +103,5 @@ func reviewDetailsURL(raw string) string {
 		return ""
 	}
 	u.RawQuery, u.Fragment = "", ""
-	return u.JoinPath("runs", run.String()).String()
+	return u.JoinPath("runs", url.PathEscape(run.String())).String()
 }
