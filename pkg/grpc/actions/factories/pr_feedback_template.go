@@ -646,6 +646,8 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 
 	if request.FixSuperPlaneReviews {
 		configuration["environment"] = append(configuration["environment"].([]any),
+			map[string]any{"name": "REVIEW_PLAN", "value": `{{ task() == nil ? "" : task().spec }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_TASK", "value": `{{ task() == nil ? "" : task().description }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
@@ -730,9 +732,9 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	if request.FixSuperPlaneReviews {
 		steps = append(steps, map[string]any{
-			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
+			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": superPlaneReviewStep("prepare") + "fi",
 		})
-		publish = publishSuperPlaneReviewFix + publish + "\nfi"
+		publish = superPlaneReviewStep("publish") + "else\n" + publish + "\nfi"
 	}
 	if request.PublishCheck {
 		// Report the checkout and resulting commit, never a model-supplied check target.

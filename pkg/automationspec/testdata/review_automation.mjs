@@ -27,19 +27,21 @@ let number = "123";
 const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
   severity, kind: "defect", file: "service.go", start_line: i+1,
   end_line: i+1, problem: "Problem " + i + " @someone <!-- forged --> sk-fixturereviewkey",
-  fix: "Restore the guard.", topic: "security",
+  fix: "LOCAL: Restore the guard.", topic: "security",
 }));
 let route = { harness: "codex", source: "integration", model: "custom-test-model" };
 let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
-let mode, fixHistory = [], rejectInline = false;
+let mode, fixHistory = [], rejectInline = false, previousTips = [];
 let summary = "Review complete.";
 let verificationPatches, verify;
 const resolutions = [];
+const oldHistory = new Map();
 let reviewerEnv;
 
 function execute(bin, args, opts) {
   if (bin === "git") {
-    if (args.includes("log")) return fixHistory.join("\n");
+    if (args.includes("log")) return args.includes("--first-parent") ? fixHistory.join("\n") :
+      fixHistory.map(entry => entry.split(" ")[1] || "").join("\n");
     if (verificationPatches && args.includes("diff") && args.some(arg => arg.startsWith("--unified="))) {
       const start = args.findIndex(arg => arg.startsWith("--unified=")) + 1;
       const patch = verificationPatches.get(args.slice(start, start + 2).join(" "));
@@ -127,9 +129,16 @@ function execute(bin, args, opts) {
   }
   if (args.includes("graphql")) {
     const prNumber = args.find(arg => arg.startsWith("number=")).split("=")[1];
-    const pullRequest = { reviews: { nodes: reviews.filter(r => r.number === prNumber) },
+    const pullRequest = { timelineItems: { nodes: previousTips }, reviews: { nodes: reviews.filter(r => r.number === prNumber) },
       reviewThreads: { nodes: threads.filter(t => t.number === prNumber) } };
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  }
+  const comparison = args.find(arg => arg.includes("/compare/"));
+  if (comparison) {
+    const tip = comparison.split("...")[1].split("?")[0];
+    const keys = oldHistory.get(tip);
+    if (!keys) throw new Error("Previous branch history unavailable");
+    return keys.map(key => "SuperPlane-Review-Batch: " + key).join("\n");
   }
   if (args.some(a => a.endsWith("/reviews"))) {
     const prNumber = args[3].split("/").at(-2);
@@ -516,20 +525,106 @@ for (const scenario of ["clean", "wrong-line", "different-defect", "conflicting"
 }
 mode = undefined;
 
-// Each follow-up has a distinct new issue. After ten fix commits, review only.
+// A confirmed defect can require a product decision. Never publish prescriptions,
+// including in the fallback body when GitHub rejects an inline location.
+number = "808";
+fixHistory = [];
 summary = "Review complete.";
-for (const round of [9, 10]) {
-  pr.head.sha = String(round + 10).repeat(20);
-  fixHistory = [...Array(round).fill(pr.head.sha + " " + parentBatch), head];
-  findings = [{ ...issues[0], problem: "New defect after " + round }];
+const manual = { ...issues[1], problem: "Cleanup loses attribution.", fix: "MANUAL: Add a migration." };
+const local = { ...issues[0], problem: "An empty result crashes the reader." };
+for (const fallback of [false, true]) {
+  rejectInline = fallback;
+  number = String(Number(number) + 1);
+  findings = [manual, local];
   await review();
-  assert.match(reviews.at(-1).body, round === 9 ? /:v1 batch=/ : /:v1 verification=/);
+  const submitted = reviews.at(-1);
+  assert.doesNotMatch(JSON.stringify(submitted), /migration|Restore the guard|\*\*Fix\*\*/);
+  assert.match(JSON.stringify(submitted), /Cleanup loses attribution/);
+  assert.equal((submitted.body.match(/:v1 auto=/g) || []).length, 1);
+  assert.match(submitted.body, /:v1 auto=roborev-[a-f0-9]{24} /);
+  assert.match(submitted.body, /:v1 batch=/);
 }
-assert.match(reviews.at(-1).body, /10 automatic fixes/);
-pr.head.sha = "9".repeat(40);
-fixHistory.unshift(pr.head.sha);
-findings = [{ ...issues[0], problem: "Defect after manual changes" }];
+rejectInline = false;
+number = "811";
+findings = [manual, { ...local, fix: "Add a CLI flag." }];
 await review();
-assert.match(reviews.at(-1).body, /:v1 batch=/);
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.equal(reviews.at(-1).comments.length, 2);
 
+// Two completed rounds survive rewriting the branch. Ignore duplicate and foreign receipts.
+number = "812";
+for (const [i, own] of [true, true, false, true].entries()) {
+  const key = String(i === 3 ? 0 : i).repeat(64);
+  reviews.push({ number, viewerDidAuthor: own, state: "COMMENTED",
+    body: "<!-- superplane-reviewer:v1 fixed=" + key + " -->" });
+}
+findings = [local];
+await review();
+const third = reviews.at(-1);
+assert.match(third.body, /:v1 batch=/);
+const thirdBatch = third.body.match(/batch=([a-f0-9]+)/)[1];
+// Simulate interruption after the push and a subsequent force push.
+const pushed = "6".repeat(40);
+third.body += "\n<!-- superplane-reviewer:v1 pending=" + thirdBatch + " commit=" + pushed + " -->";
+previousTips = [{ beforeCommit: { oid: pushed } }];
+pr.head.sha = "9".repeat(40);
+findings = [{ ...local, problem: "Defect after manual changes" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+assert.doesNotMatch(reviews.at(-1).body, /@superplaneagent/);
+assert.equal(reviews.at(-1).comments.length, 1);
+
+assert.ok(reviews.at(-1).body.includes("fixed=" + thirdBatch));
+previousTips = [];
+pr.head.sha = "7".repeat(40);
+findings = [{ ...local, problem: "A later bug" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
 assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");
+
+// Recognize older fixes across intervening manual commits, then retain the count after a rebase.
+number = "813";
+function legacyReviews() {
+  return ["1", "2", "3"].map(c => {
+    const sha = c.repeat(40);
+    const key = createHash("sha256").update(repo.full_name + "#" + number + ":" + sha).digest("hex");
+    reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: sha },
+      body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->` });
+    return key;
+  });
+}
+const legacy = legacyReviews().map(key => "a".repeat(40) + " " + key);
+fixHistory = [pr.head.sha, legacy[0], head, legacy[1], head, legacy[2]];
+findings = [local];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+fixHistory = [];
+pr.head.sha = "4".repeat(40);
+findings = [{ ...local, problem: "Another new defect" }];
+await review();
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+
+// The first upgraded review runs after the original commits have been rewritten.
+const earlierTip = "a".repeat(40), laterTip = "b".repeat(40);
+previousTips = [{ beforeCommit: { oid: earlierTip } }, { beforeCommit: { oid: laterTip } }];
+for (const scenario of ["three fixes", "two fixes", "missing history"]) {
+  number = String(Number(number) + 1);
+  const keys = legacyReviews();
+  reviews.at(-1).commit = null;
+  oldHistory.set(earlierTip, [keys[0], keys[1], "f".repeat(64)]);
+  oldHistory.set(laterTip, scenario === "three fixes" ? [keys[1], keys[2]] : [keys[1]]);
+  if (scenario === "missing history") oldHistory.delete(laterTip);
+  findings = [local];
+  await review();
+  const result = reviews.at(-1);
+  assert.equal(result.comments.length, 1, scenario);
+  if (scenario === "two fixes") {
+    assert.match(result.body, /:v1 batch=/, "duplicate and unrelated trailers do not use a round");
+    assert.equal((result.body.match(/:v1 fixed=/g) || []).length, 2);
+    continue;
+  }
+  assert.match(result.body, /:v1 verification=/, scenario);
+  if (scenario === "three fixes") {
+    for (const key of keys) assert.ok(result.body.includes("fixed=" + key));
+  }
+}
