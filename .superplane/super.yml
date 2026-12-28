@@ -73,6 +73,9 @@ stages:
             labels:
               - superplane
             superplane_label_added: true
+      - id: osv-vulnerability-scan
+        name: OSV vulnerability scan
+        uses: automations/osv-vulnerability-scan.yaml
       - id: sentry-exceptions
         name: Sentry exceptions
         uses: '@superplane/intake/sentry-exceptions'
