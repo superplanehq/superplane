@@ -2,6 +2,8 @@ package pulls
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -25,6 +27,9 @@ func evaluateFeedbackCheck(client *common.Client, store core.PublicationStore, r
 	output, _ := step.Output.(map[string]any)
 	data, _ := output["data"].(map[string]any)
 	if step.Result != "" && (step.Result != core.RunResultPassed || step.Channel != "passed") {
+		if config.Context == CodeReviewCheckName {
+			return finishFeedbackCheck(state, "error", "Code review incomplete. Check the run and retry the review.")
+		}
 		reason := "SuperPlane could not complete the feedback run."
 		status, _ := data["status"].(string)
 		failure, _ := data["error"].(string)
@@ -56,6 +61,19 @@ func evaluateFeedbackCheck(client *common.Client, store core.PublicationStore, r
 	}
 
 	result, _ := data["result"].(map[string]any)
+	if config.Context == CodeReviewCheckName {
+		if headChanged || head != config.AssessedSHA {
+			return finishFeedbackCheck(state, "error", feedbackHeadChanged)
+		}
+		report, _ := result["codeReview"].(map[string]any)
+		if pr.GetDraft() {
+			return finishFeedbackCheck(state, "error", "The pull request is now a draft.")
+		}
+		if report != nil && report["target"] != pr.GetBase().GetSHA() {
+			return finishFeedbackCheck(state, "error", "The pull request base changed. Run the review again.")
+		}
+		return finishCodeReviewCheck(state, report)
+	}
 	started, _ := result["feedbackStart"].(string)
 	finished, _ := result["feedbackHead"].(string)
 	if started == "" || finished == "" {
@@ -74,4 +92,34 @@ func finishFeedbackCheck(state *reviewCheckState, outcome, reason string) (bool,
 	state.State, state.Description = outcome, reason
 	state.Configuration.State, state.Configuration.Reason = outcome, reason
 	return false, nil
+}
+
+// A successful runner exit alone cannot certify a clean review.
+func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool, error) {
+	incomplete := "Code review incomplete. Run the review again."
+	if report["head"] != state.Configuration.AssessedSHA {
+		return finishFeedbackCheck(state, "error", incomplete)
+	}
+	counts := map[string]int{}
+	for _, key := range []string{"p0", "p1", "p2", "unplaced"} {
+		value := report[key]
+		if _, text := value.(string); text {
+			return finishFeedbackCheck(state, "error", incomplete)
+		}
+		n, ok := int64FromJSON(value)
+		if f, isFloat := value.(float64); isFloat && f != float64(n) {
+			return finishFeedbackCheck(state, "error", incomplete)
+		}
+		if !ok || n < 0 || n > math.MaxInt32 {
+			return finishFeedbackCheck(state, "error", incomplete)
+		}
+		counts[key] = int(n)
+	}
+	if counts["unplaced"] > 0 {
+		return finishFeedbackCheck(state, "failure", fmt.Sprintf("Code review incomplete. %d findings could not be placed inline. See the run.", counts["unplaced"]))
+	}
+	if counts["p0"]+counts["p1"]+counts["p2"] == 0 {
+		return finishFeedbackCheck(state, "success", "No verified defects.")
+	}
+	return finishFeedbackCheck(state, "failure", fmt.Sprintf("Verified defects · P0: %d · P1: %d · P2: %d", counts["p0"], counts["p1"], counts["p2"]))
 }

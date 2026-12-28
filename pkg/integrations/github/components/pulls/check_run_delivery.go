@@ -47,7 +47,7 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 		if state.State == "success" {
 			conclusion = github.Ptr("success")
 		}
-		if state.Configuration.followsFeedbackStep() && state.State != "success" {
+		if state.Configuration.Context == FeedbackCheckName && state.Configuration.followsRunnerStep() && state.State != "success" {
 			conclusion = github.Ptr("neutral")
 		}
 	}
@@ -56,7 +56,12 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 	if resultURL != "" {
 		summary += "\n\n[View SuperPlane run](" + resultURL + ")"
 	}
-	output := &github.CheckRunOutput{Title: &state.Configuration.Context, Summary: &summary}
+	title := state.Configuration.Context
+	if title == CodeReviewCheckName {
+		title = state.Description
+		summary += "\n\nTo retry, run **Review pull request** on the linked SuperPlane task."
+	}
+	output := &github.CheckRunOutput{Title: &title, Summary: &summary}
 	if target.ID != 0 {
 		_, _, err := client.UpdateCheckRun(ctx, state.Configuration.Repository, target.ID, github.UpdateCheckRunOptions{
 			Name: state.Configuration.Context, Status: &status, Conclusion: conclusion, DetailsURL: &resultURL, Output: output,

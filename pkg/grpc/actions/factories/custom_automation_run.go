@@ -388,9 +388,16 @@ func startCustomAutomation(
 		if err != nil {
 			return nil, err
 		}
+		// Do not consume the head's deduplication key before ready_for_review.
+		if checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
+			continue
+		}
 		starts = append(starts, customAutomationStart{
 			dedupKey: openPullRequests[i].ID.String() + "|" + revision, payloadType: payloadType, payload: payload,
 		})
+	}
+	if len(starts) == 0 && !automatic {
+		return nil, grpcFailedPrecondition("All matching pull requests are drafts.")
 	}
 	events := make([]*models.CanvasEvent, 0, len(starts))
 	err = db.Transaction(func(tx *gorm.DB) error {
