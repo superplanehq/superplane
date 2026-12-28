@@ -47,9 +47,6 @@ stages:
       - id: e2e-pruner
         name: E2E Pruner
         uses: automations/e2e-pruner.yaml
-      - id: eslint-autofix
-        name: ESLint AutoFix
-        uses: automations/eslint-autofix.yaml
       - id: github-issues
         name: GitHub issues
         uses: '@superplane/intake/github-issues'
