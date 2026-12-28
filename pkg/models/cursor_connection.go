@@ -1,6 +1,7 @@
 package models
 
 import (
+	"database/sql"
 	"errors"
 	"net/url"
 	"time"
@@ -112,6 +113,27 @@ func ActiveCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID) (*User, e
 func CheckCursorMemberForRead(tx *gorm.DB, organizationID, userID uuid.UUID) error {
 	_, err := activeCursorMember(tx, organizationID, userID, "")
 	return err
+}
+
+// ReadCursorConnectionForMember reads the current member, account, organization,
+// and connection in one snapshot. Connection status remains visible when the
+// feature is disabled, but only to an eligible member.
+func ReadCursorConnectionForMember(db *gorm.DB, organizationID, userID uuid.UUID, defaultModel *DefaultHostedLLMModel) (*CursorConnection, bool, error) {
+	var connection *CursorConnection
+	var enabled bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := CheckCursorMemberForRead(tx, organizationID, userID); err != nil {
+			return err
+		}
+		var err error
+		enabled, err = cursorSubscriptionAvailable(tx, organizationID, defaultModel)
+		if err != nil {
+			return err
+		}
+		connection, err = FindCursorConnection(tx, organizationID, userID)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return connection, enabled, err
 }
 
 func FindCursorConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*CursorConnection, error) {

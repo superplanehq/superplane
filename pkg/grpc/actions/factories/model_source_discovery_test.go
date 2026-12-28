@@ -25,6 +25,40 @@ import (
 
 type modelSourceQueryCountKey struct{}
 
+func TestListModelSourcesHidesGrokBuildConnectionForIneligibleMember(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.SetHostedDefaultModel(t, "")
+	connectCursorForTest(t, db, org, r.User, cursor.Model{ID: "grok", Default: true})
+	connectClaudeForTest(t, db, org, r.User)
+
+	connectionStatuses := func(ctx context.Context) map[string]string {
+		t.Helper()
+		response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+		require.NoError(t, err)
+		statuses := make(map[string]string, len(response.GetSources()))
+		for _, source := range response.GetSources() {
+			statuses[source.GetId()] = source.GetConnectionStatus()
+		}
+		return statuses
+	}
+	require.Equal(t, sourceConnected, connectionStatuses(ctx)[modelSourceCursorSubscription])
+
+	for _, redacted := range []metadata.MD{
+		metadata.Pairs("x-user-id", r.User.String(), authentication.TokenScopesMetadataKey, `["factories:read"]`),
+		metadata.Pairs("x-user-id", r.User.String(), authentication.SupportSessionMetadataKey, "true"),
+	} {
+		require.Equal(t, sourceUnknown, connectionStatuses(metadata.NewIncomingContext(ctx, redacted))[modelSourceCursorSubscription])
+	}
+
+	require.NoError(t, r.Account.Block(db, time.Now()))
+	statuses := connectionStatuses(ctx)
+	require.Equal(t, sourceUnknown, statuses[modelSourceCursorSubscription])
+	require.Equal(t, sourceConnected, statuses[modelSourceClaudeSubscription])
+}
+
 func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
