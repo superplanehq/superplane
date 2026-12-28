@@ -32,8 +32,12 @@ type workspaceModelSource struct {
 }
 
 type workspaceModelSources struct {
-	view  *pb.WorkspaceModelSources
-	ready map[string]workspaceModelSource
+	view              *pb.WorkspaceModelSources
+	ready             map[string]workspaceModelSource
+	hostedDefault     models.DefaultHostedLLMModel
+	subscriptions     workspaceSubscriptionConnections
+	byokAllowed       bool
+	customBYOKAllowed bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -51,36 +55,59 @@ func ListWorkspaceModelSources(ctx context.Context, deps IntakeDependencies, org
 }
 
 func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
-	draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
-	if err != nil {
-		return nil, err
+	if !options.skipEligibility {
+		draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
+		if err != nil {
+			return nil, err
+		}
+		options.draft = draft
 	}
-	options.draft = draft
 	return c.modelSourcesFor(ctx, tx, deps, options)
 }
 
 type workspaceModelOptions struct {
-	draft         *models.Factory
-	requested     string
-	checked       *workspaceModelSource
-	webOnboarding bool
+	draft                          *models.Factory
+	requested                      string
+	checked                        *workspaceModelSource
+	webOnboarding                  bool
+	skipEligibility                bool
+	skipSubscriptions              bool
+	includeSubscriptionConnections bool
+	skipProviderKeys               bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
-	sources := &workspaceModelSources{view: &pb.WorkspaceModelSources{}, ready: make(map[string]workspaceModelSource)}
 	hosted, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	if err != nil {
 		return nil, err
+	}
+	sources := &workspaceModelSources{
+		view:          &pb.WorkspaceModelSources{},
+		ready:         make(map[string]workspaceModelSource),
+		hostedDefault: hosted,
+	}
+	allowPersonalSubscriptions := c.user.IsHuman() && !options.skipSubscriptions
+	if allowPersonalSubscriptions && (!hosted.IsSet() || options.includeSubscriptionConnections) {
+		sources.subscriptions, err = c.loadWorkspaceSubscriptionConnections(tx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := sources.loadProviderAccess(tx, c.organization.ID); err != nil {
+		return nil, err
+	}
+	if options.skipEligibility {
+		return sources, nil
 	}
 	if hosted.IsSet() {
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	} else if c.user.IsHuman() {
-		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
+	} else if allowPersonalSubscriptions {
+		if err := sources.addCodexSubscription(tx, options.draft); err != nil {
 			return nil, err
 		}
-		if err := sources.addClaudeSubscription(tx, c, options.draft); err != nil {
+		if err := sources.addClaudeSubscription(tx, options.draft); err != nil {
 			return nil, err
 		}
 		if options.webOnboarding {
@@ -88,8 +115,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
-	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
-		return nil, err
+	if sources.byokAllowed && !options.skipProviderKeys {
+		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
+			return nil, err
+		}
 	}
 	view := sources.view
 	view.BrowserSetupRequired = len(view.Ready) == 0
@@ -115,7 +144,7 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	if draft != nil {
 		draftID = &draft.ID
 	}
-	_, err := models.ResolveRunnableHostedLLMModel(tx, caller.organization.ID, draftID)
+	_, err := s.hostedDefault.ResolveRunnable(tx, caller.organization.ID, draftID)
 	if errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
 		return nil
 	}
@@ -127,16 +156,34 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	return nil
 }
 
-func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
-	org, member := caller.organization.ID, caller.user.ID
-	err := requireOnboardingCodexConnection(tx, org, member)
+type workspaceSubscriptionConnections struct {
+	codex  *models.FactoryCodexConnection
+	claude *models.FactoryClaudeConnection
+}
+
+func (c *workspaceSetupCaller) loadWorkspaceSubscriptionConnections(tx *gorm.DB) (workspaceSubscriptionConnections, error) {
+	org, member := c.organization.ID, c.user.ID
+	var connections workspaceSubscriptionConnections
+	codex, err := models.FindCodexConnection(tx, org, member)
+	if err != nil && !errors.Is(err, models.ErrCodexConnectionNotFound) {
+		return connections, err
+	}
+	claude, err := models.FindClaudeConnection(tx, org, member)
+	if err != nil && !errors.Is(err, models.ErrClaudeConnectionNotFound) {
+		return connections, err
+	}
+	return workspaceSubscriptionConnections{codex: codex, claude: claude}, nil
+}
+
+func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, draft *models.Factory) error {
+	ids, err := onboardingCodexModels(tx, s.subscriptions.codex)
 	var busy *models.CodexConnectionBusyError
 	if err != nil && !errors.Is(err, errCodexConnectionRequired) && !errors.As(err, &busy) {
 		return err
 	}
 	codexReady := err == nil
 	if codexReady && draft != nil {
-		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderCodex, org, draft.ID, member)
+		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draft.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, ids)
 		if err != nil {
 			return err
 		}
@@ -146,18 +193,15 @@ func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, caller *worksp
 	return nil
 }
 
-func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
-	org, member := caller.organization.ID, caller.user.ID
-	ready, err := models.HasReadyClaudeConnection(tx, org, member, time.Now())
-	if err != nil {
-		return err
-	}
+func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, draft *models.Factory) error {
+	connection := s.subscriptions.claude
+	ready := connection.HasUsableToken(time.Now())
 	if ready {
 		var draftID uuid.UUID
 		if draft != nil {
 			draftID = draft.ID
 		}
-		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderClaude, org, draftID, member)
+		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draftID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, connection.AvailableSubscriptionModels())
 		if err != nil {
 			return err
 		}
@@ -167,18 +211,21 @@ func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *works
 	return nil
 }
 
+func (s *workspaceModelSources) loadProviderAccess(tx *gorm.DB, org uuid.UUID) error {
+	var err error
+	s.byokAllowed, err = models.OrganizationStandardBYOKAccess(tx, org, s.hostedDefault)
+	if err != nil || !s.byokAllowed {
+		return err
+	}
+	s.customBYOKAllowed, err = models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
+	return err
+}
+
 func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, options workspaceModelOptions) error {
 	org := caller.organization.ID
-	allowed, err := models.OrganizationBYOKAccess(tx, org, "")
-	if err != nil || !allowed {
-		return err
-	}
-	custom, err := models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
-	if err != nil {
-		return err
-	}
 	canConnect := false
 	if caller.user.IsHuman() {
+		var err error
 		canConnect, err = deps.AuthService.CheckOrganizationPermission(ctx, caller.user.ID.String(), org.String(), "integrations", "create")
 		if err != nil {
 			return err
@@ -189,16 +236,12 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		return err
 	}
 	var candidates []workspaceModelCandidate
-	for _, source := range []workspaceModelSource{
-		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
-		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
-	} {
+	var providers []string
+	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
 		}
-		if source.id == modelSourceCustom && !custom {
+		if source.id == modelSourceCustom && !s.customBYOKAllowed {
 			continue
 		}
 		ids, saved := policies[source.id]
@@ -222,33 +265,50 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 			}
 			continue
 		}
-		keys, err := models.ListReadyBYOKIntegrations(tx, org, source.id)
-		if err != nil {
-			return err
-		}
-		if len(keys) == 0 {
+		candidates = append(candidates, candidate)
+		providers = append(providers, source.id)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	keys, err := models.ListReadyBYOKIntegrationsByProvider(tx, org, providers)
+	if err != nil {
+		return err
+	}
+	connected := candidates[:0]
+	for _, candidate := range candidates {
+		candidate.keys = keys[candidate.source.id]
+		if len(candidate.keys) == 0 {
 			if canConnect {
-				s.offer(source, false)
+				s.offer(candidate.source, false)
 			}
 			continue
 		}
-		candidate.keys = keys
-		candidates = append(candidates, candidate)
+		connected = append(connected, candidate)
 	}
 	// Independent providers share the request budget. No provider runs under
 	// the creation transaction, which receives the checked catalog instead.
 	group, check := errgroup.WithContext(ctx)
-	for i := range candidates {
-		group.Go(func() error { return candidates[i].checkConnections(check, tx, deps) })
+	for i := range connected {
+		group.Go(func() error { return connected[i].checkConnections(check, tx, deps) })
 	}
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range connected {
 		s.offerProvider(candidate.source)
 	}
 
 	return nil
+}
+
+func workspaceProviderSources() []workspaceModelSource {
+	return []workspaceModelSource{
+		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
+		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+	}
 }
 
 type workspaceModelCandidate struct {
