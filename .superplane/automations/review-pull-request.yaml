@@ -94,6 +94,7 @@ steps:
         const completed = new Set();
         const submitted = new Set();
         const legacy = new Set();
+        let originalBase;
         const pending = new Map();
         for (const { body, commit } of reviews) {
           for (const [, key] of body.matchAll(/^<!-- superplane-reviewer:v1 fixed=([a-f0-9]{64}) -->$/gm)) completed.add(key);
@@ -103,7 +104,11 @@ steps:
           if (!sha || header !== batchFor(sha)) continue;
           const key = hash(scope + ":" + sha);
           submitted.add(key);
-          if (!body.includes(tag + "auto=")) legacy.add(key);
+          if (!body.includes(tag + "auto=")) {
+            legacy.add(key);
+            // The target branch can advance past earlier fixes, even without a force push.
+            originalBase ??= body.match(/^<!-- superplane-reviewer:v1 base=([a-f0-9]{40}) -->$/m)?.[1] ?? sha;
+          }
           const attempt = body.match(/^<!-- superplane-reviewer:v1 pending=([a-f0-9]{64}) commit=([a-f0-9]{40}) -->$/m);
           if (attempt?.[1] === key) pending.set(key, attempt[2]);
         }
@@ -121,9 +126,10 @@ steps:
           // rewrite until all matching batches or three distinct fixes are found.
           for (const key of completed) legacy.delete(key);
           if (legacy.size && completed.size < maxFixes) {
-            for (const { beforeCommit } of oldTips()) {
-              if (!beforeCommit) throw new Error("Missing previous pull request head.");
-              for (const key of historicalBatches(beforeCommit.oid)) {
+            const tips = new Set([head, ...oldTips().map(event => event.beforeCommit?.oid)]);
+            for (const tip of tips) {
+              if (!tip) throw new Error("Missing previous pull request head.");
+              for (const key of historicalBatches(originalBase, tip)) {
                 if (legacy.delete(key)) completed.add(key);
               }
               if (!legacy.size || completed.size >= maxFixes) break;
@@ -140,8 +146,8 @@ steps:
         return [...completed].slice(0, maxFixes);
       }
 
-      function historicalBatches(tip) {
-        const endpoint = "repos/" + repo + "/compare/" + pr.base.sha + "..." + tip + "?per_page=100";
+      function historicalBatches(originalBase, tip) {
+        const endpoint = "repos/" + repo + "/compare/" + originalBase + "..." + tip + "?per_page=100";
         const trailers = execFileSync("gh", ["api", "--paginate", endpoint, "--jq",
           '.commits[].commit.message | split("\\n")[] | select(startswith("SuperPlane-Review-Batch: "))'], options);
         return trailers.split("\n").map(line => line.slice("SuperPlane-Review-Batch: ".length));
@@ -635,6 +641,12 @@ steps:
           .replaceAll(">", "&gt;").replace(/[\\`*_\[\]~|]/g, "\\$&").replace(/\s+/g, " ").trim();
       }
 
+      function protectedPath(file) {
+        return /(^|\/)(db|migrations|protos|\.superplane|\.github)\//i.test(file) ||
+          /\.(proto|sql|graphql|ya?ml|json|toml|lock|mod|sum)$/i.test(file) ||
+          /feature[_-]?flags?|experimental_features/i.test(file);
+      }
+
       function normalize(findings, files) {
         const unique = new Map();
         for (const f of findings) {
@@ -646,7 +658,7 @@ steps:
           const problem = text(f.problem);
           const root = "roborev-" + hash(JSON.stringify([f.file, problem.toLowerCase()])).slice(0, 24);
           const issue = { root, priority: priority[f.severity], file: f.file, line: f.start_line, problem,
-            automatic: typeof f.fix === "string" && /^LOCAL:\s+\S/.test(f.fix),
+            automatic: !protectedPath(f.file) && typeof f.fix === "string" && /^LOCAL:\s+\S/.test(f.fix),
             area: ["security", "performance"].includes(f.topic) ? f.topic : "correctness" };
           const previous = unique.get(root);
           if (previous) {

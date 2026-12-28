@@ -75,7 +75,8 @@ function readThreads() {
 function eligibleFindings(review, threads) {
   const allowed = new Map();
   for (const [, id, file] of review.body.matchAll(/^<!-- superplane-reviewer:v1 auto=(roborev-[a-f0-9]{24}) path=([a-zA-Z0-9_-]+) -->$/gm)) {
-    allowed.set(id, Buffer.from(file, "base64url").toString());
+    const decoded = Buffer.from(file, "base64url").toString();
+    if (!protectedPath(decoded)) allowed.set(id, decoded);
   }
   const findings = threads.filter(t => t.pullRequestReview?.id === review.id && t.head === REVIEW_SHA &&
     !t.outdated && allowed.get(t.id) === t.path).map(({ path, line, body }) => ({ path, line, body }));
@@ -93,12 +94,18 @@ function protectedPath(file) {
     /feature[_-]?flags?|experimental_features/i.test(file);
 }
 
-function changesContract(patch, test) {
-  // Catch declarations in otherwise eligible source files, including Cobra flags.
+function changesContract(patch, test, file) {
+  // A changed call can use a flag set declared outside the diff.
+  const flagSets = new Set();
+  if (!test && /^[+-].*\.\w+\s*\(/m.test(patch)) {
+    const staged = git("cat-file", "blob", ":" + file);
+    for (const [, name] of staged.matchAll(/\b(\w+)\s*:?=\s*[\w.]+\.(?:PersistentFlags|Flags)\(\)/g)) flagSets.add(name);
+  }
   return patch.split("\n").some(line =>
     /^(Binary files |new file mode (?!100644))/.test(line) ||
     (!test && /^[+-]/.test(line) && (
-      /\b(?:PersistentFlags|Flags)\(\)\.|\b(?:pflag|flag)\./.test(line) ||
+      /\b(?:PersistentFlags|Flags)\(\)|\b(?:pflag|flag)\./.test(line) ||
+      [...line.matchAll(/\b(\w+)\.\w+\s*\(/g)].some(([, name]) => flagSets.has(name)) ||
       /\b(?:feature_?flag|experimental_?feature)|\b(?:ALTER|CREATE|DROP) TABLE/i.test(line) ||
       /^[+-](?:func (?:\([^)]+\) )?[A-Z]|type [A-Z]|export (?:type|interface|function|class) )/.test(line)
     )));
@@ -119,7 +126,7 @@ function checkPatch(findings) {
       throw new Error("Automatic fix outside the permitted scope: " + file);
     }
     const patch = diff("--unified=0", "--", ":(literal)" + file);
-    if (changesContract(patch, test)) throw new Error("A public contract, storage or feature change needs author review.");
+    if (changesContract(patch, test, file)) throw new Error("A public contract, storage or feature change needs author review.");
   }
 }
 
@@ -164,7 +171,11 @@ function publish(review, findings) {
     currentPull();
     const latest = reviewBudget();
     if (pushFix(latest.review, latest.round)) {
-      parts.push("**Automatic fix limit reached**\n\nSuperPlane has completed 3 automatic fix rounds. Reviews will continue, but further changes require a request.\n\nMention `@superplaneagent` to address specific findings.");
+      const mention = process.env.REVIEW_MENTION;
+      const guidance = /^@[a-zA-Z0-9-]+$/.test(mention)
+        ? "Mention `" + mention + "` to address specific findings."
+        : "Use the workspace review trigger to request a fix for specific findings.";
+      parts.push("**Automatic fix limit reached**\n\nSuperPlane has completed 3 automatic fix rounds. Reviews will continue, but further changes require a request.\n\n" + guidance);
     }
   }
   if (!summary) return;
@@ -187,8 +198,9 @@ const { review } = reviewBudget();
 const { threads, issues } = readThreads();
 const findings = eligibleFindings(review, threads);
 if (process.argv[2] === "prepare") {
+  const [task, plan] = reviewContext ? JSON.parse(Buffer.from(reviewContext, "base64").toString()) : [];
   fs.writeFileSync(path.join(SUPERPLANE_TASK_DIR, "review-findings"), JSON.stringify({
-    description: pr.body, task: process.env.REVIEW_TASK, plan: process.env.REVIEW_PLAN, issues, findings,
+    description: pr.body, task, plan, issues, findings,
   }));
 } else if (process.argv[2] === "publish") {
   publish(review, findings);

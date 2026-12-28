@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/expr-lang/expr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	agentrunner "github.com/superplanehq/superplane/pkg/components/runner"
@@ -111,6 +112,7 @@ func TestSuperPlaneReviewFixPush(t *testing.T) {
 		{name: "empty patch", scenario: "empty"},
 		{name: "another run consumed last slot", scenario: "concurrent", fails: true},
 		{name: "migration needs approval", scenario: "migration", fails: true},
+		{name: "aliased CLI option needs approval", scenario: "alias", fails: true},
 		{name: "new CLI option needs approval", scenario: "flag", fails: true},
 		{name: "unrelated file needs approval", scenario: "unrelated", fails: true},
 		{name: "API change needs approval", scenario: "api", fails: true},
@@ -127,9 +129,13 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bo
 	commitRemoteBranch(t, remote, "feedback")
 	work := t.TempDir()
 	runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
-	if scenario == "partial" {
-		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("broken\nstill broken\n"), 0o644))
-		runGit(t, work, "commit", "-am", "seed two findings")
+	if scenario == "partial" || scenario == "alias" {
+		seed := "broken\nstill broken\n"
+		if scenario == "alias" {
+			seed = "f := cmd.Flags()\n"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(seed), 0o644))
+		runGit(t, work, "commit", "-am", "seed review findings")
 		runGit(t, work, "push", "origin", "feedback")
 	}
 	batch := strings.Repeat("a", 64)
@@ -169,10 +175,12 @@ case "$1 $2" in
     if [[ -f "$SUPERPLANE_TASK_DIR/review.json" ]]; then cat "$SUPERPLANE_TASK_DIR/review.json"; exit; fi
     jq -n --arg head "$REVIEW_SHA" --arg batch "$REVIEW_BATCH" '{node_id:"PRR_1", state:"COMMENTED", commit_id:$head,
       body:(["<!-- superplane-reviewer:v1 batch=" + $batch + " head=" + $head + " -->",
+        "<!-- superplane-reviewer:v1 auto=roborev-cccccccccccccccccccccccc path=Y29uZmlnLnlhbWw -->",
         ( ["0123456789abcdef01234567","abcdef0123456789abcdef02","aaaaaaaaaaaaaaaaaaaaaaaa"][] | "<!-- superplane-reviewer:v1 auto=roborev-" + . + " path=UkVBRE1F -->" ),
         ( ["0123456789abcdef01234567", "abcdef0123456789abcdef02", "bbbbbbbbbbbbbbbbbbbbbbbb", "dddddddddddddddddddddddd"][]
           | "<!-- superplane-reviewer:v1 result=roborev-" + . + " priority=P1 area=correctness -->" ),
         "<!-- superplane-reviewer:v1 finding=roborev-aaaaaaaaaaaaaaaaaaaaaaaa priority=P1 head=" + $head + " -->", "Fallback bug",
+        "<!-- superplane-reviewer:v1 finding=roborev-cccccccccccccccccccccccc priority=P1 head=" + $head + " -->", "Protected fallback",
         "<!-- superplane-reviewer:v1 finding=roborev-eeeeeeeeeeeeeeeeeeeeeeee priority=P1 head=" + $head + " -->", "Manual fallback"] | join("\n"))}' ;;
   "api -X")
     [[ "$3" == PUT && "$4" == repos/acme/app/pulls/7/reviews/100 ]]
@@ -206,8 +214,27 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 `), 0o755))
+	plan := "Approved scope"
+	if scenario == "partial" {
+		plan = strings.Repeat("x", 250<<10) + "\nSUPERPLANE_REVIEW\n$(exit 1)\n" + plan
+	}
+	if scenario == "third" {
+		refreshDiscussionRunnerPrompt(runner.Configuration, prFeedbackBuildRequest{Mention: "@my-reviewer", FixSuperPlaneReviews: true})
+	}
+	mention := factoryEnvironmentEntry(runner.Configuration, "REVIEW_MENTION")["value"]
 	run := func(step, scenario string) error {
 		command := runnerStepCommand(t, runner, step)
+		if step == "Read SuperPlane review" {
+			source := templateExpressionSource(t, superPlaneReviewContext)
+			context, err := expr.Eval(source, map[string]any{
+				"root": func() any { return map[string]any{"data": map[string]any{"superplane_review_batch": batch}} },
+				"task": func() any { return map[string]any{"description": "Task scope", "spec": plan} },
+			})
+			require.NoError(t, err)
+			command = strings.ReplaceAll(command, superPlaneReviewContext, context.(string))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "read.sh"), []byte(command), 0o644))
+			command = `source "$SUPERPLANE_TASK_DIR/read.sh"`
+		}
 		if step == "Commit and Push" {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "push.sh"), []byte(command), 0o644))
 			command = agentrunner.WrapAgentStepCommand(`source "$SUPERPLANE_TASK_DIR/push.sh"`)
@@ -218,7 +245,7 @@ esac
 			"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 			"REPO=acme/app", "PR_NUMBER=7", "PR_HEAD=feedback", "GITHUB_TOKEN=test", "SUPERPLANE_TASK_DIR=" + dir,
 			"REVIEW_ID=100", "REVIEW_BATCH=" + batch, "REVIEW_SHA=" + head, "REMOTE=" + remote, "SCENARIO=" + scenario,
-			"SUPERPLANE_RESULT_FILE=" + resultFile, "REVIEW_PLAN=Approved scope",
+			"SUPERPLANE_RESULT_FILE=" + resultFile, "REVIEW_MENTION=" + mention.(string),
 		}
 		output, err := cmd.CombinedOutput()
 		t.Log(string(output))
@@ -236,6 +263,8 @@ esac
 	require.Contains(t, string(input), "review root fixed")
 	require.Contains(t, string(input), "Fallback bug")
 	require.Contains(t, string(input), "Approved scope")
+	require.Contains(t, string(input), "Task scope")
+	require.NotContains(t, string(input), "Protected fallback")
 	require.Contains(t, string(input), "PR scope")
 	require.Contains(t, string(input), "Issue scope")
 	require.NotContains(t, string(input), "Manual fallback")
@@ -271,6 +300,9 @@ esac
 		file := map[string]string{"migration": "db/migrations/new.up.sql", "unrelated": "other.go", "api": "protos/service.proto"}[scenario]
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(work, file)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(work, file), []byte("change"), 0o644))
+	case "alias":
+		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(`f := cmd.Flags()
+f.StringVar(&c.modelSource, "model-source", "", "source")`), 0o644))
 	case "flag":
 		require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte(`RootCmd.PersistentFlags().String("credential-id", "", "")`), 0o644))
 	}
@@ -309,9 +341,9 @@ esac
 	require.NoError(t, err)
 	require.Contains(t, string(published), "Fixed one finding. The other needs review.")
 	if scenario == "third" {
-		require.Equal(t, 1, strings.Count(string(published), "@superplaneagent"))
+		require.Equal(t, 1, strings.Count(string(published), "@my-reviewer"))
 	} else {
-		require.NotContains(t, string(published), "@superplaneagent")
+		require.NotContains(t, string(published), "Automatic fix limit reached")
 	}
 	if scenario == "partial" {
 		require.Contains(t, string(published), "[roborev-0123456789abcdef01234567](https://github.com/acme/app/pull/7#fixed)")

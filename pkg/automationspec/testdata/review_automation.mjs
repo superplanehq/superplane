@@ -54,7 +54,7 @@ function execute(bin, args, opts) {
       return servicePatch("@@ -87 +87 @@", "-old()", "+newGuard()");
     }
     if (args.includes("merge-base")) return pr.base.sha;
-    if (args.includes("diff")) return "service.go\0";
+    if (args.includes("diff")) return "service.go\0config.yaml\0";
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
   }
@@ -136,7 +136,7 @@ function execute(bin, args, opts) {
   const comparison = args.find(arg => arg.includes("/compare/"));
   if (comparison) {
     const tip = comparison.split("...")[1].split("?")[0];
-    const keys = oldHistory.get(tip);
+    const keys = comparison.includes("/compare/" + base + "...") ? oldHistory.get(tip) : [];
     if (!keys) throw new Error("Previous branch history unavailable");
     return keys.map(key => "SuperPlane-Review-Batch: " + key).join("\n");
   }
@@ -535,11 +535,12 @@ const local = { ...issues[0], problem: "An empty result crashes the reader." };
 for (const fallback of [false, true]) {
   rejectInline = fallback;
   number = String(Number(number) + 1);
-  findings = [manual, local];
+  findings = [manual, local, { ...local, file: "config.yaml" }];
   await review();
   const submitted = reviews.at(-1);
   assert.doesNotMatch(JSON.stringify(submitted), /migration|Restore the guard|\*\*Fix\*\*/);
   assert.match(JSON.stringify(submitted), /Cleanup loses attribution/);
+  assert.match(JSON.stringify(submitted), /config.yaml/);
   assert.equal((submitted.body.match(/:v1 auto=/g) || []).length, 1);
   assert.match(submitted.body, /:v1 auto=roborev-[a-f0-9]{24} /);
   assert.match(submitted.body, /:v1 batch=/);
@@ -589,7 +590,7 @@ function legacyReviews() {
     const sha = c.repeat(40);
     const key = createHash("sha256").update(repo.full_name + "#" + number + ":" + sha).digest("hex");
     reviews.push({ number, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: sha },
-      body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->` });
+      body: `<!-- superplane-reviewer:v1 batch=${key} head=${sha} -->\n<!-- superplane-reviewer:v1 base=${base} -->` });
     return key;
   });
 }
@@ -606,6 +607,15 @@ assert.match(reviews.at(-1).body, /:v1 verification=/);
 
 // The first upgraded review runs after the original commits have been rewritten.
 const earlierTip = "a".repeat(40), laterTip = "b".repeat(40);
+// The new target branch already contains all three fix commits.
+pr.base.sha = "5".repeat(40);
+number = String(Number(number) + 1);
+const retargeted = legacyReviews();
+oldHistory.set(pr.head.sha, retargeted);
+await review();
+for (const key of retargeted) assert.ok(reviews.at(-1).body.includes("fixed=" + key));
+assert.match(reviews.at(-1).body, /:v1 verification=/);
+oldHistory.set(pr.head.sha, []);
 previousTips = [{ beforeCommit: { oid: earlierTip } }, { beforeCommit: { oid: laterTip } }];
 for (const scenario of ["three fixes", "two fixes", "missing history"]) {
   number = String(Number(number) + 1);

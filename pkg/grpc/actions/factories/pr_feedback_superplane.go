@@ -8,11 +8,19 @@ import _ "embed"
 //go:embed pr_feedback_superplane.cjs
 var superPlaneReviewScript string
 
+// Runner steps are files. Keep the plan out of process arguments and environment
+// variables, and encode untrusted text before inserting it in the script.
+const superPlaneReviewContext = `{{ (root().data.superplane_review_batch ?? "") == "" || task() == nil ? "" : toBase64(toJSON([task().description, task().spec])) }}`
+
 func superPlaneReviewStep(action string) string {
+	context := ""
+	if action == "prepare" {
+		context = `const reviewContext = "` + superPlaneReviewContext + `";` + "\n"
+	}
 	return "set -euo pipefail\n" +
 		"if [[ -n \"${REVIEW_BATCH:-}\" ]]; then\n" +
 		"node - " + action + " <<'SUPERPLANE_REVIEW' || exit $?\n" +
-		superPlaneReviewScript + "\nSUPERPLANE_REVIEW\n"
+		context + superPlaneReviewScript + "\nSUPERPLANE_REVIEW\n"
 }
 
 const superPlaneReviewFixPrompt = `Address the local bugs listed in $SUPERPLANE_TASK_DIR/review-findings.
