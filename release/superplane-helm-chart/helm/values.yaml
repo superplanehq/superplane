@@ -15,6 +15,8 @@ image:
 workers:
   # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
   startFactoryConfigurationSyncWorker: true
+  codexSubscriptionPlanning: false
+  codexSubscriptionImplement: false
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -37,6 +39,9 @@ api:
     requests:
       cpu: 100m
       memory: 128Mi
+
+# Enable only after all API replicas can promote provisional registrations.
+mcpRegistrationRetention: false
 
 # WebSocket hubs run separately from the API. Ingress sends /ws here.
 websocket:
@@ -71,6 +76,13 @@ authentication:
 # Supply SUPERPLANE_GITHUB_APP_ID, SUPERPLANE_GITHUB_APP_SLUG,
 # SUPERPLANE_GITHUB_APP_PRIVATE_KEY, and SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET.
 githubApp:
+  secretName: ""
+
+# Optional Bitbucket Forge Secret for the API. Supply
+# SUPERPLANE_BITBUCKET_FORGE_APP_ID and SUPERPLANE_BITBUCKET_FORGE_INSTALL_URL.
+# Include BITBUCKET_CLIENT_ID and BITBUCKET_CLIENT_SECRET for account linking.
+# Workers use cached installation tokens and the existing encryption Secret.
+bitbucketApp:
   secretName: ""
 
 #
@@ -139,10 +151,11 @@ fleetManagerSetup:
 # release. Release candidates are excluded. These versions apply when
 # release lookup fails.
 componentReleases:
-  runnerVersion: v0.2.1
+  runnerVersion: v0.3.0
   runnerVersions:
+    - v0.3.0
     - v0.2.1
-  fleetManagerVersion: v0.1.7
+  fleetManagerVersion: v0.2.0
 
 sentry:
   secretName: ""
@@ -243,6 +256,12 @@ ingress:
   # - traefik: when deploying on VM with k3s
   #
   className: "gce"
+
+  #
+  # Comma-separated IPs/CIDRs of the proxies in front of the API (e.g. the Ingress
+  # source range). X-Forwarded-For is only used when the peer is in this list.
+  #
+  trustedProxies: ""
 
   #
   # SSL Configuration
@@ -446,3 +465,11 @@ serviceAccount:
   create: false
   name: ""
   annotations: {}
+
+# Enable account rules on API and WebSocket pods after the database migration.
+# See docs/operations/account-abuse.md in the SuperPlane repository.
+accountAbuse:
+  enabled: false
+  rules: {}
+  # The API reads DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL from this Secret.
+  secretName: ""

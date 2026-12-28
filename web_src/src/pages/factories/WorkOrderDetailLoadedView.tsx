@@ -13,6 +13,7 @@ import { factoryHomePath } from "./lib/factoryPagePaths";
 import { getWorkOrderDisplayKey, type WorkOrderDisplayStatus } from "./lib/workOrderProgress";
 import { factoryContentBodyClassName } from "./pages/factoryPageLayoutStyles";
 import { WorkOrderActivityTimeline } from "./WorkOrderActivityTimeline";
+import { TaskLabels } from "./TaskLabels";
 import type { WorkOrderCheckPresentation } from "./lib/workOrderChecks";
 import { WorkOrderChecksSection } from "./WorkOrderChecksSection";
 import { WorkOrderCommentComposer } from "./WorkOrderCommentComposer";
@@ -173,6 +174,15 @@ function WorkOrderDetailMainColumn({
 
   return (
     <div className="min-w-0">
+      <div className="mb-3 empty:hidden">
+        <TaskLabels
+          organizationId={organizationId}
+          factoryId={factoryId}
+          orderId={order.id}
+          canUpdate={canManage}
+          labels={order.labels}
+        />
+      </div>
       {order.description ? <WorkOrderDescription description={order.description} files={order.files} /> : null}
 
       {showStatusNotes ? (

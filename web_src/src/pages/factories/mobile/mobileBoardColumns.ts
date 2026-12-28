@@ -7,6 +7,7 @@ import {
   collectLineBacklogOrders,
   collectLineDoneOrders,
   collectLineVerifyOrders,
+  doneColumnTotalCount,
   resolveColumnGlyph,
   visibleLineStageColumns,
   type PhaseGlyphKind,
@@ -15,8 +16,8 @@ import {
 export type MobileBoardPagingKey = "backlog" | "open" | "done";
 
 export type MobileBoardColumnTotalCounts = {
-  backlog?: number;
-  done?: number;
+  backlog?: number | null;
+  done?: number | null;
 };
 
 export type MobileBoardCard = {
@@ -34,20 +35,12 @@ export type MobileBoardColumn = {
   /** Live state glyph on a phase column. Bookend columns have none. */
   glyph?: PhaseGlyphKind;
   emptyDescription: string;
-  /** Total work orders in this column from the server, when known. */
-  totalCount?: number;
+  /** Null hides an uncertain total; an absent total permits a local card count. */
+  totalCount?: number | null;
 };
 
 function cardsForOrders(orders: FactoriesWorkOrder[]): MobileBoardCard[] {
   return orders.flatMap((order) => (order.id ? [{ key: order.id, order }] : []));
-}
-
-function doneColumnTotalCount(serverTotal: number | undefined, cards: MobileBoardCard[]): number | undefined {
-  if (serverTotal === undefined) {
-    return undefined;
-  }
-  const openOnDoneStep = cards.filter((card) => card.order.state !== "STATE_CLOSED").length;
-  return serverTotal + openOnDoneStep;
 }
 
 /**
@@ -66,7 +59,7 @@ export function buildMobileBoardColumns(
   const hasVerifyStage = orderedLineBoardStages(line).some((stage) => stage.key === "verify");
   const stageColumns = visibleLineStageColumns(fullBoard, verifyOrders, hasVerifyStage);
   const backlogOrders = collectLineBacklogOrders(workOrders);
-  const doneCards = cardsForOrders(collectLineDoneOrders(workOrders, line, fullBoard));
+  const doneOrders = collectLineDoneOrders(workOrders, line, fullBoard);
 
   const systemColumns: MobileBoardColumn[] = [
     {
@@ -97,10 +90,10 @@ export function buildMobileBoardColumns(
     {
       key: "done",
       title: "Done",
-      cards: doneCards,
+      cards: cardsForOrders(doneOrders),
       paging: "done",
       emptyDescription: "No tasks in Done.",
-      totalCount: doneColumnTotalCount(totalCounts?.done, doneCards),
+      totalCount: doneColumnTotalCount(totalCounts?.done, doneOrders),
     },
   ];
   const byKey = new Map(systemColumns.map((column) => [column.key, column]));

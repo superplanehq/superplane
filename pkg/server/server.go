@@ -145,6 +145,7 @@ func startWorkers(
 		w := workers.NewRunnerTaskLogCompactor(
 			blob.Current(),
 			activeStore,
+			encryptor,
 			installationID,
 			5*time.Second,
 			time.Minute,

@@ -25,6 +25,12 @@ type SecretsContext struct {
 	registry       *registry.Registry
 	encryptor      crypto.Encryptor
 	organizationID uuid.UUID
+	runID          uuid.UUID
+}
+
+func (c *SecretsContext) WithRun(runID uuid.UUID) *SecretsContext {
+	c.runID = runID
+	return c
 }
 
 func NewSecretsContext(tx *gorm.DB, reg *registry.Registry, organizationID uuid.UUID, encryptor crypto.Encryptor) *SecretsContext {
@@ -121,8 +127,21 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 		HTTP:        c.registry.HTTPContextInTransaction(c.tx),
 		Integration: NewIntegrationContext(c.tx, nil, integration, c.encryptor, c.registry, nil),
 	}
+	refinement := false
+	if c.runID != uuid.Nil {
+		refinement, err = models.IsAnalysisSessionRun(c.tx, c.organizationID, c.runID)
+		if err != nil {
+			return core.IntegrationSecrets{}, fmt.Errorf("check refinement repository access: %w", err)
+		}
+		secretCtx.ReadOnlyRepositoryAccess = refinement && integration.AppName == models.ProviderGitHub
+	}
 
-	return provider.ResolveSecrets(secretCtx)
+	secrets, err := provider.ResolveSecrets(secretCtx)
+	secrets.Refinement = refinement
+	if refinement && (integration.AppName == models.ProviderGitHub || integration.AppName == models.ProviderBitbucket) {
+		secrets.CheckoutOnly = true
+	}
+	return secrets, err
 }
 
 func (c *SecretsContext) decryptSecretData(secret *models.Secret) (map[string]string, error) {

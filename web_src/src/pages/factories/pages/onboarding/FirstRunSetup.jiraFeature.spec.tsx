@@ -142,11 +142,9 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     setup: setupState(),
     hostedAgentReady: false,
     hostedModelsAvailable: false,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    customProvider: false,
-    subscription: { offered: false, ready: false, connect: vi.fn() },
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
@@ -242,10 +240,11 @@ describe("FirstRunSetup Jira intake", () => {
     expect(model.saveIssues).toHaveBeenCalledWith("jira");
   });
 
-  it("keeps a saved Jira choice when the organization lookup fails", async () => {
-    feature.organizationReady = false;
+  it("keeps a saved Jira choice when the organization model lookup fails", async () => {
+    const error = new Error("Model sources unavailable");
     const user = userEvent.setup();
     const model = pageModel({
+      modelAccess: { showConnectAgent: false, ready: false, error, verify: vi.fn().mockRejectedValue(error) },
       hostedAgentReady: true,
       hostedModelsAvailable: true,
       jiraIntegrationId: "jira-1",

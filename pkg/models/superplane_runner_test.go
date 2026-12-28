@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -136,7 +137,7 @@ func Test__InstallationDefaultHostedLLMModel(t *testing.T) {
 	_ = r
 
 	t.Cleanup(func() {
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
+		_ = db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
 	})
 
 	t.Run("rejects a default that is not on an offered allowlist", func(t *testing.T) {
@@ -197,7 +198,7 @@ func Test__SuperPlaneRunnerReadinessError(t *testing.T) {
 	db := database.DB(t.Context())
 
 	t.Cleanup(func() {
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
+		_ = db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
 	})
 
 	err := models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil)
@@ -216,7 +217,7 @@ func Test__SuperPlaneRunnerReadinessError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil))
+	assert.ErrorIs(t, models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil), models.ErrSuperPlaneRunnerModelNotAllowed)
 }
 
 func Test__ResolveRunnableHostedLLMModel__UsesAllowedModelWhenDefaultIsExcluded(t *testing.T) {
@@ -226,43 +227,32 @@ func Test__ResolveRunnableHostedLLMModel__UsesAllowedModelWhenDefaultIsExcluded(
 	db := database.DB(t.Context())
 	t.Cleanup(func() {
 		_ = db.Where("organization_id = ?", r.Organization.ID).Delete(&models.OrganizationHostedModelAllowlist{})
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
-		_ = db.Where("provider = ?", models.UsageProviderOpenAI).Delete(&models.HostedLLMProvider{})
+		_ = db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
 	})
 
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
 	})
 	require.NoError(t, err)
-	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderOpenAI,
-		Enabled:       true,
-		APIKey:        []byte("test-hosted-key"),
-		AllowedModels: datatypes.JSONSlice[string]{"gpt-5"},
-	})
-	require.NoError(t, err)
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
-		DefaultHostedProvider: stringPtr("anthropic"),
+		DefaultHostedProvider: stringPtr("openrouter"),
 		DefaultHostedModel:    stringPtr("claude-sonnet-4-6"),
 	})
 	require.NoError(t, err)
 
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-4-6"})
-	require.NoError(t, err)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, datatypes.JSONSlice[string]{"gpt-5"})
+	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{"claude-opus-4-6"})
 	require.NoError(t, err)
 
 	require.NoError(t, models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil))
 	runnable, err := models.ResolveRunnableHostedLLMModel(db, r.Organization.ID, nil)
 	require.NoError(t, err)
-	assert.Equal(t, models.DefaultHostedLLMModel{Provider: "anthropic", Model: "claude-opus-4-6"}, runnable)
+	assert.Equal(t, models.DefaultHostedLLMModel{Provider: "openrouter", Model: "claude-opus-4-6"}, runnable)
 
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{})
-	require.NoError(t, err)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, datatypes.JSONSlice[string]{})
+	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{})
 	require.NoError(t, err)
 	err = models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil)
 	assert.ErrorIs(t, err, models.ErrSuperPlaneRunnerModelNotAllowed)
@@ -275,7 +265,7 @@ func Test__ResolveRunnableHostedLLMModel__SkipsOpenRouterWithoutProvisioningKey(
 	db := database.DB(t.Context())
 	t.Cleanup(func() {
 		_ = db.Where("organization_id = ?", r.Organization.ID).Delete(&models.OrganizationHostedModelAllowlist{})
-		_ = db.Where("provider IN ?", []string{models.UsageProviderAnthropic, models.UsageProviderOpenAI, models.UsageProviderOpenRouter}).Delete(&models.HostedLLMProvider{})
+		_ = db.WithContext(context.Background()).Where("provider IN ?", models.KnownHostedLLMProviders()).Delete(&models.HostedLLMProvider{})
 	})
 
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
@@ -303,13 +293,6 @@ func Test__ResolveRunnableHostedLLMModel__SkipsOpenRouterWithoutProvisioningKey(
 		DefaultHostedProvider: stringPtr("anthropic"),
 		DefaultHostedModel:    stringPtr("claude-sonnet-4-6"),
 	})
-	require.NoError(t, err)
-
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{})
-	require.NoError(t, err)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, datatypes.JSONSlice[string]{})
-	require.NoError(t, err)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{"openai/gpt-4.1"})
 	require.NoError(t, err)
 
 	err = models.SuperPlaneRunnerReadinessError(db, r.Organization.ID, nil)
@@ -346,9 +329,8 @@ func Test__ResolveRunnableHostedLLMModel__SkipsOpenRouterWithoutProvisioningKey(
 	})
 	require.NoError(t, err)
 
-	runnable, err = models.ResolveRunnableHostedLLMModel(db, r.Organization.ID, nil)
-	require.NoError(t, err)
-	assert.Equal(t, models.DefaultHostedLLMModel{Provider: "openai", Model: "gpt-5"}, runnable)
+	_, err = models.ResolveRunnableHostedLLMModel(db, r.Organization.ID, nil)
+	assert.ErrorIs(t, err, models.ErrSuperPlaneRunnerModelNotAllowed)
 }
 
 func Test__AnnotateSuperPlaneRunnerNodes(t *testing.T) {
@@ -396,4 +378,45 @@ func restoreInstallationLLMSettings(t *testing.T) {
 	}
 	reset()
 	t.Cleanup(reset)
+}
+
+func TestExplicitAutomationHostedModelReadinessDoesNotRequireDefault(t *testing.T) {
+	r := support.Setup(t)
+	restoreInstallationLLMSettings(t)
+	db := database.DB(t.Context())
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
+	require.NoError(t, err)
+	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
+		AllowedModels: datatypes.JSONSlice[string]{"gpt-6.2-sol"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{}).Error)
+	})
+	message := models.SuperPlaneRunnerNoModelMessage
+	nodes := []models.Node{
+		{ID: "explicit", Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}},
+			Configuration: map[string]any{models.AutomationRequestedModelKey: "gpt-6.2-sol"}, ErrorMessage: &message},
+		{ID: "inherited", Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}},
+			Configuration: map[string]any{models.AutomationRequestedModelKey: ""}},
+	}
+	require.NoError(t, models.AnnotateSuperPlaneRunnerNodes(db, r.Organization.ID, &factory.ID, nodes))
+	assert.Nil(t, nodes[0].ErrorMessage)
+	require.NotNil(t, nodes[1].ErrorMessage)
+	assert.Equal(t, models.SuperPlaneRunnerNoModelMessage, *nodes[1].ErrorMessage)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "explicit", Type: models.NodeTypeComponent, State: models.CanvasNodeStateError,
+		StateReason: &message, Ref: datatypes.NewJSONType(nodes[0].Ref),
+		Configuration: datatypes.NewJSONType(nodes[0].Configuration),
+	}}, nil)
+	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, "explicit").Updates(map[string]any{"state": models.CanvasNodeStateError, "state_reason": message}).Error)
+	node, err := models.FindCanvasNode(db, canvas.ID, "explicit")
+	require.NoError(t, err)
+	require.NoError(t, node.RefreshHostedBillingReadiness(db, r.Organization.ID, &factory.ID))
+	assert.Equal(t, models.CanvasNodeStateReady, node.State)
+	assert.Nil(t, node.StateReason)
 }

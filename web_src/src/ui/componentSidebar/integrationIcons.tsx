@@ -10,6 +10,8 @@ const INTEGRATION_LOGO_INVERT_IN_DARK = new Set([
   "github",
   "mobbin",
   "notion",
+  "openai",
+  "open-ai",
   "openrouter",
   "prisma",
   "railway",

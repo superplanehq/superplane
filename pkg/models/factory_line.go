@@ -37,12 +37,15 @@ var (
 )
 
 type FactoryLineStep struct {
-	Type       string    `json:"type"`
-	AppID      uuid.UUID `json:"app_id"`
-	Entrypoint string    `json:"entrypoint"`
-	StageKey   string    `json:"stage_key,omitempty"`
-	StageName  string    `json:"stage_name,omitempty"`
-	StageKind  string    `json:"stage_kind,omitempty"`
+	// The dispatch snapshots each Cursor runner, including queued steps with no execution.
+	CursorChoices         map[string]CursorChoice `json:"cursor_choices,omitempty"`
+	CursorVariantOverride string                  `json:"cursor_variant_override,omitempty"`
+	Type                  string                  `json:"type"`
+	AppID                 uuid.UUID               `json:"app_id"`
+	Entrypoint            string                  `json:"entrypoint"`
+	StageKey              string                  `json:"stage_key,omitempty"`
+	StageName             string                  `json:"stage_name,omitempty"`
+	StageKind             string                  `json:"stage_kind,omitempty"`
 	// Empty mode in historical snapshots means automatic admission.
 	StartMode   string `json:"start_mode,omitempty"`
 	ManualStart bool   `json:"manual_start,omitempty"`
@@ -50,6 +53,9 @@ type FactoryLineStep struct {
 	// orders on the line. Unset means the default of 10; there is no
 	// unbounded setting.
 	MaxParallelism *int `json:"max_parallelism,omitempty"`
+
+	// Start still uses the line catalog when it skips a Cursor runner.
+	SkippedCursorRunner bool `json:"skipped_cursor_runner,omitempty"`
 }
 
 type FactoryLineStageAutomationError struct {
@@ -193,25 +199,36 @@ func customStageEntrypoint(canvas Canvas, spec LiveCanvasSpec) (string, error) {
 		}
 	}
 	entrypoint := ""
-	hasWebhook := false
+	hasWorkspaceTrigger := false
 	for _, node := range spec.Nodes {
-		if node.Ref.Trigger != nil && node.Ref.Trigger.Name == onWebhookTriggerName {
-			hasWebhook = true
-		}
-		if node.Ref.Trigger == nil || node.Ref.Trigger.Name != onRunTriggerName {
+		if node.Ref.Trigger == nil {
 			continue
 		}
-		if entrypoint != "" {
-			return "", &FactoryLineStageAutomationError{
-				AutomationName: canvas.Name,
-				Reason:         "must have one On Run trigger before this task can start.",
+		switch node.Ref.Trigger.Name {
+		case onWebhookTriggerName:
+			hasWorkspaceTrigger = true
+		case "start":
+			template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["startMode"] == "manual" {
+				hasWorkspaceTrigger = true
+			}
+		case onRunTriggerName:
+			if entrypoint != "" {
+				return "", &FactoryLineStageAutomationError{
+					AutomationName: canvas.Name,
+					Reason:         "must have one On Run trigger before this task can start.",
+				}
+			}
+			entrypoint = node.ID
+		default:
+			template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["startMode"] == FactoryCustomAutomationPROpenedMode || template["startMode"] == FactoryCustomAutomationPRUpdatedMode {
+				hasWorkspaceTrigger = true
 			}
 		}
-		entrypoint = node.ID
 	}
-	// A webhook-only stage automation adds no step. Tasks wait in the stage
-	// when auto advance is off, and a webhook run moves them.
-	if entrypoint == "" && !hasWebhook {
+	// Workspace triggers do not add steps to the task plan.
+	if entrypoint == "" && !hasWorkspaceTrigger {
 		return "", &FactoryLineStageAutomationError{
 			AutomationName: canvas.Name,
 			Reason:         "must have one On Run trigger before this task can start.",

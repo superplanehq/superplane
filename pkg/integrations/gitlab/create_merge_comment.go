@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -134,28 +133,24 @@ func (c *CreateMergeComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateMergeComment) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.createMergeComment", c.perform)
+}
+
+func (c *CreateMergeComment) perform(ctx core.ActionCallContext) (any, error) {
 	var config CreateMergeCommentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	note, err := client.CreateMergeRequestNote(context.Background(), config.Project, config.MergeRequestIID, &CreateNoteRequest{
+	note, err := client.CreateMergeRequestNote(ctx.Context, config.Project, config.MergeRequestIID, &CreateNoteRequest{
 		Body: config.Body,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to create merge request comment: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.createMergeComment",
-		[]any{note},
-	)
+	return describeGitLabResult(note, err, "create merge request comment")
 }
 
 func (c *CreateMergeComment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

@@ -4,6 +4,7 @@ import { Members } from "@/pages/organization/settings/Members";
 import { OrganizationFleets, OrganizationFleetDetails } from "@/pages/organization/settings/fleets/OrganizationFleets";
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 
+import { factorySettingsSectionBodyClassName } from "../factoryPageLayoutStyles";
 import { FactorySettingsApiKeysPage } from "./FactorySettingsApiKeysPage";
 import { FactorySettingsPageFrame } from "./FactorySettingsCard";
 import { FactorySettingsOrganizationLLMModelsPage } from "./FactorySettingsOrganizationLLMModelsPage";
@@ -45,9 +46,9 @@ export function FactoryOrganizationFleetsPage({ detail = "catalog" }: { detail?:
       />
     );
   return (
-    <FactorySettingsPageFrame title="Fleets" subtitle="Manage organization fleets and directly connected runners.">
+    <div className={`${factorySettingsSectionBodyClassName} pt-6 md:pt-14`}>
       <OrganizationFleetDetails organizationId={organizationId} basePath={basePath} />
-    </FactorySettingsPageFrame>
+    </div>
   );
 }
 

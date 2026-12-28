@@ -8,6 +8,7 @@ import type {
   FactoryCustomAutomationStartMode,
 } from "@/api-client";
 
+import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
 import type { PlanningReviewDraft, PlanningReviewStep } from "../pages/planningReviewMockup";
 
 export const RUN_LIMIT_ERROR = "Enter a whole number from 1 to 2147483647 for maximum simultaneous runs.";
@@ -18,16 +19,34 @@ export function validAutomationRunLimit(value: unknown): value is number {
 
 export const CUSTOM_AUTOMATION_TEMPLATE_ID = "custom-verification";
 
-export type CustomAutomationMode = "manual" | "automatic" | "scheduled" | "leave" | "webhook";
+export type CustomAutomationMode =
+  | "manual"
+  | "automatic"
+  | "scheduled"
+  | "leave"
+  | "webhook"
+  | "pr_opened"
+  | "pr_updated";
 const CUSTOM_AUTOMATION_START_MODES: Record<CustomAutomationMode, FactoryCustomAutomationStartMode> = {
   manual: "START_MODE_MANUAL",
   automatic: "START_MODE_AUTOMATIC",
   scheduled: "START_MODE_SCHEDULED",
   leave: "START_MODE_ON_LEAVE",
   webhook: "START_MODE_WEBHOOK",
+  pr_opened: "START_MODE_PR_OPENED",
+  pr_updated: "START_MODE_PR_UPDATED",
 };
 export type CustomAutomationSchedule = { cronExpression: string; utcOffset: number };
 export type CustomAutomationColumn = "backlog" | "implement" | "verify" | "done" | `custom-${string}`;
+
+export function supportsBoardManual(column: string | undefined): boolean {
+  return (
+    column === "backlog" ||
+    column === "implement" ||
+    column === "verify" ||
+    (column !== undefined && column.startsWith("custom-") && column.length > "custom-".length)
+  );
+}
 
 export function customAutomationColumn(value: string | null | undefined): CustomAutomationColumn {
   if (
@@ -64,7 +83,23 @@ export type CustomAutomationTrigger = {
   mode: CustomAutomationMode;
   schedule: CustomAutomationSchedule;
   webhookId?: string;
+  includeDrafts?: boolean;
+  onlyOrgMembers?: boolean;
+  orgMembershipWarning?: string;
 };
+
+export type PROpenedConfig = { include_drafts?: boolean; only_org_members?: boolean };
+
+export function pullRequestOpenedConfig(
+  { includeDrafts, onlyOrgMembers }: CustomAutomationTrigger,
+  saved?: PROpenedConfig,
+): PROpenedConfig | undefined {
+  if (includeDrafts === undefined && onlyOrgMembers === undefined) return saved;
+  return {
+    include_drafts: includeDrafts ?? saved?.include_drafts,
+    only_org_members: onlyOrgMembers ?? saved?.only_org_members,
+  };
+}
 
 export function newCustomAutomationTrigger(
   mode: CustomAutomationMode = "manual",
@@ -78,8 +113,8 @@ export function newCustomAutomationTrigger(
 export function customAutomationTriggers(automation?: FactoriesFactoryCustomAutomation): CustomAutomationTrigger[] {
   const saved = automation?.settings?.triggers;
   if (saved && saved.length > 0) {
-    return saved.map((trigger) =>
-      newCustomAutomationTrigger(
+    return saved.map((trigger) => ({
+      ...newCustomAutomationTrigger(
         customAutomationMode(trigger.startMode),
         trigger.startMode === "START_MODE_SCHEDULED"
           ? {
@@ -90,7 +125,10 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
         trigger.webhookId,
         apiTriggerRunContexts(trigger, automation?.settings),
       ),
-    );
+      includeDrafts: trigger.includeDrafts,
+      onlyOrgMembers: trigger.onlyOrgMembers,
+      orgMembershipWarning: trigger.orgMembershipWarning,
+    }));
   }
   return [
     newCustomAutomationTrigger(
@@ -120,15 +158,16 @@ function apiTriggerRunContexts(
     );
   }
   const mode = customAutomationMode(trigger.startMode);
-  if (mode === "scheduled" || mode === "webhook") return ["workspace"];
   if (mode === "manual" && settings?.runsOnTask === false) return ["workspace"];
-  return ["task"];
+  return customAutomationTriggerContexts({ mode });
 }
 
 export function customAutomationTriggerContexts(
   trigger: Pick<CustomAutomationTrigger, "mode" | "runContext">,
 ): CustomAutomationRunContext[] {
-  return trigger.runContext ?? (trigger.mode === "scheduled" || trigger.mode === "webhook" ? ["workspace"] : ["task"]);
+  if (trigger.runContext) return trigger.runContext;
+  const workspace = trigger.mode === "scheduled" || trigger.mode === "webhook" || trigger.mode === "pr_opened";
+  return [workspace ? "workspace" : "task"];
 }
 
 export function customAutomationSchedule(automation?: FactoriesFactoryCustomAutomation): CustomAutomationSchedule {
@@ -205,6 +244,8 @@ export function customAutomationMode(value: FactoryCustomAutomationStartMode | u
   if (value === "START_MODE_SCHEDULED") return "scheduled";
   if (value === "START_MODE_ON_LEAVE") return "leave";
   if (value === "START_MODE_WEBHOOK") return "webhook";
+  if (value === "START_MODE_PR_OPENED") return "pr_opened";
+  if (value === "START_MODE_PR_UPDATED") return "pr_updated";
   return value === "START_MODE_AUTOMATIC" ? "automatic" : "manual";
 }
 
@@ -215,6 +256,12 @@ export function customAutomationModeCopy(
   trigger: string;
   action: string;
 } {
+  if (mode === "pr_opened") {
+    return { trigger: "On PR opened", action: "Run automation in the workspace without a task" };
+  }
+  if (mode === "pr_updated") {
+    return { trigger: "Every pull request commit", action: "Run on a task in this stage" };
+  }
   if (mode === "scheduled") {
     return {
       trigger: "On schedule",
@@ -255,12 +302,15 @@ const integrationAgentComponents = new Map([
   ["customLlm", "runnerOpenRouter"],
 ]);
 
+const subscriptionComponents = { cursor: "runnerCursor", claude: "runnerClaudeCode", codex: "runnerCodex" } as const;
+
 export function workspaceAgentFromOnboarding(
   onboarding?: FactoriesFactoryOnboarding,
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
-  if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
+  const subscription = configuredWorkspaceSubscription(onboarding);
+  if (subscription) return { component: subscriptionComponents[subscription], credentialSource: "subscription" };
   const hosted = { component: "runnerSuperPlane" };
   if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;
@@ -291,7 +341,6 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -301,20 +350,30 @@ export function customAutomationDraft(
         title: "Automation agent",
         description: "Run the configured automation steps.",
         expanded: true,
-        component: agent?.component,
-        configuration: {
-          model: agent?.model ?? "",
-          credentials: customAutomationCredentials(agent),
-          ...(customProvider ? { llmProvider: "custom" } : {}),
-          steps,
-          machineType: fleetId || "e1-large-amd64",
-          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
-          skipSetupCommands: skipSetupCommands === true,
-          skipRepositoryCheckout: skipRepositoryCheckout === true,
-        },
+        component: settings?.agent?.component,
+        configuration: customAutomationDraftConfiguration(settings, steps, customProvider),
         concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
+  };
+}
+
+function customAutomationDraftConfiguration(
+  settings: FactoriesFactoryCustomAutomationSettings | undefined,
+  steps: PlanningReviewStep[],
+  customProvider: boolean,
+): PlanningReviewDraft["components"][number]["configuration"] {
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  return {
+    model: agent?.model ?? "",
+    ...(agent?.cursorVariant ? { cursorVariant: agent.cursorVariant } : {}),
+    credentials: customAutomationCredentials(agent),
+    ...(customProvider ? { llmProvider: "custom" } : {}),
+    steps,
+    machineType: fleetId || "e1-large-amd64",
+    executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+    skipSetupCommands: skipSetupCommands === true,
+    skipRepositoryCheckout: skipRepositoryCheckout === true,
   };
 }
 
@@ -333,8 +392,6 @@ export function customAutomationSettings(
   const component = draft.components[0];
   const configuration = component?.configuration ?? {};
   const steps = Array.isArray(configuration.steps) ? (configuration.steps as PlanningReviewStep[]) : [];
-  const credentials = configuration.credentials as { source?: string; integration?: { name?: string } } | undefined;
-  const superPlaneAgent = component?.component === "runnerSuperPlane";
   return {
     startMode: CUSTOM_AUTOMATION_START_MODES[mode],
     ...(mode === "scheduled" ? { schedule } : {}),
@@ -344,16 +401,28 @@ export function customAutomationSettings(
     executionTimeoutSeconds: customAutomationTimeout(configuration.executionTimeoutSeconds),
     skipSetupCommands: configuration.skipSetupCommands === true,
     skipRepositoryCheckout: configuration.skipRepositoryCheckout === true,
-    agent: component?.component
-      ? {
-          component: component.component,
-          model: typeof configuration.model === "string" ? configuration.model : "",
-          ...(!superPlaneAgent && credentials?.source
-            ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
-            : {}),
-        }
-      : undefined,
+    agent: customAutomationAgentSettings(component),
     steps: steps.map(stepToApi),
+  };
+}
+
+function customAutomationAgentSettings(
+  component: PlanningReviewDraft["components"][number] | undefined,
+): FactoriesFactoryCustomAutomationSettings["agent"] {
+  if (!component?.component) return undefined;
+
+  const configuration = component.configuration ?? {};
+  const credentials = configuration.credentials as { source?: string; integration?: { name?: string } } | undefined;
+  const superPlaneAgent = component.component === "runnerSuperPlane";
+  return {
+    component: component.component,
+    model: typeof configuration.model === "string" ? configuration.model : "",
+    ...(component.component === "runnerCursor" && typeof configuration.cursorVariant === "string"
+      ? { cursorVariant: configuration.cursorVariant }
+      : {}),
+    ...(!superPlaneAgent && credentials?.source
+      ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
+      : {}),
   };
 }
 
@@ -379,7 +448,7 @@ function customAutomationTimeout(value: unknown): number {
 function stepFromApi(step: FactoriesFactoryCustomAutomationStep): PlanningReviewStep {
   return {
     name: step.name ?? "",
-    type: step.type === "TYPE_BASH" ? "bash" : "prompt",
+    type: step.type === "TYPE_BASH" ? "bash" : step.type === "TYPE_JAVASCRIPT" ? "javascript" : "prompt",
     prompt: step.prompt,
     command: step.command,
     secrets: step.secrets,
@@ -395,13 +464,17 @@ export function customAutomationSettingsForTriggers(
   const scheduled = current.filter((trigger) => trigger.mode === "scheduled");
   const primary = current.some((trigger) => trigger.mode === "automatic")
     ? "automatic"
-    : current.some((trigger) => trigger.mode === "leave")
-      ? "leave"
-      : scheduled.length > 0
-        ? "scheduled"
-        : current.some((trigger) => trigger.mode === "webhook")
-          ? "webhook"
-          : "manual";
+    : current.some((trigger) => trigger.mode === "pr_updated")
+      ? "pr_updated"
+      : current.some((trigger) => trigger.mode === "leave")
+        ? "leave"
+        : scheduled.length > 0
+          ? "scheduled"
+          : current.some((trigger) => trigger.mode === "webhook")
+            ? "webhook"
+            : current.some((trigger) => trigger.mode === "pr_opened")
+              ? "pr_opened"
+              : "manual";
   const settings = customAutomationSettings(primary, draft, icon, scheduled[0]?.schedule);
   return { ...settings, triggers: current.map(triggerToApi) };
 }
@@ -412,15 +485,33 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
     runContext: customAutomationTriggerContexts(trigger),
     schedule: trigger.mode === "scheduled" ? trigger.schedule : undefined,
     ...(trigger.mode === "webhook" ? { webhookId: trigger.webhookId ?? "" } : {}),
+    ...(trigger.mode === "pr_opened"
+      ? { includeDrafts: trigger.includeDrafts, onlyOrgMembers: trigger.onlyOrgMembers }
+      : {}),
   };
 }
 
 function stepToApi(step: PlanningReviewStep): FactoriesFactoryCustomAutomationStep {
   return {
     name: step.name,
-    type: step.type === "bash" ? "TYPE_BASH" : "TYPE_PROMPT",
+    type: step.type === "bash" ? "TYPE_BASH" : step.type === "javascript" ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    command: step.type === "bash" ? (step.command ?? "") : undefined,
+    command: step.type !== "prompt" ? (step.command ?? "") : undefined,
     secrets: step.secrets,
   };
 }
+
+export const JAVASCRIPT_STEP_TEMPLATE = `import superplane from "@superplane/sdk";
+
+if (process.env.SUPERPLANE_TASK_ID) {
+  await superplane.artifacts.add({
+    type: "markdown",
+    title: "Automation result",
+    body: "The JavaScript step completed.",
+  });
+  console.log("Saved the task report.");
+} else {
+  const { tasks } = await superplane.tasks.list({ state: "open", limit: 10 });
+  console.log(tasks);
+}
+`;

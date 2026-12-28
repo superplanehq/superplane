@@ -6,6 +6,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -15,6 +16,7 @@ const maxTaskEventsLimit = 200
 type taskDescribeCommand struct {
 	workspace *string
 	taskID    *string
+	full      bool
 }
 
 func (c *taskDescribeCommand) Execute(ctx core.CommandContext) error {
@@ -40,6 +42,9 @@ func (c *taskDescribeCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 	task := describeResponse.GetOrder()
+	if ctx.Renderer.IsText() && !c.full {
+		return renderCompactTask(ctx, task, workspaceID)
+	}
 
 	eventsResponse, _, err := ctx.API.FactoryAPI.
 		FactoriesListWorkOrderEvents(ctx.Context, workspaceID, taskID).
@@ -67,6 +72,37 @@ func (c *taskDescribeCommand) Execute(ctx core.CommandContext) error {
 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		return renderTaskDescribeText(stdout, task, comments, events, truncated, totalCount, lookup)
+	})
+}
+
+func renderCompactTask(ctx core.CommandContext, task openapi_client.FactoriesWorkOrder, workspaceID string) error {
+	workspaceLink := ""
+	if workspace, err := workspaces.DescribeWorkspace(ctx, workspaceID); err == nil {
+		workspaceLink = workspaces.WorkspaceLink(ctx, workspace)
+	}
+	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
+		writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+		writeAlignedField(writer, "Key", taskDisplayID(&task))
+		writeAlignedField(writer, "Title", task.GetTitle())
+		if len(task.GetLabels()) > 0 {
+			writeAlignedField(writer, "Labels", formatTaskLabels(task.GetLabels()))
+		}
+		writeAlignedField(writer, "State", formatTaskState(task.GetState()))
+		writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
+		if link := workspaces.TaskLink(workspaceLink, task.GetNumber()); link != "" {
+			writeAlignedField(writer, "Link", link)
+		}
+		if link := workspaces.StageRunLink(workspaceLink, task.GetSourceRunId()); link != "" {
+			writeAlignedField(writer, "Source run", link)
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		if description := strings.TrimSpace(task.GetDescription()); description != "" {
+			_, err := fmt.Fprintf(stdout, "\nDescription:\n%s\n", description)
+			return err
+		}
+		return nil
 	})
 }
 
@@ -114,6 +150,9 @@ func renderTaskDescribeText(
 	writeAlignedField(writer, "Number", task.GetNumber())
 	writeAlignedField(writer, "Key", task.GetKey())
 	writeAlignedField(writer, "Title", task.GetTitle())
+	if len(task.GetLabels()) > 0 {
+		writeAlignedField(writer, "Labels", formatTaskLabels(task.GetLabels()))
+	}
 	writeAlignedField(writer, "State", formatTaskState(task.GetState()))
 	writeAlignedField(writer, "Result", formatTaskResult(task.GetResult()))
 	writeAlignedField(writer, "Created", formatRelativeTime(task.GetCreatedAt()))

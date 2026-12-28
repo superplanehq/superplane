@@ -309,9 +309,13 @@ func normalizeMergeMethod(value string) (string, error) {
 		return defaultMergeMethod, nil
 	}
 
-	switch trimmed {
+	return ValidateMergeMethod(trimmed)
+}
+
+func ValidateMergeMethod(value string) (string, error) {
+	switch value {
 	case mergeMethodMerge, mergeMethodSquash, mergeMethodRebase:
-		return trimmed, nil
+		return value, nil
 	default:
 		return "", errors.New("merge method must be one of: merge, squash, rebase")
 	}

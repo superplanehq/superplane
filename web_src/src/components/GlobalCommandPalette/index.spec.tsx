@@ -255,7 +255,7 @@ describe("GlobalCommandPalette", () => {
     expect(screen.getByText("Apps")).toBeInTheDocument();
     expect(screen.getByText("Integrations")).toBeInTheDocument();
     expect(screen.getByText("Go to Docs")).toBeInTheDocument();
-    expect(screen.getByText("Sign Out")).toBeInTheDocument();
+    expect(screen.getByText("Log out")).toBeInTheDocument();
   });
 
   it("keeps palette-only queries disabled until the palette opens", async () => {

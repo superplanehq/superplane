@@ -1,13 +1,11 @@
-Your SuperPlane sign-in code is: {{.Code}}
-
-Enter this code to sign in to SuperPlane.
+Enter this verification code to continue your request in SuperPlane: {{.Code}}
 
 {{if .MagicLink}}
-Or sign in directly using this link:
+Or use this link to continue in SuperPlane:
 {{.MagicLink}}
 {{end}}
 
-{{if .MagicLink}}This code and link expire in 10 minutes.{{else}}This code expires in 10 minutes.{{end}} If you didn't request this, you can safely ignore this email.
+{{if .MagicLink}}This code and link expire in 10 minutes.{{else}}This code expires in 10 minutes.{{end}} If you did not request this code, ignore this email.
 
 Best regards,
 The SuperPlane Team

@@ -1,15 +1,21 @@
 import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
-import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOptionalFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { factoryAgentPath } from "../lib/factoryPagePaths";
+import {
+  factoryConfigurationFolderUrl,
+  factoryConfigurationSourceProvider,
+  factoryConfigurationSourceProviderName,
+} from "../lib/factoryConfigurationSource";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { cn } from "@/lib/utils";
 import { useState, type ComponentProps, type PointerEvent, type ReactElement, type SyntheticEvent } from "react";
+import { ExternalLink } from "lucide-react";
+import { WorkspaceStatusBadge, workspaceStatusLinkClassName } from "./WorkspaceStatusBadge";
 
-const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in GitHub to change them.";
+const READ_ONLY_MESSAGE = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
 
 const LOCKED_CONTROLS = [
   "fieldset[disabled] button,fieldset[disabled] input,fieldset[disabled] select,fieldset[disabled] textarea",
@@ -120,22 +126,32 @@ export function FactoryConfigurationNotice({
   const workspace = factory ?? context?.factory;
   const source = factory?.configurationSource ?? context?.configurationSource ?? workspace?.configurationSource;
   if (!source?.enabled) return null;
-
+  const configuredSource = source.source;
+  const { repository, branch } = configuredSource ?? {};
+  const provider = factoryConfigurationSourceProvider(configuredSource);
+  const providerName = factoryConfigurationSourceProviderName(configuredSource);
+  const folderUrl = factoryConfigurationFolderUrl(configuredSource);
   const settingsUrl = resolveGitHubSyncSettingsUrl(organizationId, workspace, context);
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge asChild variant="outline" className="font-normal">
-          <Link href={settingsUrl}>GitHub sync</Link>
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="start" className="max-w-sm break-words">
-        <p>
-          This workspace is synced with {source.source?.repository} - {source.source?.branch}.
-        </p>
-        <p className="mt-1">{READ_ONLY_MESSAGE}</p>
-      </TooltipContent>
-    </Tooltip>
+    <WorkspaceStatusBadge icon={provider} label={`${providerName} sync`}>
+      <p className="text-muted-foreground">Edit automation YAML files in the source repository.</p>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+        <dt className="text-muted-foreground">Repository</dt>
+        <dd className="break-words">{repository || "Not set"}</dd>
+        <dt className="text-muted-foreground">Branch</dt>
+        <dd className="break-words">{branch || "Not set"}</dd>
+      </dl>
+      <div className="grid gap-2 border-t border-border pt-3">
+        <Link href={settingsUrl} className={workspaceStatusLinkClassName}>
+          Open sync settings
+        </Link>
+        {folderUrl ? (
+          <Link href={folderUrl} target="_blank" rel="noopener noreferrer" className={workspaceStatusLinkClassName}>
+            View .superplane folder <ExternalLink aria-hidden="true" className="inline size-3" />
+          </Link>
+        ) : null}
+      </div>
+    </WorkspaceStatusBadge>
   );
 }

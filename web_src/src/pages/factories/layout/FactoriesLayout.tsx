@@ -1,7 +1,8 @@
 import { useBrokenIntegrationsBanner } from "../lib/useBrokenIntegrationsBanner";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { Link } from "@/components/Link/link";
+import { Button } from "@/components/ui/button";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
@@ -25,7 +26,7 @@ import { factoryAgentPath, factoryListPath, firstFactoryLineId } from "../lib/fa
 import { clearLastVisitedFactory, recordLastVisitedFactory } from "../lib/lastVisitedFactory";
 import { useFactoriesThemeClass } from "../lib/useFactoriesThemeClass";
 import { useOnboardingStorybook } from "../pages/onboarding/useOnboardingStorybook";
-import { isFactoryOnboardingComplete } from "../pages/onboarding/onboardingStatus";
+import { needsFactoryWebOnboarding } from "../pages/onboarding/onboardingStatus";
 import { FactoriesLayoutContext } from "./factoriesLayoutContext";
 import { FactoriesSidebar } from "./FactoriesSidebar";
 import { useCreateWorkOrderDialogState } from "./useCreateWorkOrderDialogState";
@@ -64,7 +65,7 @@ function shouldHideOnboardingSidebar(args: {
   if (isOnboardingSidebarHidden(args.storybookPendingWorkspaceId, args.factoryId)) {
     return true;
   }
-  return !args.hasStorybookOnboarding && args.canConfigure && !isFactoryOnboardingComplete(args.factory);
+  return !args.hasStorybookOnboarding && args.canConfigure && needsFactoryWebOnboarding(args.factory);
 }
 
 export function FactoriesLayout({ children }: { children?: ReactNode }) {
@@ -235,7 +236,7 @@ function FactoriesLayoutContent({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <div className="flex h-screen w-full bg-background text-foreground" data-testid="factories-layout">
           {hideSidebar ? null : (
             <FactoriesSidebar
@@ -264,7 +265,7 @@ function FactoriesLayoutContent({
             onCreated={completeCreateWorkOrder}
           />
         ) : null}
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }
@@ -277,7 +278,7 @@ export function FactoriesLayoutLoading() {
   return <WorkspaceLoadingScreen message={WORKSPACE_LOADING_COPY.workspace} />;
 }
 
-export function FactoriesLayoutError({ organizationId }: { organizationId: string }) {
+export function FactoriesLayoutError({ organizationId, onRetry }: { organizationId: string; onRetry?: () => void }) {
   return (
     <div
       className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground"
@@ -287,10 +288,17 @@ export function FactoriesLayoutError({ organizationId }: { organizationId: strin
         <div className="mx-auto mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
           <AlertTriangle className="h-5 w-5" aria-hidden />
         </div>
-        <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-foreground">This workspace can't be opened</h1>
+        <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-foreground">
+          {onRetry ? "Could not load workspaces" : "This workspace can't be opened"}
+        </h1>
         <p className="mt-2 text-[13px] text-muted-foreground">
-          It may have been deleted or you may not have access to it.
+          {onRetry ? "Retry to open this workspace." : "It may have been deleted or you may not have access to it."}
         </p>
+        {onRetry && (
+          <Button className="mr-2 mt-6" onClick={onRetry}>
+            Retry
+          </Button>
+        )}
         <Link
           href={factoryListPath(organizationId)}
           className="mt-6 inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground hover:opacity-90"

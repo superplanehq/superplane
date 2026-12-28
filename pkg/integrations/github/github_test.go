@@ -2,11 +2,15 @@ package github
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	gh "github.com/google/go-github/v84/github"
@@ -95,6 +99,109 @@ func TestGitHubInstallationEventIgnoresAnotherPrivateAppInstallation(t *testing.
 
 	assert.Equal(t, "ready", integration.State)
 	assert.Empty(t, integration.StateDescription)
+}
+
+func TestGitHubPrivateAppPendingSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		status     int
+	}{
+		{"missing webhook secret", "/webhook", http.StatusNotFound},
+		{"invalid installation ID", "/setup?state=pending&installation_id=invalid&setup_action=install", http.StatusBadRequest},
+		{"invalid private key", "/setup?state=pending&installation_id=42&setup_action=install", http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			integration := &contexts.IntegrationContext{Metadata: common.Metadata{State: "pending", GitHubApp: common.GitHubAppMetadata{ID: 123}}}
+			require.NoError(t, integration.SetSecret(common.GitHubAppPEM, []byte("invalid")))
+			response := httptest.NewRecorder()
+			client := &contexts.HTTPContext{}
+			(&GitHub{}).HandleRequest(core.HTTPRequestContext{
+				Request:  httptest.NewRequest(http.MethodGet, tc.path, nil),
+				Response: response, Integration: integration, HTTP: client, Logger: log.New().WithField("test", t.Name()),
+			})
+			assert.Equal(t, tc.status, response.Code)
+			assert.Empty(t, client.Requests)
+			assert.Empty(t, integration.Metadata.(common.Metadata).InstallationID)
+		})
+	}
+}
+
+func TestGitHubWebhookWithoutSetupSecret(t *testing.T) {
+	response := httptest.NewRecorder()
+	(&GitHub{}).HandleRequest(core.HTTPRequestContext{
+		Request:  httptest.NewRequest(http.MethodPost, "/webhook", nil),
+		Response: response, Integration: &contexts.IntegrationContext{NewSetupFlow: true},
+		Logger: log.New().WithField("test", t.Name()),
+	})
+	require.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestGitHubRepositoryEventRequiresBoundInstallation(t *testing.T) {
+	for _, id := range []string{"", "99"} {
+		integration := &contexts.IntegrationContext{Metadata: common.Metadata{InstallationID: id}}
+		response := httptest.NewRecorder()
+		(&GitHub{}).handleInstallationRepositoriesEvent(core.HTTPRequestContext{
+			Integration: integration, Response: response, Logger: log.New().WithField("test", t.Name()),
+		}, &gh.InstallationRepositoriesEvent{Installation: &gh.Installation{ID: gh.Ptr(int64(42))}})
+		assert.Equal(t, http.StatusOK, response.Code)
+	}
+}
+
+func TestGitHubWebhookBodyLimit(t *testing.T) {
+	const secret = "test-webhook-secret"
+	const payload = `{"action":"suspend","installation":{"id":42}}`
+	const limit = int64(len(payload))
+	oversizedJSON := payload + strings.Repeat(" ", 16)
+	form := url.Values{"payload": {payload}}.Encode()
+
+	for _, tc := range []struct {
+		name, body, contentType string
+		unknownLength           bool
+		signingSecret           string
+		status                  int
+		state                   string
+	}{
+		{"oversized JSON with declared length", oversizedJSON, "application/json", false, secret, http.StatusRequestEntityTooLarge, "ready"},
+		{"oversized JSON without declared length", oversizedJSON, "application/json", true, secret, http.StatusRequestEntityTooLarge, "ready"},
+		{"oversized form without declared length", form, "application/x-www-form-urlencoded", true, secret, http.StatusRequestEntityTooLarge, "ready"},
+		{"invalid signature at the limit", payload, "application/json", false, "wrong-secret", http.StatusBadRequest, "ready"},
+		{"valid JSON at the limit", payload, "application/json", false, secret, http.StatusOK, "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			integration := &contexts.IntegrationContext{
+				Metadata: common.Metadata{InstallationID: "42"},
+				State:    "ready",
+			}
+			require.NoError(t, integration.SetSecret(GitHubAppWebhookSecret, []byte(secret)))
+			body := strings.NewReader(tc.body)
+			request := httptest.NewRequest(http.MethodPost, "/webhook", body)
+			if tc.unknownLength {
+				request.ContentLength = -1
+			}
+			mac := hmac.New(sha256.New, []byte(tc.signingSecret))
+			_, _ = mac.Write([]byte(tc.body))
+			request.Header.Set(gh.SHA256SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+			request.Header.Set(gh.EventTypeHeader, "installation")
+			request.Header.Set("Content-Type", tc.contentType)
+			response := httptest.NewRecorder()
+
+			(&GitHub{}).handleWebhook(core.HTTPRequestContext{
+				Request:     request,
+				Response:    response,
+				Integration: integration,
+				Logger:      log.New().WithField("test", t.Name()),
+			}, limit)
+
+			assert.Equal(t, tc.status, response.Code)
+			assert.Equal(t, tc.state, integration.State)
+			if request.ContentLength > limit {
+				assert.Equal(t, len(tc.body), body.Len(), "reject the declared length before reading")
+			}
+			if tc.unknownLength && tc.status == http.StatusRequestEntityTooLarge {
+				assert.LessOrEqual(t, int64(len(tc.body)-body.Len()), limit+1, "stop reading once overflow is detected")
+			}
+		})
+	}
 }
 
 func TestGitHubHandleRequestRejectsHostedIntegrationCallbacks(t *testing.T) {

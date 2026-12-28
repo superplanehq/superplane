@@ -2,14 +2,21 @@ package pulls
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/google/go-github/v84/github"
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type OnPRReview struct{}
@@ -81,11 +88,7 @@ func (p *OnPRReview) Setup(ctx core.TriggerContext) error {
 }
 
 func (p *OnPRReview) Hooks() []core.Hook {
-	return []core.Hook{}
-}
-
-func (p *OnPRReview) HandleHook(ctx core.TriggerHookContext) (map[string]any, error) {
-	return nil, nil
+	return []core.Hook{{Name: retryReviewHook, Type: core.HookTypeInternal}}
 }
 
 func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -121,7 +124,41 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 		return http.StatusOK, nil, nil
 	}
 
+	retryID, err := reviewRetryID(ctx, data)
+	if err != nil {
+		return http.StatusInternalServerError, nil, err
+	}
+	if retryID != uuid.Nil {
+		queued, err := models.CanvasNodeRequestExists(common.SetupDB(ctx.HTTP), retryID)
+		if err != nil {
+			return http.StatusInternalServerError, nil, err
+		}
+		if queued {
+			return http.StatusOK, nil, nil
+		}
+	}
+
+	code, response, err := processSubmittedReview(ctx, config, data)
+	var delay *core.RetryTriggerHook
+	if retryID == uuid.Nil || !errors.As(err, &delay) {
+		return code, response, err
+	}
+
+	if err := queueReview(ctx, retryID, config.Repository, data, delay.RunAt); err != nil {
+		return http.StatusInternalServerError, nil, fmt.Errorf("queue GitHub review: %w", err)
+	}
+	return http.StatusOK, nil, nil
+}
+
+func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTriggerConfiguration, data map[string]any) (int, *core.WebhookResponseBody, error) {
+	const eventType = "pull_request_review"
+	delete(data, "superplane_review_batch")
+	body, _ := extractPRCommentBody(eventType, data)
+	batch := superPlaneReviewBatch(ctx, config, data, body)
 	ignore, bypassFilter := prCommentAuthorDecision(config, eventType, data, connectedGitHubAppLogins(ctx.Integration, data))
+	if strings.HasPrefix(body, "<!-- superplane-reviewer:") {
+		ignore, bypassFilter = batch == "", true
+	}
 	if ignore {
 		ctx.Logger.Info("Ignoring event - author is excluded")
 		return http.StatusOK, nil, nil
@@ -129,8 +166,28 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 
 	comments, code, err := loadSubmittedReviewComments(ctx, config.Repository, data)
 	if err != nil {
+		if errors.Is(err, common.ErrHostedAppBindingNotFound) {
+			ctx.Logger.Warn("Skipping review for a disconnected GitHub App")
+			return http.StatusOK, nil, nil
+		}
+		if delay := reviewRateLimit(err); delay != nil {
+			return http.StatusServiceUnavailable, nil, delay
+		}
 		ctx.Logger.Errorf("Failed to load review comments: %v", err)
 		return code, nil, err
+	}
+
+	if batch != "" {
+		review, _ := data["review"].(map[string]any)
+		head, _ := review["commit_id"].(string)
+		login := authorLogin(eventType, data)
+		comments = slices.DeleteFunc(comments, func(c *github.PullRequestComment) bool {
+			return c.GetUser().GetLogin() != login || !hasReviewFinding(c.GetBody(), head)
+		})
+		if len(comments) == 0 && !hasReviewFinding(body, head) {
+			return http.StatusOK, nil, nil
+		}
+		data["superplane_review_batch"] = batch
 	}
 
 	matched := bypassFilter
@@ -244,4 +301,54 @@ func reviewCommentsAsMaps(comments []*github.PullRequestComment) ([]any, error) 
 	}
 
 	return maps, nil
+}
+
+var (
+	reviewBatchMarker   = regexp.MustCompile(`^<!-- superplane-reviewer:v1 batch=([0-9a-f]{64}) head=([0-9a-f]{40}) -->(?:\r?\n|$)`)
+	reviewFindingMarker = regexp.MustCompile(`(?m)^<!-- superplane-reviewer:v1 finding=[a-z0-9][a-z0-9-]{2,119} priority=P[012] head=([0-9a-f]{40}) -->\r?$`)
+)
+
+// Only the configured app can start a fix. The marker binds its submission
+// to this repository, pull request and exact head. It is not a credential.
+func superPlaneReviewBatch(ctx core.WebhookRequestContext, config prCommentTriggerConfiguration, data map[string]any, body string) string {
+	if !config.FixSuperPlaneReviews {
+		return ""
+	}
+	match := reviewBatchMarker.FindStringSubmatch(body)
+	if match == nil {
+		return ""
+	}
+	review, _ := data["review"].(map[string]any)
+	user, _ := review["user"].(map[string]any)
+	login, _ := user["login"].(string)
+	apps := connectedGitHubAppLogins(ctx.Integration, nil)
+	if user["type"] != "Bot" || !slices.ContainsFunc(apps, func(slug string) bool {
+		return strings.EqualFold(login, slug+"[bot]")
+	}) {
+		return ""
+	}
+
+	pr, _ := data["pull_request"].(map[string]any)
+	number, ok := int64FromJSON(pr["number"])
+	head, _ := pr["head"].(map[string]any)
+	source, _ := head["repo"].(map[string]any)
+	repo := common.EventRepository(data, "")
+	if !ok || number <= 0 || repo == "" || source["full_name"] != repo || pr["state"] != "open" || pr["draft"] != false ||
+		review["state"] != "commented" || review["commit_id"] != match[2] || head["sha"] != match[2] {
+		return ""
+	}
+	expected := sha256.Sum256([]byte(fmt.Sprintf("%s#%d:%s", repo, number, match[2])))
+	if fmt.Sprintf("%x", expected) != match[1] {
+		return ""
+	}
+	return match[1]
+}
+
+func hasReviewFinding(body, head string) bool {
+	for _, match := range reviewFindingMarker.FindAllStringSubmatch(body, -1) {
+		if match[1] == head {
+			return true
+		}
+	}
+	return false
 }

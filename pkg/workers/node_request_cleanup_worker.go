@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 )
@@ -22,6 +23,7 @@ const (
 	expiredRecordCleanupBatch             = 500
 	hostedModelCallOutcomeRetention       = 25 * time.Hour
 	hostedModelCallOutcomeCleanupBatches  = 10
+	slackRunnerOperationRetention         = 24 * time.Hour
 )
 
 // deleteExpiredHostedModelCallOutcomesBatch is replaced in tests so a model
@@ -77,6 +79,21 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	w.deleteExpiredOrganizationInvitationSends()
 	w.deleteUnusedSSOIdentitySessions()
 	w.deleteExpiredSSOLogoutReplays()
+	if _, err := models.DeleteExpiredCLIWorkspaceOnboardings(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI workspace requests: %v", err)
+	}
+	if _, err := models.DeleteExpiredCLIDeviceSessions(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI sign-ins: %v", err)
+	}
+	if err := models.DeleteExpiredCLIRefreshTokens(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI refresh tokens: %v", err)
+	}
+	if config.MCPRegistrationRetentionEnabled() {
+		if _, err := models.DeleteExpiredMCPOAuthClients(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+			w.logger.Errorf("Error cleaning expired MCP client registrations: %v", err)
+		}
+	}
+	w.deleteExpiredSlackRunnerOperations(ctx)
 
 	startedAt := time.Now()
 	olderThan := startedAt.AddDate(0, 0, -w.retentionDays)
@@ -102,6 +119,18 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	}
 
 	logger.Info("Deleted completed node requests")
+}
+
+func (w *NodeRequestCleanupWorker) deleteExpiredSlackRunnerOperations(ctx context.Context) {
+	cutoff := time.Now().Add(-slackRunnerOperationRetention)
+	deleted, err := models.DeleteExpiredSlackRunnerOperations(database.DB(ctx), cutoff, expiredRecordCleanupBatch)
+	if err != nil {
+		w.logger.Errorf("Error cleaning Slack runner operations: %v", err)
+		return
+	}
+	if deleted > 0 {
+		w.logger.WithField("deleted", deleted).Info("Deleted expired Slack runner operations")
+	}
 }
 
 func (w *NodeRequestCleanupWorker) deleteExpiredHostedModelCallOutcomes() {
@@ -199,8 +228,9 @@ func (w *NodeRequestCleanupWorker) deleteExpiredDatadogWebhookReceipts() {
 }
 
 func (w *NodeRequestCleanupWorker) deleteUnusedSSOIdentitySessions() {
-	cutoff := time.Now().Add(-authentication.AccountSessionMaxAge())
-	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, expiredRecordCleanupBatch)
+	now := time.Now()
+	cutoff := now.Add(-authentication.AccountSessionMaxAge())
+	deleted, err := models.DeleteUnusedSSOIdentitySessions(database.Conn(), cutoff, now, expiredRecordCleanupBatch)
 	if err != nil {
 		w.logger.Errorf("Error cleaning SSO identity sessions: %v", err)
 		return

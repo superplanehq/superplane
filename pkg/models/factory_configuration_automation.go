@@ -8,8 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// FactoryConfigurationAutomation keeps manifest identity and explicit binding
-// intent independent of a canvas name or a generated template alias.
+// FactoryConfigurationAutomation keeps manifest identity, binding, and supplied
+// inputs independent of the generated canvas.
 type FactoryConfigurationAutomation struct {
 	OrganizationID uuid.UUID
 	FactoryID      uuid.UUID `gorm:"primaryKey"`
@@ -18,6 +18,7 @@ type FactoryConfigurationAutomation struct {
 	ManifestID     string    `gorm:"primaryKey"`
 	CanvasID       uuid.UUID
 	Binding        datatypes.JSONMap
+	SuppliedInputs datatypes.JSONMap `gorm:"default:'{}'"`
 }
 
 func (FactoryConfigurationAutomation) TableName() string {
@@ -57,9 +58,15 @@ func (a *FactoryConfigurationAutomation) Save(tx *gorm.DB) error {
 			if a.Binding == nil {
 				a.Binding = owner.Binding
 			}
+			if a.SuppliedInputs == nil {
+				a.SuppliedInputs = owner.SuppliedInputs
+			}
 		}
 		if a.Binding == nil {
 			a.Binding = datatypes.JSONMap{}
+		}
+		if a.SuppliedInputs == nil {
+			a.SuppliedInputs = datatypes.JSONMap{}
 		}
 		if err := tx.Where("factory_id = ? AND canvas_id = ?", a.FactoryID, a.CanvasID).Delete(&FactoryConfigurationAutomation{}).Error; err != nil {
 			return err

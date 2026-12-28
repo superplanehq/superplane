@@ -15,6 +15,7 @@ interface OrgUserReferenceProps {
   size?: keyof typeof avatarSizeClass;
   showName?: boolean;
   emphasizeName?: boolean;
+  usePersonIcon?: boolean;
   nameClassName?: string;
   className?: string;
 }
@@ -24,6 +25,7 @@ export function OrgUserReference({
   size = "sm",
   showName = true,
   emphasizeName = false,
+  usePersonIcon = false,
   nameClassName,
   className,
 }: OrgUserReferenceProps) {
@@ -41,12 +43,16 @@ export function OrgUserReference({
       className={cn("inline-flex min-w-0 max-w-full items-center gap-1.5", className)}
       title={memberStatus ? `${resolvedDisplay.name} (${memberStatus.toLowerCase()})` : undefined}
     >
-      <Avatar
-        src={resolvedDisplay.avatarUrl}
-        initials={resolvedDisplay.initials}
-        alt={resolvedDisplay.name}
-        className={cn("shrink-0", avatarSizeClass[size])}
-      />
+      {usePersonIcon ? (
+        <User aria-hidden className="size-3.5 shrink-0" />
+      ) : (
+        <Avatar
+          src={resolvedDisplay.avatarUrl}
+          initials={resolvedDisplay.initials}
+          alt={resolvedDisplay.name}
+          className={cn("shrink-0", avatarSizeClass[size])}
+        />
+      )}
       {showName ? (
         <span className={cn("min-w-0 truncate text-foreground", emphasizeName && "font-semibold", nameClassName)}>
           {resolvedDisplay.name}

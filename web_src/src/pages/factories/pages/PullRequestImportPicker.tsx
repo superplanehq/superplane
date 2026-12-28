@@ -10,7 +10,7 @@ import { factoryVCSProvider } from "@/pages/home/factories";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { GitPullRequest, Loader2, Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { isCodexActionCancelled } from "../codex/codexActionContext";
+import { isSubscriptionActionCancelled } from "../subscriptions/subscriptionActionContext";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { useBacklogCreateConnection } from "./useBacklogCreateConnection";
 
@@ -71,7 +71,7 @@ function ConnectedPullRequestImportPicker({
         onOpenTask(order.id, order);
       }
     } catch (error) {
-      if (!isCodexActionCancelled(error))
+      if (!isSubscriptionActionCancelled(error))
         setError(getApiErrorMessage(error, "SuperPlane could not import the pull request. Try again."));
     } finally {
       pending.current = false;

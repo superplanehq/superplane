@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { CircleAlert } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { reorderListItems } from "@/lib/reorderListItems";
 import { useListFieldDragReorder } from "@/ui/configurationFieldRenderer/useListFieldDragReorder";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
@@ -26,6 +26,7 @@ type CustomAutomationSetupFormProps = {
   deleting: boolean;
   error: string;
   asCode?: boolean;
+  integrationSettings?: ReactNode;
   showModel?: boolean;
   onNameChange: (name: string) => void;
   onIconChange: (icon: string) => void;
@@ -116,21 +117,24 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
               />
             </FactoryConfigurationReadOnlyFields>
           ) : (
-            <TriggerEditor
-              columnKey={columnKey}
-              showModel={showModel}
-              name={name}
-              icon={icon}
-              triggers={triggers}
-              onTriggersChange={onTriggersChange}
-              draft={draft}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              factoryKey={factoryKey}
-              onNameChange={onNameChange}
-              onIconChange={onIconChange}
-              onDraftChange={onDraftChange}
-            />
+            <>
+              <TriggerEditor
+                columnKey={columnKey}
+                showModel={showModel}
+                name={name}
+                icon={icon}
+                triggers={triggers}
+                onTriggersChange={onTriggersChange}
+                draft={draft}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                onNameChange={onNameChange}
+                onIconChange={onIconChange}
+                onDraftChange={onDraftChange}
+              />
+              {props.integrationSettings}
+            </>
           )}
         </div>
       </div>

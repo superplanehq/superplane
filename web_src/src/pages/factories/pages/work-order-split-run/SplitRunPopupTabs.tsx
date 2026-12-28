@@ -3,9 +3,9 @@ import { useMemo, type ReactNode } from "react";
 import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { useWorkOrder } from "@/hooks/useFactoryData";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
+import { TaskLabels } from "../../TaskLabels";
 import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
 import { phasesWithRunArtifacts } from "./attachStreamArtifacts";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
@@ -45,7 +45,7 @@ type SplitRunPopupTabsProps = {
   sessionLookupError?: string;
   /** Decision note and actions for the console summary panel. */
   panelReview?: ReactNode;
-  header: (views: ReactNode) => ReactNode;
+  header: (views: ReactNode, labelControl?: ReactNode) => ReactNode;
 };
 
 function SplitRunPopupOverview({
@@ -118,10 +118,8 @@ function SplitRunPopupOverview({
  */
 export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
   const { organizationId, factoryId, factoryKey, orderId, orderNumber, lineId, canUpdate, fixture } = props;
-  const stageRunDesign = useStageRunDesign(organizationId);
   return (
     <TaskRunsProvider
-      enabled={stageRunDesign}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={factoryKey}
@@ -179,6 +177,8 @@ function SplitRunPopupTabsContent({
 }: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
+  const labels = liveWorkOrder.data ? liveWorkOrder.data.labels : fixture.labels;
+  const labelControl = <TaskLabels {...{ organizationId, factoryId, orderId, canUpdate, labels }} />;
   const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
@@ -186,7 +186,7 @@ function SplitRunPopupTabsContent({
   if (!showAutomations) {
     return (
       <>
-        {header(null)}
+        {header(null, labelControl)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {lookupErrorNote}
           {historyErrorNote}
@@ -232,6 +232,7 @@ function SplitRunPopupTabsContent({
         {historyErrorNote}
         <TaskRunsLoadError />
         <AutomationsConsoleVariant
+          labelControl={labelControl}
           fixture={consoleFixture}
           organizationId={organizationId}
           factoryId={factoryId}

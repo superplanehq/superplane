@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -129,35 +128,39 @@ func (c *CreateIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssueComment) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issueComment", []any{result})
+}
+
+func (c *CreateIssueComment) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateIssueCommentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	comment := &github.IssueComment{
 		Body: &config.Body,
 	}
 
-	createdComment, _, err := client.CreateIssueComment(context.Background(), config.Repository, issueNumber, comment)
+	createdComment, _, err := client.CreateIssueComment(ctx.Context, config.Repository, issueNumber, comment)
 	if err != nil {
-		return fmt.Errorf("failed to create issue comment: %w", err)
+		return nil, fmt.Errorf("failed to create issue comment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issueComment",
-		[]any{createdComment},
-	)
+	return createdComment, nil
 }
 
 func (c *CreateIssueComment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

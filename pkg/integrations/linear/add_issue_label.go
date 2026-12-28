@@ -166,60 +166,74 @@ func (c *AddIssueLabel) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddIssueLabel) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, IssuePayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.add(call, false)
+	})
+}
+
+func (c *AddIssueLabel) Call(ctx core.ActionCallContext) (any, error) {
+	return c.add(ctx, true)
+}
+
+func (c *AddIssueLabel) add(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := AddIssueLabelSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid label input")
 	}
 
 	issueID := strings.TrimSpace(spec.Issue)
 	if issueID == "" {
-		return fmt.Errorf("issue is required")
+		return nil, inputError("issue is required")
 	}
 
 	existing := trimmedLabels(spec.Labels)
 	newNames := trimmedLabels(spec.NewLabels)
 	if len(existing) == 0 && len(newNames) == 0 {
-		return fmt.Errorf("at least one label is required")
+		return nil, inputError("at least one label is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
-	created, err := resolveNewLabels(client, spec.Team, newNames)
+	if validateScope {
+		issue, err := client.scopedIssue(issueID, IssueScope{TeamID: spec.Team})
+		if err != nil {
+			return nil, err
+		}
+		issueID = issue.ID
+	}
+	resolved, changed, err := resolveNewLabels(client, spec.Team, newNames)
 	if err != nil {
-		return err
+		return nil, labelMutationError(changed, err)
 	}
 
 	// Linear adds one label per call, so apply them in turn and emit the issue
 	// as it stands after the last addition.
 	var issue *Issue
-	for _, labelID := range dedupeStrings(append(existing, created...)) {
+	for _, labelID := range dedupeStrings(append(existing, resolved...)) {
 		issue, err = client.AddIssueLabel(issueID, labelID)
 		if err != nil {
-			return fmt.Errorf("failed to add label: %v", err)
+			return nil, labelMutationError(changed, fmt.Errorf("failed to add label: %w", err))
 		}
+		changed = true
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		IssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 // resolveNewLabels turns free-text label names into label IDs, reusing an
 // existing team or workspace label with the same name and creating one only
 // when none exists - Linear rejects a duplicate name within a team.
-func resolveNewLabels(client *Client, teamID string, names []string) ([]string, error) {
+func resolveNewLabels(client *Client, teamID string, names []string) ([]string, bool, error) {
 	if len(names) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	existing, err := client.ListLabels(teamID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list labels: %v", err)
+		return nil, false, fmt.Errorf("failed to list labels: %w", err)
 	}
 
 	idByName := map[string]string{}
@@ -228,6 +242,7 @@ func resolveNewLabels(client *Client, teamID string, names []string) ([]string, 
 	}
 
 	ids := make([]string, 0, len(names))
+	changed := false
 	for _, name := range names {
 		key := strings.ToLower(name)
 		if id, ok := idByName[key]; ok {
@@ -237,14 +252,15 @@ func resolveNewLabels(client *Client, teamID string, names []string) ([]string, 
 
 		label, err := client.CreateLabel(name, teamID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create label %q: %v", name, err)
+			return nil, changed, fmt.Errorf("failed to create label %q: %w", name, err)
 		}
 
 		idByName[key] = label.ID
 		ids = append(ids, label.ID)
+		changed = true
 	}
 
-	return ids, nil
+	return ids, changed, nil
 }
 
 // trimmedLabels drops blank entries so an empty picker slot never reaches Linear.

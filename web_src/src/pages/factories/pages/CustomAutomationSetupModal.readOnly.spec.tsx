@@ -80,7 +80,7 @@ describe("GitHub-managed custom automation configuration", () => {
 
       await user.hover(name);
       expect(await screen.findByRole("tooltip")).toHaveTextContent(
-        "YAML manages these settings. Edit the YAML file in GitHub to change them.",
+        "YAML manages these settings. Edit the YAML file in the source repository to change them.",
       );
       await user.hover(screen.getByRole("tab", { name: "Configuration" }));
 

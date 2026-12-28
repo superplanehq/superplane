@@ -29,11 +29,12 @@ type forgeDeliveryBody struct {
 	Repository struct {
 		UUID string `json:"uuid"`
 	} `json:"repository"`
-	PullRequest   map[string]any `json:"pullrequest"`
-	BuildStatus   map[string]any `json:"buildStatus"`
-	Actor         map[string]any `json:"actor"`
-	Comment       map[string]any `json:"comment"`
-	SelfGenerated bool           `json:"selfGenerated"`
+	PullRequest   map[string]any       `json:"pullrequest"`
+	BuildStatus   map[string]any       `json:"buildStatus"`
+	Actor         map[string]any       `json:"actor"`
+	Comment       map[string]any       `json:"comment"`
+	Push          *bitbucket.ForgePush `json:"push"`
+	SelfGenerated bool                 `json:"selfGenerated"`
 }
 
 // HandleBitbucketForgeDelivery accepts a Forge lifecycle, scheduled, or
@@ -91,7 +92,12 @@ func (s *Server) handleBitbucketForgeDelivery(w http.ResponseWriter, r *http.Req
 			http.Error(w, "invalid forge event", http.StatusBadRequest)
 			return
 		}
-		if bitbucket.IsForgeBuildEvent(eventType) {
+		if eventType == "avi:bitbucket:push:repository" {
+			if body.Push == nil || body.Push.Ref == "" || (!body.Push.Closed && !bitbucket.IsValidFullCommitSHA(body.Push.After)) {
+				http.Error(w, "invalid forge push", http.StatusBadRequest)
+				return
+			}
+		} else if bitbucket.IsForgeBuildEvent(eventType) {
 			if strings.TrimSpace(bitbucket.ForgeBuildKey(body.BuildStatus)) == "" ||
 				!bitbucket.IsValidFullCommitSHA(bitbucket.ForgeBuildCommitSHA(body.BuildStatus)) {
 				http.Error(w, "invalid forge event", http.StatusBadRequest)

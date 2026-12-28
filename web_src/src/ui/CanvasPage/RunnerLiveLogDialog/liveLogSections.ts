@@ -66,6 +66,26 @@ export function completeCommandSection(
   };
 }
 
+export function finalizeRunningCommandSections(
+  state: LogState,
+  status: "passed" | "failed",
+  endedAtMs: number | null,
+): LogState {
+  if (!state.sections.some((section) => section.status === "running")) return state;
+
+  return {
+    ...state,
+    sections: state.sections.map((section) => {
+      if (section.status !== "running") return section;
+      const duration =
+        section.started_at === null || endedAtMs === null
+          ? (section.duration_ms ?? 0)
+          : Math.max(0, endedAtMs - section.started_at);
+      return { ...closeOpenTool(section, status), status, duration_ms: duration, collapsed: status === "passed" };
+    }),
+  };
+}
+
 export function appendLineToLatestSection(
   state: LogState,
   text: string,

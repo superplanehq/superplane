@@ -133,6 +133,15 @@ describe("useWorkOrderListState", () => {
     expect(wrongShape.result.current.filters).toEqual(EMPTY_WORK_ORDER_FILTERS);
   });
 
+  it("restores one source filter for MCP tasks created under both product names", () => {
+    window.localStorage.setItem(
+      "sp:work-orders:filters:factory-1",
+      JSON.stringify({ sourceIds: ["mcp:Cursor", "mcp:Grok Build", "mcp:Team editor"] }),
+    );
+    const { result } = renderHook(() => useWorkOrderListState("factory-1"));
+    expect(result.current.filters.sourceIds).toEqual(["mcp:Cursor", "mcp:Team editor"]);
+  });
+
   it("loads filters stored before sourceIds existed", () => {
     window.localStorage.setItem(
       "sp:work-orders:filters:factory-1",
@@ -142,6 +151,7 @@ describe("useWorkOrderListState", () => {
     expect(result.current.filters).toEqual({
       statuses: ["running"],
       labels: [],
+      taskLabelIds: [],
       lineIds: ["line-a"],
       sourceIds: [],
       assigneeIds: [],
@@ -157,22 +167,32 @@ describe("useWorkOrderListState", () => {
     expect(result.current.filters).toEqual({
       statuses: ["waiting"],
       labels: [],
+      taskLabelIds: [],
       lineIds: [],
       sourceIds: [],
       assigneeIds: [],
     });
   });
 
-  it("persists label filters across mounts", () => {
-    const first = renderHook(() => useWorkOrderListState("factory-1"));
+  it("persists task labels independently of the existing pull request filters", () => {
+    const first = renderHook(() => useWorkOrderListState("factory-1", true));
     act(() => {
       first.result.current.toggleFilter("labels", "review");
       first.result.current.toggleFilter("labels", "mergeable");
+      first.result.current.toggleFilter("taskLabelIds", "security");
     });
     first.unmount();
 
-    const second = renderHook(() => useWorkOrderListState("factory-1"));
+    const second = renderHook((enabled: boolean) => useWorkOrderListState("factory-1", enabled), {
+      initialProps: false,
+    });
     expect(second.result.current.filters.labels).toEqual(["review", "mergeable"]);
+    expect(second.result.current.filters.taskLabelIds).toEqual([]);
+    act(() => second.result.current.resetView());
+    expect(second.result.current.filterCount).toBe(0);
+    second.rerender(true);
+    expect(second.result.current.filters.taskLabelIds).toEqual(["security"]);
+    expect(second.result.current.filters.labels).toEqual([]);
   });
 
   it("drops unknown label values from storage", () => {

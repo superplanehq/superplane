@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -130,35 +129,43 @@ func (c *CreateReview) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateReview) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.pullRequestReview", []any{result})
+}
+
+func (c *CreateReview) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateReviewConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if config.Repository == "" {
-		return errors.New("repository is required")
+		return nil, &core.ActionInputError{Err: errors.New("repository is required")}
 	}
 	if config.PullNumber == "" {
-		return errors.New("pull number is required")
+		return nil, &core.ActionInputError{Err: errors.New("pull number is required")}
 	}
 
 	pullNumber, err := strconv.Atoi(config.PullNumber)
 	if err != nil {
-		return fmt.Errorf("pull number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("pull number is not a number: %v", err)}
 	}
 
 	event := strings.ToUpper(strings.TrimSpace(config.Event))
 	if event != "APPROVE" && event != "REQUEST_CHANGES" && event != "COMMENT" {
-		return fmt.Errorf("invalid event: %s", config.Event)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("invalid event: %s", config.Event)}
 	}
 
 	if (event == "REQUEST_CHANGES" || event == "COMMENT") && (config.Body == nil || strings.TrimSpace(*config.Body) == "") {
-		return fmt.Errorf("body is required for %s", event)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("body is required for %s", event)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	req := &github.PullRequestReviewRequest{
@@ -168,16 +175,12 @@ func (c *CreateReview) Execute(ctx core.ExecutionContext) error {
 		req.Body = config.Body
 	}
 
-	review, _, err := client.CreatePullRequestReview(context.Background(), config.Repository, pullNumber, req)
+	review, _, err := client.CreatePullRequestReview(ctx.Context, config.Repository, pullNumber, req)
 	if err != nil {
-		return fmt.Errorf("failed to create review: %w", err)
+		return nil, fmt.Errorf("failed to create review: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.pullRequestReview",
-		[]any{review},
-	)
+	return review, nil
 }
 
 func (c *CreateReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

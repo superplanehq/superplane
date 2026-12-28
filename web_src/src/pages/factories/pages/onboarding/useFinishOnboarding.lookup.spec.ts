@@ -31,12 +31,9 @@ const refetchBilling = vi.fn<() => Promise<{ data: OrganizationsDescribeOrganiza
 vi.mock("@/hooks/useOrganizationBilling", () => ({ useOrganizationBilling: () => ({ refetch: refetchBilling }) }));
 
 let byokAllowed = true;
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ verify: async () => byokAllowed }) }));
-vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
-  useOrganizationWorkspaceUsage: () => ({
-    refetch: async () => ({ data: { defaultHostedProvider: "openrouter", defaultHostedModel: "openai/gpt-5" } }),
-  }),
-}));
+async function verifyModelSources() {
+  return { showConnectAgent: byokAllowed, ready: [{ id: "hosted" }, ...(byokAllowed ? [{ id: "anthropic" }] : [])] };
+}
 
 const readyPlan = {
   component: "runnerSuperPlane",
@@ -83,14 +80,14 @@ describe("useFinishOnboarding", () => {
       const providerPlan = resolveOnboardingAgent({
         connected: new Set(connection === "pending" ? [] : ["claude"]),
         hostedModels: { anthropic: ["claude-sonnet-4-6", "claude-opus-5-5"], openai: [], openrouter: [] },
-        defaultHostedProvider: "openrouter",
-        defaultHostedModel: "openai/gpt-5",
+        hostedAvailable: true,
         preferOwnKey: connection !== "hosted",
       });
       const plan = providerPlan;
       const { result } = renderHook(
         () =>
           useFinishOnboarding({
+            verifyModelSources,
             organizationId: "org-1",
             factoryId: "factory-1",
             factoryKey: "web",
@@ -182,6 +179,7 @@ describe("useFinishOnboarding", () => {
       const { result } = renderHook(
         () =>
           useFinishOnboarding({
+            verifyModelSources,
             organizationId: "org-1",
             factoryId: "factory-1",
             factoryKey: "web",

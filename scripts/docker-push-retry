@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image="${1:?missing image}"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
+# GHCR can report an unknown blob partway through a layer upload.
+for delay in 5 10; do
+  if docker push "$image" 2>&1 | tee "$log"; then
+    exit 0
+  fi
+  grep -Fqi 'unknown blob' "$log" || exit 1
+  echo "Retrying docker push $image in ${delay}s" >&2
+  sleep "$delay"
+done
+docker push "$image"

@@ -167,7 +167,7 @@ func createExecutionForCanvasRun(
 		RootEventID:   rootEventID,
 		RunID:         run.ID,
 		EventID:       rootEventID,
-		State:         models.CanvasNodeExecutionStatePending,
+		State:         models.CanvasNodeExecutionStateStarted,
 		Configuration: datatypes.NewJSONType(map[string]any{}),
 		CreatedAt:     &now,
 		UpdatedAt:     &now,

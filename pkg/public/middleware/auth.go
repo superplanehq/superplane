@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
@@ -23,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/pkg/telemetry"
+	"gorm.io/gorm"
 )
 
 type contextKey string
@@ -34,6 +36,9 @@ const SupportSessionContextKey contextKey = "support_session"
 const ScopedTokenClaimsContextKey contextKey = "scopedTokenClaims"
 const OrganizationNotFoundError string = "organization_not_found_error"
 const AccountNotFoundError string = "account_not_found_error"
+
+var errAdmissionDenied = errors.New("account request denied")
+var errCredentialOrganizationUnavailable = errors.New("credential organization unavailable")
 
 // SupportSessionInfo is stored in the request context when an admin
 // has a read-only support session for another user.
@@ -151,6 +156,9 @@ func AccountAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
 				return
 			}
 
+			if !AdmitAccount(w, r, account.ID) {
+				return
+			}
 			ctx := context.WithValue(r.Context(), AccountContextKey, account)
 
 			// If there's a valid support session, resolve the
@@ -215,7 +223,7 @@ func resolveSupportSessionAccount(
 	if err != nil {
 		return nil, nil, err
 	}
-	if targetAccount.IsBlocked() {
+	if targetAccount.IsBlocked() || !targetAccount.IsSessionFresh(claims.IssuedAt) {
 		return nil, nil, models.ErrAccountBlocked
 	}
 
@@ -254,18 +262,38 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 			// we expect a user API token.
 			//
 			if r.Header.Get("Authorization") != "" {
-				user, scopedClaims, err := authenticateUserByToken(ctx, r, jwtSigner)
+				user, scopedClaims, isCLI, err := authenticateOrganizationBearer(w, r.WithContext(ctx), jwtSigner, checker)
+				if errors.Is(err, errAdmissionDenied) {
+					return
+				}
 
 				if err != nil {
 					if errors.Is(err, models.ErrAccountBlocked) {
 						http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
 						return
 					}
+					if startURL, ok := IsCLISSORequired(err); ok {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("X-SuperPlane-SSO-Start", startURL)
+						w.WriteHeader(http.StatusUnauthorized)
+						_ = json.NewEncoder(w).Encode(map[string]string{"code": "sso_required", "startUrl": startURL})
+						return
+					}
+					if IsCLIOrganizationUnavailable(err) {
+						http.Error(w, "Not Found", http.StatusNotFound)
+						return
+					}
 					http.Error(w, "Unauthorized", http.StatusUnauthorized)
 					return
 				}
 
+				if !admitUser(w, r, user) {
+					return
+				}
 				ctx = context.WithValue(ctx, UserContextKey, user)
+				if isCLI {
+					ctx = context.WithValue(ctx, cliSessionContextKey{}, true)
+				}
 				SetRequestLogUser(ctx, user)
 				if scopedClaims != nil {
 					ctx = context.WithValue(ctx, ScopedTokenClaimsContextKey, scopedClaims)
@@ -281,6 +309,9 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 			// and expect an organization ID in the header or query parameters.
 			//
 			user, supportSessionInfo, err := authenticateUserByCookie(ctx, w, jwtSigner, r, checker)
+			if errors.Is(err, errAdmissionDenied) {
+				return
+			}
 			if err != nil {
 				if errors.Is(err, models.ErrAccountBlocked) {
 					http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
@@ -324,6 +355,30 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 	}
 }
 
+func authenticateOrganizationBearer(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, bool, error) {
+	token, err := getBearerToken(r)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !cliauth.IsCredential(token) {
+		user, claims, err := authenticateUserByToken(r.Context(), r, jwtSigner)
+		return user, claims, false, err
+	}
+	session, err := AuthenticateCLISession(r)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !AdmitAccount(w, r, session.Account.ID) {
+		return nil, nil, false, errAdmissionDenied
+	}
+	// The organization comes from the request. Membership is checked on every call.
+	membership, err := ResolveCLIMembership(r.Context(), database.DB(r.Context()), session.Account, session.Session, findOrganizationID(r), checker)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return membership.User, nil, true, nil
+}
+
 func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jwt.Signer) (*models.User, *jwt.ScopedTokenClaims, error) {
 	ctx, span := telemetry.StartSpan(ctx, "auth.authenticate_by_token")
 	defer span.End()
@@ -340,7 +395,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, scopedClaims, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -355,7 +410,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, nil, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -364,14 +419,18 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	// keys (which still store their token hash there) and any personal
 	// token not yet migrated to user_api_tokens working.
 	//
-	user, err = models.FindActiveUserByTokenHashInTransaction(database.DB(ctx), hashedToken)
+	db := database.DB(ctx)
+	user, err = models.FindActiveUserByTokenHashInTransaction(db, hashedToken)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 	if user.IsExpiredAPIKey() {
 		return nil, nil, fmt.Errorf("API key token expired")
 	}
-	if err := rejectIfCredentialAccountBlocked(user); err != nil {
+	if err := rejectIfCredentialAccountBlocked(db, user); err != nil {
 		return nil, nil, err
 	}
 
@@ -399,7 +458,11 @@ func authenticateUserByPersonalToken(ctx context.Context, hashedToken string) (*
 		return nil, fmt.Errorf("personal token does not belong to a human user")
 	}
 
-	if err := rejectIfCredentialAccountBlocked(user); err != nil {
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
+		return nil, err
+	}
+
+	if err := rejectIfCredentialAccountBlocked(db, user); err != nil {
 		return nil, err
 	}
 
@@ -430,19 +493,25 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 		return nil, nil, err
 	}
 
-	user, err := models.FindActiveUserByIDInTransaction(database.DB(ctx), claims.OrgID, claims.Subject)
+	db := database.DB(ctx)
+	user, err := models.FindActiveUserByIDInTransaction(db, claims.OrgID, claims.Subject)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 
 	// Reject scoped tokens minted before the owning account's most recent
 	// password change so a password rotation also kills programmatic
-	// credentials issued for that user. API keys have no owning
-	// human account, so they're unaffected.
-	if user.AccountID != nil {
-		account, err := models.FindAccountByID(user.AccountID.String())
+	// credentials issued for that user. Check the creator of an organization key.
+	if user.AccountID != nil || user.IsAPIKey() {
+		account, err := accountForCredentialUser(db, user)
 		if err != nil {
 			return nil, nil, err
+		}
+		if account == nil {
+			return user, claims, nil
 		}
 		if account.IsBlocked() {
 			return nil, nil, models.ErrAccountBlocked
@@ -453,6 +522,13 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 	}
 
 	return user, claims, nil
+}
+
+func requireActiveCredentialOrganization(db *gorm.DB, orgID uuid.UUID) error {
+	if _, err := models.FindOrganizationByIDInTransaction(db, orgID.String()); err != nil {
+		return fmt.Errorf("%w: %w", errCredentialOrganizationUnavailable, err)
+	}
+	return nil
 }
 
 func authenticateUserByCookie(
@@ -488,6 +564,9 @@ func authenticateUserByCookie(
 		return nil, nil, errors.New(AccountNotFoundError)
 	}
 
+	if !AdmitAccount(w, r, account.ID) {
+		return nil, nil, errAdmissionDenied
+	}
 	organizationID, err := resolveOrganizationRef(ctx, findOrganizationID(r))
 	if err != nil {
 		return nil, nil, err
@@ -614,7 +693,7 @@ func resolveSupportSessionUser(ctx context.Context, jwtSigner *jwt.Signer, r *ht
 	if err != nil {
 		return nil, nil, fmt.Errorf("target account not found: %w", err)
 	}
-	if targetAccount.IsBlocked() {
+	if targetAccount.IsBlocked() || !targetAccount.IsSessionFresh(claims.IssuedAt) {
 		return nil, nil, models.ErrAccountBlocked
 	}
 
@@ -743,6 +822,16 @@ func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account
 	return account, true
 }
 
+// RealAccountSessionFromRequest requires a valid account cookie and excludes
+// support sessions. Older cookies must refresh or sign in to obtain a session ID.
+func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authentication.AccountSession, bool) {
+	if _, ok := AccountFromRequest(r, signer); !ok || isActiveSupportSession(signer, r) {
+		return authentication.AccountSession{}, false
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	return session, err == nil && session.ID != ""
+}
+
 // getValidatedAccountFromCookie reads the account_token cookie, loads the
 // matching account, and rejects the request if the token's iat is older
 // than the account's PasswordChangedAt. Use this anywhere a cookie-based
@@ -771,8 +860,8 @@ func getValidatedAccountFromCookie(r *http.Request, jwtSigner *jwt.Signer) (*mod
 
 // rejectIfCredentialAccountBlocked refuses auth when the credential belongs to
 // a blocked account (human users) or was created by a blocked account (API keys).
-func rejectIfCredentialAccountBlocked(user *models.User) error {
-	account, err := accountForCredentialUser(user)
+func rejectIfCredentialAccountBlocked(db *gorm.DB, user *models.User) error {
+	account, err := accountForCredentialUser(db, user)
 	if err != nil {
 		return err
 	}
@@ -782,22 +871,14 @@ func rejectIfCredentialAccountBlocked(user *models.User) error {
 	return nil
 }
 
-func accountForCredentialUser(user *models.User) (*models.Account, error) {
+func accountForCredentialUser(db *gorm.DB, user *models.User) (*models.Account, error) {
 	if user.AccountID != nil {
-		return models.FindAccountByID(user.AccountID.String())
+		return models.FindActiveAccount(db, *user.AccountID)
 	}
 	if !user.IsAPIKey() || user.CreatedBy == nil {
 		return nil, nil
 	}
-
-	creator, err := models.FindUnscopedUserByID(user.CreatedBy.String())
-	if err != nil {
-		return nil, err
-	}
-	if creator.AccountID == nil {
-		return nil, nil
-	}
-	return models.FindAccountByID(creator.AccountID.String())
+	return models.FindCredentialAccount(db, *user.CreatedBy)
 }
 
 func GetUserFromContext(ctx context.Context) (*models.User, bool) {
@@ -827,4 +908,18 @@ func ResetOwnerSetupStateForTests() {
 	ownerSetupMu.Lock()
 	ownerSetupNeededCache = nil
 	ownerSetupMu.Unlock()
+}
+
+// WebSocketSessionActive rechecks the credential for a long-lived subscription.
+func WebSocketSessionActive(r *http.Request, signer *jwt.Signer) bool {
+	if r.Header.Get("Authorization") != "" {
+		_, _, err := authenticateUserByToken(r.Context(), r, signer)
+		return err == nil
+	}
+	if _, ok := GetSupportSessionFromContext(r.Context()); ok {
+		_, _, err := resolveSupportSessionUser(r.Context(), signer, r)
+		return err == nil
+	}
+	_, ok := AccountFromRequest(r, signer)
+	return ok
 }

@@ -328,6 +328,26 @@ func Test__ListResources__Models(t *testing.T) {
 	assert.Contains(t, httpContext.Requests[0].URL.String(), "/models")
 }
 
+func TestListAgentModelsUsesKeyCatalogAndRequiresToolSupport(t *testing.T) {
+	httpContext := &contexts.HTTPContext{
+		ResponsesByPath: map[string][]*http.Response{
+			"/api/v1/models/user": {response(http.StatusOK, `{"data":[
+				{"id":"openai/gpt-5","supported_parameters":["tools"]},
+				{"id":"openai/no-tools","supported_parameters":["temperature"]}
+			]}`)},
+		},
+	}
+
+	resources, err := (&OpenRouter{}).ListResources(ResourceTypeAgentModel, core.ListResourcesContext{
+		Logger:      logrus.NewEntry(logrus.New()),
+		HTTP:        httpContext,
+		Integration: connectedIntegration(map[string]any{}),
+	})
+	require.NoError(t, err)
+	require.Len(t, resources, 1)
+	require.Equal(t, "openai/gpt-5", resources[0].ID)
+}
+
 func Test__ListResources__Providers(t *testing.T) {
 	t.Run("scoped to the selected model", func(t *testing.T) {
 		httpContext := &contexts.HTTPContext{

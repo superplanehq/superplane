@@ -24,12 +24,17 @@ export function useFactoryStageRunSummaries(organizationId: string, factoryId: s
   });
 }
 
-export function stageRunQuery(organizationId: string, factoryId: string, runId: string) {
+export function stageRunQuery(organizationId: string, factoryId: string, runId: string, exactRun = false) {
   return {
-    queryKey: [...factoryStageRunsKey(organizationId, factoryId), "run", runId],
+    queryKey: [...factoryStageRunsKey(organizationId, factoryId), "run", runId, exactRun],
     queryFn: async () => {
       const response = await factoriesDescribeFactoryStageRun(
-        withOrganizationHeader({ organizationId, path: { factoryId, runId } }),
+        withOrganizationHeader({
+          organizationId,
+          path: { factoryId, runId },
+          query: exactRun ? { exactRun } : undefined,
+          throwOnError: exactRun,
+        }),
       );
       return response.data?.run ?? null;
     },
@@ -37,8 +42,11 @@ export function stageRunQuery(organizationId: string, factoryId: string, runId: 
   };
 }
 
-export function useFactoryStageRun(organizationId: string, factoryId: string, runId: string) {
-  return useQuery(stageRunQuery(organizationId, factoryId, runId));
+export function useFactoryStageRun(organizationId: string, factoryId: string, runId: string, exactRun = false) {
+  return useQuery({
+    ...stageRunQuery(organizationId, factoryId, runId, exactRun),
+    refetchInterval: ({ state: { data } }) => (exactRun && data && isActiveStageRun(data) ? 3000 : false),
+  });
 }
 
 const ACTIVE_TASK_RUN_STATUSES = new Set(["queued", "running", "cancelling"]);
@@ -75,11 +83,11 @@ async function listTaskRuns(organizationId: string, factoryId: string, workOrder
 
 // Automation runs that belong to one task, oldest first. Line steps and
 // planning sessions are excluded on the server.
-export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string, enabled = true) {
+export function useTaskRuns(organizationId: string, factoryId: string, workOrderId: string, canReadRuns: boolean) {
   return useQuery({
     queryKey: [...factoryStageRunsKey(organizationId, factoryId), "task", workOrderId],
     queryFn: () => listTaskRuns(organizationId, factoryId, workOrderId),
-    enabled: enabled && Boolean(organizationId && factoryId && workOrderId),
+    enabled: canReadRuns && Boolean(organizationId && factoryId && workOrderId),
     refetchInterval: (query) => (query.state.data?.some(isActiveStageRun) ? 3000 : 15000),
     refetchOnWindowFocus: true,
   });

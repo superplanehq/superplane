@@ -12,6 +12,7 @@ import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
+import slackIcon from "@/assets/icons/integrations/slack.svg";
 import webhookIcon from "@/assets/icons/webhook.svg";
 import { getUserInitials } from "@/lib/orgUserDisplay";
 import type { FactoryNodeStatus } from "@/ui/factoryNodeChrome/types";
@@ -40,6 +41,7 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import { intakeCanvasForSource } from "./lineIntakeCanvas";
+import { slackBindingFromResource } from "./slackIntakeScope";
 import type { SplitRunCanvasModel } from "./work-order-split-run/splitRunCanvases";
 import type { SplitRunFixture, SplitRunPhase, SplitRunStreamLine } from "./work-order-split-run/splitRunMocks";
 import { splitRunIntakeSource } from "./work-order-split-run/splitRunSource";
@@ -60,6 +62,7 @@ export type LineIntakeSourceId =
   | "pagerduty-incidents"
   | "datadog"
   | "linear-issues"
+  | "slack-mentions"
   | "webhook";
 
 export type LineIntakeListenKind = "webhook" | "poll";
@@ -234,6 +237,17 @@ export const LINE_INTAKE_SOURCES: LineIntakeSource[] = [
     },
   },
   {
+    id: "slack-mentions",
+    name: "Slack mentions",
+    description: "Creates tasks when someone mentions the Slack app.",
+    iconSrc: slackIcon,
+    iconAlt: "Slack",
+    tabLabel: "Slack",
+    listen: { kind: "webhook", label: "On app mention" },
+    evaluate: { label: "Prepare the Slack mention", rule: "Use the original message and link to the thread." },
+    accept: { destination: "backlog", label: "Create one task per thread" },
+  },
+  {
     id: "webhook",
     name: "Webhook",
     description: "Creates tasks from requests that other tools send.",
@@ -313,6 +327,7 @@ const LINE_INTAKE_SOURCE_ID_BY_API_SOURCE: Record<string, LineIntakeSourceId> = 
   SOURCE_DATADOG: "datadog",
   SOURCE_LINEAR_ISSUES: "linear-issues",
   SOURCE_WEBHOOK: "webhook",
+  SOURCE_SLACK_MENTIONS: "slack-mentions",
 };
 
 const API_SOURCE_BY_LINE_INTAKE_SOURCE_ID: Record<LineIntakeSourceId, FactoriesFactoryIntakeSource> = {
@@ -324,6 +339,7 @@ const API_SOURCE_BY_LINE_INTAKE_SOURCE_ID: Record<LineIntakeSourceId, FactoriesF
   datadog: "SOURCE_DATADOG",
   "linear-issues": "SOURCE_LINEAR_ISSUES",
   webhook: "SOURCE_WEBHOOK",
+  "slack-mentions": "SOURCE_SLACK_MENTIONS",
 };
 
 export function apiIntakeSource(sourceId: LineIntakeSourceId): FactoriesFactoryIntakeSource {
@@ -369,6 +385,9 @@ export function intakeSourcesFromFactoryIntakes(intakes: FactoriesFactoryIntake[
         settings: {
           ...settings,
           datadogService: textFields.datadogService,
+          ...(source.id === "slack-mentions"
+            ? { slackBinding: slackBindingFromResource(textFields.integrationId, textFields.resourceId) }
+            : {}),
           webhookId: source.id === "webhook" ? textFields.datadogService : "",
         },
         source: { ...source, name },

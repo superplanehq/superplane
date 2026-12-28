@@ -37,6 +37,8 @@ func TestFactoryConfigurationAddsCustomStagesWithAutomations(t *testing.T) {
 		)
 	})
 	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
+	audit := bundle.Files[len(bundle.Files)-1]
+	audit.Content = strings.Replace(audit.Content, "steps:", "  - uses: pull_request_opened\n    config: {include_drafts: true}\n  - uses: pull_request_updated\nsteps:", 1)
 	before := configurationResourceCounts(t)
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
@@ -115,6 +117,9 @@ func TestFactoryConfigurationAddsCustomStagesWithAutomations(t *testing.T) {
 	copiedSource, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, copiedAutomation.ID.String())
 	require.NoError(t, err)
 	require.NotEqual(t, originalSource.ID, copiedSource.ID)
+	require.Contains(t, copiedSource.Source, "pull_request_opened")
+	require.Contains(t, copiedSource.Source, "include_drafts: true")
+	require.Contains(t, copiedSource.Source, "pull_request_updated")
 	before = configurationResourceCounts(t)
 	plan = destination.plan(t, copyBundle)
 	require.Empty(t, plan.Diagnostics)

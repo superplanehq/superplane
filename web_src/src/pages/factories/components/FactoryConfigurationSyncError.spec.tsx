@@ -11,7 +11,8 @@ describe("workspace automatic sync warning", () => {
         enabled: true,
         status: "successful",
         webhookStatus,
-        webhookError: webhookStatus === "missing" ? "" : "GitHub denied webhook setup.",
+        source: { provider: "bitbucket" },
+        webhookError: webhookStatus === "missing" ? "" : "Bitbucket denied webhook setup.",
       };
       const view = render(
         <MemoryRouter>
@@ -19,6 +20,8 @@ describe("workspace automatic sync warning", () => {
         </MemoryRouter>,
       );
       expect(screen.getByRole("alert")).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent("Bitbucket automatic sync is unavailable");
+      expect(screen.getByRole("alert")).toHaveTextContent("Select Sync now in Repository sync settings");
       expect(screen.getByRole("link", { name: "Sync now" })).toHaveAttribute("href", "/workspace/agent#github-sync");
       view.rerender(
         <MemoryRouter>
@@ -31,4 +34,27 @@ describe("workspace automatic sync warning", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   }
+
+  it("names the failed attempt provider after the configuration source changes", () => {
+    render(
+      <MemoryRouter>
+        <FactoryConfigurationSyncError
+          source={{
+            enabled: true,
+            status: "failed",
+            webhookStatus: "ready",
+            source: { provider: "github" },
+            diagnosticAttempt: { source: { provider: "bitbucket" } },
+          }}
+          settingsUrl="/workspace/agent#github-sync"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Bitbucket configuration sync failed");
+    expect(screen.getByRole("link", { name: "View sync errors" })).toHaveAttribute(
+      "href",
+      "/workspace/agent#github-sync",
+    );
+  });
 });

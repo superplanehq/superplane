@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
+import { memberSeatCapacityCases, capacityNotice } from "./membersSeatCapacity.spec.cases";
+import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import type { OrganizationsListInvitationsResponse } from "@/api-client";
 import { formatDate } from "@/lib/datetime";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -371,7 +373,6 @@ function perSeatCapacity(overrides: NonNullable<OrganizationsListInvitationsResp
 }
 
 const fullSeats = (purchasable?: string) => perSeatCapacity({ occupied: "10", invitable: "0", purchasable });
-const capacityNotice = () => screen.queryByRole("status", { name: "Invitation capacity" });
 const purchaseLink = () => screen.queryByRole("link", { name: "Purchase seats" });
 
 it("uses the last purchased seat for one invitation, then reports no invitable seats", async () => {
@@ -449,12 +450,10 @@ it.each([
   expect(screen.queryByRole("link", { name: link })?.getAttribute("href") ?? null).toBe(href);
 });
 
-it("shows no capacity notice and keeps inviting open when billing is off", async () => {
-  invitationList.seats = { perSeat: false, occupied: "1" };
+memberSeatCapacityCases((seats, billing) => {
+  invitationList.seats = seats;
+  if (billing) queryClient.setQueryData(organizationBillingQueryKey("org-1"), billing);
   renderMembers();
-  expect(await screen.findByText("1 member")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Invite member" })).toBeEnabled());
-  expect(capacityNotice()).not.toBeInTheDocument();
 });
 
 it.each([

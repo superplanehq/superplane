@@ -11,6 +11,7 @@ import { pullRequestChecksKey } from "../../lib/mergeConfidenceScore";
 import type { WorkOrderCheckLevel, WorkOrderCheckPresentation } from "../../lib/workOrderChecks";
 import { PullRequestChecksContext } from "./redesign/pullRequestChecksContext";
 import { MultiPullRequestReviewNote } from "./SplitRunMultiPullRequestReview";
+import { StageReviewConfidence } from "./redesign/consoleCheckRows";
 
 const meta = {
   title: "Factories/Pages/Task Split Run/Multi-repo pull request review",
@@ -130,10 +131,10 @@ function ReviewNote({
         pullRequests={pullRequests}
         organizationId="org-1"
         factoryId="factory-1"
-        stacked={false}
         continueFixes={continueFixes}
         actionBusy={false}
       />
+      {byRepository && <StageReviewConfidence pullRequests={pullRequests} showRepository />}
     </SummaryPanel>
   );
 }

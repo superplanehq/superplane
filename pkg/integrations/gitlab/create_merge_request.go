@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -254,14 +253,18 @@ func (c *CreateMergeRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateMergeRequest) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequest", func(ctx core.ActionCallContext) (any, error) { return c.perform(ctx, false) })
+}
+
+func (c *CreateMergeRequest) perform(ctx core.ActionCallContext, preserveFalse bool) (any, error) {
 	var config CreateMergeRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	var milestoneID *int
@@ -283,24 +286,15 @@ func (c *CreateMergeRequest) Execute(ctx core.ExecutionContext) error {
 		MilestoneID:  milestoneID,
 	}
 
-	if config.RemoveSourceBranch {
+	if config.RemoveSourceBranch || hasCallField(ctx, "removeSourceBranch", preserveFalse) {
 		req.RemoveSourceBranch = &config.RemoveSourceBranch
 	}
 
-	if config.Squash {
+	if config.Squash || hasCallField(ctx, "squash", preserveFalse) {
 		req.Squash = &config.Squash
 	}
 
-	mergeRequest, err := client.CreateMergeRequest(context.Background(), config.Project, req)
-	if err != nil {
-		return fmt.Errorf("failed to create merge request: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequest",
-		[]any{mergeRequest},
-	)
+	return client.CreateMergeRequest(ctx.Context, config.Project, req)
 }
 
 func (c *CreateMergeRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

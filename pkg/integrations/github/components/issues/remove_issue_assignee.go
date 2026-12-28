@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -139,42 +138,46 @@ func (c *RemoveIssueAssignee) Setup(ctx core.SetupContext) error {
 }
 
 func (c *RemoveIssueAssignee) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issue", []any{result})
+}
+
+func (c *RemoveIssueAssignee) Call(ctx core.ActionCallContext) (any, error) {
 	var config RemoveIssueAssigneeConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	assignees := common.SanitizeAssignees(config.Assignees)
-	issue, _, err := client.RemoveIssueAssignees(context.Background(), config.Repository, issueNumber, assignees)
+	issue, _, err := client.RemoveIssueAssignees(ctx.Context, config.Repository, issueNumber, assignees)
 	if err != nil {
-		return fmt.Errorf("failed to remove assignees from issue: %w", err)
+		return nil, fmt.Errorf("failed to remove assignees from issue: %w", err)
 	}
 
 	if config.FailIfNotFound {
 		for _, requested := range assignees {
 			for _, a := range issue.Assignees {
 				if strings.EqualFold(a.GetLogin(), requested) {
-					return fmt.Errorf("failed to remove assignee %s: user not found on issue", requested)
+					return nil, fmt.Errorf("failed to remove assignee %s: user not found on issue", requested)
 				}
 			}
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issue",
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *RemoveIssueAssignee) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

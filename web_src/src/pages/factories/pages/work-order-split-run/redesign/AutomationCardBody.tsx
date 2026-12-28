@@ -23,7 +23,6 @@ import { AgentRunsPage } from "./consoleAgentRuns";
 import { ActionsPage } from "./consoleActionRuns";
 import { ArtifactsPage } from "./consoleArtifactRows";
 import { CompactRunBody, RunDetailsToggle } from "./consoleCompactRunBody";
-import { useTaskRunsContext } from "../taskRuns/taskRunsContext";
 import { runFooterLine, runFooterSpendLabel } from "./consoleCardText";
 import { artifactsPageCount, consolePages, type ConsolePageId } from "./consolePages";
 import { stepActionRuns, type StepActionRow } from "./consoleStepActions";
@@ -207,10 +206,10 @@ function AutomationCardBodyView({
   );
 }
 
-/** The task-runs layout opens an agent card on its short log. Other cards keep the tabs. */
+/** Open agent cards on the short log. Other cards keep the tabs. */
 function useCompactLog(pages: ConsolePageId[]) {
   const [showDetails, setShowDetails] = useState(false);
-  const available = Boolean(useTaskRunsContext()) && pages.includes("agent");
+  const available = pages.includes("agent");
   return {
     available,
     shown: available && !showDetails,

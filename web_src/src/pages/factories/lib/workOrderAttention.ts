@@ -39,25 +39,6 @@ export const WORK_ORDER_CHIP_TONE = {
   slate: "bg-slate-500/15 text-slate-800 dark:bg-[#30373b] dark:text-[#c3ccd1]",
 } as const;
 
-const LEGACY_WORK_ORDER_CHIP_CLASSNAME =
-  "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium";
-
-const LEGACY_WORK_ORDER_CHIP_TONE: Record<keyof typeof WORK_ORDER_CHIP_TONE, string> = {
-  amber: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  blue: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  green: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  red: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400",
-  purple: "border-purple-500/30 bg-purple-500/10 text-purple-700 dark:text-purple-400",
-  slate: "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-400",
-};
-
-/** Task card pill classes. The filled pills belong to the stage runs design. */
-export function workOrderChipStyle(stageRunDesign: boolean) {
-  return stageRunDesign
-    ? { base: WORK_ORDER_CHIP_CLASSNAME, tone: WORK_ORDER_CHIP_TONE }
-    : { base: LEGACY_WORK_ORDER_CHIP_CLASSNAME, tone: LEGACY_WORK_ORDER_CHIP_TONE };
-}
-
 export const WORK_ORDER_ATTENTION_CHIP_CLASSNAME: Record<WorkOrderAttentionReason, string> = {
   approval: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
   feedback: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",

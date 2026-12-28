@@ -47,6 +47,15 @@ function linkedAccountsFor(linkedAccounts: AccountLinkedAccount[] | undefined, p
     .map((account) => ({ providerId: account.provider_id, username: account.username.trim() }));
 }
 
+function linkHandlerFor(
+  linkableProviders: string[] | undefined,
+  provider: "github" | "bitbucket",
+  redirectPath: string,
+) {
+  if (!linkableProviders?.includes(provider)) return undefined;
+  return () => window.location.assign(linkedAccountConnectHref(provider, redirectPath));
+}
+
 export function FactorySettingsAccountProfilePage() {
   const { account, refreshAccount } = useAccount();
   const organizationId = useOrganizationId();
@@ -114,9 +123,9 @@ export function FactorySettingsAccountProfilePage() {
           <AccountProfileAssociatedAccountsCard
             githubAccounts={linkedAccountsFor(account.linked_accounts, "github")}
             bitbucketAccounts={linkedAccountsFor(account.linked_accounts, "bitbucket")}
-            onLinkGithub={() => window.location.assign(linkedAccountConnectHref("github", redirectPath))}
+            onLinkGithub={linkHandlerFor(account.linkable_providers, "github", redirectPath)}
             onRemoveGithub={(providerId) => removeLinkedProvider("github", providerId, refreshAccount)}
-            onLinkBitbucket={() => window.location.assign(linkedAccountConnectHref("bitbucket", redirectPath))}
+            onLinkBitbucket={linkHandlerFor(account.linkable_providers, "bitbucket", redirectPath)}
             onRemoveBitbucket={(providerId) => removeLinkedProvider("bitbucket", providerId, refreshAccount)}
           />
         }

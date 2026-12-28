@@ -106,10 +106,11 @@ function LegacyAutomationModal({
   const failure = automationId && model.described.isError ? model.described.error : null;
   return (
     <AutomationDialog automationId={automationId} busy={model.saving || deleting} onClose={onClose}>
-      {loading || failure ? (
+      {loading || failure || model.accessMessage ? (
         <AutomationLoadState
           loading={loading}
           error={failure}
+          accessMessage={model.accessMessage}
           onClose={onClose}
           onRetry={() => void model.described.refetch()}
           canvasHref={
@@ -287,6 +288,14 @@ function AutomationDialog({
         className="flex h-[min(52rem,calc(100vh-5rem))] w-[min(84rem,calc(100vw-5rem))] !max-w-none flex-col gap-0 overflow-hidden p-0"
         showCloseButton={!busy}
         data-testid="custom-automation-setup-modal"
+        onEscapeKeyDown={(event) => {
+          const editor = event.target instanceof HTMLElement ? event.target.closest(".monaco-editor") : null;
+          // Radix handles Escape before Monaco can dismiss its authoring widgets.
+          const widgets = editor?.querySelectorAll(".suggest-widget, .parameter-hints-widget") ?? [];
+          if (Array.from(widgets).some((widget) => widget.getClientRects().length > 0)) {
+            event.preventDefault();
+          }
+        }}
       >
         <Tabs
           value={tab}
@@ -339,6 +348,7 @@ function AutomationDialog({
 function AutomationLoadState({
   loading,
   error,
+  accessMessage,
   onClose,
   onRetry,
   onEditInForm,
@@ -346,6 +356,7 @@ function AutomationLoadState({
 }: {
   loading: boolean;
   error: unknown;
+  accessMessage?: string;
   onClose: () => void;
   onRetry: () => void;
   onEditInForm?: () => void;
@@ -358,6 +369,8 @@ function AutomationLoadState({
       </div>
     );
   }
+
+  if (accessMessage && !error) return <p role="status">{accessMessage}</p>;
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6">

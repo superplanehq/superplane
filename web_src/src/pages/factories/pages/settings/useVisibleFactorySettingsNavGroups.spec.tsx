@@ -6,7 +6,9 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
+let hosted = true;
 let modelStatusEnabled = false;
+let cursorEnabled = false;
 let canReadFactories = true;
 
 vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
@@ -17,13 +19,21 @@ vi.mock("@/contexts/usePermissions", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
+  useOrganizationWorkspaceUsage: () => ({
+    isSuccess: true,
+    data: hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  }),
+}));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
       if (id === "model_status") return modelStatusEnabled;
+      if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
+    organizationReady: true,
   }),
 }));
 vi.mock("@/hooks/useBillingProductEnabled", () => ({ useBillingProductEnabled: () => true }));
@@ -38,7 +48,7 @@ function SettingsNavigation({ query = "" }: { query?: string }) {
     <nav>
       {groups.flatMap((group) =>
         group.items.map((item) => (
-          <a key={item.id} href={`/${item.scope}/${item.section}`}>
+          <a key={item.id} href={`/${item.scope}/${item.section}`} data-group={group.id}>
             {item.label}
           </a>
         )),
@@ -63,6 +73,46 @@ describe("Codex navigation", () => {
     expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("href", "/account/codex-usage");
     expect(meListCodexUsage).not.toHaveBeenCalled();
   });
+});
+
+it("shows Claude account navigation and search with a hosted default", () => {
+  hosted = true;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation query="Claude Code" />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("link", { name: "Claude Code" })).toBeInTheDocument();
+  expect(screen.getAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(true);
+});
+
+describe("Subscriptions group", () => {
+  it("keeps Codex in Subscriptions when Grok Build is disabled", () => {
+    hosted = true;
+    cursorEnabled = false;
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsNavigation />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
+    expect(screen.queryByRole("link", { name: "Grok Build" })).not.toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+it("lists Codex, Claude Code, and Grok Build in order under Subscriptions", () => {
+  hosted = true;
+  cursorEnabled = true;
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation />
+    </QueryClientProvider>,
+  );
+  const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
+  expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Grok Build"]);
+  view.unmount();
+  cursorEnabled = false;
 });
 
 describe("Model status discovery", () => {
@@ -96,6 +146,25 @@ describe("Workspace webhook discovery", () => {
       expect(screen.queryByRole("link", { name: "Webhooks" }) !== null).toBe(permitted);
       view.unmount();
       canReadFactories = true;
+    });
+  }
+});
+
+describe("Grok Build discovery", () => {
+  for (const enabled of [false, true]) {
+    it(`${enabled ? "shows" : "hides"} Grok Build navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+      cursorEnabled = enabled;
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsNavigation query="personal connection" />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("link", { name: "Grok Build" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Grok Build")).toBe(
+        enabled,
+      );
+      view.unmount();
+      cursorEnabled = false;
     });
   }
 });

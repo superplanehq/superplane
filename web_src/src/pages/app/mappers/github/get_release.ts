@@ -75,6 +75,28 @@ function getReleaseMetadataList(node: NodeInfo): MetadataItem[] {
   return metadata;
 }
 
+function getReleasePublicationDetails(release: ReleaseOutput | undefined): Record<string, string> {
+  const details: Record<string, string> = {};
+
+  if (release?.draft !== undefined) {
+    details["Draft"] = release.draft ? "Yes" : "No";
+  }
+
+  if (release?.prerelease !== undefined) {
+    details["Prerelease"] = release.prerelease ? "Yes" : "No";
+  }
+
+  if (release?.published_at) {
+    details["Published At"] = new Date(release.published_at).toLocaleString();
+  }
+
+  if (release?.assets && release.assets.length > 0) {
+    details["Assets"] = release.assets.length.toString();
+  }
+
+  return details;
+}
+
 export const getReleaseMapper: ComponentBaseMapper = {
   props(context: ComponentBaseContext): ComponentBaseProps {
     const base = baseProps(context.nodes, context.node, context.componentDefinition, context.lastExecutions);
@@ -94,7 +116,7 @@ export const getReleaseMapper: ComponentBaseMapper = {
     const details: Record<string, string> = {};
 
     if (outputs && outputs.default && outputs.default.length > 0) {
-      const release = outputs.default[0].data as ReleaseOutput;
+      const release = outputs.default[0].data as ReleaseOutput | undefined;
       Object.assign(details, {
         "Retrieved At": context.execution.createdAt ? new Date(context.execution.createdAt).toLocaleString() : "-",
       });
@@ -110,21 +132,7 @@ export const getReleaseMapper: ComponentBaseMapper = {
         details["Author"] = release.author.html_url || release.author.login;
       }
 
-      if (release?.draft !== undefined) {
-        details["Draft"] = release.draft ? "Yes" : "No";
-      }
-
-      if (release?.prerelease !== undefined) {
-        details["Prerelease"] = release.prerelease ? "Yes" : "No";
-      }
-
-      if (release?.published_at) {
-        details["Published At"] = new Date(release.published_at).toLocaleString();
-      }
-
-      if (release?.assets && release.assets.length > 0) {
-        details["Assets"] = release.assets.length.toString();
-      }
+      Object.assign(details, getReleasePublicationDetails(release));
     }
 
     return details;

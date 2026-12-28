@@ -1,10 +1,6 @@
 import type { FactoriesWorkOrder } from "@/api-client";
 import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
-import {
-  useColumnAutomationCollapsePreference,
-  type ColumnAutomationDisclosureState,
-} from "@/hooks/useColumnAutomationCollapsePreference";
-import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
+import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { usePermissions } from "@/contexts/usePermissions";
 import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/useFactoryBoardLaneScroll";
@@ -18,7 +14,6 @@ import { BacklogCreatePopover } from "./BacklogCreatePopover";
 import { BacklogIntakeSources } from "./BacklogIntakeSources";
 import { BacklogSettingsDialog } from "./BacklogSettingsDialog";
 import { columnAutomationRowsSubheader } from "./columnAutomationRowsSubheader";
-import { useStageRuns } from "./stageRuns/stageRunsContext";
 import { ColumnAutomationsHeaderSlot } from "./ColumnAutomationsIndicator";
 import { ColumnLaneMenu } from "./ColumnLaneMenu";
 import type { ColumnAutomation } from "../lib/columnAutomations";
@@ -67,9 +62,11 @@ export type BacklogColumnProps = {
   automationRowCount?: number;
   onAutomationRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   paging?: {
+    totalCount?: number | null;
     hasMore: boolean;
     isLoading: boolean;
     onLoadMore: () => void;
+    canRetryFromStart?: boolean;
   };
   cardsPending?: boolean;
 };
@@ -119,13 +116,12 @@ export function BacklogColumn({
     JSON.stringify([organizationId, factoryId, lineId, "backlog"]),
     automations?.length ?? 0,
   );
-  const stageRuns = Boolean(useStageRuns());
   const atCapacity = size != null && orders.length >= size;
   const canAdd = canCreateWorkOrder && !atCapacity;
   const createMenu = useBacklogCreateMenu(organizationId, factoryId, onOpenWorkOrder);
   const { canAct } = usePermissions();
   const canUpdateWorkOrders = canAct("work_orders", "update");
-  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, factoryKey, lineId);
+  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, lineId);
   const intakesQuery = useFactoryIntakes(organizationId, factoryId);
   const refreshBacklog = useRefreshBacklog(organizationId, factoryId);
   const onRefreshBacklog = () => void runBacklogRefresh(refreshBacklog.mutateAsync);
@@ -139,11 +135,13 @@ export function BacklogColumn({
         canRename={canRename}
         onRename={onRename}
         titleTestId="lines-column-title-backlog"
-        count={orders.length}
+        count={paging?.totalCount ?? orders.length}
         tone="neutral"
         surfaceClassName={lane.surfaceClassName}
         emptyDescription="No tasks in the backlog."
-        emptyContent={isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined}
+        emptyContent={
+          !paging?.canRetryFromStart && isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined
+        }
         keepChildrenWhenEmpty
         className={lane.className}
         actions={
@@ -152,7 +150,6 @@ export function BacklogColumn({
             createPopover={createPopover}
             automations={automations}
             automationRowCount={automationRowCount}
-            disclosure={disclosure}
             onAutomationRowAction={onAutomationRowAction}
             onOpenSettings={onOpenSettings}
             onAddIntake={onAddIntake}
@@ -166,15 +163,13 @@ export function BacklogColumn({
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
           stageKey: "backlog",
-          stageRuns,
           disclosure,
           title,
           automations,
           rowCount: automationRowCount,
           onRowAction: onAutomationRowAction,
           onRun: canUpdateWorkOrders ? scheduleRun.onRun : undefined,
-          runPending: scheduleRun.runPending,
-          runningAutomationId: scheduleRun.runningAutomationId,
+          isRunPending: scheduleRun.isRunPending,
           testId: "lines-backlog-automation-rows",
         })}
         banner={<BacklogColumnBanner panel={intakePanel} />}
@@ -209,7 +204,6 @@ function BacklogColumnHeaderActions({
   createPopover,
   automations,
   automationRowCount,
-  disclosure,
   onAutomationRowAction,
   onOpenSettings,
   onAddIntake,
@@ -231,15 +225,11 @@ function BacklogColumnHeaderActions({
   | "onColorChange"
 > & {
   createPopover: BacklogCreatePopoverProps;
-  disclosure: ColumnAutomationDisclosureState;
   onRefreshBacklog?: () => void;
   refreshBacklogPending?: boolean;
 }) {
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {automationRowCount && automations?.length ? (
-        <ColumnAutomationToggle title={title} disclosure={disclosure} />
-      ) : null}
       {automationRowCount ? null : (
         <ColumnAutomationsHeaderSlot
           title={title}
@@ -309,6 +299,7 @@ function BacklogColumnOrderList({
     hasMore: paging?.hasMore,
     isLoading: paging?.isLoading,
     onLoadMore: paging?.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -317,6 +308,7 @@ function BacklogColumnOrderList({
       pending={Boolean(cardsPending)}
       className={workOrderKanbanLaneScrollClassName}
       testId="lines-backlog-column-scroll"
+      onRetryFromStart={paging?.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
       onScroll={(element) => {
         handleScroll(element);
         loadMoreIfNeeded(element);

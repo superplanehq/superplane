@@ -62,6 +62,32 @@ func (c *listCommand) Execute(ctx core.CommandContext) error {
 	})
 }
 
+type deleteCommand struct{}
+
+func newDeleteCommand(options core.BindOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "delete <fleet-id>", Short: "Delete an organization fleet", Args: cobra.ExactArgs(1)}
+	core.Bind(cmd, &deleteCommand{}, options)
+	return cmd
+}
+
+func (c *deleteCommand) Execute(ctx core.CommandContext) error {
+	api, err := fleetapi.New(ctx)
+	if err != nil {
+		return err
+	}
+	response, err := api.DeleteFleet(ctx.Args[0])
+	if err != nil {
+		return core.FormatCommandError(err)
+	}
+	if !ctx.Renderer.IsText() {
+		return ctx.Renderer.Render(response)
+	}
+	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
+		_, err := fmt.Fprintf(stdout, "Deleted fleet %s.\n", ctx.Args[0])
+		return err
+	})
+}
+
 type describeCommand struct {
 	FleetID string
 }

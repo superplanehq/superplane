@@ -1,8 +1,8 @@
 package mergeconfidence_test
 
 import (
+	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,7 +11,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
-	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/contexts"
@@ -139,7 +138,6 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 	root := support.EmitCanvasEventForNode(t, canvas.ID, "start", "default", nil)
 	execution := support.CreateCanvasNodeExecution(t, canvas.ID, "start", root.ID, root.ID)
 	t.Setenv("JWT_SECRET", "test")
-	signer := jwt.NewSigner("test")
 	secrets := &contexts.SecretsContext{
 		IntegrationKeys: map[string]map[string][]byte{
 			"merge": {runner.EnvSuperplaneMergeConfidenceOrderID: []byte(order.ID.String())},
@@ -155,30 +153,25 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 		environment     []map[string]any
 		environmentFrom []map[string]any
 		timeout         any
-		lifetime        time.Duration
 	}{
-		{name: "default timeout", environment: explicit, lifetime: 90 * time.Minute},
-		{name: "string timeout", environment: explicit, timeout: "1800", lifetime: time.Hour},
+		{name: "default timeout", environment: explicit},
+		{name: "string timeout", environment: explicit, timeout: "1800"},
 		{
 			name:        "padded environment name",
 			environment: []map[string]any{{"name": " " + runner.EnvSuperplaneMergeConfidenceOrderID + " ", "value": order.ID.String(), "valueSource": "literal"}},
-			lifetime:    90 * time.Minute,
 		},
 		{
 			name:            "integration environment",
 			environmentFrom: []map[string]any{{"source": "integration", "integration": map[string]any{"name": "merge"}}},
-			lifetime:        90 * time.Minute,
 		},
 		{
 			name:            "secret environment",
 			environmentFrom: []map[string]any{{"source": "secret", "secret": map[string]any{"secret": "merge"}}},
-			lifetime:        90 * time.Minute,
 		},
 		{
 			name:            "explicit environment overrides import",
 			environment:     explicit,
 			environmentFrom: []map[string]any{{"source": "secret", "secret": map[string]any{"secret": "stale"}}},
-			lifetime:        90 * time.Minute,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,17 +193,15 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 			}, runner.DefaultExecutionTimeoutSeconds)
 			require.False(t, environmentHas(environment, runner.EnvSuperplaneMergeConfidenceOrderID))
 			require.False(t, environmentHas(environment, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN"))
-			token, ok := environmentLookup(environment, runner.EnvSuperplaneRunnerToken)
+			authorization, ok := environmentLookup(environment, runner.EnvSuperplaneRunnerAuthorization)
 			require.True(t, ok)
-			scope, err := runner.ParseRunnerToken(signer, token)
-			require.NoError(t, err)
+			var scope runner.RunnerScope
+			require.NoError(t, json.Unmarshal([]byte(authorization), &scope))
 			assert.Equal(t, runner.RunnerFlowMergeConfidence, scope.Flow)
 			assert.Equal(t, order.ID, scope.WorkOrderID)
 			assert.Equal(t, []string{"risk", "security"}, scope.MergeChecks)
 			assert.Contains(t, scope.Scopes, runner.ScopeMergeChecksWrite)
-			claims, err := signer.ValidateAndGetClaims(token)
-			require.NoError(t, err)
-			assert.Equal(t, tc.lifetime.Seconds(), claims["exp"].(float64)-claims["iat"].(float64))
+
 		})
 	}
 }

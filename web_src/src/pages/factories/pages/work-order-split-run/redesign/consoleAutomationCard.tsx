@@ -20,8 +20,7 @@ import {
 import { StepOutputCounts } from "./consoleOutputChips";
 import type { ConsoleAutomation } from "./automationsViewModel";
 import { META_TEXT_CLASSNAME } from "./redesignFormat";
-import { PlainStatusGlyph, StageStatusGlyph } from "./redesignShared";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
+import { PlainStatusGlyph } from "./redesignShared";
 import { STAGE_CARD, STAGE_TITLE } from "./stageBoardTone";
 
 function isLiveAutomationStatus(status: ConsoleDisplayStatus): boolean {
@@ -110,7 +109,7 @@ export function ConsoleAutomationCard({
       spacing="sm"
       stacked
       dense
-      className={useCardFrameClassName()}
+      className={STAGE_CARD}
       data-testid={`redesign-console-automation-${automation.id}`}
     >
       {probedPhases(phases, automation, timing).map((entry) => (
@@ -212,15 +211,6 @@ function cardStopRun({
   };
 }
 
-function useCardFrameClassName() {
-  return useStageBoardLayout() ? STAGE_CARD : "[--frame-radius:var(--radius-lg)]";
-}
-
-function CardStatusGlyph({ status }: { status: ConsoleDisplayStatus }) {
-  if (useStageBoardLayout()) return <PlainStatusGlyph status={status} />;
-  return <StageStatusGlyph status={status} />;
-}
-
 function ConsoleCardHeader({
   automation,
   shownStatus,
@@ -236,26 +226,23 @@ function ConsoleCardHeader({
   queueSummary: string;
   runAction?: ReactNode;
 }) {
-  const stageBoard = useStageBoardLayout();
   return (
     <FrameHeader
-      className={cn("relative flex min-w-0 flex-row items-center gap-2", stageBoard ? "py-[9px]" : "py-2")}
+      className="relative flex min-w-0 flex-row items-center gap-2 py-[9px]"
       data-testid={`redesign-console-card-header-${automation.id}`}
     >
       <CollapsibleTrigger
         className="absolute inset-0 z-10 cursor-pointer rounded-[inherit]"
         aria-label={`Toggle ${automation.name} details`}
       />
-      <CardStatusGlyph status={shownStatus} />
+      <PlainStatusGlyph status={shownStatus} />
       {shownStatus === "cancelled" ? (
         <span className="shrink-0 text-[13px] font-medium text-muted-foreground">Stopped</span>
       ) : null}
       {shownStatus === "queued" ? (
         <span className="shrink-0 text-[13px] font-medium text-muted-foreground">Queued</span>
       ) : null}
-      <span className={cn("shrink-0 font-medium text-foreground", stageBoard ? STAGE_TITLE : "text-[13px]")}>
-        {automation.name}
-      </span>
+      <span className={cn("shrink-0 font-medium text-foreground", STAGE_TITLE)}>{automation.name}</span>
       {queueSummary ? (
         <span className={META_TEXT_CLASSNAME}>{queueSummary}</span>
       ) : (

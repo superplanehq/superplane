@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import type { FactoriesFactoryCustomAutomation } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
+import { JAVASCRIPT_STEP_TEMPLATE } from "../lib/customAutomation";
 import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 
@@ -26,7 +27,24 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
 }));
 vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({ useComponent: () => ({}) }));
-vi.mock("@monaco-editor/react", () => ({ Editor: () => null }));
+vi.mock("@monaco-editor/react", () => ({
+  Editor: ({
+    value,
+    onChange,
+    options,
+  }: {
+    value: string;
+    onChange: (value: string) => void;
+    options: { ariaLabel: string; readOnly: boolean };
+  }) => (
+    <textarea
+      aria-label={options.ariaLabel}
+      readOnly={options.readOnly}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
 vi.mock("@/hooks/useByokRunnerModelDefault", () => ({ useByokRunnerModelDefault: () => undefined }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({ useExperimentalFeature: () => ({ has: () => false }) }));
 vi.mock("@/hooks/useFactoryAgentResources", () => ({ useFactoryAgentResources: () => ({}) }));
@@ -105,4 +123,42 @@ it("searches prompt and bash secrets and preserves selections through save and r
   await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(2));
   expect(saveAutomation.mock.calls.at(-1)![0].settings.steps[1].secrets).toEqual(["deploy"]);
   view.unmount();
+});
+
+it("creates a JavaScript step, saves its script and secrets, and reopens it", async () => {
+  const previous = automation;
+  automation = {
+    ...automation,
+    settings: {
+      ...automation.settings,
+      steps: [{ name: "Report", type: "TYPE_BASH", command: "", secrets: ["deploy"] }],
+    },
+  };
+  const user = userEvent.setup();
+  let view = render(<Editor />);
+  try {
+    await user.click(screen.getByText("Report"));
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(screen.getByRole("option", { name: "JavaScript" }));
+    const editor = screen.getByRole("textbox", { name: "JavaScript for Report" });
+    expect(editor).toHaveValue(JAVASCRIPT_STEP_TEMPLATE);
+    const script =
+      'import superplane from "@superplane/sdk";\nawait superplane.artifacts.add({type: "markdown", body: "Done"});';
+    fireEvent.change(editor, { target: { value: script } });
+    saveAutomation.mockClear();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saveAutomation).toHaveBeenCalledTimes(1));
+    const saved = saveAutomation.mock.calls[0]![0];
+    expect(saved.settings.steps).toEqual([
+      { name: "Report", type: "TYPE_JAVASCRIPT", command: script, secrets: ["deploy"] },
+    ]);
+    automation = { ...automation, settings: saved.settings };
+    view.unmount();
+    view = render(<Editor />);
+    await user.click(screen.getByText("Report"));
+    expect(screen.getByRole("textbox", { name: "JavaScript for Report" })).toHaveValue(script);
+  } finally {
+    view.unmount();
+    automation = previous;
+  }
 });

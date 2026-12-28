@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import { CodexActionContext } from "../../codex/codexActionContext";
+import { SubscriptionActionContext } from "../../subscriptions/subscriptionActionContext";
 import { FactoriesLayoutContext } from "../../layout/factoriesLayoutContext";
 import { AgentActivityView } from "./AgentActivityView";
 import type { AgentActivity } from "./agentActivity";
@@ -13,7 +13,10 @@ function activityWithItems(items: AgentActivity["items"]): AgentActivity {
 }
 
 describe("AgentActivityView authentication recovery", () => {
-  it("opens Codex reconnection for a permanent refresh failure", async () => {
+  it.each([
+    ["codex", "ChatGPT", "chatgpt_reconnect_required"],
+    ["claude", "Claude", "claude_reconnect_required"],
+  ])("opens %s reconnection for a rejected subscription", async (provider, label, code) => {
     const connect = vi.fn(async () => true);
     render(
       <FactoriesLayoutContext.Provider
@@ -26,23 +29,23 @@ describe("AgentActivityView authentication recovery", () => {
           openCreateWorkOrder: () => {},
         }}
       >
-        <CodexActionContext.Provider value={connect}>
+        <SubscriptionActionContext.Provider value={connect}>
           <AgentActivityView
             activity={activityWithItems([
               {
                 type: "notice",
                 id: "failure",
-                code: "chatgpt_reconnect_required",
-                text: "SuperPlane could not refresh your ChatGPT connection. Reconnect ChatGPT to continue.",
+                code,
+                text: "Your subscription requires a new sign-in.",
               },
             ])}
           />
-        </CodexActionContext.Provider>
+        </SubscriptionActionContext.Provider>
       </FactoriesLayoutContext.Provider>,
     );
 
-    await userEvent.setup().click(screen.getByRole("button", { name: "Reconnect ChatGPT" }));
-    expect(connect).toHaveBeenCalledWith("org-1", "factory-id", "setup");
+    await userEvent.setup().click(screen.getByRole("button", { name: `Reconnect ${label}` }));
+    expect(connect).toHaveBeenCalledWith("org-1", "factory-id", provider, "setup");
   });
 
   it("shows one recovery outcome for repeated historical authentication notices", () => {

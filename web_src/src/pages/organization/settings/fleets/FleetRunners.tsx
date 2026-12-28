@@ -32,8 +32,7 @@ export function FleetRunners({ organizationId, fleetId }: { organizationId: stri
   const capacity = useOrganizationFleetCapacity(organizationId, fleetId);
   const rows = runners.data?.runners ?? [];
   return (
-    <section className="space-y-3">
-      <h3 className="font-medium">Runners</h3>
+    <section aria-label="Runners">
       <Tabs
         value={state}
         onValueChange={(value) => {
@@ -57,7 +56,7 @@ export function FleetRunners({ organizationId, fleetId }: { organizationId: stri
                   runners={rows}
                   organizationId={organizationId}
                   fleetId={fleetId}
-                  canTerminate={access.canTerminate}
+                  canTerminate={access.canManageRunners}
                 />
               )}
               <PageControls

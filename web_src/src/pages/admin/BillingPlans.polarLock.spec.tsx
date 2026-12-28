@@ -6,7 +6,7 @@ import { BillingPlans } from "./BillingPlans";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("unlocks the Polar product, price, and Per seat on a linked plan that no organization uses", async () => {
+it("keeps the synced price read-only while allowing an unused plan to change its Polar link", async () => {
   const plan = {
     id: "unused-plan",
     key: "unused",
@@ -33,7 +33,12 @@ it("unlocks the Polar product, price, and Per seat on a linked plan that no orga
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/admin/api/polar/products?kind=subscription") {
-        return new Response(JSON.stringify([{ id: "polar-wrong", name: "Wrong subscription" }]));
+        return new Response(
+          JSON.stringify([
+            { id: "polar-wrong", name: "Wrong subscription" },
+            { id: "polar-replacement", name: "Replacement subscription" },
+          ]),
+        );
       }
       if (init?.method === "PUT") {
         updates.push({ path: String(input), body: JSON.parse(String(init.body)) });
@@ -50,13 +55,17 @@ it("unlocks the Polar product, price, and Per seat on a linked plan that no orga
     </MemoryRouter>,
   );
   await user.click(await screen.findByRole("button", { name: "Edit Unused" }));
-  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeEnabled();
+  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeDisabled();
   expect(screen.getByRole("switch", { name: "Per seat" })).toBeEnabled();
   const product = screen.getByRole("combobox", { name: "Polar product" });
   await waitFor(() => expect(product).toBeEnabled());
-  expect(screen.queryByText(/Create a new plan to change the product or price/)).not.toBeInTheDocument();
+  await user.click(product);
+  await user.click(await screen.findByRole("option", { name: /Replacement subscription/ }));
+  expect(screen.queryByRole("spinbutton", { name: "Price (USD)" })).not.toBeInTheDocument();
+  expect(screen.getByText("SuperPlane gets the price from Polar when you save.")).toBeVisible();
   await user.click(product);
   await user.click(await screen.findByRole("option", { name: "No product" }));
+  expect(screen.getByLabelText("Price (USD)", { exact: true })).toBeEnabled();
   // Happy DOM incorrectly rejects decimal steps, so submit the form directly.
   fireEvent.submit(screen.getByRole("button", { name: "Save plan" }).closest("form")!);
   await waitFor(() =>

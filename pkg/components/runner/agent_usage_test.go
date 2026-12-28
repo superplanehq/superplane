@@ -12,6 +12,22 @@ import (
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
+func TestCursorFailureReasonFollowsTaskState(t *testing.T) {
+	for _, tc := range []struct{ state, reason, want string }{
+		{"lost", "", "cursor_retry"},
+		{"failed", "cursor_quota", "cursor_quota"},
+		{"canceled", "cursor_retry", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			meta := &contexts.MetadataContext{}
+			task := &core.RunnerTask{State: tc.state, Result: json.RawMessage(`{"failure_reason":"` + tc.reason + `"}`)}
+			require.NoError(t, saveCursorResult(meta, task, "runnerCursor.finished"))
+			result := meta.Get().(map[string]any)[models.CursorResultKey].(models.CursorExecutionResult)
+			require.Equal(t, tc.want, result.FailureReason)
+		})
+	}
+}
+
 func TestParseRunnerLLMUsageFromClaudeCodeResult(t *testing.T) {
 	t.Parallel()
 
@@ -45,6 +61,48 @@ func TestParseRunnerLLMUsageFromClaudeCodeResult(t *testing.T) {
 	require.NotNil(t, record.CostMicros)
 	assert.Equal(t, int64(12300), *record.CostMicros)
 	assert.Equal(t, "hosted", record.FundingSource)
+}
+
+func TestParseRunnerLLMUsageFromClaudeModelUsage(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name       string
+		modelUsage string
+		wantModel  string
+	}{
+		{
+			name:       "one model accounts for all tokens",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":23,"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "claude-sonnet-5-5",
+		},
+		{
+			name:       "the last prompt accounts for only part of the run",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":17,"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "unknown",
+		},
+		{
+			name:       "more than one model used tokens",
+			modelUsage: `{"claude-sonnet-5-5":{"inputTokens":23},"claude-haiku-4-5":{"outputTokens":9,"cacheReadInputTokens":100,"cacheCreationInputTokens":4}}`,
+			wantModel:  "unknown",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := json.RawMessage(`{
+				"usage":{"input_tokens":23,"output_tokens":9,"cache_read_input_tokens":100,"cache_creation_input_tokens":4},
+				"modelUsage":` + test.modelUsage + `
+			}`)
+			configuration := map[string]any{
+				"credentials": map[string]any{"source": CredentialsSourceSubscription},
+			}
+
+			record, ok := ParseRunnerLLMUsage(models.UsageProviderAnthropic, configuration, result)
+			require.True(t, ok)
+			assert.Equal(t, test.wantModel, record.Model)
+			assert.Equal(t, int64(136), record.TotalTokens)
+			assert.Equal(t, models.UsageFundingSourceSubscription, record.FundingSource)
+		})
+	}
 }
 
 func TestParseRunnerLLMUsageBYOKUsesConfigurationModel(t *testing.T) {
@@ -138,6 +196,44 @@ func TestRecordRunnerLLMUsageFromFinishedEvent(t *testing.T) {
 	assert.Equal(t, models.UsageProviderAnthropic, recorder.records[0].Provider)
 	assert.Equal(t, "hosted", recorder.records[0].FundingSource)
 	assert.Equal(t, models.UsageIdempotencyKeyRunner, recorder.records[0].IdempotencyKey)
+}
+
+func TestRecordRunnerLLMUsageFromCursorFinishedEvent(t *testing.T) {
+	t.Parallel()
+
+	recorder := &recordingUsage{}
+	RecordRunnerLLMUsage(
+		recorder,
+		nil,
+		"runnerCursor.finished",
+		map[string]any{"model": "composer-2"},
+		json.RawMessage(`{"usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20,"reasoning_tokens":5},"model":"composer-2"}`),
+	)
+	require.Len(t, recorder.records, 1)
+	record := recorder.records[0]
+	assert.Equal(t, models.UsageProviderCursor, record.Provider)
+	assert.Equal(t, "composer-2", record.Model)
+	assert.Equal(t, models.UsageFundingSourceSubscription, record.FundingSource)
+	assert.Equal(t, int64(100), record.InputTokens)
+	assert.Equal(t, int64(40), record.CacheReadTokens)
+	assert.Equal(t, int64(20), record.OutputTokens)
+	assert.Equal(t, int64(5), record.ReasoningTokens)
+	assert.Equal(t, int64(165), record.TotalTokens)
+	assert.Equal(t, models.UsageIdempotencyKeyRunner, record.IdempotencyKey)
+}
+
+func TestCursorMeteringUsesConfirmedModelAndAvailableCounters(t *testing.T) {
+	t.Parallel()
+	cfg := map[string]any{"model": "requested"}
+	_, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"is_error":true}`))
+	require.False(t, ok)
+	zero, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"usage":{"input_tokens":0}}`))
+	require.True(t, ok)
+	require.Equal(t, "unknown", zero.Model)
+	partial, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"model":"cursor/native:version","usage":{"input_tokens":6,"cache_creation_input_tokens":7},"usage_partial":true}`))
+	require.True(t, ok)
+	require.Equal(t, "cursor/native:version", partial.Model)
+	require.Equal(t, int64(13), partial.TotalTokens)
 }
 
 func TestRecordRunnerLLMUsageFromCustomProvider(t *testing.T) {

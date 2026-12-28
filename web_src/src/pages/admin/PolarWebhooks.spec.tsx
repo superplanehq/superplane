@@ -273,6 +273,20 @@ describe("PolarWebhooks", () => {
     expect(screen.getByRole("button", { name: POLAR_WEBHOOKS_SENDING_AGAIN })).toBeDisabled();
   });
 
+  it("filters product price update deliveries", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ configured: true, items: [], total: 0, page: 1, limit: 50 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("combobox", { name: "Event type" }));
+    await user.click(await screen.findByRole("option", { name: "product.updated" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("event_type=product.updated"), expect.anything()),
+    );
+  });
+
   it("hides recovered events on the Failed list", async () => {
     vi.stubGlobal(
       "fetch",

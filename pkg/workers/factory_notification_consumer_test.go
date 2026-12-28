@@ -2,6 +2,7 @@ package workers
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -76,6 +77,7 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 
 		key := factoryModel.WorkOrderKey(failedTask.Number)
 		path := failedTask.URLPath(factoryModel.RouteSegment())
+		taskURL := fmt.Sprintf("https://app.superplane.com/%s/workspaces/%s/task/%d", r.Organization.Slug, factoryModel.RouteSegment(), failedTask.Number)
 		sent := emailService.SentWorkOrderNotificationEmails()
 		var recipients []string
 		for _, email := range sent {
@@ -85,7 +87,7 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 			assert.Contains(t, email.Data.Summary, message.AutomationName)
 			assert.Contains(t, email.Data.Summary, "logs")
 			assert.Equal(t, "Failed", email.Data.StatusLabel)
-			assert.Equal(t, "https://app.superplane.com"+path, email.Data.WorkOrderLink)
+			assert.Equal(t, taskURL, email.Data.WorkOrderLink)
 		}
 		assert.ElementsMatch(t, []string{creator.GetEmail(), owner.GetEmail()}, recipients)
 		require.Len(t, *published, 1)
@@ -138,13 +140,18 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 	}
 
 	t.Run("users without settings receive the default emails", func(t *testing.T) {
+		const organizationSlug = "notification-test-org"
+		require.NoError(t, db.Model(r.Organization).Update("slug", organizationSlug).Error)
+
 		emailService := services.NewNoopEmailService()
 		consume(t, newConsumer(emailService), agentQuestionMessage())
 
+		taskURL := fmt.Sprintf("https://app.superplane.com/%s/workspaces/%s/task/%d", organizationSlug, factoryModel.RouteSegment(), order.Number)
 		sent := emailService.SentWorkOrderNotificationEmails()
 		recipients := make([]string, 0, len(sent))
 		for _, email := range sent {
 			recipients = append(recipients, email.ToEmail)
+			assert.Equal(t, taskURL, email.Data.WorkOrderLink)
 		}
 		assert.ElementsMatch(t, []string{creator.GetEmail(), starter.GetEmail()}, recipients)
 	})

@@ -220,7 +220,7 @@ function isPlanningReviewStep(value: unknown): value is PlanningReviewStep {
   if (!isRecord(value) || typeof value.name !== "string") {
     return false;
   }
-  return value.type === "bash" || value.type === "prompt";
+  return value.type === "bash" || value.type === "prompt" || value.type === "javascript";
 }
 
 function isPromptStep(value: unknown): value is { name: string; prompt: string; workingDirectory?: unknown } {

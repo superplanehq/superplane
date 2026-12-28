@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner"
@@ -313,6 +314,7 @@ func reconcileFactoryRepository(
 		}
 	}
 	previousIntegrationName, integrationName := "", ""
+	var replacementIntegration *models.Integration
 	if previousVCSIntegrationID != "" && previousVCSIntegrationID != vcsIntegrationID {
 		previousID, err := uuid.Parse(previousVCSIntegrationID)
 		if err != nil {
@@ -326,11 +328,11 @@ func reconcileFactoryRepository(
 		if err != nil {
 			return err
 		}
-		integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, selectedID)
+		replacementIntegration, err = models.FindIntegrationInTransaction(tx, factory.OrganizationID, selectedID)
 		if err != nil {
 			return err
 		}
-		previousIntegrationName, integrationName = previousIntegration.InstallationName, integration.InstallationName
+		previousIntegrationName, integrationName = previousIntegration.InstallationName, replacementIntegration.InstallationName
 	}
 
 	intakeSourcesByCanvas := make(map[uuid.UUID]string, len(intakes))
@@ -363,6 +365,7 @@ func reconcileFactoryRepository(
 			return err
 		}
 		nodes := slices.Clone(liveVersion.Nodes)
+		edges := slices.Clone(liveVersion.Edges)
 		managedVCSNodeIDs := map[string]bool{}
 		managedRunnerNodeIDs := map[string]bool{}
 		changed := false
@@ -400,11 +403,36 @@ func reconcileFactoryRepository(
 			}
 		}
 		isCustomAutomation := models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID
+		if isCustomAutomation {
+			for _, node := range nodes {
+				if config.EffectiveVCSProvider() == models.ProviderGitHub && node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
+					managedVCSNodeIDs[node.ID] = true
+					continue
+				}
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type != models.NodeTypeTrigger {
+					continue
+				}
+				var runnerID string
+				switch template["startMode"] {
+				case models.FactoryCustomAutomationPROpenedMode:
+					runnerID = customAutomationPROpenedRunnerID
+				case models.FactoryCustomAutomationPRUpdatedMode:
+					runnerID = customAutomationPRUpdatedRunnerID
+				default:
+					continue
+				}
+				managedVCSNodeIDs[node.ID] = true
+				if agent := customAutomationAgentForRunner(nodes, runnerID); agent != nil {
+					managedRunnerNodeIDs[agent.ID] = true
+				}
+			}
+		}
 		if isCustomAutomation && !pinnedRepository {
 			changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousApp, repository, previousDefaultBranch, nextBranch, previousGitHubHost, nextGitHubHost) || changed
 		}
 		if isCustomAutomation && !pinnedRepository && slices.ContainsFunc(nodes, func(node models.Node) bool {
-			return node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName
+			return node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName || node.Configuration["workspaceActivity"] == true
 		}) {
 			for i := range nodes {
 				if !isFactoryAgentHarness(nodes[i].ComponentName()) {
@@ -428,7 +456,7 @@ func reconcileFactoryRepository(
 		if _, ok := handlerCanvasIDs[canvas.ID]; ok {
 			spec := models.LiveCanvasSpec{
 				Nodes: nodes,
-				Edges: liveVersion.Edges,
+				Edges: edges,
 			}
 			graph := resolvePRFeedbackGraph(spec)
 			addPRFeedbackGitHubNodeIDs(managedVCSNodeIDs, graph)
@@ -436,6 +464,11 @@ func reconcileFactoryRepository(
 				managedRunnerNodeIDs[graph.RunnerNodeID] = true
 			} else {
 				maps.Copy(managedRunnerNodeIDs, graph.discussionRunnerNodeIDs(spec))
+				if !pinnedIntegration && replacementIntegration != nil {
+					skipped := reconcilePRFeedbackCheckNodes(&spec, managedVCSNodeIDs, managedRunnerNodeIDs, previousVCSIntegrationID, replacementIntegration)
+					nodes, edges = spec.Nodes, spec.Edges
+					changed = changed || skipped
+				}
 			}
 			changed = replaceGitHubTriggerRepository(nodes, previousApp, repository) || changed
 		}
@@ -462,9 +495,9 @@ func reconcileFactoryRepository(
 			actorID,
 			"Update workspace repository",
 			nodes,
-			slices.Clone(liveVersion.Edges),
+			edges,
 			changesets.CanvasPublisherOptions{
-				Registry:       deps.Registry,
+				Registry:       deps.automationRegistry(),
 				OrgID:          canvas.OrganizationID,
 				Encryptor:      deps.Encryptor,
 				AuthService:    deps.AuthService,
@@ -564,6 +597,47 @@ func addPRFeedbackGitHubNodeIDs(nodeIDs map[string]bool, graph prFeedbackGraph) 
 	nodeIDs[prFeedbackAcknowledgeCommentNodeID] = true
 	nodeIDs[prFeedbackAcknowledgeReviewNodeID] = true
 	nodeIDs[prFeedbackAcknowledgeReviewReplyNodeID] = true
+}
+
+// Generated check nodes use the event repository, so the literal fallback in
+// replaceVCSNodeIntegration cannot find them.
+func reconcilePRFeedbackCheckNodes(spec *models.LiveCanvasSpec, vcsNodeIDs, runnerNodeIDs map[string]bool, previousIntegrationID string, replacement *models.Integration) bool {
+	skippedChecks := map[string]string{}
+	for _, node := range spec.Nodes {
+		if node.ComponentName() != prFeedbackCheckComponent || node.IntegrationID == nil || *node.IntegrationID != previousIntegrationID {
+			continue
+		}
+		runnerID := configString(node.Configuration, "followStep")
+		if !runnerNodeIDs[runnerID] || node.ID != runnerID+"-check" {
+			continue
+		}
+		if replacement.HasCapabilityEnabled(prFeedbackCheckComponent) {
+			vcsNodeIDs[node.ID] = true
+			continue
+		}
+		skippedChecks[node.ID] = runnerID
+	}
+	if len(skippedChecks) == 0 {
+		return false
+	}
+
+	// Bypass the optional check so the activity still reaches its runner.
+	spec.Nodes = slices.DeleteFunc(spec.Nodes, func(node models.Node) bool { return skippedChecks[node.ID] != "" })
+	spec.Edges = slices.DeleteFunc(spec.Edges, func(edge models.Edge) bool { return skippedChecks[edge.SourceID] != "" })
+	for i := range spec.Edges {
+		if runnerID := skippedChecks[spec.Edges[i].TargetID]; runnerID != "" {
+			spec.Edges[i].TargetID = runnerID
+		}
+	}
+	if trigger := findIntakeNode(spec.Nodes, prFeedbackCommentTriggerNodeID); trigger != nil {
+		trigger.Metadata = maps.Clone(trigger.Metadata)
+		if trigger.Metadata == nil {
+			trigger.Metadata = map[string]any{}
+		}
+		trigger.Metadata[prFeedbackCheckSkippedKey] = prFeedbackCheckSkipCapability
+	}
+	log.WithField("integration_id", replacement.ID).Warn(prFeedbackCheckSkipCapability)
+	return true
 }
 
 func replaceVCSNodeIntegration(
@@ -704,6 +778,9 @@ type configurationReplacement struct {
 func replaceNodeConfigurationValues(nodes []models.Node, replacements []configurationReplacement) bool {
 	changed := false
 	for i := range nodes {
+		if nodes[i].ComponentName() == "github.onPullRequest" && nodes[i].Configuration["workspaceActivity"] == true {
+			continue // The authored trigger repository does not follow the workspace default.
+		}
 		configuration, nodeChanged := replaceConfigurationValues(nodes[i].Configuration, replacements)
 		if !nodeChanged {
 			continue

@@ -54,11 +54,10 @@ func UpdateOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string, 
 		return fmt.Errorf("publication key is required")
 	}
 	return tx.Transaction(func(tx *gorm.DB) error {
-		// This also serializes the first insert, before a row exists to lock.
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "publication:"+integrationID.String()+":"+key).Error; err != nil {
+		if err := lockOrderedPublication(tx, integrationID, key); err != nil {
 			return err
 		}
-		record, err := FindOrderedPublication(tx, integrationID, key)
+		record, err := FindOrderedPublication(tx.Clauses(clause.Locking{Strength: "UPDATE"}), integrationID, key)
 		if err != nil {
 			return err
 		}
@@ -89,6 +88,23 @@ func UpdateOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string, 
 		integration := Integration{ID: integrationID}
 		return integration.CreateActionRequest(tx, record.Hook, parameters, record.WakeAt)
 	})
+}
+
+func lockOrderedPublication(tx *gorm.DB, integrationID uuid.UUID, key string) error {
+	// This also serializes the first insert, before a row exists to lock.
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "publication:"+integrationID.String()+":"+key).Error
+}
+
+func DeleteExpiredSlackRunnerOperations(tx *gorm.DB, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	// Only the Slack operation namespace uses this payload deadline for retention.
+	expired := tx.Model(&OrderedPublication{}).Select("integration_id, key").
+		Where(`CASE WHEN starts_with(key, 'slack-runner-operation:') THEN (record->'payload'->>'deadline')::timestamptz END < ?`, before).
+		Order("integration_id, key").Limit(limit).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	return deleteRows(tx, &OrderedPublication{}, "(integration_id, key) IN (?)", expired)
 }
 
 // ResolvePublicationOrder authorizes both identities against the execution's
@@ -180,6 +196,44 @@ func PublicationAttemptFinished(tx *gorm.DB, organizationID, rootEventID uuid.UU
 func PublicationAttemptEnded(tx *gorm.DB, organizationID, rootEventID uuid.UUID) (bool, error) {
 	_, ended, err := findPublicationAttemptRun(tx, organizationID, rootEventID)
 	return ended, err
+}
+
+func PublicationAttemptStepResult(tx *gorm.DB, organizationID, rootEventID uuid.UUID, nodeID string) (core.PublicationStepResult, error) {
+	result := core.PublicationStepResult{}
+	run, ended, err := findPublicationAttemptRun(tx, organizationID, rootEventID)
+	if err != nil || run == nil {
+		if ended {
+			result.Result = core.RunResultFailed
+		}
+		return result, err
+	}
+	if run.State == CanvasRunStateCancelling || run.Result == CanvasRunResultCancelled {
+		result.Result = core.RunResultCancelled
+		return result, nil
+	}
+	var execution CanvasNodeExecution
+	err = tx.Where("run_id = ? AND root_event_id = ? AND node_id = ?", run.ID, rootEventID, nodeID).
+		Order("created_at DESC, id DESC").First(&execution).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && execution.State != CanvasNodeExecutionStateFinished {
+		if ended {
+			result.Result = core.RunResultFailed
+		}
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	result.Result, result.Message = execution.Result, execution.ResultMessage
+	if execution.Result != CanvasNodeExecutionResultPassed {
+		return result, nil
+	}
+	var event CanvasEvent
+	err = tx.Where("execution_id = ?", execution.ID).Order("created_at DESC, id DESC").First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, nil
+	}
+	result.Channel, result.Output = event.Channel, event.Data.Data()
+	return result, err
 }
 
 func findPublicationAttemptRun(tx *gorm.DB, organizationID, rootEventID uuid.UUID) (*CanvasRun, bool, error) {

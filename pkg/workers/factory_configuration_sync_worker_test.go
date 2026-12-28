@@ -2,6 +2,8 @@ package workers
 
 import (
 	"errors"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
+	"net/http"
 	"testing"
 	"time"
 
@@ -84,7 +86,7 @@ func TestFactoryConfigurationWorkerRecordsPermanentAndRetryableFailures(t *testi
 				require.Contains(t, diagnostics, "sync attempt ID "+attempt.ID.String())
 				require.NotContains(t, diagnostics, privateCause.Error())
 			} else {
-				require.Contains(t, diagnostics, "The GitHub source is unavailable.")
+				require.Contains(t, diagnostics, "The repository source is unavailable.")
 			}
 			if failure.loggedCause != nil {
 				entry := logs.LastEntry()
@@ -95,5 +97,14 @@ func TestFactoryConfigurationWorkerRecordsPermanentAndRetryableFailures(t *testi
 			require.JSONEq(t, `[]`, string(attempt.Changes))
 			require.Nil(t, source.LastSuccessfulAttemptID)
 		})
+	}
+}
+
+func TestConfigurationSyncRetriesOnlyTransientBitbucketFailures(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		failure := &bitbucket.APIError{StatusCode: status, Message: "provider failure"}
+		require.Equal(t, status == http.StatusTooManyRequests || status >= http.StatusInternalServerError, configurationSyncRetryable(failure))
+		diagnostic := configurationSyncDiagnostic(failure, "main.yml", "attempt")
+		require.NotContains(t, diagnostic.Message, "GitHub")
 	}
 }
