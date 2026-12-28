@@ -34,7 +34,7 @@ func TestAdminDeleteOrganization(t *testing.T) {
 	member, err := models.CreateUserInTransaction(db, organization.ID, regular.ID, regular.Email, regular.Name)
 	require.NoError(t, err)
 	credentials := createOrganizationDeletionCredentials(t, db, member)
-	regularToken, err := authentication.GenerateAccountToken(jwt.NewSigner("test-client-secret"), regular.ID.String(), time.Now(), time.Hour)
+	regularToken, err := authentication.GenerateAccountToken(jwt.NewSigner("test-client-secret"), regular, time.Now(), time.Hour)
 	require.NoError(t, err)
 	unauthenticated := execRequest(server, requestParams{method: "DELETE", path: "/admin/api/organizations/" + organization.ID.String()})
 	assert.NotEqual(t, http.StatusOK, unauthenticated.Code)

@@ -30,7 +30,7 @@ func TestSignInLinkRejectsInvalidSessionStart(t *testing.T) {
 			for _, decision := range []string{"initiation", "authenticated provider", "completion"} {
 				t.Run(decision, func(t *testing.T) {
 					handler, registry := setupAuthHandler(t, false)
-					claims := map[string]string{"sub": registry.Account.ID.String()}
+					claims := map[string]string{"sub": registry.Account.ID.String(), passwordVersionClaim: registry.Account.PasswordVersion()}
 					if sessionStart.value != "" {
 						claims[sessionStartClaim] = sessionStart.value
 					}
@@ -79,7 +79,7 @@ func TestSignInLinkRechecksSessionLifetimeAtCompletion(t *testing.T) {
 	t.Setenv("ACCOUNT_SESSION_MAX_AGE", "2h")
 	ResetAccountSessionTTLForTests()
 	handler, registry := setupAuthHandler(t, false)
-	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account.ID.String(), time.Now().Add(-90*time.Minute), time.Hour)
+	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account, time.Now().Add(-90*time.Minute), time.Hour)
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()
 	state, err := handler.authStateForRequest(recorder, linkSessionRequest(token, "/auth/google?intent=link&redirect=/"))
@@ -106,7 +106,7 @@ func TestSignInLinkRechecksSessionLifetimeAtCompletion(t *testing.T) {
 
 func TestValidSignInLinkPermitsLaterLogin(t *testing.T) {
 	handler, registry := setupAuthHandler(t, false)
-	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account.ID.String(), time.Now(), time.Hour)
+	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()
 	state, err := handler.authStateForRequest(recorder, linkSessionRequest(token, "/auth/google?intent=link&redirect=/"))
@@ -135,9 +135,35 @@ func TestValidSignInLinkPermitsLaterLogin(t *testing.T) {
 	assert.True(t, IsAccountSessionWithinMaxAge(claims))
 }
 
+func TestProviderLinkCannotCompleteAfterPasswordRotation(t *testing.T) {
+	for _, intent := range []string{authLinkIntent, authConnectIntent} {
+		t.Run(intent, func(t *testing.T) {
+			handler, account, provider := setupOAuthLinking(t, intent)
+			token, err := GenerateAccountToken(handler.jwtSigner, account, time.Now(), time.Hour)
+			require.NoError(t, err)
+			state, err := handler.authStateForRequest(httptest.NewRecorder(), oauthLinkingRequest(provider.Provider, intent, token))
+			require.NoError(t, err)
+			require.NotEmpty(t, state)
+			issued := int64(mustClaims(t, handler.jwtSigner, token)["iat"].(float64))
+			db := database.DB(t.Context())
+			require.NoError(t, account.MarkPasswordChangedInTransaction(db, time.Unix(issued, 0).Add(time.Microsecond)))
+
+			request := oauthLinkingRequest(provider.Provider, intent, token)
+			request.URL.Path += "/callback"
+			request.URL.RawQuery = url.Values{"state": {state}}.Encode()
+			res := httptest.NewRecorder()
+			handler.completeProviderAuth(res, request, provider)
+			require.Equal(t, http.StatusSeeOther, res.Code)
+			require.Contains(t, res.Header().Get("Location"), "/login?")
+			require.Empty(t, res.Result().Cookies())
+			assertOAuthLinkingPersistence(t, account, provider, intent, false)
+		})
+	}
+}
+
 func TestAccountConnectionRejectsExpiredSession(t *testing.T) {
 	handler, registry := setupAuthHandler(t, false)
-	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account.ID.String(), time.Now().Add(-AccountSessionMaxAge()-time.Hour), time.Hour)
+	token, err := GenerateAccountToken(handler.jwtSigner, registry.Account, time.Now().Add(-AccountSessionMaxAge()-time.Hour), time.Hour)
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()
 	state, err := handler.authStateForRequest(recorder, linkSessionRequest(token, "/auth/github?intent=connect&redirect=/"))

@@ -110,10 +110,15 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wrongPassword := errors.New("current password is incorrect")
+	staleSession := errors.New("session invalidated by password change")
+	var updatedAccount *models.Account
 	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
 		locked, err := models.LockAccount(tx, account.ID)
 		if err != nil {
 			return err
+		}
+		if locked.PasswordVersion() != account.PasswordVersion() {
+			return staleSession
 		}
 		passwordAuth, err := models.FindAccountPasswordAuthByAccountIDInTransaction(tx, account.ID)
 		if err != nil {
@@ -141,10 +146,18 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		if err := models.DeleteUserAPITokensForAccount(tx, account.ID); err != nil {
 			return err
 		}
-		return models.DeleteMCPOAuthCredentialsForAccount(tx, account.ID)
+		if err := models.DeleteMCPOAuthCredentialsForAccount(tx, account.ID); err != nil {
+			return err
+		}
+		updatedAccount = locked
+		return nil
 	})
 
 	if err != nil {
+		if errors.Is(err, staleSession) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 		if errors.Is(err, wrongPassword) {
 			http.Error(w, "Current password is incorrect", http.StatusBadRequest)
 			return
@@ -163,11 +176,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	// when one was present, but a stale cookie might still be on the wire).
 	supportsession.ClearCookie(w, r)
 
-	// Reissue the current device's cookie so the user stays signed in
-	// here. Its iat is after PasswordChangedAt, so the freshness check
-	// passes for this device only — every other device's cookie is now
-	// stale and will be rejected.
-	if err := authentication.IssueAccountSession(w, r, s.jwt, account.ID.String()); err != nil {
+	if err := authentication.IssueAccountSession(w, r, s.jwt, updatedAccount); err != nil {
 		log.Errorf("Failed to issue refreshed account_token after password change for %s: %v", account.ID, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return

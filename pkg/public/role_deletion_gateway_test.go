@@ -58,7 +58,7 @@ func TestRoleGatewayAllowsDelegatedCustomRoleDeletion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{readerID}, grantees)
 
-	token, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	response := execRequest(server, requestParams{
 		method: http.MethodDelete, path: "/api/v1/roles/" + targetRole, authCookie: token,

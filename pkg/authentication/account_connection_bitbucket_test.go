@@ -3,7 +3,6 @@ package authentication
 import (
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ func TestCompleteAccountConnectionSavesBitbucketUUID(t *testing.T) {
 	handler, registry := setupAuthHandler(t, false)
 	const accountUUID = "{11111111-1111-1111-1111-111111111111}"
 	recorder := httptest.NewRecorder()
-	request := accountSessionRequest(t, handler, registry.Account.ID.String())
+	request := accountSessionRequest(t, handler, registry.Account)
 	state := connectStateFor(t, handler, registry.Account.ID.String(), models.ProviderBitbucket)
 
 	handler.completeAccountConnection(recorder, request, goth.User{
@@ -39,7 +38,7 @@ func TestCompleteAccountConnectionSavesBitbucketUUID(t *testing.T) {
 func TestCompleteAccountConnectionRejectsInvalidGitHubID(t *testing.T) {
 	handler, registry := setupAuthHandler(t, false)
 	recorder := httptest.NewRecorder()
-	request := accountSessionRequest(t, handler, registry.Account.ID.String())
+	request := accountSessionRequest(t, handler, registry.Account)
 	state := connectStateFor(t, handler, registry.Account.ID.String(), models.ProviderGitHub)
 
 	handler.completeAccountConnection(recorder, request, goth.User{
@@ -78,12 +77,9 @@ func TestBitbucketSignInWithoutConnectIntentIsRejected(t *testing.T) {
 	assert.Contains(t, devRecorder.Body.String(), "Bitbucket does not support sign-in")
 }
 
-func accountSessionRequest(t *testing.T, handler *Handler, accountID string) *http.Request {
+func accountSessionRequest(t *testing.T, handler *Handler, account *models.Account) *http.Request {
 	t.Helper()
-	token, err := handler.jwtSigner.GenerateWithClaims(time.Hour, map[string]string{
-		"sub":             accountID,
-		sessionStartClaim: strconv.FormatInt(time.Now().Unix(), 10),
-	})
+	token, err := GenerateAccountToken(handler.jwtSigner, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodGet, "/auth/bitbucket/callback", nil)
 	request.AddCookie(&http.Cookie{Name: "account_token", Value: token})

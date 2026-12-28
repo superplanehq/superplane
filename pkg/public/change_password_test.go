@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	jwtLib "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +28,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
@@ -425,7 +428,7 @@ func setupChangePasswordTestServer(t *testing.T) (*Server, *support.ResourceRegi
 	_, err = models.CreateAccountPasswordAuth(r.Account.ID, hash)
 	require.NoError(t, err)
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	return server, r, token
@@ -441,7 +444,7 @@ func setupChangePasswordTestServerNoPassword(t *testing.T) (*Server, *support.Re
 	require.NoError(t, err)
 	server.RegisterWebRoutes("")
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	return server, r, token
@@ -463,7 +466,7 @@ func setupChangePasswordTestServerLoginDisabled(t *testing.T) (*Server, *support
 	_, err = models.CreateAccountPasswordAuth(r.Account.ID, hash)
 	require.NoError(t, err)
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	return server, r, token
@@ -698,72 +701,79 @@ func TestGetAccount_HasPassword(t *testing.T) {
 	})
 }
 
-// TestChangePassword_InvalidatesOldCookie verifies the freshness check
-// in the middleware: an account_token issued before password_changed_at
-// is rejected, while a fresh one issued after is accepted.
-func TestChangePassword_InvalidatesOldCookie(t *testing.T) {
-	server, r, oldToken := setupChangePasswordTestServer(t)
+func TestChangePassword_ReplacesOnlyTheChangingBrowserSession(t *testing.T) {
+	server, r, otherToken := setupChangePasswordTestServer(t)
+	issued := time.Now().Add(-2 * time.Minute)
+	changingToken, err := authentication.GenerateAccountToken(server.jwt, r.Account, issued, time.Hour)
+	require.NoError(t, err)
+	claims, err := server.jwt.ValidateAndGetClaims(changingToken)
+	require.NoError(t, err)
+	claims["iat"], claims["nbf"] = issued.Unix(), issued.Unix()
+	changingToken, err = jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, claims).SignedString([]byte(server.jwt.Secret))
+	require.NoError(t, err)
 
-	// Confirm the cookie works before any password change.
-	check := func(token string) int {
-		req, _ := http.NewRequest(http.MethodGet, "/account", nil)
-		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+	changing := &http.Cookie{Name: "account_token", Value: changingToken}
+	other := &http.Cookie{Name: "account_token", Value: otherToken}
+	check := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/account", nil)
+		req.AddCookie(cookie)
 		res := httptest.NewRecorder()
 		server.Router.ServeHTTP(res, req)
-		return res.Code
+		return res
 	}
+	accountCookies := func(res *httptest.ResponseRecorder) []*http.Cookie {
+		return slices.DeleteFunc(res.Result().Cookies(), func(cookie *http.Cookie) bool { return cookie.Name != "account_token" })
+	}
+	before := check(changing)
+	require.Equal(t, http.StatusOK, before.Code)
+	require.Len(t, accountCookies(before), 1, "changing browser must be eligible for ordinary refresh")
+	require.Equal(t, http.StatusOK, check(other).Code)
 
-	require.Equal(t, http.StatusOK, check(oldToken))
+	rejected := sendChangePasswordRequest(server, mustMarshal(t, changePasswordRequest{
+		CurrentPassword: "wrong-password", NewPassword: testNewPassword,
+	}), changing)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	require.Empty(t, accountCookies(rejected))
 
-	// Wait a second so the new cookie's iat is strictly newer than the
-	// old cookie's, since JWT iat resolution is whole seconds.
-	time.Sleep(1100 * time.Millisecond)
-
-	body := mustMarshal(t, map[string]string{
-		"currentPassword": testCurrentPassword,
-		"newPassword":     testNewPassword,
-	})
-	res := sendChangePasswordRequest(server, body, &http.Cookie{Name: "account_token", Value: oldToken})
+	res := sendChangePasswordRequest(server, mustMarshal(t, changePasswordRequest{
+		CurrentPassword: testCurrentPassword, NewPassword: testNewPassword,
+	}), changing)
 	require.Equal(t, http.StatusNoContent, res.Code)
+	require.Equal(t, http.StatusUnauthorized, check(changing).Code)
+	require.Equal(t, http.StatusUnauthorized, check(other).Code)
 
-	// The old cookie is now stale and rejected.
-	assert.Equal(t, http.StatusUnauthorized, check(oldToken))
-
-	// A freshly minted cookie with iat after password_changed_at is accepted.
-	signer := jwt.NewSigner("test-client-secret")
-	freshToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	replacements := accountCookies(res)
+	require.Len(t, replacements, 1)
+	stored, err := models.FindActiveAccount(database.DB(t.Context()), r.Account.ID)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, check(freshToken))
+	claims, err = server.jwt.ValidateAndGetClaims(replacements[0].Value)
+	require.NoError(t, err)
+	require.Equal(t, stored.PasswordVersion(), claims["password_version"])
+	require.Equal(t, http.StatusOK, check(replacements[0]).Code)
 }
 
-// TestChangePassword_ReissuedCookieValid verifies the cookie returned
-// by the change-password handler itself is treated as fresh.
-func TestChangePassword_ReissuedCookieValid(t *testing.T) {
-	server, _, oldToken := setupChangePasswordTestServer(t)
-
-	time.Sleep(1100 * time.Millisecond)
-
-	body := mustMarshal(t, map[string]string{
-		"currentPassword": testCurrentPassword,
-		"newPassword":     testNewPassword,
-	})
-	res := sendChangePasswordRequest(server, body, &http.Cookie{Name: "account_token", Value: oldToken})
-	require.Equal(t, http.StatusNoContent, res.Code)
-
-	var newAuthCookie *http.Cookie
-	for _, c := range res.Result().Cookies() {
-		if c.Name == "account_token" {
-			newAuthCookie = c
-			break
-		}
-	}
-	require.NotNil(t, newAuthCookie)
-
-	req, _ := http.NewRequest(http.MethodGet, "/account", nil)
-	req.AddCookie(newAuthCookie)
-	check := httptest.NewRecorder()
-	server.Router.ServeHTTP(check, req)
-	assert.Equal(t, http.StatusOK, check.Code)
+func TestChangePassword_RechecksBrowserVersionUnderAccountLock(t *testing.T) {
+	server, r, token := setupChangePasswordTestServer(t)
+	db := database.DB(t.Context())
+	newVersion := time.Now().UTC().Truncate(time.Microsecond)
+	handler := middleware.AccountAuthWithoutRefreshMiddleware(server.jwt)(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// Advance the persisted version after authentication without changing the hash,
+		// so the current password check cannot mask a missing version check.
+		require.NoError(t, r.Account.MarkPasswordChangedInTransaction(db, newVersion))
+		server.changePassword(w, req)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/account/password", bytes.NewReader(mustMarshal(t, changePasswordRequest{
+		CurrentPassword: testCurrentPassword, NewPassword: testNewPassword,
+	})))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	require.Equal(t, http.StatusUnauthorized, res.Code)
+	require.Empty(t, res.Result().Cookies())
+	stored, err := models.FindAccountPasswordAuthByAccountID(r.Account.ID)
+	require.NoError(t, err)
+	require.True(t, crypto.VerifyPassword(stored.PasswordHash, testCurrentPassword))
 }
 
 // TestSetAccountCookie_Helper sanity-checks the new cookie helper so any

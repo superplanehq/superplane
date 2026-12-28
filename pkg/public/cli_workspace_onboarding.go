@@ -187,7 +187,7 @@ func (s *Server) browserWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	browser, err := authentication.AccountSessionFromRequest(r, s.jwt)
-	if err != nil || browser.AccountID != account.ID.String() {
+	if err != nil || !browser.MatchesAccount(account) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return
 	}
