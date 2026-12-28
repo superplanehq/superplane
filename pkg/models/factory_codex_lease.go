@@ -349,7 +349,8 @@ func (c *FactoryCodexConnection) relock(tx *gorm.DB) error {
 	return nil
 }
 
-func (c *FactoryCodexConnection) busyLease(tx *gorm.DB) (*FactoryCodexLease, error) {
+// FindBlockingLease returns the login or run lease that prevents a new sign-in.
+func (c *FactoryCodexConnection) FindBlockingLease(tx *gorm.DB) (*FactoryCodexLease, error) {
 	login, err := FindCodexLoginLease(tx, c.ID)
 	if err != nil || login != nil {
 		return login, err
