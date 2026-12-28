@@ -17,6 +17,12 @@ EC2 task isolation requires `bubblewrap` and `setpriv` from `util-linux`.
 Use an AMI from this template revision for the isolated runner release.
 See the [rollout handoff](../../../../pkg/fleets/ec2-task-egress-handoff.md).
 
+Codex pull request reviews use a separate Bubblewrap executable with Ubuntu's
+restricted AppArmor profile. The image build checks that an isolated review can
+read its checkout and that the sandbox blocks writes and reads outside it.
+Build both AMI architectures, then update the fleet AMI IDs in Launchpad and
+verify a review on a new runner.
+
 ## System logs
 
 Set `aws.cloudWatch.logGroupName` and allow the VM instance profile to write
