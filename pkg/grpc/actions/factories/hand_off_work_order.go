@@ -250,7 +250,7 @@ func HandOffWorkOrder(
 			return order.SetPendingHandOff(tx, models.NewPendingHandOff(line.ID, column, pullRequestURLs))
 		}
 		if column == HandOffColumnImplement {
-			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{})
+			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{}, nil)
 			if err != nil {
 				return err
 			}

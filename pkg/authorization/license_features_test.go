@@ -121,6 +121,19 @@ func TestGatewayAuthorizerEnforcesLicenseFeatures(t *testing.T) {
 		_, err := authorizer.AuthorizeHTTP(context.Background(), r, createRole, nil)
 		assert.Equal(t, codes.NotFound, status.Code(err))
 	})
+
+	t.Run("deferring target authorization still requires a license", func(t *testing.T) {
+		authorizer := NewGatewayAuthorizer(allowingPermissionChecker{})
+		rule := authorizer.rules[createRole]
+		rule.ResolveTargetInHandler = true
+		authorizer.rules[createRole] = rule
+
+		_, err := authorizer.AuthorizeHTTP(t.Context(), r, createRole, nil)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		authorizer.WithEntitlements(fakeEntitlements{licensing.FeatureCustomRoles: true})
+		_, err = authorizer.AuthorizeHTTP(t.Context(), r, createRole, nil)
+		require.NoError(t, err)
+	})
 }
 
 func TestLicenseRulesBelongToOrganizations(t *testing.T) {

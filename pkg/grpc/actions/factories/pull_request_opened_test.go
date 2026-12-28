@@ -137,8 +137,29 @@ func TestCustomAutomationPullRequestOpenedWebhook(t *testing.T) {
 			assert.EqualValues(t, 3, countCanvasEvents(t, canvas.ID))
 			var trackedEvent models.CanvasEvent
 			require.NoError(t, db.Where("workflow_id = ? AND dedup_key = ?", canvas.ID, "opened|"+provider+"|acme/app|43").First(&trackedEvent).Error)
+			support.CreateCanvasNodeExecution(t, canvas.ID, node.NodeID, trackedEvent.ID, trackedEvent.ID)
 			_, err = runner.ResolveArtifactRunContext(db, trackedEvent.RunID)
 			assert.ErrorIs(t, err, runner.ErrArtifactRunScopeNotFound)
+			originalRunID := trackedEvent.RunID
+			for range 2 {
+				require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", trackedEvent.RunID).
+					Updates(map[string]any{"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultFailed}).Error)
+				receipt, err := RetryFactoryStageRun(t.Context(), r.Organization.ID.String(), &pb.RetryFactoryStageRunRequest{
+					FactoryId: factory.ID.String(), RunId: trackedEvent.RunID.String(),
+				}, func(bool, string) error { return nil })
+				require.NoError(t, err)
+				require.NotEqual(t, trackedEvent.RunID.String(), receipt.GetRunId())
+				replayRunID := uuid.MustParse(receipt.GetRunId())
+				var replayed models.CanvasEvent
+				require.NoError(t, db.Where("run_id = ? AND execution_id IS NULL", replayRunID).Take(&replayed).Error)
+				support.CreateCanvasNodeExecution(t, canvas.ID, node.NodeID, replayed.ID, replayed.ID)
+				_, err = runner.ResolveArtifactRunContext(db, replayRunID)
+				require.ErrorIs(t, err, runner.ErrArtifactRunScopeNotFound)
+				require.Equal(t, &originalRunID, replayed.SourceRunID)
+				trackedEvent = replayed
+			}
+			deliver("acme/app", 43, false, true)
+			require.EqualValues(t, 5, countCanvasEvents(t, canvas.ID))
 			var reloaded models.FactoryWorkOrder
 			require.NoError(t, db.First(&reloaded, "id = ?", order.ID).Error)
 			assert.Equal(t, order.State, reloaded.State)
