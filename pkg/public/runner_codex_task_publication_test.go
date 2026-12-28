@@ -20,7 +20,15 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 )
 
-func TestScheduledCodexRunCreatesTaskAfterCredentialRestore(t *testing.T) {
+func TestCodexRunCreatesTaskAfterCredentialRestore(t *testing.T) {
+	for _, flow := range []runner.RunnerFlow{runner.RunnerFlowSchedule, runner.RunnerFlowTask} {
+		t.Run(string(flow), func(t *testing.T) {
+			testCodexRunCreatesTaskAfterCredentialRestore(t, flow)
+		})
+	}
+}
+
+func testCodexRunCreatesTaskAfterCredentialRestore(t *testing.T, flow runner.RunnerFlow) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	t.Setenv("SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT", "no")
@@ -31,10 +39,17 @@ func TestScheduledCodexRunCreatesTaskAfterCredentialRestore(t *testing.T) {
 		CodexSubscription: new(true), CodexDefaultOwnerID: new(r.User.String()),
 	}))
 	signer := jwt.NewSigner("test")
-	legacyToken := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	var legacyToken string
+	if flow == runner.RunnerFlowTask {
+		_, err := order.AssignOwner(db, models.TaskOwnerAssignment{UserID: r.User})
+		require.NoError(t, err)
+		legacyToken = manualTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	} else {
+		legacyToken = noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
+	}
 	scope, err := runner.ParseRunnerToken(signer, legacyToken)
 	require.NoError(t, err)
-	require.Equal(t, runner.RunnerFlowSchedule, scope.Flow)
+	require.Equal(t, flow, scope.Flow)
 	id := uuid.New()
 	scope.RunnerTaskID = id
 	connection, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, scope.CanvasRunID, id, time.Now(), r.Encryptor)
@@ -72,17 +87,17 @@ func TestScheduledCodexRunCreatesTaskAfterCredentialRestore(t *testing.T) {
 	server.codexTokenRefresh = func(context.Context, string) (runner.CodexTokenSet, error) {
 		return runner.CodexTokenSet{
 			AccessToken: codexTestAccessToken(time.Now().Add(time.Hour)),
-			IDToken:     "fixture-scheduled-identity", RefreshToken: "fixture-provider-refresh",
+			IDToken:     "fixture-codex-identity", RefreshToken: "fixture-provider-refresh",
 		}, nil
 	}
 	const path = "/api/v1/runner/tasks"
-	const body = `{"title":"Check fixture-scheduled-identity","origin":"https://example.com/issues/123"}`
+	const body = `{"title":"Check fixture-codex-identity","origin":"https://example.com/issues/123"}`
 	before := runnerRequest(t, server, http.MethodPost, token, path, body)
 	require.Equal(t, http.StatusForbidden, before.Code, before.Body.String())
 	assert.Contains(t, before.Body.String(), "credential protection")
 	credentials := runnerRequest(t, server, http.MethodGet, offer, "/api/v1/runner/codex-subscription/credentials", "")
 	require.Equal(t, http.StatusOK, credentials.Code, credentials.Body.String())
-	require.Contains(t, credentials.Body.String(), "fixture-scheduled-identity")
+	require.Contains(t, credentials.Body.String(), "fixture-codex-identity")
 	created := runnerRequest(t, server, http.MethodPost, token, path, body)
 	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
 	draft := decodeRunnerTask(t, created.Body.Bytes())
@@ -90,6 +105,11 @@ func TestScheduledCodexRunCreatesTaskAfterCredentialRestore(t *testing.T) {
 	clean := runnerRequest(t, server, http.MethodPost, token, path, `{"title":"Clean follow-up"}`)
 	require.Equal(t, http.StatusCreated, clean.Code, clean.Body.String())
 	assert.Equal(t, "Clean follow-up", decodeRunnerTask(t, clean.Body.Bytes()).Title)
+	if flow == runner.RunnerFlowTask {
+		pr := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests", `{"repository":"acme/api","head":"change","base":"main","title":"Clean change"}`)
+		require.Equal(t, http.StatusForbidden, pr.Code, pr.Body.String())
+		assert.Contains(t, pr.Body.String(), "credential protection")
+	}
 	// An older run without history can reuse an existing origin, but cannot publish new text.
 	uncovered := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	reused := runnerRequest(t, server, http.MethodPost, uncovered, path, body)

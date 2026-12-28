@@ -57,7 +57,7 @@ func (c *RunnerTaskContext) admitCodexPublication(id uuid.UUID, stored *runner.S
 	if implement && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT") != "yes" {
 		return errors.New("use an API key for Codex Implement until ChatGPT subscription pull requests are enabled")
 	}
-	if !implement && !stored.HasScheduledTaskPublicationScope() {
+	if !implement && !stored.HasTaskPublicationScope() {
 		return nil
 	}
 	for _, variable := range stored.Environment {

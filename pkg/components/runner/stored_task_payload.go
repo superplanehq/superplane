@@ -50,14 +50,14 @@ func IsImplementRun(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 	return pinned, nil
 }
 
-// HasScheduledTaskPublicationScope uses the server-issued runner authorization.
-func (p StoredRunnerTaskPayload) HasScheduledTaskPublicationScope() bool {
+// HasTaskPublicationScope uses the server-issued runner authorization.
+func (p StoredRunnerTaskPayload) HasTaskPublicationScope() bool {
 	var auth RunnerScope
-	return json.Unmarshal(p.Authorization, &auth) == nil && auth.canPublishScheduledTask()
+	return json.Unmarshal(p.Authorization, &auth) == nil && auth.canPublishTask()
 }
 
-func (s RunnerScope) canPublishScheduledTask() bool {
-	return s.Flow == RunnerFlowSchedule && s.WorkOrderID == uuid.Nil && s.HasScope(ScopeTasksCreate)
+func (s RunnerScope) canPublishTask() bool {
+	return s.HasScope(ScopeTasksCreate) && (s.Flow == RunnerFlowTask || (s.Flow == RunnerFlowSchedule && s.WorkOrderID == uuid.Nil))
 }
 
 func (p *StoredRunnerTaskPayload) AdmitCodexPublication(tx *gorm.DB, taskID, orgID, runID uuid.UUID, scope CodexSubscriptionScope) error {
@@ -88,7 +88,7 @@ func (p StoredRunnerTaskPayload) ValidateCodexPublication(tx *gorm.DB, taskID, o
 		auth.RunnerTaskID != taskID || auth.OrganizationID != orgID || auth.FactoryID != c.Scope.FactoryID {
 		return nil, models.ErrCodexConnectionStale
 	}
-	if !auth.canPublishScheduledTask() && (auth.Flow != RunnerFlowTask || !auth.HasScope(ScopePullRequestsWrite)) {
+	if !auth.canPublishTask() && (auth.Flow != RunnerFlowTask || !auth.HasScope(ScopePullRequestsWrite)) {
 		return nil, models.ErrCodexConnectionStale
 	}
 	lease, err := models.FindCodexLeaseForTask(tx, c.Scope.ConnectionID, taskID, c.Scope.Generation)
@@ -151,12 +151,28 @@ func (p StoredRunnerTaskPayload) CodexCompletionRedactor(tx *gorm.DB, task *mode
 
 func (p StoredRunnerTaskPayload) CodexPublicationRedactor(tx *gorm.DB, task *models.RunnerTask, caller *RunnerScope, token string, required RunnerToolScope) *OutputRedactor {
 	stored, err := p.ValidateCodexPublication(tx, task.ID, task.OrganizationID)
-	if err != nil || !p.CodexPublication.Restored || !stored.HasScope(required) {
+	if err != nil || !p.CodexPublication.Restored {
 		return nil
 	}
-	if (required == ScopePullRequestsWrite && stored.Flow != RunnerFlowTask) ||
-		caller == nil || caller.Flow != stored.Flow || caller.FactoryID != stored.FactoryID || caller.WorkOrderID != stored.WorkOrderID ||
+	if caller == nil || caller.Flow != stored.Flow || caller.FactoryID != stored.FactoryID || caller.WorkOrderID != stored.WorkOrderID ||
 		caller.CanvasID != stored.CanvasID || caller.CanvasRunID != stored.CanvasRunID || caller.NodeExecutionID != stored.NodeExecutionID || caller.NodeID != stored.NodeID {
+		return nil
+	}
+	switch required {
+	case ScopePullRequestsWrite:
+		if stored.Flow != RunnerFlowTask || !stored.HasScope(ScopePullRequestsWrite) {
+			return nil
+		}
+		// Credential coverage for task creation does not enable pull requests.
+		implement, err := IsImplementRun(tx, stored.CanvasRunID)
+		if err != nil || !implement {
+			return nil
+		}
+	case ScopeTasksCreate:
+		if !stored.canPublishTask() {
+			return nil
+		}
+	default:
 		return nil
 	}
 	return p.codexOutputRedactor(token)

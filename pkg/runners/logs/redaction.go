@@ -7,13 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -101,29 +99,12 @@ const redactionMarker = "[REDACTED]"
 
 func newRedactor(values []string) *Redactor {
 	var patterns []string
-	var jsonText strings.Builder
-	encoder := json.NewEncoder(&jsonText)
-	encoder.SetEscapeHTML(false)
 	for _, value := range values {
 		if value == "" {
 			continue
 		}
 		// A line record can contain JSON that was printed as plain text.
-		encoded, _ := json.Marshal(value)
-		if escaped := string(encoded[1 : len(encoded)-1]); escaped != value {
-			patterns = append(patterns, escaped)
-		}
-		jsonText.Reset()
-		_ = encoder.Encode(value)
-		quoted := jsonText.String()
-		escaped := quoted[1 : len(quoted)-2]
-		if escaped != value {
-			patterns = append(patterns, escaped)
-		}
-		// Python's default JSON encoder also escapes non-ASCII characters.
-		if ascii := asciiJSONText(escaped); ascii != escaped {
-			patterns = append(patterns, ascii)
-		}
+		patterns = redaction.AppendJSONEscapedForms(patterns, value)
 		// Encodings of very short values are likely to match unrelated log text.
 		if len(value) >= 8 {
 			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
@@ -150,27 +131,6 @@ func newRedactor(values []string) *Redactor {
 		patternsByFirstByte[firstByte] = append(patternsByFirstByte[firstByte], pattern)
 	}
 	return &Redactor{patternsByFirstByte: patternsByFirstByte}
-}
-
-func asciiJSONText(escaped string) string {
-	first := strings.IndexFunc(escaped, func(r rune) bool { return r >= 0x7f })
-	if first == -1 {
-		return escaped
-	}
-	var ascii strings.Builder
-	ascii.WriteString(escaped[:first])
-	for _, r := range escaped[first:] {
-		switch {
-		case r < 0x7f:
-			ascii.WriteByte(byte(r))
-		case r <= 0xffff:
-			fmt.Fprintf(&ascii, `\u%04x`, r)
-		default:
-			high, low := utf16.EncodeRune(r)
-			fmt.Fprintf(&ascii, `\u%04x\u%04x`, high, low)
-		}
-	}
-	return ascii.String()
 }
 
 func (r *Redactor) redactText(text string) string {

@@ -78,7 +78,12 @@ func (p TaskPayload) PublicationSecrets() ([]string, error) {
 			if err != nil {
 				return nil, errors.New("invalid custom provider URL")
 			}
+			queryCredentials, err := urlQueryCredentials(endpoint.RawQuery)
+			if err != nil {
+				return nil, errors.New("invalid custom provider URL query")
+			}
 			values = append(values, urlUserInfoCredentials(rawURL, endpoint.User)...)
+			values = append(values, queryCredentials...)
 		}
 		// A provider base URL can contain credentials. Its API type is only
 		// masked for logs, unless the payload explicitly marks it as a secret.
@@ -166,13 +171,21 @@ func MCPURLCredentials(rawURL string) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("invalid runner MCP URL")
 	}
-	values := urlUserInfoCredentials(rawURL, endpoint.User)
-	// Any query value can carry a credential under a custom name.
-	// Escape literal semicolons for ParseQuery without changing the original URL.
-	query, err := url.ParseQuery(strings.ReplaceAll(endpoint.RawQuery, ";", "%3B"))
+	queryCredentials, err := urlQueryCredentials(endpoint.RawQuery)
 	if err != nil {
 		return nil, errors.New("invalid runner MCP URL query")
 	}
+	return append(urlUserInfoCredentials(rawURL, endpoint.User), queryCredentials...), nil
+}
+
+func urlQueryCredentials(rawQuery string) ([]string, error) {
+	// Any query value can carry a credential under a custom name.
+	// Escape literal semicolons for ParseQuery without changing the original URL.
+	query, err := url.ParseQuery(strings.ReplaceAll(rawQuery, ";", "%3B"))
+	if err != nil {
+		return nil, err
+	}
+	var values []string
 	for _, entries := range query {
 		for _, value := range entries {
 			if value != "" {
@@ -180,7 +193,7 @@ func MCPURLCredentials(rawURL string) ([]string, error) {
 			}
 		}
 	}
-	for parameter := range strings.SplitSeq(endpoint.RawQuery, "&") {
+	for parameter := range strings.SplitSeq(rawQuery, "&") {
 		if _, encoded, _ := strings.Cut(parameter, "="); encoded != "" {
 			values = append(values, encoded)
 		}

@@ -41,11 +41,9 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) *OutputRedactor 
 		if value == "" {
 			continue
 		}
-		patterns = append(patterns, value)
-		patterns = append(patterns, redaction.URLEscapedForms(value)...)
+		patterns = appendCredentialForms(patterns, value)
 		if trimmed := strings.TrimSpace(value); trimmed != "" && trimmed != value {
-			patterns = append(patterns, trimmed)
-			patterns = append(patterns, redaction.URLEscapedForms(trimmed)...)
+			patterns = appendCredentialForms(patterns, trimmed)
 		}
 	}
 	slices.SortFunc(patterns, func(a, b string) int {
@@ -65,6 +63,12 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) *OutputRedactor 
 		pairs = append(pairs, value, redactedCredential)
 	}
 	return &OutputRedactor{exact: strings.NewReplacer(pairs...), shortValues: shortValues, urlValues: patterns}
+}
+
+func appendCredentialForms(patterns []string, value string) []string {
+	patterns = append(patterns, value)
+	patterns = append(patterns, redaction.URLEscapedForms(value)...)
+	return redaction.AppendJSONEscapedForms(patterns, value)
 }
 
 func (r *OutputRedactor) RedactText(text string) string {

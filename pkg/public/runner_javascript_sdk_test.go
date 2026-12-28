@@ -99,8 +99,11 @@ func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	r.Registry.Integrations["github"] = callableTestIntegration{Integration: original, action: providerAction}
 	environment := runner.AttachRunnerEnv(execution, nil, 60)
 	// The executor consumes the runner's credential file; issuance has its own HTTP test.
+	token := bindPublicationTask(t, r, runnerTokenFrom(environment), api.TaskPayload{})
+	scope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
+	require.NoError(t, err)
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(runnerTokenFrom(environment)), 0600))
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0600))
 	environment = append(environment, runner.TaskEnvironmentVariable{Name: "SUPERPLANE_RUNNER_TOKEN_FILE", Value: tokenFile})
 	for i := range environment {
 		if environment[i].Name == "SUPERPLANE_BASE_URL" {
@@ -221,7 +224,7 @@ console.log(task.key);
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			exit, output, err := (&agent.HostExecutor{TaskWorkDir: work}).Execute(ctx, &api.TaskPayload{
-				ID: "sdk-" + builder, Commands: commands[1:], Files: files, Environment: environment,
+				ID: scope.RunnerTaskID.String(), Commands: commands[1:], Files: files, Environment: environment,
 			}, &live, filepath.Join(work, "result.json"))
 			require.NoError(t, err, output)
 			require.Equal(t, installation.ID, providerAction.connection)
