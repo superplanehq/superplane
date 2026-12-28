@@ -41,6 +41,7 @@ func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	ctx, stdout := clitest.NewCommandContext(t, server, "text")
+	ctx.API.GetConfig().AddDefaultHeader("x-organization-id", "test-organization")
 	options := core.BindOptions{
 		NewAPIClient: func() *openapi_client.APIClient { return ctx.API },
 		NewConfigContext: func() core.ConfigContext {
