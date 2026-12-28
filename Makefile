@@ -642,6 +642,7 @@ MODULES := \
 	api_keys, \
 	files, \
 	admin/fleets, \
+	admin/spending, \
 	admin/keys, \
 	admin/organizations, \
 	admin/workspace_templates, \
@@ -666,6 +667,7 @@ REST_API_MODULES := \
 	api_keys, \
 	files, \
 	admin/fleets, \
+	admin/spending, \
 	admin/keys, \
 	admin/organizations, \
 	admin/workspace_templates, \

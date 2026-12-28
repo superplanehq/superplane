@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/mitchellh/go-homedir"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/commands/runners"
 	runs "github.com/superplanehq/superplane/pkg/cli/commands/runs"
 	secrets "github.com/superplanehq/superplane/pkg/cli/commands/secrets"
+	"github.com/superplanehq/superplane/pkg/cli/commands/spending"
 	tasks "github.com/superplanehq/superplane/pkg/cli/commands/tasks"
 	workspaces "github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
@@ -80,6 +82,7 @@ func init() {
 	RootCmd.AddCommand(oidc.NewCommand(options))
 	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
 	RootCmd.AddCommand(secrets.NewCommand(options))
+	RootCmd.AddCommand(spending.NewCommand(installationBindOptions()))
 	RootCmd.AddCommand(tasks.NewCommand(options))
 	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))
 }
@@ -141,6 +144,17 @@ func defaultBindOptions() core.BindOptions {
 func identityBindOptions() core.BindOptions {
 	options := defaultBindOptions()
 	options.NewAPIClient = DefaultClient
+	return options
+}
+
+func installationBindOptions() core.BindOptions {
+	options := identityBindOptions()
+	options.NewAPIClient = func() *openapi_client.APIClient {
+		config := NewClientConfig()
+		config.OrganizationID = ""
+		config.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return NewAPIClient(config)
+	}
 	return options
 }
 

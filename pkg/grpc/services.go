@@ -18,6 +18,7 @@ import (
 	pbAdminKeys "github.com/superplanehq/superplane/pkg/protos/admin/keys"
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
+	pbAdminSpending "github.com/superplanehq/superplane/pkg/protos/admin/spending"
 	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
 	pbAdminTemplates "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
@@ -54,6 +55,7 @@ type Services struct {
 	Files                   pbFiles.FilesServer
 	APIKeys                 pbAPIKeys.ApiKeysServer
 	AdminRunners            pbAdminRunners.RunnersServer
+	AdminSpending           pbAdminSpending.SpendingServer
 	AdminKeys               pbAdminKeys.KeysServer
 	AdminWorkspaceTemplates pbAdminTemplates.WorkspaceTemplatesServer
 	AdminOrganizations      pbAdminOrganizations.AdminOrganizationsServer
@@ -157,6 +159,7 @@ func NewServices(cfg ServicesConfig) (*Services, error) {
 			),
 		),
 		AdminWorkspaceTemplates: newAdminWorkspaceTemplatesService(),
+		AdminSpending:           &AdminSpendingService{},
 		AdminKeys:               NewAdminKeysService(cfg.EncryptionStore),
 		AdminOrganizations:      NewAdminOrganizationsService(cfg.AuthService),
 		AdminEnterpriseFeatures: NewAdminEnterpriseFeaturesService(organizationFeatures),
