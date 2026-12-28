@@ -591,50 +591,71 @@ func ClaimHostedJiraOAuthState(tx *gorm.DB, state string) (*Integration, error) 
 	return &integration, nil
 }
 
-// ClaimHostedLinearOAuthState finds the pending hosted Linear connection for
-// this CSRF state and removes that state in the same transaction. A later
-// callback with the same state then fails to find the connection. The
-// returned integration still holds the claimed state in memory so this
-// request can finish authorization.
-func ClaimHostedLinearOAuthState(tx *gorm.DB, state string) (*Integration, error) {
+func FindHostedLinearOAuthAttempt(tx *gorm.DB, state string) (*Integration, error) {
 	if state == "" {
 		return nil, gorm.ErrRecordNotFound
 	}
 
 	var integration Integration
-	err := tx.Transaction(func(inner *gorm.DB) error {
-		if err := inner.
-			Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("app_name = ? AND metadata->>'state' = ?", "linear", state).
-			First(&integration).Error; err != nil {
-			return err
-		}
-
-		data := maps.Clone(integration.Metadata.Data())
-		if data == nil {
-			return gorm.ErrRecordNotFound
-		}
-		hosted, _ := data["hostedOAuth"].(bool)
-		current, _ := data["state"].(string)
-		if !hosted || current == "" || current != state {
-			return gorm.ErrRecordNotFound
-		}
-
-		persisted := maps.Clone(data)
-		delete(persisted, "state")
-		integration.Metadata = datatypes.NewJSONType(persisted)
-		if err := inner.Save(&integration).Error; err != nil {
-			return err
-		}
-
-		data["state"] = state
-		integration.Metadata = datatypes.NewJSONType(data)
-		return nil
-	})
+	err := tx.Where("app_name = ? AND metadata->>'hostedOAuth' = 'true' AND metadata->>'linearOAuthState' = ?", "linear", state).
+		First(&integration).Error
 	if err != nil {
 		return nil, err
 	}
 	return &integration, nil
+}
+
+func (a *Integration) LinearOAuthAttempt() (string, bool, core.BrowserSessionBinding) {
+	data := a.Metadata.Data()
+	state, _ := data["linearOAuthState"].(string)
+	hosted, _ := data["hostedOAuth"].(bool)
+	account, _ := data["oauthAccountId"].(string)
+	session, _ := data["oauthSessionId"].(string)
+	return state, hosted, core.BrowserSessionBinding{AccountID: account, SessionID: session}
+}
+
+func (a *Integration) LinearOAuthClaim() string {
+	claim, _ := a.Metadata.Data()["linearOAuthClaim"].(string)
+	return claim
+}
+
+func (a *Integration) ClearLinearOAuthAttempt() {
+	metadata := maps.Clone(a.Metadata.Data())
+	delete(metadata, "state")
+	delete(metadata, "linearOAuthState")
+	delete(metadata, "oauthAccountId")
+	delete(metadata, "oauthSessionId")
+	delete(metadata, "linearOAuthClaim")
+	a.Metadata = datatypes.NewJSONType(metadata)
+	a.BrowserAction = nil
+}
+
+// ClaimLinearOAuthAttempt removes the attempt before the caller contacts Linear.
+// The claim ID lets completion detect a restart between claim and dispatch.
+func (a *Integration) ClaimLinearOAuthAttempt(db *gorm.DB, state string, hosted bool, session core.BrowserSessionBinding) (string, error) {
+	claim := uuid.NewString()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, err := LockActiveIntegration(tx, a.OrganizationID, a.ID)
+		if err != nil {
+			return err
+		}
+		storedState, storedHosted, storedSession := current.LinearOAuthAttempt()
+		if current.AppName != "linear" || state == "" || state != storedState || hosted != storedHosted ||
+			session.AccountID == "" || session.SessionID == "" || session != storedSession {
+			return gorm.ErrRecordNotFound
+		}
+
+		current.ClearLinearOAuthAttempt()
+		metadata := current.Metadata.Data()
+		metadata["linearOAuthClaim"] = claim
+		_, err = current.UpdateCallbackState(tx)
+		return err
+	})
+	return claim, err
+}
+
+func LockActiveIntegration(tx *gorm.DB, orgID, id uuid.UUID) (*Integration, error) {
+	return FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}), orgID, id)
 }
 
 // ListLinearIntegrationsForAppWebhook finds ready Linear connections for one

@@ -82,11 +82,10 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 	}
 }
 
-// LockAndProcessRequest processes a request in 3 phases so the external
-// HTTP call (Sync/HandleHook) never holds a DB transaction open:
+// LockAndProcessRequest leases a request before calling the provider.
 //
 //   - Phase 1 (short tx): Lease the request by pushing run_at past the work window
-//   - Phase 2 (no tx): Run integration.Sync / HandleHook with a non-transactional context
+//   - Phase 2: Run integration.Sync / HandleHook. Linear sync holds a row lock to serialize credential changes.
 //   - Phase 3 (short tx): Persist instance state and mark the request completed
 func (w *IntegrationRequestWorker) LockAndProcessRequest(request models.IntegrationRequest) error {
 	claimed, err := w.claimRequest(request)
@@ -147,24 +146,50 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	if err != nil {
 		return fmt.Errorf("failed to find integration: %v", err)
 	}
+	if instance.AppName == "linear" {
+		// Serialize Linear sync, restart, and callback writes on the integration row.
+		return db.Transaction(func(tx *gorm.DB) error {
+			current, err := models.LockActiveIntegration(tx, instance.OrganizationID, instance.ID)
+			if err != nil {
+				return err
+			}
+			_, _, binding := current.LinearOAuthAttempt()
+			if binding.SessionID != "" || current.LinearOAuthClaim() != "" {
+				return request.Complete(tx)
+			}
+			if err := w.runIntegrationSync(tx, current); err != nil {
+				return err
+			}
+			return saveIntegrationSync(tx, current, request)
+		})
+	}
+	// Other integrations do not hold the transaction during provider I/O.
+	if err := w.runIntegrationSync(db, instance); err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return saveIntegrationSync(tx, instance, request)
+	})
+}
 
+func (w *IntegrationRequestWorker) runIntegrationSync(db *gorm.DB, instance *models.Integration) error {
 	integration, err := w.registry.GetIntegration(instance.AppName)
 	if err != nil {
 		return fmt.Errorf("integration %s not found", instance.AppName)
 	}
 
-	//
-	// Phase 2: run Sync outside any transaction so the external HTTP call does
-	// not hold a DB connection/row lock. Secret and request writes during Sync
-	// go through a non-transactional context (database.Conn()).
-	//
 	integrationCtx := contexts.NewIntegrationContext(db, nil, instance, w.encryptor, w.registry, nil)
+	var httpContext core.HTTPContext = w.registry.HTTPContext()
+	if instance.AppName == "linear" {
+		httpContext = w.registry.HTTPContextInTransaction(db)
+	}
 	logging.ForIntegration(*instance).WithField("source", "sync").Info("Integration operation may write secrets")
 	network := w.registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
 		Context:         context.Background(),
+		DB:              db,
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            network,
+		HTTP:            httpContext,
 		DialTCP:         network.DialTCP,
 		Integration:     integrationCtx,
 		Configuration:   instance.Configuration.Data(),
@@ -177,20 +202,17 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	if syncErr != nil {
 		instance.State = models.IntegrationStateError
 		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
-	} else {
+	} else if instance.AppName != "linear" {
 		instance.StateDescription = ""
 	}
+	return nil
+}
 
-	//
-	// Phase 3: persist instance state and complete the claimed request.
-	//
-	return database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(instance).Error; err != nil {
-			return fmt.Errorf("failed to save integration after sync: %v", err)
-		}
-
-		return request.Complete(tx)
-	})
+func saveIntegrationSync(tx *gorm.DB, instance *models.Integration, request *models.IntegrationRequest) error {
+	if err := tx.Save(instance).Error; err != nil {
+		return fmt.Errorf("failed to save integration after sync: %v", err)
+	}
+	return request.Complete(tx)
 }
 
 func (w *IntegrationRequestWorker) invokeIntegrationAction(request *models.IntegrationRequest) error {
