@@ -141,7 +141,10 @@ func (s *Server) claimOpenRouterConsent(db *gorm.DB, integration *models.Integra
 		integrationCtx := s.openRouterIntegrationContext(tx, current)
 		integrationCtx.SetMetadata(claimed)
 		integrationCtx.RemoveBrowserAction()
-		integrationCtx.Error("Edit the integration to restart the OpenRouter connection if it does not complete.")
+		// A ready pasted-key connection remains usable if the exchange fails.
+		if current.State != models.IntegrationStateReady {
+			integrationCtx.Error("Edit the integration to restart the OpenRouter connection if it does not complete.")
+		}
 		if err := current.DeleteSecret(tx, openrouter.SecretCodeVerifier); err != nil {
 			return err
 		}
@@ -184,14 +187,26 @@ func lockOpenRouterIntegration(tx *gorm.DB, integration *models.Integration) (*m
 
 func (s *Server) pendingOpenRouterConsent(db *gorm.DB, integration *models.Integration, actor string) (openrouter.Consent, string, error) {
 	consent, err := openrouter.ReadConsent(integration.Metadata.Data())
-	if err != nil || !consent.Pending() || consent.StartedBy != actor || integration.State == models.IntegrationStateReady {
+	if err != nil || !consent.Pending() || consent.StartedBy != actor {
 		return openrouter.Consent{}, "", errOpenRouterConsent
 	}
-	verifier, err := openrouter.ConsentVerifier(s.openRouterIntegrationContext(db, integration))
-	if err == nil && verifier == "" {
+	secrets, err := s.openRouterIntegrationContext(db, integration).GetSecrets()
+	if err != nil {
+		return openrouter.Consent{}, "", err
+	}
+	var verifier string
+	for _, secret := range secrets {
+		switch secret.Name {
+		case openrouter.SecretAPIKey:
+			return openrouter.Consent{}, "", errOpenRouterConsent
+		case openrouter.SecretCodeVerifier:
+			verifier = string(secret.Value)
+		}
+	}
+	if verifier == "" {
 		return openrouter.Consent{}, "", errOpenRouterConsent
 	}
-	return consent, verifier, err
+	return consent, verifier, nil
 }
 
 func (s *Server) openRouterIntegrationContext(db *gorm.DB, integration *models.Integration) *contexts.IntegrationContext {

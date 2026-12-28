@@ -97,10 +97,6 @@ func ConsentURL(callbackURL, verifier string) string {
 	}.Encode()
 }
 
-func ConsentVerifier(integration core.IntegrationContext) (string, error) {
-	return findSecret(integration, SecretCodeVerifier)
-}
-
 type exchangeRequest struct {
 	Code                string `json:"code"`
 	CodeVerifier        string `json:"code_verifier"`

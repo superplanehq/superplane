@@ -67,7 +67,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		integration.Ready()
 		require.NoError(t, db.Save(instance).Error)
 
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+		_, err = UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientId": "app-b", "clientSecret": "secret-b",
 		}, "")
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
@@ -75,7 +75,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		assert.Equal(t, instance.Configuration.Data(), unchanged.Configuration.Data())
 		assert.Equal(t, models.IntegrationStateReady, unchanged.State)
 
-		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
+		updated, err := UpdateIntegration(ctx, r.Registry, r.AuthService, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientSecret": "rotated-secret-a",
 		}, "")
 		require.NoError(t, err)

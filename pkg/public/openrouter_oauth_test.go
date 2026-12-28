@@ -341,6 +341,41 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 		require.Equal(t, "renamed-openrouter", reloaded.InstallationName)
 	})
 
+	t.Run("ready pasted-key connection can complete consent", func(t *testing.T) {
+		id = uuid.New()
+		key, err := encryptor.Encrypt(t.Context(), []byte("pasted-key"), []byte(id.String()))
+		require.NoError(t, err)
+		encryptedKey := base64.StdEncoding.EncodeToString(key)
+		pastedKeyConnection := models.NewIntegration(id, r.Organization.ID, openrouter.Name, "openrouter-pasted-key", map[string]any{"apiKey": encryptedKey})
+		pastedKeyConnection.State = models.IntegrationStateReady
+		require.NoError(t, db.Create(pastedKeyConnection).Error)
+		callbackPath = publicAPIPath + "/integrations/" + id.String() + "/callback"
+		startPath = openrouter.AuthorizePath(publicAPIPath, id.String())
+		updated := request(http.MethodPatch, orgPath+"/"+id.String(), ownerToken, `{}`)
+		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+		var response pb.UpdateIntegrationResponse
+		require.NoError(t, protojson.Unmarshal(updated.Body.Bytes(), &response))
+		require.Equal(t, baseURL+startPath, response.GetIntegration().GetStatus().GetBrowserAction().GetUrl())
+
+		assertPastedKeyReady := func() {
+			t.Helper()
+			stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, id)
+			require.NoError(t, err)
+			require.Equal(t, models.IntegrationStateReady, stored.State)
+			require.Equal(t, encryptedKey, stored.Configuration.Data()["apiKey"])
+		}
+		consent := startConsent()
+		completed := redeem(consent, assertPastedKeyReady)
+		require.Equal(t, http.StatusSeeOther, completed.Code, completed.Body.String())
+		assertPastedKeyReady()
+		secrets, err := server.openRouterIntegrationContext(db, pastedKeyConnection).GetSecrets()
+		require.NoError(t, err)
+		require.Len(t, secrets, 1)
+		require.Equal(t, openrouter.SecretAPIKey, secrets[0].Name)
+		require.Equal(t, issuedKey, string(secrets[0].Value))
+		require.Equal(t, http.StatusBadRequest, request(http.MethodGet, providerReturn(consent), ownerToken, "").Code)
+	})
+
 	removed := createConnection("openrouter-removed-during-exchange")
 	id = uuid.MustParse(removed.GetMetadata().GetId())
 	callbackPath = publicAPIPath + "/integrations/" + id.String() + "/callback"
@@ -357,7 +392,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 	secrets, err = models.ListIntegrationSecretsInTransaction(db, id)
 	require.NoError(t, err)
 	require.Empty(t, secrets)
-	require.EqualValues(t, 4, exchanges.Load())
+	require.EqualValues(t, 5, exchanges.Load())
 
 	const updaterRole = "integration-updater"
 	require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
@@ -395,7 +430,7 @@ func TestOpenRouterBrowserConsent(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEqual(t, oldConsent.Get("code_challenge"), fresh.Query().Get("code_challenge"))
 			require.Equal(t, http.StatusBadRequest, request(http.MethodGet, providerReturn(oldConsent), updaterToken, "").Code)
-			require.EqualValues(t, 4, exchanges.Load())
+			require.EqualValues(t, 5, exchanges.Load())
 		})
 	}
 }
