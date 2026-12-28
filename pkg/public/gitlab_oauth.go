@@ -28,36 +28,44 @@ const gitLabOAuthRetry = "Start the GitLab connection again."
 
 var errGitLabOAuthAttempt = errors.New("GitLab OAuth attempt is no longer valid")
 
-func (s *Server) authorizeGitLabOAuth(r *http.Request, orgID uuid.UUID) (uuid.UUID, uuid.UUID, int) {
+func (s *Server) authorizeGitLabOAuth(w http.ResponseWriter, r *http.Request, orgID uuid.UUID) (uuid.UUID, uuid.UUID, bool) {
 	session, valid := middleware.RealAccountSessionFromRequest(r, s.jwt)
 	accountID, accountErr := uuid.Parse(session.AccountID)
 	sessionID, sessionErr := uuid.Parse(session.ID)
 	if r.Header.Get("Authorization") != "" || !valid || accountErr != nil || sessionErr != nil || accountID == uuid.Nil || sessionID == uuid.Nil {
-		return uuid.Nil, uuid.Nil, http.StatusUnauthorized
+		http.Error(w, gitLabOAuthRetry, http.StatusUnauthorized)
+		return uuid.Nil, uuid.Nil, false
+	}
+	if !middleware.AdmitAccount(w, r, accountID) {
+		return uuid.Nil, uuid.Nil, false
 	}
 	ctx := r.Context()
 	member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), orgID, accountID)
 	if err != nil || s.authService == nil {
-		return uuid.Nil, uuid.Nil, http.StatusForbidden
+		http.Error(w, gitLabOAuthRetry, http.StatusForbidden)
+		return uuid.Nil, uuid.Nil, false
 	}
 	if s.sso != nil {
 		required, err := s.sso.CheckOrganizationAccess(ctx, member, enterprise.SSOAccessSession{AccountID: accountID, SSO: session.SSO})
 		if err != nil || required != nil {
-			return uuid.Nil, uuid.Nil, http.StatusForbidden
+			http.Error(w, gitLabOAuthRetry, http.StatusForbidden)
+			return uuid.Nil, uuid.Nil, false
 		}
 	}
 	allowed, err := s.authService.CheckOrganizationPermission(ctx, member.ID.String(), orgID.String(), "integrations", "update")
 	if err != nil || !allowed {
-		return uuid.Nil, uuid.Nil, http.StatusForbidden
+		http.Error(w, gitLabOAuthRetry, http.StatusForbidden)
+		return uuid.Nil, uuid.Nil, false
 	}
-	return accountID, sessionID, 0
+	return accountID, sessionID, true
 }
 
 func (s *Server) startGitLabOAuth(w http.ResponseWriter, r *http.Request) {
 	setGitLabOAuthResponseHeaders(w)
 	// A browser POST must come from this exact origin, including the scheme.
 	base, err := url.Parse(s.BaseURL)
-	if err != nil || base.Host == "" || r.Header.Get("Origin") != base.Scheme+"://"+base.Host {
+	origins := r.Header.Values("Origin")
+	if err != nil || len(origins) != 1 || origins[0] == "" || origins[0] != canonicalBrowserOrigin(base) {
 		http.Error(w, "Start the GitLab connection from SuperPlane.", http.StatusForbidden)
 		return
 	}
@@ -72,9 +80,8 @@ func (s *Server) startGitLabOAuth(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	accountID, sessionID, status := s.authorizeGitLabOAuth(r, instance.OrganizationID)
-	if status != 0 {
-		http.Error(w, gitLabOAuthRetry, status)
+	accountID, sessionID, authorized := s.authorizeGitLabOAuth(w, r, instance.OrganizationID)
+	if !authorized {
 		return
 	}
 	state, err := crypto.Base64String(32)
@@ -118,9 +125,8 @@ func (s *Server) completeGitLabOAuth(w http.ResponseWriter, r *http.Request, ins
 		return
 	}
 	setGitLabOAuthResponseHeaders(w)
-	accountID, sessionID, status := s.authorizeGitLabOAuth(r, instance.OrganizationID)
-	if status != 0 {
-		http.Error(w, gitLabOAuthRetry, status)
+	accountID, sessionID, authorized := s.authorizeGitLabOAuth(w, r, instance.OrganizationID)
+	if !authorized {
 		return
 	}
 	query := r.URL.Query()
@@ -166,8 +172,7 @@ func (s *Server) completeGitLabOAuth(w http.ResponseWriter, r *http.Request, ins
 			tokens = nil
 		}
 	}
-	if _, _, status := s.authorizeGitLabOAuth(r, instance.OrganizationID); status != 0 {
-		http.Error(w, gitLabOAuthRetry, status)
+	if _, _, authorized := s.authorizeGitLabOAuth(w, r, instance.OrganizationID); !authorized {
 		return
 	}
 	if writeGitLabOAuthError(w, s.finishGitLabOAuth(r.Context(), instance, &attempt, tokens, metadata)) {

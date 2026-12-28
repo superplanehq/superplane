@@ -21,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
@@ -29,7 +30,9 @@ import (
 
 func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	const appURL = "https://app.example"
+	const baseURL = appURL + ":443"
 	const legacyState = "legacy-unbound-fixture"
+	t.Setenv("ACCOUNT_ABUSE_RULES", `{"failedEndpoints":1,"internalAttempts":1}`)
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	orgID := r.Organization.ID.String()
@@ -56,6 +59,7 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	}))
 	readerAccount, _ := member("reader@example.com", readerRole)
 	updaterAccount, updater := member("updater@example.com", models.RoleOrgAdmin)
+	policyTestAccount, _ := member("policy-test@example.com", models.RoleOrgAdmin)
 	reader, initiator := token(readerAccount.ID), token(updaterAccount.ID)
 	otherAccount, otherSession := token(r.Account.ID), token(updaterAccount.ID)
 
@@ -103,6 +107,19 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	defer unblock()
 	defer unblockRefresh()
 
+	providerURL, err := url.Parse(provider.URL)
+	require.NoError(t, err)
+	var blockProvider atomic.Bool
+	r.Registry, err = registry.NewRegistry(r.Encryptor, registry.HTTPOptions{
+		PolicyResolver: func() (registry.HTTPPolicy, error) {
+			if blockProvider.Load() {
+				return registry.HTTPPolicy{BlockedHosts: []string{providerURL.Hostname()}}, nil
+			}
+			return registry.HTTPPolicy{}, nil
+		},
+	})
+	require.NoError(t, err)
+
 	id := uuid.New()
 	secret, err := r.Encryptor.Encrypt(t.Context(), []byte("dummy-client-secret"), []byte(id.String()))
 	require.NoError(t, err)
@@ -119,9 +136,10 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	require.NoError(t, integrationContext.SetSecret(gitlab.OAuthRefreshToken, []byte("old-refresh")))
 
 	oidc := support.NewOIDCProvider()
-	server, err := NewServer(r.Encryptor, r.Registry, signer, oidc, "/api/v1", appURL, appURL, "test", "/app/templates", r.AuthService, false, nil)
+	server, err := NewServer(r.Encryptor, r.Registry, signer, oidc, "/api/v1", baseURL, baseURL, "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, oidc)
+	registerUnknownAPINotFound(server.Router)
 	request := func(method, path, cookie, origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, appURL+path, nil)
 		req.Header.Set("X-Organization-ID", orgID)
@@ -136,14 +154,14 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 		return rec
 	}
 	startPath := gitlab.OAuthStartPath(id)
-	start := func() string {
+	start := func(cookie string) string {
 		t.Helper()
-		rec := request(http.MethodPost, startPath, initiator, appURL)
+		rec := request(http.MethodPost, startPath, cookie, appURL)
 		require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
 		authorize, err := url.Parse(rec.Header().Get("Location"))
 		require.NoError(t, err)
 		assert.Equal(t, provider.URL+"/oauth/authorize", authorize.Scheme+"://"+authorize.Host+authorize.Path)
-		assert.Equal(t, gitlab.OAuthCallbackURL(appURL, id), authorize.Query().Get("redirect_uri"))
+		assert.Equal(t, gitlab.OAuthCallbackURL(baseURL, id), authorize.Query().Get("redirect_uri"))
 		state := authorize.Query().Get("state")
 		require.NotEmpty(t, state)
 		return state
@@ -178,9 +196,11 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, startPath, reader, appURL).Code)
 	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, startPath, initiator, "https://other.example").Code)
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, startPath, initiator, "http://app.example").Code)
+
 	assert.Equal(t, http.StatusForbidden, callback(reader, legacyState, "dummy-code").Code)
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, legacyState, "dummy-code").Code)
-	state := start()
+	state := start(initiator)
 	assert.Equal(t, http.StatusUnauthorized, callback("", state, "dummy-code").Code)
 	assert.Equal(t, http.StatusForbidden, callback(reader, state, "dummy-code").Code)
 	assert.Equal(t, http.StatusBadRequest, callback(otherAccount, state, "dummy-code").Code)
@@ -196,7 +216,25 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, state, "dummy-code").Code)
 	assert.EqualValues(t, 1, exchanges.Load())
 	assertCredentials("old-access", "old-refresh")
-	state = start()
+
+	restrictedState := start(otherAccount)
+	require.Equal(t, http.StatusNotFound, request(http.MethodGet, "/api/v1/gitlab-test-missing-route", otherAccount, "").Code)
+	require.Equal(t, http.StatusTooManyRequests, request(http.MethodGet, listPath, otherAccount, "").Code)
+	assert.Equal(t, http.StatusTooManyRequests, request(http.MethodPost, startPath, otherAccount, appURL).Code)
+	assert.Equal(t, http.StatusTooManyRequests, callback(otherAccount, restrictedState, "dummy-code").Code)
+	assert.EqualValues(t, 1, exchanges.Load())
+
+	policyCookie := token(policyTestAccount.ID)
+	policyState := start(policyCookie)
+	blockProvider.Store(true)
+	require.Equal(t, http.StatusSeeOther, callback(policyCookie, policyState, "dummy-code").Code)
+	blockProvider.Store(false)
+	assert.EqualValues(t, 1, exchanges.Load())
+	account, err := models.FindAccountByID(policyTestAccount.ID.String())
+	require.NoError(t, err)
+	assert.True(t, account.IsBlocked(), "the denied exchange must count against the account")
+
+	state = start(initiator)
 	require.NoError(t, db.Model(&models.GitLabOAuthAttempt{IntegrationID: id}).Update("expires_at", time.Now().Add(-time.Minute)).Error)
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, state, "dummy-code").Code)
 	assert.EqualValues(t, 1, exchanges.Load())
@@ -217,7 +255,7 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 		t.Fatal("sync did not start the refresh")
 	}
 
-	state = start()
+	state = start(initiator)
 	completed := make(chan *httptest.ResponseRecorder, 1)
 	go func(attempt string) { completed <- callback(initiator, attempt, "superseded") }(state)
 	select {
@@ -229,7 +267,7 @@ func TestGitLabOAuthAuthorizesAndConsumesAtHTTPBoundary(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, state, "dummy-code").Code)
 	assert.EqualValues(t, 2, exchanges.Load())
-	newState := start()
+	newState := start(initiator)
 	require.Equal(t, http.StatusSeeOther, callback(initiator, newState, "dummy-code").Code)
 	unblock()
 	unblockRefresh()

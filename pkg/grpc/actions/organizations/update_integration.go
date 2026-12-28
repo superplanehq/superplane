@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -77,6 +78,7 @@ func UpdateIntegration(
 	}
 
 	existingConfig := instance.Configuration.Data()
+	previousAuthType, _ := existingConfig["authType"].(string)
 	if instance.AppName == "jira" {
 		if err := validateJiraOAuthAppUpdate(instance, configuration); err != nil {
 			return nil, err
@@ -110,6 +112,11 @@ func UpdateIntegration(
 			return nil, grpcerrors.Internal(err, "failed to load GitLab credentials")
 		}
 		syncContext = gitLabSync
+		if previousAuthType != gitlab.AuthTypeAppOAuth && existingConfig["authType"] == gitlab.AuthTypeAppOAuth {
+			if err := resetGitLabOAuthConnection(instance, gitLabSync); err != nil {
+				return nil, grpcerrors.Internal(err, "failed to reset GitLab credentials")
+			}
+		}
 	}
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
@@ -172,6 +179,23 @@ func UpdateIntegration(
 	return &pb.UpdateIntegrationResponse{
 		Integration: proto,
 	}, nil
+}
+
+func resetGitLabOAuthConnection(instance *models.Integration, integration core.IntegrationContext) error {
+	secrets, err := integration.GetSecrets()
+	if err != nil {
+		return err
+	}
+	for _, secret := range secrets {
+		if secret.Name == gitlab.OAuthAccessToken || secret.Name == gitlab.OAuthRefreshToken {
+			if err := integration.SetSecret(secret.Name, []byte("")); err != nil {
+				return err
+			}
+		}
+	}
+	instance.State = models.IntegrationStatePending
+	integration.SetMetadata(map[string]any{})
+	return nil
 }
 
 func validateJiraOAuthAppUpdate(instance *models.Integration, configuration map[string]any) error {
