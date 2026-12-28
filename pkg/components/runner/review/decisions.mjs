@@ -4,7 +4,7 @@ import {
   additions,
   evidence,
   identity,
-  resolve,
+  updateThread,
   submit,
   threads,
   current,
@@ -85,11 +85,13 @@ async function classify(revision, prompt, keys) {
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   // There is already a thread for this exact location on this commit.
-  candidates = candidates.filter((f) => !prior.some((p) => p.head === revision.head && matches(p, f)));
+  candidates = candidates.filter(
+    (f) => !prior.some((p) => !p.verification && p.head === revision.head && matches(p, f)),
+  );
   // A retrigger on the same head cannot supply evidence of a fix.
-  const open = prior.filter((p) => !p.resolved && p.head !== revision.head);
+  const open = prior.filter((p) => !p.resolved && !p.verification && p.head !== revision.head);
   const refs = evidence(open, revision.head);
-  const history = prior.map(({ key, head, file, line, body, resolved }) => ({
+  const history = prior.map(({ key, head, file, line, body, resolved, verification }) => ({
     key,
     head,
     file,
@@ -100,9 +102,9 @@ export async function decide({ revision, candidates }, policy) {
       .replace(/<img [^>]+>/, "")
       .replace(/!\[P[0-3]\]\([^)]+\)/, "")
       .trim(),
-    status: resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
+    status: resolved ? "dismissed" : verification ? "fixed" : head === revision.head ? "unchanged" : "verify",
   }));
-  if (!candidates.length && !open.length) return { publish: [], fixed: [], unplaced: [] };
+  if (!candidates.length && !open.length) return { publish: [], fixed: [], restored: [], unplaced: [] };
   const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const prompt = [
     isolation,
@@ -179,7 +181,9 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
-  return { publish, fixed, unplaced };
+  // A revert can reintroduce a problem whose discussion was left open.
+  const restored = prior.filter((p) => p.verification && !p.resolved && active.has(p.id));
+  return { publish, fixed, restored, unplaced };
 }
 
 export function publish(revision, plan) {
@@ -187,7 +191,8 @@ export function publish(revision, plan) {
   if (!current(revision)) throw new Error("Review revision changed.");
   const fresh = plan.publish.filter((f) => !latest.some((t) => matches(t, f)));
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
-  for (const item of plan.fixed) resolve(revision, item);
+  for (const item of plan.restored) updateThread(revision, item, false);
+  for (const item of plan.fixed) updateThread(revision, item, true);
   for (const f of unplaced)
     console.log(
       "Cannot place finding",
@@ -213,13 +218,11 @@ export function publish(revision, plan) {
   const changed = new Map();
   const counted = new Set();
   for (const item of final) {
-    // Retargeting can move a previously added line into the base branch.
-    if (item.head === revision.head) {
-      if (!changed.has(item.file)) changed.set(item.file, additions(revision.base, revision.head, item.file));
-      if (!changed.get(item.file).has(item.line)) continue;
-    }
-    const verified = plan.fixed.some((t) => t.thread === item.thread && t.body === item.body);
-    if (verified || item.resolved || counted.has(item.id)) continue;
+    if (item.verification || item.resolved || counted.has(item.id)) continue;
+    if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
+    // Retargeting can put a finding from any earlier commit into the base.
+    if (!changed.has(item.file)) changed.set(item.file, additions(revision.base, revision.head, item.file));
+    if (!changed.get(item.file).has(item.line)) continue;
     counted.add(item.id);
     totals[item.priority.toLowerCase()]++;
   }

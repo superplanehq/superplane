@@ -138,11 +138,12 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil
 	}
-	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode)
+	review, _ := template["publishReviewCheck"].(bool)
+	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode, review)
 	return payload, key, suppress, nil
 }
 
-func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string) (string, bool) {
+func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string, review bool) (string, bool) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", true
@@ -163,7 +164,10 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 		} `json:"workOrder"`
 		GitHub struct {
 			UpdatedAt string `json:"updated_at"`
-			Head      struct {
+			Base      struct {
+				SHA string `json:"sha"`
+			} `json:"base"`
+			Head struct {
 				SHA string `json:"sha"`
 			} `json:"head"`
 		} `json:"pull_request"`
@@ -209,7 +213,8 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 		return "", true
 	}
 	// A new base or draft transition can require a review of the same head.
-	if stage == models.CanvasColumnKeyVerify {
+	if review {
+		revision += "|" + identity.GitHub.Base.SHA
 		if identity.Action == "edited" && len(identity.Changes.Base) == 0 {
 			return "", true
 		}

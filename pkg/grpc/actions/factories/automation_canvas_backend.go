@@ -70,25 +70,34 @@ func (b CanvasAutomationBackend) Apply(
 	return b.apply(ctx, tx, placement, actor, id, previous, source, nil)
 }
 
+// Workspace sync and the YAML editor can both enable a publisher.
+// A source installed by workspace sync has a different ID from its canvas.
+func checkReviewPublisher(tx *gorm.DB, source *automationspec.Document, organizationID, factoryID uuid.UUID, live *models.CanvasVersion) error {
+	if !source.PublishReviewCheck {
+		return nil
+	}
+	factory, err := models.LockAutomationFactory(tx, organizationID, factoryID)
+	if err != nil {
+		return err
+	}
+	var current uuid.UUID
+	if live != nil {
+		current = live.WorkflowID
+	}
+	exists, err := factory.HasOtherVerifyNode(tx, current, reviewCheckNodeID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return source.Diagnostic("publish_review_check", "Another automation already publishes the code review check in this workspace.")
+	}
+	return nil
+}
+
 func (b CanvasAutomationBackend) apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
 ) (automations.Artifact, func(), error) {
-	// A GitHub check has one publisher per workspace. Two independent
-	// runners would race to post the same findings on every push.
-	if source.PublishReviewCheck {
-		factory := &models.Factory{ID: placement.FactoryID, OrganizationID: placement.OrganizationID}
-		if err := factory.LockForUpdate(tx); err != nil {
-			return automations.Artifact{}, nil, err
-		}
-		exists, err := factory.HasOtherVerifyNode(tx, id, reviewCheckNodeID)
-		if err != nil {
-			return automations.Artifact{}, nil, err
-		}
-		if exists {
-			return automations.Artifact{}, nil, source.Diagnostic("publish_review_check", "Another automation already publishes the code review check in this workspace.")
-		}
-	}
 	var canvas *models.Canvas
 	var live *models.CanvasVersion
 	if previous.ID != "" {
@@ -99,6 +108,9 @@ func (b CanvasAutomationBackend) apply(
 		}
 	}
 
+	if err := checkReviewPublisher(tx, source, placement.OrganizationID, placement.FactoryID, live); err != nil {
+		return automations.Artifact{}, nil, err
+	}
 	nodes, edges, err := b.compile(tx, placement, source, live, actor, resolvedInputs)
 	if err != nil {
 		return automations.Artifact{}, nil, err

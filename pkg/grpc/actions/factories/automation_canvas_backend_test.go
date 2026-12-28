@@ -980,6 +980,10 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
 	id := createReviewCheckAutomation(t, r, db, factory)
+	// Workspace sync gives the authored source a separate ID from the canvas.
+	stored, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(stored).Update("id", uuid.New()).Error)
 	ctx := onboardingContext(r)
 	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
 	service := automations.Service{Backend: backend}
@@ -1013,7 +1017,23 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}
 	_, err = service.Create(ctx, placement, r.User, strings.Replace(exported, "Review changes", "Another review", 1))
 	require.ErrorContains(t, err, "already")
-	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(exported, "publish_review_check: true", "publish_review_check: false", 1), nil)
+	other := strings.Replace(exported, "Review changes", "Another review", 1)
+	disable := func(yaml string) string {
+		return strings.Replace(yaml, "publish_review_check: true", "publish_review_check: false", 1)
+	}
+	second, err := service.Create(ctx, placement, r.User, disable(other))
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, second.ID)
+	require.NoError(t, err)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, second.ID)
+	require.NoError(t, err)
+	document, err := automationspec.Parse(other)
+	require.NoError(t, err)
+	_, err = applyFactoryConfigurationCustom(ctx, db, onboardingDeps(r), &factoryConfigurationTarget{factory: factory},
+		&factoryConfigurationAutomationTarget{canvas: canvas, version: version},
+		factoryConfigurationAutomation{placement: placement.Stage, document: document}, other, r.User)
+	require.ErrorContains(t, err, "already")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, disable(exported), nil)
 	require.NoError(t, err)
 	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
 	require.NoError(t, err)
