@@ -24,7 +24,7 @@ func newTaskLabelsCommand(options core.BindOptions) *cobra.Command {
 		Example: `  superplane tasks labels --search security
   superplane tasks labels --task SP-42 --add security --remove triage`,
 	}
-	cmd.Flags().StringVar(&c.workspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(cmd, &c.workspace)
 	bindTaskIDFlag(cmd, &c.taskID)
 	cmd.Flags().StringVar(&c.search, "search", "", "find workspace labels by name")
 	cmd.Flags().StringArrayVar(&c.add, "add", nil, "add a label by name (repeatable)")
