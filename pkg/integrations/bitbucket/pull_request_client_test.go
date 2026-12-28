@@ -3,6 +3,7 @@ package bitbucket
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -182,7 +183,9 @@ func Test__ListMergedPullRequests(t *testing.T) {
 
 		_, _, err := client.ListMergedPullRequests("acme/widgets", from, until, 1)
 		require.NoError(t, err)
-		assert.Equal(t, "updated_on < "+until.Format(time.RFC3339Nano), httpCtx.Requests[0].URL.Query().Get("q"))
+		query := httpCtx.Requests[0].URL.Query()
+		assert.Equal(t, `state="MERGED" AND updated_on < `+until.Format(time.RFC3339Nano), query.Get("q"))
+		assert.Empty(t, query["state"])
 	})
 
 	t.Run("unparseable timestamps are skipped", func(t *testing.T) {
@@ -321,5 +324,32 @@ func Test__ListCommitStatuses(t *testing.T) {
 
 		_, err := client.ListCommitStatuses("acme/widgets", "  ")
 		require.ErrorContains(t, err, "commit sha is required")
+	})
+}
+
+func Test__Client__ListPullRequestsStateFilter(t *testing.T) {
+	list := func(t *testing.T, opts PullRequestListOptions) url.Values {
+		client, httpCtx := stubBitbucketClient(okResponse(`{"values": []}`))
+		_, err := client.ListPullRequests("acme/widgets", opts)
+		require.NoError(t, err)
+		require.Len(t, httpCtx.Requests, 1)
+		return httpCtx.Requests[0].URL.Query()
+	}
+
+	t.Run("several states are grouped inside q", func(t *testing.T) {
+		states, err := findPullRequestStates(findPullRequestStateAll)
+		require.NoError(t, err)
+
+		query := list(t, PullRequestListOptions{SourceBranch: "feat/retry", States: states})
+
+		assert.Equal(t, `source.branch.name="feat/retry" AND (state="OPEN" OR state="MERGED" OR state="DECLINED")`, query.Get("q"))
+		assert.Empty(t, query["state"])
+	})
+
+	t.Run("states stay as parameters without another filter", func(t *testing.T) {
+		query := list(t, PullRequestListOptions{States: []string{PullRequestStateOpen}})
+
+		assert.Empty(t, query.Get("q"))
+		assert.Equal(t, []string{"OPEN"}, query["state"])
 	})
 }
