@@ -1,6 +1,7 @@
 package factories
 
 import (
+	_ "embed"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +51,9 @@ const (
 	prFeedbackMaximumAttemptsMin     = 1
 	prFeedbackMaximumAttemptsMax     = 10
 
-	prFeedbackCompletionInstructions = `If no request needs action, finish successfully without posting a completion comment.
+	prFeedbackCompletionInstructions = `If no request needs action, finish successfully without posting a completion comment.`
+
+	bitbucketCompletionInstructions = prFeedbackCompletionInstructions + `
 A clean bot summary, an approval, or feedback already handled without a new request needs no action.
 If you address at least one request, post exactly one pull request completion comment after processing all current feedback.
 If you decline an invalid or unsafe request, briefly explain why in the completion comment.
@@ -180,8 +183,8 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Component:     "github.onPRReview",
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
-			// The publisher merges metadata. Clear the old version when fixes are disabled.
-			Metadata: map[string]any{prFeedbackFixVersionKey: ""},
+			// Refresh saved discussion prompts once, including workspaces with automatic fixes off.
+			Metadata: map[string]any{prFeedbackFixVersionKey: "3"},
 		},
 		FindID:       prFeedbackReviewFindNodeID,
 		FindName:     "Find Pull Request For Review",
@@ -437,7 +440,6 @@ func prFeedbackDiscussionFlowNodes(
 	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
 	if request.FixSuperPlaneReviews {
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
-		flow.Trigger.Metadata[prFeedbackFixVersionKey] = "1"
 	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
 	request.PublishCheck = request.PublishCheck && prFeedbackVCSProvider(request) == models.ProviderGitHub
@@ -648,9 +650,14 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 		},
 	}
 
-	if request.FixSuperPlaneReviews {
+	if prFeedbackVCSProvider(request) == models.ProviderGitHub {
 		configuration["environment"] = append(configuration["environment"].([]any),
 			checkoutEnvironmentVar("REVIEW_MENTION", prFeedbackPromptMention(request)),
+			checkoutEnvironmentVar("FEEDBACK_URL", `{{ root().data.comment?.html_url ?? root().data.review?.html_url ?? "" }}`),
+		)
+	}
+	if request.FixSuperPlaneReviews {
+		configuration["environment"] = append(configuration["environment"].([]any),
 			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
 			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
@@ -726,6 +733,13 @@ func prFeedbackCommitIdentitySteps() []any {
 	}
 }
 
+// Encode webhook text before inserting it in a trusted step file.
+//
+//go:embed pr_feedback_reply.cjs
+var prFeedbackReplyScript string
+
+const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment, root().data.review, root().data.review_comments])) }}`
+
 func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	steps := prFeedbackCommitIdentitySteps()
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
@@ -733,6 +747,13 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	}
 	publish := strings.Join(append([]string{"set -euo pipefail"},
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
+	publish += `
+if [[ -f "$SUPERPLANE_TASK_DIR/feedback-reply.txt" ]]; then
+node - <<'FEEDBACK_REPLY' || exit $?
+const source = "` + prFeedbackReplySource + `";
+` + prFeedbackReplyScript + `
+FEEDBACK_REPLY
+fi`
 	if request.FixSuperPlaneReviews {
 		steps = append(steps, map[string]any{
 			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": superPlaneReviewStep("prepare") + "fi",
@@ -833,7 +854,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 			"- Explain disagreements in the completion comment. Do not make unsafe changes.",
 			"",
 			"Do not report a work-order check or add a work-order comment.",
-			prFeedbackCompletionInstructions,
+			bitbucketCompletionInstructions,
 			"Stop after current feedback is addressed.",
 			"Keep the change focused. Add tests where they are needed.",
 			runner.FactoryCommitIdentityPrompt,
@@ -853,16 +874,12 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Use the GitHub token in GITHUB_TOKEN.",
 		strings.Join(prFeedbackGitHubReadInstructions(request), "\n"),
 		"",
-		"For each request:",
-		"- Check that the change is valid and safe.",
-		"- Apply valid requests.",
-		"- Explain disagreements in the completion comment. Do not make unsafe changes.",
-		"",
+		"Act only on the request at FEEDBACK_URL. Use other comments as context. Make only safe, requested changes and run focused tests.",
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
-		"Do not report a work-order check or add a work-order comment.",
+		"Do not post comments, summaries, test logs, or work-order updates. The final step sends the reply after a successful run.",
 		prFeedbackCompletionInstructions,
-		"Stop after current feedback is addressed.",
-		"Keep the change focused. Add tests where they are needed.",
+		"Only if a person mentioned the configured agent in this request, write one short answer to $SUPERPLANE_TASK_DIR/feedback-reply.txt.",
+		"Use one plain line of at most 280 characters. Answer their question, state the fix, or ask for a decision. No headings, finding IDs, or mentions.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
 	if request.FixSuperPlaneReviews {
@@ -884,7 +901,7 @@ func prFeedbackGitHubReadInstructions(request prFeedbackBuildRequest) []string {
 	}
 	return []string{
 		"Read unresolved review threads.",
-		"Read pull request conversation comments that mention @superplaneagent.",
+		"Read pull request conversation comments that mention " + prFeedbackPromptMention(request) + ".",
 		"Also read comments from bots that the automation allows, even without a mention.",
 		"Use findings from other bots only when a human explicitly requests a fix for them.",
 		readReferencedReviews,
