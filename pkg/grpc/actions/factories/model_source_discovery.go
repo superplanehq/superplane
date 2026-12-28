@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -67,7 +68,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	hasHostedDefault := setup.hostedDefault.IsSet()
 
-	connections, err := c.subscriptionStatuses(db, setup.subscriptions, personalStatusHidden)
+	connections, err := c.subscriptionStatuses(db, setup, personalStatusHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -105,11 +106,18 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hasHostedDefault))
 	cursorReason := "Select a default task owner in the browser to use Grok Build."
 	if blocker == nil {
-		enabled, err := models.CursorSubscriptionAvailableWithHostedDefault(db, c.organization.ID, setup.hostedDefault)
-		if err != nil {
-			return nil, err
+		enabled := connections.cursorAvailable
+		statusHidden := personalStatusHidden || !c.user.IsHuman()
+		if statusHidden {
+			enabled, err = models.CursorSubscriptionAvailableWithHostedDefault(db, c.organization.ID, setup.hostedDefault)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if !enabled {
+		switch {
+		case !statusHidden && connections.cursor == sourceUnknown:
+			cursorReason = "Grok Build requires an active member account."
+		case !enabled:
 			cursorReason = "Grok Build is not enabled for this organization."
 		}
 	}
@@ -197,29 +205,37 @@ func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
 	}
 }
 
-type memberSubscriptionStatuses struct{ codex, claude, cursor string }
+type memberSubscriptionStatuses struct {
+	codex, claude, cursor string
+	cursorAvailable       bool
+}
 
-func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, connections workspaceSubscriptionConnections, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
+func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspaceModelSources, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
 	if !c.user.IsHuman() {
-		return memberSubscriptionStatuses{sourceNotApplicable, sourceNotApplicable, sourceNotApplicable}, nil
+		return memberSubscriptionStatuses{codex: sourceNotApplicable, claude: sourceNotApplicable, cursor: sourceNotApplicable}, nil
 	}
 	if personalStatusHidden {
-		return memberSubscriptionStatuses{sourceUnknown, sourceUnknown, sourceUnknown}, nil
+		return memberSubscriptionStatuses{codex: sourceUnknown, claude: sourceUnknown, cursor: sourceUnknown}, nil
 	}
 	now := time.Now()
 	statuses := memberSubscriptionStatuses{codex: sourceDisconnected, claude: sourceDisconnected}
-	if codex := connections.codex; codex != nil {
+	if codex := setup.subscriptions.codex; codex != nil {
 		statuses.codex = subscriptionConnectionStatus(codex.Status, codex.HasUsableCredentials())
 	}
-	if claude := connections.claude; claude != nil {
+	if claude := setup.subscriptions.claude; claude != nil {
 		statuses.claude = subscriptionConnectionStatus(claude.Status, claude.HasUsableToken(now))
 	}
-	cursor, err := models.FindCursorConnection(db, c.organization.ID, c.user.ID)
+	cursor, enabled, err := models.ReadCursorConnectionForMember(db, c.organization.ID, c.user.ID, &setup.hostedDefault)
+	if errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
+		statuses.cursor = sourceUnknown
+		return statuses, nil
+	}
 	if err != nil {
 		return statuses, err
 	}
 	status := cursor.Status(now)
 	statuses.cursor = subscriptionConnectionStatus(status, status == "ready")
+	statuses.cursorAvailable = enabled
 	return statuses, nil
 }
 
