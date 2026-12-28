@@ -8,16 +8,23 @@ import (
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
-func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) string {
+func workspaceOrganizationID(ctx core.CommandContext) (string, error) {
 	config := ctx.API.GetConfig()
-	org := config.DefaultHeader["x-organization-id"]
-	if org == "" {
-		var err error
-		org, err = core.ResolveOrganizationID(ctx)
-		if err != nil {
-			return ""
-		}
+	if org := config.DefaultHeader["x-organization-id"]; org != "" {
+		return org, nil
 	}
+	return core.ResolveOrganizationID(ctx)
+}
+
+func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) string {
+	org, err := workspaceOrganizationID(ctx)
+	if err != nil {
+		return ""
+	}
+	return WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
+}
+
+func workspaceLinkSegment(workspace openapi_client.FactoriesFactory) string {
 	segment := strings.ToLower(workspace.GetKey())
 	if segment != "" && workspace.GetUrlId() != "" {
 		segment += "-" + workspace.GetUrlId()
@@ -25,7 +32,7 @@ func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFa
 	if segment == "" {
 		segment = workspace.GetId()
 	}
-	return WorkspaceLinkForOrganization(ctx, org, segment)
+	return segment
 }
 
 func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string) string {
@@ -39,6 +46,27 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 	}
 	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(workspace))
 	return link
+}
+
+// WorkspaceLinkAndFollowupArgs resolves both targets with the same organization lookup.
+func WorkspaceLinkAndFollowupArgs(ctx core.CommandContext, workspace openapi_client.FactoriesFactory) (link, args string) {
+	org, err := workspaceOrganizationID(ctx)
+	if err != nil {
+		return "", ""
+	}
+	link = WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
+	if target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId()); target != "" {
+		args = workspaceCommandArgs(ctx, target)
+	}
+	return link, args
+}
+
+func workspaceCommandArgs(ctx core.CommandContext, target string) string {
+	args := " --workspace " + core.QuoteShellArgument(target)
+	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
+		args += " --credential-id " + core.QuoteShellArgument(strings.TrimSpace(id))
+	}
+	return args + core.ConfigFlagArgs(ctx.Cmd)
 }
 
 func TaskLink(workspaceLink, number string) string {
