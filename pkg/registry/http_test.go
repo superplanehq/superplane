@@ -162,12 +162,15 @@ func Test__HTTPContext__Do(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("blocked host", func(t *testing.T) {
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+		req, err := http.NewRequest(http.MethodPost, "https://example.com/setup/dummy-code?state=dummy-state", nil)
 		require.NoError(t, err)
 
 		_, err = ctx.Do(req)
-		require.Error(t, err)
+		var denial core.NetworkDenial
+		require.ErrorAs(t, err, &denial)
 		assert.Contains(t, err.Error(), "access to example.com is not allowed")
+		assert.NotContains(t, err.Error(), "dummy-code")
+		assert.NotContains(t, err.Error(), "dummy-state")
 	})
 
 	t.Run("private IP", func(t *testing.T) {
@@ -361,7 +364,7 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		http.Redirect(w, r, "http://example.com/blocked", http.StatusFound)
+		http.Redirect(w, r, "http://example.com/blocked/dummy-code", http.StatusFound)
 	}))
 	t.Cleanup(testServer.Close)
 
@@ -377,6 +380,7 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirect blocked")
 	assert.Contains(t, err.Error(), "access to example.com is not allowed")
+	assert.NotContains(t, err.Error(), "dummy-code")
 	assert.Equal(t, int32(1), hits.Load())
 }
 

@@ -332,6 +332,10 @@ func (c *HTTPContext) sendAndTrack(caller context.Context, request *http.Request
 		if caller != nil {
 			core.NoteNetworkDenial(caller)
 		}
+		// http.Client adds the request URL, which can contain credentials.
+		if urlErr, ok := err.(*url.Error); ok {
+			return response, urlErr.Err
+		}
 	}
 	return response, err
 }
