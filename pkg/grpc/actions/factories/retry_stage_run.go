@@ -11,7 +11,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 )
 
@@ -19,7 +18,7 @@ func RetryFactoryStageRun(ctx context.Context, organizationID string, req *pb.Re
 	const message = "failed to retry workspace run"
 	// Target lookup precedes authorization because line steps and standalone runs
 	// require different write permissions. Return the same error for both denials and missing targets.
-	notFound := status.Error(codes.NotFound, "Not found")
+	notFound := grpcerrors.NotFound(gorm.ErrRecordNotFound, "Not found")
 	id, err := uuid.Parse(req.GetRunId())
 	if err != nil {
 		return nil, factoryErrorToStatus(invalidArgument("invalid run id"), message)
@@ -131,6 +130,9 @@ func retryFactoryLineStep(ctx context.Context, db *gorm.DB, factory *models.Fact
 }
 
 func retryFactoryRootEvent(db *gorm.DB, factory *models.Factory, run *models.CanvasRun, receipt *pb.RetryFactoryStageRunResponse) error {
+	if err := requireStandaloneRetry(db, run); err != nil {
+		return err
+	}
 	canvas, err := models.FindCanvasInTransaction(db, factory.OrganizationID, run.WorkflowID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return grpcFailedPrecondition("The automation no longer exists.")
@@ -156,5 +158,20 @@ func retryFactoryRootEvent(db *gorm.DB, factory *models.Factory, run *models.Can
 		return err
 	}
 	receipt.RunId = replayed.RunID.String()
+	return nil
+}
+
+func requireStandaloneRetry(db *gorm.DB, run *models.CanvasRun) error {
+	const message = "This run started for a task. Use the task action to run the automation again."
+	if run.FactoryContext != nil && run.FactoryContext.Data().WorkOrderID != "" {
+		return grpcFailedPrecondition(message)
+	}
+	refinement, err := models.IsWorkOrderRefinementRun(db, run.ID)
+	if err != nil {
+		return err
+	}
+	if refinement {
+		return grpcFailedPrecondition(message)
+	}
 	return nil
 }

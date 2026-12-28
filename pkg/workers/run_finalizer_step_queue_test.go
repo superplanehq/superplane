@@ -288,32 +288,69 @@ func TestRetryStageRunRejectsSupersededTraversal(t *testing.T) {
 }
 
 func TestRetryStageRunRejectsAnotherStageOfActiveTraversal(t *testing.T) {
-	r := support.Setup(t)
-	db := database.DB(t.Context())
-	f := setupStepQueueLine(t, r, []*int{nil, nil})
-	order := f.createOpenWorkOrder(t, r, "Start a later stage after failure")
-	dispatch, first := f.dispatchLine(t, order)
-	finishRun(t, first.Run, models.CanvasRunResultFailed)
-	require.Empty(t, advanceFactoryLine(t, r, first.Run.ID))
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+		queued bool
+	}{
+		{name: "named stage"},
+		{name: "legacy step with a run", legacy: true},
+		{name: "legacy step in the queue", legacy: true, queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := support.Setup(t)
+			db := database.DB(t.Context())
+			var limit *int
+			if tc.queued {
+				limit = stepMaxParallelism(1)
+			}
+			f := setupStepQueueLine(t, r, []*int{nil, limit})
+			useLegacySnapshot := func(dispatch *models.FactoryWorkOrderLineDispatch) {
+				for i := range dispatch.Steps {
+					dispatch.Steps[i].StageKey = ""
+				}
+				require.NoError(t, db.Model(dispatch).UpdateColumns(map[string]any{
+					"steps": dispatch.Steps, "stages": "[]", "current_stage_key": "",
+				}).Error)
+			}
+			order := f.createOpenWorkOrder(t, r, "Start a later stage after failure")
+			dispatch, first := f.dispatchLine(t, order)
+			if tc.legacy {
+				useLegacySnapshot(dispatch)
+			}
+			finishRun(t, first.Run, models.CanvasRunResultFailed)
+			require.Empty(t, advanceFactoryLine(t, r, first.Run.ID))
 
-	_, _, err := factoryactions.DispatchWorkOrderOnLine(db, f.factory, order.ID, f.line, &r.User, 1, true, models.FactoryLineStartOptions{})
-	require.NoError(t, err)
-	history := executionsForOrder(t, order.ID)
-	require.Len(t, history, 2)
-	later := history[1]
-	require.Equal(t, dispatch.ID, later.LineDispatchID)
-	require.Equal(t, 1, later.StepIndex)
-	require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, later.Status)
-	active := reloadDispatch(t, dispatch.ID)
-	require.True(t, active.IsActive())
-	require.NotEqual(t, active.Steps[0].StageKey, active.CurrentStageKey)
+			if tc.queued {
+				blocker := f.createOpenWorkOrder(t, r, "Occupy the later step slot")
+				// Use the same legacy snapshot so the slot has the same stage key.
+				blockingDispatch, blocking := f.dispatchLine(t, blocker)
+				useLegacySnapshot(blockingDispatch)
+				finishRun(t, blocking.Run, models.CanvasRunResultPassed)
+				require.Len(t, advanceFactoryLine(t, r, blocking.Run.ID), 1)
+			}
+			_, _, err := factoryactions.DispatchWorkOrderOnLine(db, f.factory, order.ID, f.line, &r.User, 1, true, models.FactoryLineStartOptions{})
+			require.NoError(t, err)
+			active := reloadDispatch(t, dispatch.ID)
+			require.True(t, active.IsActive())
+			history := executionsForOrder(t, order.ID)
+			queued := queueItemForDispatch(t, dispatch.ID)
+			if tc.queued {
+				require.NotNil(t, queued)
+				require.Equal(t, 1, queued.StepIndex)
+			} else {
+				require.Len(t, history, 2)
+				require.Equal(t, 1, history[1].StepIndex)
+				require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, history[1].Status)
+			}
 
-	_, err = retryStageRun(t, r, f, first.Run.ID)
-	require.ErrorContains(t, err, "another stage is active")
-	history = executionsForOrder(t, order.ID)
-	require.Len(t, history, 2)
-	require.Equal(t, later.Status, history[1].Status)
-	require.Equal(t, active.CurrentStageKey, reloadDispatch(t, dispatch.ID).CurrentStageKey)
+			_, err = retryStageRun(t, r, f, first.Run.ID)
+			require.ErrorContains(t, err, "another stage is active")
+			require.Equal(t, history, executionsForOrder(t, order.ID))
+			require.Equal(t, queued, queueItemForDispatch(t, dispatch.ID))
+			require.Equal(t, active.CurrentStageKey, reloadDispatch(t, dispatch.ID).CurrentStageKey)
+		})
+	}
 }
 
 func TestRetryStageRunCanRecoverFromCancelledQueueItem(t *testing.T) {

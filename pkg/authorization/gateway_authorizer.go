@@ -90,6 +90,9 @@ func (a *GatewayAuthorizer) AuthorizeHTTP(
 	}
 
 	if rule.ResolveTargetInHandler {
+		if err := a.requireLicenseFeatures(ctx, userID, organizationID, orgID, licenseRequired, rule); err != nil {
+			return nil, err
+		}
 		return withAuthorizedContext(ctx, pathParams, organizationID), nil
 	}
 

@@ -32,6 +32,12 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 	}).Error
 }
 
+func IsWorkOrderRefinementRun(tx *gorm.DB, runID uuid.UUID) (bool, error) {
+	var count int64
+	err := tx.Model(&FactoryWorkOrderRefinementRun{}).Where("run_id = ?", runID).Count(&count).Error
+	return count > 0, err
+}
+
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older
 // runs have no model snapshot, so keep their original history unchanged.
 func (o *FactoryWorkOrder) ListRefinementAttempts(tx *gorm.DB) ([]FactoryWorkOrderExecutionRecord, error) {
