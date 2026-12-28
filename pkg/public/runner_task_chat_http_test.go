@@ -29,6 +29,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/datatypes"
 )
 
 type failingResponseWriter struct {
@@ -303,10 +304,9 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
-	_, err := factory.CreateLine(database.DB(t.Context()), "ship", []models.FactoryLineStep{{
-		Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry,
-	}})
-	require.NoError(t, err)
+	// The task is on another line, so the app must accept a task event.
+	require.NoError(t, database.DB(t.Context()).Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", app.ID, entry).
+		Update("ref", datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "onWorkOrder"}})).Error)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	const credential = "opaque-example-credential-for-the-test"
 	token := verifiedTaskChatTestToken(t, r, ctx, nil, credential)
@@ -317,6 +317,11 @@ func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	assert.Contains(t, listed.Body.String(), app.ID.String())
 
 	db := database.DB(t.Context())
+	blocked, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Feedback", "start")
+	refused := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
+		`{"questions":[{"prompt":"Start?","options":[{"label":"Start","action":{"type":"start_automation","automation":"`+blocked.ID.String()+`"}}]}]}`)
+	require.Equal(t, http.StatusConflict, refused.Code, refused.Body.String())
+	assert.Contains(t, refused.Body.String(), "starts from other events")
 	chat, err := models.EnsureTaskChat(db, order)
 	require.NoError(t, err)
 	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{

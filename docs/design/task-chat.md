@@ -69,7 +69,8 @@ The manifest `confirm` value changes explicit actions:
 
 - `inferred` is the default.
 - `always` raises every explicit action to `inferred`.
-- `explicit_only` behaves like `inferred`.
+- `explicit_only` behaves like `inferred`, but accepts a later
+  auto-advance into a stage that starts no automation.
 
 An inferred intent is never lowered, even when the person named the
 automation.
@@ -78,7 +79,8 @@ Confirm computes the side effects again. If they changed, Confirm
 refuses and the card expires.
 
 The acting user is the author of `origin_message_id`. Start, move, and
-close need `work_orders:update`. Stop needs `canvases:update`.
+close need `work_orders:update`. Stop needs `canvases:update`. A start or
+a move that cancels work also needs `canvases:update`.
 
 ## Placement move
 
@@ -86,7 +88,8 @@ The task is in stage C. The person starts automation A. A belongs to
 stage S, and S is not C. SuperPlane moves the task to S. Only A starts.
 
 Other entry automations of S do not start. Leave automations of C do
-not start. Open runs of the old stage are cancelled. Those
+not start. Open runs of the old stage are cancelled, and so is an open
+Planning run when the task leaves Backlog. Those
 cancellations are side effects, so the action is not `explicit`.
 
 After A finishes, the column settings apply. The dispatch records the
@@ -121,7 +124,10 @@ assistant runs. One option can carry an action
 as `explicit`, and side effects can still raise the class. The answer
 and the question become the instructions for that run.
 
-A non-action answer wakes the assistant. One run has one open question.
+A non-action answer to a Planning question starts Planning again on the
+draft, with or without the task chat feature. If the run that asked is
+still open, the answers wait until it finishes. Other non-action answers
+wake the assistant. One run has one open question.
 The question stays open after the run ends.
 
 `start_automation` stores instructions on the run request. The dispatch

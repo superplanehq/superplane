@@ -82,7 +82,7 @@ func ClassifyTaskChatAction(proposal TaskChatActionProposal) string {
 		class = TaskChatActionClassInferred
 	}
 	confirm := normalizeTaskChatConfirm(proposal.Confirm)
-	if class == TaskChatActionClassExplicit && confirm != TaskChatConfirmExplicitOnly && taskChatImmediateExtraEffects(proposal.SideEffects) {
+	if class == TaskChatActionClassExplicit && taskChatImmediateExtraEffects(proposal.SideEffects, confirm) {
 		class = TaskChatActionClassInferred
 	}
 	if taskChatAlwaysConfirm(proposal) {
@@ -113,9 +113,13 @@ func normalizeTaskChatConfirm(value string) string {
 	}
 }
 
-func taskChatImmediateExtraEffects(effects TaskChatSideEffects) bool {
-	return effects.CancelsWork() || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0 ||
-		len(effects.AutoAdvanceAutomationIDs) > 0 || effects.AutoAdvanceStage != ""
+// taskChatImmediateExtraEffects reports effects beyond the requested move.
+// explicit_only accepts a later move into a stage that starts nothing.
+func taskChatImmediateExtraEffects(effects TaskChatSideEffects, confirm string) bool {
+	if effects.CancelsWork() || len(effects.EntryAutomationIDs) > 0 || len(effects.LeaveAutomationIDs) > 0 || len(effects.AutoAdvanceAutomationIDs) > 0 {
+		return true
+	}
+	return effects.AutoAdvanceStage != "" && confirm != TaskChatConfirmExplicitOnly
 }
 
 func taskChatAlwaysConfirm(proposal TaskChatActionProposal) bool {

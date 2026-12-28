@@ -191,6 +191,11 @@ func (o *FactoryWorkOrder) ReportAgentChecks(
 	checks := make([]FactoryWorkOrderCheck, 0, len(params))
 	err := db.Transaction(func(tx *gorm.DB) error {
 		planningScores := isPlanningScoreBatch(params) && o.planningAutomationRun(tx, params)
+		if planningScores {
+			if err := validatePlanningScores(params); err != nil {
+				return err
+			}
+		}
 		for _, param := range params {
 			if planningScores {
 				param.Source = FactoryWorkOrderCheckSourceAutomation
@@ -326,12 +331,24 @@ func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {
 	}
 	for _, param := range params {
 		key := strings.TrimSpace(param.Key)
-		if !wanted[key] || param.Score < 1 || param.Score > float64(PlanningReviewScoreMax) {
+		if !wanted[key] {
 			return false
 		}
 		delete(wanted, key)
 	}
 	return len(wanted) == 0
+}
+
+// validatePlanningScores keeps the scale that auto-start compares with.
+func validatePlanningScores(params []FactoryWorkOrderCheckParams) error {
+	limit := float64(PlanningReviewScoreMax)
+	for _, param := range params {
+		if param.MaxScore != limit || param.Score < 1 || param.Score > limit || param.Score != math.Trunc(param.Score) {
+			return fmt.Errorf("%w: %s must have an integer score from 1 through %d and max_score %d",
+				ErrFactoryWorkOrderCheckInvalid, strings.TrimSpace(param.Key), PlanningReviewScoreMax, PlanningReviewScoreMax)
+		}
+	}
+	return nil
 }
 
 func (o *FactoryWorkOrder) reportCheck(

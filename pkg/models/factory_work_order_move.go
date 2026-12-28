@@ -402,6 +402,11 @@ func (o *FactoryWorkOrder) moveExistingDispatch(tx *gorm.DB, dispatch *FactoryWo
 		}
 		result.Cancellations = append(result.Cancellations, cancelled)
 	}
+	appRuns, err := o.cancelStageAppRuns(tx, dispatch, actor)
+	if err != nil {
+		return nil, err
+	}
+	result.Cancellations = append(result.Cancellations, appRuns...)
 	released, err := dispatch.releaseOpenWorkFrom(tx, 0)
 	if err != nil {
 		return nil, err

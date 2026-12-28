@@ -604,7 +604,9 @@ func legacySubscriptionWorkOrdersForRun(tx *gorm.DB, orgID, factoryID, runID uui
  )
  SELECT DISTINCT o.* FROM factory_work_orders o
  WHERE o.id IN (SELECT work_order_id FROM associated_task_runs WHERE id = ?)
-    OR o.source_run_id IN (SELECT id FROM source_ancestors)`, orgID, factoryID, runID, runID).Scan(&orders).Error
+    OR o.source_run_id IN (SELECT id FROM source_ancestors)
+    OR o.id IN (SELECT c.work_order_id FROM task_chats c JOIN source_ancestors a ON a.id = c.canvas_run_id
+                WHERE EXISTS (SELECT 1 FROM factory_work_order_assignees w WHERE w.work_order_id = c.work_order_id))`, orgID, factoryID, runID, runID).Scan(&orders).Error
 	if err != nil {
 		return nil, err
 	}

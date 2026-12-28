@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestNormalizeTaskChatQuestions(t *testing.T) {
 	questions, err := NormalizeTaskChatQuestions([]TaskChatQuestionInput{{
@@ -29,6 +32,19 @@ func TestNormalizeTaskChatQuestionsRejectsABadAction(t *testing.T) {
 	}})
 	if err == nil {
 		t.Fatal("expected an invalid action")
+	}
+}
+
+func TestNormalizeTaskChatQuestionsRejectsARepeatedLabel(t *testing.T) {
+	_, err := NormalizeTaskChatQuestions([]TaskChatQuestionInput{{
+		Prompt: "Start?",
+		Options: []TaskChatQuestionOption{
+			{Label: "Yes"},
+			{Label: " Yes ", Action: &TaskChatOptionAction{Type: TaskChatActionStartAutomation, Automation: "implement"}},
+		},
+	}})
+	if !errors.Is(err, ErrTaskChatQuestionInvalid) {
+		t.Fatalf("expected an invalid question, got %v", err)
 	}
 }
 

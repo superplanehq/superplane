@@ -100,6 +100,25 @@ func (o *FactoryWorkOrder) unfinishedPlanningRuns(tx *gorm.DB) ([]CanvasRun, err
 	return runs, nil
 }
 
+// LockUnfinishedPlanningRuns waits for a finalizer that ends a Planning run.
+// It reports whether a Planning run is still open.
+func (o *FactoryWorkOrder) LockUnfinishedPlanningRuns(tx *gorm.DB) (bool, error) {
+	runs, err := o.unfinishedPlanningRuns(tx)
+	if err != nil || len(runs) == 0 {
+		return false, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	var locked []CanvasRun
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
+		return false, err
+	}
+	runs, err = o.unfinishedPlanningRuns(tx)
+	return len(runs) > 0, err
+}
+
 // ListRefinementAttempts includes earlier chats and unfinished runs. Older
 // runs have no model snapshot, so keep their original history unchanged.
 func (o *FactoryWorkOrder) ListRefinementAttempts(tx *gorm.DB) ([]FactoryWorkOrderExecutionRecord, error) {

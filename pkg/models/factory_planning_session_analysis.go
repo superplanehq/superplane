@@ -732,6 +732,10 @@ func PlannedWorkOrderReadyForAutoStart(tx *gorm.DB, factoryModel *Factory, order
 	if open[order.ID] {
 		return false, nil
 	}
+	newer, err := order.hasChatInputAfterRun(tx, runID)
+	if err != nil || newer {
+		return false, err
+	}
 	checks, err := order.ListChecks(tx)
 	if err != nil {
 		return false, err
@@ -748,6 +752,22 @@ func PlannedWorkOrderReadyForAutoStart(tx *gorm.DB, factoryModel *Factory, order
 		return false, err
 	}
 	return strings.TrimSpace(spec) != "", nil
+}
+
+// hasChatInputAfterRun reports a user message or answer that the run did not
+// read. The run reads the chat when it starts.
+func (o *FactoryWorkOrder) hasChatInputAfterRun(tx *gorm.DB, runID uuid.UUID) (bool, error) {
+	run, err := FindUnscopedCanvasRun(tx, runID)
+	if err != nil {
+		return false, err
+	}
+	var count int64
+	err = tx.Model(&TaskChatMessage{}).
+		Joins("JOIN task_chats ON task_chats.id = task_chat_messages.chat_id").
+		Where("task_chats.work_order_id = ? AND task_chat_messages.kind IN ? AND task_chat_messages.created_at > ?",
+			o.ID, []string{TaskChatMessageUser, TaskChatMessageAnswer}, run.CreatedAt).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func firstCheckReportsAtMaximum(tx *gorm.DB, workOrderID uuid.UUID, kinds []planningScoreKind) (bool, error) {

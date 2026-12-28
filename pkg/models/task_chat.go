@@ -296,6 +296,31 @@ func ReleaseHeldTaskChatAnswers(tx *gorm.DB, chatID, questionID uuid.UUID) error
 	).Error
 }
 
+// HoldTaskChatAnswers keeps the answers to one question out of the assistant's
+// turns until ReleaseHeldTaskChatAnswers.
+func HoldTaskChatAnswers(tx *gorm.DB, chatID, questionID uuid.UUID) error {
+	return tx.Exec(
+		`UPDATE task_chat_messages
+		 SET data = COALESCE(data, '{}'::jsonb) || '{"hold":true}'::jsonb
+		 WHERE chat_id = ? AND source_message_id = ? AND kind = ?`,
+		chatID, questionID, TaskChatMessageAnswer,
+	).Error
+}
+
+// ListQuestionsWithHeldAnswers returns the answered questions that wait for a
+// run to finish. A partly answered question is still open and is not listed.
+func (c *TaskChat) ListQuestionsWithHeldAnswers(tx *gorm.DB) ([]TaskChatMessage, error) {
+	var questions []TaskChatMessage
+	err := tx.Where("chat_id = ? AND kind = ? AND data->>'state' = ?", c.ID, TaskChatMessageQuestion, TaskChatQuestionAnswered).
+		Where(`EXISTS (
+			SELECT 1 FROM task_chat_messages AS answer
+			WHERE answer.chat_id = task_chat_messages.chat_id AND answer.source_message_id = task_chat_messages.id
+			  AND answer.kind = ? AND answer.delivered = false AND answer.data->>'hold' = 'true'
+		)`, TaskChatMessageAnswer).
+		Order("sequence").Find(&questions).Error
+	return questions, err
+}
+
 // MarkTaskChatWakeFailedThrough records a failed wake for rows up to the
 // origin. A user message sent after that origin is tried again. Notices
 // stay marked so a failure notice does not start another run.

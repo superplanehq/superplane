@@ -352,6 +352,11 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 				return err
 			}
 		}
+		// The finalizer locks a run before the chat. Use the same order.
+		planningQuestion, err := lockPlanningQuestion(tx, order, message)
+		if err != nil {
+			return err
+		}
 		if err := chat.LockForUpdate(tx); err != nil {
 			return err
 		}
@@ -382,6 +387,16 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		selected, err := models.SelectedTaskChatQuestionAction(message)
 		if err != nil {
 			return err
+		}
+		if selected == nil && planningQuestion {
+			resumed, handled, resumeErr := resumePlanningWithAnswers(tx, factoryModel, order, chat, message, userID)
+			if resumeErr != nil {
+				return resumeErr
+			}
+			if handled {
+				effects = resumed
+				return nil
+			}
 		}
 		if selected == nil {
 			woke, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
@@ -590,7 +605,7 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if choice == "queue" {
 			if writerRun, writer := activeExclusivePullRequestRun(tx, order.ID); writer {
-				if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, true); err != nil {
+				if err := authorizeTaskChatExecution(ctx, deps, tx, order, orgID, userID, false); err != nil {
 					return err
 				}
 				card.State = models.TaskChatActionQueued

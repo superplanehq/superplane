@@ -137,7 +137,11 @@ func TestPlanningCancelsAnOpenTraversal(t *testing.T) {
 		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "accepted", body["status"])
+	require.Equal(t, "proposed", body["status"], "the start cancels the open step")
+	_, err = ConfirmTaskChatAction(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.ConfirmTaskChatActionRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: body["card_id"].(string),
+	})
+	require.NoError(t, err)
 
 	stored, err := factory.FindWorkOrder(db, order.ID)
 	require.NoError(t, err)
@@ -501,4 +505,67 @@ func planningChatLine(t *testing.T, r *support.ResourceRegistry) (*models.Factor
 		"name": "Planning", "factory_id": factory.ID, "column_key": models.CanvasColumnKeyBacklog,
 	}).Error)
 	return factory, order, line, planning
+}
+
+func TestPlanningAnswerStartsPlanningWithoutTheChatFeature(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	for _, finished := range []bool{true, false} {
+		r := support.Setup(t)
+		db := database.DB(t.Context())
+		factory, order := taskChatFactoryOrder(t, r, "Clarify the plan")
+		require.NoError(t, factory.UpdatePlanning(db, models.FactoryPlanning{Enabled: true, Confidence: true}))
+		backlog, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+			NodeID: models.FactoryAppBacklogTriggerID, Type: models.NodeTypeTrigger,
+			Ref:      datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName}}),
+			Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 4)),
+		}, {NodeID: "refine-task", Type: models.NodeTypeComponent}}, nil)
+		require.NoError(t, db.Model(backlog).Update("factory_id", factory.ID).Error)
+		asked, err := models.CreateCanvasRunInTransaction(db, backlog.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		require.NoError(t, order.RecordRefinementRun(db, asked.ID))
+		question, err := AskTaskChatUser(db, order, asked.ID, "Planning", []models.TaskChatQuestionInput{{
+			Prompt: "Which service?", Options: []models.TaskChatQuestionOption{{Label: "Payments"}, {Label: "Refunds"}},
+		}})
+		require.NoError(t, err)
+		finish := func() {
+			require.NoError(t, db.Model(asked).Updates(map[string]any{
+				"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed,
+			}).Error)
+		}
+		if finished {
+			finish()
+		}
+
+		_, err = AnswerTaskChatQuestion(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.AnswerTaskChatQuestionRequest{
+			FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), MessageId: question.ID.String(), Option: "Payments",
+		})
+		require.NoError(t, err)
+		planningRuns := func() []models.CanvasRun {
+			var runs []models.CanvasRun
+			require.NoError(t, db.Where("workflow_id = ? AND id <> ?", backlog.ID, asked.ID).Find(&runs).Error)
+			return runs
+		}
+		if !finished {
+			require.Empty(t, planningRuns(), "the run that asked is still open")
+			require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+			require.Empty(t, planningRuns())
+			finish()
+			require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+		}
+		runs := planningRuns()
+		require.Len(t, runs, 1)
+		text, err := models.TaskChatDispatchInstructions(db, runs[0].ID)
+		require.NoError(t, err)
+		assert.Contains(t, text, "Which service?")
+		assert.Contains(t, text, "Answer: Payments")
+		chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.TaskChatStateIdle, chat.State, "the assistant does not start")
+		var answer models.TaskChatMessage
+		require.NoError(t, db.Where("source_message_id = ? AND kind = ?", question.ID, models.TaskChatMessageAnswer).First(&answer).Error)
+		assert.True(t, answer.Delivered)
+		require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+		assert.Len(t, planningRuns(), 1)
+	}
 }

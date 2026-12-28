@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -19,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -364,19 +364,14 @@ func (s *Server) handleRunnerTaskChatMove(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	allowed, err := s.authService.CheckOrganizationPermission(r.Context(), actor.String(), scope.OrganizationID.String(), "canvases", "update")
-	if err != nil || !allowed {
-		http.Error(w, "You cannot do that on this task", http.StatusForbidden)
-		return
-	}
 	if !writeTaskChatBilling(w, db, scope.OrganizationID) {
 		return
 	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var moveErr error
-		result, effects, moveErr = factoryactions.MoveTaskChatFromRunner(tx, factoryModel, order, body.Stage, originID, actor, body.Intent)
+		result, effects, moveErr = factoryactions.MoveTaskChatFromRunner(r.Context(), s.taskChatDeps(), tx, factoryModel, order, body.Stage, originID, actor, body.Intent)
 		return moveErr
 	})
 	if err != nil {
@@ -579,20 +574,21 @@ func parseTaskChatTime(value string) (time.Time, error) {
 }
 
 func writeTaskChatActionError(w http.ResponseWriter, err error) {
-	if statusError, ok := status.FromError(err); ok && statusError.Code() != codes.Unknown {
-		switch statusError.Code() {
+	if code := grpcerrors.Code(err); code != codes.Unknown {
+		message := grpcerrors.StatusMessage(err)
+		switch code {
 		case codes.InvalidArgument:
-			http.Error(w, statusError.Message(), http.StatusBadRequest)
+			http.Error(w, message, http.StatusBadRequest)
 		case codes.FailedPrecondition:
-			http.Error(w, statusError.Message(), http.StatusConflict)
+			http.Error(w, message, http.StatusConflict)
 		case codes.NotFound:
-			http.Error(w, statusError.Message(), http.StatusNotFound)
+			http.Error(w, message, http.StatusNotFound)
 		case codes.PermissionDenied:
-			http.Error(w, statusError.Message(), http.StatusForbidden)
+			http.Error(w, message, http.StatusForbidden)
 		case codes.Aborted:
-			http.Error(w, statusError.Message(), http.StatusConflict)
+			http.Error(w, message, http.StatusConflict)
 		default:
-			http.Error(w, statusError.Message(), http.StatusInternalServerError)
+			http.Error(w, message, http.StatusInternalServerError)
 		}
 		return
 	}

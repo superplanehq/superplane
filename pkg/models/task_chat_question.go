@@ -65,6 +65,10 @@ func NormalizeTaskChatQuestions(questions []TaskChatQuestionInput) ([]TaskChatQu
 			if len(options) == TaskChatMaxOptions {
 				break
 			}
+			// An answer selects an option by its label.
+			if questionOptionExists(options, label) {
+				return nil, ErrTaskChatQuestionInvalid
+			}
 			item := TaskChatQuestionOption{Label: label}
 			if option.Action != nil {
 				hasAction = true

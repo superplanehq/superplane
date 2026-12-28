@@ -129,6 +129,30 @@ func TestClassifyTaskChatAction(t *testing.T) {
 			want: TaskChatActionClassExplicit,
 		},
 		{
+			name: "explicit_only confirms a cancellation",
+			proposal: TaskChatActionProposal{
+				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentExplicit, NamedByUser: true,
+				Confirm: TaskChatConfirmExplicitOnly, SideEffects: TaskChatSideEffects{CancelsRunIDs: []string{"run-1"}},
+			},
+			want: TaskChatActionClassInferred,
+		},
+		{
+			name: "explicit_only confirms an auto-advance that starts an automation",
+			proposal: TaskChatActionProposal{
+				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentExplicit, NamedByUser: true,
+				Confirm: TaskChatConfirmExplicitOnly, SideEffects: TaskChatSideEffects{AutoAdvanceStage: "verify", AutoAdvanceAutomationIDs: []string{"review"}},
+			},
+			want: TaskChatActionClassInferred,
+		},
+		{
+			name: "explicit_only accepts an auto-advance into an empty stage",
+			proposal: TaskChatActionProposal{
+				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentExplicit, NamedByUser: true,
+				Confirm: TaskChatConfirmExplicitOnly, SideEffects: TaskChatSideEffects{AutoAdvanceStage: "verify"},
+			},
+			want: TaskChatActionClassExplicit,
+		},
+		{
 			name: "explicit_only still confirms an inferred action",
 			proposal: TaskChatActionProposal{
 				Type: TaskChatActionStartAutomation, Intent: TaskChatActionIntentInferred,

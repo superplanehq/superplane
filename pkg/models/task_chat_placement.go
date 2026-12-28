@@ -74,8 +74,11 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 	}
 	from := placementCurrentStage(o, dispatch, stages)
 	effects := TaskChatSideEffects{FromStage: from, ToStage: stage.Key, ToStageName: stage.Name}
+	if err := o.previewPlanningCancellation(tx, stage, &effects); err != nil {
+		return nil, err
+	}
 	if from != stage.Key {
-		if err := previewPlacementCancellation(tx, dispatch, &effects); err != nil {
+		if err := o.previewPlacementCancellation(tx, dispatch, &effects); err != nil {
 			return nil, err
 		}
 		for _, step := range steps {
@@ -319,8 +322,11 @@ func (o *FactoryWorkOrder) planTaskChatStart(tx *gorm.DB, appID uuid.UUID) (*tas
 	}
 	plan.From = placementCurrentStage(o, dispatch, stages)
 	plan.Effects = previewSideEffects(plan.From, plan.Stage, stages, steps)
+	if err := o.previewPlanningCancellation(tx, plan.Stage, &plan.Effects); err != nil {
+		return nil, err
+	}
 	if plan.Stage.Key != "" && plan.From != plan.Stage.Key {
-		if err := previewPlacementCancellation(tx, dispatch, &plan.Effects); err != nil {
+		if err := o.previewPlacementCancellation(tx, dispatch, &plan.Effects); err != nil {
 			return nil, err
 		}
 	}
@@ -404,7 +410,87 @@ func placementCurrentStage(order *FactoryWorkOrder, dispatch *FactoryWorkOrderLi
 	return ""
 }
 
-func previewPlacementCancellation(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, effects *TaskChatSideEffects) error {
+// previewPlanningCancellation lists the Planning runs that stop when the
+// action takes the draft out of Backlog.
+func (o *FactoryWorkOrder) previewPlanningCancellation(tx *gorm.DB, stage FactoryLineStage, effects *TaskChatSideEffects) error {
+	if o.State != FactoryWorkOrderStateDraft || stage.Key == "" || stage.Kind == FactoryLineStageBacklog {
+		return nil
+	}
+	runs, err := o.unfinishedPlanningRuns(tx)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.State != CanvasRunStateCancelling {
+			effects.addCancelledRun(run.ID)
+		}
+	}
+	return nil
+}
+
+func (effects *TaskChatSideEffects) addCancelledRun(runID uuid.UUID) {
+	id := runID.String()
+	if !slices.Contains(effects.CancelsRunIDs, id) {
+		effects.CancelsRunIDs = append(effects.CancelsRunIDs, id)
+		slices.Sort(effects.CancelsRunIDs)
+	}
+}
+
+// openStageAppRuns returns the open runs of column apps in the stage that the
+// task leaves. These runs have no line execution. Backlog keeps its apps: a
+// normal start does not stop them.
+func (o *FactoryWorkOrder) openStageAppRuns(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch) ([]CanvasRun, error) {
+	if dispatch == nil {
+		return nil, nil
+	}
+	stage, ok := stageByKey(dispatch.StagesValue(), dispatch.CurrentStageKey)
+	if !ok || stage.Kind == FactoryLineStageBacklog || stage.Kind == FactoryLineStageDone {
+		return nil, nil
+	}
+	columns := []string{stage.Key}
+	if stage.Kind == FactoryLineStagePhase && stage.StepIndex != nil && *stage.StepIndex == 0 {
+		columns = append(columns, CanvasColumnKeyImplement)
+	}
+	runs, err := o.ListRuns(tx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		if run.State != CanvasRunStateFinished && run.State != CanvasRunStateCancelling {
+			ids = append(ids, run.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var open []CanvasRun
+	err = tx.Model(&CanvasRun{}).Select("workflow_runs.*").
+		Joins("JOIN workflows ON workflows.id = workflow_runs.workflow_id").
+		Where("workflow_runs.id IN ? AND workflows.column_key IN ?", ids, columns).
+		Order("workflow_runs.id").Find(&open).Error
+	return open, err
+}
+
+// cancelStageAppRuns stops the runs that openStageAppRuns lists. The caller
+// holds the locks on the task's runs.
+func (o *FactoryWorkOrder) cancelStageAppRuns(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, actor *uuid.UUID) ([]*RunCancellationResult, error) {
+	runs, err := o.openStageAppRuns(tx, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	cancelled := make([]*RunCancellationResult, 0, len(runs))
+	for i := range runs {
+		result, err := runs[i].RequestCancellation(tx, actor)
+		if err != nil {
+			return nil, err
+		}
+		cancelled = append(cancelled, result)
+	}
+	return cancelled, nil
+}
+
+func (o *FactoryWorkOrder) previewPlacementCancellation(tx *gorm.DB, dispatch *FactoryWorkOrderLineDispatch, effects *TaskChatSideEffects) error {
 	if dispatch == nil {
 		return nil
 	}
@@ -415,10 +501,16 @@ func previewPlacementCancellation(tx *gorm.DB, dispatch *FactoryWorkOrderLineDis
 	}
 	for _, execution := range executions {
 		if execution.RunID != nil {
-			effects.CancelsRunIDs = append(effects.CancelsRunIDs, execution.RunID.String())
+			effects.addCancelledRun(*execution.RunID)
 		}
 	}
-	slices.Sort(effects.CancelsRunIDs)
+	appRuns, err := o.openStageAppRuns(tx, dispatch)
+	if err != nil {
+		return err
+	}
+	for _, run := range appRuns {
+		effects.addCancelledRun(run.ID)
+	}
 	return dispatch.queuedSteps(tx, 0, len(dispatch.Steps)).Order("id").Pluck("id", &effects.CancelsQueueItemIDs).Error
 }
 
@@ -443,6 +535,11 @@ func previewSideEffects(from string, stage FactoryLineStage, stages []FactoryLin
 // walkAutoAdvance follows the same empty-stage walk as execution.
 // It stops on a stage that starts work, a stage that does not advance, or Done.
 func walkAutoAdvance(stages []FactoryLineStage, steps []FactoryLineStep, stage FactoryLineStage) (FactoryLineStage, []string, bool) {
+	// A Backlog automation leaves the task in Backlog. A person or auto-start
+	// moves it later.
+	if stage.Kind == FactoryLineStageBacklog {
+		return stage, nil, false
+	}
 	cursor := stage
 	for {
 		if !cursor.AutoAdvanceEnabled() {
@@ -714,6 +811,11 @@ func (o *FactoryWorkOrder) cancelPlacementWork(tx *gorm.DB, dispatch *FactoryWor
 		}
 		result.Cancellations = append(result.Cancellations, cancelled)
 	}
+	appRuns, err := o.cancelStageAppRuns(tx, dispatch, actor)
+	if err != nil {
+		return err
+	}
+	result.Cancellations = append(result.Cancellations, appRuns...)
 	admitted, err := dispatch.releaseOpenWorkFrom(tx, 0)
 	if err != nil {
 		return err

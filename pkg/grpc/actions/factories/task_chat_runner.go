@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -295,7 +296,7 @@ func StopTaskChatRunFromRunner(tx *gorm.DB, factoryModel *models.Factory, order 
 }
 
 // MoveTaskChatFromRunner moves the task, or stores a card when policy requires it.
-func MoveTaskChatFromRunner(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, stage string, originID, actor uuid.UUID, intent string) (map[string]any, *TaskChatEffects, error) {
+func MoveTaskChatFromRunner(ctx context.Context, deps IntakeDependencies, tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, stage string, originID, actor uuid.UUID, intent string) (map[string]any, *TaskChatEffects, error) {
 	if err := order.TaskChatActionsAllowed(tx); err != nil {
 		return nil, nil, err
 	}
@@ -348,6 +349,10 @@ func MoveTaskChatFromRunner(tx *gorm.DB, factoryModel *models.Factory, order *mo
 	}
 	moved, err := order.MoveToStage(tx, stageKey, &actor)
 	if err != nil {
+		return nil, nil, err
+	}
+	cancels := effects.CancelsWork() || len(moved.Cancellations) > 0
+	if err := authorizeTaskChatChange(ctx, deps, actor, order.OrganizationID, cancels); err != nil {
 		return nil, nil, err
 	}
 	card.State = models.TaskChatActionDone
@@ -469,7 +474,7 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 				return nil, err
 			}
 			if reason := chatStartBlock(tx, order, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
-				return nil, errors.New(canvas.Name + ": " + reason)
+				return nil, grpcerrors.FailedPrecondition(nil, canvas.Name+": "+reason)
 			}
 			revision, _, err := models.NormalizeTaskChatRevision(tx, order, option.Action.Revision)
 			if err != nil {

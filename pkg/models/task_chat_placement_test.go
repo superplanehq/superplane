@@ -302,6 +302,8 @@ func TestPlanningSurveyCopyKeepsTheQuestionAnswerable(t *testing.T) {
 		{Prompt: "Which scope?", Options: []string{"Narrow", "Broad"}, RecommendedOption: "Narrow"},
 		{Prompt: "Include tests?", Options: []string{"Yes", "No"}},
 	}}))
+	// A session ends when its run finishes. Its survey stays open.
+	require.NoError(t, db.Model(session).Update("state", models.PlanningSessionStateEnded).Error)
 	migration, err := os.ReadFile("../../db/migrations/20261228220018_copy-open-planning-surveys-to-task-chat.up.sql")
 	require.NoError(t, err)
 	for range 2 {
@@ -640,6 +642,18 @@ func TestReportAgentChecksSavesPlanningScoresOnlyForPlanning(t *testing.T) {
 	})
 	require.ErrorIs(t, err, models.ErrFactoryWorkOrderCheckOwned)
 
+	for _, bad := range []struct{ score, max float64 }{{3, 5}, {2.5, 3}, {0, 3}} {
+		clarity := score(models.PlanningClarityCheckKey, run.ID)
+		clarity.Score, clarity.MaxScore = bad.score, bad.max
+		_, err = order.ReportAgentChecks(db, []models.FactoryWorkOrderCheckParams{
+			clarity,
+			score(models.PlanningComplexityCheckKey, run.ID),
+			score(models.PlanningVerifiabilityCheckKey, run.ID),
+		})
+		require.ErrorIs(t, err, models.ErrFactoryWorkOrderCheckInvalid)
+		require.ErrorContains(t, err, "max_score 3")
+	}
+
 	_, err = order.ReportAgentChecks(db, []models.FactoryWorkOrderCheckParams{
 		score(models.PlanningClarityCheckKey, run.ID),
 		score(models.PlanningComplexityCheckKey, run.ID),
@@ -719,4 +733,90 @@ func TestMoveToStageReactivatesAFinishedTraversal(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&models.FactoryWorkOrderLineDispatch{}).Where("work_order_id = ?", order.ID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+}
+
+func TestPlacementStopsTheColumnAppRunOfTheOldStage(t *testing.T) {
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify step", "verify")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	custom, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Inspect", "inspect")
+	require.NoError(t, custom.SetColumnKey(db, models.CanvasColumnKeyImplement))
+	workspace, workspaceEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify app", "check")
+	require.NoError(t, workspace.SetColumnKey(db, models.CanvasColumnKeyVerify))
+
+	for _, useMove := range []bool{false, true} {
+		order, err := factory.CreateWorkOrder(db, "Leave Implement", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			_, _, err := line.Dispatch(tx, order)
+			return err
+		}))
+		inspect, err := models.CreateCanvasRunInTransaction(db, custom.ID, entry, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		require.NoError(t, order.RecordRefinementRun(db, inspect.ID))
+		other, err := models.CreateCanvasRunInTransaction(db, workspace.ID, workspaceEntry, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		require.NoError(t, order.RecordRefinementRun(db, other.ID))
+
+		preview, err := order.PreviewTaskChatStart(db, second.ID)
+		require.NoError(t, err)
+		assert.Contains(t, preview.SideEffects.CancelsRunIDs, inspect.ID.String())
+		assert.NotContains(t, preview.SideEffects.CancelsRunIDs, other.ID.String())
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if useMove {
+				_, err := order.MoveToStage(tx, preview.OwnerStage, &r.User)
+				return err
+			}
+			_, err := order.PlaceAutomation(tx, second.ID, &r.User)
+			return err
+		}))
+		stopped, err := models.FindUnscopedCanvasRun(db, inspect.ID)
+		require.NoError(t, err)
+		assert.NotEqual(t, models.CanvasRunStateStarted, stopped.State)
+		kept, err := models.FindUnscopedCanvasRun(db, other.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.CanvasRunStateStarted, kept.State)
+	}
+}
+
+func TestPreviewListsThePlanningRunThatAStartStops(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Still planning", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	implement, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: implement.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	backlog, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: models.FactoryAppBacklogTriggerID, Name: "Backlog", Type: models.NodeTypeTrigger,
+		Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 1)),
+	}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, backlog.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, order.RecordRefinementRun(db, run.ID))
+
+	preview, err := order.PreviewTaskChatStart(db, implement.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{run.ID.String()}, preview.SideEffects.CancelsRunIDs)
+	moved, err := order.PreviewTaskChatMove(db, preview.OwnerStage)
+	require.NoError(t, err)
+	assert.Equal(t, []string{run.ID.String()}, moved.SideEffects.CancelsRunIDs)
+
+	require.NoError(t, db.Model(run).Update("state", models.CanvasRunStateFinished).Error)
+	preview, err = order.PreviewTaskChatStart(db, implement.ID)
+	require.NoError(t, err)
+	assert.Empty(t, preview.SideEffects.CancelsRunIDs)
 }

@@ -396,7 +396,7 @@ func TestPlanningSystemPromptKeepsProtocolAtSystemPriority(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	}, string(protocol)+"\n\nTask:\nFix retries.")
 	assert.Contains(t, analysis, "Call mcp__superplane_global__list_members.")
-	assert.Contains(t, analysis, "call mcp__superplane_global__propose_plan")
+	assert.Contains(t, analysis, "call mcp__superplane_global__add_checks")
 	assert.NotContains(t, analysis, "Call list_members.")
 	assert.NotContains(t, analysis, "Fix retries.")
 }

@@ -499,6 +499,9 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	if autoStartErr := factoryactions.MaybeAutoStartPlannedWorkOrder(database.Conn(), runID); autoStartErr != nil {
 		w.logger.WithError(autoStartErr).Warnf("failed to auto-start the planned task for run %s", runID)
 	}
+	if planningErr := factoryactions.ResumePlanningForHeldAnswers(database.Conn(), runID); planningErr != nil {
+		w.logger.WithError(planningErr).Warnf("failed to send the answers to Planning for run %s", runID)
+	}
 	if events, factoryModel, order, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); wakeErr != nil {
 		w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
 	} else {

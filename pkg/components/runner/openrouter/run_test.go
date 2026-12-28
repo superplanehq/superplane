@@ -284,7 +284,7 @@ func TestBuildOpenCodeConfigKeepsProtocolAtInstructionPriority(t *testing.T) {
 	instructions, err := os.ReadFile(protocolPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(instructions), "Call superplane_global_list_members.")
-	assert.Contains(t, string(instructions), "call superplane_global_propose_plan")
+	assert.Contains(t, string(instructions), "call superplane_global_add_checks")
 	assert.NotContains(t, string(instructions), "Call list_members.")
 }
 

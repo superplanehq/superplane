@@ -808,3 +808,68 @@ func TestWakeTaskChatForFinishedRunNotifiesARunningAssistant(t *testing.T) {
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageNotice).Find(&notices).Error)
 	assert.Len(t, notices, 1)
 }
+
+func TestListTaskChatAutomationsRefusesAStepOfAnotherLine(t *testing.T) {
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	own, ownEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: own.ID, Entrypoint: ownEntry}})
+	require.NoError(t, err)
+	other, otherEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Other", "start")
+	_, err = factory.CreateLine(db, "other", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: other.ID, Entrypoint: otherEntry}})
+	require.NoError(t, err)
+	done, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "PR closure", "on-close")
+	require.NoError(t, done.SetColumnKey(db, models.CanvasColumnKeyDone))
+	order, err := factory.CreateWorkOrder(db, "Two lines", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := line.Dispatch(tx, order)
+		return err
+	}))
+
+	views, err := ListTaskChatAutomations(db, factory, order)
+	require.NoError(t, err)
+	assert.True(t, findTaskChatAutomation(t, views, own).CanRun)
+	assert.False(t, findTaskChatAutomation(t, views, other).CanRun)
+	closure := findTaskChatAutomation(t, views, done)
+	assert.False(t, closure.CanRun)
+	assert.Contains(t, closure.Reason, "Move the task to Done")
+}
+
+func TestOperatorStartsFromTheChatWhenNothingStops(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	first, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	second, secondEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Verify", "verify")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: firstEntry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: second.ID, Entrypoint: secondEntry},
+	})
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Operator start", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	operator := support.CreateUser(t, r, r.Organization.ID)
+	require.NoError(t, r.AuthService.AssignRole(operator.ID.String(), models.RoleOrgOperator, r.Organization.ID.String(), models.DomainTypeOrganization))
+	start := func(canvas *models.Canvas, choice string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			chat, err := models.EnsureTaskChat(tx, order)
+			if err != nil {
+				return err
+			}
+			_, err = runTaskChatStart(t.Context(), taskChatDeps(r), tx, factory, order, chat, canvas, taskChatStartInput{Actor: operator.ID}, uuid.Nil, choice)
+			return err
+		})
+	}
+
+	require.NoError(t, start(first, ""))
+	require.ErrorContains(t, start(second, ""), "You cannot do that on this task")
+	require.ErrorContains(t, start(first, "stop_and_start"), "You cannot do that on this task")
+}

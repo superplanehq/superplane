@@ -1009,6 +1009,19 @@ func TestPlannedWorkOrderReadyForAutoStart(t *testing.T) {
 
 	chat, err := EnsureTaskChat(db, order)
 	require.NoError(t, err)
+	correction, err := chat.AppendMessage(db, TaskChatMessageInput{
+		Kind: TaskChatMessageUser, Text: "Refund only card payments.", AuthorUserID: &userID,
+	})
+	require.NoError(t, err)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.False(t, ready, "the run did not read the newer message")
+	run, err := FindUnscopedCanvasRun(db, runID)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(correction).Update("created_at", run.CreatedAt.Add(-time.Minute)).Error)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.True(t, ready, "the run read the earlier message")
 	_, err = chat.AppendMessage(db, TaskChatMessageInput{
 		Kind: TaskChatMessageQuestion, Text: "Which service?", Data: []byte(`{"state":"open"}`),
 	})

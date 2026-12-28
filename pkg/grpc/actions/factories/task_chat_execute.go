@@ -330,7 +330,15 @@ func runTaskChatStart(
 		started.queued = true
 		return started, nil
 	}
-	if err := requireTaskChatPermission(ctx, deps, input.Actor, order.OrganizationID, "canvases", "update"); err != nil {
+	cancels := choice == "stop_and_start"
+	if !cancels {
+		preview, err := order.PreviewTaskChatStart(tx, canvas.ID)
+		if err != nil {
+			return nil, err
+		}
+		cancels = preview != nil && preview.SideEffects.CancelsWork()
+	}
+	if err := authorizeTaskChatChange(ctx, deps, input.Actor, order.OrganizationID, cancels); err != nil {
 		return nil, err
 	}
 	if choice == "stop_and_start" && writerRun != uuid.Nil {
@@ -599,8 +607,22 @@ func chatStartBlock(tx *gorm.DB, order *models.FactoryWorkOrder, canvas *models.
 	if reason := automationRunBlock(tx, canvas); reason != "" {
 		return reason
 	}
+	const moveToDone = "Move the task to Done instead. This automation starts when the task closes."
+	if canvas.ColumnKey != nil && *canvas.ColumnKey == models.CanvasColumnKeyDone {
+		return moveToDone
+	}
 	if inLine {
-		return ""
+		// Another line can own the step. Only the task's own line can start it.
+		preview, err := order.PreviewTaskChatStart(tx, canvas.ID)
+		if err != nil || preview == nil {
+			return "The task cannot move to this automation's stage."
+		}
+		if preview.StageKind == models.FactoryLineStageDone {
+			return moveToDone
+		}
+		if preview.InLine {
+			return ""
+		}
 	}
 	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 	if err != nil {
@@ -620,9 +642,7 @@ func chatStartBlock(tx *gorm.DB, order *models.FactoryWorkOrder, canvas *models.
 	if !allowsTaskChatStart(triggers) {
 		return "This automation does not start from the task chat."
 	}
-	// A Done column automation only moves the task. The chat does not start it.
-	movesToDone := canvas.ColumnKey != nil && *canvas.ColumnKey == models.CanvasColumnKeyDone
-	if !movesToDone && !canvasAcceptsTaskEvent(tx, canvas) {
+	if !canvasAcceptsTaskEvent(tx, canvas) {
 		return "This automation starts from other events, such as GitHub, not from a task."
 	}
 	return ""
@@ -1030,7 +1050,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		if err != nil {
 			return err
 		}
-		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, true); err != nil {
+		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, false); err != nil {
 			return err
 		}
 		fresh, freshErr := taskChatCardEffects(tx, order, &card)

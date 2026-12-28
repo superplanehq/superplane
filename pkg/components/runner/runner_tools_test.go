@@ -32,7 +32,7 @@ func TestFlowTools(t *testing.T) {
 		assert.Equal(t, want, AllowedRunnerTools(flow, ScopesForFlow(flow)), flow)
 	}
 	assert.Equal(t, []string{
-		"list_tasks", "get_task", "list_checks", "list_artifacts", "get_artifact", "list_pull_requests",
+		"list_tasks", "get_task", "list_task_labels", "list_checks", "list_artifacts", "get_artifact", "list_pull_requests",
 		"ask_user", "post_message", "list_automations", "list_runs", "get_run", "start_automation",
 		"stop_run", "move_task", "search_chat_history",
 	}, AllowedRunnerTools(RunnerFlowAssistant, ScopesForFlow(RunnerFlowAssistant)))
