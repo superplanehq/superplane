@@ -65,6 +65,7 @@ type workspaceModelOptions struct {
 	checked           *workspaceModelSource
 	webOnboarding     bool
 	skipSubscriptions bool
+	skipProviderKeys  bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -89,8 +90,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
-	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
-		return nil, err
+	if !options.skipProviderKeys {
+		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
+			return nil, err
+		}
 	}
 	view := sources.view
 	view.BrowserSetupRequired = len(view.Ready) == 0
