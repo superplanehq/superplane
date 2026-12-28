@@ -15,6 +15,8 @@ const (
 	EnvSecretNames         = "SUPERPLANE_SECRET_ENV_NAMES"
 	WorkspaceMCPConfigPath = "workspace_mcp.json"
 	AttachmentManifestPath = "attachments/manifest.json"
+	customLLMBaseURL       = "CUSTOM_LLM_BASE_URL"
+	customLLMAPIType       = "CUSTOM_LLM_API_TYPE"
 )
 
 // Match the credential names covered by the agent activity redactor.
@@ -23,11 +25,25 @@ var credentialEnvName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|passwor
 // IsCustomLLMProviderSetting identifies configuration that the agent needs
 // during refinement and that can still be sensitive in logs.
 func IsCustomLLMProviderSetting(name string) bool {
-	return name == "CUSTOM_LLM_BASE_URL" || name == "CUSTOM_LLM_API_TYPE"
+	return name == customLLMBaseURL || name == customLLMAPIType
 }
 
-// LogSecrets selects resolved credentials by their server-assigned environment names.
+// LogSecrets includes settings that runners mask in logs for privacy.
 func (p TaskPayload) LogSecrets() ([]string, error) {
+	values, err := p.PublicationSecrets()
+	if err != nil {
+		return nil, err
+	}
+	for _, variable := range p.Environment {
+		if variable.Name == customLLMAPIType && variable.Value != "" && !slices.Contains(values, variable.Value) {
+			values = append(values, variable.Value)
+		}
+	}
+	return values, nil
+}
+
+// PublicationSecrets selects credentials and sensitive URLs from the runner payload.
+func (p TaskPayload) PublicationSecrets() ([]string, error) {
 	names := map[string]bool{
 		"BITBUCKET_TOKEN":                      true,
 		"SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN":  true,
@@ -57,8 +73,10 @@ func (p TaskPayload) LogSecrets() ([]string, error) {
 		case "BITBUCKET_TOKEN":
 			bitbucketToken = variable.Value
 		}
+		// A provider base URL can contain credentials. Its API type is only
+		// masked for logs, unless the payload explicitly marks it as a secret.
 		if variable.Name != EnvSecretNames && variable.Value != "" &&
-			(names[variable.Name] || IsCustomLLMProviderSetting(variable.Name) || (len(variable.Value) >= 8 && credentialEnvName.MatchString(variable.Name))) {
+			(names[variable.Name] || variable.Name == customLLMBaseURL || (len(variable.Value) >= 8 && credentialEnvName.MatchString(variable.Name))) {
 			values = append(values, variable.Value)
 		}
 	}

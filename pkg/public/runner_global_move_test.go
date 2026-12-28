@@ -22,7 +22,11 @@ import (
 
 func moveTaskFixture(t *testing.T) (*Server, string, *models.FactoryWorkOrder, *models.FactoryWorkOrderLineDispatch, core.ExecutionContext) {
 	t.Helper()
-	r := support.Setup(t)
+	return moveTaskFixtureWithResources(t, support.Setup(t))
+}
+
+func moveTaskFixtureWithResources(t *testing.T, r *support.ResourceRegistry) (*Server, string, *models.FactoryWorkOrder, *models.FactoryWorkOrderLineDispatch, core.ExecutionContext) {
+	t.Helper()
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	db := database.DB(t.Context())
