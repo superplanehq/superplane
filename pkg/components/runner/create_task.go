@@ -105,6 +105,10 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		if err != nil {
 			return "", fmt.Errorf("marshal reviewer route: %w", err)
 		}
+		payload.Files, err = appendReviewScripts(payload.Files)
+		if err != nil {
+			return "", fmt.Errorf("load review scripts: %w", err)
+		}
 		payload.Files = append(payload.Files,
 			TaskFile{Path: "reviewer.json", Content: string(route), Mode: "0600"},
 			TaskFile{Path: "bin/runner", Content: reviewerCommand, Mode: "0755"},
