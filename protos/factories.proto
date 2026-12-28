@@ -1806,6 +1806,8 @@ message RunFactoryCustomAutomationRequest {
   string factory_id = 1;
   string automation_id = 2;
   string work_order_id = 3;
+  // Retry the linked pull request at its current head. Mutually exclusive with work_order_id.
+  string review_run_id = 4;
 }
 
 message RunFactoryCustomAutomationResponse {
