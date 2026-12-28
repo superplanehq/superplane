@@ -171,7 +171,8 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 	failedBeforeStart := false
 	var pendingFactoryRuns []factoryLinePendingRun
 	var factoryOrderUpdates []factoryWorkOrderUpdate
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
+	db := database.DB(context.Background())
+	err := db.Transaction(func(tx *gorm.DB) error {
 		locked, err := models.LockCanvasRunInTransaction(tx, runID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -211,7 +212,7 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 			failedBeforeStart = true
 			pendingFactoryRuns, factoryOrderUpdates = factoryAdmissionOutcomes(admitted)
 			stateUpdated = true
-			return nil
+			return messages.EnqueueFactoryRunFailure(tx, locked)
 		}
 
 		//
@@ -237,7 +238,7 @@ func (w *RunInitializer) initializeRun(workflowID, runID uuid.UUID, trigger stri
 	}
 
 	if alreadyInitialized || failedBeforeStart {
-		rollUpFactoryUsageBestEffort(logger, database.Conn(), runID)
+		rollUpFactoryUsageBestEffort(logger, db, runID)
 	}
 
 	if stateUpdated {

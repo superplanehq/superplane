@@ -1136,6 +1136,20 @@ CREATE TABLE public.factory_run_assignments (
 
 
 --
+-- Name: factory_run_failure_notifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_run_failure_notifications (
+    run_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    automation_name text NOT NULL,
+    next_attempt_at timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: factory_task_labels; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3619,6 +3633,14 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_run_failure_notifications factory_run_failure_notifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_failure_notifications
+    ADD CONSTRAINT factory_run_failure_notifications_pkey PRIMARY KEY (run_id, work_order_id);
+
+
+--
 -- Name: factory_task_labels factory_task_labels_factory_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5285,6 +5307,20 @@ CREATE UNIQUE INDEX idx_factory_pull_requests_factory_url ON public.factory_pull
 --
 
 CREATE INDEX idx_factory_pull_requests_work_order ON public.factory_pull_requests USING btree (work_order_id, created_at);
+
+
+--
+-- Name: idx_factory_run_failure_notifications_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_factory_run_failure_notifications_due ON public.factory_run_failure_notifications USING btree (next_attempt_at, run_id, work_order_id);
+
+
+--
+-- Name: idx_factory_run_failure_notifications_work_order; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_factory_run_failure_notifications_work_order ON public.factory_run_failure_notifications USING btree (work_order_id);
 
 
 --
@@ -7203,6 +7239,22 @@ ALTER TABLE ONLY public.factory_run_assignments
 
 
 --
+-- Name: factory_run_failure_notifications factory_run_failure_notifications_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_failure_notifications
+    ADD CONSTRAINT factory_run_failure_notifications_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_run_failure_notifications factory_run_failure_notifications_work_order_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_failure_notifications
+    ADD CONSTRAINT factory_run_failure_notifications_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_task_labels factory_task_labels_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8418,7 +8470,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261224185800	f
+20261228173722	f
 \.
 
 
@@ -8463,4 +8515,3 @@ COPY public.data_migrations (version, dirty) FROM stdin;
 --
 
 \unrestrict abcdef123
-
