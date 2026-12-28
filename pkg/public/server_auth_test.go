@@ -34,7 +34,7 @@ func setupTestServer(r *support.ResourceRegistry, t *testing.T) (*Server, *model
 	server, err := NewServer(r.Encryptor, r.Registry, signer, oidcProvider, "", "", "", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	installBillingHTTPTestRoutes(server, r)
@@ -203,7 +203,7 @@ func Test__GetAccount(t *testing.T) {
 		require.Zero(t, readCredit(token)) // The setup account has already claimed its credit.
 		newAccount, err := models.CreateAccount("New owner", uuid.NewString()+"@example.com")
 		require.NoError(t, err)
-		newToken, err := authentication.GenerateAccountToken(server.jwt, newAccount.ID.String(), time.Now(), time.Hour)
+		newToken, err := authentication.GenerateAccountToken(server.jwt, newAccount, time.Now(), time.Hour)
 		require.NoError(t, err)
 		require.Equal(t, billing.SignupCreditCents, readCredit(newToken))
 	})

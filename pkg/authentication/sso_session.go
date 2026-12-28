@@ -90,12 +90,3 @@ func NewestSSOSession(raw string) (SSOSession, bool) {
 	}
 	return newest, true
 }
-
-// AccountSession contains signed account cookie claims.
-type AccountSession struct {
-	AccountID    string
-	ID           string
-	IssuedAt     int64
-	SessionStart time.Time
-	SSO          string
-}

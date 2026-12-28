@@ -21,7 +21,18 @@ const (
 	defaultAccountSessionMaxAge = 7 * 24 * time.Hour
 	sessionStartClaim           = "ses"
 	sessionIDClaim              = "sid"
+	passwordVersionClaim        = "password_version"
 )
+
+// AccountSession contains signed account cookie claims.
+type AccountSession struct {
+	AccountID       string
+	ID              string
+	IssuedAt        int64
+	SessionStart    time.Time
+	SSO             string
+	PasswordVersion string
+}
 
 var (
 	accountSessionTTLOnce    sync.Once
@@ -97,17 +108,21 @@ func IsAccountSessionWithinMaxAge(claims jwtLib.MapClaims) bool {
 const SSOSessionClaim = "sso"
 
 // GenerateAccountToken creates a signed account_token JWT with session tracking.
-// extra claims are copied into the token. Reserved time claims stay owned by the signer.
-func GenerateAccountToken(jwtSigner *jwt.Signer, accountID string, sessionStart time.Time, ttl time.Duration, extra ...map[string]string) (string, error) {
-	claims := map[string]string{
-		"sub":             accountID,
-		sessionStartClaim: fmt.Sprintf("%d", sessionStart.Unix()),
-	}
-	if len(extra) > 0 {
-		for key, value := range extra[0] {
+// Extra claims cannot change the account, session start, or password version.
+func GenerateAccountToken(jwtSigner *jwt.Signer, account *models.Account, sessionStart time.Time, ttl time.Duration, extra ...map[string]string) (string, error) {
+	return generateAccountToken(jwtSigner, account.ID.String(), account.PasswordVersion(), sessionStart, ttl, extra...)
+}
+
+func generateAccountToken(jwtSigner *jwt.Signer, accountID, passwordVersion string, sessionStart time.Time, ttl time.Duration, extra ...map[string]string) (string, error) {
+	claims := make(map[string]string)
+	for _, fields := range extra {
+		for key, value := range fields {
 			claims[key] = value
 		}
 	}
+	claims["sub"] = accountID
+	claims[sessionStartClaim] = strconv.FormatInt(sessionStart.Unix(), 10)
+	claims[passwordVersionClaim] = passwordVersion
 	if claims[sessionIDClaim] == "" {
 		sessionID, err := uuid.NewRandom()
 		if err != nil {
@@ -119,9 +134,10 @@ func GenerateAccountToken(jwtSigner *jwt.Signer, accountID string, sessionStart 
 }
 
 // IssueAccountSession mints a fresh account_token for a new login session.
-func IssueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, accountID string) error {
-	err := issueAccountSession(w, r, jwtSigner, accountID, time.Now())
+func IssueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, account *models.Account) error {
+	err := IssueAccountSessionWithClaims(w, r, jwtSigner, account, time.Now(), nil)
 	if err == nil {
+		accountID := account.ID.String()
 		logging.AddRequestLogFields(r.Context(), log.Fields{
 			"account_id": accountID,
 			"object":     "account",
@@ -132,9 +148,9 @@ func IssueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.
 	return err
 }
 
-func issueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, accountID string, sessionStart time.Time, extra ...map[string]string) error {
+func issueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, accountID, passwordVersion string, sessionStart time.Time, extra map[string]string) error {
 	ttl := AccountSessionTTL()
-	token, err := GenerateAccountToken(jwtSigner, accountID, sessionStart, ttl, extra...)
+	token, err := generateAccountToken(jwtSigner, accountID, passwordVersion, sessionStart, ttl, extra)
 	if err != nil {
 		return err
 	}
@@ -144,51 +160,30 @@ func issueAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.
 }
 
 // IssueAccountSessionWithClaims mints a session and keeps the supplied extra claims.
-func IssueAccountSessionWithClaims(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, accountID string, sessionStart time.Time, extra map[string]string) error {
-	return issueAccountSession(w, r, jwtSigner, accountID, sessionStart, extra)
+func IssueAccountSessionWithClaims(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, account *models.Account, sessionStart time.Time, extra map[string]string) error {
+	return issueAccountSession(w, r, jwtSigner, account.ID.String(), account.PasswordVersion(), sessionStart, extra)
 }
 
 // MaybeRefreshAccountSession extends active sessions using a sliding window.
-// Any authenticated activity reissues the token for another full TTL, except
+// Call only after authenticating the request. This reissues the same session except
 // when the token was just minted or the absolute session max age is reached.
-func MaybeRefreshAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer, account *models.Account) {
-	cookie, err := r.Cookie("account_token")
-	if err != nil {
+func MaybeRefreshAccountSession(w http.ResponseWriter, r *http.Request, jwtSigner *jwt.Signer) {
+	session, err := AccountSessionFromRequest(r, jwtSigner)
+	if err != nil || session.PasswordVersion == "" || session.IssuedAt == 0 {
+		return
+	}
+	if time.Since(time.Unix(session.IssuedAt, 0)) < time.Minute {
 		return
 	}
 
-	claims, err := jwtSigner.ValidateAndGetClaims(cookie.Value)
-	if err != nil {
-		return
+	extra := map[string]string{sessionIDClaim: session.ID}
+	if session.SSO != "" {
+		extra[SSOSessionClaim] = session.SSO
 	}
-
-	if !IsAccountSessionWithinMaxAge(claims) {
-		return
-	}
-
-	iat, ok := claims["iat"].(float64)
-	if !ok {
-		return
-	}
-
-	if time.Since(time.Unix(int64(iat), 0)) < time.Minute {
-		return
-	}
-
-	sessionStart, ok := SessionStartFromClaims(claims)
-	if !ok {
-		return
-	}
-
-	sessionID, _ := claims[sessionIDClaim].(string)
-	extra := map[string]string{sessionIDClaim: sessionID}
-	if sso, ok := claims[SSOSessionClaim].(string); ok && sso != "" {
-		extra[SSOSessionClaim] = sso
-	}
-	_ = issueAccountSession(w, r, jwtSigner, account.ID.String(), sessionStart, extra)
+	_ = issueAccountSession(w, r, jwtSigner, session.AccountID, session.PasswordVersion, session.SessionStart, extra)
 }
 
-// AccountSessionFromRequest reads signed session claims without loading the account.
+// AccountSessionFromRequest reads signed claims without authenticating the account.
 func AccountSessionFromRequest(r *http.Request, jwtSigner *jwt.Signer) (AccountSession, error) {
 	cookie, err := r.Cookie("account_token")
 	if err != nil {
@@ -209,11 +204,18 @@ func AccountSessionFromRequest(r *http.Request, jwtSigner *jwt.Signer) (AccountS
 	sso, _ := claims[SSOSessionClaim].(string)
 	sessionID, _ := claims[sessionIDClaim].(string)
 	sessionStart, _ := SessionStartFromClaims(claims)
+	passwordVersion, _ := claims[passwordVersionClaim].(string)
 	return AccountSession{
-		AccountID:    accountID,
-		ID:           sessionID,
-		IssuedAt:     int64(iat),
-		SessionStart: sessionStart,
-		SSO:          sso,
+		AccountID:       accountID,
+		ID:              sessionID,
+		IssuedAt:        int64(iat),
+		SessionStart:    sessionStart,
+		SSO:             sso,
+		PasswordVersion: passwordVersion,
 	}, nil
+}
+
+// MatchesAccount compares signed browser claims to the persisted credential version.
+func (s AccountSession) MatchesAccount(account *models.Account) bool {
+	return s.AccountID == account.ID.String() && s.PasswordVersion == account.PasswordVersion()
 }

@@ -298,9 +298,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 
 	publicURL, err := url.Parse(uploaded.PublicURL)
 	require.NoError(t, err)
-	account, err := models.FindActiveUserByID(r.Organization.ID.String(), r.User.String())
-	require.NoError(t, err)
-	cookie, err := authentication.GenerateAccountToken(signer, account.AccountID.String(), time.Now(), time.Hour)
+	cookie, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	limited, err := signer.GenerateScopedToken(jwt.ScopedTokenClaims{
 		Subject: r.User.String(), OrgID: r.Organization.ID.String(), Purpose: "artifact-download-test", Scopes: []string{"work_orders:read"},
