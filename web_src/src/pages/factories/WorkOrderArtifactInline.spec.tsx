@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "bun:test";
 
 import { WorkOrderArtifactInline } from "./WorkOrderArtifactInline";
@@ -137,25 +137,71 @@ describe("WorkOrderArtifactInline (link artifacts)", () => {
 });
 
 describe("WorkOrderArtifactInline (file artifacts)", () => {
-  it("renders an uploaded screenshot as a safe link", () => {
+  const screenshotUrl = "https://app.example/api/v1/public/artifacts/capability/checkout.png";
+  const screenshot = {
+    type: "TYPE_FILE",
+    data: { title: "Checkout screen", contentType: "image/png", url: screenshotUrl },
+  };
+
+  it("previews an uploaded screenshot in a dialog and restores focus after dismissal", async () => {
+    render(<WorkOrderArtifactInline artifact={screenshot} />);
+
+    const trigger = screen.getByRole("button", { name: "Checkout screen" });
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Checkout screen" });
+    expect(within(dialog).getByRole("img", { name: "Checkout screen" })).toHaveAttribute("src", screenshotUrl);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("lets users retry a failed image and starts fresh on reopening", () => {
+    render(<WorkOrderArtifactInline artifact={screenshot} />);
+    const trigger = screen.getByRole("button", { name: "Checkout screen" });
+    fireEvent.click(trigger);
+
+    fireEvent.error(screen.getByRole("img", { name: "Checkout screen" }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const retryImage = screen.getByRole("img", { name: "Checkout screen" });
+    expect(retryImage).toHaveAttribute("src", screenshotUrl);
+
+    fireEvent.error(retryImage);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(trigger);
+    expect(screen.getByRole("img", { name: "Checkout screen" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([undefined, "javascript:alert(1)"])("shows an image with URL %s as plain text", (url) => {
+    render(<WorkOrderArtifactInline artifact={{ ...screenshot, data: { ...screenshot.data, url } }} />);
+
+    expect(screen.getByText("Checkout screen")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("keeps a non-image file and an ordinary link to an image as external links", () => {
+    const videoUrl = "https://app.example/demo.webm";
     render(
-      <WorkOrderArtifactInline
-        artifact={{
-          id: "file-1",
-          type: "TYPE_FILE",
-          data: {
-            filename: "checkout.png",
-            contentType: "image/png",
-            title: "Checkout screen",
-            url: "https://app.example/api/v1/public/artifacts/capability/checkout.png",
-          },
-        }}
-      />,
+      <>
+        <WorkOrderArtifactInline
+          artifact={{ type: "TYPE_FILE", data: { filename: "demo.webm", contentType: "video/webm", url: videoUrl } }}
+        />
+        <WorkOrderArtifactInline artifact={{ ...screenshot, type: "TYPE_LINK" }} />
+      </>,
     );
 
-    const link = screen.getByRole("link", { name: /Checkout screen/ });
-    expect(link).toHaveAttribute("href", "https://app.example/api/v1/public/artifacts/capability/checkout.png");
-    expect(link.querySelector("svg")).toBeTruthy();
+    const video = screen.getByRole("link", { name: "demo.webm" });
+    expect(video).toHaveAttribute("href", videoUrl);
+    expect(video).toHaveAttribute("target", "_blank");
+    const imageLink = screen.getByRole("link", { name: "Checkout screen" });
+    expect(imageLink).toHaveAttribute("href", screenshotUrl);
+    expect(imageLink).toHaveAttribute("target", "_blank");
   });
 
   it("renders an unsafe uploaded file URL as plain text", () => {

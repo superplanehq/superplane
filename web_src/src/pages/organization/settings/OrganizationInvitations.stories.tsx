@@ -80,9 +80,3 @@ export const OverCapacity: Story = {
     },
   },
 };
-
-export const MemberLimit: Story = {
-  args: {
-    manager: { canInvite: true, canManageBilling: true, canPurchaseSeats: false, capacity: { state: "memberLimit" } },
-  },
-};

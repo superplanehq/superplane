@@ -11,6 +11,9 @@ import (
 )
 
 func (d *Document) validateSemantics() error {
+	if err := d.validateInputs(); err != nil {
+		return err
+	}
 	d.Fleet = strings.TrimSpace(d.Fleet)
 	if d.Timeout != "" {
 		seconds, err := ParseDuration(d.Timeout)
@@ -61,7 +64,11 @@ func (d *Document) validateSemantics() error {
 			webhooks[id.String()] = true
 			continue
 		}
-		if trigger.Config != nil {
+		if trigger.Uses == GitHubPullRequest {
+			trigger.Config.Repository = strings.TrimSpace(trigger.Config.Repository)
+			continue
+		}
+		if trigger.Uses == Scheduled && trigger.Config != nil {
 			cron := strings.TrimSpace(trigger.Config.Cron)
 			offset := trigger.Config.Timezone
 			if offset == "" {
@@ -84,6 +91,7 @@ func (d *Document) validateSemantics() error {
 func (d *Document) rejectReplacedFields() error {
 	replacements := map[string]string{
 		"timeout_seconds": "timeout", "execution_timeout_seconds": "timeout", "runs_on_task": "triggers[].run_context",
+		"enable_reviewer":     "agent.enable_reviewer",
 		"skip_setup_commands": "agent.skip_setup_commands", "skip_repository_checkout": "agent.skip_repository_checkout",
 	}
 	for index := 0; index < len(d.root.Content)-1; index += 2 {

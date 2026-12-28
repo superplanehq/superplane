@@ -1,9 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import type { ReactNode } from "react";
-
-mock.module("@/hooks/useStageRunDesign", () => ({ useStageRunDesign: () => false }));
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrderCheck } from "@/api-client";
 
@@ -80,7 +78,7 @@ describe("ConsoleSummaryPanel empty assessments", () => {
       ],
     });
     expect(screen.getByText(/Assessment failed/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Merge confidence" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Merge confidence" })).toBeDisabled();
   });
   for (const scenario of ["stale revision", "newer assessment", "unrelated automation"]) {
     it(`does not show an empty failure for ${scenario}`, () => {

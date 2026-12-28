@@ -2,6 +2,7 @@ import type { OrganizationsBillingPlanOption } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { onboardingBillingError } from "./onboardingBilling";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
+import { billingPaymentBlocked } from "../../lib/billingPlans";
 
 export type OnboardingCardStep = {
   /** The billing and permission lookups have answers. */
@@ -10,49 +11,52 @@ export type OnboardingCardStep = {
   failed: boolean;
   /** Billing is enabled and the user can manage the plan. */
   available: boolean;
-  /** The user must select a starter plan during workspace setup. */
+  /** The user must complete billing during workspace setup. */
   required: boolean;
   /** An organization admin must finish billing before workspace setup. */
   requiresAdmin: boolean;
-  plans: OrganizationsBillingPlanOption[];
+  subscriptionNeedsRecovery: boolean;
+  payAsYouGo?: OrganizationsBillingPlanOption;
   planActive: boolean;
   activePlanKey?: string;
   hasPaymentMethod: boolean;
-  occupiedSeats?: number;
   welcomeCreditCents?: number;
+  remainingCreditCents?: number;
+  creditPurchaseAllowed?: boolean;
   refetch: () => Promise<unknown>;
 };
 
 /**
- * The card step follows the backlog step. The organization saves a card and
- * starts on Pay-as-you-go or Starter. An
- * organization that already has a paid plan, for example from an earlier
- * workspace, does not see the step.
+ * New organizations start on Pay-as-you-go. Organizations with an active
+ * plan and a saved card can skip payment setup.
  */
-export function useOnboardingCardStep(organizationId: string): OnboardingCardStep {
+export function useOnboardingCardStep(organizationId: string): OnboardingCardStep & { billingConfigured: boolean } {
   const billing = useOrganizationBilling(organizationId);
   const { data: currentBilling = {} } = billing;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
-  const plans = ["pay_as_you_go", "starter"].flatMap((key) => {
-    const plan = currentBilling.availablePlans?.find((candidate) => candidate.key === key && !candidate.perSeat);
-    return plan ? [plan] : [];
-  });
+  const payAsYouGo = currentBilling.availablePlans?.find(
+    (plan) => plan.key === "pay_as_you_go" && !plan.perSeat && !plan.subscriptionRequired,
+  );
   const canManageBilling = !permissionsLoading && canAct("org", "update");
-  const available = Boolean(currentBilling.billingEnabled) && canManageBilling;
+  const billingConfigured = currentBilling.billingEnabled === true;
+  const available = billingConfigured && canManageBilling;
   const planActive = currentBilling.planCategory === "paid";
-  const billingRequired = Boolean(onboardingBillingError(billing.data));
+  const billingRequired = billing.isSuccess && Boolean(onboardingBillingError(billing.data));
   return {
     ready: billing.isSuccess && !permissionsLoading,
     failed: billing.isError && !billing.isFetching,
+    billingConfigured,
     available,
     required: available && billingRequired,
     requiresAdmin: !permissionsLoading && billingRequired && !canManageBilling,
-    plans,
+    subscriptionNeedsRecovery: billingPaymentBlocked(currentBilling.polarSubscriptionStatus),
+    payAsYouGo,
     planActive,
     activePlanKey: currentBilling.catalogKey,
     hasPaymentMethod: Boolean(currentBilling.hasPaymentMethod),
-    occupiedSeats: currentBilling.occupiedSeats,
     welcomeCreditCents: Number(currentBilling.welcomeRemainingCents ?? 0),
+    remainingCreditCents: Number(currentBilling.remainingCreditCents ?? 0),
+    creditPurchaseAllowed: currentBilling.creditPurchaseAllowed === true,
     refetch: billing.refetch,
   };
 }

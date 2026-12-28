@@ -22,13 +22,13 @@ export function FleetConfigurationFields({
       { key: "cpuMillicores", label: "CPU millicores", placeholder: "1000" },
       { key: "memoryMb", label: "Memory MB", placeholder: "1024" },
       { key: "diskGb", label: "Disk GB", placeholder: "20" },
-      { key: "capabilities", label: "Capabilities (comma-separated)", placeholder: "docker, gpu" },
     ],
   } as const;
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       {fields[section].map(({ key, label, placeholder }) => {
         const numeric = key === "cpuMillicores" || key === "memoryMb" || key === "diskGb";
+        const descriptionId = key === "fleetId" ? "fleet-id-description" : undefined;
         return (
           <div key={key} className={section === "identity" || section === "version" ? "sm:col-span-2" : ""}>
             <Label htmlFor={`fleet-${key}`} className="mb-1.5 block text-[12px]">
@@ -36,9 +36,10 @@ export function FleetConfigurationFields({
             </Label>
             <Input
               id={`fleet-${key}`}
+              aria-describedby={descriptionId}
               value={draft[key]}
               disabled={disabled}
-              required={key !== "capabilities"}
+              required
               type={numeric ? "number" : "text"}
               min={numeric ? 1 : undefined}
               step={numeric ? 1 : undefined}
@@ -46,6 +47,12 @@ export function FleetConfigurationFields({
               className="text-[13px]"
               onChange={(event) => onChange({ ...draft, [key]: event.target.value })}
             />
+            {descriptionId && (
+              <p id={descriptionId} className="mt-1.5 text-muted-foreground">
+                Prefixes like e1- and g2- are reserved for installation fleets. These prefixes start with one letter
+                (A–Z), one or more digits, and a dash.
+              </p>
+            )}
           </div>
         );
       })}

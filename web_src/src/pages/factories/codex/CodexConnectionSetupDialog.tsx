@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import type { useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
 import { getApiErrorMessage } from "@/lib/errors";
-import { factorySettingsSectionPath } from "../lib/factoryPagePaths";
+import { factorySettingsSectionPath, organizationSettingsSectionPath } from "../lib/factoryPagePaths";
 import { CodexDeviceSignIn } from "./CodexDeviceSignIn";
 import { useCodexConnectionSetup } from "./useCodexConnectionSetup";
 import { codexModelLoadError, codexModelLoadRetryable, codexNeedsHostedCredit } from "./codexConnectionCopy";
@@ -81,7 +81,9 @@ function CodexConnectionNotices({ codex, billingHref }: { codex: CodexConnection
 
 export function CodexConnectionSetupContent({ setup }: { setup: ReturnType<typeof useCodexConnectionSetup> }) {
   const { codex } = setup;
-  const billingHref = factorySettingsSectionPath(setup.organizationId, setup.factoryId, "organization", "billing");
+  const billingHref = setup.factoryId
+    ? factorySettingsSectionPath(setup.organizationId, setup.factoryId, "organization", "billing")
+    : organizationSettingsSectionPath(setup.organizationId, "billing");
   return (
     <>
       <CodexConnectionNotices codex={codex} billingHref={billingHref} />

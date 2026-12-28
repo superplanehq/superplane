@@ -5,7 +5,8 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryHomePath, factoryOverviewPath, factorySetupPath, firstFactoryLineId } from "../../lib/factoryPagePaths";
 import { holdSetupAfterThisVisitCompletes } from "./onboardingGateState";
-import { isFactoryOnboardingComplete } from "./onboardingStatus";
+import { needsFactoryWebOnboarding } from "./onboardingStatus";
+import { WorkspaceFirstApply } from "./WorkspaceFirstApply";
 import { useOnboardingStorybook } from "./useOnboardingStorybook";
 
 function isWorkspaceSetupRoute(pathname: string) {
@@ -62,7 +63,7 @@ export function OnboardingGate({ children }: { children?: ReactNode }) {
 
   const storybookPending = onboarding?.pending;
   const isSetupRoute = isWorkspaceSetupRoute(location.pathname);
-  const isIncomplete = onboarding ? storybookPending?.workspaceId === factoryId : !isFactoryOnboardingComplete(factory);
+  const isIncomplete = onboarding ? storybookPending?.workspaceId === factoryId : needsFactoryWebOnboarding(factory);
   // `complete: true` writes completedAt into the factory cache before
   // FirstRunSetup stores the analysis destination. Hold this visit on setup
   // so that write cannot unmount the analysis screen. A later open of setup
@@ -78,6 +79,10 @@ export function OnboardingGate({ children }: { children?: ReactNode }) {
       startedIncompleteFactoryId.current = null;
     }
   }, [factoryId, isIncomplete, isSetupRoute]);
+
+  if (factory?.awaitingFirstApply) {
+    return <WorkspaceFirstApply factory={factory} />;
+  }
 
   if (!isIncomplete) {
     if (holdSetupAfterThisVisitCompletes(startedIncompleteFactoryId.current === factoryId, isSetupRoute)) {

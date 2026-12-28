@@ -2,6 +2,7 @@ apiVersion: v2
 kind: Automation
 name: Deploy to Preview
 icon: rocket
+fleet: e1-large-amd64
 agent:
   skip_repository_checkout: true
   skip_setup_commands: true

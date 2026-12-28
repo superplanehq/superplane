@@ -47,7 +47,9 @@ import { BillingProductSettingsRoute } from "@/pages/factories/pages/settings/Bi
 import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/LegacyAgentResourcesRedirect";
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
+import { CursorAccountRoute } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
@@ -87,6 +89,12 @@ export const factorySettingsSectionRoutes = [
     path="account/codex-usage"
     element={<FactorySettingsAccountCodexUsagePage />}
   />,
+  <Route
+    key="factory-settings-account-claude-code"
+    path="account/claude-code"
+    element={<FactorySettingsAccountClaudePage />}
+  />,
+  <Route key="factory-settings-account-cursor" path="account/cursor" element={<CursorAccountRoute />} />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"

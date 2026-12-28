@@ -355,7 +355,7 @@ func TestCodexExecArgsStartsOnlyTheGlobalMCPWithARunnerToken(t *testing.T) {
 
 			assert.Contains(t, args, `mcp_servers.superplane_global.command="node"`)
 			assert.Contains(t, args, `mcp_servers.superplane_global.args=["/task/superplane_mcp/server.js"]`)
-			assert.Subset(t, globalMCPEnvVars(t, args), []string{"SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN", "SUPERPLANE_TASK_DIR", "SUPERPLANE_ANALYSIS_SPEC_FILE"})
+			assert.Subset(t, globalMCPEnvVars(t, args), []string{"SUPERPLANE_BASE_URL", "SUPERPLANE_RUNNER_TOKEN", "SUPERPLANE_TASK_DIR"})
 			for _, tool := range []string{
 				"list_members", "assign_task_owner", "add_checks", "get_artifact", "add_artifact", "propose_plan", "report_merge_check",
 			} {
@@ -429,7 +429,8 @@ func TestCodexExecArgsBypassesSandboxForAnalysis(t *testing.T) {
 			assert.Contains(t, joined, "developer_instructions")
 			assert.Contains(t, joined, "Do not edit or write repository files.")
 			assert.Contains(t, args, `mcp_servers.docs.url="https://mcp.example.com/mcp"`)
-			assert.NotContains(t, joined, "superplane_global")
+			assert.Contains(t, joined, "Use the `superplane_global` MCP server")
+			assert.NotContains(t, joined, "mcp_servers.superplane_global.")
 			assert.NotContains(t, joined, "run-token-secret")
 			assert.NotContains(t, joined, "approval_mode=")
 			assert.NotContains(t, joined, "default_tools_approval_mode")
@@ -837,7 +838,7 @@ func TestCodexRunRedactsSubscriptionCredentialsAcrossRotation(t *testing.T) {
 				messagePath := filepath.Join(taskDir, "agent-message")
 				require.NoError(t, os.WriteFile(prompt, []byte("Inspect the credentials without publishing them."), 0o600))
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
-				for _, file := range []string{"codex_subscription.js", "../activity_stream.js"} {
+				for _, file := range []string{"codex_subscription.js", "../activity_stream.js", "../runner_credentials.js"} {
 					content, err := os.ReadFile(file)
 					require.NoError(t, err)
 					require.NoError(t, os.WriteFile(filepath.Join(taskDir, filepath.Base(file)), content, 0o600))
@@ -1095,7 +1096,6 @@ func TestCodexExecArgsUsesDeveloperInstructionsForAnalysis(t *testing.T) {
 	assert.NotContains(t, joined, "Call propose_clarity")
 	assert.NotContains(t, joined, "Call propose_confidence")
 	assert.NotContains(t, joined, "propose_update")
-	assert.Contains(t, joined, "Use only the analysis tools")
 }
 
 func TestCodexExecArgsKeepsProtocolAtDeveloperPriority(t *testing.T) {

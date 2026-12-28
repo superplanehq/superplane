@@ -133,6 +133,7 @@ describe("selectableLLMModelsFromResponse", () => {
           model: { id: "claude-sonnet-4-6", name: "claude-sonnet-4-6" },
           key: "hosted::anthropic::claude-sonnet-4-6",
           label: "anthropic/claude-sonnet-4-6",
+          portableId: "claude-sonnet-4-6",
         },
         {
           source: { id: "byok", name: "Your keys" },
@@ -146,6 +147,7 @@ describe("selectableLLMModelsFromResponse", () => {
       ["hosted"],
     );
     expect(listed.map((item) => item.key)).toEqual(["hosted::anthropic::claude-sonnet-4-6"]);
+    expect(listed[0]?.portableId).toBe("claude-sonnet-4-6");
   });
 });
 

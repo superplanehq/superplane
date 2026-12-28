@@ -90,7 +90,6 @@ describe("Implement run history data", () => {
   it("lists the source event before a step recorded at the same time in the stage runs design", () => {
     const createdAt = new Date().toISOString();
     const run = { id: "run", createdAt, rootEvent: { id: "event" }, executions: [{ id: "step", createdAt }] };
-    expect(toRunActivities(run, [], [], true).map((activity) => activity.id)).toEqual(["event:event", "step"]);
-    expect(toRunActivities(run, [], []).map((activity) => activity.id)).toEqual(["step", "event:event"]);
+    expect(toRunActivities(run, [], []).map((activity) => activity.id)).toEqual(["event:event", "step"]);
   });
 });

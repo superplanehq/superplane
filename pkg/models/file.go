@@ -336,8 +336,10 @@ func ListFilesByIDs(tx *gorm.DB, ids []uuid.UUID) ([]File, error) {
 	return files, err
 }
 
+// RestoreFileRefs replaces historical links with stored-file references after
+// checking file scope, even if the original download URLs have expired.
 func RestoreFileRefs(tx *gorm.DB, organizationID, factoryID, workOrderID uuid.UUID, markdown string) (string, error) {
-	urls := blob.SignedFileURLs(markdown)
+	urls := blob.MarkdownFileURLCandidates(markdown)
 	if len(urls) == 0 {
 		return markdown, nil
 	}
@@ -345,7 +347,7 @@ func RestoreFileRefs(tx *gorm.DB, organizationID, factoryID, workOrderID uuid.UU
 	ids := make([]uuid.UUID, 0, len(urls))
 	seen := map[uuid.UUID]struct{}{}
 	for _, raw := range urls {
-		id, ok := blob.FileIDFromSignedURL(raw)
+		id, ok := blob.FileIDFromMarkdownURLCandidate(raw)
 		if !ok {
 			continue
 		}
@@ -367,7 +369,7 @@ func RestoreFileRefs(tx *gorm.DB, organizationID, factoryID, workOrderID uuid.UU
 		}
 	}
 
-	return blob.RewriteSignedFileURLs(markdown, func(id uuid.UUID) (string, bool) {
+	return blob.RewriteMarkdownFileURLCandidates(markdown, func(id uuid.UUID) (string, bool) {
 		if _, ok := allowed[id]; !ok {
 			return "", false
 		}

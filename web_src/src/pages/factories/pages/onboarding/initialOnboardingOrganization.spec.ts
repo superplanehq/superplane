@@ -95,6 +95,19 @@ describe("completeInitialOrganizationIdentity", () => {
     expect(update).toHaveBeenCalledWith({ name: "Acme Org", slug: "acme-org" });
   });
 
+  it("keeps an edited organization when a CLI draft transfers to web setup", async () => {
+    const update = vi.fn();
+    await expect(
+      completeInitialOrganizationIdentity({
+        factory: factoryWithOnboarding({ initial: true, preserveOrganizationIdentity: true }),
+        owner: "Acme Org",
+        currentSlug: "edited-organization",
+        update,
+      }),
+    ).resolves.toBe("edited-organization");
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it("keeps the current slug when the workspace is not initial onboarding", async () => {
     const update = vi.fn();
 

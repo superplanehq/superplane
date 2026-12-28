@@ -1,8 +1,10 @@
 import { useBrokenIntegrationsBanner } from "../lib/useBrokenIntegrationsBanner";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
 import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
 import { FactoryConfigurationSyncError } from "../components/FactoryConfigurationSyncError";
@@ -13,6 +15,7 @@ import { Navigate, Outlet, useLocation, useParams } from "react-router";
 import { CreateWorkOrderDialog } from "../CreateWorkOrderDialog";
 import { FactoriesLayoutError, FactoriesLayoutLoading } from "../layout/FactoriesLayout";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
+import { isMetricsPath } from "../layout/factoriesRail";
 import { useCreateWorkOrderDialogState } from "../layout/useCreateWorkOrderDialogState";
 import {
   factoryRouteNeedsCanonicalRedirect,
@@ -99,6 +102,9 @@ function MobileFactoryShell({
 }) {
   useFactoriesThemeClass();
   const { pathname } = useLocation();
+  const { has } = useExperimentalFeature(organizationId);
+  const showWorkspaceSwitcher =
+    pathname.endsWith("/velocity") || (isMetricsPath(pathname) && has(FEATURE_FACTORY_METRICS));
   const { account } = useAccount();
   const { canAct } = usePermissions();
   const { data: describedFactory, error: factoryError } = useFactory(organizationId, factoryId);
@@ -149,9 +155,9 @@ function MobileFactoryShell({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <PinnedPhoneShell testId="mobile-factories-layout">
-          {pathname.endsWith("/velocity") ? (
+          {showWorkspaceSwitcher ? (
             <header className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center border-b border-border px-4 pt-[env(safe-area-inset-top)]">
               <MobileWorkspaceSwitcher />
             </header>
@@ -175,7 +181,7 @@ function MobileFactoryShell({
             onCreated={completeCreateWorkOrder}
           />
         ) : null}
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }

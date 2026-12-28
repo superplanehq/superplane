@@ -56,6 +56,7 @@ type intakeSettings struct {
 
 	Paused            bool
 	DefaultOwnerID    string
+	TaskLabels        any // Raw Create Task configuration. A nil value keeps the template default.
 	ConfidencePct     int
 	Labels            []string
 	LabelFilterMode   string
@@ -571,8 +572,11 @@ func intakeSettingsFromGraph(source string, graph intakeGraph, spec models.LiveC
 	}
 	settings.ConfidencePct = graph.ConfidencePct
 	create := findIntakeNode(spec.Nodes, graph.CreateNodeID)
-	if intakeSourceSupportsDefaultOwner(source) && create != nil {
-		settings.DefaultOwnerID, _ = create.Configuration["defaultOwnerId"].(string)
+	if create != nil {
+		settings.TaskLabels = create.Configuration["labels"]
+		if intakeSourceSupportsDefaultOwner(source) {
+			settings.DefaultOwnerID, _ = create.Configuration["defaultOwnerId"].(string)
+		}
 	}
 	trigger := findIntakeNode(spec.Nodes, graph.TriggerNodeID)
 	if trigger != nil {

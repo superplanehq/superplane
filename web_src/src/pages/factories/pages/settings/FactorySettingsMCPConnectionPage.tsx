@@ -68,8 +68,6 @@ function MCPConnectionContent({
   const needsOAuth = connectionNeedsOAuthAction(resource);
   const reconnect =
     resource.oauthStatus === "OAUTH_STATUS_NEEDS_RECONNECT" || resource.oauthStatus === "OAUTH_STATUS_VENDOR_REJECTED";
-  const connected = connectionIsEstablished(resource);
-  const statusLabel = connectionStatusLabel(resource);
   const url = resource.url?.trim() ?? "";
 
   return (
@@ -77,19 +75,7 @@ function MCPConnectionContent({
       <FactorySettingsPageFrame
         {...backProps}
         title={page.displayName}
-        subtitle={
-          <span className="text-[12px] text-muted-foreground">
-            <span
-              className={cn(
-                connected && "text-emerald-600 dark:text-emerald-500",
-                reconnect && "text-amber-600 dark:text-amber-500",
-              )}
-            >
-              {statusLabel}
-            </span>
-            {url ? <> · {url}</> : null}
-          </span>
-        }
+        subtitle={<MCPConnectionSubtitle resource={resource} url={url} />}
         actions={
           <div className="flex items-center gap-3">
             <span className="text-[12px] text-muted-foreground">Enabled</span>
@@ -180,6 +166,33 @@ function MCPConnectionContent({
         onConfirm={page.confirmDelete}
       />
     </>
+  );
+}
+
+function MCPConnectionSubtitle({
+  resource,
+  url,
+}: {
+  resource: NonNullable<ReturnType<typeof useMCPConnectionPage>["resource"]>;
+  url: string;
+}) {
+  const connected = connectionIsEstablished(resource);
+  const reconnect =
+    resource.oauthStatus === "OAUTH_STATUS_NEEDS_RECONNECT" || resource.oauthStatus === "OAUTH_STATUS_VENDOR_REJECTED";
+  const statusLabel = connectionStatusLabel(resource);
+
+  return (
+    <span className="text-[12px] text-muted-foreground">
+      <span
+        className={cn(
+          connected && "text-emerald-600 dark:text-emerald-500",
+          reconnect && "text-amber-600 dark:text-amber-500",
+        )}
+      >
+        {statusLabel}
+      </span>
+      {url ? <> · {url}</> : null}
+    </span>
   );
 }
 

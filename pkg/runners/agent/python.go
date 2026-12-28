@@ -100,18 +100,26 @@ func runPythonHost(
 		return 1, truncateString(combinedOut.String(), max), fmt.Errorf("python3 not available on this runner: %w", err)
 	}
 
-	scriptDir := filepath.Join(workDir, ".superplane", task.ID)
+	scriptDir, err := hostScriptDir(ctx, workDir, task.ID)
+	if err != nil {
+		return 1, "", err
+	}
+	defer os.RemoveAll(scriptDir)
 	programPath, err := writePythonProgram(scriptDir, task.Script, task.MessageChain)
 	if err != nil {
 		return 1, truncateString(combinedOut.String(), max), err
 	}
-	defer os.RemoveAll(scriptDir)
 
 	cmd := exec.CommandContext(ctx, python, programPath) // #nosec G204 -- the runner intentionally executes the selected Python interpreter and generated program.
 	cmd.Dir = workDir
 	prepareTaskProcessGroup(cmd)
 	defer killTaskProcessGroup(cmd)
 	applyCmdEnv(cmd, env, resultHostPath)
+	cleanup, err := hostCommand(ctx, cmd, scriptDir)
+	if err != nil {
+		return 1, "", err
+	}
+	defer cleanup()
 
 	var buf bytes.Buffer
 	if live != nil {

@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
-	actionpb "github.com/superplanehq/superplane/pkg/protos/actions"
 	pbAuth "github.com/superplanehq/superplane/pkg/protos/authorization"
 	componentpb "github.com/superplanehq/superplane/pkg/protos/components"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
@@ -1147,38 +1146,6 @@ func SerializeWidgets(in []core.Widget) []*widgetpb.Widget {
 			Icon:          widget.Icon(),
 			Color:         widget.Color(),
 			Configuration: configuration,
-		}
-	}
-	return out
-}
-
-func SerializeActions(in []core.Action) []*actionpb.Action {
-	out := make([]*actionpb.Action, len(in))
-	for i, action := range in {
-		outputChannels := action.OutputChannels(nil)
-		channels := make([]*actionpb.OutputChannel, len(outputChannels))
-		for j, channel := range outputChannels {
-			channels[j] = &actionpb.OutputChannel{
-				Name: channel.Name,
-			}
-		}
-
-		configFields := action.Configuration()
-		configuration := make([]*configpb.Field, len(configFields))
-		for j, field := range configFields {
-			configuration[j] = ConfigurationFieldToProto(field)
-		}
-		exampleOutput, _ := structpb.NewStruct(action.ExampleOutput())
-
-		out[i] = &actionpb.Action{
-			Name:           action.Name(),
-			Label:          action.Label(),
-			Description:    action.Description(),
-			Icon:           action.Icon(),
-			Color:          action.Color(),
-			OutputChannels: channels,
-			Configuration:  configuration,
-			ExampleOutput:  exampleOutput,
 		}
 	}
 	return out

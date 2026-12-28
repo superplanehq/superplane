@@ -39,7 +39,7 @@ export function ScheduledIntakeSetupDialog({ organizationId, factoryId, onClose,
   const schedule = useScheduledIntakeSchedule(organizationId, factoryId, enabled);
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [error, setError] = useState<string>();
-  const valid = Boolean(name.trim() && prompt.trim() && schedule.ready && (!owner.required || owner.value));
+  const valid = Boolean(name.trim() && prompt.trim() && schedule.ready && !owner.ownerMissing);
   if (!enabled) return null;
 
   const submit = async () => {

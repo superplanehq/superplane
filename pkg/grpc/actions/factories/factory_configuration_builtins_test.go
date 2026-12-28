@@ -49,9 +49,86 @@ func TestFactoryConfigurationRejectsInvalidBuiltInModelWithoutWrites(t *testing.
 	require.Equal(t, before, configurationResourceCounts(t))
 }
 
+func TestFactoryConfigurationPortableModelRoundTrip(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+		Provider: models.UsageProviderOpenRouter, Enabled: true,
+		APIKey: []byte("test-key"), ManagementKey: []byte("test-key"),
+		AllowedModels: datatypes.JSONSlice[string]{"openai/gpt-6.2-sol", "anthropic/claude-opus-5.5"},
+	})
+	require.NoError(t, err)
+	for _, selection := range []struct{ requested, portable string }{
+		{"hosted::openrouter::openai/gpt-6.2-sol", "gpt-6.2-sol"},
+		{"openrouter::openai/gpt-6.2-sol", "gpt-6.2-sol"},
+		{"gpt-6.2-sol", "gpt-6.2-sol"},
+		{"hosted::openrouter::anthropic/claude-opus-5.5", "claude-opus-5-5"},
+		{"openrouter::anthropic/claude-opus-5.5", "claude-opus-5-5"},
+		{"claude-opus-5-5", "claude-opus-5-5"},
+	} {
+		bundle := f.export(t)
+		configurationUpdateCatalogAutomation(t, bundle, "implement", func(automation *factoryConfigurationAutomation) {
+			agent := automation.With["agent"].(map[string]any)
+			agent["model"] = selection.requested
+		})
+		plan := f.plan(t, bundle)
+		require.Empty(t, plan.Diagnostics)
+		_, err := f.apply(bundle, plan.BaseStateToken)
+		require.NoError(t, err)
+		agent := findIntakeNode(resetTestLiveVersion(t, f.canvas).Nodes, implementationAgentNodeID)
+		require.Equal(t, selection.portable, agent.Configuration[models.AutomationRequestedModelKey])
+		exported := f.export(t)
+		require.Contains(t, exported.Files[0].Content, "model: "+selection.portable)
+		require.NotContains(t, exported.Files[0].Content, "hosted::")
+		repeated := f.plan(t, bundle)
+		require.Empty(t, repeated.Diagnostics)
+		require.Empty(t, repeated.Changes)
+		applied, err := f.apply(bundle, repeated.BaseStateToken)
+		require.NoError(t, err)
+		require.False(t, applied.Changed)
+	}
+	require.NoError(t, resetTestOrganization(t, f.r))
+	agent := findIntakeNode(resetTestLiveVersion(t, f.canvas).Nodes, implementationAgentNodeID)
+	require.Equal(t, "claude-opus-5-5", agent.Configuration[models.AutomationRequestedModelKey])
+	require.Contains(t, f.export(t).Files[0].Content, "model: claude-opus-5-5")
+}
+
+func TestFactoryConfigurationExplicitModelDoesNotRequireHostedDefault(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	_, err := models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
+	require.NoError(t, err)
+	bundle := f.export(t)
+	var manifest factoryConfigurationManifest
+	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+	for _, stage := range manifest.Stages {
+		for _, automation := range stage.Automations {
+			if agent, ok := automation.With["agent"].(map[string]any); ok {
+				agent["model"] = "sonnet"
+			}
+		}
+	}
+	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
+		ID: "portable-confidence", Name: "Portable confidence", Uses: "@superplane/merge-confidence",
+		With: map[string]any{"agent": map[string]any{"model": "sonnet"}},
+	})
+	content, err := goyaml.Marshal(manifest)
+	require.NoError(t, err)
+	bundle.Files[0].Content = string(content)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasByName(db, f.factory.OrganizationID, &f.factory.ID, "Portable confidence")
+	require.NoError(t, err)
+	agent := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, "assess-risk")
+	require.Equal(t, "sonnet", agent.Configuration[models.AutomationRequestedModelKey])
+}
+
 func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
-	for _, provider := range []string{models.UsageProviderOpenRouter, models.UsageProviderCustom, models.UsageProviderAnthropic} {
-		t.Run(provider, func(t *testing.T) {
+	for _, scenario := range []struct{ name, provider string }{{"openrouter", models.UsageProviderOpenRouter}, {"custom", models.UsageProviderCustom}, {"hosted", models.UsageProviderOpenRouter}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			provider := scenario.provider
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
 			support.CompleteFactoryOnboarding(t, factory)
@@ -61,18 +138,18 @@ func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
 			var credentials map[string]any
 			agentIntegrationID := ""
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
-			if provider == models.UsageProviderAnthropic {
+			if scenario.name == "hosted" {
 				funding = models.UsageFundingSourceHosted
 				component = models.SuperPlaneRunnerComponent
 				modelKey = func(model string) string {
 					if model == "" {
 						return ""
 					}
-					return "hosted::anthropic::" + model
+					return "hosted::openrouter::" + model
 				}
 				upsertHostedOnboardingProvider(t, db)
 				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-					Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"),
+					Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-provisioning-key"),
 					AllowedModels: datatypes.JSONSlice[string]{"sonnet", "allowed-model", "other-model"},
 				})
 				require.NoError(t, err)
@@ -213,7 +290,8 @@ func TestFactoryConfigurationBuiltInSettingsSurviveReset(t *testing.T) {
 	require.NotNil(t, agent)
 	for field, expected := range map[string]any{
 		"additionalInstructions": "", "model": "", "thinkingLevel": "low", "executionTimeoutSeconds": float64(7200),
-		"skipSetupCommands": false, "skipRepositoryCheckout": true, "machineType": "team-builds",
+		models.AutomationRequestedModelKey: "",
+		"skipSetupCommands":                false, "skipRepositoryCheckout": true, "machineType": "team-builds",
 	} {
 		require.Equal(t, expected, agent.Configuration[field], field)
 		findIntakeNode(before.Nodes, "assess-risk").Configuration[field] = expected
@@ -357,7 +435,7 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 	const name = "Handle pull request feedback"
 	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
 		ID: "handle-feedback", Name: name, Uses: "@superplane/pr-discussion",
-		With: map[string]any{"agent": map[string]any{
+		With: map[string]any{"pr_feedback": map[string]any{"publish_check": true}, "agent": map[string]any{
 			"additional_instructions": "Keep each response focused.", "timeout": "2h", "thinking_level": "high",
 			"fleet": "discussion-runners", "max_simultaneous_runs": 4,
 		}},
@@ -387,9 +465,17 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 		require.NotEmpty(t, node.Concurrency.Key)
 	}
 	require.Equal(t, 3, branches)
-	plan = f.plan(t, f.export(t))
+	bundle = f.export(t)
+	require.Contains(t, bundle.Files[0].Content, "publish_check: true")
+	plan = f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
+	configurationUpdateCatalogAutomation(t, bundle, "handle-feedback", func(automation *factoryConfigurationAutomation) {
+		automation.With["pr_feedback"] = map[string]any{"publish_check": false}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	live = resetTestLiveVersion(t, canvas)
+	require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
 	// Each discussion flow can use a different connection in the developer canvas.
 	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureOrganizationBYOK))
 	const model = "claude-sonnet-4-6"
@@ -413,7 +499,7 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 		agent := automation.With["agent"].(map[string]any)
 		delete(agent, "fleet")
 		delete(agent, "max_simultaneous_runs")
-		automation.With["pr_feedback"] = map[string]any{"mention": "@team"}
+		automation.With["pr_feedback"] = map[string]any{"mention": "@team", "publish_check": false}
 	})
 	applyConfigurationBundle(t, f, bundle)
 	for _, reset := range []bool{false, true} {
@@ -421,6 +507,7 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 			require.NoError(t, resetTestOrganization(t, f.r))
 		}
 		live = resetTestLiveVersion(t, canvas)
+		require.Nil(t, findIntakeNode(live.Nodes, prFeedbackRunnerNodeID+"-check"))
 		for id, credentials := range connections {
 			node := findIntakeNode(live.Nodes, id)
 			require.NotNil(t, node)

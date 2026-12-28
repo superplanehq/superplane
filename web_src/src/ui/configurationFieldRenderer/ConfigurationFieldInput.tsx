@@ -100,6 +100,7 @@ export function ConfigurationFieldInput({
         onChange={onChange}
         allValues={allValues}
         organizationId={organizationId!}
+        integrationName={commonProps.integrationName}
         integrationId={integrationId}
         allowExpressions={allowExpressions}
         autocompleteExampleObj={autocompleteExampleObj}

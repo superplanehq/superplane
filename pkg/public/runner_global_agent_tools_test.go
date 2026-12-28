@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
@@ -134,6 +135,20 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, query)
 		assert.Contains(t, rec.Body.String(), `"title":"Preview"`)
 	}
+	db := database.DB(t.Context())
+	planKey := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	historical := models.FactoryWorkOrderArtifact{
+		ID: uuid.New(), OrganizationID: order.OrganizationID, FactoryID: order.FactoryID, WorkOrderID: order.ID,
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: &planKey,
+		Data: []byte(`{"title":"plan.md","body":"Historical plan body"}`),
+	}
+	require.NoError(t, db.Create(&historical).Error)
+	for _, query := range []string{"key=" + planKey, "id=" + historical.ID.String()} {
+		rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifact?"+query, "")
+		require.Equal(t, http.StatusOK, rec.Code, query)
+		assert.NotContains(t, rec.Body.String(), "Historical plan body")
+	}
+	require.NoError(t, db.Delete(&historical).Error)
 	rec = runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task/artifacts?type=video", "")
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 

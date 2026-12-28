@@ -1,6 +1,9 @@
 import ReactMarkdown from "react-markdown";
-import { ExternalLink } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
+import type { OrganizationsBrowserAction } from "@/api-client";
 import { Button } from "@/components/ui/button";
+import { followBrowserAction, isTeamsManifestDownload } from "@/lib/browserAction";
+import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_INSTRUCTIONS_CLASSES =
@@ -11,12 +14,36 @@ const SETTINGS_INSTRUCTIONS_CLASSES =
 export interface IntegrationInstructionsProps {
   /** Markdown description (e.g. setup steps) */
   description?: string | null;
-  /** When provided, a "Continue" button is shown that calls this (e.g. open OAuth URL) */
-  onContinue?: () => void;
+  browserAction?: OrganizationsBrowserAction;
+  providerName?: string;
+  onFollowAction?: () => void;
+  actionLaunched?: boolean;
   /** Optional class name for the wrapper */
   className?: string;
   /** Use the neutral settings card palette instead of the setup callout palette. */
   tone?: "default" | "settings";
+}
+
+function SetupActionButton({
+  browserAction,
+  providerName,
+  onFollowAction,
+  actionLaunched,
+}: IntegrationInstructionsProps) {
+  if (!browserAction?.url) return null;
+  const isDownload = isTeamsManifestDownload(browserAction);
+  const provider = providerName === "teams" ? "Azure Portal" : getIntegrationTypeDisplayName(undefined, providerName);
+
+  return (
+    <Button
+      type="button"
+      variant={actionLaunched ? "link" : "default"}
+      onClick={onFollowAction ?? (() => followBrowserAction(browserAction, providerName))}
+    >
+      {isDownload ? <Download className="size-4" /> : <ExternalLink className="size-4" />}
+      {isDownload ? "Download Teams manifest" : `Open ${provider || "provider"}`}
+    </Button>
+  );
 }
 
 /**
@@ -25,18 +52,22 @@ export interface IntegrationInstructionsProps {
  */
 export function IntegrationInstructions({
   description,
-  onContinue,
+  browserAction,
+  providerName,
+  onFollowAction,
+  actionLaunched,
   className,
   tone = "default",
 }: IntegrationInstructionsProps) {
-  if (!description?.trim()) return null;
+  const steps = browserAction?.description || description;
+  if (!steps?.trim() && !browserAction?.url) return null;
 
-  const normalizedDescription = description.replace(/\r\n/g, "\n").replace(/\n(?!\n)/g, "  \n");
+  const normalizedDescription = steps?.replace(/\r\n/g, "\n").replace(/\n(?!\n)/g, "  \n");
   const isSettingsTone = tone === "settings";
 
   return (
     <div className={cn(isSettingsTone ? SETTINGS_INSTRUCTIONS_CLASSES : DEFAULT_INSTRUCTIONS_CLASSES, className)}>
-      <div className="flex items-start justify-between gap-4">
+      <div className="space-y-3">
         <div className="flex-1 min-w-0">
           <ReactMarkdown
             components={{
@@ -82,12 +113,12 @@ export function IntegrationInstructions({
             {normalizedDescription}
           </ReactMarkdown>
         </div>
-        {onContinue && (
-          <Button type="button" variant="outline" onClick={onContinue} className="shrink-0 px-3 py-1.5">
-            <ExternalLink className="w-4 h-4" />
-            Continue
-          </Button>
-        )}
+        <SetupActionButton
+          browserAction={browserAction}
+          providerName={providerName}
+          onFollowAction={onFollowAction}
+          actionLaunched={actionLaunched}
+        />
       </div>
     </div>
   );

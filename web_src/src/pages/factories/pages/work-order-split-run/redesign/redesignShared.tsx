@@ -19,7 +19,6 @@ import {
 import { PhaseGlyph } from "../../linePhaseGlyph";
 import type { SplitRunPhaseStatus } from "../splitRunMocks";
 import { STAGE_TONE } from "./stageBoardTone";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 
 /** Small glyph components shared by the Automations tab redesign variants. */
 
@@ -33,7 +32,7 @@ const PLAIN_STATUS_MARK: Record<SplitRunPhaseStatus | "queued", { icon: LucideIc
   pending: { icon: Circle, className: "text-muted-foreground/40" },
 };
 
-/** A status icon without a disk, for rows on the stage board redesign. */
+/** A status icon without a disk, for run rows. */
 export function PlainStatusGlyph({
   status,
   className,
@@ -48,10 +47,9 @@ export function PlainStatusGlyph({
 
 /** Panel header: status glyph and label. The stage board uses the plain glyph in the status tone. */
 export function PanelStatusTitle({ status, label }: { status: SplitRunPhaseStatus | "queued"; label: string }) {
-  const stageBoard = useStageBoardLayout();
   return (
-    <FrameTitle className={cn("flex items-center gap-2", stageBoard && "text-[15px]")}>
-      {stageBoard ? <PlainStatusGlyph status={status} className="size-4" /> : <StaticStatusGlyph status={status} />}
+    <FrameTitle className="flex items-center gap-2 text-[15px]">
+      <PlainStatusGlyph status={status} className="size-4" />
       {label}
     </FrameTitle>
   );

@@ -26,7 +26,7 @@ function statusBadge(status: string | undefined) {
 }
 
 const title = "Single Sign-On";
-const subtitle = "Members sign in to this organization through your identity provider.";
+const subtitle = "Members log in to this organization through your identity provider.";
 
 export function SsoSettingsFrame({ actions, children }: { actions?: ReactNode; children: ReactNode }) {
   return (

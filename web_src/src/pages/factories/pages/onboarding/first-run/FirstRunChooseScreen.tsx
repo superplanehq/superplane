@@ -41,6 +41,38 @@ function chooseSphere(
   return sphere ?? sphereFor("choose", selectedRepository);
 }
 
+function chooseDisplayState({
+  loading,
+  saving,
+  grantingAccess,
+  switchingGitHubAccount,
+  synchronizing,
+  appConfigured,
+  chrome,
+  selectedOrganization,
+  clearOrganization,
+}: {
+  loading?: boolean;
+  saving: boolean;
+  grantingAccess: boolean;
+  switchingGitHubAccount: boolean;
+  synchronizing: boolean;
+  appConfigured: boolean;
+  chrome?: FirstRunChrome;
+  selectedOrganization: string | null;
+  clearOrganization: () => void;
+}) {
+  const busy = Boolean(loading || saving || grantingAccess || switchingGitHubAccount);
+  const organization = loading ? null : selectedOrganization;
+  // In the repository step, Back returns to the organization step of this screen.
+  const screenChrome = organization && chrome ? { ...chrome, onBack: clearOrganization } : chrome;
+  const syncText = organization ? copy.synchronizing : copy.synchronizingOrganizations;
+  const syncStatus = synchronizing ? <RepositorySyncStatus text={syncText} /> : undefined;
+  const grantAccessDisabled = busy || !appConfigured;
+
+  return { busy, organization, screenChrome, syncStatus, grantAccessDisabled };
+}
+
 export function FirstRunChooseScreen({
   repositories,
   selectedRepository,
@@ -87,14 +119,18 @@ export function FirstRunChooseScreen({
   onContinue: () => void;
   branchPrompt?: RepositoryBranchPrompt;
 }) {
-  const busy = Boolean(loading || saving || grantingAccess || switchingGitHubAccount);
   const organizationChoice = useOrganizationChoice(repositories, selectedRepository, onClearRepository);
-  const organization = loading ? null : organizationChoice.organization;
-  // In the repository step, Back returns to the organization step of this screen.
-  const screenChrome = organization && chrome ? { ...chrome, onBack: organizationChoice.clear } : chrome;
-  const syncText = organization ? copy.synchronizing : copy.synchronizingOrganizations;
-  const syncStatus = synchronizing ? <RepositorySyncStatus text={syncText} /> : undefined;
-  const grantAccessDisabled = busy || !appConfigured;
+  const { busy, organization, screenChrome, syncStatus, grantAccessDisabled } = chooseDisplayState({
+    loading,
+    saving,
+    grantingAccess,
+    switchingGitHubAccount,
+    synchronizing,
+    appConfigured,
+    chrome,
+    selectedOrganization: organizationChoice.organization,
+    clearOrganization: organizationChoice.clear,
+  });
 
   const displaySphere = chooseSphere(organization, selectedRepository, sphere);
 
@@ -202,7 +238,7 @@ function ChooseHeading({
   onConnectAnotherGitHubAccount?: () => void;
 }) {
   return (
-    <FirstRunHeading headline={organization ? copy.headline : copy.organizationHeadline}>
+    <FirstRunHeading headline={organization ? copy.headline : FIRST_RUN_COPY.connect.stepOrganization}>
       <p className="text-[13px] text-muted-foreground">
         {organization ? copy.repositoryHelper : copy.organizationHelper}
       </p>

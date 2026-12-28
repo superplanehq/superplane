@@ -77,6 +77,7 @@ func onlyComment(t *testing.T, host *reviewRequestHTTP) (int64, string) {
 }
 
 func TestReviewRequestFindingsPublishToSelectedDestinations(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for name, settings := range map[string]reviewFindingsSettings{
 		"off":          {publish: false, body: true, comment: true},
 		"body":         {publish: true, body: true},
@@ -135,6 +136,9 @@ func TestReviewRequestFindingsPublishToSelectedDestinations(t *testing.T) {
 				require.Contains(t, comment, "Assessed commit: [Improve reviewer selection](https://github.com/acme/app/commit/abc)")
 				if publishBody {
 					require.Equal(t, section, strings.TrimSpace(strings.TrimPrefix(comment, marker)), "both destinations publish the same decision")
+				}
+				if name == "comment" {
+					require.Contains(t, comment, "[View Review request run](<"+f.workspaceRunURL(consumer, root.RunID)+">)")
 				}
 			}
 			selection := outcome[reviewRequestAgentNodeID].(map[string]any)["result"].(map[string]any)
@@ -478,6 +482,7 @@ func TestReviewRequestReconcilesRepeatedReportsBeforePublication(t *testing.T) {
 }
 
 func TestReviewWithdrawalRequiresDurableExplanation(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for _, scenario := range []string{"published", "multiple reviewers", "comment retry", "lost comment response", "comment rejected", "head changes", "superseded", "uncertain delete", "partial withdrawal"} {
 		t.Run(scenario, func(t *testing.T) {
 			host := &reviewRequestHTTP{}
@@ -548,8 +553,7 @@ func TestReviewWithdrawalRequiresDurableExplanation(t *testing.T) {
 			require.Contains(t, body, "**Review no longer required:** All checks are positive and policy permits no review.")
 			require.Contains(t, body, "octocat")
 			require.Contains(t, body, "Assessed commit: abc")
-			require.Contains(t, body, "View Review request run")
-			require.Contains(t, body, "?run="+root.RunID.String())
+			require.Contains(t, body, "[View Review request run](<"+f.workspaceRunURL(consumer, root.RunID)+">)")
 			rationale := selection["rationale"].(string)
 			activity, err := models.FindPullRequestActivityByRunID(f.db, root.RunID)
 			require.NoError(t, err)

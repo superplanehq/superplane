@@ -19,7 +19,7 @@ import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 
 import { AGENT_RESOURCES_COPY, type AgentResourceInstruction } from "./agentResourceCopy";
 import { DATADOG_MCP_DEFAULT_SITE_ID, DATADOG_MCP_SITES, datadogMCPSiteForURL, datadogMCPURL } from "./datadogMcpSites";
-import type { MCPCatalogEntry } from "./mcpCatalog";
+import { catalogEntryForRegion, type MCPCatalogEntry } from "./mcpCatalog";
 
 export function MCPCatalogSetupDialog({
   open,
@@ -41,6 +41,11 @@ export function MCPCatalogSetupDialog({
   const [token, setToken] = useState("");
   const [tokenError, setTokenError] = useState("");
   const [siteId, setSiteId] = useState(DATADOG_MCP_DEFAULT_SITE_ID);
+  const [regionId, setRegionId] = useState("");
+
+  useEffect(() => {
+    setRegionId("");
+  }, [open, entry?.id]);
 
   useEffect(() => {
     if (!open) {
@@ -57,11 +62,15 @@ export function MCPCatalogSetupDialog({
 
   const isHeaderAuth = entry.auth === "AUTH_HEADERS";
   const isDatadog = entry.id === "datadog";
-  const title = resource ? entry.label : AGENT_RESOURCES_COPY.addServerTitle(entry.label);
-  const signInEntry = isDatadog ? { ...entry, url: datadogMCPURL(siteId) } : entry;
+  const title = resource && !entry.regions ? entry.label : AGENT_RESOURCES_COPY.addServerTitle(entry.label);
+  const region = entry.regions?.find((region) => region.id === regionId);
 
   const handleSignIn = async () => {
-    await onSignIn(signInEntry);
+    if (entry.regions) {
+      if (region) await onSignIn(catalogEntryForRegion(entry, region));
+      return;
+    }
+    await onSignIn(isDatadog ? { ...entry, url: datadogMCPURL(siteId) } : entry);
   };
 
   const handleSaveToken = async () => {
@@ -72,6 +81,11 @@ export function MCPCatalogSetupDialog({
     }
     setTokenError("");
     await onSaveToken(entry, trimmed);
+  };
+
+  const changeToken = (value: string) => {
+    setToken(value);
+    setTokenError("");
   };
 
   return (
@@ -88,73 +102,131 @@ export function MCPCatalogSetupDialog({
             <CatalogInstruction instruction={entry.instruction} />
           </DialogDescription>
         </DialogHeader>
-        {isHeaderAuth ? (
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="mcp-catalog-setup-token">{AGENT_RESOURCES_COPY.tokenLabel}</Label>
-            <Input
-              id="mcp-catalog-setup-token"
-              type="password"
-              value={token}
-              onChange={(event) => {
-                setToken(event.target.value);
-                setTokenError("");
-              }}
-              autoComplete="off"
-              className="ph-no-capture"
-              data-testid="mcp-catalog-setup-token"
-              autoFocus
-            />
-            {tokenError ? <p className="text-[12px] text-destructive">{tokenError}</p> : null}
-          </div>
+        {isHeaderAuth ? <CatalogTokenField value={token} error={tokenError} onChange={changeToken} /> : null}
+        {isDatadog ? (
+          <CatalogEndpointSelector
+            id="mcp-catalog-setup-site"
+            label={AGENT_RESOURCES_COPY.datadogSiteLabel}
+            helper={AGENT_RESOURCES_COPY.datadogSiteHelper}
+            options={DATADOG_MCP_SITES}
+            value={siteId}
+            onChange={setSiteId}
+          />
         ) : null}
-        {isDatadog ? <DatadogSiteSelector siteId={siteId} onSiteChange={setSiteId} /> : null}
+        {entry.regions ? (
+          <CatalogEndpointSelector
+            id="mcp-catalog-setup-region"
+            label={AGENT_RESOURCES_COPY.regionLabel}
+            placeholder={AGENT_RESOURCES_COPY.regionPlaceholder}
+            options={entry.regions}
+            value={regionId}
+            onChange={setRegionId}
+            disabled={isSaving}
+          />
+        ) : null}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
             {AGENT_RESOURCES_COPY.cancel}
           </Button>
-          {isHeaderAuth ? (
-            <LoadingButton
-              type="button"
-              onClick={() => void handleSaveToken()}
-              loading={isSaving}
-              data-testid="mcp-catalog-setup-save"
-            >
-              {AGENT_RESOURCES_COPY.addConnection}
-            </LoadingButton>
-          ) : (
-            <LoadingButton
-              type="button"
-              onClick={() => void handleSignIn()}
-              loading={isSaving}
-              data-testid="mcp-catalog-setup-sign-in"
-            >
-              {AGENT_RESOURCES_COPY.signIn}
-              <ExternalLink className="size-3.5" aria-hidden />
-            </LoadingButton>
-          )}
+          <CatalogSetupSubmit
+            isHeaderAuth={isHeaderAuth}
+            isSaving={isSaving}
+            disabled={Boolean(entry.regions && !region)}
+            onSubmit={isHeaderAuth ? handleSaveToken : handleSignIn}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function DatadogSiteSelector({ siteId, onSiteChange }: { siteId: string; onSiteChange: (siteId: string) => void }) {
+function CatalogTokenField({
+  value,
+  error,
+  onChange,
+}: {
+  value: string;
+  error: string;
+  onChange: (value: string) => void;
+}) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor="mcp-catalog-setup-site">{AGENT_RESOURCES_COPY.datadogSiteLabel}</Label>
-      <Select value={siteId} onValueChange={onSiteChange}>
-        <SelectTrigger id="mcp-catalog-setup-site" data-testid="mcp-catalog-setup-site" className="w-full">
-          <SelectValue />
+      <Label htmlFor="mcp-catalog-setup-token">{AGENT_RESOURCES_COPY.tokenLabel}</Label>
+      <Input
+        id="mcp-catalog-setup-token"
+        type="password"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        autoComplete="off"
+        className="ph-no-capture"
+        data-testid="mcp-catalog-setup-token"
+        autoFocus
+      />
+      {error ? <p className="text-[12px] text-destructive">{error}</p> : null}
+    </div>
+  );
+}
+
+function CatalogSetupSubmit({
+  isHeaderAuth,
+  isSaving,
+  disabled,
+  onSubmit,
+}: {
+  isHeaderAuth: boolean;
+  isSaving: boolean;
+  disabled: boolean;
+  onSubmit: () => Promise<void>;
+}) {
+  return (
+    <LoadingButton
+      type="button"
+      onClick={() => void onSubmit()}
+      loading={isSaving}
+      disabled={disabled}
+      data-testid={isHeaderAuth ? "mcp-catalog-setup-save" : "mcp-catalog-setup-sign-in"}
+    >
+      {isHeaderAuth ? AGENT_RESOURCES_COPY.addConnection : AGENT_RESOURCES_COPY.signIn}
+      {isHeaderAuth ? null : <ExternalLink className="size-3.5" aria-hidden />}
+    </LoadingButton>
+  );
+}
+
+function CatalogEndpointSelector({
+  id,
+  label,
+  helper,
+  placeholder,
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  helper?: string;
+  placeholder?: string;
+  options: readonly { id: string; label: string }[];
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Select value={value} onValueChange={onChange} disabled={disabled}>
+        <SelectTrigger id={id} data-testid={id} className="w-full">
+          <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
-          {DATADOG_MCP_SITES.map((site) => (
-            <SelectItem key={site.id} value={site.id}>
-              {site.label}
+          {options.map((option) => (
+            <SelectItem key={option.id} value={option.id}>
+              {option.label}
             </SelectItem>
           ))}
         </SelectContent>
       </Select>
-      <p className="text-[12px] text-muted-foreground">{AGENT_RESOURCES_COPY.datadogSiteHelper}</p>
+      {helper ? <p className="text-[12px] text-muted-foreground">{helper}</p> : null}
     </div>
   );
 }

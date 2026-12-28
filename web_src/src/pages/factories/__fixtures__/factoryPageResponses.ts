@@ -2,12 +2,17 @@ import type {
   SuperplaneOrganizationsFleet,
   SuperplaneOrganizationsRunner,
   FactoriesDescribeFactoryVelocityResponse,
+  FactoriesDescribeFactorySpendResponse,
+  FactoriesDescribeFactoryHealthResponse,
+  FactoriesDescribeFactoryMetricVelocityResponse,
   OrganizationsDescribeOrganizationBillingResponse,
   OrganizationsPreviewSeatPurchaseResponse,
   OrganizationsPurchaseSeatsResponse,
   FactoriesFactory,
   FactoriesFactoryCodexConnection,
+  FactoriesWorkspaceModelSources,
   FactoriesCodexMemberUsage,
+  FactoriesCursorMemberUsage,
   FactoriesFactoryIntake,
   FactoriesFactoryIntakeRun,
   FactoriesFactoryLine,
@@ -15,6 +20,8 @@ import type {
   FactoriesFactoryPullRequest,
   FactoriesWorkOrderRunUsageRow,
   MeDescribeVcsProviderOnboardingResponse,
+  MeCursorConnection,
+  MeDescribeCursorUsageResponse,
   MeModelStatusCell,
   MeNotificationSettings,
   FactoriesWorkOrder,
@@ -325,6 +332,7 @@ export interface FactoriesFixture {
   organizationFleetManagement?: {
     fleets: SuperplaneOrganizationsFleet[];
     runners: SuperplaneOrganizationsRunner[];
+    runnerAccessEnabled?: boolean;
     error?: boolean;
     connection?: "waiting" | "connected" | "expired";
     pendingTermination?: boolean;
@@ -341,6 +349,9 @@ export interface FactoriesFixture {
   /** Runs the intake produced, keyed by intake id. */
   intakeRunsByIntakeId?: Record<string, FactoriesFactoryIntakeRun[]>;
   usageByFactoryId?: Record<string, StorybookUsageReport>;
+  spendByFactoryId?: Record<string, FactoriesDescribeFactorySpendResponse>;
+  healthByFactoryId?: Record<string, FactoriesDescribeFactoryHealthResponse>;
+  metricVelocityByFactoryId?: Record<string, FactoriesDescribeFactoryMetricVelocityResponse>;
   /** Paginated task-run spend for Organization Usage. */
   usageHistoryByFactoryId?: Record<string, FactoriesWorkOrderRunUsageRow[]>;
   /**
@@ -387,7 +398,14 @@ export interface FactoriesFixture {
   workspaceModelPolicies?: Record<string, { inheritParent: boolean; configuredModels: string[] }>;
   workspaceModelPolicyError?: string;
   workspaceModelPolicyDelayMs?: { GET?: number; PUT?: number };
+  workspaceModelSources?: FactoriesWorkspaceModelSources;
   codexConnection?: FactoriesFactoryCodexConnection;
+  cursorConnection?: MeCursorConnection;
+  cursorConnectionBeforeSignIn?: MeCursorConnection;
+  cursorUsage?: MeDescribeCursorUsageResponse;
+  cursorMembers?: FactoriesCursorMemberUsage[];
+  cursorConnectionReadError?: boolean;
+  workspaceCursorCatalogIds?: string[];
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

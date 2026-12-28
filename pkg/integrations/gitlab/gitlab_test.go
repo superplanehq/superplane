@@ -93,7 +93,7 @@ func Test__GitLab__Sync(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.NotNil(t, ctx.BrowserAction)
-		assert.Contains(t, ctx.BrowserAction.Description, "Click the **Continue** button to go to the Applications page in GitLab")
+		assert.True(t, ctx.BrowserAction.OpenInNewTab)
 		assert.Equal(t, "https://gitlab.com/-/user_settings/applications", ctx.BrowserAction.URL)
 	})
 
@@ -113,7 +113,6 @@ func Test__GitLab__Sync(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.NotNil(t, ctx.BrowserAction)
-		assert.Contains(t, ctx.BrowserAction.Description, "Click the **Continue** button to go to the Applications page in GitLab")
 		assert.Equal(t, "https://gitlab.com/-/user_settings/applications", ctx.BrowserAction.URL)
 	})
 
@@ -331,6 +330,22 @@ func Test__GitLab__HandleRequest(t *testing.T) {
 			})
 
 			assert.Equal(t, http.StatusNotFound, recorder.Code)
+		})
+
+		t.Run("callback without pending authorization", func(t *testing.T) {
+			ctx := &contexts.IntegrationContext{
+				Metadata:      Metadata{},
+				Configuration: map[string]any{"clientId": "id", "clientSecret": "secret"},
+			}
+			recorder := httptest.NewRecorder()
+			client := &contexts.HTTPContext{}
+			g.HandleRequest(core.HTTPRequestContext{
+				Request:  httptest.NewRequest(http.MethodGet, "/callback?code=used&state=old", nil),
+				Response: recorder, Integration: ctx, HTTP: client, Logger: logger,
+			})
+			assert.Equal(t, http.StatusBadRequest, recorder.Code)
+			assert.Empty(t, client.Requests)
+			assert.Empty(t, ctx.CurrentSecrets)
 		})
 
 		t.Run("callback failure", func(t *testing.T) {

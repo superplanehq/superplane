@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -75,6 +76,50 @@ func TestRoundRobinTaskCreationRejectsRemovedReservedOwner(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, assignment.FirstTaskUsed)
 	assert.Equal(t, owner, assignment.OwnerUserID)
+}
+
+func TestCursorRoundRobinRejectsUnrelatedRunWithPriorAssignment(t *testing.T) {
+	db, factory, members, task := roundRobinRunFixture(t)
+	orgID := factory.OrganizationID
+	run := createRoundRobinAutomationRun(t, db, factory, members[0].OwnerUserID, task.ID)
+	owner, err := models.RequireSubscriptionRunOwner(db, orgID, factory.ID, run.ID)
+	require.NoError(t, err)
+
+	// The same member connects Cursor, but the earlier run has no Cursor
+	// workspace trigger, linked task or intake.
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	now := time.Now()
+	login, started, err := models.BeginCursorLogin(db, orgID, owner, now)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, login.CompleteLogin(db, []byte("fixture"), now.Add(time.Hour), now))
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		MemberSubscriptionProvider: new("cursor"), CodexDefaultOwnerID: new(owner.String()),
+	}))
+	_, err = models.RequireSubscriptionRunOwnerFor(db, models.SubscriptionProviderCursor, orgID, factory.ID, run.ID)
+	require.ErrorIs(t, err, models.ErrSubscriptionTaskAssociation)
+}
+
+func TestRoundRobinRunSkipsRevokedClaudeLeaseWhenChoosingOwner(t *testing.T) {
+	db, factory, members, task := roundRobinRunFixture(t)
+	provider := string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &provider}))
+	seat := claudeFixture{db: db, organization: factory.OrganizationID, factory: factory.ID, owner: members[0].OwnerUserID}
+	first := seat.connect(t)
+	seat.owner = members[1].OwnerUserID
+	next := seat.connect(t)
+
+	run := createRoundRobinAutomationRun(t, db, factory, first.OwnerUserID, task.ID)
+	// The original run acquired its lease before the workspace enabled rotation.
+	require.NoError(t, db.Create(&models.FactoryClaudeRunLease{
+		TaskID: task.ID, ConnectionID: first.ID, FactoryID: factory.ID, CredentialVersion: first.CredentialVersion,
+	}).Error)
+	member := models.User{ID: first.OwnerUserID, OrganizationID: factory.OrganizationID}
+	require.NoError(t, member.SoftDelete(db, time.Now(), ""))
+
+	owner, err := models.RequireSubscriptionRunOwnerFor(db, models.SubscriptionProviderClaude, factory.OrganizationID, factory.ID, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, next.OwnerUserID, owner)
 }
 
 func TestRoundRobinScheduledRunWithoutTasksKeepsTurnAfterModelFailure(t *testing.T) {

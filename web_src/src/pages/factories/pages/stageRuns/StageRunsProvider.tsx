@@ -4,10 +4,8 @@ import type { FactoriesFactoryStageRun, FactoriesWorkOrder, FactoriesFactoryStag
 import { useMe } from "@/hooks/useMe";
 import { useFactoryStageRunSummaries } from "@/hooks/useFactoryStageRuns";
 import { useStageRunNotifications } from "@/hooks/useStageRunNotifications";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import { StageRunsContext } from "./stageRunsContext";
 import { StageRunDialogs } from "./StageRunDialogs";
-import "./stageRuns.css";
 
 type StageRunsProviderProps = {
   children: ReactNode;
@@ -19,13 +17,7 @@ type StageRunsProviderProps = {
   onOpenWorkOrder: (id: string, order?: FactoriesWorkOrder) => void;
 };
 
-/** Board consumers fall back to the previous design when this context is absent. */
-export function StageRunsProvider(props: StageRunsProviderProps) {
-  if (!useStageRunDesign(props.organizationId)) return props.children;
-  return <EnabledStageRunsProvider {...props} />;
-}
-
-function EnabledStageRunsProvider({
+export function StageRunsProvider({
   children,
   organizationId,
   factoryId,
@@ -43,6 +35,7 @@ function EnabledStageRunsProvider({
     (id: string) =>
       setParams((current) => {
         const next = new URLSearchParams(current);
+        next.delete("stageRunExact");
         next.set("stageRun", id);
         return next;
       }),
@@ -53,6 +46,7 @@ function EnabledStageRunsProvider({
       const next = new URLSearchParams(current);
       next.set("stageHistory", stage);
       next.delete("stageRun");
+      next.delete("stageRunExact");
       next.set("stageRunStatus", active ? "active" : "all");
       next.delete("stageRunAutomation");
       next.delete("stageRunSearch");

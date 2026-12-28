@@ -18,3 +18,4 @@ services:
       - ./tmp/go-build:/go/go-build-cache
     environment:
       CI: ${CI:-}
+      SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING: ${SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING:-no}

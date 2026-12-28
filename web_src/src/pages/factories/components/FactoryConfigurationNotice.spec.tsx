@@ -16,7 +16,8 @@ const syncedFactory: FactoriesFactory = {
   urlId: "k7m2xqab",
   configurationSource: {
     enabled: true,
-    source: { repository: "acme/workspace", branch: "main" },
+    source: { repository: "acme/workspace", branch: "release/next" },
+    successfulCommit: "previous-commit",
   },
 };
 
@@ -32,28 +33,44 @@ const layoutContext: FactoriesLayoutContextValue = {
 };
 
 describe("FactoryConfigurationNotice", () => {
-  it("shows the sync source on hover and opens sync settings on click", async () => {
+  it.each([
+    [undefined, "GitHub", "https://github.com/acme/workspace/tree/release%2Fnext/.superplane"],
+    ["bitbucket", "Bitbucket", "https://bitbucket.org/acme/workspace/src/release%2Fnext/.superplane/"],
+  ])("shows the %s sync source and opens sync settings", async (provider, providerName, expectedFolder) => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
         <Routes>
-          <Route path="/" element={<FactoryConfigurationNotice organizationId="org" factory={syncedFactory} />} />
+          <Route
+            path="/"
+            element={
+              <FactoryConfigurationNotice
+                organizationId="org"
+                factory={{
+                  ...syncedFactory,
+                  configurationSource: {
+                    ...syncedFactory.configurationSource,
+                    source: { ...syncedFactory.configurationSource?.source, provider },
+                  },
+                }}
+              />
+            }
+          />
           <Route path="/org/workspaces/team-k7m2xqab/agent" element={<p>Sync settings</p>} />
         </Routes>
       </MemoryRouter>,
     );
 
-    const badge = screen.getByRole("link", { name: "GitHub sync" });
-    expect(badge).toHaveAttribute("href", "/org/workspaces/team-k7m2xqab/agent#github-sync");
-    await user.hover(badge);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "This workspace is synced with acme/workspace - main.",
-    );
-    expect(screen.getByRole("tooltip")).toHaveTextContent(
-      "YAML manages these settings. Edit the YAML file in GitHub to change them.",
-    );
+    await user.hover(screen.getByRole("button", { name: `${providerName} sync` }));
+    const card = await screen.findByRole("dialog", { name: `${providerName} sync` });
+    expect(card).toHaveTextContent("acme/workspace");
+    expect(card).toHaveTextContent("release/next");
+    expect(screen.getByRole("link", { name: "View .superplane folder" })).toHaveAttribute("href", expectedFolder);
 
-    await user.click(badge);
+    const settings = screen.getByRole("link", { name: "Open sync settings" });
+    expect(settings).toHaveAttribute("href", "/org/workspaces/team-k7m2xqab/agent#github-sync");
+    await user.hover(settings);
+    await user.click(settings);
     expect(await screen.findByText("Sync settings")).toBeVisible();
   });
 
@@ -88,7 +105,8 @@ describe("FactoryConfigurationNotice", () => {
       context: null,
       expectedUrl: "//workspaces/team-k7m2xqab/agent#github-sync",
     },
-  ])("$name", ({ organizationId, factory, context, expectedUrl }) => {
+  ])("$name", async ({ organizationId, factory, context, expectedUrl }) => {
+    const user = userEvent.setup();
     render(
       <MemoryRouter>
         <FactoriesLayoutContext.Provider value={context}>
@@ -97,8 +115,28 @@ describe("FactoryConfigurationNotice", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("link", { name: "GitHub sync" })).toHaveAttribute("href", expectedUrl);
+    await user.click(screen.getByRole("button", { name: "GitHub sync" }));
+    expect(screen.getByRole("link", { name: "Open sync settings" })).toHaveAttribute("href", expectedUrl);
   });
+
+  it.each([{ repository: "acme/workspace" }, { branch: "main" }])(
+    "keeps the settings link when the sync source is incomplete: %j",
+    async (source) => {
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter>
+          <FactoryConfigurationNotice
+            organizationId="org"
+            factory={{ ...syncedFactory, configurationSource: { enabled: true, source } }}
+          />
+        </MemoryRouter>,
+      );
+
+      await user.click(screen.getByRole("button", { name: "GitHub sync" }));
+      expect(screen.getByRole("link", { name: "Open sync settings" })).toBeVisible();
+      expect(screen.queryByRole("link", { name: "View .superplane folder" })).not.toBeInTheDocument();
+    },
+  );
 
   it.each([
     { name: "without context", context: null },
@@ -112,7 +150,7 @@ describe("FactoryConfigurationNotice", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.queryByRole("link", { name: "GitHub sync" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "GitHub sync" })).not.toBeInTheDocument();
   });
 
   it("explains locked controls without showing a message over labels, whitespace, or enabled actions", async () => {

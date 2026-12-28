@@ -9,7 +9,6 @@ export type FleetDraft = {
   cpuMillicores: string;
   memoryMb: string;
   diskGb: string;
-  capabilities: string;
 };
 
 export function draftFromFleet(fleet: SuperplaneOrganizationsFleet = {}): FleetDraft {
@@ -22,6 +21,5 @@ export function draftFromFleet(fleet: SuperplaneOrganizationsFleet = {}): FleetD
     cpuMillicores: String(spec.cpuMillicores ?? 1000),
     memoryMb: String(spec.memoryMb ?? 1024),
     diskGb: String(spec.diskGb ?? 20),
-    capabilities: spec.capabilities?.join(", ") ?? "",
   };
 }

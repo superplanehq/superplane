@@ -60,6 +60,9 @@ func AdminAuthMiddleware(jwtSigner *jwt.Signer, fleetManagerToken string) mux.Mi
 				return
 			}
 
+			if !AdmitAccount(w, r, account.ID) {
+				return
+			}
 			ctx := context.WithValue(r.Context(), AccountContextKey, account)
 			SetRequestLogUser(ctx, user)
 			SetRequestLogAccount(ctx, account)
@@ -85,6 +88,9 @@ func RequireInstallationAdmin() mux.MiddlewareFunc {
 			}
 
 			if !account.IsInstallationAdmin() {
+				if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok {
+					activity.deniedAdmin = true
+				}
 				http.NotFound(w, r)
 				return
 			}

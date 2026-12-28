@@ -9,7 +9,7 @@ import {
   fleetLinkClass,
 } from "./fleetStyles";
 import { ChevronLeft } from "lucide-react";
-import { FleetEnabledButton } from "./FleetEnabledButton";
+import { FleetActionsMenu } from "./FleetActionsMenu";
 import { FleetRunners } from "./FleetRunners";
 import { LoadError } from "./LoadError";
 import {
@@ -53,7 +53,7 @@ export function OrganizationFleets({
     ) : null;
   const content = (
     <div className="space-y-5 text-[13px]">
-      <AccessNotice organizationId={organizationId} />
+      {catalog.isSuccess && <AccessNotice enabled={catalog.data.runnerAccessEnabled} retry={refresh} />}
       {creating && access.canConfigure ? (
         <FleetForm
           organizationId={organizationId}
@@ -65,8 +65,8 @@ export function OrganizationFleets({
         <LoadError subject="fleets" retry={() => void catalog.refetch()} />
       ) : !catalog.data ? (
         <p>Loading fleets…</p>
-      ) : catalog.data.length === 0 ? (
-        <p>No organization fleets. An administrator can create a fleet when organization runners are enabled.</p>
+      ) : catalog.data.fleets.length === 0 ? (
+        <p>No organization fleets.</p>
       ) : (
         <div className={tableClass}>
           <table className="w-full text-[13px]">
@@ -80,7 +80,7 @@ export function OrganizationFleets({
               </tr>
             </thead>
             <tbody>
-              {catalog.data.map((fleet) => (
+              {catalog.data.fleets.map((fleet) => (
                 <tr key={fleet.id} className={rowClass}>
                   <td className="p-4">
                     <div className="flex items-center gap-2">
@@ -115,15 +115,12 @@ export function OrganizationFleets({
   );
 }
 
-function AccessNotice({ organizationId }: { organizationId: string }) {
-  const access = useOrganizationFleetAccess(organizationId);
-  const refresh = useRefreshOrganizationFleets(organizationId);
-  if (access.accessError) return <LoadError subject="fleet configuration access" retry={refresh} />;
-  if (!access.resolved) return <p>Checking fleet configuration access…</p>;
-  if (!access.enabled)
+function AccessNotice({ enabled, retry }: { enabled?: boolean; retry: () => void }) {
+  if (enabled == null) return <LoadError subject="fleet configuration access" retry={retry} />;
+  if (!enabled)
     return (
       <p role="status">
-        Organization runners are disabled. Existing fleets remain available for inspection and runner termination.
+        Self-hosted runners require plan access or an organization grant. You can inspect existing fleets.
       </p>
     );
   return null;
@@ -184,17 +181,17 @@ function FleetDetails({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <FleetStatus enabled={!!record.enabled} />
-          <h2 className="text-base font-medium">{fleetId}</h2>
+          <h1 className="text-base font-medium">{fleetId}</h1>
         </div>
-        {access.canConfigure && (
-          <div className="flex items-center gap-2">
-            <FleetEnabledButton organizationId={organizationId} fleet={record} refresh={refresh} />
-            {record.enabled && (
-              <Button size="sm" onClick={() => setConnecting(true)}>
-                Connect runner
-              </Button>
-            )}
-          </div>
+        {access.canManageRunners && (
+          <FleetActionsMenu
+            organizationId={organizationId}
+            fleet={record}
+            basePath={basePath}
+            refresh={refresh}
+            canConfigure={access.canConfigure}
+            onConnect={() => setConnecting(true)}
+          />
         )}
       </div>
       {!record.enabled && (

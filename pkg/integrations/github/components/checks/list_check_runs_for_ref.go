@@ -139,22 +139,30 @@ func (c *ListCheckRunsForRef) Setup(ctx core.SetupContext) error {
 }
 
 func (c *ListCheckRunsForRef) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.checkRuns", []any{result})
+}
+
+func (c *ListCheckRunsForRef) Call(ctx core.ActionCallContext) (any, error) {
 	var config ListCheckRunsForRefConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	result, err := listAllCheckRunsForRef(client, config)
+	result, err := listAllCheckRunsForRef(ctx.Context, client, config)
 	if err != nil {
-		return fmt.Errorf("failed to list check runs for ref: %w", err)
+		return nil, fmt.Errorf("failed to list check runs for ref: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.checkRuns", []any{result})
+	return result, nil
 }
 
 func (c *ListCheckRunsForRef) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -197,12 +205,12 @@ func buildListCheckRunsOptions(config ListCheckRunsForRefConfiguration) *github.
 	return options
 }
 
-func listAllCheckRunsForRef(client *common.Client, config ListCheckRunsForRefConfiguration) (*github.ListCheckRunsResults, error) {
+func listAllCheckRunsForRef(ctx context.Context, client *common.Client, config ListCheckRunsForRefConfiguration) (*github.ListCheckRunsResults, error) {
 	options := buildListCheckRunsOptions(config)
 	allResults := &github.ListCheckRunsResults{}
 
 	for {
-		result, response, err := client.ListCheckRunsForRef(context.Background(), config.Repository, config.Ref, options)
+		result, response, err := client.ListCheckRunsForRef(ctx, config.Repository, config.Ref, options)
 		if err != nil {
 			return nil, err
 		}

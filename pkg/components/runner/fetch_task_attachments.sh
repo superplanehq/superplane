@@ -36,19 +36,16 @@ def mark_failed(item, reason, message):
     print(message, file=sys.stderr)
 
 
-def download(url, tmp):
-    last_error = None
+def download(url, tmp, name):
     for attempt in range(1, FETCH_ATTEMPTS + 1):
-        try:
-            subprocess.run(["curl", "-fsSL", "-o", tmp, url], check=True)
-            return ""
-        except subprocess.CalledProcessError as err:
-            last_error = err
-            if os.path.isfile(tmp):
-                os.remove(tmp)
-            if attempt < FETCH_ATTEMPTS:
-                print(f"download attempt {attempt} failed; retrying: {err}", file=sys.stderr)
-    return str(last_error)
+        result = subprocess.run(["curl", "-fsL", "-o", tmp, url], stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return 0
+        if os.path.isfile(tmp):
+            os.remove(tmp)
+        if attempt < FETCH_ATTEMPTS:
+            print(f"download attempt {attempt} failed for {name}: curl exit status {result.returncode}; retrying", file=sys.stderr)
+    return result.returncode
 
 
 for item in manifest.get("files") or []:
@@ -75,9 +72,9 @@ for item in manifest.get("files") or []:
             continue
 
     tmp = dest + ".part"
-    error = download(url, tmp)
-    if error:
-        mark_failed(item, "download_failed", f"download failed for {dest_name}: {error}")
+    exit_status = download(url, tmp, dest_name)
+    if exit_status:
+        mark_failed(item, "download_failed", f"download failed for {dest_name}: curl exit status {exit_status}")
         continue
 
     size = os.path.getsize(tmp)

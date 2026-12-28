@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -105,14 +104,22 @@ func (c *GetRepositoryPermission) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetRepositoryPermission) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.repositoryPermission", []any{result})
+}
+
+func (c *GetRepositoryPermission) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetRepositoryPermissionConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	username := normalizePermissionUsername(config.Username)
@@ -128,7 +135,7 @@ func (c *GetRepositoryPermission) Execute(ctx core.ExecutionContext) error {
 			lookupErrors = append(lookupErrors, errors.New("username is required"))
 			continue
 		}
-		result, _, err := client.GetRepositoryPermissionLevel(context.Background(), config.Repository, candidate)
+		result, _, err := client.GetRepositoryPermissionLevel(ctx.Context, config.Repository, candidate)
 		if err != nil {
 			lookupErrors = append(lookupErrors, fmt.Errorf("failed to get repository permission level for %s: %w", candidate, err))
 			continue
@@ -137,14 +144,11 @@ func (c *GetRepositoryPermission) Execute(ctx core.ExecutionContext) error {
 			lookupErrors = append(lookupErrors, fmt.Errorf("missing repository permission for %s", candidate))
 			continue
 		}
-		access := result.GetPermission()
-		// GitHub maps the triage role to the legacy read permission.
-		if access == "read" && result.GetRoleName() == "triage" {
-			access = "triage"
+		if common.RepositoryPermissionAllowsTriage(result) {
+			return result, nil
 		}
+		access := result.GetPermission()
 		switch access {
-		case "triage", "write", "maintain", "admin":
-			return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.repositoryPermission", []any{result})
 		case "read", "none":
 			permission = result
 		default:
@@ -152,14 +156,10 @@ func (c *GetRepositoryPermission) Execute(ctx core.ExecutionContext) error {
 		}
 	}
 	if len(lookupErrors) > 0 {
-		return errors.Join(lookupErrors...)
+		return nil, errors.Join(lookupErrors...)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.repositoryPermission",
-		[]any{permission},
-	)
+	return permission, nil
 }
 
 func normalizePermissionUsername(username string) string {

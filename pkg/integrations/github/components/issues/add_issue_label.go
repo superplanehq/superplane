@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -129,31 +128,35 @@ func (c *AddIssueLabel) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddIssueLabel) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.labels", []any{result})
+}
+
+func (c *AddIssueLabel) Call(ctx core.ActionCallContext) (any, error) {
 	var config AddIssueLabelConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueNumber, err := strconv.Atoi(config.IssueNumber)
 	if err != nil {
-		return fmt.Errorf("issue number is not a number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issue number is not a number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	labels, _, err := client.AddLabelsToIssue(context.Background(), config.Repository, issueNumber, config.Labels)
+	labels, _, err := client.AddLabelsToIssue(ctx.Context, config.Repository, issueNumber, config.Labels)
 	if err != nil {
-		return fmt.Errorf("failed to add labels to issue: %w", err)
+		return nil, fmt.Errorf("failed to add labels to issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.labels",
-		[]any{labels},
-	)
+	return labels, nil
 }
 
 func (c *AddIssueLabel) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

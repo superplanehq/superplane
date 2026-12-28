@@ -1,7 +1,7 @@
 import type { FactoriesFactory } from "@/api-client";
 
 import { factoryRouteSegment, factorySetupPath } from "../../lib/factoryPagePaths";
-import { isFactoryOnboardingComplete } from "./onboardingStatus";
+import { needsFactoryWebOnboarding } from "./onboardingStatus";
 
 const RESUME_SEARCH_PARAMS = ["step"] as const;
 
@@ -30,7 +30,7 @@ export function incompleteWorkspaceSetupPath(
   organizationSlug: string,
   factories: FactoriesFactory[] | undefined,
 ): string | null {
-  const factory = factories?.find((item) => item.key && !isFactoryOnboardingComplete(item));
+  const factory = factories?.find((item) => item.key && needsFactoryWebOnboarding(item));
   if (!factory?.key) {
     return null;
   }

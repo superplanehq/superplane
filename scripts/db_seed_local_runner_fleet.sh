@@ -41,7 +41,7 @@ VALUES (
     'cpu_millicores', 2000,
     'memory_mb', 8192,
     'disk_gb', 30,
-    'capabilities', '[]'::jsonb
+    'capabilities', jsonb_build_array('cursor_subscription_proxy_v1')
   ),
   'dev',
   now(),

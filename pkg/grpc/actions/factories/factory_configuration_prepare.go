@@ -174,6 +174,10 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	}
 	configurationPreparedRecordSettings(prepared, generated)
 	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
+	if keepInstalled && templateID == prFeedbackDiscussionTemplateID {
+		keepInstalled = prFeedbackCheckSkipReason(current.version.Nodes) == prFeedbackCheckSkipReason(prepared.Nodes) &&
+			prFeedbackFixVersion(current.version.Nodes) == prFeedbackFixVersion(prepared.Nodes)
+	}
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
 		if err != nil {
@@ -200,15 +204,15 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			return nil, err
 		}
 		if reads := factoryAutomationReads(tx, target.factory); reads != nil {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.Registry, target.factory.OrganizationID.String(), tx, reads.integrationsByID)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.automationRegistry(), target.factory.OrganizationID.String(), tx, reads.integrationsByID)
 		} else {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.Registry, target.factory.OrganizationID.String(), tx)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.automationRegistry(), target.factory.OrganizationID.String(), tx)
 		}
 		if err != nil {
 			return nil, configurationPreparationError("with", err.Error())
 		}
 		for _, node := range prepared.Nodes {
-			if node.ErrorMessage != nil {
+			if node.ErrorMessage != nil && !node.HasHostedReadinessError() {
 				message := fmt.Sprintf("%s: %s", node.Name, *node.ErrorMessage)
 				if strings.Contains(*node.ErrorMessage, "is not enabled for integration") {
 					return nil, configurationPreparationError("uses", message+" Check capabilities in integration settings.")
@@ -449,6 +453,12 @@ func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, te
 	if binding.TeamID != "" && source != models.FactoryIntakeSourceLinearIssues {
 		return binding, nil, configurationPreparationError("binding.team_id", "This built-in automation does not support a team binding.")
 	}
+	if source == models.FactoryIntakeSourceSlackMentions {
+		binding.ResourceID = slackIntakeScopeResource(slackIntakeScopeConfiguration(binding.ResourceID))
+		if binding.ResourceID == "" {
+			return binding, nil, configurationPreparationError("binding.resource_id", "Select at least one Slack channel or select All channels.")
+		}
+	}
 	if binding.ResourceID != "" {
 		if strings.TrimSpace(binding.ResourceID) != binding.ResourceID || strings.ContainsAny(binding.ResourceID, "\r\n") || containsTemplateExpression(binding.ResourceID) {
 			return binding, nil, configurationPreparationError("binding.resource_id", "Use an explicit resource ID without surrounding spaces.")
@@ -516,6 +526,8 @@ func configurationIntakeProvider(source string) string {
 		return intakeDatadogAppName
 	case models.FactoryIntakeSourceLinearIssues:
 		return intakeLinearAppName
+	case models.FactoryIntakeSourceSlackMentions:
+		return intakeSlackAppName
 	default:
 		return ""
 	}
@@ -532,6 +544,8 @@ func configurationIntakeBinding(binding factoryConfigurationBinding, integration
 		configuration["service"] = binding.ResourceID
 	case models.FactoryIntakeSourceSentryExceptions:
 		applySentryProjectConfiguration(configuration, sentryProjectIDsFromResource(binding.ResourceID))
+	case models.FactoryIntakeSourceSlackMentions:
+		configuration = slackIntakeScopeConfiguration(binding.ResourceID)
 	case models.FactoryIntakeSourceLinearIssues:
 		configuration = linearBindingConfiguration(binding.TeamID, linearProjectIDsFromResource(binding.ResourceID))
 	}
@@ -591,7 +605,14 @@ func buildConfigurationBuiltInGraph(tx *gorm.DB, factory *models.Factory, name, 
 		if _, explicit := section["sentry_project_ids"]; source == models.FactoryIntakeSourceSentryExceptions && !explicit {
 			intakeSettings.SentryProjectIDs = sentryProjectIDsFromResource(binding.ResourceID)
 		}
-		intakeSettings.DefaultOwnerID = configurationBuiltInOwner(factory, templateID, installed)
+		if installed == nil {
+			intakeSettings.DefaultOwnerID = configurationBuiltInOwner(factory, templateID, nil)
+		} else {
+			spec := models.LiveCanvasSpec{Nodes: installed.Nodes, Edges: installed.Edges}
+			saved := intakeSettingsFromGraph(source, resolveIntakeGraph(source, spec), spec)
+			intakeSettings.DefaultOwnerID = saved.DefaultOwnerID
+			intakeSettings.TaskLabels = saved.TaskLabels
+		}
 		if prepared != nil {
 			if err := validateConfigurationIntakeOwner(tx, factory, source, intakeSettings.DefaultOwnerID); err != nil {
 				return nil, err
@@ -663,9 +684,18 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 			return nil, prefixConfigurationPreparationSettings(err)
 		}
 	}
+	if feedback.FixSuperPlaneReviews && factoryVCSProviderOrDefault(factory) == models.ProviderBitbucket {
+		return nil, configurationPreparationError("with.pr_feedback.fix_superplane_reviews", "SuperPlane review fixes require a GitHub repository.")
+	}
+	if feedback.PublishCheck && factoryVCSProviderOrDefault(factory) != models.ProviderGitHub {
+		return nil, configurationPreparationError("with.pr_feedback.publish_check", "Publishing PR feedback checks requires a GitHub repository.")
+	}
 	feedback.Repository = binding.ResourceID
-	// Defaults can be exported before a check list is selected. Preparation of
-	// the requested graph still requires the provider's public settings.
+	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
+		if _, present := section["check_names"]; !present {
+			return nil, configurationPreparationError("with.pr_feedback.check_names", "Enter the exact check names for your repository, for example [\"lint\", \"build\"].")
+		}
+	}
 	if prepared != nil {
 		_, err := factoryAutomationPolicy(tx, factory, "configuration-pr-feedback-settings", []any{source, feedback}, func() (bool, error) {
 			err := validatePRFeedbackSettingsForSource(tx, factory.OrganizationID, source, feedback, nil)
@@ -678,7 +708,16 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	if prepared != nil {
 		feedback.RunnerIntegrationNames = prepared.RunnerIntegrationNames
 	}
-	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
+	request := prFeedbackBuildRequest{
+		Name: name, Repository: feedback.Repository, Mention: feedback.Mention,
+		IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots,
+		FixSuperPlaneReviews: feedback.FixSuperPlaneReviews,
+		PublishCheck:         feedback.PublishCheck,
+		CheckNames:           feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts,
+		RunnerIntegrationNames: feedback.RunnerIntegrationNames,
+		Binding:                configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues),
+		Agent:                  agent, VCSProvider: factoryVCSProviderOrDefault(factory),
+	}
 	document := buildDiscussionPRFeedbackCanvas(request)
 	trigger := prFeedbackCommentTriggerNodeID
 	if templateID == prFeedbackChecksTemplateID {
@@ -702,6 +741,11 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	}
 	if templateID == scheduledIntakeTemplateID {
 		input.installParams["defaultOwnerId"] = configurationBuiltInOwner(factory, templateID, installed)
+		if installed != nil {
+			if create := findIntakeNode(installed.Nodes, "create-task"); create != nil {
+				input.taskLabels = create.Configuration["labels"]
+			}
+		}
 	}
 	section, err := configurationSettingsSection(settings, "template")
 	if err != nil {
@@ -709,6 +753,9 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	}
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
+	}
+	if templateID == reviewRequestTemplateID && installed != nil {
+		preserveReviewRequestCheckGeneration(&input, installed)
 	}
 	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]
@@ -840,6 +887,9 @@ type configurationHostedProviderState struct {
 // never copy a workspace model onto an incompatible runner.
 func configurationBuiltInAgent(tx *gorm.DB, factory *models.Factory, current *factoryConfigurationAutomationTarget) *intakeAgent {
 	workspace := resolveIntakeAgent(tx, factory)
+	if workspace == nil && factory.OnboardingConfigValue().AgentHarness == models.FactoryOnboardingAgentHarnessSuperPlane {
+		workspace = &intakeAgent{Component: models.SuperPlaneRunnerComponent}
+	}
 	if current == nil {
 		return workspace
 	}

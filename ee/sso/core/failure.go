@@ -1,6 +1,10 @@
 package core
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/google/uuid"
+)
 
 const (
 	CodeNotAvailable    = "sso_not_available"
@@ -16,8 +20,9 @@ const (
 // Failure is a sign-in result the browser can show.
 // Detail is a claim source. It is never an email address.
 type Failure struct {
-	Code   string
-	Detail string
+	Code               string
+	Detail             string
+	AttemptedAccountID uuid.UUID // Only set when the external identity maps to this account.
 }
 
 func (f *Failure) Error() string {

@@ -1,0 +1,35 @@
+id: customer-runners
+superplaneUrl: https://superplane.example.com
+organization: acme
+# Supply the organization administrator token through FLEET_MANAGER_API_TOKEN.
+fleets:
+  - id: builds
+    runnerVersion: v0.2.1
+    provider: docker
+    warmCapacity: 1
+    maxCapacity: 10
+    spec:
+      operatingSystem: linux
+      architecture: amd64
+      cpuMillicores: 2000
+      memoryMb: 8192
+      diskGb: 30
+      capabilities: []
+    docker:
+      image: ghcr.io/superplanehq/runner:v0.2.1
+      architecture: amd64
+  - id: deployments
+    runnerVersion: v0.2.1
+    provider: docker
+    warmCapacity: 0
+    maxCapacity: 3
+    spec:
+      operatingSystem: linux
+      architecture: amd64
+      cpuMillicores: 2000
+      memoryMb: 8192
+      diskGb: 30
+      capabilities: []
+    docker:
+      image: ghcr.io/superplanehq/runner:v0.2.1
+      architecture: amd64

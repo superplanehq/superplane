@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -175,30 +174,26 @@ func (c *UpdateIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssueComment) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.updateIssueComment", c.perform)
+}
+
+func (c *UpdateIssueComment) perform(ctx core.ActionCallContext) (any, error) {
 	var config UpdateIssueCommentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if err := validateUpdateIssueComment(ctx.Configuration, config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
-	note, err := client.UpdateIssueNote(context.Background(), config.Project, config.IssueIID, config.CommentID, &UpdateNoteRequest{Body: config.Body})
-	if err != nil {
-		return fmt.Errorf("failed to update issue comment: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.updateIssueComment",
-		[]any{note},
-	)
+	note, err := client.UpdateIssueNote(ctx.Context, config.Project, config.IssueIID, config.CommentID, &UpdateNoteRequest{Body: config.Body})
+	return describeGitLabResult(note, err, "update issue comment")
 }
 
 func validateUpdateIssueComment(rawConfig any, config UpdateIssueCommentConfiguration) error {

@@ -1,11 +1,9 @@
-import { hasHostedDefaultModel } from "@/lib/hostedLLMModels";
 import { onboardingBillingError } from "./onboardingBilling";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
-import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
-import { resolveOnboardingAgent } from "./onboardingAgentReadiness";
+import { modelSourceId } from "./useOnboardingModelSources";
 import type {
   FactoriesFactory,
+  FactoriesWorkspaceModelSources,
   FactoriesFactoryIntakeSettings,
   FactoriesFactoryLine,
   FactoriesFactoryLineStep as FactoryLineStep,
@@ -26,7 +24,7 @@ import type { JiraCompletionColumnValue } from "../jiraCompletionColumn";
 import type { LinearIntakeScope } from "../linearIntakeScope";
 import { describeInstallationName, selectionsWithSavedVcsInstallation } from "./githubIntegrationSelection";
 import { markWorkspaceGettingStarted } from "./gettingStartedState";
-import { firstWorkOrderAgentError, type OnboardingAgentPlan } from "./onboardingAgentReadiness";
+import { firstWorkOrderAgentError, hostedSuperPlanePlan, type OnboardingAgentPlan } from "./onboardingAgentReadiness";
 import { vcsLabel, type IssuesChoiceId, type VcsHostId } from "./onboardingFixtures";
 import {
   provisionEventApps,
@@ -207,6 +205,7 @@ export async function provisionWorkspace(args: {
     issuesSource: apiIssuesSource(args.issuesChoice),
     agentHarness: args.agentPlan.harness,
     codexSubscription: args.agentPlan.credentialsSource === "subscription",
+    ...(args.agentPlan.defaultOwnerId ? { defaultOwnerId: args.agentPlan.defaultOwnerId } : {}),
   });
   const updated = await args.updateOnboarding({ defaultBranch });
   const provisionBranch = branchFromOnboardingUpdate(updated) || defaultBranch;
@@ -310,33 +309,21 @@ function agentIntegrationIdForPlan(plan: OnboardingAgentPlan, selections: Integr
 }
 
 async function verifyOnboardingPlan(
-  access: ReturnType<typeof useBYOKAccess>,
-  usage: ReturnType<typeof useOrganizationWorkspaceUsage>,
+  verifyModelSources: () => Promise<FactoriesWorkspaceModelSources>,
   savedPlan: OnboardingAgentPlan | undefined,
+  verifiedSources?: FactoriesWorkspaceModelSources,
 ) {
   try {
-    if (savedPlan?.credentialsSource === "subscription") {
-      const hosted = await usage.refetch();
-      if (hosted.error || !hosted.data || hasHostedDefaultModel(hosted.data)) {
-        throw new Error("SuperPlane could not verify subscription access. Try again.");
-      }
-      return { plan: savedPlan, bypassAnalysis: false };
+    const sources = verifiedSources ?? (await verifyModelSources());
+    const cursorSelected = savedPlan?.component === "runnerCursor";
+    const bypassAnalysis = !cursorSelected && !sources.showConnectAgent;
+    const plan = bypassAnalysis ? hostedSuperPlanePlan() : savedPlan;
+    // Grok Build owner eligibility is checked when the onboarding choice is saved.
+    const available = cursorSelected ? sources.connectable : sources.ready;
+    if (plan && !available?.some((source) => source.id === modelSourceId(plan))) {
+      throw new Error("This model source is no longer available. Check the connection and try again.");
     }
-    const byokAllowed = await access.verify();
-    if (byokAllowed) return { plan: savedPlan, bypassAnalysis: false };
-    const hosted = await usage.refetch();
-    if (hosted.error || !hosted.data) throw new Error("SuperPlane could not load hosted models. Try again.");
-    const plan = resolveOnboardingAgent({
-      connected: new Set(),
-      hostedModels: { anthropic: [], openai: [], openrouter: [] },
-      defaultHostedProvider: hosted.data.defaultHostedProvider,
-      defaultHostedModel: hosted.data.defaultHostedModel,
-    });
-    if (!plan)
-      throw new Error(
-        "No hosted default model is available. Ask your administrator to configure a SuperPlane-hosted model.",
-      );
-    return { plan, bypassAnalysis: true };
+    return { plan, bypassAnalysis };
   } catch (error) {
     showErrorToast(getApiErrorMessage(error, "SuperPlane could not verify model access. Try again."));
     return undefined;
@@ -353,6 +340,7 @@ async function verifyOnboardingBilling(billing: ReturnType<typeof useOrganizatio
 }
 
 export function useFinishOnboarding(args: {
+  verifyModelSources: () => Promise<FactoriesWorkspaceModelSources>;
   organizationId: string;
   factoryId: string;
   factoryKey: string;
@@ -383,8 +371,6 @@ export function useFinishOnboarding(args: {
   onProvisioned?: (destination: OnboardingDestination) => void;
 }) {
   const billing = useOrganizationBilling(args.organizationId);
-  const access = useBYOKAccess(args.organizationId);
-  const usage = useOrganizationWorkspaceUsage(args.organizationId);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   // The first workspace in an organization always imports: that batch is
@@ -398,8 +384,8 @@ export function useFinishOnboarding(args: {
   // the click, so it would still read the answer the user had before this
   // click, and provisioning would save that stale (often empty) answer over
   // the one `saveIssues` already stored.
-  return async (issuesChoiceOverride?: IssuesChoiceId) => {
-    const verified = await verifyOnboardingPlan(access, usage, args.plan);
+  return async (issuesChoiceOverride?: IssuesChoiceId, verifiedSources?: FactoriesWorkspaceModelSources) => {
+    const verified = await verifyOnboardingPlan(args.verifyModelSources, args.plan, verifiedSources);
     if (!verified) return;
     const { plan, bypassAnalysis } = verified;
     const appRepository = args.setup.selectedRepo ?? "";

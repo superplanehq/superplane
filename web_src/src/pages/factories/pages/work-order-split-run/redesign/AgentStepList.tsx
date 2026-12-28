@@ -329,7 +329,7 @@ function StepIcon({ step }: { step: AgentStep }) {
 }
 
 function stepReason(step: AgentStep): string {
-  if (step.type === "bash") {
+  if (step.type === "bash" || step.type === "javascript") {
     return "";
   }
   if (step.summary) {

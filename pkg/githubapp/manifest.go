@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,10 +38,6 @@ type convertedApp struct {
 
 func CreateURL() string {
 	return githubAppCreateURL
-}
-
-func OAuthCallbackURL(baseURL string) string {
-	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/auth/github/callback"
 }
 
 func CreatedPath() string {
@@ -104,25 +101,25 @@ func ConvertManifest(httpCtx core.HTTPContext, code string) (config.GitHubHosted
 
 	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf(githubManifestConvertFmt, url.PathEscape(code)), nil)
 	if err != nil {
-		return config.GitHubHostedAppConfig{}, err
+		return config.GitHubHostedAppConfig{}, errors.New("build GitHub App manifest conversion request: invalid request")
 	}
 	response, err := httpCtx.Do(req)
 	if err != nil {
-		return config.GitHubHostedAppConfig{}, fmt.Errorf("convert GitHub App manifest: %w", err)
+		return config.GitHubHostedAppConfig{}, manifestConversionIOError("send GitHub App manifest conversion request", err)
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return config.GitHubHostedAppConfig{}, fmt.Errorf("read GitHub App manifest conversion: %w", err)
-	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return config.GitHubHostedAppConfig{}, fmt.Errorf("convert GitHub App manifest: GitHub returned %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return config.GitHubHostedAppConfig{}, manifestConversionIOError("read GitHub App manifest conversion response", err)
 	}
 
 	var app convertedApp
 	if err := json.Unmarshal(body, &app); err != nil {
-		return config.GitHubHostedAppConfig{}, fmt.Errorf("decode GitHub App manifest conversion: %w", err)
+		return config.GitHubHostedAppConfig{}, errors.New("decode GitHub App manifest conversion: invalid response")
 	}
 
 	cfg := config.GitHubHostedAppConfig{
@@ -135,4 +132,13 @@ func ConvertManifest(httpCtx core.HTTPContext, code string) (config.GitHubHosted
 		return config.GitHubHostedAppConfig{}, fmt.Errorf("GitHub App manifest conversion is incomplete")
 	}
 	return cfg, nil
+}
+
+func manifestConversionIOError(stage string, err error) error {
+	// The original error can contain the conversion URL, including the setup code.
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errors.New(stage + ": timed out")
+	}
+	return errors.New(stage + ": I/O failure")
 }

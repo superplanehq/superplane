@@ -2,7 +2,6 @@ import { useId, useState, type ReactNode } from "react";
 
 import { ChevronRight } from "lucide-react";
 
-import { Frame, FrameHeader } from "@/components/reui/frame";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
@@ -14,7 +13,6 @@ import { ConsoleAutomationCard } from "./redesign/consoleAutomationCard";
 import { NodeIcon } from "./redesign/redesignShared";
 import { STAGE_CHIP } from "./redesign/stageBoardTone";
 import type { SplitRunFixture } from "./splitRunMocks";
-import { useStageBoardLayout } from "./taskRuns/taskRunsContext";
 import type { SplitRunFooterActions } from "./useSplitRunFooterActions";
 
 export function BacklogCustomRunCards({
@@ -34,7 +32,6 @@ export function BacklogCustomRunCards({
   orderId?: string;
   orderNumber?: string;
 }) {
-  const stageBoard = useStageBoardLayout();
   const { organizationId, factoryId, orderId } = identity;
   const phases = fixture.phases.filter((phase) => phase.id.startsWith("backlog-custom-"));
   const automations = automationsFromStages(phases.map(stageFromPhase));
@@ -44,10 +41,8 @@ export function BacklogCustomRunCards({
   const runAppIds = new Set(phases.map((phase) => phase.appId));
   const idleManualAutomations = eligibleManualAutomations.filter((automation) => !runAppIds.has(automation.id));
   if (automations.length === 0 && idleManualAutomations.length === 0) return null;
-  const Section = stageBoard ? StageAutomationsSection : ClassicAutomationsSection;
-  const IdleRow = stageBoard ? StageIdleRow : ClassicIdleRow;
   return (
-    <Section count={automations.length + idleManualAutomations.length}>
+    <BacklogAutomationsSection count={automations.length + idleManualAutomations.length}>
       {automations.map((automation) => (
         <ConsoleAutomationCard
           key={automation.id}
@@ -64,7 +59,7 @@ export function BacklogCustomRunCards({
       ))}
       {organizationId && factoryId && orderId
         ? idleManualAutomations.map((automation) => (
-            <IdleRow key={automation.id} automation={automation}>
+            <IdleAutomationRow key={automation.id} automation={automation}>
               <CustomAutomationRunAction
                 organizationId={organizationId}
                 factoryId={factoryId}
@@ -72,39 +67,18 @@ export function BacklogCustomRunCards({
                 automations={[automation]}
                 placement="logs"
               />
-            </IdleRow>
+            </IdleAutomationRow>
           ))
         : null}
-    </Section>
+    </BacklogAutomationsSection>
   );
 }
 
 type SectionProps = { count: number; children: ReactNode };
 type IdleRowProps = { automation: ManualCustomAutomation; children: ReactNode };
 
-function ClassicAutomationsSection({ children }: SectionProps) {
-  return (
-    <section aria-label="Backlog automations" className="space-y-3 py-4">
-      <h2 className="text-sm font-medium">Backlog automations</h2>
-      {children}
-    </section>
-  );
-}
-
-function ClassicIdleRow({ automation, children }: IdleRowProps) {
-  return (
-    <Frame variant="default" spacing="sm" stacked dense>
-      <FrameHeader className="flex min-w-0 flex-row items-center gap-2 py-2">
-        <NodeIcon iconSlug={automation.icon} />
-        <span className="truncate text-[13px] font-medium text-foreground">{automation.name}</span>
-        <span className="ml-auto">{children}</span>
-      </FrameHeader>
-    </Frame>
-  );
-}
-
-/** The stage board shows the automations as an accordion that starts collapsed, so the chat keeps its height. */
-function StageAutomationsSection({ count, children }: SectionProps) {
+/** Start collapsed to leave room for the chat. */
+function BacklogAutomationsSection({ count, children }: SectionProps) {
   const [open, setOpen] = useState(false);
   const contentId = useId();
   return (
@@ -139,7 +113,7 @@ function StageAutomationsSection({ count, children }: SectionProps) {
   );
 }
 
-function StageIdleRow({ automation, children }: IdleRowProps) {
+function IdleAutomationRow({ automation, children }: IdleRowProps) {
   return (
     <div className="-mx-1.5 flex min-w-0 items-center gap-2.5 rounded-[4px] px-1.5 py-1.5 transition-colors hover:bg-muted/50 dark:hover:bg-[#202426]">
       <NodeIcon iconSlug={automation.icon} />

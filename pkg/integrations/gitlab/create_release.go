@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -179,18 +178,22 @@ func (c *CreateRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.release", c.perform)
+}
+
+func (c *CreateRelease) perform(ctx core.ActionCallContext) (any, error) {
 	var config CreateReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if config.TagName == "" {
-		return errors.New("tag name is required")
+		return nil, invalidGitLabInput("tag name is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	req := &CreateReleaseRequest{
@@ -202,16 +205,7 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 		ReleasedAt:  config.ReleasedAt,
 	}
 
-	release, err := client.CreateRelease(context.Background(), config.Project, req)
-	if err != nil {
-		return fmt.Errorf("failed to create release: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.release",
-		[]any{release},
-	)
+	return client.CreateRelease(ctx.Context, config.Project, req)
 }
 
 func (c *CreateRelease) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

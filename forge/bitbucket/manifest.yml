@@ -15,6 +15,7 @@ modules:
     - key: pull-request-trigger
       endpoint: pull-request-events
       events:
+        - avi:bitbucket:push:repository
         - avi:bitbucket:created:pullrequest
         - avi:bitbucket:updated:pullrequest
         - avi:bitbucket:fulfilled:pullrequest

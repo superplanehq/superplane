@@ -117,7 +117,7 @@ func TestWebhookSetupWebSocketAPIKeyCanvasScope(t *testing.T) {
 			require.NoError(t, err)
 			token, err := crypto.Base64String(32)
 			require.NoError(t, err)
-			require.NoError(t, key.UpdateTokenHash(crypto.HashToken(token)))
+			require.NoError(t, key.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(token)))
 			require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgAdmin, r.Organization.ID.String(), models.DomainTypeOrganization))
 
 			header := http.Header{}

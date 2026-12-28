@@ -261,7 +261,6 @@ it("edits a linked plan in a dialog, preserves locked pricing and credit policie
   await user.clear(screen.getByLabelText("Markup (%)", { exact: true }));
   expect(screen.getByRole("switch", { name: "Per seat" })).toBeDisabled();
   expect(screen.getByRole("combobox", { name: "Polar product" })).toBeDisabled();
-  expect(screen.getByText(/Create a new plan to change the product or price/)).toBeInTheDocument();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Polar product" })).toHaveTextContent("Starter subscription"),
   );

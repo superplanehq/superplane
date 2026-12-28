@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { cn } from "@/lib/utils";
 import { Clock } from "lucide-react";
 
@@ -62,6 +63,9 @@ export function AnalysisLiveWork({
                 : "Waiting for a runner."}{" "}
             Planning starts automatically when a slot is free.
           </p>
+          {blockedByParallelismLimit && runnerState === "pending" && organizationId && (
+            <TeamUpgradeAction organizationId={organizationId} feature="parallelism" label="Increase task capacity" />
+          )}
         </div>
       </div>
     );

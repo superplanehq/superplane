@@ -162,9 +162,11 @@ function MobileColumnTabs({
           >
             {column.glyph ? <PhaseGlyph kind={column.glyph} className="size-3" /> : null}
             <span className="truncate">{column.title}</span>
-            <span className="tabular-nums text-[12px] text-muted-foreground">
-              {column.totalCount ?? column.cards.length}
-            </span>
+            {column.totalCount !== null && (
+              <span className="tabular-nums text-[12px] text-muted-foreground">
+                {column.totalCount ?? column.cards.length}
+              </span>
+            )}
           </button>
         );
       })}

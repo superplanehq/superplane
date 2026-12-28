@@ -1,7 +1,6 @@
 package statuses
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 
@@ -160,19 +159,27 @@ func (c *PublishCommitStatus) Setup(ctx core.SetupContext) error {
 }
 
 func (c *PublishCommitStatus) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.commitStatus", []any{result})
+}
+
+func (c *PublishCommitStatus) Call(ctx core.ActionCallContext) (any, error) {
 	var config PublishCommitStatusConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	// Validate SHA format
 	if !shaRegex.MatchString(config.SHA) {
-		return fmt.Errorf("invalid commit SHA format: expected 40-character hexadecimal string, got %q", config.SHA)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("invalid commit SHA format: expected 40-character hexadecimal string, got %q", config.SHA)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
@@ -192,16 +199,12 @@ func (c *PublishCommitStatus) Execute(ctx core.ExecutionContext) error {
 	}
 
 	// Create the commit status
-	status, _, err := client.CreateStatus(context.Background(), config.Repository, config.SHA, repoStatus)
+	status, _, err := client.CreateStatus(ctx.Context, config.Repository, config.SHA, repoStatus)
 	if err != nil {
-		return fmt.Errorf("failed to create commit status: %w", err)
+		return nil, fmt.Errorf("failed to create commit status: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.commitStatus",
-		[]any{status},
-	)
+	return status, nil
 }
 
 func (c *PublishCommitStatus) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

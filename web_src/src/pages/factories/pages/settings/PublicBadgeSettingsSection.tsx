@@ -30,7 +30,7 @@ const PUBLIC_BADGE_COPY = {
   costLabel: "Show cost per merged PR",
   costHelper: "Anyone with the link can see the cost per merged pull request on the Large and Full width badges.",
   linkLabel: "Link the badge to the public board",
-  linkHelper: "A click on the badge opens the line board.",
+  linkHelper: "The badge opens the public board when this option is on.",
   linkPrivateHelper: "The workspace is private. Make it public in the Visibility section above.",
   periodLabel: "Time frame",
   sizeLabel: "Size",

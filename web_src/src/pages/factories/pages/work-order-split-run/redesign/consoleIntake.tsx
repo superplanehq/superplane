@@ -7,8 +7,6 @@ import {
   TimelineSeparator,
   TimelineTitle,
 } from "@/components/reui/timeline";
-import superplaneMark from "@/assets/superplane-mark.svg";
-import { logoDarkInvertClass } from "@/lib/logoDarkMode";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { Bot, Check, ChevronRight } from "lucide-react";
@@ -16,49 +14,10 @@ import { useState, type ReactNode } from "react";
 
 import type { FilesFile } from "@/api-client";
 
-import {
-  addedByForSource,
-  CREATED_MANUALLY,
-  type SplitRunAddedBy,
-  type SplitRunSource,
-  isMonochromeSourceLogo,
-} from "../splitRunSource";
+import { addedByForSource, CREATED_MANUALLY, type SplitRunAddedBy, type SplitRunSource } from "../splitRunSource";
 import { WorkOrderSplitRunDescription } from "../WorkOrderSplitRunDescription";
 import { WorkOrderSourceRun, WorkOrderSplitRunSource } from "../WorkOrderSplitRunSource";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
-import type { ColumnTiming } from "./columnTiming";
-import { ColumnTimingMeta } from "./consoleColumnTiming";
-import { CLASSIC_COLUMN_LAYOUT, STAGE_COLUMN_LAYOUT, STAGE_MARKER, STAGE_OUTLINE_CARD } from "./stageBoardTone";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
-
-function intakeSourceIcon(source?: SplitRunSource): { src: string; alt: string } {
-  if (source?.kind === "intake" || source?.kind === "mcp" || source?.kind === "automation") {
-    return { src: source.iconSrc, alt: source.iconAlt };
-  }
-  return { src: superplaneMark, alt: "SuperPlane" };
-}
-
-/** Invert a dark logo on the foreground disk. The disk is light in dark mode. */
-function intakeMarkerIconClass(icon: { src: string; alt: string }): string | undefined {
-  if (!isMonochromeSourceLogo(icon.alt) && !logoDarkInvertClass(icon.src)) {
-    return undefined;
-  }
-  return "brightness-0 invert dark:brightness-100 dark:invert-0";
-}
-
-function IntakeSourceIndicator({ source }: { source?: SplitRunSource }) {
-  const icon = intakeSourceIcon(source);
-  return (
-    <TimelineIndicator
-      aria-hidden={false}
-      className="flex size-5 items-center justify-center overflow-hidden border-none bg-foreground"
-      data-testid="redesign-console-column-marker-intake"
-    >
-      <img src={icon.src} alt="" className={cn("size-3.5 object-contain", intakeMarkerIconClass(icon))} />
-      <span className="sr-only">{icon.alt}</span>
-    </TimelineIndicator>
-  );
-}
+import { STAGE_COLUMN_LAYOUT, STAGE_MARKER, STAGE_OUTLINE_CARD } from "./stageBoardTone";
 
 function IntakeCompletedIndicator() {
   return (
@@ -84,7 +43,6 @@ export function IntakeTimelineEvent({
   organizationId,
   factoryId,
   orderId,
-  timing,
 }: {
   source?: SplitRunSource;
   description?: string;
@@ -95,17 +53,14 @@ export function IntakeTimelineEvent({
   organizationId?: string;
   factoryId?: string;
   orderId?: string;
-  timing?: ColumnTiming;
 }) {
-  const inlineRuns = useStageBoardLayout();
-  const layout = inlineRuns ? STAGE_COLUMN_LAYOUT : CLASSIC_COLUMN_LAYOUT;
+  const layout = STAGE_COLUMN_LAYOUT;
   return (
     <TimelineItem step={1} className={cn("group/column", layout.item)} data-testid="redesign-console-column-intake">
       <TimelineHeader className="flex w-full items-center gap-2">
         <TimelineSeparator className={layout.rail} />
-        {inlineRuns ? <IntakeCompletedIndicator /> : <IntakeSourceIndicator source={source} />}
+        <IntakeCompletedIndicator />
         <TimelineTitle className={layout.title}>Intake</TimelineTitle>
-        {layout.timing ? <ColumnTimingMeta columnId="intake" timing={timing} /> : null}
       </TimelineHeader>
       <TimelineContent className={cn("text-foreground", layout.content)}>
         <IntakeTaskDescription
@@ -148,8 +103,6 @@ function IntakeTaskDescription({
   factoryId?: string;
   orderId?: string;
 }) {
-  const stageRunDesign = useStageRunDesign(organizationId);
-  const collapsible = useStageBoardLayout();
   const [open, setOpen] = useState(false);
   const hasBody = Boolean(description?.trim()) || canEdit;
   if (!hasBody && !source) {
@@ -162,9 +115,7 @@ function IntakeTaskDescription({
       ) : (
         <FrameTitle className="text-[13px] font-medium">Task</FrameTitle>
       )}
-      {source ? (
-        <IntakeAddedBy source={source} className={collapsible ? "text-[12px] font-normal" : undefined} />
-      ) : null}
+      {source ? <IntakeAddedBy source={source} /> : null}
     </>
   );
   const panels = (
@@ -185,7 +136,7 @@ function IntakeTaskDescription({
           />
         </FramePanel>
       ) : null}
-      {source?.run && stageRunDesign ? (
+      {source?.run ? (
         <FramePanel>
           <WorkOrderSourceRun source={source} />
         </FramePanel>
@@ -197,22 +148,15 @@ function IntakeTaskDescription({
       variant="default"
       spacing="sm"
       stacked
-      className={collapsible ? STAGE_OUTLINE_CARD : "[--frame-radius:var(--radius-lg)]"}
+      className={STAGE_OUTLINE_CARD}
       data-testid="redesign-console-task-description"
     >
-      {collapsible ? (
-        <CollapsibleIntake open={open} onOpenChange={setOpen} header={header} panels={panels} />
-      ) : (
-        <>
-          <FrameHeader className="flex flex-row items-center justify-between gap-2">{header}</FrameHeader>
-          {panels}
-        </>
-      )}
+      <CollapsibleIntake open={open} onOpenChange={setOpen} header={header} panels={panels} />
     </Frame>
   );
 }
 
-/** The task-runs layout shows Intake as one line. The description opens on request. */
+/** Keep Intake on one line until the user opens the description. */
 function CollapsibleIntake({
   open,
   onOpenChange,
@@ -245,11 +189,11 @@ function CollapsibleIntake({
   );
 }
 
-function IntakeAddedBy({ source, className }: { source: SplitRunSource; className?: string }) {
+function IntakeAddedBy({ source }: { source: SplitRunSource }) {
   const addedBy = addedByForSource(source);
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground", className)}
+      className="flex shrink-0 items-center gap-1 text-[12px] font-normal text-muted-foreground"
       data-testid="redesign-console-intake-added-by"
     >
       {addedBy.kind === "intake" || addedBy.kind === "automation" ? <Bot className="size-3" aria-hidden /> : null}

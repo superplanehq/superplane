@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
+import { cursorModelGroup } from "@/lib/cursorModelPicker";
 import { ModelAllowlistEditor } from "@/pages/organization/settings/ModelAllowlistEditor";
 
 import { ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
@@ -16,6 +17,7 @@ type PolicyEditorProps = WorkspaceModelPolicyScope & { label: string; canUpdate:
 export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
   const editor = useWorkspaceModelPolicy(props);
   const inheritanceId = useId();
+  const cursor = props.provider === "cursor";
   if (editor.query.isLoading)
     return (
       <p role="status" className="text-[13px] text-muted-foreground">
@@ -46,7 +48,10 @@ export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
       </div>
       <ModelAllowlistEditor
         modelIds={editor.modelIds}
-        modelLabels={editor.labels}
+        modelLabels={
+          cursor ? { ...editor.labels, default: "Auto Cost", "auto-smart": "Auto (configurable)" } : editor.labels
+        }
+        groupBy={cursor ? cursorModelGroup : undefined}
         unavailableModels={editor.configuredIds.filter((id) => !editor.availableIds.includes(id))}
         unavailableLabel={
           props.fundingSource === "subscription"
@@ -63,7 +68,7 @@ export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
         showCount
         showBulkToggle
       />
-      <ModelPolicyAvailability editor={editor} fundingSource={props.fundingSource} />
+      <ModelPolicyAvailability editor={editor} fundingSource={props.fundingSource} provider={props.provider} />
       <ModelPolicySave editor={editor} canUpdate={props.canUpdate} />
     </fieldset>
   );
@@ -83,7 +88,7 @@ function ModelPolicyError({ label, onReload }: { label: string; onReload: () => 
 }
 
 const EMPTY_CATALOG_MESSAGES = {
-  subscription: "Connect Codex or ask a connected member to refresh their models.",
+  subscription: "Connect a subscription in your account settings to make models available.",
   hosted: "Ask an organization admin to make models available.",
   byok: "Check the provider integration, then reload the models.",
 };
@@ -91,9 +96,11 @@ const EMPTY_CATALOG_MESSAGES = {
 function ModelPolicyAvailability({
   editor,
   fundingSource,
+  provider,
 }: {
   editor: PolicyEditor;
   fundingSource: WorkspaceModelPolicyScope["fundingSource"];
+  provider: string;
 }) {
   const selectedUnavailable =
     editor.selected.length > 0 && !editor.selected.some((id) => editor.availableIds.includes(id));
@@ -110,7 +117,11 @@ function ModelPolicyAvailability({
         </p>
       ) : null}
       {editor.availableIds.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{EMPTY_CATALOG_MESSAGES[fundingSource]}</p>
+        <p className="text-xs text-muted-foreground">
+          {provider === "anthropic" && fundingSource === "subscription"
+            ? "Connect or refresh your Claude subscription in account settings to load model versions."
+            : EMPTY_CATALOG_MESSAGES[fundingSource]}
+        </p>
       ) : null}
     </>
   );

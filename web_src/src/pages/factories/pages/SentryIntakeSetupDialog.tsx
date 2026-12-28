@@ -73,6 +73,7 @@ export function SentryIntakeSetupDialog(props: SentryIntakeSetupDialogProps) {
         <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.sentryDefinition}
@@ -196,7 +197,7 @@ function SetupFooter({ setup, onCreated }: { setup: SentryIntakeSetupModel; onCr
       <Button
         type="button"
         className="w-full"
-        disabled={setup.projectIds.length === 0 || setup.createIntake.isPending}
+        disabled={setup.projectIds.length === 0 || setup.owner.ownerMissing || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {

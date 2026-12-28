@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -45,7 +45,39 @@ describe("Login authenticated return", () => {
 
   afterEach(() => {
     accountState.account = null;
+    accountState.loading = false;
     window.location.href = previousURL;
+  });
+
+  it("shows the CLI login form only after the login options and session resolve", async () => {
+    accountState.account = null;
+    accountState.loading = true;
+    let resolveConfig!: (response: Response) => void;
+    const pendingConfig = new Promise<Response>((resolve) => {
+      resolveConfig = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => pendingConfig),
+    );
+
+    const page = () => (
+      <MemoryRouter initialEntries={["/login?redirect=%2Fcli%2Fauthorize%2Frequest-1"]}>
+        <Login />
+      </MemoryRouter>
+    );
+    const { rerender } = render(page());
+
+    expect(screen.queryByRole("heading", { name: "Welcome to SuperPlane" })).not.toBeInTheDocument();
+
+    await act(async () => resolveConfig(mockAuthConfig()));
+
+    expect(screen.queryByRole("button", { name: "Continue with email" })).not.toBeInTheDocument();
+
+    accountState.loading = false;
+    rerender(page());
+
+    expect(screen.getByRole("button", { name: "Continue with email" })).toBeEnabled();
   });
 
   for (const code of ["sso_failed", "sso_access_denied"]) {
@@ -60,7 +92,7 @@ describe("Login authenticated return", () => {
 
       expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES[code])).toBeInTheDocument();
       expect(window.location.pathname + window.location.search).toBe(path);
-      expect(screen.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/logout");
+      expect(screen.getByRole("button", { name: "Log out" })).toBeEnabled();
       expect(screen.getByRole("link", { name: "Try again" })).toHaveAttribute("href", "/");
       expect(screen.queryByPlaceholderText("you@example.com")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Continue with/ })).not.toBeInTheDocument();
@@ -92,7 +124,7 @@ describe("Login authenticated return", () => {
     expect(await screen.findByText(SSO_AUTH_ERROR_MESSAGES.sso_failed)).toBeInTheDocument();
     expect(screen.getByPlaceholderText("you@example.com")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue with email" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Try again" })).not.toBeInTheDocument();
   });
 

@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/blob"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/pkg/telemetry"
@@ -27,6 +29,7 @@ const (
 type RunnerTaskLogCompactor struct {
 	provider        blob.Provider
 	activeStore     runnerlogs.Store
+	encryptor       crypto.Encryptor
 	installationID  string
 	interval        time.Duration
 	liveReaderGrace time.Duration
@@ -36,6 +39,7 @@ type RunnerTaskLogCompactor struct {
 func NewRunnerTaskLogCompactor(
 	provider blob.Provider,
 	activeStore runnerlogs.Store,
+	encryptor crypto.Encryptor,
 	installationID string,
 	interval time.Duration,
 	liveReaderGrace time.Duration,
@@ -43,6 +47,7 @@ func NewRunnerTaskLogCompactor(
 	return &RunnerTaskLogCompactor{
 		provider:        provider,
 		activeStore:     activeStore,
+		encryptor:       encryptor,
 		installationID:  installationID,
 		interval:        interval,
 		liveReaderGrace: liveReaderGrace,
@@ -117,12 +122,16 @@ func (w *RunnerTaskLogCompactor) processTask(ctx context.Context, candidate LogA
 		return fmt.Errorf("read active task logs: %w", err)
 	}
 	defer active.Content.Close()
+	redactor, err := runnerlogs.OpenRedaction(ctx, encryption.ForDB(database.DB(ctx), w.encryptor), candidate.TaskID, candidate.RedactionCiphertext)
+	if err != nil {
+		return fmt.Errorf("open runner log redaction: %w", err)
+	}
 	if err := candidate.recordFinalCursor(database.DB(ctx), active.Cursor, time.Now()); err != nil {
 		return err
 	}
 
 	key := runnerlogs.FinalKey(w.installationID, candidate.OrganizationID, candidate.TaskID)
-	size, err := w.writeFinalObject(ctx, key, active.Content)
+	size, err := w.writeFinalObject(ctx, key, active.Content, redactor)
 	if err != nil {
 		return err
 	}
@@ -151,11 +160,11 @@ type logWriteResult struct {
 	err  error
 }
 
-func (w *RunnerTaskLogCompactor) writeFinalObject(ctx context.Context, key string, active io.Reader) (int64, error) {
+func (w *RunnerTaskLogCompactor) writeFinalObject(ctx context.Context, key string, active io.Reader, redactor *runnerlogs.Redactor) (int64, error) {
 	reader, writer := io.Pipe()
 	writeDone := make(chan logWriteResult, 1)
 	go func() {
-		size, err := writeGzipStream(writer, active)
+		size, err := writeGzipStream(writer, active, redactor)
 		writeDone <- logWriteResult{size: size, err: err}
 	}()
 
@@ -179,9 +188,9 @@ func (w *RunnerTaskLogCompactor) writeFinalObject(ctx context.Context, key strin
 	return result.size, nil
 }
 
-func writeGzipStream(writer *io.PipeWriter, active io.Reader) (int64, error) {
+func writeGzipStream(writer *io.PipeWriter, active io.Reader, redactor *runnerlogs.Redactor) (int64, error) {
 	gzipWriter := gzip.NewWriter(writer)
-	size, err := io.Copy(gzipWriter, active)
+	size, err := redactor.WriteNDJSON(gzipWriter, active)
 	if err != nil {
 		_ = writer.CloseWithError(err)
 		return 0, fmt.Errorf("copy active task log: %w", err)
@@ -197,14 +206,15 @@ func writeGzipStream(writer *io.PipeWriter, active io.Reader) (int64, error) {
 }
 
 type LogArchivingCandidate struct {
-	TaskID           uuid.UUID
-	OrganizationID   uuid.UUID
-	FleetSlug        string
-	FleetScopeType   string
-	OrganizationSlug string
-	ActiveStore      string
-	State            string
-	ProcessingUntil  time.Time
+	TaskID              uuid.UUID
+	OrganizationID      uuid.UUID
+	FleetSlug           string
+	FleetScopeType      string
+	OrganizationSlug    string
+	ActiveStore         string
+	State               string
+	ProcessingUntil     time.Time
+	RedactionCiphertext []byte
 }
 
 /*
@@ -217,7 +227,7 @@ func claimLogArchiving(tx *gorm.DB, now, processingUntil time.Time) (*LogArchivi
 			Select(
 				"lifecycles.task_id, tasks.organization_id, fleets.slug AS fleet_slug, "+
 					"fleets.scope_type AS fleet_scope_type, organizations.slug AS organization_slug, "+
-					"lifecycles.active_store, lifecycles.state",
+					"lifecycles.active_store, lifecycles.state, lifecycles.redaction_ciphertext",
 			).
 			Joins("JOIN runner_tasks AS tasks ON tasks.id = lifecycles.task_id").
 			Joins("JOIN runner_fleets AS fleets ON fleets.id = tasks.fleet_id").
@@ -314,12 +324,13 @@ func (f *LogArchivingCandidate) markArchived(
 			models.RunnerTaskLogStateArchiving,
 		).
 		Updates(map[string]any{
-			"state":            models.RunnerTaskLogStateArchived,
-			"final_object_key": finalObjectKey,
-			"truncated":        truncated,
-			"cleanup_after":    cleanupAfter,
-			"processing_until": nil,
-			"updated_at":       now,
+			"state":                models.RunnerTaskLogStateArchived,
+			"final_object_key":     finalObjectKey,
+			"redaction_ciphertext": nil,
+			"truncated":            truncated,
+			"cleanup_after":        cleanupAfter,
+			"processing_until":     nil,
+			"updated_at":           now,
 		})
 	if result.Error != nil {
 		return result.Error

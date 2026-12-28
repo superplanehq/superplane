@@ -1,10 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import type { OrganizationsCreateHostedCreditCheckoutBody } from "@/api-client";
 import { client } from "@/api-client/client.gen";
+import { clearHostedCreditGrantSnapshot } from "@/lib/hostedCredit";
 
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
+import { FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ROUTE_SEGMENT } from "../../__fixtures__/factoryPageIds";
 import { defaultFactoriesFixture, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
 import {
   BUSINESS_ORGANIZATION_BILLING,
@@ -24,6 +27,11 @@ vi.mock("@/contexts/usePermissions", () => ({
 describe("OrganizationSettingsBillingPage top-up", () => {
   beforeAll(() => {
     client.setConfig({ baseUrl: "http://localhost" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearHostedCreditGrantSnapshot(FACTORIES_ORGANIZATION_ID);
   });
 
   it("opens Polar checkout for a single hosted credit pack", async () => {
@@ -64,38 +72,38 @@ describe("OrganizationSettingsBillingPage top-up", () => {
     await user.click(confirm);
 
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://buy.polar.sh/polar_c_storybook"));
-    vi.unstubAllGlobals();
   }, 10000);
 
-  it("opens Polar checkout for a custom hosted credit pack", async () => {
+  it("returns from a custom hosted credit checkout to workspace Billing", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     const user = userEvent.setup();
+    const billingPathSuffix = `workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/settings/organization/billing`;
+    const organizationWorkspaceUsage = {
+      ...PURCHASED_CREDIT_USAGE_REPORT,
+      billingEnabled: true,
+      hasBillingCustomer: true,
+    };
 
-    render(
+    const checkoutPage = render(
       <FactoriesHarness
-        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/billing`}
+        pathSuffix={`${billingPathSuffix}?section=hosted-credit`}
         factoriesFixture={{
           ...defaultFactoriesFixture,
           hostedCreditProducts: [...STORYBOOK_HOSTED_CREDIT_PRODUCTS, STORYBOOK_CUSTOM_CREDIT_PRODUCT],
           organizationBilling: BUSINESS_ORGANIZATION_BILLING,
-          organizationWorkspaceUsage: {
-            ...PURCHASED_CREDIT_USAGE_REPORT,
-            billingEnabled: true,
-            hasBillingCustomer: true,
-          },
+          organizationWorkspaceUsage,
         }}
       />,
     );
 
-    const checkoutBodies: unknown[] = [];
+    const checkoutBodies: OrganizationsCreateHostedCreditCheckoutBody[] = [];
     const captureCheckout = async (request: Request) => {
       if (new URL(request.url).pathname.endsWith("/hosted-credit-checkout")) {
         checkoutBodies.push(await request.clone().json());
       }
       return request;
     };
-    client.interceptors.request.use(captureCheckout);
     const balance = await screen.findByTestId("billing-credit-balance");
     await waitFor(() => {
       expect(within(balance).getByRole("button", { name: "Top up" })).toBeEnabled();
@@ -110,13 +118,46 @@ describe("OrganizationSettingsBillingPage top-up", () => {
     expect(dialog).toHaveTextContent("$5.79");
     expect(dialog).toHaveTextContent("$105.79");
     expect(assign).not.toHaveBeenCalled();
-    await user.click(confirm);
+    client.interceptors.request.use(captureCheckout);
+    try {
+      await user.click(confirm);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://buy.polar.sh/polar_c_storybook"));
+    } finally {
+      client.interceptors.request.eject(captureCheckout);
+    }
 
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://buy.polar.sh/polar_c_storybook"));
     expect(checkoutBodies).toEqual([
-      { productId: "prod-custom", creditAmountCents: "10000", expectedSubtotalCents: "10579" },
+      {
+        productId: "prod-custom",
+        creditAmountCents: "10000",
+        expectedSubtotalCents: "10579",
+        returnPath: `/${FACTORIES_ORGANIZATION_ID}/${billingPathSuffix}`,
+      },
     ]);
-    client.interceptors.request.eject(captureCheckout);
+
+    checkoutPage.unmount();
     vi.unstubAllGlobals();
+    const returnPathSuffix = checkoutBodies[0].returnPath!.slice(`/${FACTORIES_ORGANIZATION_ID}/`.length);
+    render(
+      <FactoriesHarness
+        pathSuffix={`${returnPathSuffix}?credit=added&checkout_id=checkout-1`}
+        factoriesFixture={{
+          ...defaultFactoriesFixture,
+          organizationBilling: BUSINESS_ORGANIZATION_BILLING,
+          organizationWorkspaceUsage: {
+            ...organizationWorkspaceUsage,
+            grantTotalCents: "25000",
+            purchasedCreditCents: "15000",
+            remainingCreditCents: "24124",
+          },
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Hosted credit was added.")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Billing" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Workspace" })).toBeVisible();
+    const settingsSidebar = screen.getByTestId("factory-settings-sidebar");
+    expect(within(settingsSidebar).getByRole("link", { name: "Billing" })).toBeVisible();
   }, 10000);
 });

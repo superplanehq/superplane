@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -265,18 +264,22 @@ func (c *UpdateMergeRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateMergeRequest) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequest", c.perform)
+}
+
+func (c *UpdateMergeRequest) perform(ctx core.ActionCallContext) (any, error) {
 	var config UpdateMergeRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if err := validateUpdateMergeRequest(ctx.Configuration, config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	raw, _ := ctx.Configuration.(map[string]any)
@@ -309,23 +312,14 @@ func (c *UpdateMergeRequest) Execute(ctx core.ExecutionContext) error {
 		for _, id := range config.Assignees {
 			parsed, err := strconv.Atoi(id)
 			if err != nil {
-				return fmt.Errorf("invalid assignee id %q: %w", id, err)
+				return nil, invalidGitLabInput("invalid assignee id")
 			}
 			assigneeIDs = append(assigneeIDs, parsed)
 		}
 		req.AssigneeIDs = &assigneeIDs
 	}
 
-	mergeRequest, err := client.UpdateMergeRequest(context.Background(), config.Project, config.MergeRequestIID, req)
-	if err != nil {
-		return fmt.Errorf("failed to update merge request: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequest",
-		[]any{mergeRequest},
-	)
+	return client.UpdateMergeRequest(ctx.Context, config.Project, config.MergeRequestIID, req)
 }
 
 func (c *UpdateMergeRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

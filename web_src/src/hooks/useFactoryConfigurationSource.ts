@@ -81,7 +81,7 @@ export function useFactoryConfigurationSource(organizationId: string, factoryId:
         withOrganizationHeader({ organizationId, path: { factoryId }, signal }),
       );
       const source = response.data?.source;
-      if (!source) throw new Error("Could not load GitHub sync status.");
+      if (!source) throw new Error("Could not load configuration sync status.");
       const previous = client.getQueryData<FactoryConfigurationSourceState>(
         factoryQueryKeys.configurationSource(organizationId, factoryId),
       );
@@ -121,7 +121,14 @@ export function useConfigureFactoryConfigurationSource(organizationId: string, f
   const options = useSourceMutationOptions(organizationId, factoryId);
   return useMutation({
     ...options,
-    mutationFn: async (input: { repositoryId: number; branch: string; manifestPath: string; lineId?: string }) => {
+    mutationFn: async (input: {
+      repositoryId: number;
+      provider?: string;
+      repository?: string;
+      branch: string;
+      manifestPath: string;
+      lineId?: string;
+    }) => {
       const response = await factoriesConfigureFactoryConfigurationSource(
         withOrganizationHeader({
           organizationId,
@@ -129,7 +136,7 @@ export function useConfigureFactoryConfigurationSource(organizationId: string, f
           body: { ...input, repositoryId: String(input.repositoryId) },
         }),
       );
-      if (!response.data?.source) throw new Error("Could not save the GitHub sync source.");
+      if (!response.data?.source) throw new Error("Could not save the configuration sync source.");
       return response.data.source;
     },
   });
@@ -143,7 +150,7 @@ export function useSyncFactoryConfigurationNow(organizationId: string, factoryId
       const response = await factoriesSyncFactoryConfigurationNow(
         withOrganizationHeader({ organizationId, path: { factoryId } }),
       );
-      if (!response.data?.source) throw new Error("Could not start GitHub sync.");
+      if (!response.data?.source) throw new Error("Could not start configuration sync.");
       return response.data.source;
     },
   });
@@ -157,7 +164,7 @@ export function useDisableFactoryConfigurationSource(organizationId: string, fac
       const response = await factoriesDisableFactoryConfigurationSource(
         withOrganizationHeader({ organizationId, path: { factoryId } }),
       );
-      if (!response.data?.source) throw new Error("Could not disable GitHub sync.");
+      if (!response.data?.source) throw new Error("Could not disable configuration sync.");
       return response.data.source;
     },
   });

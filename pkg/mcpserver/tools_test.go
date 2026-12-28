@@ -35,7 +35,7 @@ func toolClaims(r *support.ResourceRegistry, factoryID uuid.UUID) *AccessClaims 
 		OrgID:     r.Organization.ID,
 		FactoryID: factoryID,
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    append([]string{}, GrantedScopes...),
+		Scopes:    append([]string{}, SupportedScopes...),
 	}
 }
 
@@ -176,6 +176,45 @@ func TestHandOffTaskReturnsOpenImplementTask(t *testing.T) {
 	assert.Equal(t, "implement", payload["column"])
 	require.NotEmpty(t, payload["id"])
 	require.NotEmpty(t, payload["key"])
+}
+
+func TestTaskLabelTools(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	f, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "Labels", "", "LBL")
+	require.NoError(t, err)
+	rt := &Runtime{Auth: r.AuthService}
+	claims := toolClaims(r, f.ID)
+	call := func(tool string, args map[string]any) map[string]any {
+		return decodeToolJSON(t, mustCallTool(t, rt, claims, tool, args))
+	}
+	_, err = rt.CallTool(t.Context(), claims, "list_task_labels", map[string]any{})
+	require.Error(t, err)
+	_, err = rt.CallTool(t.Context(), claims, "create_task", map[string]any{"title": "Patch", "labels": []any{"Security"}})
+	require.Error(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+	created := call("create_task", map[string]any{"title": "Patch", "labels": []any{"Security"}})
+	key := created["key"]
+	require.Len(t, created["labels"], 1)
+	args := map[string]any{"task": key, "add": []any{"Dependency update"}, "remove": []any{"security"}}
+	claims.Scopes = []string{scopeRead}
+	_, err = rt.CallTool(t.Context(), claims, "update_task_labels", args)
+	require.Error(t, err)
+	claims = toolClaims(r, f.ID)
+	changed := call("update_task_labels", args)
+	require.Equal(t, created["labels"], changed["removed"])
+	require.Len(t, changed["added"], 1)
+	require.Equal(t, changed["added"], changed["labels"])
+	for _, tool := range []string{"get_task", "get_task_report"} {
+		result := call(tool, map[string]any{"task": key})
+		if tool == "get_task_report" {
+			result = result["task"].(map[string]any)
+		}
+		require.Equal(t, changed["labels"], result["labels"])
+	}
+	require.Empty(t, call("list_tasks", map[string]any{"labels": []any{"security"}})["tasks"])
+	require.Len(t, call("list_tasks", map[string]any{"labels": []any{"dependency update"}})["tasks"], 1)
+	require.Equal(t, changed["removed"], call("list_task_labels", map[string]any{"search": "secur"})["labels"])
 }
 
 func TestTaskToolsReturnWebURL(t *testing.T) {
@@ -367,6 +406,30 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, "This task has no agent session.", err.Error())
+}
+
+func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	session := openAnalysisSessionForMCP(t, r, db)
+	// Use persisted values to avoid differences in database timestamp precision.
+	before, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, models.PlanningSessionStateEnded, before.State)
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "get_task_agent", map[string]any{
+		"task": session.DraftWorkOrderID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, session.ID.String(), decodeToolJSON(t, result)["session_id"])
+
+	after, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.HeartbeatAt, after.HeartbeatAt)
+	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
 }
 
 func TestSendTaskMessageStoresMessage(t *testing.T) {

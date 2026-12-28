@@ -71,6 +71,41 @@ export interface AnnotationComponentProps extends ComponentActionsProps {
   draftDiffStatus?: DraftDiffStatus;
 }
 
+function useAnnotationTextSave(
+  annotationText: string,
+  onAnnotationUpdate: AnnotationComponentProps["onAnnotationUpdate"],
+) {
+  const annotationTextRef = React.useRef(annotationText || "");
+  const onAnnotationUpdateRef = React.useRef(onAnnotationUpdate);
+
+  useEffect(() => {
+    annotationTextRef.current = annotationText || "";
+  }, [annotationText]);
+
+  useEffect(() => {
+    onAnnotationUpdateRef.current = onAnnotationUpdate;
+  }, [onAnnotationUpdate]);
+
+  const scheduleTextSave = useMemo(
+    () =>
+      debounce((nextText: string) => {
+        if (nextText !== annotationTextRef.current) {
+          onAnnotationUpdateRef.current?.({ text: nextText });
+        }
+      }, 1000),
+    [],
+  );
+
+  useEffect(() => () => scheduleTextSave.cancel(), [scheduleTextSave]);
+
+  const commitTextSave = (nextText: string) => {
+    scheduleTextSave(nextText);
+    scheduleTextSave.flush();
+  };
+
+  return { scheduleTextSave, commitTextSave };
+}
+
 const AnnotationComponentBase: React.FC<AnnotationComponentProps> = ({
   title,
   annotationText = "",
@@ -143,38 +178,7 @@ const AnnotationComponentBase: React.FC<AnnotationComponentProps> = ({
   const activeColor = annotationColor && NOTE_COLORS[annotationColor] ? annotationColor : "yellow";
   const colorStyles = NOTE_COLORS[activeColor];
 
-  const annotationTextRef = React.useRef(annotationText || "");
-  const onAnnotationUpdateRef = React.useRef(onAnnotationUpdate);
-
-  useEffect(() => {
-    annotationTextRef.current = annotationText || "";
-  }, [annotationText]);
-
-  useEffect(() => {
-    onAnnotationUpdateRef.current = onAnnotationUpdate;
-  }, [onAnnotationUpdate]);
-
-  const debouncedTextUpdate = useMemo(
-    () =>
-      debounce((nextText: string) => {
-        if (nextText !== annotationTextRef.current) {
-          onAnnotationUpdateRef.current?.({ text: nextText });
-        }
-      }, 1000),
-    [],
-  );
-
-  useEffect(() => {
-    return () => {
-      debouncedTextUpdate.cancel();
-    };
-  }, [debouncedTextUpdate]);
-
-  const handleTextCommit = () => {
-    const nextText = textareaRef.current?.value ?? "";
-    debouncedTextUpdate(nextText);
-    debouncedTextUpdate.flush();
-  };
+  const { scheduleTextSave, commitTextSave } = useAnnotationTextSave(annotationText, onAnnotationUpdate);
 
   const colorOptions = useMemo(
     () =>
@@ -361,10 +365,10 @@ const AnnotationComponentBase: React.FC<AnnotationComponentProps> = ({
                           noteDrafts.set(noteId, value);
                           setActiveNoteId(noteId);
                         }
-                        debouncedTextUpdate(value);
+                        scheduleTextSave(value);
                       }}
                       onBlur={() => {
-                        handleTextCommit();
+                        commitTextSave(textareaRef.current?.value ?? "");
                         onAnnotationBlur?.();
                         // Only exit edit mode if the blur was caused by clicking outside the container
                         // This prevents exiting edit mode when component re-renders during auto-save

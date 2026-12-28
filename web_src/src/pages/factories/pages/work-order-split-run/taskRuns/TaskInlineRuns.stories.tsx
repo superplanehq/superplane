@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ReactNode } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
 
+import { PermissionsContext } from "@/contexts/permissionsContextState";
+import { usePermissions } from "@/contexts/usePermissions";
 import { ComponentStoryShell } from "../../../__fixtures__/ComponentStoryShell";
 import { withFactoriesTheme } from "../../../__fixtures__/factoriesStoryTheme";
 import type { CreateWithAgentView } from "../../createWithAgentTypes";
@@ -47,19 +49,22 @@ type TaskRunsProps = {
 };
 
 function TaskRuns({ scene, phases, children }: TaskRunsProps) {
+  const permissions = usePermissions();
+  const canReadCanvases = (resource: string, action: string) => resource === "canvases" && action === "read";
   return (
-    <TaskRunsProvider
-      enabled
-      organizationId="org"
-      factoryId="factory"
-      factoryKey="payments"
-      orderId={`task-inline-runs-${scene}`}
-      orderNumber="104"
-      phases={phases}
-      canRetry
-    >
-      {children}
-    </TaskRunsProvider>
+    <PermissionsContext.Provider value={{ ...permissions, canAct: canReadCanvases, hasPermission: canReadCanvases }}>
+      <TaskRunsProvider
+        organizationId="org"
+        factoryId="factory"
+        factoryKey="payments"
+        orderId={`task-inline-runs-${scene}`}
+        orderNumber="104"
+        phases={phases}
+        canRetry
+      >
+        {children}
+      </TaskRunsProvider>
+    </PermissionsContext.Provider>
   );
 }
 

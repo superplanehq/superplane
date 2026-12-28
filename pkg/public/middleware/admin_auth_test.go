@@ -128,7 +128,7 @@ func TestAdminAuthMiddlewareRejectsOrganizationAPIKey(t *testing.T) {
 
 	rawToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
-	require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+	require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 
 	handler := AdminAuthMiddleware(signer, "")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
