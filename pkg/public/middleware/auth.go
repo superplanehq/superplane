@@ -941,7 +941,11 @@ func RevalidateWebSocketSession(r *http.Request, signer *jwt.Signer, checker Org
 		if accountErr != nil {
 			return nil, nil, accountErr
 		}
-		user, err = models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), original.OrganizationID, account.ID)
+		db := database.DB(ctx)
+		if err := requireActiveCredentialOrganization(db, original.OrganizationID); err != nil {
+			return nil, nil, err
+		}
+		user, err = models.FindActiveHumanUserByAccountAndOrganization(db, original.OrganizationID, account.ID)
 	}
 	if err != nil {
 		return nil, nil, err

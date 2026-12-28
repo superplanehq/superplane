@@ -2,6 +2,7 @@ package public
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -40,29 +41,26 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	allowed, err := s.canSubscribeToFactory(r.Context(), user)
+	canSubscribe := func(ctx context.Context, user *models.User) (bool, error) {
+		return s.canSubscribeToFactory(ctx, user, factoryID)
+	}
+	allowed, err := canSubscribe(r.Context(), user)
 	if err != nil || !allowed {
 		telemetry.RecordWebSocketConnectionOutcome(
 			r.Context(),
 			ws.KindFactory,
 			telemetry.WebSocketConnectionOutcomeAuthError,
 		)
+		if errors.Is(err, models.ErrFactoryNotFound) {
+			http.Error(w, "factory not found", http.StatusNotFound)
+			return
+		}
 		if err != nil {
 			middleware.SetServerError(r.Context(), err, nil)
 			http.Error(w, "Authorization check failed", http.StatusInternalServerError)
 			return
 		}
 		http.Error(w, "Forbidden", http.StatusForbidden)
-		return
-	}
-
-	if _, err := models.FindFactory(database.DB(r.Context()), user.OrganizationID, factoryID); err != nil {
-		telemetry.RecordWebSocketConnectionOutcome(
-			r.Context(),
-			ws.KindFactory,
-			telemetry.WebSocketConnectionOutcomeAuthError,
-		)
-		http.Error(w, "factory not found", http.StatusNotFound)
 		return
 	}
 
@@ -80,11 +78,12 @@ func (s *Server) handleFactoryWebSocket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client := s.wsHub.NewClient(conn, eventdistributer.FactoryWebsocketTopic(factoryID.String()))
-	s.waitForSession(r, conn, client, s.canSubscribeToFactory)
+	s.waitForSession(r, conn, client, canSubscribe)
 }
 
-func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (bool, error) {
-	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), user.OrganizationID, features.FeatureFactories)
+func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User, factoryID uuid.UUID) (bool, error) {
+	db := database.DB(ctx)
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, user.OrganizationID, features.FeatureFactories)
 	if err != nil || !enabled {
 		return false, err
 	}
@@ -92,5 +91,10 @@ func (s *Server) canSubscribeToFactory(ctx context.Context, user *models.User) (
 	if err != nil || !allowed {
 		return false, err
 	}
-	return s.canReadOrganizationResource(ctx, user, "work_orders")
+	allowed, err = s.canReadOrganizationResource(ctx, user, "work_orders")
+	if err != nil || !allowed {
+		return false, err
+	}
+	_, err = models.FindFactory(db, user.OrganizationID, factoryID)
+	return err == nil, err
 }

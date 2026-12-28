@@ -6,6 +6,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/public/ws"
@@ -57,5 +59,9 @@ func (s *Server) handleUserNotificationsWebSocket(w http.ResponseWriter, r *http
 }
 
 func (s *Server) canSubscribeToUserNotifications(ctx context.Context, user *models.User) (bool, error) {
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), user.OrganizationID, features.FeatureFactories)
+	if err != nil || !enabled {
+		return false, err
+	}
 	return s.canReadOrganizationResource(ctx, user, "work_orders")
 }

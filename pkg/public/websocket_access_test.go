@@ -52,7 +52,7 @@ func TestProtectedWebSocketsRecheckAccess(t *testing.T) {
 	require.NoError(t, err)
 	factoryB, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "factory-b", "", "")
 	require.NoError(t, err)
-	for _, resource := range []string{"factories", "work_orders"} {
+	for _, resource := range []string{"factories", "integrations", "work_orders"} {
 		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
 			Name: resource + "-only", DomainType: models.DomainTypeOrganization,
 			Permissions: []*authorization.Permission{{Resource: resource, Action: "read"}},
@@ -116,10 +116,10 @@ func TestProtectedWebSocketsRecheckAccess(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			affected := support.CreateUser(t, r, r.Organization.ID)
-			authorized := support.CreateUser(t, r, r.Organization.ID)
+			affected := createWebSocketMember(t, r, r.Organization.ID)
+			authorized := createWebSocketMember(t, r, r.Organization.ID)
 			if tc.keepAlternateGrant {
-				require.NoError(t, r.AuthService.AssignRole(affected.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+				require.NoError(t, r.AuthService.AssignRole(affected.ID.String(), "integrations-only", orgID, models.DomainTypeOrganization))
 			}
 			// Each case has its own users and topics but uses the real recheck interval.
 			t.Parallel()
@@ -224,6 +224,17 @@ func TestProtectedWebSocketsRecheckAccess(t *testing.T) {
 	}
 }
 
+func createWebSocketMember(t *testing.T, r *support.ResourceRegistry, orgID uuid.UUID) *models.User {
+	t.Helper()
+	name := support.RandomName("ws-member")
+	account, err := models.CreateAccount(name, name+"@test.com")
+	require.NoError(t, err)
+	user, err := models.CreateUser(orgID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	require.NoError(t, r.AuthService.AssignRole(user.ID.String(), models.RoleOrgOperator, orgID.String(), models.DomainTypeOrganization))
+	return user
+}
+
 type webSocketSSOProof struct {
 	accountID uuid.UUID
 	claim     string
@@ -263,13 +274,21 @@ func TestProtectedWebSocketsRecheckResourceAccess(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
 	factory, err := models.CreateFactory(database.DB(t.Context()), orgID, "ws-resource-test", "", "")
 	require.NoError(t, err)
+	// Use a separate organization so disabling Factories cannot end this case's socket.
+	deletedFactoryOrg := support.CreateOrganization(t, r, r.User)
+	deletedOrg := support.CreateOrganization(t, r, r.User)
+	require.NoError(t, models.EnableExperimentalFeature(deletedFactoryOrg.ID, features.FeatureFactories))
+	deletedFactory, err := models.CreateFactory(database.DB(t.Context()), deletedFactoryOrg.ID, "ws-deleted-factory", "", "")
+	require.NoError(t, err)
+	deletedOrgCanvas, _ := support.CreateCanvas(t, deletedOrg.ID, r.User, nil, nil)
 
 	for _, tc := range []struct {
-		name    string
-		path    string
-		topic   string
-		revoke  func(*testing.T) error
-		deleted bool
+		name          string
+		path          string
+		topic         string
+		otherOrgID    uuid.UUID
+		revoke        func(*testing.T) error
+		canvasDeleted bool
 	}{
 		{
 			name: "Factories disabled", path: "/ws/factories/" + factory.ID.String(),
@@ -279,12 +298,26 @@ func TestProtectedWebSocketsRecheckResourceAccess(t *testing.T) {
 			},
 		},
 		{
+			name: "factory deleted", path: "/ws/factories/" + deletedFactory.ID.String(),
+			topic: eventdistributer.FactoryWebsocketTopic(deletedFactory.ID.String()), otherOrgID: deletedFactoryOrg.ID,
+			revoke: func(t *testing.T) error {
+				return deletedFactory.SoftDelete(database.DB(t.Context()))
+			},
+		},
+		{
+			name: "organization deleted", path: "/ws/" + deletedOrgCanvas.ID.String(),
+			topic: deletedOrgCanvas.ID.String(), otherOrgID: deletedOrg.ID,
+			revoke: func(t *testing.T) error {
+				return models.SoftDeleteOrganizationInTransaction(database.DB(t.Context()), deletedOrg.ID.String())
+			},
+		},
+		{
 			name: "canvas deleted", path: "/ws/" + canvas.ID.String(), topic: canvas.ID.String(),
 			revoke: func(t *testing.T) error {
 				// The periodic check must work even if the deletion event has not arrived.
 				return canvas.SoftDeleteInTransaction(database.DB(t.Context()))
 			},
-			deleted: true,
+			canvasDeleted: true,
 		},
 		{
 			name: "canvas deletion event closes topic", path: "/ws/" + canvasWithEvent.ID.String(), topic: canvasWithEvent.ID.String(),
@@ -294,20 +327,28 @@ func TestProtectedWebSocketsRecheckResourceAccess(t *testing.T) {
 				require.NoError(t, err)
 				return eventdistributer.HandleCanvasDeleted(message, hub)
 			},
-			deleted: true,
+			canvasDeleted: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			subscriptionOrgID, subscriptionCookie := orgID, cookie
+			if tc.otherOrgID != uuid.Nil {
+				member := createWebSocketMember(t, r, tc.otherOrgID)
+				var err error
+				subscriptionCookie, err = authentication.GenerateAccountToken(server.jwt, member.AccountID.String(), time.Now(), time.Hour)
+				require.NoError(t, err)
+				subscriptionOrgID = tc.otherOrgID
+			}
 			t.Parallel()
-			url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + tc.path + "?organization_id=" + orgID.String()
-			reads := readProtectedWebSocket(t, url, cookie)
+			url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + tc.path + "?organization_id=" + subscriptionOrgID.String()
+			reads := readProtectedWebSocket(t, url, subscriptionCookie)
 			require.Eventually(t, func() bool { return hub.WorkflowSubscriberCount(tc.topic) == 1 }, 2*time.Second, 5*time.Millisecond)
 			hub.BroadcastToWorkflow(tc.topic, []byte("initial update"))
 			requireWebSocketUpdate(t, reads, "initial update")
 			require.NoError(t, tc.revoke(t))
 
 			timeout := time.After(12 * time.Second)
-			if tc.deleted {
+			if tc.canvasDeleted {
 				select {
 				case read := <-reads:
 					require.NoError(t, read.err)
@@ -350,7 +391,11 @@ func readProtectedWebSocket(t *testing.T, url, token string) <-chan webSocketRea
 	if response != nil {
 		t.Cleanup(func() { _ = response.Body.Close() })
 	}
-	require.NoError(t, err)
+	if response == nil {
+		require.NoError(t, err)
+	} else {
+		require.NoError(t, err, "upgrade returned HTTP %d", response.StatusCode)
+	}
 	t.Cleanup(func() { _ = conn.Close() })
 
 	// Keep reading so the WebSocket client responds to heartbeat pings.
