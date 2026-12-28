@@ -653,7 +653,7 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 	if prFeedbackVCSProvider(request) == models.ProviderGitHub {
 		configuration["environment"] = append(configuration["environment"].([]any),
 			checkoutEnvironmentVar("REVIEW_MENTION", prFeedbackPromptMention(request)),
-			checkoutEnvironmentVar("FEEDBACK_URL", `{{ root().data.comment?.html_url ?? root().data.review?.html_url ?? "" }}`),
+			checkoutEnvironmentVar("FEEDBACK_URL", `{{ root().data.comment?.html_url ?? root().data.review_comment?.html_url ?? root().data.review?.html_url ?? "" }}`),
 		)
 	}
 	if request.FixSuperPlaneReviews {
@@ -738,7 +738,7 @@ func prFeedbackCommitIdentitySteps() []any {
 //go:embed pr_feedback_reply.cjs
 var prFeedbackReplyScript string
 
-const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment, root().data.review, root().data.review_comments])) }}`
+const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment ?? root().data.review_comment, root().data.review])) }}`
 
 func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	steps := prFeedbackCommitIdentitySteps()
