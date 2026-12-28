@@ -382,6 +382,30 @@ func TestFactoryConfigurationUpgradesReviewFixesOnce(t *testing.T) {
 	require.Empty(t, plan.Changes)
 }
 
+func TestFactoryConfigurationDisablesReviewFixesOnce(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, prFeedbackDiscussionTemplateID)
+	automation.With = map[string]any{"pr_feedback": map[string]any{
+		"fix_superplane_reviews": true, "allowed_bots": []any{"greptile-apps"},
+	}}
+	bundle := configurationCatalogBundle(t, f, automation, prFeedbackDiscussionTemplateID)
+	applyConfigurationBundle(t, f, bundle)
+	configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+		a.With["pr_feedback"] = map[string]any{"fix_superplane_reviews": false, "mention": "@superplaneagent"}
+	})
+	applyConfigurationBundle(t, f, bundle)
+
+	live := resetTestLiveVersion(t, configurationCanvasByName(t, f, automation.Name))
+	spec := models.LiveCanvasSpec{Nodes: live.Nodes, Edges: live.Edges}
+	settings := prFeedbackSettingsFromGraph(resolvePRFeedbackGraph(spec), spec)
+	require.False(t, settings.FixSuperPlaneReviews)
+	require.Empty(t, settings.AllowedBots)
+	require.Equal(t, "@superplaneagent", settings.Mention)
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+}
+
 func TestFactoryConfigurationReenablesReviewRequestCheck(t *testing.T) {
 	f := configurationCatalogFixture(t)
 	automation := configurationCatalogEntry(t, reviewRequestTemplateID)
