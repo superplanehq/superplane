@@ -28,8 +28,6 @@
                     "request": {
                         "method": "get",
                         "url": "https://api.example.com/health",
-                        "headers": [],
-                        "queryParameters": [],
                         "redirects": "follow",
                         "tls": {
                             "allowInsecure": false

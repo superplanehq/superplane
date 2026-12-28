@@ -351,7 +351,7 @@ Each assertion has a kind, severity (critical or degraded), and kind-specific pa
 
 ### Output
 
-Returns the created synthetic check details from the Dash0 API, including the check ID and full configuration.
+Returns the created check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
 
 ### Example Output
 
@@ -407,9 +407,7 @@ Returns the created synthetic check details from the Dash0 API, including the ch
             ]
           },
           "request": {
-            "headers": [],
             "method": "get",
-            "queryParameters": [],
             "redirects": "follow",
             "tls": {
               "allowInsecure": false
@@ -576,7 +574,7 @@ Returns the complete check rule configuration from the Dash0 API, including:
 
 **Component key:** `dash0.getHttpSyntheticCheck`
 
-The Get HTTP Synthetic Check component retrieves the full configuration and operational metrics of an existing HTTP synthetic check from Dash0.
+The Get HTTP Synthetic Check component retrieves configuration and operational metrics for an existing HTTP synthetic check from Dash0.
 
 ### Use Cases
 
@@ -600,11 +598,14 @@ The Get HTTP Synthetic Check component retrieves the full configuration and oper
 Returns a combined payload with:
 
 #### Configuration
-The full synthetic check configuration from the Dash0 API, including:
-- Name, URL, HTTP method
+The configuration includes:
+- Check ID, enabled status, and display name
+- HTTP method, target URL, redirect mode, TLS validation setting, and tracing setting
 - Schedule (interval, locations, strategy)
 - Assertions (critical and degraded thresholds)
-- Retry settings
+- Retry and notification settings
+
+The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
 
 #### Metrics
 Operational metrics from the Dash0 Prometheus API:
@@ -669,9 +670,7 @@ Note: Metrics are fetched on a best-effort basis. If Prometheus metrics are unav
               ]
             },
             "request": {
-              "headers": [],
               "method": "get",
-              "queryParameters": [],
               "redirects": "follow",
               "tls": {
                 "allowInsecure": false
@@ -988,6 +987,10 @@ The Update HTTP Synthetic Check component updates an existing synthetic check in
 - **Dataset**: The dataset the check belongs to (defaults to "default").
 - **Name**, **Request**, **Schedule**, **Assertions**, **Retries**: Same as Create HTTP Synthetic Check; the full spec is sent to replace the existing check.
 
+### Output
+
+Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
+
 ### Example Output
 
 ```json
@@ -1025,9 +1028,7 @@ The Update HTTP Synthetic Check component updates an existing synthetic check in
             "degradedAssertions": []
           },
           "request": {
-            "headers": [],
             "method": "get",
-            "queryParameters": [],
             "redirects": "follow",
             "tls": {
               "allowInsecure": false
