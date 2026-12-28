@@ -451,7 +451,7 @@ func (c *FactoryContext) createLabeledWorkOrder(f *models.Factory, params core.W
 			return err
 		}
 		order = created
-		_, err = order.UpdateLabels(tx, params.Labels, nil, models.TaskLabelActor{RunID: runID, CanvasID: c.canvas.ID})
+		_, err = order.UpdateLabels(tx, params.Labels, nil, models.TaskLabelActor{RunID: runID, CanvasID: c.canvas.ID, Initial: true})
 		return err
 	})
 	return order, err

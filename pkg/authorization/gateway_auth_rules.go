@@ -417,6 +417,10 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
+		{Method: "GET", Pattern: "/api/v1/runs/{run_id}"}: {
+			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/intakes/{intake_id}/runs"}: {
 			Resource:                     "factories",
 			Action:                       "read",
@@ -497,6 +501,30 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Action:                       "read",
 			DomainType:                   models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/velocity"}: {
+			Resource:                     "work_orders",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryMetrics},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/health"}: {
+			Resource:                     "work_orders",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryMetrics},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/health/failures"}: {
+			Resource:                     "work_orders",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryMetrics},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/spend"}: {
+			Resource:                     "work_orders",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryMetrics},
 		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/velocity"}: {
 			Resource:                     "work_orders",

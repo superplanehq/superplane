@@ -689,6 +689,13 @@ func switchFactoryModelSource(
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
 	provider := modelSourceSubscriptionProvider(source)
+	blocked, err := onboardingSubscriptionBlockedByHostedDefault(tx.Clauses(clause.Locking{Strength: "SHARE"}), factory, provider)
+	if err != nil {
+		return nil, "", err
+	}
+	if blocked {
+		return nil, "", invalidArgument(onboardingHostedOrAPIKeyRequired)
+	}
 	if err := requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider); err != nil {
 		return nil, "", err
 	}

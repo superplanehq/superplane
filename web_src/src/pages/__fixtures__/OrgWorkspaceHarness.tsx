@@ -36,6 +36,7 @@ import {
   LegacyWorkOrderDetailRedirect,
   LegacyWorkOrderPermalinkRedirect,
   LegacyWorkOrdersRedirect,
+  MetricsPage,
   MissionsPage,
   NewWorkspacePage,
   OverviewPage,
@@ -273,6 +274,7 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
               <Route path="missions/:missionId" element={<MissionDetailPage />} />
               <Route path="wiki" element={<WikiRoutePage />} />
               <Route path="velocity" element={<VelocityRoutePage />} />
+              <Route path="metrics" element={<MetricsPage />} />
               {agentSectionRoute}
               <Route path="more" element={<FactoryMoreRouteSwitch />} />
               <Route path="tasks">
