@@ -22,6 +22,8 @@ type FactoryMetricVelocityData struct {
 type FactoryMetricVelocityTask struct {
 	ID             uuid.UUID
 	CreatedAt      time.Time
+	State          string
+	Result         string
 	Owners         []FactoryMetricOwner `gorm:"serializer:json"`
 	OwnerAvatarURL string
 	Source         string
@@ -39,9 +41,10 @@ type FactoryMetricVelocityPR struct {
 	TaskID   uuid.UUID
 	Imported bool
 	// CreatedAt is when the workspace linked the PR.
-	CreatedAt time.Time
-	MergedAt  *time.Time
-	Closures  []time.Time `gorm:"serializer:json"`
+	CreatedAt   time.Time
+	MergedAt    *time.Time
+	ClosedAtEnd bool
+	Closures    []time.Time `gorm:"serializer:json"`
 }
 
 // LoadMetricVelocity reads activity in [from, until) and the earlier task
@@ -115,7 +118,7 @@ func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]Facto
 // period identifies a reopen at its boundary. UNION keeps a single event
 // when the first start is also the last status.
 const metricVelocityTasksSQL = `
-SELECT ` + metricTaskFieldsSQL + `,
+SELECT ` + metricTaskFieldsSQL + `, t.state, t.result,
 	(SELECT json_agg(json_build_object('At', e.created_at, 'State', e.data->>'toState',
 		'Result', e.data->>'toResult') ORDER BY e.created_at, e.id)
 	 FROM (
@@ -134,10 +137,12 @@ WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.crea
 // Compare against the original link so a URL edit cannot change attribution.
 // Use the stored first closure, which can have a provider timestamp. Later
 // closures come from state changes, not edits to an already closed PR.
+// A closure still applies at the cutoff only if no state change followed it.
 const metricVelocityPullRequestsSQL = `
 SELECT p.work_order_id AS task_id, p.created_at,
 	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(COALESCE(link.url, p.url)), false) AS imported,
 	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
+	(p.merged_at IS NULL OR p.merged_at >= @end) AND closures.still_closed AS closed_at_end,
 	closures.times AS closures
 FROM factory_pull_requests p
 JOIN factory_work_orders t ON t.id = p.work_order_id
@@ -150,25 +155,29 @@ LEFT JOIN LATERAL (
 	ORDER BY e.created_at, e.id LIMIT 1
 ) link ON TRUE
 LEFT JOIN LATERAL (
-	SELECT json_agg(at ORDER BY at) AS times
+	WITH snapshots AS (
+		SELECT e.id, e.created_at, e.data#>>'{pullRequest,state}' AS state,
+			lag(e.data#>>'{pullRequest,state}') OVER (ORDER BY e.created_at, e.id) AS previous_state
+		FROM factory_work_order_events e
+		WHERE e.work_order_id = p.work_order_id AND e.type IN (@prAdded, @prUpdated)
+			AND e.data#>>'{pullRequest,id}' = p.id::text AND e.created_at < @end
+			AND NULLIF(e.data#>>'{pullRequest,state}', '') IS NOT NULL
+	), transitions AS (
+		SELECT created_at, id, state, lead(state) OVER (ORDER BY created_at, id) AS next_state
+		FROM snapshots WHERE state IS DISTINCT FROM previous_state
+	), closed AS (
+		SELECT created_at, next_state, row_number() OVER (ORDER BY created_at, id) AS closure_number
+		FROM transitions WHERE state = @prClosed
+	)
+	SELECT json_agg(at ORDER BY at) FILTER (WHERE at >= @start) AS times,
+		COUNT(*) FILTER (WHERE next_state IS NULL) > 0 AS still_closed
 	FROM (
-		SELECT p.closed_at AS at
+		SELECT p.closed_at AS at, (SELECT next_state FROM closed WHERE closure_number = 1) AS next_state
 		UNION ALL
-		SELECT created_at FROM (
-			SELECT created_at, row_number() OVER (ORDER BY created_at, id) AS closure_number
-			FROM (
-				SELECT e.id, e.created_at, e.data#>>'{pullRequest,state}' AS state,
-					lag(e.data#>>'{pullRequest,state}') OVER (ORDER BY e.created_at, e.id) AS previous_state
-				FROM factory_work_order_events e
-				WHERE e.work_order_id = p.work_order_id AND e.type IN (@prAdded, @prUpdated)
-					AND e.data#>>'{pullRequest,id}' = p.id::text AND e.created_at < @end
-					AND NULLIF(e.data#>>'{pullRequest,state}', '') IS NOT NULL
-			) snapshots
-			WHERE state = @prClosed AND previous_state IS DISTINCT FROM @prClosed
-		) transitions
+		SELECT created_at, next_state FROM closed
 		WHERE p.closed_at IS NULL OR closure_number > 1
 	) activity
-	WHERE at >= @start AND at < @end
+	WHERE at < @end
 ) closures ON TRUE
 WHERE p.organization_id = @organization AND p.factory_id = @workspace AND p.created_at < @end
 	AND (p.created_at >= @start OR (p.merged_at >= @start AND p.merged_at < @end)

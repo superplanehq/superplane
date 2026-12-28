@@ -115,6 +115,22 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 	for i, at := range []time.Time{linkedAt.Add(time.Second), first.Add(time.Second), second, second.Add(time.Minute)} {
 		require.NoError(t, db.Model(&updates[i]).UpdateColumn("created_at", at).Error)
 	}
+	// The first closure uses the provider timestamp, then the PR reopens.
+	// The final title edit must not move the second closure.
+	for _, tc := range []struct {
+		until  time.Time
+		closed bool
+	}{
+		{first, false},
+		{first.Add(time.Second), true},
+		{second, false},
+		{second.Add(time.Second), true},
+	} {
+		data, err := f.LoadMetricVelocity(db, linkedAt, tc.until, false)
+		require.NoError(t, err)
+		require.Len(t, data.PullRequests, 1)
+		require.Equal(t, tc.closed, data.PullRequests[0].ClosedAtEnd, "cutoff %s", tc.until)
+	}
 	for _, closure := range []time.Time{first, second} {
 		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false)
 		require.NoError(t, err)
@@ -159,6 +175,9 @@ func TestFactoryLoadMetricVelocityRetainsCycleContext(t *testing.T) {
 	data, err := workspace.LoadMetricVelocity(db, from, until, false)
 	require.NoError(t, err)
 	require.Len(t, data.Tasks, 1)
+	// The creation cohort uses the current outcome, even after the event cutoff.
+	require.Equal(t, FactoryWorkOrderStateClosed, data.Tasks[0].State)
+	require.Equal(t, FactoryWorkOrderResultCompleted, data.Tasks[0].Result)
 	events := data.Tasks[0].Events
 	require.Len(t, events, 3)
 	require.True(t, events[0].At.Equal(start.StartedAt))
