@@ -588,14 +588,14 @@ func TestHTTPContextRefreshesBothConnectionPools(t *testing.T) {
 			defer cancel()
 			requests := []context.Context{t.Context(), long}
 			for _, request := range requests {
-				require.NoError(t, getRegistryResponse(t, ctx, request, deniedURL))
+				require.NoError(t, getRegistryResponse(request, t, ctx, deniedURL))
 			}
 			require.Equal(t, int32(2), connections.Load())
 
 			policy.BlockedHosts = []string{"EXAMPLE.INVALID"}
 			refresh.run(ctx)
 			for _, request := range requests {
-				require.NoError(t, getRegistryResponse(t, ctx, request, deniedURL))
+				require.NoError(t, getRegistryResponse(request, t, ctx, deniedURL))
 			}
 			require.Equal(t, 2, resolutions)
 			require.Equal(t, int32(2), connections.Load(), "unchanged policy must preserve both pools")
@@ -603,9 +603,9 @@ func TestHTTPContextRefreshesBothConnectionPools(t *testing.T) {
 			policy.PrivateIPRanges = []string{"127.0.0.1/32", "::1/128"}
 			refresh.run(ctx)
 			for _, request := range requests {
-				require.NoError(t, getRegistryResponse(t, ctx, request, allowedServer.URL))
+				require.NoError(t, getRegistryResponse(request, t, ctx, allowedServer.URL))
 				var denial core.NetworkDenial
-				assert.ErrorAs(t, getRegistryResponse(t, ctx, request, deniedURL), &denial)
+				assert.ErrorAs(t, getRegistryResponse(request, t, ctx, deniedURL), &denial)
 			}
 			assert.Equal(t, 3, resolutions)
 			assert.Equal(t, int32(4), hits.Load())
@@ -663,7 +663,7 @@ func TestHTTPContextRedirectUsesNewPolicyWhileHTTP2StreamIsActive(t *testing.T) 
 		return nil
 	})
 	var denial core.NetworkDenial
-	assert.ErrorAs(t, getRegistryResponse(t, ctx, redirectCtx, destination+"/redirect"), &denial)
+	assert.ErrorAs(t, getRegistryResponse(redirectCtx, t, ctx, destination+"/redirect"), &denial)
 	assert.Zero(t, redirectHits.Load())
 
 	close(releaseStream)
@@ -672,7 +672,7 @@ func TestHTTPContextRedirectUsesNewPolicyWhileHTTP2StreamIsActive(t *testing.T) 
 	assert.Equal(t, "finished", string(body))
 }
 
-func getRegistryResponse(t *testing.T, ctx *HTTPContext, requestCtx context.Context, endpoint string) error {
+func getRegistryResponse(requestCtx context.Context, t *testing.T, ctx *HTTPContext, endpoint string) error {
 	t.Helper()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
 	require.NoError(t, err)
