@@ -495,7 +495,8 @@ steps:
             if (pos >= 0) args.splice(pos, 2, "-c", 'default_permissions="review"',
               "-c", 'permissions.review.filesystem={":minimal"="read",":workspace_roots"="read"}',
               "-c", "permissions.review.network.enabled=false");
-            const result = spawnSync(command, args, { stdio: "inherit" });
+            const env = { ...process.env, PATH: "/usr/local/libexec/superplane-codex:" + process.env.PATH };
+            const result = spawnSync(command, args, { stdio: "inherit", env });
             process.exit(result.status ?? 1);
           `);
         } else if (route.harness === "claude-code") {
@@ -623,6 +624,9 @@ steps:
               try { decode(error.stdout, route, work); } catch {}
             }
             if (error.status === 124) throw new Error(`RoboRev timed out after ${reviewMinutes} minutes using ${agent}.`);
+            if (agent === "codex" && error.stderr?.includes("fs sandbox helper failed")) {
+              throw new Error("RoboRev could not start the Codex filesystem sandbox on this runner.");
+            }
             throw new Error(`RoboRev execution failed using ${agent}. Check the Factory agent and model access.`);
           } finally {
             await afterReview?.();
