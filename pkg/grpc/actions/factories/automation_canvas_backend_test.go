@@ -948,6 +948,9 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AgentIntegrationID: &agentID}))
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
+	require.NoError(t, err)
 	ctx := onboardingContext(r)
 	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
 	service := automations.Service{Backend: backend}
@@ -990,6 +993,10 @@ steps:
 	require.Contains(t, agent.Concurrency.Key, "pull_request")
 	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
 	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: created.ID.String(), Name: "Review changes",
+	})
+	require.ErrorContains(t, err, "YAML")
 }
 
 func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {

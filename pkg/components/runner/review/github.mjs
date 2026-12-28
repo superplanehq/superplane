@@ -95,7 +95,7 @@ export function threads() {
   return prior;
 }
 
-export function additions(from, to, file) {
+function changes(from, to, file) {
   const diff = git(
     "--literal-pathspecs",
     "diff",
@@ -109,14 +109,28 @@ export function additions(from, to, file) {
     "--",
     file,
   );
-  const lines = new Map();
-  let next;
+  const lines = [];
+  let next, previous;
   for (const row of diff.split("\n")) {
-    const range = row.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-    if (range) next = Number(range[1]);
-    else if (next && row.startsWith("+")) lines.set(next++, row.slice(1));
+    const range = row.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    if (range) {
+      previous = Number(range[1]);
+      next = Number(range[2]);
+      continue;
+    }
+    if (next && row.startsWith("+")) lines.push({ line: next++, text: row.slice(1), change: "added" });
+    if (previous && row.startsWith("-"))
+      lines.push({ line: previous++, text: row.slice(1), change: "removed" });
   }
   return lines;
+}
+
+export function additions(from, to, file) {
+  return new Set(
+    changes(from, to, file)
+      .filter((c) => c.change === "added")
+      .map((c) => c.line),
+  );
 }
 
 // Use the cumulative diff to HEAD so a reverted intermediate fix cannot be cited.
@@ -132,9 +146,9 @@ export function evidence(prior, head) {
       files.sort((a, b) => Number(near.has(b)) - Number(near.has(a)));
       let budget = 48000 / parents.size;
       for (const file of files.slice(0, 50)) {
-        for (const [line, text] of additions(parent, head, file)) {
+        for (const { line, text, change } of changes(parent, head, file)) {
           if (!text.trim() || text.length > 500 || text.length + file.length + 120 > budget) continue;
-          refs.push({ ref: "L" + (refs.length + 1), parent, file, line, text });
+          refs.push({ ref: "L" + (refs.length + 1), parent, file, line, text, change });
           budget -= text.length + file.length + 120;
         }
       }
@@ -155,7 +169,7 @@ export function resolve(revision, item) {
   if (thread?.id !== item.thread || !thread.isResolved) throw new Error("Review thread resolution failed.");
 }
 
-function safe(value) {
+export function safe(value) {
   return redactSensitiveText(value)
     .replaceAll("&", "&amp;")
     .replaceAll("@", "&#64;")
@@ -183,11 +197,11 @@ function comment(f, head) {
   };
 }
 
-export function identity(file, line, text) {
+export function identity({ file, line, problem }) {
   return (
     "roborev-" +
     createHash("sha256")
-      .update(JSON.stringify([file, line, text.trim()]))
+      .update(JSON.stringify([file, line, problem.trim().toLowerCase()]))
       .digest("hex")
       .slice(0, 24)
   );

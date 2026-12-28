@@ -77,6 +77,9 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	path := request.URL.Path
+	if strings.HasSuffix(path, "/access_tokens") && h.checkPermission == "unavailable" {
+		return mocks.GitHubResponse(503, `{"message":"unavailable"}`), nil
+	}
 	if strings.HasSuffix(path, "/access_tokens") && h.checkPermission != "" {
 		return mocks.GitHubResponse(201, fmt.Sprintf(`{"token":"test-token","expires_at":%q,"permissions":{"checks":%q,"pull_requests":"read"}}`, time.Now().Add(time.Hour).Format(time.RFC3339), h.checkPermission)), nil
 	}

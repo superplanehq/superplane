@@ -253,6 +253,9 @@ func UpdateFactoryCustomAutomation(
 		if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, live) {
 			return invalidArgument("automation is not a custom automation")
 		}
+		if findIntakeNode(live.Nodes, reviewCheckNodeID) != nil {
+			return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep the GitHub code review check.")
+		}
 		if err := checkCustomStageFormGraph(tx, factory, canvas, live); err != nil {
 			return err
 		}

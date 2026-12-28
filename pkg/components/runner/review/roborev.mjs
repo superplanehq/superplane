@@ -256,6 +256,7 @@ function decode(stdout, route, work) {
     typeof output === "string" ? JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) : output;
   if (
     decoded.schema_version !== 4 ||
+    typeof decoded.summary !== "string" ||
     !["pass", "fail"].includes(decoded.verdict) ||
     !Array.isArray(decoded.findings)
   ) {

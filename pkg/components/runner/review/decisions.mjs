@@ -1,4 +1,4 @@
-import { additions, evidence, identity, resolve, submit, threads, current } from "./github.mjs";
+import { safe, additions, evidence, identity, resolve, submit, threads, current } from "./github.mjs";
 import { runReview } from "./roborev.mjs";
 
 const priority = { critical: "P0", high: "P1", medium: "P2" };
@@ -49,6 +49,8 @@ function parseDecisions(summary, keys) {
 
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
+  // There is already a thread for this exact location on this commit.
+  candidates = candidates.filter((f) => !prior.some((p) => p.head === revision.head && p.id === identity(f)));
   // A retrigger on the same head cannot supply evidence of a fix.
   const open = prior.filter((p) => !p.resolved && p.head !== revision.head);
   const refs = evidence(open, revision.head);
@@ -65,22 +67,25 @@ export async function decide({ revision, candidates }, policy) {
     status: resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
   if (!candidates.length && !open.length) return { publish: [], fixed: [], unplaced: [] };
+  const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const prompt = [
     isolation,
     policy,
-    "This is a classification task. Put all decisions in summary. Return verdict pass and an empty findings array. Do not report new findings.",
-    "Return the decisions as lines in the JSON summary string. Use exactly one line per candidate and per prior key with status verify. No separate row for unchanged or dismissed keys. No other summary text.",
-    "C1|KEEP|Short factual title|Trigger and impact only",
-    "C2|DROP",
-    "C3|SAME|R1",
-    "R1|OPEN",
-    "R2|FIXED|L1|why the cited addition prevents the original failure",
-    "Only cite a reference whose parent equals the prior head. If unsure, DROP a candidate or keep a prior issue OPEN.",
-    "Keep only one candidate per cause. Use SAME for reworded or moved prior issues. Never repeat a dismissed issue.",
+    "Classify only the supplied keys. Return verdict pass and an empty findings array.",
+    "In the JSON summary string, return one plain line for each of these keys and no other text: " +
+      [...keys].join(", "),
+    candidates.length &&
+      "For each C key use KEY|KEEP|Short factual title|Trigger and impact or KEY|DROP. Drop uncertain claims and duplicate causes.",
+    candidates.length &&
+      prior.length &&
+      "Use KEY|SAME|R-key for reworded or moved issues, including dismissals.",
+    open.length &&
+      "For each requested R key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
     JSON.stringify({ candidates, history, refs }),
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
   const { summary } = await runReview(revision, prompt);
-  const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const decisions = parseDecisions(summary, keys);
   const active = new Set();
   const publish = [],
@@ -109,13 +114,12 @@ export async function decide({ revision, candidates }, policy) {
     }
     const { file, line } = candidate;
     if (!diff.has(file)) diff.set(file, additions(revision.base, revision.head, file));
-    const code = diff.get(file).get(line);
     const finding = { ...candidate, title, problem };
-    if (code === undefined) {
+    if (!diff.get(file).has(line)) {
       unplaced.push(finding);
       continue;
     }
-    const id = identity(file, line, code);
+    const id = identity(candidate);
     if (prior.some((p) => p.id === id)) active.add(id);
     else if (!publish.some((f) => f.id === id)) publish.push({ ...finding, id });
   }
@@ -131,7 +135,7 @@ export async function decide({ revision, candidates }, policy) {
     ) {
       throw new Error("RoboRev could not verify a previous finding.");
     }
-    if (item.eligible) fixed.push(item);
+    fixed.push(item);
   }
   return { publish, fixed, unplaced };
 }
@@ -142,11 +146,20 @@ export function publish(revision, plan) {
   const fresh = plan.publish.filter((f) => !latest.some((t) => t.id === f.id));
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
   for (const item of plan.fixed) {
+    if (!item.eligible) continue;
     const live = threads().find((t) => t.thread === item.thread);
     if (!live?.eligible || live.resolved || live.body !== item.body) continue;
     resolve(revision, item);
   }
-  for (const f of unplaced) console.log("Cannot place finding", f.priority, JSON.stringify(f.file), f.line);
+  for (const f of unplaced)
+    console.log(
+      "Cannot place finding",
+      f.priority,
+      JSON.stringify(f.file),
+      f.line,
+      safe(f.title),
+      safe(f.problem),
+    );
   const totals = {
     head: revision.head,
     target: revision.target,
@@ -160,7 +173,8 @@ export function publish(revision, plan) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
   for (const item of final) {
-    if (!item.resolved) totals[item.priority.toLowerCase()]++;
+    const verified = plan.fixed.some((t) => t.thread === item.thread && t.body === item.body);
+    if (!verified && !item.resolved) totals[item.priority.toLowerCase()]++;
   }
   if (!current(revision)) throw new Error("Review revision changed.");
   return totals;

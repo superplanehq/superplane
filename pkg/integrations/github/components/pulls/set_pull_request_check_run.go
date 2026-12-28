@@ -2,6 +2,7 @@ package pulls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -147,6 +148,11 @@ func startFeedbackCheck(ctx core.ExecutionContext, config reviewCheckConfigurati
 	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.VerifyCheckRunPermissions(requestCtx); err != nil {
+		// Leave temporary token failures to the durable check publisher.
+		if config.Context == CodeReviewCheckName && config.AssessedSHA != "" &&
+			!errors.Is(err, common.ErrCheckRunPermissions) && !errors.Is(err, common.ErrCheckRunAppRequired) {
+			return executePullRequestCheck(ctx, config)
+		}
 		return skipFeedbackCheck(ctx, "Could not publish the pull request check. Give the GitHub App Checks write and Pull requests read permissions, then accept the update in GitHub installation settings.", err)
 	}
 	if config.AssessedSHA == "" {

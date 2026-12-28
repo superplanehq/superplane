@@ -102,8 +102,15 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 	}
 	counts := map[string]int{}
 	for _, key := range []string{"p0", "p1", "p2", "unplaced"} {
-		n, ok := report[key].(float64)
-		if !ok || n < 0 || n > math.MaxInt32 || math.Trunc(n) != n {
+		value := report[key]
+		if _, text := value.(string); text {
+			return finishFeedbackCheck(state, "error", incomplete)
+		}
+		n, ok := int64FromJSON(value)
+		if f, isFloat := value.(float64); isFloat && f != float64(n) {
+			return finishFeedbackCheck(state, "error", incomplete)
+		}
+		if !ok || n < 0 || n > math.MaxInt32 {
 			return finishFeedbackCheck(state, "error", incomplete)
 		}
 		counts[key] = int(n)

@@ -196,6 +196,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 		name, summary, conclusion string
 	}{
 		{"clean review", "No verified defects", "success"},
+		{"review permission outage", "No verified defects", "success"},
 		{"review findings", "P1: 1", "failure"},
 		{"review missing", "incomplete", "failure"},
 		{"review base changed", "base changed", "failure"},
@@ -229,7 +230,14 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 				"repository": "hello", "pullNumber": 42, "context": context,
 				"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
 			}
+			if scenario.name == "review permission outage" {
+				f.http.checkPermission = "unavailable"
+				f.ctx.Configuration.(map[string]any)["assessedSha"] = "abc"
+			}
 			require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+			if scenario.name == "review permission outage" {
+				f.http.checkPermission = "write"
+			}
 			var start models.CanvasEvent
 			require.NoError(t, f.db.First(&start, "execution_id = ? AND channel = ?", f.ctx.ID, "default").Error)
 			if scenario.name == "missing permission" {
@@ -256,7 +264,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
-			case "clean review", "review findings", "review missing", "review superseded", "review base changed", "review unplaced":
+			case "clean review", "review permission outage", "review findings", "review missing", "review superseded", "review base changed", "review unplaced":
 				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "unplaced": 0}
 				switch scenario.name {
 				case "review findings":
