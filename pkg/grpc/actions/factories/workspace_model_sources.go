@@ -32,12 +32,13 @@ type workspaceModelSource struct {
 }
 
 type workspaceModelSources struct {
-	view              *pb.WorkspaceModelSources
-	ready             map[string]workspaceModelSource
-	hostedDefault     models.DefaultHostedLLMModel
-	subscriptions     workspaceSubscriptionConnections
-	byokAllowed       bool
-	customBYOKAllowed bool
+	view                    *pb.WorkspaceModelSources
+	ready                   map[string]workspaceModelSource
+	hostedDefault           models.DefaultHostedLLMModel
+	subscriptions           workspaceSubscriptionConnections
+	byokAllowed             bool
+	customBYOKAllowed       bool
+	policyExcludedProviders map[string]bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -245,6 +246,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	}
 	var candidates []workspaceModelCandidate
 	var providers []string
+	s.policyExcludedProviders = make(map[string]bool)
 	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
@@ -254,6 +256,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		}
 		ids, saved := policies[source.id]
 		if saved && len(ids) == 0 {
+			s.policyExcludedProviders[source.id] = true
 			continue
 		}
 		source.needsCatalog = !saved
@@ -262,6 +265,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 			return err
 		}
 		if candidate.restricted && len(candidate.permitted) == 0 {
+			s.policyExcludedProviders[source.id] = true
 			continue
 		}
 		if options.checked != nil {
