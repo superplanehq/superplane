@@ -111,6 +111,7 @@ describe("AutomationIntegrationSettings", () => {
     ["linear", "Linear"],
     ["sentry", "Sentry"],
     ["slack", "Slack"],
+    ["pagerduty", "PagerDuty"],
   ] as const)(
     "keeps an unavailable %s binding until a ready organization connection is selected",
     async (provider, label) => {
