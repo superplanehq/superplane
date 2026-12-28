@@ -50,7 +50,8 @@ Returns a combined payload containing:
 - **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
 
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme, host, and path. An invalid target appears as an empty string.`
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.`
 }
 
 func (g *GetHTTPSyntheticCheck) Icon() string {
@@ -129,11 +130,12 @@ func (g *GetHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 
 	metrics := fetchSyntheticCheckMetrics(ctx, check, client.MetricsDataSourceUID)
 
+	checkOutput := projectSyntheticCheck(check)
 	output := map[string]any{
-		"configuration": projectSyntheticCheck(check),
+		"configuration": checkOutput,
 		"metrics":       metrics,
 		"checkUrl":      buildSyntheticCheckWebURL(ctx.Integration, check.ID),
-		"alerts":        check.Alerts,
+		"alerts":        checkOutput.Alerts,
 	}
 
 	channel := ""

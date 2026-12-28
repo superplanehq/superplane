@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -73,7 +74,7 @@ func Test__GetHTTPSyntheticCheck__Execute__ReturnsConfigurationAndMetrics(t *tes
 			assert.Equal(t, "grafana.syntheticCheck", execCtx.Type)
 			assert.Equal(t, tt.wantChannel, execCtx.Channel)
 			require.Len(t, execCtx.Payloads, 1)
-			assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "configuration", "https://api.example.com/health")
+			assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "configuration", "https://api.example.com")
 			payload := execCtx.Payloads[0].(map[string]any)
 			data := payload["data"].(map[string]any)
 			assert.Contains(t, data, "metrics")
@@ -111,6 +112,11 @@ func Test__GetHTTPSyntheticCheck__Execute__RoundsFractionalRunCounts(t *testing.
 
 	require.NoError(t, err)
 	require.Len(t, execCtx.Payloads, 1)
+	require.Greater(t, len(httpContext.Requests), 3)
+	var query grafanaQueryRequest
+	require.NoError(t, json.NewDecoder(httpContext.Requests[3].Body).Decode(&query))
+	require.Len(t, query.Queries, 1)
+	assert.Contains(t, query.Queries[0].Expr, `instance="`+syntheticCheckTargetWithCredentials+`"`)
 
 	payload := execCtx.Payloads[0].(map[string]any)
 	data := payload["data"].(map[string]any)

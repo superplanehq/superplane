@@ -353,7 +353,8 @@ Fields are grouped like other synthetic check components:
 
 Returns the created check in **check**, including its ID, status, and safe settings.
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme, host, and path. An invalid target appears as an empty string.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -410,7 +411,7 @@ The target includes only the scheme, host, and path. An invalid target appears a
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 3000
     },
     "checkUrl": "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101"
@@ -923,7 +924,8 @@ Returns a combined payload containing:
 - **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
 
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme, host, and path. An invalid target appears as an empty string.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -974,7 +976,7 @@ The target includes only the scheme, host, and path. An invalid target appears a
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 3000
     },
     "metrics": {
@@ -1737,7 +1739,8 @@ The Update HTTP Synthetic Check component updates an existing Grafana Synthetic 
 
 Returns the updated check in **check**, including its ID, status, and safe settings.
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme, host, and path. An invalid target appears as an empty string.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -1792,7 +1795,7 @@ The target includes only the scheme, host, and path. An invalid target appears a
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 5000
     },
     "checkUrl": "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101"

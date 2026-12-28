@@ -5,7 +5,7 @@
     "check": {
       "id": 101,
       "job": "API health check",
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "frequency": 30000,
       "timeout": 5000,
       "enabled": true,

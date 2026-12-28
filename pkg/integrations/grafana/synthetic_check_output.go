@@ -18,7 +18,13 @@ type syntheticCheckOutput struct {
 	Created          float64                      `json:"created,omitempty"`
 	Modified         float64                      `json:"modified,omitempty"`
 	Settings         syntheticCheckSettingsOutput `json:"settings"`
-	Alerts           []SyntheticCheckAlert        `json:"alerts,omitempty"`
+	Alerts           []syntheticCheckAlertOutput  `json:"alerts,omitempty"`
+}
+
+type syntheticCheckAlertOutput struct {
+	Name      string `json:"name"`
+	Threshold int64  `json:"threshold"`
+	Period    string `json:"period,omitempty"`
 }
 
 type syntheticCheckSettingsOutput struct {
@@ -61,8 +67,24 @@ func projectSyntheticCheck(check *SyntheticCheck) syntheticCheckOutput {
 		Created:          check.Created,
 		Modified:         check.Modified,
 		Settings:         syntheticCheckSettingsOutput{HTTP: projectSyntheticCheckHTTP(check.Settings.HTTP)},
-		Alerts:           check.Alerts,
+		Alerts:           projectSyntheticCheckAlerts(check.Alerts),
 	}
+}
+
+func projectSyntheticCheckAlerts(alerts []SyntheticCheckAlert) []syntheticCheckAlertOutput {
+	if alerts == nil {
+		return nil
+	}
+
+	output := make([]syntheticCheckAlertOutput, len(alerts))
+	for i, alert := range alerts {
+		output[i] = syntheticCheckAlertOutput{
+			Name:      alert.Name,
+			Threshold: alert.Threshold,
+			Period:    alert.Period,
+		}
+	}
+	return output
 }
 
 func projectSyntheticCheckHTTP(settings *SyntheticCheckHTTPSettings) *syntheticCheckHTTPOutput {
@@ -98,6 +120,6 @@ func syntheticCheckTargetForOutput(target string) string {
 		return ""
 	}
 
-	safe := url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}
+	safe := url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
 	return safe.String()
 }

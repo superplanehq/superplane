@@ -50,7 +50,8 @@ Fields are grouped like other synthetic check components:
 
 Returns the created check in **check**, including its ID, status, and safe settings.
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme, host, and path. An invalid target appears as an empty string.`
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.`
 }
 
 func (c *CreateHTTPSyntheticCheck) Icon() string {
@@ -118,10 +119,11 @@ func (c *CreateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 		created.Alerts = alerts
 	}
 
+	checkOutput := projectSyntheticCheck(created)
 	output := map[string]any{
-		"check":    projectSyntheticCheck(created),
+		"check":    checkOutput,
 		"checkUrl": buildSyntheticCheckWebURL(ctx.Integration, created.ID),
-		"alerts":   alerts,
+		"alerts":   checkOutput.Alerts,
 	}
 
 	return ctx.ExecutionState.Emit(

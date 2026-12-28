@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const syntheticCheckTargetWithCredentials = "https://dummy-url-user:dummy-url-password@api.example.com/health?token=dummy-query-token#dummy-fragment"
+const syntheticCheckTargetWithCredentials = "https://dummy-url-user:dummy-url-password@api.example.com/health/dummy-path%2Ftoken?token=dummy-query-token#dummy-fragment"
+const syntheticCheckRunbookWithCredentials = "https://runbooks.example.com/private?token=dummy-runbook-token"
 
 const syntheticCheckHTTPWithCredentials = `{
 	"method": "GET",
@@ -50,7 +51,7 @@ func assertSafeSyntheticCheckEvent(t *testing.T, event any, checkKey, wantTarget
 	encoded, err := json.Marshal(event)
 	require.NoError(t, err)
 	eventJSON := string(encoded)
-	for _, key := range []string{"headers", "body", "bearerToken", "basicAuth", "caCert", "clientCert", "clientKey"} {
+	for _, key := range []string{"headers", "body", "bearerToken", "basicAuth", "caCert", "clientCert", "clientKey", "runbookUrl"} {
 		assert.False(t, strings.Contains(eventJSON, `"`+key+`":`), "event contains %s", key)
 	}
 	assert.False(t, strings.Contains(eventJSON, "dummy-"), "event contains a dummy credential or raw request value")
@@ -66,6 +67,10 @@ func assertSafeSyntheticCheckEvent(t *testing.T, event any, checkKey, wantTarget
 	assert.Equal(t, float64(1), check["tenantId"])
 	assert.Equal(t, true, check["enabled"])
 	assert.Equal(t, wantTarget, check["target"])
+	var alerts []any
+	require.NoError(t, json.Unmarshal(envelope.Data["alerts"], &alerts))
+	require.Len(t, alerts, 1)
+	assert.Equal(t, check["alerts"], alerts)
 	settings := check["settings"].(map[string]any)["http"].(map[string]any)
 	assert.Equal(t, "GET", settings["method"])
 	assert.Equal(t, "V6", settings["ipVersion"])
@@ -129,7 +134,7 @@ func grafanaGetCheckResponses(reachability string) []*http.Response {
 	return []*http.Response{
 		grafanaSyntheticDataSourceResponse(),
 		grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
-		grafanaSyntheticHTTPResponse(`{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":1,"period":"5m"}]}`),
+		grafanaSyntheticHTTPResponse(`{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":1,"period":"5m","runbookUrl":"` + syntheticCheckRunbookWithCredentials + `"}]}`),
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[1438]]}}]}}}`),
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[1440]]}}]}}}`),
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[0.142]]}}]}}}`),

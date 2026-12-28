@@ -139,7 +139,7 @@ func Test__UpdateHTTPSyntheticCheck__Execute__PreservesOmittedSettings(t *testin
 	component := &UpdateHTTPSyntheticCheck{}
 	const updatedJob = "Updated API health"
 	updatedCheckJSON := strings.Replace(syntheticCheckWithCredentials, "API health", updatedJob, 1)
-	alertsJSON := `{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":2,"period":"5m"}]}`
+	alertsJSON := `{"alerts":[{"name":"ProbeFailedExecutionsTooHigh","threshold":2,"period":"5m","runbookUrl":"` + syntheticCheckRunbookWithCredentials + `"}]}`
 	httpContext := &contexts.HTTPContext{
 		Responses: []*http.Response{
 			grafanaSyntheticDataSourceResponse(),
@@ -185,15 +185,11 @@ func Test__UpdateHTTPSyntheticCheck__Execute__PreservesOmittedSettings(t *testin
 	assert.Equal(t, "grafana.syntheticCheck.updated", execCtx.Type)
 	assert.Equal(t, core.DefaultOutputChannel.Name, execCtx.Channel)
 	require.Len(t, execCtx.Payloads, 1)
-	check := assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "check", "https://api.example.com/health")
+	check := assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "check", "https://api.example.com")
 	assert.Equal(t, updatedJob, check["job"])
-	payload := execCtx.Payloads[0].(map[string]any)
-	data := payload["data"].(map[string]any)
-	alerts := data["alerts"].([]SyntheticCheckAlert)
-	require.Len(t, alerts, 1)
-	assert.Equal(t, "ProbeFailedExecutionsTooHigh", alerts[0].Name)
-
-	checkAlerts := check["alerts"].([]any)
-	require.Len(t, checkAlerts, 1)
-	assert.Equal(t, float64(2), checkAlerts[0].(map[string]any)["threshold"])
+	assert.Equal(t, []any{map[string]any{
+		"name":      "ProbeFailedExecutionsTooHigh",
+		"threshold": float64(2),
+		"period":    "5m",
+	}}, check["alerts"])
 }
