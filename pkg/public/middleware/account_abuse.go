@@ -138,8 +138,8 @@ func admitUnknownAPI(w http.ResponseWriter, r *http.Request, signer *jwt.Signer)
 		session, err := AuthenticateCLISession(r)
 		return err != nil || AdmitAccount(w, r, session.Account.ID)
 	}
-	user, _, err := authenticateUserByToken(r.Context(), r, signer)
-	return err != nil || admitUser(w, r, user)
+	identity, err := authenticateUserByToken(r.Context(), r, signer)
+	return err != nil || admitUser(w, r, identity.user)
 }
 
 func admitUser(w http.ResponseWriter, r *http.Request, user *models.User) bool {
