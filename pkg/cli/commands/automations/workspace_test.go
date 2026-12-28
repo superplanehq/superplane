@@ -128,9 +128,10 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	defer server.Close()
 	ctx, stdout := clitest.NewCommandContext(t, server, "json")
 	var progress strings.Builder
+	var config core.ConfigContext = savedRunOrganization{}
 	root := NewCommand(core.BindOptions{
 		NewAPIClient:        func() *openapi_client.APIClient { return ctx.API },
-		NewConfigContext:    func() core.ConfigContext { return savedRunOrganization{} },
+		NewConfigContext:    func() core.ConfigContext { return config },
 		DefaultOutputFormat: func() string { return "json" },
 	})
 	root.PersistentFlags().String("credential-id", "", "")
@@ -169,6 +170,14 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	require.Equal(t, "check", result.FailedStep)
 	require.Equal(t, "superplane runs logs "+run+" --workspace '"+server.URL+"/org/workspaces/"+pay+"' --credential-id 'staging-id' --config 'stage config.yaml'", result.LogsCommand)
 	require.Contains(t, progress.String(), run)
+
+	config = nil
+	stdout.Reset()
+	require.ErrorContains(t, root.Execute(), "run failed")
+	require.EqualValues(t, 2, starts.Load())
+	result.LogsCommand = ""
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, "superplane runs logs "+run+" --hostname '"+server.URL+"' --workspace '"+pay+"' --credential-id 'staging-id' --config 'stage config.yaml'", result.LogsCommand)
 }
 
 func TestTaskAutomationRun(t *testing.T) {
