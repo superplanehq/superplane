@@ -23,6 +23,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	t.Chdir(t.TempDir())
 	acme, ops, denied := uuid.New(), uuid.New(), uuid.New()
 	var includeDenied atomic.Bool
+	var organizationLookups atomic.Int32
 	var opsRepositoryHost atomic.Value
 	opsRepositoryHost.Store("acme.ghe.com")
 	includeDenied.Store(true)
@@ -38,6 +39,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 			orgs = append(orgs, cliauth.Organization{ID: ops.String(), Slug: "ops"})
 			_ = json.NewEncoder(w).Encode(orgs)
 		case cliauth.SessionPath:
+			organizationLookups.Add(1)
 			id, slug := acme, "acme"
 			if ref := r.Header.Get(organizationHeader); ref == "ops" || ref == ops.String() {
 				id, slug = ops, "ops"
@@ -105,7 +107,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	t.Setenv(envOrg, "ops")
 	t.Setenv(envWorkspace, "DEMO")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme")
-	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
+	require.ErrorContains(t, err, "workspace is required")
 	for _, args := range [][]string{{"--org", ops.String()}, {"--org", "acme", "-W", "DEMO"}} {
 		_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, args...)...)
 		require.NoError(t, err)
@@ -114,12 +116,14 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	t.Setenv(envWorkspace, "")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme", "-W", "ops/DEMO")
 	require.ErrorContains(t, err, "--org conflicts")
-	output, err = executeOrganizationCLI(t, "workspace", "list", "--org", ops.String(), "-o", "yaml")
+	organizationLookups.Store(0)
+	output, err = executeOrganizationCLI(t, "workspace", "list", "--org", "ops", "-o", "yaml")
 	require.NoError(t, err)
 	rows = nil
 	require.NoError(t, yaml.Unmarshal([]byte(output), &rows))
 	require.Len(t, rows, 1)
 	require.Equal(t, "ops", rows[0].Organization)
+	require.EqualValues(t, 1, organizationLookups.Load())
 	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", denied.String())
 	require.Error(t, err)
 
@@ -705,15 +709,16 @@ func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
 	require.EqualValues(t, 2, requests.Load())
 }
 
-func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
+func TestTaskCloseExplicitHostOverridesEnvironmentWorkspace(t *testing.T) {
 	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		assert.Equal(t, http.MethodPatch, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/stage/api/v1/factories/STAGE/orders/42/close", "/prod/api/v1/factories/STAGE/orders/42/close":
+		case "/stage/api/v1/factories/STAGE/orders/42/close":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
 		case "/prod/api/v1/factories/RELEASE/orders/42/close":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"RELEASE-42","result":"RESULT_COMPLETED"}}`)
@@ -727,7 +732,7 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	org := uuid.NewString()
 	staging, err := UpsertContext(ConfigContext{URL: stage, APIToken: "stage-test-token", OrganizationID: org})
 	require.NoError(t, err)
-	production := ConfigContext{URL: prod, OrganizationID: org, CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
+	production := ConfigContext{URL: prod, OrganizationID: org, Workspace: new("RELEASE"), CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
 	require.NoError(t, writeCredentialFile(production.CredentialID, "prod-test-token"))
 	require.NoError(t, SaveContexts(append(GetContexts(), production)))
 	_, err = saveCurrent(production)
@@ -737,33 +742,31 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	args := []string{"tasks", "close", "--task", "42"}
 	_, err = executeOrganizationCLI(t, args...)
 	require.ErrorContains(t, err, "SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE")
-	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
-	require.ErrorContains(t, err, "pass --workspace")
 	require.Zero(t, requests.Load())
-	output, err := executeOrganizationCLI(t, append(args, "--hostname", stage)...)
-	require.NoError(t, err)
-	require.Contains(t, output, "STAGE-42")
-	output, err = executeOrganizationCLI(t, append(args, "--hostname", prod, "--workspace", "RELEASE")...)
+	output, err := executeOrganizationCLI(t, append(args, "--hostname", prod)...)
 	require.NoError(t, err)
 	require.Contains(t, output, "RELEASE-42")
-	require.EqualValues(t, 2, requests.Load())
+	output, err = executeOrganizationCLI(t, append(args, "--hostname", stage)...)
+	require.NoError(t, err)
+	require.Contains(t, output, "STAGE-42")
 
 	_, err = saveCurrent(staging)
 	require.NoError(t, err)
 	t.Setenv(envHost, "")
 	t.Setenv(envWorkspace, "STAGE")
 	for _, selector := range [][]string{{"--hostname", prod}, {"--credential-id", production.CredentialID}} {
-		_, err = executeOrganizationCLI(t, append(args, selector...)...)
-		require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
+		output, err = executeOrganizationCLI(t, append(args, selector...)...)
+		require.NoError(t, err)
+		require.Contains(t, output, "RELEASE-42")
 	}
-	require.EqualValues(t, 2, requests.Load())
 	output, err = executeOrganizationCLI(t, args...)
 	require.NoError(t, err)
 	require.Contains(t, output, "STAGE-42")
 }
 
-func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.T) {
+func TestTaskCloseExplicitOrganizationOverridesEnvironmentWorkspace(t *testing.T) {
 	setupOrganizationCLI(t)
+	t.Chdir(t.TempDir())
 	staging, production := uuid.New(), uuid.New()
 	var closes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -800,10 +803,10 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, OrganizationID: production.String(), Email: "user@example.com", Workspace: new("RELEASE")})
 	t.Setenv(envWorkspace, "staging/DEMO")
 	args := []string{"tasks", "close", "--task", "42", "--org"}
-	_, err := executeOrganizationCLI(t, append(args, production.String())...)
-	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
-	require.Zero(t, closes.Load())
-	output, err := executeOrganizationCLI(t, append(args, staging.String())...)
+	output, err := executeOrganizationCLI(t, append(args, production.String())...)
+	require.NoError(t, err)
+	require.Contains(t, output, "RELEASE-42")
+	output, err = executeOrganizationCLI(t, append(args, staging.String())...)
 	require.NoError(t, err)
 	require.Contains(t, output, "DEMO-42")
 	output, err = executeOrganizationCLI(t, append(args, production.String(), "--workspace", "RELEASE")...)
@@ -814,7 +817,7 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	t.Setenv(envWorkspace, "DEMO")
 	before := closes.Load()
 	_, err = executeOrganizationCLI(t, append(args, production.String())...)
-	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
+	require.ErrorContains(t, err, "workspace is required")
 	require.Equal(t, before, closes.Load())
 	output, err = executeOrganizationCLI(t, append(args, "staging")...)
 	require.NoError(t, err)
@@ -825,7 +828,7 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	require.NoError(t, SaveContexts(append(GetContexts(), other)))
 	before = closes.Load()
 	_, err = executeOrganizationCLI(t, "tasks", "close", "--task", "42", "--credential-id", other.CredentialID)
-	require.ErrorContains(t, err, "--credential-id conflicts with SUPERPLANE_WORKSPACE")
+	require.ErrorContains(t, err, "workspace is required")
 	require.Equal(t, before, closes.Load())
 }
 
@@ -876,9 +879,9 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 	require.NoError(t, err)
 	require.Contains(t, output, "stage-workspace")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod)
-	require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
+	require.ErrorContains(t, err, "workspace is required")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--credential-id", GetContexts()[1].CredentialID)
-	require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
+	require.ErrorContains(t, err, "workspace is required")
 	t.Setenv(envHost, host)
 	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod, "--workspace", "DEMO", "-o", "json")
 	require.NoError(t, err)
@@ -895,7 +898,7 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 		require.Contains(t, output, "stage-workspace")
 		for _, selector := range [][]string{{"--hostname", prod}, {"--credential-id", GetContexts()[1].CredentialID}} {
 			_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, selector...)...)
-			require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
+			require.ErrorContains(t, err, "workspace is required")
 			output, err = executeOrganizationCLI(t, append([]string{"workspace", "describe", "--org", "team", "--workspace", "DEMO", "-o", "json"}, selector...)...)
 			require.NoError(t, err)
 			require.Contains(t, output, "prod-workspace")
