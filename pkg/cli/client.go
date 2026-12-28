@@ -61,7 +61,7 @@ func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
 
 func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
 	if from.Scheme == to.Scheme {
-		return strings.EqualFold(from.Host, to.Host)
+		return strings.EqualFold(hostWithDefaultPortOmitted(from, from.Scheme), hostWithDefaultPortOmitted(to, to.Scheme))
 	}
 	if !allowHTTPSUpgrade || from.Scheme != "http" || to.Scheme != "https" {
 		return false
@@ -114,7 +114,7 @@ type deviceAPITransport struct {
 
 func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	installation, err := url.Parse(t.credential.URL)
-	if err != nil || installation.Scheme != request.URL.Scheme || !strings.EqualFold(installation.Host, request.URL.Host) {
+	if err != nil || !sameAPIOrigin(installation, request.URL, false) {
 		closeDeviceRequestBody(request)
 		return nil, fmt.Errorf("the request does not target the signed-in SuperPlane installation")
 	}

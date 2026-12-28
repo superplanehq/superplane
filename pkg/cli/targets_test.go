@@ -653,9 +653,16 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		assert.Equal(t, http.MethodPatch, r.Method)
-		assert.Equal(t, "/stage/api/v1/factories/STAGE/orders/42/close", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
+		switch r.URL.Path {
+		case "/stage/api/v1/factories/STAGE/orders/42/close":
+			_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
+		case "/prod/api/v1/factories/RELEASE/orders/42/close":
+			_, _ = fmt.Fprint(w, `{"order":{"key":"RELEASE-42","result":"RESULT_COMPLETED"}}`)
+		default:
+			t.Errorf("unexpected close target: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
 	stage, prod := server.URL+"/stage", server.URL+"/prod"
@@ -672,11 +679,16 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	args := []string{"tasks", "close", "--task", "42"}
 	_, err := executeOrganizationCLI(t, args...)
 	require.ErrorContains(t, err, "SUPERPLANE_HOST conflicts with SUPERPLANE_WORKSPACE")
+	_, err = executeOrganizationCLI(t, append(args, "--hostname", prod)...)
+	require.ErrorContains(t, err, "pass --workspace")
 	require.Zero(t, requests.Load())
 	output, err := executeOrganizationCLI(t, append(args, "--hostname", stage)...)
 	require.NoError(t, err)
 	require.Contains(t, output, "STAGE-42")
-	require.EqualValues(t, 1, requests.Load())
+	output, err = executeOrganizationCLI(t, append(args, "--hostname", prod, "--workspace", "RELEASE")...)
+	require.NoError(t, err)
+	require.Contains(t, output, "RELEASE-42")
+	require.EqualValues(t, 2, requests.Load())
 }
 
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {
@@ -726,9 +738,9 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 	require.NoError(t, err)
 	require.Contains(t, output, "stage-workspace")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod)
-	require.ErrorContains(t, err, "workspace is required")
+	require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--credential-id", GetContexts()[1].CredentialID)
-	require.ErrorContains(t, err, "workspace is required")
+	require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
 	t.Setenv(envHost, host)
 	output, err = executeOrganizationCLI(t, "workspace", "describe", "--hostname", prod, "--workspace", "DEMO", "-o", "json")
 	require.NoError(t, err)
@@ -745,7 +757,7 @@ func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T
 		require.Contains(t, output, "stage-workspace")
 		for _, selector := range [][]string{{"--hostname", prod}, {"--credential-id", GetContexts()[1].CredentialID}} {
 			_, err = executeOrganizationCLI(t, append([]string{"workspace", "describe"}, selector...)...)
-			require.ErrorContains(t, err, "workspace is required")
+			require.ErrorContains(t, err, "SUPERPLANE_WORKSPACE belongs to a different installation")
 			output, err = executeOrganizationCLI(t, append([]string{"workspace", "describe", "--org", "team", "--workspace", "DEMO", "-o", "json"}, selector...)...)
 			require.NoError(t, err)
 			require.Contains(t, output, "prod-workspace")
