@@ -156,7 +156,8 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	require.Contains(t, result.CreatedTasks[0].Link, "/org/workspaces/pay-abcdefgh/task/42")
 	require.Equal(t, "check", result.FailedStep)
 	require.Equal(t, "superplane runs logs "+run+" --workspace PAY", result.LogsCommand)
-	require.Contains(t, progress.String(), run)
+	require.Contains(t, progress.String(), "superplane automations run pay-canvas --workspace PAY\n")
+	require.NotContains(t, progress.String(), "superplane runs retry")
 }
 
 func TestTaskAutomationRun(t *testing.T) {
@@ -165,6 +166,7 @@ func TestTaskAutomationRun(t *testing.T) {
 	const run = "33333333-3333-3333-3333-333333333333"
 	const receipt = `{"runId":"` + run + `"}`
 	const secondRun = "66666666-6666-6666-6666-666666666666"
+	const failedReceipt = `{"runId":"` + secondRun + `"}`
 	const multiReceipt = `{"runId":"` + run + `","runIds":["` + run + `","` + secondRun + `"]}`
 	const queue = "55555555-5555-5555-5555-555555555555"
 	const queuedReceipt = `{"queueItemId":"` + queue + `"}`
@@ -172,6 +174,7 @@ func TestTaskAutomationRun(t *testing.T) {
 
 	for _, test := range []struct {
 		name, task, format, response, wantError string
+		column, retryHint                       string
 		status                                  int
 		watch                                   bool
 		queueRemoved                            bool
@@ -179,7 +182,9 @@ func TestTaskAutomationRun(t *testing.T) {
 		{name: "watch by task key", task: "SUPER-1840", format: "json", status: http.StatusOK, response: receipt, watch: true},
 		{name: "text receipt by task number", task: "1840", format: "text", status: http.StatusOK, response: receipt},
 		{name: "text receipt lists every run", task: "1840", format: "text", status: http.StatusOK, response: multiReceipt},
-		{name: "watch reports a failed second run and its tasks", task: "1840", format: "json", status: http.StatusOK, response: multiReceipt, watch: true},
+		{name: "watch reports a failed Verify run and its tasks", task: "1840", format: "json", status: http.StatusOK, response: multiReceipt, watch: true},
+		{name: "watch shows the task restart for a failed Backlog run", task: "1840", format: "json", status: http.StatusOK, response: failedReceipt, watch: true, column: "backlog", retryHint: "superplane automations run " + canvas + " --workspace SUPER --task 1840"},
+		{name: "watch shows the run retry for a failed line step", task: "1840", format: "json", status: http.StatusOK, response: failedReceipt, watch: true, column: "custom-check", retryHint: "superplane runs retry " + secondRun + " --workspace SUPER"},
 		{name: "watch queued by task UUID", task: "44444444-4444-4444-4444-444444444444", format: "json", status: http.StatusOK, response: queuedReceipt, watch: true},
 		{name: "queued JSON receipt", task: "1840", format: "json", status: http.StatusOK, response: queuedReceipt},
 		{name: "queued text receipt", task: "1840", format: "text", status: http.StatusOK, response: queuedReceipt},
@@ -188,6 +193,10 @@ func TestTaskAutomationRun(t *testing.T) {
 		{name: "uncertain start", task: "SUPER-1840", format: "json", status: http.StatusServiceUnavailable, response: `{"code":14,"message":"Run service unavailable"}`, wantError: "check the workspace run history before trying again: service unavailable: Run service unavailable", watch: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			column := test.column
+			if column == "" {
+				column = "verify"
+			}
 			var starts, polls, queuePolls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -195,7 +204,7 @@ func TestTaskAutomationRun(t *testing.T) {
 				case "GET /api/v1/factories/SUPER":
 					fmt.Fprintf(w, `{"factory":{"id":%q,"key":"SUPER"}}`, workspace)
 				case "GET " + factoryPath + "/automations":
-					fmt.Fprintf(w, `{"automations":[{"id":%q,"manifestId":"resolve-conflicts","templateId":"custom-verification"}]}`, canvas)
+					fmt.Fprintf(w, `{"automations":[{"id":%q,"manifestId":"resolve-conflicts","templateId":"custom-verification","columnKey":%q}]}`, canvas, column)
 				case "POST " + factoryPath + "/custom-automations/" + canvas + ":run":
 					starts.Add(1)
 					var body map[string]any
@@ -305,6 +314,11 @@ func TestTaskAutomationRun(t *testing.T) {
 				require.Equal(t, "Check failed", failed.Failure)
 				require.Len(t, failed.CreatedTasks, 1)
 				require.Equal(t, "SUPER-1841", failed.CreatedTasks[0].Key)
+				return
+			}
+			if test.retryHint != "" {
+				require.ErrorContains(t, err, "run failed")
+				require.Contains(t, progress.String(), test.retryHint+"\n")
 				return
 			}
 			require.NoError(t, err)

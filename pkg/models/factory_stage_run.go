@@ -316,6 +316,13 @@ func FindFactoryIDForStageRun(tx *gorm.DB, organizationID, id uuid.UUID) (uuid.U
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return uuid.Nil, err
 	}
+	rejected, err := FindRejectedStepAdmission(tx, organizationID, id)
+	if err == nil {
+		return rejected.FactoryID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return uuid.Nil, err
+	}
 
 	var owner struct{ FactoryID string }
 	err = tx.Model(&CanvasRun{}).
@@ -599,21 +606,8 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 			)
 		)
 		UNION ALL
-		SELECT r.id, o.id, true FROM linked_runs r
-		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
-		JOIN workflows w ON w.id = r.workflow_id
-		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
-		JOIN factory_work_orders o ON o.organization_id = w.organization_id AND o.id = @eventTaskID
-		WHERE o.factory_id = @factory AND (@task = @nil OR o.id = @task)
-		AND COALESCE(r.factory_context->>'workOrderId', '') = ''
-		AND e.execution_id IS NULL AND e.data->>'type' = @taskCreated
-		AND EXISTS (
-			SELECT 1 FROM jsonb_array_elements(v.nodes) node
-			WHERE node->>'id' = r.node_id AND node->>'type' = 'trigger'
-			-- Match Node.ComponentName: use the first nonempty name.
-			AND COALESCE(NULLIF(node#>>'{ref,component,name}', ''), NULLIF(node#>>'{ref,trigger,name}', ''),
-				node#>>'{ref,widget,name}') = 'onWorkOrder'
-		)
+		SELECT run_id, work_order_id, true FROM (@onTaskLinks) on_task
+		WHERE (@task = @nil OR work_order_id = @task)
 		UNION ALL
 		SELECT decisions.run_id, o.id, true FROM (@decisions) decisions
 		JOIN factory_work_orders o ON o.id = decisions.work_order_id
@@ -622,8 +616,35 @@ func factoryStageRunTaskLinks(tx *gorm.DB, factoryID, taskID uuid.UUID) *gorm.DB
 		sql.Named("statusUpdated", factorymodel.EventTypeOrderStatusUpdated),
 		sql.Named("labelsUpdated", factorymodel.EventTypeOrderLabelsUpdated),
 		sql.Named("draft", FactoryWorkOrderStateDraft), sql.Named("open", FactoryWorkOrderStateOpen),
-		sql.Named("eventTaskID", recordedTaskUUID(gorm.Expr("e.data#>>'{data,workOrder,id}'"))),
-		sql.Named("taskCreated", workOrderCreatedPayloadType), sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
+		sql.Named("onTaskLinks", factoryStageRunOnTaskLinks(tx, tx.Raw("SELECT * FROM linked_runs"), factoryID)),
+		sql.Named("decisions", latestDuplicateTaskDecisions(tx)))
+}
+
+// IsFactoryStageRunOnTask distinguishes task input from tasks created by the run.
+func IsFactoryStageRunOnTask(tx *gorm.DB, factory *Factory, run *CanvasRun) (bool, error) {
+	var matched bool
+	runs := tx.Model(&CanvasRun{}).Where("id = ? AND workflow_id = ?", run.ID, run.WorkflowID)
+	err := tx.Raw("SELECT EXISTS (?)", factoryStageRunOnTaskLinks(tx, runs, factory.ID)).Scan(&matched).Error
+	return matched, err
+}
+
+func factoryStageRunOnTaskLinks(tx, runs *gorm.DB, factoryID uuid.UUID) *gorm.DB {
+	return tx.Raw(`
+		SELECT r.id AS run_id, o.id AS work_order_id FROM (?) r
+		JOIN workflow_events e ON e.run_id = r.id AND e.workflow_id = r.workflow_id AND e.node_id = r.node_id
+		JOIN workflows w ON w.id = r.workflow_id
+		JOIN workflow_versions v ON v.id = r.version_id AND v.workflow_id = r.workflow_id
+		JOIN factory_work_orders o ON o.organization_id = w.organization_id AND o.id = ?
+		WHERE o.factory_id = ? AND COALESCE(r.factory_context->>'workOrderId', '') = ''
+		AND e.execution_id IS NULL AND e.data->>'type' = ?
+		AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(v.nodes) node
+			WHERE node->>'id' = r.node_id AND node->>'type' = 'trigger'
+			-- Match Node.ComponentName: use the first nonempty name.
+			AND COALESCE(NULLIF(node#>>'{ref,component,name}', ''), NULLIF(node#>>'{ref,trigger,name}', ''),
+				node#>>'{ref,widget,name}') = 'onWorkOrder'
+		)
+	`, runs, recordedTaskUUID(gorm.Expr("e.data#>>'{data,workOrder,id}'")), factoryID, workOrderCreatedPayloadType)
 }
 
 func recordedTaskUUID(candidate clause.Expr) clause.Expr {

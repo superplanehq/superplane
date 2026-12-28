@@ -451,7 +451,7 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 			continue
 		}
 
-		// Keep the receipt ID stable after admission deletes the queue item.
+		// Keep the receipt ID on the run or rejected execution after admission deletes the queue item.
 		result, err := dispatch.startStep(tx, order, item.StepIndex, &lineDispatchSubscriptions{}, item.ID)
 		if err != nil {
 			return nil, err

@@ -42,6 +42,9 @@ service Factories {
   rpc DescribeFactoryStageRun(DescribeFactoryStageRunRequest) returns (DescribeFactoryStageRunResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs/{run_id}" };
   }
+  rpc RetryFactoryStageRun(RetryFactoryStageRunRequest) returns (RetryFactoryStageRunResponse) {
+    option (google.api.http) = { post: "/api/v1/factories/{factory_id}/stage-runs/{run_id}/retry" };
+  }
   rpc DescribeFactoryStageRunById(DescribeFactoryStageRunByIdRequest) returns (DescribeFactoryStageRunResponse) {
     option (google.api.http) = { get: "/api/v1/runs/{run_id}" };
   }
@@ -4616,7 +4619,7 @@ message ListFactoryStageRunsResponse {
 message DescribeFactoryStageRunRequest {
   string factory_id = 1;
   string run_id = 2;
-  // Accept a queue item ID before the run exists.
+  // Accept a queue item ID while it waits for admission or after admission fails.
   bool include_queued = 3;
   // Look up the exact run and include correlation IDs and recorded attempt facts.
   bool include_trace = 4;
@@ -4624,8 +4627,9 @@ message DescribeFactoryStageRunRequest {
   bool exact_run = 5;
 }
 message DescribeFactoryStageRunResponse {
+  // If admission fails, contains the failed status without a canvas run.
   FactoryStageRun run = 1;
-  // Set instead of run while the item waits for admission.
+  // Identifies the automation while a queue item waits or if admission fails.
   string queued_automation_id = 2;
   FactoryStageRunTrace trace = 3;
 }
@@ -4633,6 +4637,19 @@ message DescribeFactoryStageRunResponse {
 message DescribeFactoryStageRunByIdRequest {
   // The exact run or queue item ID in the caller's organization.
   string run_id = 1;
+}
+
+message RetryFactoryStageRunRequest {
+  string factory_id = 1;
+  string run_id = 2;
+}
+
+message RetryFactoryStageRunResponse {
+  string retried_run_id = 1;
+  string run_id = 2;
+  string queue_item_id = 3;
+  string link = 4;
+  string automation_id = 5;
 }
 
 message FactoryStageRunTrace {
