@@ -35,6 +35,7 @@ type workspaceModelSources struct {
 	view              *pb.WorkspaceModelSources
 	ready             map[string]workspaceModelSource
 	hostedDefault     models.DefaultHostedLLMModel
+	subscriptions     workspaceSubscriptionConnections
 	byokAllowed       bool
 	customBYOKAllowed bool
 }
@@ -63,12 +64,13 @@ func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, de
 }
 
 type workspaceModelOptions struct {
-	draft             *models.Factory
-	requested         string
-	checked           *workspaceModelSource
-	webOnboarding     bool
-	skipSubscriptions bool
-	skipProviderKeys  bool
+	draft                          *models.Factory
+	requested                      string
+	checked                        *workspaceModelSource
+	webOnboarding                  bool
+	skipSubscriptions              bool
+	includeSubscriptionConnections bool
+	skipProviderKeys               bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -81,15 +83,22 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		ready:         make(map[string]workspaceModelSource),
 		hostedDefault: hosted,
 	}
+	allowPersonalSubscriptions := c.user.IsHuman() && !options.skipSubscriptions
+	if allowPersonalSubscriptions && (!hosted.IsSet() || options.includeSubscriptionConnections) {
+		sources.subscriptions, err = c.loadWorkspaceSubscriptionConnections(tx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if hosted.IsSet() {
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	} else if c.user.IsHuman() && !options.skipSubscriptions {
-		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
+	} else if allowPersonalSubscriptions {
+		if err := sources.addCodexSubscription(tx, options.draft); err != nil {
 			return nil, err
 		}
-		if err := sources.addClaudeSubscription(tx, c, options.draft); err != nil {
+		if err := sources.addClaudeSubscription(tx, options.draft); err != nil {
 			return nil, err
 		}
 		if options.webOnboarding {
@@ -141,16 +150,34 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	return nil
 }
 
-func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
-	org, member := caller.organization.ID, caller.user.ID
-	err := requireOnboardingCodexConnection(tx, org, member)
+type workspaceSubscriptionConnections struct {
+	codex  *models.FactoryCodexConnection
+	claude *models.FactoryClaudeConnection
+}
+
+func (c *workspaceSetupCaller) loadWorkspaceSubscriptionConnections(tx *gorm.DB) (workspaceSubscriptionConnections, error) {
+	org, member := c.organization.ID, c.user.ID
+	var connections workspaceSubscriptionConnections
+	codex, err := models.FindCodexConnection(tx, org, member)
+	if err != nil && !errors.Is(err, models.ErrCodexConnectionNotFound) {
+		return connections, err
+	}
+	claude, err := models.FindClaudeConnection(tx, org, member)
+	if err != nil && !errors.Is(err, models.ErrClaudeConnectionNotFound) {
+		return connections, err
+	}
+	return workspaceSubscriptionConnections{codex: codex, claude: claude}, nil
+}
+
+func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, draft *models.Factory) error {
+	ids, err := onboardingCodexModels(tx, s.subscriptions.codex)
 	var busy *models.CodexConnectionBusyError
 	if err != nil && !errors.Is(err, errCodexConnectionRequired) && !errors.As(err, &busy) {
 		return err
 	}
 	codexReady := err == nil
 	if codexReady && draft != nil {
-		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderCodex, org, draft.ID, member)
+		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draft.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, ids)
 		if err != nil {
 			return err
 		}
@@ -160,18 +187,15 @@ func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, caller *worksp
 	return nil
 }
 
-func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
-	org, member := caller.organization.ID, caller.user.ID
-	ready, err := models.HasReadyClaudeConnection(tx, org, member, time.Now())
-	if err != nil {
-		return err
-	}
+func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, draft *models.Factory) error {
+	connection := s.subscriptions.claude
+	ready := connection.HasUsableToken(time.Now())
 	if ready {
 		var draftID uuid.UUID
 		if draft != nil {
 			draftID = draft.ID
 		}
-		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderClaude, org, draftID, member)
+		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draftID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, connection.AvailableSubscriptionModels())
 		if err != nil {
 			return err
 		}
