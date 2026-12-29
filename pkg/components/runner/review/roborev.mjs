@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { checkoutPath } from "./github.mjs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -306,7 +307,7 @@ export async function runReview({ base, head, deadline }, guidelines) {
       "-q",
       "--no-tags",
       "--update-shallow",
-      path.resolve("repo"),
+      checkoutPath,
       base,
       head,
     );

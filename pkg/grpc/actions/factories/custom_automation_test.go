@@ -532,6 +532,29 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 	require.Error(t, err, "tasks from another factory are not eligible")
 }
 
+func TestCustomAutomationReviewerUpdatesCustomStage(t *testing.T) {
+	agent := &intakeAgent{Component: "runnerClaudeCode"}
+	extra := checkoutEnvironmentVar("EXTRA", "keep")
+	saved := models.Node{
+		ID:  customAutomationPRUpdatedRunnerID,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: agent.component()}},
+		Configuration: map[string]any{
+			models.EnableReviewerField: true,
+			"environment":              []any{extra, checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P2"))},
+		},
+	}
+	settings := &customAutomationSettings{
+		Agent: agent, EnableReviewer: true,
+		reviewInputs: map[string]string{"minimum_severity": "P3"},
+	}
+	edited := editCustomStagePRBranchNode(saved, []models.Node{saved}, settings)
+	require.ElementsMatch(t, []any{extra, checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P3"))}, edited.Configuration["environment"])
+	settings.EnableReviewer = false
+	disabled := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
+	require.NotContains(t, disabled.Configuration, models.EnableReviewerField)
+	require.Equal(t, []any{extra}, disabled.Configuration["environment"])
+}
+
 func TestCustomAutomationImplementReviewerKeepsInputs(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

@@ -4,10 +4,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
-const { redactSensitiveText } = createRequire(path.join(dir, "review.js"))("./activity_stream.js");
+const taskModule = createRequire(path.join(dir, "review.js"));
+const { redactSensitiveText } = taskModule("./activity_stream.js");
+const { workspaceRoot } = taskModule("./superplane_mcp/modules/pull_requests.js");
+export const checkoutPath = path.join(workspaceRoot(process.env), "repo");
 const pull = "repos/" + repo + "/pulls/" + number;
 const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] };
-const git = (...args) => execFileSync("git", ["-C", "repo", ...args], options).replace(/\n$/, "");
+const git = (...args) => execFileSync("git", ["-C", checkoutPath, ...args], options).replace(/\n$/, "");
 
 function api(endpoint, body) {
   const args = body ? ["-X", "POST", endpoint, "--input", "-"] : [endpoint];

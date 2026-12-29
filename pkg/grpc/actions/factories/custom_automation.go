@@ -1515,6 +1515,34 @@ func customAutomationRunnerNode(
 	return node
 }
 
+func setCustomAutomationReviewer(configuration map[string]any, settings *customAutomationSettings) {
+	if configuration[models.EnableReviewerField] != true && !settings.EnableReviewer {
+		return
+	}
+	inputs := []struct{ key, name string }{
+		{"review_instructions", "REVIEW_INSTRUCTIONS"},
+		{"verification_instructions", "REVIEW_VERIFICATION_INSTRUCTIONS"},
+		{"minimum_severity", "REVIEW_MIN_SEVERITY"},
+	}
+	// A custom stage can reuse its runner. Keep the other canvas variables.
+	environment, _ := configuration["environment"].([]any)
+	environment = slices.Clone(environment)
+	delete(configuration, models.EnableReviewerField)
+	if settings.EnableReviewer {
+		configuration[models.EnableReviewerField] = true
+	}
+	for _, input := range inputs {
+		environment = slices.DeleteFunc(environment, func(item any) bool {
+			entry, _ := item.(map[string]any)
+			return entry["name"] == input.name
+		})
+		if value, ok := settings.reviewInputs[input.key]; ok && settings.EnableReviewer {
+			environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
+		}
+	}
+	configuration["environment"] = environment
+}
+
 func customAutomationRunnerConfiguration(
 	tx *gorm.DB,
 	factory *models.Factory,
@@ -1547,20 +1575,7 @@ func customAutomationRunnerConfiguration(
 		configuration["model"] = model
 	}
 	settings.Agent.applyLLMProvider(configuration)
-	if settings.EnableReviewer {
-		configuration[models.EnableReviewerField] = true
-		// Bind instructions as literal data so shell metacharacters stay in the policy.
-		for _, input := range []struct{ key, name string }{
-			{"review_instructions", "REVIEW_INSTRUCTIONS"},
-			{"verification_instructions", "REVIEW_VERIFICATION_INSTRUCTIONS"},
-			{"minimum_severity", "REVIEW_MIN_SEVERITY"},
-		} {
-			if value, ok := settings.reviewInputs[input.key]; ok {
-				environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
-			}
-		}
-		configuration["environment"] = environment
-	}
+	setCustomAutomationReviewer(configuration, settings)
 	if settings.SkipSetupCommands != nil {
 		configuration[runner.SkipSetupCommandsField] = *settings.SkipSetupCommands
 	}

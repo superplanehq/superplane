@@ -61,6 +61,8 @@ const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (args[0] === "-C") assert.equal(args[1], checkout);
+    if (args.includes("--update-shallow")) assert.equal(args.at(-3), checkout);
     if (process.argv[2] === "publish" && args.includes("--unified=0")) publicationDiffs++;
     if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
       return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
@@ -273,6 +275,10 @@ const read = fs.readFileSync;
 child.execFileSync = execute;
 syncBuiltinESMExports();
 const work = dir;
+const workspace = fs.mkdtempSync(path.join(dir, "workspace-"));
+const checkout = path.join(fs.realpathSync(workspace), "repo");
+fs.mkdirSync(checkout);
+fs.writeFileSync(path.join(dir, "task_cwd"), workspace + "\n");
 const result = path.join(dir, "result.json");
 process.env.SUPERPLANE_RESULT_FILE = result;
 Object.assign(process.env, {
@@ -689,7 +695,11 @@ const { superplane } = await import(pathToFileURL(path.join(dir, "superplane_mcp
 process.env.REVIEW_MIN_SEVERITY = "P1";
 findings = [issues[0]];
 process.argv[2] = "collect";
+const cwd = process.cwd();
+process.chdir(checkout);
 const collected = await superplane.review.collect();
+assert.equal(process.cwd(), checkout);
+process.chdir(cwd);
 assert.equal(collected.candidates, 0);
 assert.deepEqual(await superplane.review.status(), collected);
 process.argv[2] = "decide";
