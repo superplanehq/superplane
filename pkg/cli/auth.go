@@ -135,15 +135,23 @@ func init() {
 	RootCmd.AddCommand(auth)
 }
 
-func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
+func cliAuthInstallationURL(rawURL string) (string, error) {
 	baseURL := normalizeBaseURL(rawURL)
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
 		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("enter a valid SuperPlane installation URL")
+		return "", fmt.Errorf("enter a valid SuperPlane installation URL")
 	}
 	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
-		return nil, fmt.Errorf("use an HTTPS URL for the SuperPlane installation")
+		return "", fmt.Errorf("use an HTTPS URL for the SuperPlane installation")
+	}
+	return baseURL, nil
+}
+
+func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
+	baseURL, err := cliAuthInstallationURL(rawURL)
+	if err != nil {
+		return nil, err
 	}
 	return &cliAuthClient{
 		baseURL: baseURL,

@@ -1035,6 +1035,16 @@ func TestExplicitOrganizationUsesVerifiedTokenScopeOnce(t *testing.T) {
 	require.EqualValues(t, 1, descriptions.Load())
 }
 
+func TestBrowserCredentialRequiresHTTPSOutsideLoopback(t *testing.T) {
+	setupOrganizationCLI(t)
+	t.Setenv(EnvURL, "http://example.test")
+	t.Setenv(EnvToken, cliauth.CredentialPrefix+strings.Repeat("x", 43))
+	selected, ok := GetEnvironmentContext()
+	require.True(t, ok)
+	_, err := clientForContext(selected)
+	require.ErrorContains(t, err, "use an HTTPS URL")
+}
+
 func TestUnqualifiedWorkspaceDefaultDoesNotCrossTokens(t *testing.T) {
 	setupOrganizationCLI(t)
 	defaultOrg, otherOrg := uuid.NewString(), uuid.NewString()
