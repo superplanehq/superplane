@@ -177,7 +177,7 @@
     "eslint-plugin-react": {
       "eslint": "$eslint"
     },
-    "cross-spawn": "^7.1.0",
+    "cross-spawn": "^7.1.1",
     "source-map-js": "^1.2.2"
   },
   "msw": {
