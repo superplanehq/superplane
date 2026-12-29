@@ -170,6 +170,40 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	}
 }
 
+func TestListModelSourcesKeepsNewlyConnectedCatalogUnknown(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	org := r.Organization.ID
+	support.SetHostedDefaultModel(t, "")
+	support.AssignOpenSystemTrial(t, org)
+	createReadyOnboardingIntegration(t, org, "openai")
+	duringCatalog := atomic.Bool{}
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(_ string, _ core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			if duringCatalog.CompareAndSwap(false, true) {
+				id := uuid.New()
+				_, err := models.CreateIntegration(id, org, "openrouter", "New provider", nil)
+				if err != nil {
+					return nil, err
+				}
+				err = database.DB(ctx).Model(&models.Integration{}).Where("id = ?", id).Update("state", models.IntegrationStateReady).Error
+				if err != nil {
+					return nil, err
+				}
+			}
+			return []core.IntegrationResource{{ID: "gpt-5"}}, nil
+		},
+	})
+	response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
+	require.NoError(t, err)
+	source := findDiscoveredModelSource(t, response, modelSourceOpenRouter)
+	require.Equal(t, sourceConnected, source.GetConnectionStatus())
+	require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
+	require.Empty(t, response.GetDefaultSource())
+	require.NotEmpty(t, response.GetDefaultSourceUnavailableReason())
+}
+
 func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	for _, tc := range []struct {
