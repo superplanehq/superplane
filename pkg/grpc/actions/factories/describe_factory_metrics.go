@@ -14,7 +14,17 @@ import (
 )
 
 func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, req *pb.DescribeFactoryMetricVelocityRequest) (*pb.DescribeFactoryMetricVelocityResponse, error) {
-	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadMetricVelocity)
+	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactoryMetricVelocityData, error) {
+		data, err := s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, s.labelsEnabled)
+		if err != nil {
+			return nil, err
+		}
+		// Repository merges outside tasks cannot match a task filter.
+		if len(req.Labels) == 0 && len(req.OwnerIds) == 0 && len(req.AutomationIds) == 0 {
+			data.RepositoryMerges, err = s.factory.MetricRepositoryMerges(tx, s.from, s.until)
+		}
+		return data, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +39,9 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 }
 
 func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
-	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadHealth)
+	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactoryHealthData, error) {
+		return s.factory.LoadHealth(tx, s.previousFrom(), s.until, s.labelsEnabled)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +51,9 @@ func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.D
 }
 
 func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
-	window, err := loadFactoryMetrics(ctx, organizationID, req, (*models.Factory).LoadSpend)
+	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactorySpendData, error) {
+		return s.factory.LoadSpend(tx, s.previousFrom(), s.until, s.labelsEnabled)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +136,7 @@ func loadFactoryMetrics[T any](
 	ctx context.Context,
 	organizationID string,
 	req factoryMetricsRequest,
-	load func(*models.Factory, *gorm.DB, time.Time, time.Time, bool) (*T, error),
+	load func(*factoryMetricsScope, *gorm.DB) (*T, error),
 ) (*factoryMetricsWindow[T], error) {
 	scope, err := resolveFactoryMetrics(ctx, organizationID, req)
 	if err != nil {
@@ -134,7 +148,7 @@ func loadFactoryMetrics[T any](
 	var data *T
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var loadErr error
-		data, loadErr = load(scope.factory, tx, scope.previousFrom(), scope.until, scope.labelsEnabled)
+		data, loadErr = load(scope, tx)
 		return loadErr
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {

@@ -172,7 +172,12 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     );
   }
 
-  const active = report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current);
+  const hasRepositoryHistory =
+    report.view === "velocity" && (report.current.repositories?.length || report.current.repositoryMergesIncomplete);
+  const active =
+    report.view === "spend"
+      ? hasSpendActivity(report.current)
+      : hasTaskOrRunActivity(report.current) || hasRepositoryHistory;
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
