@@ -102,10 +102,7 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 	}
 	counts := map[string]int{}
 	for _, key := range []string{"p0", "p1", "p2", "p3", "unplaced"} {
-		value, present := report[key]
-		if key == "p3" && !present {
-			continue // Older runners only report P0 through P2.
-		}
+		value := report[key]
 		if _, text := value.(string); text {
 			return finishFeedbackCheck(state, "error", incomplete)
 		}

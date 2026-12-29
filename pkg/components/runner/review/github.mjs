@@ -181,7 +181,17 @@ export function evidence(prior, head) {
   return refs;
 }
 
-export function updateThread(revision, item, fixed) {
+// Change only the marker and the badge. Leave the original explanation intact.
+function withPriority(item, priority) {
+  if (priority === item.priority) return item.body;
+  return item.body
+    .replace("priority=" + item.priority, "priority=" + priority)
+    .replace(/^(<img [^>]+>|\*\*RoboRev · P[0-3]\*\*|!\[P[0-3]\]\([^)]+\))/m, (badge) =>
+      badge.replaceAll(item.priority, priority),
+    );
+}
+
+export function updateThread(revision, item, fixed, priority = item.priority) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
@@ -196,28 +206,26 @@ export function updateThread(revision, item, fixed) {
     // Only undo a resolution made by this bot. A human dismissal wins.
     if (fixed || !resolvedByReviewer(live, root)) return;
     if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
-    return setResolved(item.thread, false);
+    setResolved(item.thread, false);
   }
-  // Preserve discussions. Remember the verification on our own root so a
-  // later run cannot count it again when the old diff is unavailable.
-  if (!fixed || !live.viewerCanResolve || live.comments.totalCount !== 1) {
-    if (!root.viewerCanUpdate) {
-      if (!fixed) throw new Error("Cannot reactivate the existing review discussion.");
-      return;
-    }
-    const body = fixed
-      ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
-      : item.body;
-    const result = api("graphql", {
-      query:
-        "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
-      variables: { id: root.id, body },
-    });
-    if (result.data?.updatePullRequestReviewComment?.pullRequestReviewComment?.id !== root.id)
-      throw new Error("Review verification could not be recorded.");
+  if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
+
+  // Preserve discussions and remember the latest verification or priority.
+  const body = fixed
+    ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
+    : withPriority(item, priority);
+  if (body === root.body) return;
+  if (!root.viewerCanUpdate) {
+    if (!fixed) throw new Error("Cannot update the review discussion.");
     return;
   }
-  setResolved(item.thread, true);
+  const update = api("graphql", {
+    query:
+      "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
+    variables: { id: root.id, body },
+  });
+  if (update.data?.updatePullRequestReviewComment?.pullRequestReviewComment?.id !== root.id)
+    throw new Error("Review comment update could not be confirmed.");
 }
 
 function setResolved(id, resolved) {

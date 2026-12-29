@@ -215,10 +215,15 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 	data["review_comments"] = commentMaps
 	// Give the prompt and the reply publisher the same initiating request.
 	delete(data, "review_comment")
-	if strings.HasPrefix(config.ContentFilter, "@") && !mentionMatches(config.ContentFilter, body) {
+	mention := config.ContentFilter
+	if mention == "" {
+		// An unfiltered run still replies only to a direct request.
+		mention = "@" + superPlaneGitHubLogin
+	}
+	if strings.HasPrefix(mention, "@") && !mentionMatches(mention, body) {
 		login := authorLogin(eventType, data)
 		for i, comment := range comments {
-			if comment.GetUser().GetLogin() == login && mentionMatches(config.ContentFilter, comment.GetBody()) {
+			if comment.GetUser().GetLogin() == login && mentionMatches(mention, comment.GetBody()) {
 				data["review_comment"] = commentMaps[i]
 				break
 			}
