@@ -434,6 +434,7 @@ func (target commandTarget) configure(ctx *core.CommandContext) error {
 		return err
 	}
 	ctx.API, ctx.Workspace = api, target.workspace
+	ctx.InstallationURL = target.selected.URL
 	ctx.VerifiedOrganizationID = ""
 	if target.organizationSelected && target.organizationLookupError == nil && target.selected.credentialType() == apiTokenCredential {
 		ctx.VerifiedOrganizationID = target.selected.OrganizationID

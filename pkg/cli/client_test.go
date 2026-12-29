@@ -1,13 +1,18 @@
 package cli
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
+	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
 func TestMethodSafeRedirectPolicyAllowsSameMethodRedirect(t *testing.T) {
@@ -75,24 +80,85 @@ func TestMethodSafeRedirectPolicyAllowsMethodPreservingRedirect(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
-func TestAPITokenUsesTLSFromTheFirstRequestOutsideLoopback(t *testing.T) {
-	for _, tc := range []struct{ saved, want string }{
-		{"http://example.test:80/stage", "https://example.test/stage"},
-		{"http://example.test:8443/stage", "https://example.test:8443/stage"},
-		{"http://127.0.0.1:8000/stage", "http://127.0.0.1:8000/stage"},
+func TestLegacyAPITokenRequiresAnUnauthenticatedUpgrade(t *testing.T) {
+	const legacyURL = "http://example.test:80/stage"
+	const secureURL = "https://example.test/stage"
+	const probePath = "/api/v1/me"
+	for _, tc := range []struct {
+		name, target string
+		status       int
+	}{
+		{"method preserving upgrade", secureURL + probePath, http.StatusPermanentRedirect},
+		{"standard HTTPS upgrade", secureURL + probePath, http.StatusMovedPermanently},
+		{"different installation", "https://example.test/prod" + probePath, http.StatusMovedPermanently},
+		{"no upgrade", "", http.StatusUnauthorized},
 	} {
-		t.Run(tc.saved, func(t *testing.T) {
-			api, err := clientForContext(ConfigContext{URL: tc.saved, APIToken: "test-token"})
-			require.NoError(t, err)
-			api.GetConfig().HTTPClient.Transport = redirectTestTransport(func(req *http.Request) (*http.Response, error) {
-				require.Equal(t, tc.want+"/api/v1/me", req.URL.String())
-				require.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+		t.Run(tc.name, func(t *testing.T) {
+			var probes, authenticated int
+			config := clientConfigForURL(legacyURL, true)
+			config.APIToken = "test-token"
+			config.HTTPClient.Transport = redirectTestTransport(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Scheme {
+				case "http":
+					probes++
+					require.Equal(t, legacyURL+probePath, req.URL.String())
+					require.Equal(t, http.MethodGet, req.Method)
+					require.Empty(t, req.Header.Get("Authorization"))
+					return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {tc.target}}, Body: http.NoBody}, nil
+				case "https":
+					authenticated++
+					require.Equal(t, secureURL+probePath, req.URL.String())
+					require.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+				default:
+					t.Fatalf("unexpected scheme %s", req.URL.Scheme)
+				}
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"user":{}}`))}, nil
 			})
-			_, _, err = api.MeAPI.MeMe(t.Context()).Execute()
-			require.NoError(t, err)
+			api := NewAPIClient(config)
+			_, _, err := api.MeAPI.MeMe(t.Context()).Execute()
+			if tc.target == secureURL+probePath {
+				require.NoError(t, err)
+				_, _, err = api.MeAPI.MeMe(t.Context()).Execute()
+				require.NoError(t, err)
+				require.Equal(t, 2, authenticated)
+			} else {
+				require.ErrorContains(t, err, "could not verify the HTTPS upgrade")
+				require.Zero(t, authenticated)
+			}
+			require.Equal(t, 1, probes)
 		})
 	}
+}
+
+func TestLegacyWorkspaceFollowUpUsesTheSavedInstallationSelector(t *testing.T) {
+	const savedURL = "http://example.test/stage"
+	workspaceID := uuid.NewString()
+	account := ConfigContext{URL: savedURL, APIToken: "test-token", OrganizationID: "current-org"}
+	config := clientConfigForURL(savedURL, true)
+	config.APIToken = account.APIToken
+	config.HTTPClient.Transport = redirectTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme == "http" {
+			require.Empty(t, req.Header.Get("Authorization"))
+			return &http.Response{StatusCode: http.StatusMovedPermanently, Header: http.Header{"Location": {"https://example.test/stage/api/v1/me"}}, Body: http.NoBody}, nil
+		}
+		require.Equal(t, "/stage/api/v1/factories/"+workspaceID, req.URL.Path)
+		body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"factory":{"id":%q,"key":"DEMO"}}`, workspaceID)))
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
+	})
+	cmd := workspaces.NewCommand(core.BindOptions{
+		Configure: func(ctx *core.CommandContext) error {
+			ctx.API = NewAPIClient(config)
+			ctx.Config = NewCurrentContext(account)
+			ctx.InstallationURL = account.URL
+			return nil
+		},
+	}, workspaces.InitOptions{}, nil)
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetArgs([]string{"describe", workspaceID})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Contains(t, output.String(), "https://example.test/stage/current-org/workspaces/demo")
+	require.Contains(t, output.String(), "--workspace 'http://example.test/stage/current-org/workspaces/"+workspaceID+"'")
 }
 
 func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/cliauth"
@@ -103,16 +104,7 @@ func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 	apiConfig := openapi_client.NewConfiguration()
 
-	baseURL := config.BaseURL
-	if config.APIToken != "" {
-		// Upgrade legacy installation URLs before sending a token.
-		if parsed, err := url.Parse(baseURL); err == nil && parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
-			parsed.Host = hostWithDefaultPortOmitted(parsed, "http")
-			parsed.Scheme = "https"
-			baseURL = parsed.String()
-		}
-	}
-	apiConfig.Servers = openapi_client.ServerConfigurations{{URL: baseURL}}
+	apiConfig.Servers = openapi_client.ServerConfigurations{{URL: config.BaseURL}}
 
 	if config.APIToken != "" {
 		apiConfig.DefaultHeader["Authorization"] = "Bearer " + config.APIToken
@@ -124,6 +116,25 @@ func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 
 	if config.HTTPClient != nil {
 		apiConfig.HTTPClient = config.HTTPClient
+	}
+	if config.APIToken != "" {
+		if source, err := url.Parse(config.BaseURL); err == nil && source.Scheme == "http" && !isLoopbackHost(source.Hostname()) {
+			target := *source
+			target.Host = hostWithDefaultPortOmitted(source, "http")
+			target.Scheme = "https"
+			original := apiConfig.HTTPClient
+			if original == nil {
+				original = http.DefaultClient
+			}
+			httpClient := *original
+			transport := httpClient.Transport
+			if transport == nil {
+				transport = http.DefaultTransport
+			}
+			httpClient.Transport = &legacyAPITransport{source: source, target: &target, next: transport}
+			apiConfig.Servers[0].URL = target.String()
+			apiConfig.HTTPClient = &httpClient
+		}
 	}
 	if config.credential != nil {
 		original := apiConfig.HTTPClient
@@ -142,6 +153,51 @@ func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 	return openapi_client.NewAPIClient(apiConfig)
 }
 
+type legacyAPITransport struct {
+	source, target *url.URL
+	next           http.RoundTripper
+	probe          sync.Once
+	probeErr       error
+}
+
+func (t *legacyAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Scheme != "https" || request.URL.User != nil ||
+		!sameAPIOrigin(t.target, request.URL, false) || !withinInstallationPath(t.target, request.URL) {
+		closeRequestBody(request)
+		return nil, fmt.Errorf("the request does not target the selected HTTPS installation")
+	}
+	t.probe.Do(func() { t.probeErr = t.verifyUpgrade(request) })
+	if t.probeErr != nil {
+		closeRequestBody(request)
+		return nil, t.probeErr
+	}
+	return t.next.RoundTrip(request)
+}
+
+func (t *legacyAPITransport) verifyUpgrade(request *http.Request) error {
+	const failure = "could not verify the HTTPS upgrade for the saved SuperPlane installation; sign in using its HTTPS URL"
+	source := t.source.JoinPath("api", "v1", "me")
+	source.User, source.RawQuery, source.Fragment, source.ForceQuery = nil, "", "", false
+	probe, err := http.NewRequestWithContext(request.Context(), http.MethodGet, source.String(), nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", failure, err)
+	}
+	response, err := t.next.RoundTrip(probe)
+	if err != nil {
+		return fmt.Errorf("%s: %w", failure, err)
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		redirect, err := source.Parse(response.Header.Get("Location"))
+		if err == nil && redirect.User == nil && sameAPIOrigin(t.target, redirect, false) &&
+			source.EscapedPath() == redirect.EscapedPath() && redirect.RawQuery == "" && !redirect.ForceQuery {
+			return nil
+		}
+	}
+	return errors.New(failure)
+}
+
 type deviceAPITransport struct {
 	credential ConfigContext
 	next       http.RoundTripper
@@ -150,12 +206,12 @@ type deviceAPITransport struct {
 func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	installation, err := url.Parse(t.credential.URL)
 	if err != nil || !sameAPIOrigin(installation, request.URL, false) || !withinInstallationPath(installation, request.URL) {
-		closeDeviceRequestBody(request)
+		closeRequestBody(request)
 		return nil, fmt.Errorf("the request does not target the signed-in SuperPlane installation")
 	}
 	token, err := t.credential.resolveCredential(request.Context())
 	if err != nil {
-		closeDeviceRequestBody(request)
+		closeRequestBody(request)
 		var rejection *cliAuthError
 		if !errors.As(err, &rejection) || rejection.status != http.StatusUnauthorized {
 			return nil, err
@@ -198,7 +254,7 @@ func deviceRejectionResponse(response *http.Response, rejection *cliAuthError) (
 	return response, nil
 }
 
-func closeDeviceRequestBody(request *http.Request) {
+func closeRequestBody(request *http.Request) {
 	if request.Body != nil {
 		request.Body.Close()
 	}

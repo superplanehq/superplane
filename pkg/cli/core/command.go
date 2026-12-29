@@ -15,14 +15,16 @@ type Command interface {
 }
 
 type CommandContext struct {
-	Context                context.Context
-	Cmd                    *cobra.Command
-	Args                   []string
-	Logger                 *log.Entry
-	API                    *openapi_client.APIClient
-	Renderer               Renderer
-	Config                 ConfigContext
-	Workspace              string // Command or environment workspace, without its host and organization.
+	Context   context.Context
+	Cmd       *cobra.Command
+	Args      []string
+	Logger    *log.Entry
+	API       *openapi_client.APIClient
+	Renderer  Renderer
+	Config    ConfigContext
+	Workspace string // Command or environment workspace, without its host and organization.
+
+	InstallationURL        string // Saved installation used for follow-up commands.
 	VerifiedOrganizationID string // Explicit organization verified against the API token.
 }
 

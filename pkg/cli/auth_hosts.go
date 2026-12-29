@@ -121,7 +121,7 @@ func credentialForTarget(host, credentialID string) (ConfigContext, bool, error)
 		return saved, false, nil
 	}
 	if host != "" {
-		quotedHost := "'" + strings.ReplaceAll(host, "'", `'\''`) + "'"
+		quotedHost := core.QuoteShellArgument(host)
 		return ConfigContext{}, false, fmt.Errorf("no saved sign-in for %s. Run superplane auth login --hostname %s", host, quotedHost)
 	}
 	return ConfigContext{URL: DefaultAPIURL}, false, nil

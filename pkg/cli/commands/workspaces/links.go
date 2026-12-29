@@ -50,8 +50,12 @@ func WorkspaceLinkForOrganization(ctx core.CommandContext, org, workspace string
 	if err != nil || base == "" {
 		return ""
 	}
+	return workspaceURL(base, org, workspace)
+}
+
+func workspaceURL(base, org, workspace string) string {
 	// JoinPath normalizes dot segments even after PathEscape.
-	if org == "" || org == "." || org == ".." || workspace == "" || workspace == "." || workspace == ".." {
+	if base == "" || org == "" || org == "." || org == ".." || workspace == "" || workspace == "." || workspace == ".." {
 		return ""
 	}
 	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(workspace))
@@ -65,18 +69,26 @@ func WorkspaceLinkAndFollowupArgs(ctx core.CommandContext, workspace openapi_cli
 		return "", workspaceIDCommandArgs(ctx, workspace.GetId())
 	}
 	link = WorkspaceLinkForOrganization(ctx, org, workspaceLinkSegment(workspace))
-	if target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId()); target != "" {
+	if target := workspaceURL(workspaceCommandInstallation(ctx), org, workspace.GetId()); target != "" {
 		args = workspaceCommandArgs(ctx, target)
 	}
 	return link, args
 }
 
 func workspaceIDCommandArgs(ctx core.CommandContext, id string) string {
-	base, err := ctx.API.GetConfig().ServerURL(0, nil)
-	if err != nil || base == "" || id == "" {
+	base := workspaceCommandInstallation(ctx)
+	if base == "" || id == "" {
 		return ""
 	}
 	return " --hostname " + core.QuoteShellArgument(base) + workspaceCommandArgs(ctx, id)
+}
+
+func workspaceCommandInstallation(ctx core.CommandContext) string {
+	if ctx.InstallationURL != "" {
+		return ctx.InstallationURL
+	}
+	base, _ := ctx.API.GetConfig().ServerURL(0, nil)
+	return base
 }
 
 func workspaceCommandArgs(ctx core.CommandContext, target string) string {

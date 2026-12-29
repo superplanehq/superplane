@@ -69,7 +69,7 @@ func (c *describeCommand) Execute(ctx core.CommandContext) error {
 		if err := writer.Flush(); err != nil {
 			return err
 		}
-		target := WorkspaceLinkForOrganization(ctx, org, workspace.GetId())
+		target := workspaceURL(workspaceCommandInstallation(ctx), org, workspace.GetId())
 		if target == "" {
 			return nil
 		}
