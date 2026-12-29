@@ -117,4 +117,5 @@ var defaultRunTitleExpressions = map[string]string{
 	"slack.onAppMention":                  `{{ root().data.text ?? root().data.event?.text ?? "Slack mention" }}`,
 	"teams.onMention":                     "{{ root().data.text }}",
 	"teams.onMessage":                     "{{ root().data.text }}",
+	"whatsapp.onMessageReceived":          "{{ root().data.text ?? root().data.from }}",
 }
