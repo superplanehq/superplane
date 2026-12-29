@@ -248,7 +248,7 @@ export function publish(revision, plan) {
   for (const item of plan.updates) updateThread(revision, item, false, plan.active[item.id]);
   for (const item of plan.fixed) updateThread(revision, item, true);
   for (const f of unplaced)
-    console.log(
+    console.error(
       "Cannot place finding",
       f.priority,
       JSON.stringify(f.file),

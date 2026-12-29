@@ -549,6 +549,11 @@ func TestCustomAutomationReviewerUpdatesCustomStage(t *testing.T) {
 	}
 	edited := editCustomStagePRBranchNode(saved, []models.Node{saved}, settings)
 	require.ElementsMatch(t, []any{extra, checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P3"))}, edited.Configuration["environment"])
+	form := &customAutomationSettings{Agent: agent}
+	retained := editCustomStagePRBranchNode(edited, []models.Node{edited}, form)
+	require.Equal(t, true, retained.Configuration[models.EnableReviewerField])
+	require.Equal(t, edited.Configuration["environment"], retained.Configuration["environment"])
+
 	settings.EnableReviewer = false
 	disabled := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
 	require.NotContains(t, disabled.Configuration, models.EnableReviewerField)

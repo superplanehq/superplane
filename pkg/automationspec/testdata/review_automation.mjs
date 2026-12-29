@@ -322,7 +322,15 @@ fs.writeFileSync(
 const { main } = await import(pathToFileURL(path.join(dir, "task_cli.js")));
 async function command(args) {
   let error = "", output = "";
-  const code = await main(args, process.env, runnerAPI, { write: s => output += s }, { write: s => error += s });
+  // Capture the actual stream, including diagnostics printed by nested tools.
+  const write = process.stdout.write;
+  let code;
+  try {
+    process.stdout.write = (chunk) => { output += chunk; return true; };
+    code = await main(args, process.env, runnerAPI, process.stdout, { write: s => error += s });
+  } finally {
+    process.stdout.write = write;
+  }
   if (code !== 0) throw new Error(error);
   return JSON.parse(output);
 }
@@ -722,7 +730,13 @@ await assert.rejects(superplane.review.collect(), /timed out/);
 await assert.rejects(command(["task", "review", "publish"]), /verify/i);
 mode = undefined;
 
-// Installed templates still pass a policy on stdin and use the old stage names.
+// A legacy task can have a checkout without a runner token or MCP files.
+const legacy = fs.mkdtempSync(path.join(dir, "legacy-"));
+for (const file of ["review", "activity_stream.js", "run.js", "llm_usage.js", "reviewer.json"]) {
+  fs.cpSync(path.join(dir, file), path.join(legacy, file), { recursive: true });
+}
+process.env.SUPERPLANE_TASK_DIR = legacy;
+process.chdir(workspace);
 process.env.REVIEW_MIN_SEVERITY = "low";
 findings = [];
 fs.writeFileSync(result, "{}");
@@ -730,10 +744,12 @@ fs.readFileSync = (file, ...args) => file === 0 ? "Check contracts" : read(file,
 try {
   for (const stage of ["collect", "decide", "publish"]) {
     process.argv[2] = stage;
-    await import(pathToFileURL(path.join(dir, "review/review.mjs")).href + "?" + stage);
+    await import(pathToFileURL(path.join(legacy, "review/review.mjs")).href + "?" + stage);
   }
 } finally {
   fs.readFileSync = read;
+  process.env.SUPERPLANE_TASK_DIR = dir;
+  process.chdir(cwd);
 }
 assert.equal(JSON.parse(read(result, "utf8")).codeReview.newFindings, false);
 assert.equal(reviews.length, 4);
