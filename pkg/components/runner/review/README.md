@@ -90,8 +90,9 @@ discussion. It can reopen a thread only if it resolved that thread.
 The verifier checks previous fixes even when other changes accompany
 a regression. It can cite an addition or a removal in the current
 diff to reopen a thread. For a removal, the reviewer records the
-base commit, file, and line in the original comment. Each run checks
-that the same line is still absent from the current diff's result.
+file and a hash of the deleted text before it reopens the discussion.
+Each run checks for the same deletion in the current diff. A rebase
+can change both the line number and the base commit.
 
 New inline findings require an added line. If a verified defect
 has no such line, the check reports an incomplete review. Select

@@ -239,24 +239,32 @@ function withPriority(item, priority) {
     );
 }
 
-// Deleted guards have no head line. Keep the base coordinates and verify
-// that the same line is still removed after each push.
-const removal = /\n<!-- superplane-reviewer:v1 removal=([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
+// The base SHA and line number can both change on rebase. Verify the
+// deleted text in the same file without copying private code into a marker.
+const removal = /\n<!-- superplane-reviewer:v1 removal=([a-f0-9]{64}):([a-f0-9]+) -->/;
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+
 export function removalStillApplies(revision, item) {
   const match = item.body.match(removal);
-  if (!match || match[1] !== revision.base) return false;
-  const file = Buffer.from(match[3], "hex").toString();
-  return changes(revision.base, revision.head, file).some((c) => c.change === "removed" && c.line === Number(match[2]));
+  if (!match) return false;
+  const file = Buffer.from(match[2], "hex").toString();
+  return changes(revision.base, revision.head, file).some(
+    (c) => c.change === "removed" && digest(c.text) === match[1],
+  );
 }
 
-export function updateThread(revision, item, fixed, active = {}) {
+function readThread(item) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
       "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){totalCount nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
     variables: { id: item.thread },
   });
-  const live = result.data?.node;
+  return result.data?.node;
+}
+
+export function updateThread(revision, item, fixed, active = {}) {
+  const live = readThread(item);
   const root = live?.comments.nodes[0];
   if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
   requireActiveReview(revision);
@@ -264,7 +272,6 @@ export function updateThread(revision, item, fixed, active = {}) {
     // Only undo a resolution made by this bot. A human dismissal wins.
     if (fixed || !resolvedByReviewer(live, root)) return;
     if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
-    setResolved(item.thread, false);
   }
   if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
 
@@ -273,16 +280,33 @@ export function updateThread(revision, item, fixed, active = {}) {
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
   if (active.change === "removed") {
+    const deleted = changes(revision.base, revision.head, active.file).find(
+      (c) => c.change === "removed" && c.line === active.line,
+    );
+    if (!deleted) throw new Error("Review revision lost the verified deletion.");
     const file = Buffer.from(active.file).toString("hex");
-    const marker = `<!-- superplane-reviewer:v1 removal=${revision.base}:${active.line}:${file} -->`;
+    const marker = `<!-- superplane-reviewer:v1 removal=${digest(deleted.text)}:${file} -->`;
     body = body.replace(removal, "").replace("\n", "\n" + marker + "\n");
   }
-  if (body === root.body) return;
-  if (!root.viewerCanUpdate) {
-    if (!fixed) throw new Error("Cannot update the review discussion.");
-    return;
+  // A failed edit must leave the thread eligible for verification on retry.
+  const changed = body !== root.body;
+  if (changed) {
+    if (!root.viewerCanUpdate) {
+      if (fixed) return;
+      throw new Error("Cannot update the review discussion.");
+    }
+    editComment(root, body);
   }
-  if (live.isResolved) requireActiveReview(revision);
+  if (!live.isResolved) return;
+  if (changed) {
+    const latest = readThread(item);
+    if (!latest || !resolvedByReviewer(latest, root)) return;
+    requireActiveReview(revision);
+  }
+  setResolved(item.thread, false);
+}
+
+function editComment(root, body) {
   const update = api("graphql", {
     query:
       "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",

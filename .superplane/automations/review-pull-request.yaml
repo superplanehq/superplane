@@ -30,4 +30,9 @@ steps:
       Mark a previous issue fixed only when current code prevents its original failure.
       POLICY
   - name: Publish new inline findings
-    bash: node "$SUPERPLANE_TASK_DIR/review/review.mjs" publish
+    bash: |-
+      # Remove only the scores that the previous reviewer managed.
+      superplane task check remove \
+        --key code-review-confidence --key code-review-correctness \
+        --key code-review-security --key code-review-performance
+      node "$SUPERPLANE_TASK_DIR/review/review.mjs" publish

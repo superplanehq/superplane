@@ -11,8 +11,20 @@ const dir = process.argv[2];
 const reviews = [],
   threads = [];
 const commands = JSON.parse(fs.readFileSync(path.join(dir, "commands.json"), "utf8"));
+const shell = `
+node() { echo "$1"; echo "$2"; cat; }
+superplane() {
+  [[ "$1 $2 $3" == "task check remove" ]]
+  shift 3
+  while (( $# )); do
+    [[ "$1" == --key ]]
+    echo "$2" >> "$SUPERPLANE_TASK_DIR/removed"
+    shift 2
+  done
+}
+`;
 const steps = commands.map((script) => {
-  const output = child.execFileSync("bash", ["-ec", 'node() { echo "$1"; echo "$2"; cat; }\n' + script], {
+  const output = child.execFileSync("bash", ["-ec", shell + script], {
     encoding: "utf8",
     env: { ...process.env, SUPERPLANE_TASK_DIR: dir },
     input: "",
@@ -20,6 +32,12 @@ const steps = commands.map((script) => {
   const [file, stage, ...policy] = output.split("\n");
   return { file, stage, policy: policy.join("\n") };
 });
+assert.deepEqual(fs.readFileSync(path.join(dir, "removed"), "utf8").trim().split("\n").sort(), [
+  "code-review-confidence",
+  "code-review-correctness",
+  "code-review-performance",
+  "code-review-security",
+]);
 const repo = { id: 7, full_name: "example/test" };
 const base = "b".repeat(40);
 const head = "a".repeat(40);
@@ -166,6 +184,7 @@ function execute(bin, args, opts) {
     return JSON.stringify({ data: { node: threads.find((t) => t.id === body.variables.id) } });
   }
   if (body?.query?.includes("updatePullRequestReviewComment")) {
+    if (mode === "edit-failed") throw new Error("Comment edit failed");
     const root = threads.flatMap((t) => t.comments.nodes).find((c) => c.id === body.variables.id);
     root.body = body.variables.body;
     return JSON.stringify({ data: { updatePullRequestReviewComment: { pullRequestReviewComment: root } } });
@@ -481,6 +500,10 @@ const beforeDeletion = patch;
 patch = "@@ -1 +0,0 @@\n-if (!ready) return";
 findings = [issues[1]];
 summary = "C1|SAME|R1\nR1|RETURNED|L1|The caller no longer checks readiness.";
+mode = "edit-failed";
+await assert.rejects(review(), /Review incomplete/);
+assert.equal(threads[0].isResolved, true, "Persist the deletion before reopening the thread.");
+mode = undefined;
 const reopened = await review();
 assert.equal(reopened.p0, 1);
 assert.equal(reopened.newFindings, true);
@@ -492,6 +515,14 @@ assert.equal(retried.p0, 1, "A retry must retain the verified deletion on the sa
 assert.equal(retried.newFindings, false);
 pr.head.sha = "8".repeat(40);
 assert.equal((await review()).p0, 1, "An unrelated push leaves the verified deletion active.");
+pr.base.sha = "7".repeat(40);
+pr.head.sha = "6".repeat(40);
+patch = "@@ -5 +4,0 @@\n-if (!ready) return";
+assert.equal((await review()).p0, 1, "A rebase can shift the deleted guard without restoring it.");
+patch = "@@ -5 +4,0 @@\n-unrelated()";
+assert.equal((await review()).p0, 0, "A different deletion cannot stand in for the guard.");
+pr.base.sha = base;
+patch = "@@ -1 +0,0 @@\n-if (!ready) return";
 threads[0].isResolved = true;
 pr.head.sha = "9".repeat(40);
 mode = "revert";
