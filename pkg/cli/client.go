@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -47,23 +48,51 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 	}
 }
 
-func NewClientConfig() *ClientConfig {
-	config := &ClientConfig{
-		BaseURL:        GetAPIURL(),
-		OrganizationID: deviceOrganizationID(),
-		HTTPClient: &http.Client{
-			Timeout:       time.Second * 30,
-			CheckRedirect: methodSafeRedirectPolicy(),
+func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
+	installation, parseErr := url.Parse(baseURL)
+	return &ClientConfig{BaseURL: baseURL, HTTPClient: &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) != 0 && !sameAPIOrigin(via[len(via)-1].URL, req.URL, allowHTTPSUpgrade) {
+				return fmt.Errorf("refusing to redirect a SuperPlane API request outside the selected origin")
+			}
+			if parseErr != nil || !withinInstallationPath(installation, req.URL) {
+				return fmt.Errorf("refusing to redirect a SuperPlane API request outside the selected installation")
+			}
+			if err := methodSafeRedirectPolicy()(req, via); err != nil {
+				return err
+			}
+			if req.Method != http.MethodGet && req.Method != http.MethodHead {
+				return fmt.Errorf("refusing to redirect a SuperPlane API write request; use the final installation URL")
+			}
+			return nil
 		},
+	}}
+}
+
+func withinInstallationPath(installation, target *url.URL) bool {
+	prefix := strings.TrimRight(installation.EscapedPath(), "/")
+	if prefix == "" {
+		return true
 	}
-	if _, environment := GetEnvironmentContext(); !environment {
-		if selected, ok := GetCurrentContext(); ok && selected.credentialType() == deviceCredential {
-			config.credential = &selected
-			return config
-		}
+	targetPath := strings.TrimRight(target.Path, "/")
+	// Reject ambiguous paths before another server can interpret them.
+	if strings.ContainsAny(targetPath, "\\%") || path.Clean(targetPath) != targetPath {
+		return false
 	}
-	config.APIToken = GetAPIToken()
-	return config
+	escaped := target.EscapedPath()
+	return escaped == prefix || strings.HasPrefix(escaped, prefix+"/")
+}
+
+func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
+	if from.Scheme == to.Scheme {
+		return strings.EqualFold(hostWithDefaultPortOmitted(from, from.Scheme), hostWithDefaultPortOmitted(to, to.Scheme))
+	}
+	if !allowHTTPSUpgrade || from.Scheme != "http" || to.Scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(from.Host, to.Host) ||
+		strings.EqualFold(hostWithDefaultPortOmitted(from, "http"), hostWithDefaultPortOmitted(to, "https"))
 }
 
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
@@ -110,7 +139,7 @@ type deviceAPITransport struct {
 
 func (t deviceAPITransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	installation, err := url.Parse(t.credential.URL)
-	if err != nil || installation.Scheme != request.URL.Scheme || !strings.EqualFold(installation.Host, request.URL.Host) {
+	if err != nil || !sameAPIOrigin(installation, request.URL, false) || !withinInstallationPath(installation, request.URL) {
 		closeDeviceRequestBody(request)
 		return nil, fmt.Errorf("the request does not target the signed-in SuperPlane installation")
 	}
@@ -163,8 +192,4 @@ func closeDeviceRequestBody(request *http.Request) {
 	if request.Body != nil {
 		request.Body.Close()
 	}
-}
-
-func DefaultClient() *openapi_client.APIClient {
-	return NewAPIClient(NewClientConfig())
 }
