@@ -91,6 +91,7 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
 		report.Repositories = scope.data.RepositoryMerges.Repositories
 		report.RepositoryMergesIncomplete = scope.data.RepositoryMerges.Incomplete
+		report.RepositoryMergesPending = scope.data.RepositoryMerges.Pending
 	}
 	for i := range p.daily {
 		date := from.AddDate(0, 0, i).Format(time.DateOnly)

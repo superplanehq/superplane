@@ -25,6 +25,7 @@ type FactoryMetricRepositoryMerges struct {
 	Repositories []string
 	ByDay        map[string]int32
 	Incomplete   bool
+	Pending      bool
 }
 
 type FactoryMetricVelocityTask struct {
@@ -95,7 +96,7 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 
 // MetricRepositoryMerges reads only completed repository syncs. A missing
 // sync must not make a new workspace look like it has zero repository activity.
-func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until time.Time) (FactoryMetricRepositoryMerges, error) {
+func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until, now time.Time) (FactoryMetricRepositoryMerges, error) {
 	var result FactoryMetricRepositoryMerges
 	repos, err := f.metricGitHubRepositories(tx)
 	if err != nil || len(repos) == 0 {
@@ -103,17 +104,33 @@ func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until time.Time) (Fa
 	}
 	var syncs []FactoryVelocitySync
 	err = tx.Where("factory_id = ? AND scope_repository IN ?", f.ID, repos).
-		Where("synced_at IS NOT NULL AND sync_state = ? AND error = ''", FactoryVelocitySyncStateIdle).
 		Order("scope_repository").Find(&syncs).Error
 	if err != nil {
 		return result, err
 	}
+	// A new repository has no row until the worker claims its first sync.
+	result.Pending = len(syncs) < len(repos)
+	coverageEnd := until
+	if until.After(now) {
+		// Allow the worker's 15-minute lease and one 5-minute tick for live data.
+		coverageEnd = now.Add(-20 * time.Minute)
+		if coverageEnd.Before(from) {
+			coverageEnd = from
+		}
+	}
 	for _, sync := range syncs {
+		if sync.Error != "" {
+			continue
+		}
+		if sync.SyncedAt == nil || sync.SyncInProgress() {
+			result.Pending = true
+			continue
+		}
 		if !sync.CoversRepository(sync.ScopeRepository) {
 			continue
 		}
 		result.Repositories = append(result.Repositories, sync.ScopeRepository)
-		if sync.BackfilledFrom == nil || sync.BackfilledFrom.After(from) || sync.SyncedAt.Before(from) {
+		if sync.BackfilledFrom == nil || sync.BackfilledFrom.After(from) || sync.SyncedAt.Before(coverageEnd) {
 			result.Incomplete = true
 		}
 	}

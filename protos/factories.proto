@@ -3214,6 +3214,8 @@ message FactoryMetricVelocityPeriod {
   // Repositories with merge history available outside workspace tasks.
   repeated string repositories = 12;
   bool repository_merges_incomplete = 13;
+  // At least one repository is waiting for its first successful sync.
+  bool repository_merges_pending = 14;
 }
 
 message FactoryMetricVelocityDay {

@@ -21,7 +21,7 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 		}
 		// Repository merges outside tasks cannot match a task filter.
 		if len(req.Labels) == 0 && len(req.OwnerIds) == 0 && len(req.AutomationIds) == 0 {
-			data.RepositoryMerges, err = s.factory.MetricRepositoryMerges(tx, s.from, s.until)
+			data.RepositoryMerges, err = s.factory.MetricRepositoryMerges(tx, s.from, s.until, s.now)
 		}
 		return data, err
 	})

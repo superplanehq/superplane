@@ -329,6 +329,56 @@ func TestFactoryMetricVelocityRepositoryAccess(t *testing.T) {
 	require.Empty(t, read().Repositories)
 }
 
+func TestFactoryMetricVelocityRepositoryCoverage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	id := createReadyOnboardingIntegration(t, org, models.ProviderGitHub)
+	repo := "acme/app"
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &id, AppRepository: &repo}))
+
+	now := time.Now().UTC()
+	until := now.Truncate(24*time.Hour).AddDate(0, 0, -1)
+	from := until.AddDate(0, 0, -7)
+	read := func(to time.Time) *pb.FactoryMetricVelocityPeriod {
+		t.Helper()
+		report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), &pb.DescribeFactoryMetricVelocityRequest{
+			FactoryId: workspace.ID.String(), From: from.Format(time.DateOnly), To: to.Format(time.DateOnly),
+		})
+		require.NoError(t, err)
+		return report.Current
+	}
+	require.True(t, read(now).RepositoryMergesPending)
+	sync, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, repo)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	require.True(t, read(now).RepositoryMergesPending)
+
+	// A completed sync can still leave a gap at the end of a past range.
+	lastDay := until.AddDate(0, 0, -1)
+	require.NoError(t, sync.RecordSuccess(db, repo, until.Add(-time.Hour), from))
+	partial := read(lastDay)
+	require.True(t, partial.RepositoryMergesIncomplete)
+	require.False(t, partial.RepositoryMergesPending)
+	require.NoError(t, sync.RecordSuccess(db, repo, until, from))
+	require.False(t, read(lastDay).RepositoryMergesIncomplete)
+	require.True(t, read(now).RepositoryMergesIncomplete)
+
+	// Today's report does not need to wait for tomorrow's midnight.
+	require.NoError(t, sync.RecordSuccess(db, repo, now, from))
+	current := read(now)
+	require.False(t, current.RepositoryMergesIncomplete)
+	require.False(t, current.RepositoryMergesPending)
+
+	require.NoError(t, sync.RecordError(db, "refresh failed"))
+	failed := read(now)
+	require.True(t, failed.RepositoryMergesIncomplete)
+	require.False(t, failed.RepositoryMergesPending)
+}
+
 func TestFactoryMetricsDates(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }
