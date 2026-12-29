@@ -4,7 +4,7 @@ import {
   additions,
   includedInBase,
   sameTree,
-  removalStillApplies,
+  anchorStillApplies,
   evidence,
   identity,
   updateThread,
@@ -208,14 +208,12 @@ export async function decide({ revision, candidates }, policy) {
     const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base);
     if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
     const match = active.get(item.id);
-    if (!match || ref.change === "removed") {
-      active.set(item.id, {
-        file: ref.file,
-        line: ref.line,
-        priority: match?.priority ?? item.priority,
-        change: ref.change,
-      });
-    }
+    active.set(item.id, {
+      file: ref.file,
+      line: ref.line,
+      priority: match?.priority ?? item.priority,
+      change: ref.change,
+    });
   }
   for (const item of open) {
     const { action, fields } = decisions.get(item.key);
@@ -235,8 +233,11 @@ export async function decide({ revision, candidates }, policy) {
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {
     const match = active.get(p.id);
+    if (match && !match.change && (match.file !== p.file || match.line !== p.line) && introduced(match)) {
+      match.change = "added";
+    }
     if (p.fixed) return match || restored.has(p);
-    return !p.resolved && match && match.priority !== p.priority;
+    return !p.resolved && match && (match.change || match.priority !== p.priority);
   });
   return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
 }
@@ -281,11 +282,10 @@ export function publish(revision, plan) {
     if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
     // A move can leave an open thread without a current anchor. A missing
     // line alone is not evidence of a fix on a later commit.
-    // A verified removal has a base line and no corresponding head line.
     if (
-      !removalStillApplies(revision, item) &&
       !changed.get(file).has(line) &&
-      (item.head === revision.head || includedInBase(item, revision.base))
+      (item.head === revision.head || includedInBase(item, revision.base)) &&
+      !anchorStillApplies(revision, item)
     )
       continue;
     if (fresh.some((f) => f.id === item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {

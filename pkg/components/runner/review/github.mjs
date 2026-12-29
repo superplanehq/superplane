@@ -135,8 +135,8 @@ export function threads() {
   return prior;
 }
 
-function changes(from, to, file) {
-  const diff = git(
+function patch(from, to, file) {
+  return git(
     "--literal-pathspecs",
     "diff",
     "--no-ext-diff",
@@ -149,6 +149,10 @@ function changes(from, to, file) {
     "--",
     file,
   );
+}
+
+function changes(from, to, file) {
+  const diff = patch(from, to, file);
   const lines = [];
   let next, previous;
   for (const row of diff.split("\n")) {
@@ -196,18 +200,22 @@ export function additions(from, to, file) {
   );
 }
 
+function ensureCommit(parent) {
+  try {
+    git("cat-file", "-e", parent + "^{commit}");
+  } catch {
+    // A force-push can remove the original commit from the PR history.
+    git("fetch", "-q", "--no-tags", "--depth=1", "origin", parent);
+  }
+}
+
 // Use the cumulative diff to HEAD so a reverted intermediate fix cannot be cited.
 export function evidence(prior, head) {
   const refs = [];
   const parents = new Set(prior.filter((p) => !p.resolved && p.head !== head).map((p) => p.head));
   for (const parent of parents) {
     try {
-      try {
-        git("cat-file", "-e", parent + "^{commit}");
-      } catch {
-        // A force-push can remove the original commit from the PR history.
-        git("fetch", "-q", "--no-tags", "--depth=1", "origin", parent);
-      }
+      ensureCommit(parent);
       const files = git("diff", "--name-only", "--no-renames", "-z", parent, head)
         .split("\0")
         .filter(Boolean);
@@ -239,17 +247,32 @@ function withPriority(item, priority) {
     );
 }
 
-// The base SHA and line number can both change on rebase. Verify the
-// deleted text in the same file without copying private code into a marker.
-const removal = /\n<!-- superplane-reviewer:v1 removal=([a-f0-9]{64}):([a-f0-9]+) -->/;
-const digest = (text) => createHash("sha256").update(text).digest("hex");
+// Track the exact source line through insertions and deletions. An
+// identical guard elsewhere in the file must not replace a removed one.
+function mappedLine(from, to, file, line) {
+  if (from === to) return line;
+  ensureCommit(from);
+  let offset = 0;
+  for (const hunk of patch(from, to, file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+    const start = Number(hunk[1]);
+    const removed = Number(hunk[2] ?? 1);
+    if (start > line || (start === line && !removed)) break;
+    if (line < start + removed) return null;
+    offset += Number(hunk[3] ?? 1) - removed;
+  }
+  return line + offset;
+}
 
-export function removalStillApplies(revision, item) {
-  const match = item.body.match(removal);
+const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
+export function anchorStillApplies(revision, item) {
+  const match = item.body.match(anchor);
   if (!match) return false;
-  const file = Buffer.from(match[2], "hex").toString();
-  return changes(revision.base, revision.head, file).some(
-    (c) => c.change === "removed" && digest(c.text) === match[1],
+  const [, change, commit, original, path] = match;
+  const file = Buffer.from(path, "hex").toString();
+  const side = change === "removed" ? revision.base : revision.head;
+  const line = mappedLine(commit, side, file, Number(original));
+  return line !== null && changes(revision.base, revision.head, file).some(
+    (c) => c.change === change && c.line === line,
   );
 }
 
@@ -279,14 +302,12 @@ export function updateThread(revision, item, fixed, active = {}) {
   let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
-  if (active.change === "removed") {
-    const deleted = changes(revision.base, revision.head, active.file).find(
-      (c) => c.change === "removed" && c.line === active.line,
-    );
-    if (!deleted) throw new Error("Review revision lost the verified deletion.");
+  if (!fixed && (item.fixed || active.change)) body = body.replace(anchor, "");
+  if (active.change && (active.change === "removed" || active.file !== item.file || active.line !== item.line)) {
+    const commit = active.change === "removed" ? revision.base : revision.head;
     const file = Buffer.from(active.file).toString("hex");
-    const marker = `<!-- superplane-reviewer:v1 removal=${digest(deleted.text)}:${file} -->`;
-    body = body.replace(removal, "").replace("\n", "\n" + marker + "\n");
+    const marker = `<!-- superplane-reviewer:v1 anchor=${active.change}:${commit}:${active.line}:${file} -->`;
+    body = body.replace("\n", "\n" + marker + "\n");
   }
   // A failed edit must leave the thread eligible for verification on retry.
   const changed = body !== root.body;

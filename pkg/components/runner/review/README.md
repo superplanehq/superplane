@@ -89,10 +89,10 @@ in a hidden marker. If a defect returns, the reviewer reuses the
 discussion. It can reopen a thread only if it resolved that thread.
 The verifier checks previous fixes even when other changes accompany
 a regression. It can cite an addition or a removal in the current
-diff to reopen a thread. For a removal, the reviewer records the
-file and a hash of the deleted text before it reopens the discussion.
-Each run checks for the same deletion in the current diff. A rebase
-can change both the line number and the base commit.
+diff to reopen a thread. For a deletion or a move, it records
+the file, commit, and line before it reopens the discussion. Each
+run uses the Git diff to locate that line across pushes and rebases.
+The review fails if it cannot load the necessary commit.
 
 New inline findings require an added line. If a verified defect
 has no such line, the check reports an incomplete review. Select

@@ -23,6 +23,10 @@ superplane() {
   done
 }
 `;
+// The runner can execute a script without errexit.
+assert.throws(() =>
+  child.execFileSync("bash", ["-c", "superplane() { return 42; }\nnode() { return 0; }\n" + commands.at(-1)]),
+);
 const steps = commands.map((script) => {
   const output = child.execFileSync("bash", ["-ec", shell + script], {
     encoding: "utf8",
@@ -70,6 +74,9 @@ const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
+      return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
+    if (mode === "helper" && args.at(-1) === "service.go") return "";
     if (args.includes("--quiet") && args.includes("diff")) {
       if (mode === "revert") return "";
       throw Object.assign(new Error("Different trees"), { status: 1 });
@@ -519,6 +526,9 @@ pr.base.sha = "7".repeat(40);
 pr.head.sha = "6".repeat(40);
 patch = "@@ -5 +4,0 @@\n-if (!ready) return";
 assert.equal((await review()).p0, 1, "A rebase can shift the deleted guard without restoring it.");
+patch = "@@ -30 +29,0 @@\n-if (!ready) return";
+assert.equal((await review()).p0, 0, "Deleting an identical guard in another function is a different change.");
+pr.base.sha = "4".repeat(40);
 patch = "@@ -5 +4,0 @@\n-unrelated()";
 assert.equal((await review()).p0, 0, "A different deletion cannot stand in for the guard.");
 pr.base.sha = base;
@@ -532,7 +542,7 @@ assert.equal(threads[0].isResolved, false);
 patch = beforeDeletion;
 // Start again from the bot resolution, this time with a moved defect.
 threads[0].isResolved = true;
-mode = "moved";
+mode = "helper";
 findings = [{ ...issues[1], file: "new.go", severity: "high" }];
 summary = "C1|SAME|R1\nR1|CLEAR";
 const moved = await review();
