@@ -197,8 +197,9 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	}{
 		{"clean review", "No verified defects", "success"},
 		{"review permission outage", "No verified defects", "success"},
-		{"review findings", "P1: 1", "failure"},
-		{"review low", "P3: 1", "failure"},
+		{"review findings", "🟠", "neutral"},
+		{"review repeat", "No new findings", "success"},
+		{"review low", "P3: 1", "neutral"},
 		{"review invalid low", "incomplete", "failure"},
 		{"review missing", "incomplete", "failure"},
 		{"review missing low", "incomplete", "failure"},
@@ -269,15 +270,16 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
-			case "clean review", "review permission outage", "review low", "review invalid low", "review findings", "review missing", "review missing low", "review superseded", "review base changed", "review unplaced":
+			case "clean review", "review repeat", "review permission outage", "review low", "review invalid low", "review findings", "review missing", "review missing low", "review superseded", "review base changed", "review unplaced":
 				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unplaced": 0}
 				switch scenario.name {
 				case "review low":
 					outcome["p3"] = 1
 				case "review invalid low":
 					outcome["p3"] = -1
-				case "review findings":
+				case "review findings", "review repeat":
 					outcome["p1"] = 1
+					outcome["newFindings"] = scenario.name == "review findings"
 				case "review base changed":
 					outcome["target"] = "old-tip"
 				case "review unplaced":
@@ -340,7 +342,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			if context == pulls.CodeReviewCheckName {
 				const details = automationURL + "/runs/" + runID
 				require.Equal(t, details, finished.GetDetailsURL())
-				require.Contains(t, summary, "view.svg)]("+details+")")
+				require.Contains(t, summary, "view.svg)]("+details+"?view=task)")
 				require.Contains(t, summary, "retrigger.svg)]("+details+"?retrigger=review)")
 				require.Equal(t, 1, strings.Count(summary, "![Retrigger]"))
 			} else {

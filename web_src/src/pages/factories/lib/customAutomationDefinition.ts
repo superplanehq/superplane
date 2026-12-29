@@ -60,6 +60,7 @@ export type AutomationDefinition = {
   timeout?: string;
   fleet?: string;
   max_simultaneous_runs?: number;
+  publish_review_check?: boolean;
   inputs?: Record<string, unknown>;
   agent?: AutomationAgent;
   github_pull_request_tools?: string[];
@@ -109,6 +110,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "timeout",
     "fleet",
     "max_simultaneous_runs",
+    "publish_review_check",
     "inputs",
     "agent",
     "github_pull_request_tools",
@@ -149,6 +151,7 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     timeout,
     fleet: optionalText(document.fleet, "fleet"),
     max_simultaneous_runs: limit,
+    publish_review_check: optionalBoolean(document.publish_review_check, "publish_review_check"),
     // Preserve declarations for YAML edits. The server validates their contract.
     inputs: document.inputs === undefined ? undefined : mapping(document.inputs, "inputs"),
     integrations: parseIntegrationBindings(document.integrations),
@@ -371,10 +374,8 @@ function mapping(value: unknown, path: string, fields?: string[]): Record<string
         path === "Automation" && (field === "skip_setup_commands" || field === "skip_repository_checkout")
           ? `agent.${field}`
           : replacements[field];
-      problem(
-        `${path}.${field}`,
-        replacement ? `Use ${replacement} instead of ${field}.` : "Remove the unknown field.",
-      );
+      const reason = replacement ? `Use ${replacement} instead of ${field}.` : "Remove the unknown field.";
+      problem(`${path}.${field}`, reason);
     }
   }
   return value as Record<string, unknown>;
@@ -395,9 +396,8 @@ function optionalText(value: unknown, path: string): string | undefined {
 }
 
 function optionalBoolean(value: unknown, path: string): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "boolean") problem(path, "Use true or false.");
-  return value;
+  if (value === undefined || typeof value === "boolean") return value;
+  return problem(path, "Use true or false.");
 }
 
 function singleLine(value: unknown, path: string): string {

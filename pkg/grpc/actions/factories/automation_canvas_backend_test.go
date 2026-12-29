@@ -991,6 +991,9 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	require.NoError(t, err)
 	exported, err := backend.ImportLegacy(ctx, db, legacy)
 	require.NoError(t, err)
+	source, err := automationspec.Parse(exported)
+	require.NoError(t, err)
+	require.Zero(t, source.MaxSimultaneousRuns, "The per-PR queue must not become an automation limit")
 	_, err = service.Update(ctx, r.Organization.ID, id, r.User, exported, nil)
 	require.NoError(t, err)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
@@ -1009,6 +1012,7 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	require.Equal(t, 1, agent.Concurrency.EffectiveMax())
 	require.Contains(t, agent.Concurrency.Key, "pull_request")
 	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
+	require.Equal(t, "{{ run().id }}", checkoutEnvironmentValue(t, *agent, "REVIEW_RUN_ID"))
 	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
 	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Review changes",
@@ -1059,6 +1063,29 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	if agent.Concurrency != nil {
 		require.Empty(t, agent.Concurrency.Key)
 	}
+
+	// Move the publisher back. A retired node ID cannot be reused.
+	_, err = service.Update(ctx, r.Organization.ID, second.ID, r.User, disable(other), nil)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, exported, nil)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, second.ID, r.User, other, nil)
+	require.ErrorContains(t, err, "already")
+	legacy, err = backend.FindLegacy(ctx, db, r.Organization.ID, id)
+	require.NoError(t, err)
+	restored, err := backend.ImportLegacy(ctx, db, legacy)
+	require.NoError(t, err)
+	require.Contains(t, restored, "publish_review_check: true")
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	restoredCheck := findReviewPublisher(live.Nodes)
+	require.NotNil(t, restoredCheck)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, strings.Replace(exported, "Review changes", "Review again", 1), nil)
+	require.NoError(t, err)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Contains(t, live.Edges, models.Edge{SourceID: restoredCheck.ID, TargetID: "verify", Channel: "default"},
+		"Editing the automation must keep the restored check and its runner connected")
 }
 
 func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
