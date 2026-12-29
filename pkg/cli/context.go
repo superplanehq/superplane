@@ -11,6 +11,9 @@ import (
 type ContextCommand struct{}
 
 func (c *ContextCommand) Execute(ctx core.CommandContext) error {
+	if ctx.Cmd.Flags().Changed("hostname") {
+		return errors.New("--hostname does not apply to context. Pass the organization and use --url")
+	}
 	contexts := GetContexts()
 	if len(contexts) == 0 {
 		return fmt.Errorf("no contexts configured; run superplane connect [BASE_URL] [API_TOKEN]")
