@@ -24,16 +24,17 @@ import (
 )
 
 const (
-	sourceConnected        = "connected"
-	sourceDisconnected     = "disconnected"
-	sourcePending          = "pending"
-	sourceCanceling        = models.CodexConnectionStatusCanceling
-	sourceReconnect        = "reconnect_required"
-	sourceNotApplicable    = "not_applicable"
-	sourceUnknown          = "unknown"
-	creationEligible       = "eligible"
-	creationIneligible     = "ineligible"
-	providerDisabledReason = "This provider is not enabled for the organization."
+	sourceConnected                 = "connected"
+	sourceDisconnected              = "disconnected"
+	sourcePending                   = "pending"
+	sourceCanceling                 = models.CodexConnectionStatusCanceling
+	sourceReconnect                 = "reconnect_required"
+	sourceNotApplicable             = "not_applicable"
+	sourceUnknown                   = "unknown"
+	creationEligible                = "eligible"
+	creationIneligible              = "ineligible"
+	providerDisabledReason          = "This provider is not enabled for the organization."
+	providerCatalogUnverifiedReason = "SuperPlane could not verify the provider model catalog. Try again later."
 )
 
 func ListModelSources(ctx context.Context, deps IntakeDependencies, organizationID string) (*pb.ListModelSourcesResponse, error) {
@@ -108,6 +109,9 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	case !hasHostedDefault && setup.providerAccessUnknown:
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = "SuperPlane could not verify provider access. Try again later."
+	case defaultSource != modelSourceHosted && len(setup.unverifiedProviderCatalogs) > 0:
+		defaultSource = ""
+		view.DefaultSourceUnavailableReason = providerCatalogUnverifiedReason
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
@@ -119,8 +123,8 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason = sourceUnknown, access.reason
 		case ready:
 			state, reason = creationEligible, ""
-		case connection == sourceConnected && setup.timedOutProviderCatalogs[id]:
-			state, reason = sourceUnknown, "The model provider did not respond in time. Try again later."
+		case connection == sourceConnected && setup.unverifiedProviderCatalogs[id]:
+			state, reason = sourceUnknown, providerCatalogUnverifiedReason
 		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
 			state = sourceUnknown
 		}
