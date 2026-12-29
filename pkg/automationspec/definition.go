@@ -30,6 +30,7 @@ type Definition struct {
 	Name                   string                        `yaml:"name" json:"name"`
 	Icon                   string                        `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Timeout                string                        `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	PublishReviewCheck     bool                          `yaml:"publish_review_check,omitempty" json:"publish_review_check,omitempty"`
 	MaxSimultaneousRuns    int                           `yaml:"max_simultaneous_runs,omitempty" json:"max_simultaneous_runs,omitempty"`
 	Fleet                  string                        `yaml:"fleet,omitempty" json:"fleet,omitempty"`
 	Inputs                 map[string]Input              `yaml:"inputs,omitempty" json:"inputs,omitempty"`

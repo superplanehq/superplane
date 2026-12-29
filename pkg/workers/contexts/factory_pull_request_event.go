@@ -69,7 +69,7 @@ func CreateFactoryPullRequestEvent(tx *gorm.DB, node *models.CanvasNode, payload
 	if !handled {
 		switch {
 		case key != "":
-			created, err = node.CreateDeduplicatedRootEvent(tx, event, key)
+			created, err = createTriggerEvent(tx, node, event, key)
 		case (payloadType == "github.pullRequest" || payloadType == "bitbucket.pullRequest") && node.Type == models.NodeTypeTrigger && node.ComponentName() == strings.TrimSuffix(payloadType, ".pullRequest")+".onPullRequest":
 			created, err = node.CreatePullRequestChecksEvent(tx, event)
 		default:

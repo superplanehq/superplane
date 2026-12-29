@@ -12,6 +12,7 @@ import { FailedNodeAlerts } from "./work-order-split-run/redesign/failedNodeAler
 import { splitRunPhaseRunHref } from "./work-order-split-run/splitRunPopupModel";
 
 const api = vi.hoisted(() => ({
+  factoriesRunFactoryCustomAutomation: vi.fn(),
   canvasesListRuns: vi.fn(),
   canvasesDescribeRun: vi.fn(),
   canvasesListEventExecutions: vi.fn(),
@@ -110,7 +111,25 @@ function BrowserControls() {
   );
 }
 
-describe("Failure run details navigation", () => {
+function renderRunPage(client: QueryClient, entry: string) {
+  render(
+    <QueryClientProvider client={client}>
+      <ThemeProvider>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[entry]}>
+            <BrowserControls />
+            <Routes>
+              <Route path="/task" element={<FailureActions />} />
+              <Route path="/org/workspaces/sp/automations/:appId/runs/:runId?" element={<FactoryAutomationRunPage />} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("Automation run details navigation", () => {
   beforeEach(() => {
     api.canvasesListRuns.mockResolvedValue({ data: { runs: [run], totalCount: 1 } });
     api.canvasesDescribeRun.mockResolvedValue({ data: { run } });
@@ -130,27 +149,43 @@ describe("Failure run details navigation", () => {
     });
   });
 
+  it.each(["confirm", "cancel", "failure"])("handles a review retrigger link (%s)", async (action) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const start = api.factoriesRunFactoryCustomAutomation.mockReset();
+    if (action === "failure") start.mockResolvedValue({ error: {} });
+    else start.mockResolvedValue({ data: { runId: "new-run" } });
+    try {
+      renderRunPage(client, "/org/workspaces/sp/automations/app/runs/run?retrigger=review");
+      const dialog = await screen.findByRole("dialog");
+      expect(start).not.toHaveBeenCalled();
+      if (action === "cancel") {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.getByTestId("location")).not.toHaveTextContent("retrigger"));
+        expect(start).not.toHaveBeenCalled();
+        return;
+      }
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retrigger" }));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(start.mock.calls[0][0]).toMatchObject({
+        path: { factoryId: "factory", automationId: "app" },
+        body: { reviewRunId: "run" },
+      });
+      if (action === "failure") {
+        await within(dialog).findByRole("alert");
+        expect(screen.getByTestId("location")).toHaveTextContent("retrigger=review");
+        return;
+      }
+      await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/automations/app/runs/new-run"));
+      expect(screen.getByTestId("location")).not.toHaveTextContent("retrigger");
+    } finally {
+      client.clear();
+    }
+  });
+
   it.each(["summary", "step"])("opens %s failure details without exposing the canvas", async (source) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
-      render(
-        <QueryClientProvider client={client}>
-          <ThemeProvider>
-            <TooltipProvider>
-              <MemoryRouter initialEntries={["/task"]}>
-                <BrowserControls />
-                <Routes>
-                  <Route path="/task" element={<FailureActions />} />
-                  <Route
-                    path="/org/workspaces/sp/automations/:appId/runs/:runId?"
-                    element={<FactoryAutomationRunPage />}
-                  />
-                </Routes>
-              </MemoryRouter>
-            </TooltipProvider>
-          </ThemeProvider>
-        </QueryClientProvider>,
-      );
+      renderRunPage(client, "/task");
       const links = screen.getAllByRole("link", { name: "View run details" });
       const link =
         source === "summary"

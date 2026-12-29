@@ -69,7 +69,7 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 	created := true
 	if dedupKey != "" && s.run == nil {
-		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
+		created, err = createTriggerEvent(s.tx, s.node, event, dedupKey)
 	} else {
 		err = s.tx.Create(event).Error
 	}
@@ -96,6 +96,22 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 
 	return nil
+}
+
+const reviewEventPrefix = "code-review|"
+
+// A task startup snapshot and a push can describe the same comparison.
+// Only the latest event matters. A force-push can restore an earlier head.
+func createTriggerEvent(tx *gorm.DB, node *models.CanvasNode, event *models.CanvasEvent, key string) (bool, error) {
+	if !strings.HasPrefix(key, reviewEventPrefix) {
+		return node.CreateDeduplicatedRootEvent(tx, event, key)
+	}
+	pr, _, _ := strings.Cut(strings.TrimPrefix(key, reviewEventPrefix), "|")
+	scope := models.RootEventScope{KeyPrefix: reviewEventPrefix + pr + "|"}
+	return node.CreateRootEventUnlessLatestInScope(tx, event, scope, key, func(latest models.CanvasEvent) bool {
+		// Ready, reopen and base-change events append their action and timestamp.
+		return latest.DedupKey != nil && (*latest.DedupKey == key || strings.HasPrefix(*latest.DedupKey, key+"|"))
+	})
 }
 
 func (s *EventContext) isPullRequestOpened(payloadType string) bool {
@@ -138,16 +154,21 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
 		return nil, "", true, nil
 	}
-	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode)
+	review, _ := template["publishReviewCheck"].(bool)
+	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode, review)
 	return payload, key, suppress, nil
 }
 
-func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string) (string, bool) {
+func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string, review bool) (string, bool) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", true
 	}
 	var identity struct {
+		Action  string `json:"action"`
+		Changes struct {
+			Base json.RawMessage `json:"base"`
+		} `json:"changes"`
 		Repository struct {
 			FullName string `json:"full_name"`
 		} `json:"repository"`
@@ -158,6 +179,10 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 			ID string `json:"id"`
 		} `json:"workOrder"`
 		GitHub struct {
+			UpdatedAt string `json:"updated_at"`
+			Base      struct {
+				SHA string `json:"sha"`
+			} `json:"base"`
 			Head struct {
 				SHA string `json:"sha"`
 			} `json:"head"`
@@ -202,6 +227,18 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 	order, err := models.FindUnscopedWorkOrder(tx, workOrderID)
 	if err != nil || order.FactoryID != *canvas.FactoryID || !pullRequestUpdateTaskInStage(tx, order, stage) {
 		return "", true
+	}
+	// A new base or draft transition can require a review of the same head.
+	if review {
+		revision += "|" + identity.GitHub.Base.SHA
+		if identity.Action == "edited" && len(identity.Changes.Base) == 0 {
+			return "", true
+		}
+		switch identity.Action {
+		case "ready_for_review", "edited", "reopened":
+			revision += "|" + identity.Action + "|" + identity.GitHub.UpdatedAt
+		}
+		return reviewEventPrefix + pullRequestID + "|" + revision, false
 	}
 	return pullRequestID + "|" + revision, false
 }
