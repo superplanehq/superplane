@@ -43,7 +43,7 @@ type workspaceModelSources struct {
 	providerAccessUnknown      bool
 	policyExcludedProviders    map[string]bool
 	unverifiedProviderCatalogs map[string]bool
-	catalogKeyIDs              map[string]map[uuid.UUID]bool
+	catalogChecks              map[string]map[uuid.UUID]providerCatalogCheck
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -305,16 +305,16 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	connected := candidates[:0]
 	var installationIDs []uuid.UUID
 	if options.allowUnknownProviderAccess {
-		s.catalogKeyIDs = make(map[string]map[uuid.UUID]bool, len(candidates))
+		s.catalogChecks = make(map[string]map[uuid.UUID]providerCatalogCheck, len(candidates))
 	}
 	for _, candidate := range candidates {
 		candidate.keys = keys[candidate.source.id]
-		if s.catalogKeyIDs != nil {
-			ids := make(map[uuid.UUID]bool, len(candidate.keys))
+		if s.catalogChecks != nil {
+			candidate.catalogChecks = make(map[uuid.UUID]providerCatalogCheck, len(candidate.keys))
 			for _, key := range candidate.keys {
-				ids[key.ID] = true
+				candidate.catalogChecks[key.ID] = providerCatalogCheck{}
 			}
-			s.catalogKeyIDs[candidate.source.id] = ids
+			s.catalogChecks[candidate.source.id] = candidate.catalogChecks
 		}
 		if len(candidate.keys) == 0 {
 			if canConnect {
@@ -359,11 +359,17 @@ func workspaceProviderSources() []workspaceModelSource {
 	}
 }
 
+type providerCatalogCheck struct {
+	key     *models.Integration
+	secrets []models.IntegrationSecret
+}
+
 type workspaceModelCandidate struct {
-	source     workspaceModelSource
-	keys       []models.Integration
-	permitted  []string
-	restricted bool
+	catalogChecks map[uuid.UUID]providerCatalogCheck
+	source        workspaceModelSource
+	keys          []models.Integration
+	permitted     []string
+	restricted    bool
 }
 
 func (c *workspaceModelCandidate) applyDraftPolicy(policy *models.FactoryLLMModelAllowlist) {
@@ -409,6 +415,9 @@ func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm
 				return ctx.Err()
 			}
 			return err
+		}
+		if c.catalogChecks != nil {
+			c.catalogChecks[c.source.key.ID] = providerCatalogCheck{key: c.source.key, secrets: c.source.secrets}
 		}
 		c.useCatalog()
 		if c.source.model != "" {
