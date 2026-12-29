@@ -22,6 +22,14 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/aws/common"
 )
 
+const (
+	// SNS caps HTTP/S retry schedules at 60 minutes, including custom policies.
+	// Allow 30 more minutes for delays. The limit also applies to first deliveries.
+	// https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html
+	notificationMaxAge         = 90 * time.Minute
+	notificationClockTolerance = 5 * time.Minute
+)
+
 type OnTopicMessageConfiguration struct {
 	Region   string `json:"region" mapstructure:"region"`
 	TopicArn string `json:"topicArn" mapstructure:"topicArn"`
@@ -271,7 +279,26 @@ func (t *OnTopicMessage) emitTopicNotification(ctx core.WebhookRequestContext, m
 		return http.StatusOK, nil, nil
 	}
 
-	if err := ctx.Events.Emit("aws.sns.topic.message", message); err != nil {
+	if strings.TrimSpace(message.MessageID) == "" {
+		return http.StatusBadRequest, nil, fmt.Errorf("missing MessageId in SNS notification payload")
+	}
+
+	timestamp, err := time.Parse(time.RFC3339, message.Timestamp)
+	if err != nil {
+		return http.StatusBadRequest, nil, fmt.Errorf("invalid SNS notification timestamp: %w", err)
+	}
+	now := time.Now()
+	if timestamp.Before(now.Add(-notificationMaxAge)) || timestamp.After(now.Add(notificationClockTolerance)) {
+		return http.StatusBadRequest, nil, fmt.Errorf("SNS notification timestamp is outside the freshness window")
+	}
+
+	events, ok := ctx.Events.(core.DeduplicatedEventContext)
+	if !ok {
+		return http.StatusInternalServerError, nil, fmt.Errorf("SNS notifications require deduplicated event emission")
+	}
+
+	dedupKey := fmt.Sprintf("aws.sns.notification:%q:%q", topicArn, message.MessageID)
+	if err := events.EmitDeduplicated("aws.sns.topic.message", message, dedupKey); err != nil {
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to emit topic message event: %w", err)
 	}
 
