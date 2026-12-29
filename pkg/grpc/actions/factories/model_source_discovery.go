@@ -100,6 +100,10 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	view := &pb.ListModelSourcesResponse{}
 	defaultSource := setup.view.GetDefaultSource()
+	catalogUnverified := slices.ContainsFunc(providers, func(provider workspaceModelSource) bool {
+		return providerKeys.statuses[provider.id] == sourceConnected &&
+			(changedProviders[provider.id] || setup.unverifiedProviderCatalogs[provider.id])
+	})
 	switch {
 	case access.state != "":
 		view.DefaultSourceUnavailableReason = access.reason
@@ -110,7 +114,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	case !hasHostedDefault && setup.providerAccessUnknown:
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = "SuperPlane could not verify provider access. Try again later."
-	case defaultSource != modelSourceHosted && len(setup.unverifiedProviderCatalogs) > 0:
+	case defaultSource != modelSourceHosted && catalogUnverified:
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = providerCatalogUnverifiedReason
 	}
@@ -124,6 +128,8 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason = sourceUnknown, access.reason
 		case ready:
 			state, reason = creationEligible, ""
+		case connection == sourceConnected && changedProviders[id]:
+			state, reason = sourceUnknown, "The provider connection changed. List model sources again."
 		case connection == sourceConnected && setup.unverifiedProviderCatalogs[id]:
 			state, reason = sourceUnknown, providerCatalogUnverifiedReason
 		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
@@ -180,9 +186,6 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			continue
 		}
 		reason := setup.providerSourceReason(source.id, connection)
-		if changedProviders[source.id] && connection == sourceConnected {
-			reason = "The provider connection changed. List model sources again."
-		}
 		add(source.id, source.name, connection, reason)
 	}
 	return view, nil
