@@ -16,6 +16,7 @@ type FactoryMetricVelocityData struct {
 	Tasks        []FactoryMetricVelocityTask
 	Runs         []FactorySpendRun
 	PullRequests []FactoryMetricVelocityPR
+	PRActivity   *FactoryMetricPRActivity
 	Automations  map[uuid.UUID]string
 }
 
@@ -62,8 +63,20 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 	if err := tx.Raw(metricVelocityPullRequestsSQL, args).Scan(&data.PullRequests).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity pull requests: %w", err)
 	}
+	activity, err := f.metricPRActivity(tx, from, until)
+	if err != nil {
+		return nil, fmt.Errorf("read repository pull requests: %w", err)
+	}
+	data.PRActivity = activity
 	// PRs and runs can finish after the task closes. Keep their tasks for filters.
 	linked := make(map[uuid.UUID]struct{})
+	if activity != nil {
+		for _, pr := range activity.PRs {
+			if pr.TaskID != nil {
+				linked[*pr.TaskID] = struct{}{}
+			}
+		}
+	}
 	for _, pr := range data.PullRequests {
 		linked[pr.TaskID] = struct{}{}
 	}
@@ -133,8 +146,18 @@ WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.crea
 	AND (t.state <> @closed OR t.updated_at >= @start OR t.id = ANY(CAST(@linked AS uuid[])))
 `
 
-// Both manual and automated PR imports set the task origin to the PR URL.
 // Compare against the original link so a URL edit cannot change attribution.
+const metricPROriginalLinkSQL = `
+LEFT JOIN LATERAL (
+	SELECT NULLIF(e.data#>>'{pullRequest,url}', '') AS url
+	FROM factory_work_order_events e
+	WHERE e.work_order_id = p.work_order_id AND e.type = @prAdded
+		AND e.data#>>'{pullRequest,id}' = p.id::text
+	ORDER BY e.created_at, e.id LIMIT 1
+) link ON TRUE
+`
+
+// Both manual and automated PR imports set the task origin to the PR URL.
 // Use the stored first closure, which can have a provider timestamp. Later
 // closures come from state changes, not edits to an already closed PR.
 // A closure still applies at the cutoff only if no state change followed it.
@@ -147,13 +170,7 @@ SELECT p.work_order_id AS task_id, p.created_at,
 FROM factory_pull_requests p
 JOIN factory_work_orders t ON t.id = p.work_order_id
 	AND t.organization_id = p.organization_id AND t.factory_id = p.factory_id
-LEFT JOIN LATERAL (
-	SELECT NULLIF(e.data#>>'{pullRequest,url}', '') AS url
-	FROM factory_work_order_events e
-	WHERE e.work_order_id = p.work_order_id AND e.type = @prAdded
-		AND e.data#>>'{pullRequest,id}' = p.id::text
-	ORDER BY e.created_at, e.id LIMIT 1
-) link ON TRUE
+` + metricPROriginalLinkSQL + `
 LEFT JOIN LATERAL (
 	WITH snapshots AS (
 		SELECT e.id, e.created_at, e.data#>>'{pullRequest,state}' AS state,

@@ -1,163 +1,197 @@
 import { useState } from "react";
-import { Clock3, GitMerge, GitPullRequest, GitPullRequestClosed, Info, Layers, Percent } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import type { FactoriesFactoryMetricVelocityPeriod, FactoriesFactoryMetricVelocityPrs } from "@/api-client";
-import { formatCompactDuration } from "@/lib/duration";
+import { Clock3, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, Info, Layers, Percent } from "lucide-react";
+import type { FactoriesFactoryMetricVelocityPeriod } from "@/api-client";
+import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { dateLabel, formatCount, formatRate } from "./metricsReport";
+import {
+  comparisonTotals,
+  legacyActivity,
+  mergeDuration,
+  pullRequestActivity,
+  type PRSource,
+  type PRTotals,
+} from "./pullRequestActivity";
+import { PullRequestCards } from "./PullRequestCards";
+import { VelocityActivityChart } from "./VelocityActivityChart";
 
-const origins = ["workspace", "imported"] as const;
-const originNames = { workspace: "Created", imported: "Imported" };
-const statuses = ["open", "merged", "closed"] as const;
-const series = {
-  open: { label: "Open", color: "var(--color-indigo-400)" },
-  merged: { label: "Merged", color: "var(--color-emerald-500)" },
-  closed: { label: "Closed", color: "var(--color-red-400)" },
-};
+type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod; previous?: FactoriesFactoryMetricVelocityPeriod };
+const linkedSources: PRSource[] = ["created", "imported"];
+const allSources: PRSource[] = [...linkedSources, "github"];
+const originNames = { created: "Created", imported: "Imported", github: "GitHub only" };
+
+function originHelp(source: PRSource, legacy: boolean) {
+  if (source === "github") return "The PR has no task in this workspace.";
+  if (source === "created") {
+    return legacy ? "The PR links to an existing task." : "SuperPlane opened the PR for an existing task.";
+  }
+  return legacy ? "SuperPlane created a task from the PR." : "The workspace linked an existing PR to a task.";
+}
+
+function HelpLabel({ label, help }: { label: string; help: string }) {
+  return (
+    <Tooltip delayDuration={250}>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} className="cursor-help">
+          {label}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-60">{help}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 const deliveryRows = [
   { key: "total", label: "Total PRs", icon: Layers, format: formatCount },
-  { key: "open", label: series.open.label, icon: GitPullRequest, format: formatCount },
-  { key: "merged", label: series.merged.label, icon: GitMerge, format: formatCount },
-  { key: "closed", label: series.closed.label, icon: GitPullRequestClosed, format: formatCount },
+  { key: "open", label: "Open", icon: GitPullRequest, format: formatCount },
+  { key: "merged", label: "Merged", icon: GitMerge, format: formatCount },
+  { key: "closed", label: "Closed", icon: GitPullRequestClosed, format: formatCount },
   { key: "mergeRate", label: "Merge rate", icon: Percent, format: formatRate },
   {
     key: "duration",
     label: "Median time to merge",
     icon: Clock3,
-    format: (minutes: number) => formatCompactDuration(minutes * 60_000) || "<1m",
+    format: mergeDuration,
   },
 ] as const;
 const panel = cn(factoryCardClassName, "min-w-0 px-4 pt-4 pb-3 sm:px-5");
 
-function prCount(count: number) {
-  return `${formatCount(count)} ${count === 1 ? "PR" : "PRs"}`;
+const storageKey = "sp:metrics:velocity:pr-sources";
+const defaultSources = { created: true, imported: false, github: true };
+
+function readSources(): Record<PRSource, boolean> {
+  try {
+    const stored = window.localStorage.getItem(storageKey);
+    if (!stored) return defaultSources;
+    const selection = JSON.parse(stored);
+    if (allSources.every((source) => typeof selection?.[source] === "boolean")) return selection;
+  } catch {
+    // Use the defaults if storage is blocked or the saved JSON is invalid.
+  }
+  return defaultSources;
 }
 
-type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod };
-
-function deliveryTotals(group?: FactoriesFactoryMetricVelocityPrs) {
-  const { open = 0, merged = 0, closed = 0 } = group?.status ?? {};
-  const total = open + merged + closed;
-  return {
-    total,
-    open,
-    merged,
-    closed,
-    mergeRate: total ? merged / total : null,
-    duration: group?.timedMerges ? (group.medianMergeMinutes ?? 0) : null,
-  };
-}
-
-function PullRequestTrend({ current }: DeliveryProps) {
-  const [sources, setSources] = useState({ workspace: true, imported: true });
-  const included = origins.filter((origin) => sources[origin]);
-  const totals = { open: 0, merged: 0, closed: 0 };
-  const days = (current.days ?? []).map((day) => {
-    const counts = { date: day.date, open: 0, merged: 0, closed: 0 };
-    for (const origin of included) {
-      for (const status of statuses) {
-        counts[status] += day[origin]?.[status] ?? 0;
-      }
+function usePRSources(legacy: boolean) {
+  const [sources, setSources] = useState(() => (legacy ? { ...defaultSources, imported: true } : readSources()));
+  function change(source: PRSource, checked: boolean) {
+    const next = { ...sources, [source]: checked };
+    setSources(next);
+    if (legacy) return;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Keep the selection in memory when storage is unavailable.
     }
-    for (const status of statuses) totals[status] += counts[status];
-    return counts;
-  });
-  const end = days.at(-1)?.date;
-  const total = totals.open + totals.merged + totals.closed;
+  }
+  return { sources, change };
+}
+
+function RepositoryCount({ repositories }: { repositories: string[] }) {
+  const [open, setOpen] = useState(false);
+  const count = repositories.length;
+  if (!count) return null;
 
   return (
-    <section className={panel} aria-label="PRs by status">
-      <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-sm font-semibold">PRs by status</h2>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button type="button" aria-label="About PR status" className="cursor-help text-muted-foreground">
-                <Info className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-64">
-              Grouped by date first tracked. {end && `Status as of ${dateLabel(end, true)}.`}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-        <fieldset className="flex items-center gap-4 text-xs text-muted-foreground">
-          <legend className="sr-only">PR sources</legend>
-          {origins.map((origin) => (
-            <label key={origin} className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
-              <Checkbox
-                className="size-3.5 focus-visible:ring-2 focus-visible:ring-ring"
-                checked={sources[origin]}
-                onChange={(event) => setSources({ ...sources, [origin]: event.target.checked })}
-              />
-              {originNames[origin]}
-            </label>
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={100}>
+      <HoverCardTrigger asChild>
+        <Badge
+          asChild
+          variant="outline"
+          className="ml-1 gap-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-description={repositories.join(", ")}
+            onClick={() => setOpen(true)}
+            onTouchStart={() => setOpen(true)}
+          >
+            <GitBranch aria-hidden />
+            {count} {count === 1 ? "repo" : "repos"}
+          </button>
+        </Badge>
+      </HoverCardTrigger>
+      <HoverCardContent align="start" sideOffset={6} className="w-fit max-w-80 p-3">
+        <p className="mb-2 text-xs font-medium text-muted-foreground">Included repositories</p>
+        <ul className="max-h-56 space-y-1.5 overflow-y-auto text-[13px]">
+          {repositories.map((repository) => (
+            <li key={repository} className="flex items-center gap-2">
+              <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="break-all">{repository}</span>
+            </li>
           ))}
-        </fieldset>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs tabular-nums text-muted-foreground">
-        <span className="font-medium text-foreground">{prCount(total)}</span>
-        {statuses.map((status) => (
-          <span key={status} className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="size-2 rounded-xs" style={{ background: series[status].color }} />
-            {series[status].label}
-            <strong className="font-medium text-foreground">{formatCount(totals[status])}</strong>
-          </span>
-        ))}
-      </div>
-      {total === 0 ? (
-        <p className="mt-4 grid h-[185px] place-items-center text-sm text-muted-foreground">
-          {included.length ? "No PRs in this period." : "Select a source to show PRs."}
-        </p>
-      ) : (
-        <ChartContainer config={series} className="mt-4 h-[185px] w-full aspect-auto">
-          <BarChart data={days} margin={{ top: 6, right: 8, left: 0, bottom: 0 }} barCategoryGap="16%">
-            <CartesianGrid vertical={false} strokeDasharray="3 4" />
-            <XAxis
-              dataKey="date"
-              tickFormatter={(day) => dateLabel(day)}
-              tickLine={false}
-              axisLine={false}
-              tickMargin={10}
-              minTickGap={22}
-              height={32}
-              interval="preserveStartEnd"
-            />
-            <YAxis allowDecimals={false} tickLine={false} axisLine={false} width="auto" tickMargin={9} />
-            <ChartTooltip
-              cursor={{ fill: "var(--muted)", fillOpacity: 0.35 }}
-              content={
-                <ChartTooltipContent
-                  labelFormatter={(day, items) => {
-                    const count = items.reduce((sum, item) => sum + Number(item.value), 0);
-                    return `${dateLabel(String(day), true)} · ${prCount(count)}`;
-                  }}
-                />
-              }
-            />
-            {statuses.map((status) => (
-              <Bar
-                key={status}
-                dataKey={status}
-                stackId="prs"
-                fill={series[status].color}
-                maxBarSize={44}
-                isAnimationActive={false}
-              />
-            ))}
-          </BarChart>
-        </ChartContainer>
-      )}
-    </section>
+        </ul>
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
-function PullRequestDelivery({ current }: DeliveryProps) {
-  const totals = { workspace: deliveryTotals(current.workspace), imported: deliveryTotals(current.imported) };
+type HeaderProps = ReturnType<typeof usePRSources> & {
+  available: PRSource[];
+  activity: DeliveryProps["current"]["prActivity"];
+};
+
+function ActivityHeader({ available, activity, sources, change }: HeaderProps) {
+  const title = activity ? "PR activity" : "PRs by status";
+  return (
+    <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button" aria-label={"About " + title} className="cursor-help text-muted-foreground">
+              <Info className="size-3.5" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-64">
+            {activity
+              ? "Bars group PRs by opening date. The median uses the last seven days of merges."
+              : "Grouped by date first tracked."}
+            {activity?.githubAvailable && " PRs without a workspace task appear only if they merged."}
+          </TooltipContent>
+        </Tooltip>
+        {activity && <RepositoryCount repositories={activity.repositories ?? []} />}
+      </div>
+      <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        <legend className="sr-only">PR sources</legend>
+        {available.map((source) => (
+          <Tooltip key={source} delayDuration={350}>
+            <TooltipTrigger asChild>
+              <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
+                <Checkbox
+                  className="size-3.5 focus-visible:ring-2 focus-visible:ring-ring"
+                  checked={sources[source]}
+                  onChange={(event) => change(source, event.target.checked)}
+                />
+                {originNames[source]}
+              </label>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-60">{originHelp(source, !activity)}</TooltipContent>
+          </Tooltip>
+        ))}
+      </fieldset>
+    </div>
+  );
+}
+
+interface TableProps {
+  end?: string;
+  groups: Partial<Record<PRSource, PRTotals>>;
+  included: PRSource[];
+  legacy: boolean;
+}
+
+function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
+  const help = {
+    duration: legacy
+      ? "Time from when SuperPlane first tracks the PR until it merges."
+      : "Time from opening the PR to merging it.",
+    mergeRate: "The percentage of all PRs that merged. Open PRs count toward the total.",
+  };
   return (
     <section className={cn(panel, "flex flex-col")}>
       <div className="flex h-6 items-center gap-1.5">
@@ -168,10 +202,8 @@ function PullRequestDelivery({ current }: DeliveryProps) {
               <Info className="size-3.5" />
             </button>
           </TooltipTrigger>
-          <TooltipContent className="max-w-64 space-y-1.5">
-            <p>Created PRs link to existing tasks. Imported PRs create new tasks.</p>
-            <p>Merge rate = merged PRs ÷ total PRs.</p>
-            <p>Time to merge starts when tracking begins.</p>
+          <TooltipContent className="max-w-64">
+            {end && `Status as of ${dateLabel(end, true)}. `}Closed excludes merged PRs.
           </TooltipContent>
         </Tooltip>
       </div>
@@ -181,9 +213,9 @@ function PullRequestDelivery({ current }: DeliveryProps) {
             <th scope="col" className="text-left">
               Metric
             </th>
-            {origins.map((origin) => (
-              <th key={origin} scope="col" className="pl-2">
-                {originNames[origin]}
+            {included.map((origin) => (
+              <th key={origin} scope="col" className="whitespace-nowrap pl-2">
+                <HelpLabel label={originNames[origin]} help={originHelp(origin, legacy)} />
               </th>
             ))}
           </tr>
@@ -194,11 +226,11 @@ function PullRequestDelivery({ current }: DeliveryProps) {
               <th scope="row" className="py-1.5 text-left font-normal">
                 <span className="flex items-center gap-2">
                   <Icon className="size-4 shrink-0 text-muted-foreground" />
-                  {label}
+                  {key === "mergeRate" || key === "duration" ? <HelpLabel label={label} help={help[key]} /> : label}
                 </span>
               </th>
-              {origins.map((origin) => {
-                const value = totals[origin][key];
+              {included.map((origin) => {
+                const value = groups[origin]?.[key] ?? null;
                 return (
                   <td key={origin} className="pl-2 font-medium whitespace-nowrap">
                     {value === null ? "—" : format(value)}
@@ -213,11 +245,83 @@ function PullRequestDelivery({ current }: DeliveryProps) {
   );
 }
 
-export function VelocityDelivery({ current }: DeliveryProps) {
+function incompleteNotice({ current, previous }: DeliveryProps) {
+  if (current.prActivity?.githubIncomplete)
+    return "SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete.";
+  if (previous?.prActivity?.githubIncomplete) return "GitHub PR history is incomplete for the comparison period.";
+}
+
+function deliveryReport(props: DeliveryProps, selected: PRSource[]) {
+  const { current, previous } = props;
+  if (!current.prActivity) {
+    const { days, total, bySource } = legacyActivity(current, selected);
+    return { days, bySource, legacyTotal: total, included: linkedSources };
+  }
+  const notice = incompleteNotice(props);
+  const activity = pullRequestActivity(current, selected);
+  const waiting = current.prActivity.githubIncomplete && !activity.totals.total;
+  return {
+    activity,
+    notice,
+    waiting,
+    days: activity.days,
+    bySource: activity.bySource,
+    comparison: !notice && previous?.prActivity ? comparisonTotals(previous, selected) : undefined,
+    included: waiting ? [] : selected,
+  };
+}
+
+function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal?: number) {
+  if (!selection.length) return "Select a source to show PRs.";
+  if (waiting) return "Waiting for GitHub PR data.";
+  if (githubTotal) return "No GitHub-only PRs merged in this period.";
+  return "No PR activity to show for this period.";
+}
+
+export function VelocityDelivery(props: DeliveryProps) {
+  const { current } = props;
+  const legacy = !current.prActivity;
+  const preference = usePRSources(legacy);
+  const available = current.prActivity?.githubAvailable ? allSources : linkedSources;
+  const selected = available.filter((source) => preference.sources[source]);
+  const { activity, comparison, notice, waiting, days, bySource, legacyTotal, included } = deliveryReport(
+    props,
+    selected,
+  );
+  const hasActivity = days.some(
+    ({ bar, mergeTime }) => bar.open || bar.merged || bar.closed || bar.github || mergeTime !== null,
+  );
+  const end = current.days?.at(-1)?.date;
+
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)]">
-      <PullRequestTrend current={current} />
-      <PullRequestDelivery current={current} />
-    </div>
+    <>
+      {notice && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {notice}
+        </p>
+      )}
+      {activity && <PullRequestCards activity={activity} previous={comparison} showCounts={included.length > 0} />}
+      <div
+        className={cn(
+          "grid gap-4",
+          included.length > 0 &&
+            (included.length === 3
+              ? "lg:grid-cols-[minmax(0,2fr)_minmax(410px,1fr)]"
+              : "lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)]"),
+        )}
+      >
+        <section className={panel} aria-label={legacy ? "PRs by status" : "PR activity"}>
+          <ActivityHeader {...preference} available={available} activity={current.prActivity} />
+          {hasActivity ? (
+            <VelocityActivityChart points={days} selected={selected} legacyTotal={legacyTotal} />
+          ) : (
+            <p className="mt-4 grid h-[220px] place-items-center text-sm text-muted-foreground">
+              {emptyChartMessage(selected, waiting, bySource.github?.total)}
+            </p>
+          )}
+        </section>
+        {included.length > 0 && <PullRequestDelivery end={end} groups={bySource} included={included} legacy={legacy} />}
+      </div>
+    </>
   );
 }

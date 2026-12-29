@@ -87,6 +87,7 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 
 	report.Totals = p.total.finish()
+	report.PrActivity = scope.prActivity(p.velocityWindow, selected)
 	if details {
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
 	}
@@ -100,6 +101,64 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 	report.Sources, report.People, report.Labels = p.sources.sorted(), p.people.sorted(), p.labels.sorted()
 	return report
+}
+
+func (scope velocityScope) prActivity(window velocityWindow, selected func(uuid.UUID) bool) *pb.FactoryMetricPRActivity {
+	data := scope.data.PRActivity
+	if data == nil {
+		return nil
+	}
+	rollingStart := window.start.AddDate(0, 0, -6)
+	// Allow the background sync to finish its current lease.
+	stale := !data.SyncedThrough.IsZero() && data.SyncedThrough.Before(window.end.Add(-15*time.Minute))
+	includeUnlinked := len(scope.req.Labels) == 0 && len(scope.req.OwnerIds) == 0 && len(scope.req.AutomationIds) == 0
+	result := &pb.FactoryMetricPRActivity{
+		Repositories:     data.Repositories,
+		GithubAvailable:  includeUnlinked,
+		GithubPending:    data.Pending,
+		GithubIncomplete: data.Incomplete || rollingStart.Before(data.HistoryStart) || stale,
+	}
+	for _, pr := range data.PRs {
+		row := repositoryPRAt(pr, rollingStart, window)
+		if row == nil {
+			continue
+		}
+		if pr.TaskID == nil || pr.LinkedAt == nil || !pr.LinkedAt.Before(window.end) {
+			if includeUnlinked {
+				result.Github = append(result.Github, row)
+			}
+			continue
+		}
+		if !selected(*pr.TaskID) {
+			continue
+		}
+		if pr.Imported {
+			result.Imported = append(result.Imported, row)
+		} else {
+			result.Created = append(result.Created, row)
+		}
+	}
+	return result
+}
+
+// A PR belongs to its opening day. Earlier PRs only contribute to the
+// rolling time-to-merge series, which uses the day they actually merged.
+func repositoryPRAt(pr models.FactoryMetricRepositoryPR, rollingStart time.Time, window velocityWindow) *pb.FactoryMetricPR {
+	if !pr.OpenedAt.Before(window.end) {
+		return nil
+	}
+	merged := pr.MergedAt != nil && pr.MergedAt.Before(window.end)
+	if pr.OpenedAt.Before(window.start) && (!merged || pr.MergedAt.Before(rollingStart)) {
+		return nil
+	}
+	row := &pb.FactoryMetricPR{Opened: pr.OpenedAt.UTC().Format(time.DateOnly)}
+	if merged {
+		row.Merged = pr.MergedAt.UTC().Format(time.DateOnly)
+		row.MergeMinutes = pr.MergedAt.Sub(pr.OpenedAt).Minutes()
+		return row
+	}
+	row.Closed = pr.ClosedAt != nil && pr.ClosedAt.Before(window.end)
+	return row
 }
 
 func (p *velocityPeriod) day(at time.Time) *velocityBucket {

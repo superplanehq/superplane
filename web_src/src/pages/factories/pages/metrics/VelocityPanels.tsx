@@ -101,6 +101,14 @@ export function VelocityPanels({
   labelsEnabled: boolean;
 }) {
   const report = velocityPeriod(current);
+  if (current.prActivity) {
+    return (
+      <>
+        <VelocityDelivery key="pr-activity" current={current} previous={previous} />
+        {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
+      </>
+    );
+  }
   const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   const cards = velocityCards(
     report,
