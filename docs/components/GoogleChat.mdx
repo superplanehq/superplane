@@ -1,0 +1,68 @@
+---
+title: "Google Chat"
+---
+
+Send messages to Google Chat spaces via incoming webhooks
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Actions
+
+<CardGrid>
+  <LinkCard title="Send Message" href="#send-message" description="Send a message to a Google Chat space via incoming webhook" />
+</CardGrid>
+
+## Instructions
+
+## Setup
+
+1. Open the Google Chat space you want to post to
+2. Go to **Space settings** → **Apps & integrations** → **Webhooks**
+3. Click **Add webhook**, give it a name and an optional avatar URL
+4. Copy the webhook URL (`https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...`)
+5. Paste the URL into the **Webhook URL** field below
+
+The webhook URL contains the credentials for the space and is stored as a secret.
+
+<a id="send-message"></a>
+
+## Send Message
+
+**Component key:** `googlechat.sendMessage`
+
+The Send Message component posts a text message to a Google Chat space using an incoming webhook.
+
+### Use Cases
+
+- **Notifications**: Send workflow status updates and alerts to a Google Chat space
+- **Alerts**: Notify a team space when a workflow fails or needs attention
+- **Updates**: Post progress updates from long-running workflows
+
+### Configuration
+
+- **Text**: The message text to send (supports expressions)
+- **Thread Key**: Optional key used to group messages in a thread. Messages with the same key are posted to the same thread; Google Chat starts a new thread when the key is new.
+
+### Output
+
+Returns metadata about the sent message, including its resource name, text, and thread name.
+
+### Notes
+
+- The integration's webhook URL contains the space credentials and is stored as a secret
+- Incoming webhooks only post to the space that created them
+
+### Example Output
+
+```json
+{
+  "data": {
+    "name": "spaces/AAAAspace/messages/BBBBmessage",
+    "text": "Deploy finished",
+    "thread": "spaces/AAAAspace/threads/CCCCthread"
+  },
+  "timestamp": "2025-01-21T12:00:00.000000000Z",
+  "type": "googlechat.message.sent"
+}
+```
+

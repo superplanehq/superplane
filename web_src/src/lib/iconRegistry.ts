@@ -337,6 +337,7 @@ const ICON_ALIASES: Record<string, keyof typeof ICONS> = {
   schedule: "calendar-clock",
   smtp: "mail",
   teams: "users",
+  googlechat: "message-circle",
   warning: "triangle-alert",
   "x-mark": "x",
   xmark: "x",
