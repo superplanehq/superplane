@@ -110,6 +110,15 @@ func CheckCursorMemberForRead(tx *gorm.DB, organizationID, userID uuid.UUID) err
 	return err
 }
 
+// CheckCursorAccountForRead checks the account of a member loaded in this read snapshot.
+func (u *User) CheckCursorAccountForRead(tx *gorm.DB) error {
+	if !u.IsHuman() {
+		return ErrCursorMemberIneligible
+	}
+	_, err := cursorMemberAccount(tx, u.AccountID, false)
+	return err
+}
+
 // ReadCursorConnectionForMember reads the current member, account, organization,
 // and connection in one snapshot. Connection status remains visible when the
 // feature is disabled, but only to an eligible member.
@@ -320,18 +329,7 @@ func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, memberLoc
 	if err != nil {
 		return nil, err
 	}
-	if snapshot.AccountID == nil {
-		return nil, ErrCursorMemberIneligible
-	}
-	var account Account
-	accountQuery := tx.Where("id = ? AND blocked_at IS NULL AND (suspended_until IS NULL OR suspended_until <= NOW())", snapshot.AccountID)
-	if memberLock != "" {
-		accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
-	}
-	err = accountQuery.First(&account).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrCursorMemberIneligible
-	}
+	account, err := cursorMemberAccount(tx, snapshot.AccountID, memberLock != "")
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +349,22 @@ func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, memberLoc
 		return nil, err
 	}
 	return &member, nil
+}
+
+func cursorMemberAccount(tx *gorm.DB, accountID *uuid.UUID, lock bool) (*Account, error) {
+	if accountID == nil {
+		return nil, ErrCursorMemberIneligible
+	}
+	var account Account
+	query := tx.Where("id = ? AND blocked_at IS NULL AND (suspended_until IS NULL OR suspended_until <= NOW())", accountID)
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	err := query.First(&account).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrCursorMemberIneligible
+	}
+	return &account, err
 }
 
 func (c *CursorConnection) withAdmission(tx *gorm.DB, apply func(*gorm.DB) error) error {

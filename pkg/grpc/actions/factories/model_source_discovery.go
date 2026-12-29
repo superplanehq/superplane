@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -37,19 +39,29 @@ const (
 func ListModelSources(ctx context.Context, deps IntakeDependencies, organizationID string) (*pb.ListModelSourcesResponse, error) {
 	ctx = billing.WithoutPlanReconciliation(ctx)
 	db := database.DB(ctx)
-	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "Could not load the organization member.")
-	}
-	view, err := caller.discoverModelSources(ctx, db, deps)
-	return view, factoryErrorToStatus(err, "Could not load model sources.")
-}
-
-func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gorm.DB, deps IntakeDependencies) (*pb.ListModelSourcesResponse, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	_, scoped := md[authentication.TokenScopesMetadataKey]
 	supportSession := authentication.IsSupportSessionFromMetadata(ctx)
 	personalStatusHidden := scoped || supportSession
+	var caller *workspaceSetupCaller
+	var cursorStatus string
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		caller, err = loadWorkspaceSetupCaller(ctx, tx, organizationID)
+		if err != nil {
+			return err
+		}
+		cursorStatus, err = caller.discoveryCursorStatus(tx, personalStatusHidden)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not load the organization member.")
+	}
+	view, err := caller.discoverModelSources(ctx, db, deps, cursorStatus, personalStatusHidden, supportSession)
+	return view, factoryErrorToStatus(err, "Could not load model sources.")
+}
+
+func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gorm.DB, deps IntakeDependencies, cursorStatus string, personalStatusHidden, supportSession bool) (*pb.ListModelSourcesResponse, error) {
 	canReadIntegrations, err := c.canReadProviderKeyStatus(ctx, deps)
 	if err != nil {
 		return nil, err
@@ -69,7 +81,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	hasHostedDefault := setup.hostedDefault.IsSet()
 
-	connections, err := c.subscriptionStatuses(db, setup, personalStatusHidden)
+	connections, err := c.subscriptionStatuses(db, setup, cursorStatus, personalStatusHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +97,13 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	}
 	view := &pb.ListModelSourcesResponse{}
 	defaultSource := setup.view.GetDefaultSource()
-	if !hasHostedDefault && (personalStatusHidden || !canReadIntegrations) {
+	switch {
+	case access.state != "":
+		view.DefaultSourceUnavailableReason = access.reason
+	case !hasHostedDefault && (personalStatusHidden || !canReadIntegrations):
 		// A hidden connection could change the default when no hosted default is configured.
 		defaultSource = ""
+		view.DefaultSourceUnavailableReason = "Your credential permissions do not cover all workspace model sources."
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
@@ -174,7 +190,7 @@ type discoveryCreationAccess struct {
 }
 
 func (c *workspaceSetupCaller) discoveryCreationAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) (discoveryCreationAccess, error) {
-	err := c.requireDiscoveryCreationPermission(ctx, db, deps, supportSession)
+	err := c.requireDiscoveryCreationPermission(ctx, deps, supportSession)
 	switch grpcerrors.Code(err) {
 	case codes.OK:
 	case codes.FailedPrecondition, codes.PermissionDenied:
@@ -209,7 +225,7 @@ func mayQualifyAfterBillingCheck(id, connection string, hasHostedDefault bool) b
 	}
 }
 
-func (c *workspaceSetupCaller) requireDiscoveryCreationPermission(ctx context.Context, db *gorm.DB, deps IntakeDependencies, supportSession bool) error {
+func (c *workspaceSetupCaller) requireDiscoveryCreationPermission(ctx context.Context, deps IntakeDependencies, supportSession bool) error {
 	if supportSession {
 		return grpcerrors.PermissionDenied(nil, "Sign in as yourself to create a workspace.")
 	}
@@ -222,7 +238,19 @@ func (c *workspaceSetupCaller) requireDiscoveryCreationPermission(ctx context.Co
 			}
 		}
 	}
-	return c.requireCreate(ctx, db, deps)
+	if c.organization.IsSuspended() {
+		return grpcerrors.FailedPrecondition(nil, "The organization is suspended.")
+	}
+	if err := requireWorkspaceUpdatePermission(ctx, deps, c.user); err != nil {
+		return err
+	}
+	if err := requireWorkspaceCreationPermission(ctx, deps, c.user.ID, c.organization.ID); err != nil {
+		return err
+	}
+	if !c.organization.HasExperimentalFeature(features.FeatureFactories) {
+		return grpcerrors.FailedPrecondition(nil, "Factories is not enabled for this organization.")
+	}
+	return nil
 }
 
 const subscriptionHostedReason = "Workspace setup does not offer this subscription when a hosted default is configured."
@@ -259,7 +287,7 @@ type memberSubscriptionStatuses struct {
 	claude, cursor string
 }
 
-func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspaceModelSources, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
+func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspaceModelSources, cursorStatus string, personalStatusHidden bool) (memberSubscriptionStatuses, error) {
 	if !c.user.IsHuman() {
 		return memberSubscriptionStatuses{codex: codexDiscoveryStatus{status: sourceNotApplicable}, claude: sourceNotApplicable, cursor: sourceNotApplicable}, nil
 	}
@@ -277,17 +305,29 @@ func (c *workspaceSetupCaller) subscriptionStatuses(db *gorm.DB, setup *workspac
 	if err != nil {
 		return statuses, err
 	}
-	cursor, _, err := models.ReadCursorConnectionForMember(db, c.organization.ID, c.user.ID, &setup.hostedDefault)
+	statuses.cursor = cursorStatus
+	return statuses, nil
+}
+
+func (c *workspaceSetupCaller) discoveryCursorStatus(tx *gorm.DB, personalStatusHidden bool) (string, error) {
+	if !c.user.IsHuman() || personalStatusHidden {
+		return sourceUnknown, nil
+	}
+	if err := c.user.CheckCursorAccountForRead(tx); err != nil {
+		if errors.Is(err, models.ErrCursorMemberIneligible) {
+			return sourceUnknown, nil
+		}
+		return "", err
+	}
+	cursor, err := models.FindCursorConnection(tx, c.organization.ID, c.user.ID)
 	if errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
-		statuses.cursor = sourceUnknown
-		return statuses, nil
+		return sourceUnknown, nil
 	}
 	if err != nil {
-		return statuses, err
+		return "", err
 	}
-	status := cursor.Status(now)
-	statuses.cursor = subscriptionConnectionStatus(status, status == "ready")
-	return statuses, nil
+	status := cursor.Status(time.Now())
+	return subscriptionConnectionStatus(status, status == "ready"), nil
 }
 
 type codexDiscoveryStatus struct {
