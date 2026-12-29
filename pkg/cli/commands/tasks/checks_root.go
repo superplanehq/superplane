@@ -26,7 +26,7 @@ Example:
   superplane tasks checks list --task 1823`,
 		Args: cobra.NoArgs,
 	}
-	listCmd.Flags().StringVar(&listWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(listCmd, &listWorkspace)
 	bindTaskIDFlag(listCmd, &listTaskID)
 	core.Bind(listCmd, &checkListCommand{workspace: &listWorkspace, taskID: &listTaskID}, options)
 
@@ -58,7 +58,7 @@ Example:
     --reason "All unit tests pass."`,
 		Args: cobra.NoArgs,
 	}
-	addCmd.Flags().StringVar(&addWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(addCmd, &addWorkspace)
 	bindTaskIDFlag(addCmd, &addTaskID)
 	addCmd.Flags().StringVar(&addKey, "key", "", "check key")
 	addCmd.Flags().StringVar(&addName, "name", "", "check name")
@@ -95,7 +95,7 @@ Example:
   superplane tasks checks remove --task 1823 --key tests-pass`,
 		Args: cobra.NoArgs,
 	}
-	removeCmd.Flags().StringVar(&removeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(removeCmd, &removeWorkspace)
 	bindTaskIDFlag(removeCmd, &removeTaskID)
 	removeCmd.Flags().StringSliceVar(&removeKeys, "key", nil, "check key (repeat for more keys)")
 	_ = removeCmd.MarkFlagRequired("key")
