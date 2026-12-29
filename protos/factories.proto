@@ -3225,6 +3225,8 @@ message FactoryMetricPRActivity {
   repeated FactoryMetricPR github = 6;
   // At least one repository has no initial sync yet.
   bool github_pending = 7;
+  // The worker has more pages to read after the first batch.
+  bool github_backfilling = 8;
 }
 
 // UTC dates. Include earlier PRs that merged in the rolling median window.

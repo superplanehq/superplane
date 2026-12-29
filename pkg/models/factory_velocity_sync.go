@@ -34,8 +34,10 @@ type FactoryVelocitySync struct {
 	SyncedAt        *time.Time
 	BackfilledFrom  *time.Time
 	// GitHub activity includes open PRs and has a longer history than merges.
-	PRSyncedAt *time.Time
-	PRNextPage int
+	PRSyncedAt   *time.Time
+	PRNextPage   int
+	PRResumeFrom *time.Time
+	PRHost       string
 	// SyncState records which batch read must continue.
 	SyncState int
 	Error     string
@@ -123,11 +125,50 @@ func (s *FactoryVelocitySync) RecordError(tx *gorm.DB, message string) error {
 
 // LockClaim fences a write against cleanup or a newer lease. The caller must
 // hold this row lock until both the merges and progress commit.
-func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB) error {
+func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB, integrationID uuid.UUID) error {
 	var current FactoryVelocitySync
-	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("factory_id = ? AND scope_repository = ? AND updated_at = ?", s.FactoryID, s.ScopeRepository, s.UpdatedAt).
-		First(&current).Error
+	claim := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("factory_id = ? AND scope_repository = ? AND updated_at = ?", s.FactoryID, s.ScopeRepository, s.UpdatedAt)
+	if integrationID != uuid.Nil {
+		// A worker can still hold a target from before the connection changed.
+		claim = claim.Where("EXISTS (SELECT 1 FROM factories WHERE id = ? AND onboarding_config->>'vcs_integration_id' = ?)", s.FactoryID, integrationID.String())
+	}
+	if err := claim.First(&current).Error; err != nil {
+		return err
+	}
+	if s.PRHost == "" || current.PRHost == s.PRHost {
+		return nil
+	}
+	// An existing connection can change GitHub hosts. A matching repository
+	// name and PR number on the new host do not identify the same PR.
+	if current.PRSyncedAt == nil {
+		return nil
+	}
+	if err := tx.Where("factory_id = ? AND repository = ?", s.FactoryID, s.ScopeRepository).Delete(&FactoryVelocityPR{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("factory_id = ? AND provider = ? AND repository = ?", s.FactoryID, ProviderGitHub, s.ScopeRepository).
+		Delete(&FactoryVelocityRepositoryMerge{}).Error
+}
+
+// Reset only repositories that have GitHub PR snapshots. The foreign key
+// removes their snapshots together with the old sync cursor.
+func (f *Factory) invalidateVelocityConnection(tx *gorm.DB) error {
+	var removed []FactoryVelocitySync
+	if err := tx.Clauses(clause.Returning{}).
+		Where("factory_id = ? AND pr_synced_at IS NOT NULL", f.ID).
+		Delete(&removed).Error; err != nil {
+		return err
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	repositories := make([]string, len(removed))
+	for i, sync := range removed {
+		repositories[i] = sync.ScopeRepository
+	}
+	return tx.Where("factory_id = ? AND provider = ? AND repository IN ?", f.ID, ProviderGitHub, repositories).
+		Delete(&FactoryVelocityRepositoryMerge{}).Error
 }
 
 // FindFactoryVelocitySync returns the sync row of a workspace. A workspace that
@@ -331,7 +372,7 @@ UPDATE factory_velocity_syncs
 SET updated_at = ?
 WHERE factory_id = ? AND scope_repository = ? AND updated_at < ?
 RETURNING factory_id, scope_repository, repository, synced_at, backfilled_from, sync_state, error, created_at, updated_at,
-	pr_synced_at, pr_next_page
+	pr_synced_at, pr_next_page, pr_resume_from, pr_host
 `
 
 func (s *FactoryVelocitySync) recordUpdates(tx *gorm.DB, updates map[string]any) error {

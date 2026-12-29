@@ -35,7 +35,7 @@ func FactoryVelocityPRHistoryStart(now time.Time) time.Time {
 
 // StorePullRequests runs under LockClaim. Preserve the lease timestamp
 // until the caller records progress for the original merge report.
-func (s *FactoryVelocitySync) StorePullRequests(tx *gorm.DB, rows []FactoryVelocityPR, syncedAt time.Time, nextPage int) error {
+func (s *FactoryVelocitySync) StorePullRequests(tx *gorm.DB, rows []FactoryVelocityPR, syncedAt time.Time, nextPage int, resumeFrom *time.Time) error {
 	for i := range rows {
 		if rows[i].FactoryID != s.FactoryID || rows[i].Repository != s.ScopeRepository {
 			return fmt.Errorf("pull request %s#%d is outside the claimed repository", rows[i].Repository, rows[i].Number)
@@ -43,7 +43,9 @@ func (s *FactoryVelocitySync) StorePullRequests(tx *gorm.DB, rows []FactoryVeloc
 	}
 	result := tx.Model(&FactoryVelocitySync{}).
 		Where("factory_id = ? AND scope_repository = ? AND updated_at = ?", s.FactoryID, s.ScopeRepository, s.UpdatedAt).
-		UpdateColumns(map[string]any{"pr_synced_at": syncedAt, "pr_next_page": nextPage})
+		UpdateColumns(map[string]any{
+			"pr_synced_at": syncedAt, "pr_next_page": nextPage, "pr_resume_from": resumeFrom, "pr_host": s.PRHost,
+		})
 	if result.Error != nil {
 		return result.Error
 	}

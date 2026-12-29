@@ -118,6 +118,7 @@ func TestGitHubVelocityBackfillsLifecycleWhenMetricsEnabled(t *testing.T) {
 	require.NotNil(t, stored.PRSyncedAt)
 	assert.True(t, stored.PRSyncedAt.Equal(now))
 	assert.Zero(t, stored.PRNextPage)
+	assert.Equal(t, "github.com", stored.PRHost)
 }
 
 func TestGitHubVelocityPrioritizesRecentPRsThenExtendsHistory(t *testing.T) {
@@ -195,6 +196,74 @@ func TestGitHubVelocityContinuesBoundedReadWithoutTruncatingLegacyMerges(t *test
 	assert.Len(t, httpCtx.Requests, 1)
 }
 
+func TestGitHubVelocityRefreshOnlyContinuesMissingUpdates(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	repo := "acme/app"
+	from := now.AddDate(0, 0, -7)
+	page := func(number int, updated time.Time, next int) *http.Response {
+		at := updated.Format(time.RFC3339)
+		return velocityPullPage(fmt.Sprintf(`[{"number":%d,"created_at":%q,"updated_at":%q}]`, number, at, at), next)
+	}
+	refresh := func(t *testing.T, sync *models.FactoryVelocitySync) (githubPullPages, *githubPRSnapshot) {
+		t.Helper()
+		responses := make([]*http.Response, 0, velocitySyncMaxPages)
+		for i := 1; i <= velocitySyncMaxPages; i++ {
+			responses = append(responses, page(i, now.Add(-2*time.Hour), i+1))
+		}
+		client, _ := velocityGitHubClient(t, responses...)
+		pages, snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now, "")
+		require.NoError(t, err)
+		return pages, snapshot
+	}
+
+	t.Run("a partial legacy recompute leaves the PR snapshot complete", func(t *testing.T) {
+		last := now.Add(-30 * time.Minute)
+		pages, snapshot := refresh(t, &models.FactoryVelocitySync{FactoryID: uuid.New(), ScopeRepository: repo, PRSyncedAt: &last})
+		require.False(t, pages.coverage(from).Complete)
+		require.Zero(t, snapshot.nextPage)
+	})
+
+	t.Run("a partial refresh keeps its original cutoff across claims", func(t *testing.T) {
+		r := support.Setup(t)
+		db := database.DB(t.Context())
+		factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+		require.NoError(t, err)
+		sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
+		require.NoError(t, err)
+		require.NotNil(t, sync)
+		last := now.AddDate(0, 0, -10)
+		sync.PRHost = "github.com"
+		sync.PRSyncedAt = &last
+		pages, snapshot := refresh(t, sync)
+		require.Equal(t, velocitySyncMaxPages+1, snapshot.nextPage)
+		coverage := pages.coverage(from)
+		coverage.githubPRs = snapshot
+		backfilled := now.AddDate(0, 0, -60)
+		target := models.FactoryVelocitySyncTarget{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Repository: repo, BackfilledFrom: &backfilled}
+		worker := NewFactoryVelocitySyncWorker("", nil, nil)
+		require.NoError(t, worker.storeMerges(target, sync, from, time.Time{}, nil, coverage, now, now))
+
+		later := now.Add(30 * time.Minute)
+		claimed, err := models.ClaimFactoryVelocitySync(db, factory.ID, later, repo)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		client, httpCtx := velocityGitHubClient(t,
+			page(100, now.Add(time.Minute), 2),
+			page(1, now.Add(-2*time.Hour), 3),
+			page(50, now.AddDate(0, 0, -8), 51),
+			page(51, last.Add(-2*time.Hour), 52),
+			page(52, now.AddDate(0, 0, -90), 0),
+		)
+		_, completed, err := listGitHubVelocityPRs(t.Context(), client, repo, from, claimed, later, "")
+		require.NoError(t, err)
+		require.Zero(t, completed.nextPage)
+		require.Len(t, httpCtx.Requests, 4)
+		require.Equal(t, "50", httpCtx.Requests[2].URL.Query().Get("page"))
+		require.EqualValues(t, 100, completed.rows[0].Number)
+		require.EqualValues(t, 51, completed.rows[len(completed.rows)-1].Number)
+	})
+}
+
 func TestGitHubVelocityContinuationSharesPageLimit(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	repo := "acme/app"
@@ -240,7 +309,8 @@ func TestGitHubVelocityInitialSyncOnlyReadsNewRepositories(t *testing.T) {
 	sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
 	require.NoError(t, err)
 	require.NotNil(t, sync)
-	require.NoError(t, sync.StorePullRequests(db, nil, now, 51))
+	sync.PRHost = "github.com"
+	require.NoError(t, sync.StorePullRequests(db, nil, now, 51, nil))
 	require.NoError(t, sync.RecordSuccess(db, repo, now, now.AddDate(0, 0, -60)))
 	worker.now = func() time.Time { return now.Add(time.Hour) }
 	requested, err = worker.syncFactory(t.Context(), factory.ID, true)

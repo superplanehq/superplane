@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
@@ -13,13 +14,22 @@ import (
 	"gorm.io/gorm"
 )
 
+func connectVelocityRepository(t *testing.T, db *gorm.DB, workspace *Factory, host string) *Integration {
+	t.Helper()
+	integration := NewIntegration(uuid.New(), workspace.OrganizationID, ProviderGitHub, host, map[string]any{"host": host})
+	integration.State = IntegrationStateReady
+	integration.Properties = datatypes.NewJSONSlice([]core.IntegrationPropertyDefinition{{Name: "authMethod", Value: "pat"}})
+	require.NoError(t, db.Create(integration).Error)
+	id, repo := integration.ID.String(), "Example/Repo"
+	require.NoError(t, workspace.UpdateOnboarding(db, FactoryOnboardingPatch{VCSIntegrationID: &id, AppRepository: &repo}))
+	return integration
+}
+
 func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	_, user, workspace := setupFactoryWithUser(t, "velocity-pr")
-	workspace.OnboardingConfig = datatypes.NewJSONType(FactoryOnboardingConfig{
-		VCSIntegrationID: uuid.NewString(), AppRepository: "Example/Repo",
-	})
+	connection := connectVelocityRepository(t, db, workspace, "github.com")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	start := now.AddDate(0, 0, -10)
 	read := func() *FactoryMetricPRActivity {
@@ -41,10 +51,11 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	store := func(sync *FactoryVelocitySync, rows []FactoryVelocityPR, page int) {
 		t.Helper()
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-			if err := sync.LockClaim(tx); err != nil {
+			if err := sync.LockClaim(tx, connection.ID); err != nil {
 				return err
 			}
-			if err := sync.StorePullRequests(tx, rows, now, page); err != nil {
+			sync.PRHost = "github.com"
+			if err := sync.StorePullRequests(tx, rows, now, page, nil); err != nil {
 				return err
 			}
 			return sync.RecordSuccess(tx, repo, now, start)
@@ -52,6 +63,7 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	}
 	pr := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: 7, OpenedAt: start, UpdatedAt: now, CreatedByApp: true}
 	old := pr
+	old.CreatedByApp = false // GitHub attributes a token-authenticated PR to the token owner.
 	old.Number, old.OpenedAt, old.MergedAt = 8, now.AddDate(0, 0, -181), &now
 	expired := old
 	expired.Number, expired.MergedAt = 9, nil
@@ -91,6 +103,56 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	}
 	require.NoError(t, ReconcileFactoryVelocityRepositories(db, workspace.ID, nil))
 	require.Empty(t, read().PRs)
+}
+
+func TestFactoryVelocityPRConnectionChanges(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	_, user, workspace := setupFactoryWithUser(t, "velocity-connection")
+	integration := connectVelocityRepository(t, db, workspace, "github.com")
+	task, err := workspace.CreateWorkOrder(db, "Deploy", "", &user, nil, nil)
+	require.NoError(t, err)
+	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/7"})
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const repo = "example/repo"
+	store := func(host string, number int64) {
+		t.Helper()
+		sync, err := ClaimFactoryVelocitySync(db, workspace.ID, now.Add(time.Hour), repo)
+		require.NoError(t, err)
+		require.NotNil(t, sync)
+		row := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: number, OpenedAt: now, UpdatedAt: now}
+		sync.PRHost = host
+		require.NoError(t, sync.StorePullRequests(db, []FactoryVelocityPR{row}, now, 0, nil))
+		require.NoError(t, sync.RecordSuccess(db, repo, now, now.AddDate(0, 0, -60)))
+	}
+	read := func() *FactoryMetricVelocityData {
+		t.Helper()
+		data, err := workspace.LoadMetricVelocity(db, now.Add(-time.Hour), now.Add(time.Hour), false)
+		require.NoError(t, err)
+		return data
+	}
+	store("github.com", 8)
+	require.NoError(t, db.Model(integration).Update("state", IntegrationStateError).Error)
+	t.Run("disconnected", func(t *testing.T) {
+		data := read()
+		require.Nil(t, data.PRActivity)
+		require.Len(t, data.PullRequests, 1)
+	})
+	connectVelocityRepository(t, db, workspace, "acme.ghe.com")
+	t.Run("new connection starts without the previous sync", func(t *testing.T) {
+		activity := read().PRActivity
+		require.NotNil(t, activity)
+		require.True(t, activity.Pending)
+		require.Empty(t, activity.PRs)
+	})
+	store("acme.ghe.com", 7)
+	t.Run("same number on a different host has no task", func(t *testing.T) {
+		activity := read().PRActivity
+		require.NotNil(t, activity)
+		require.Len(t, activity.PRs, 1)
+		require.Nil(t, activity.PRs[0].TaskID)
+	})
 }
 
 func TestFactoryLoadMetricVelocity(t *testing.T) {
@@ -175,6 +237,7 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	_, user, f := setupFactoryWithUser(t, "velocity-reclosure")
+	connectVelocityRepository(t, db, f, "github.com")
 	task, err := f.CreateWorkOrder(db, "Update docs", "", &user, nil, nil)
 	require.NoError(t, err)
 	pr, err := task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/7"})
@@ -194,6 +257,12 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 		Order("created_at, id").Find(&updates).Error)
 	require.Len(t, updates, 4)
 	second := linkedAt.Add(2 * time.Hour).Truncate(time.Microsecond)
+	sync, err := ClaimFactoryVelocitySync(db, f.ID, time.Now(), "example/repo")
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	snapshot := FactoryVelocityPR{FactoryID: f.ID, Repository: "example/repo", Number: 7, OpenedAt: linkedAt, UpdatedAt: second, ClosedAt: &second}
+	sync.PRHost = "github.com"
+	require.NoError(t, sync.StorePullRequests(db, []FactoryVelocityPR{snapshot}, second, 0, nil))
 	for i, at := range []time.Time{linkedAt.Add(time.Second), first.Add(time.Second), second, second.Add(time.Minute)} {
 		require.NoError(t, db.Model(&updates[i]).UpdateColumn("created_at", at).Error)
 	}
@@ -212,6 +281,10 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, data.PullRequests, 1)
 		require.Equal(t, tc.closed, data.PullRequests[0].ClosedAtEnd, "cutoff %s", tc.until)
+		require.NotNil(t, data.PRActivity)
+		require.Len(t, data.PRActivity.PRs, 1)
+		at := data.PRActivity.PRs[0].ClosedAt
+		require.Equal(t, tc.closed, at != nil && at.Before(tc.until), "GitHub cutoff %s", tc.until)
 	}
 	for _, closure := range []time.Time{first, second} {
 		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false)

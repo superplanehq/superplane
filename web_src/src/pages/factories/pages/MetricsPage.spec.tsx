@@ -1,6 +1,6 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { MemoryRouter } from "react-router";
 import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
@@ -115,6 +115,50 @@ describe("Workspace Metrics", () => {
       client.interceptors.response.eject(syncHistory);
     }
   }, 15_000);
+
+  it("refreshes partial GitHub history without requesting another sync", async () => {
+    const opened = new Date().toISOString().slice(0, 10);
+    const merged = { opened, merged: opened };
+    const days = [{ date: opened }];
+    const prActivity = { githubAvailable: true, githubBackfilling: true, githubIncomplete: true, github: [merged] };
+    const path = `/api/v1/factories/${PRIMARY_FACTORY_ID}`;
+    let syncs = 0;
+    let finished = false;
+    const syncHistory = (response: Response, request: Request) => {
+      const { pathname } = new URL(request.url);
+      if (request.method === "POST" && pathname === `${path}/velocity/sync`) syncs++;
+      if (!finished || pathname !== `${path}/metrics/velocity`) return response;
+      return Response.json({ current: { days, prActivity: { githubAvailable: true, github: [merged, merged] } } });
+    };
+    const intervals = spyOn(globalThis, "setInterval");
+    client.interceptors.response.use(syncHistory);
+    try {
+      render(
+        <FactoriesHarness
+          mode="app"
+          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
+          experimentalFeatures={["factory_metrics"]}
+          factoriesFixture={{
+            ...defaultFactoriesFixture,
+            metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current: { days, prActivity } } },
+          }}
+        />,
+      );
+      expect(await screen.findByRole("row", { name: "Merged 0 1" })).toBeVisible();
+      finished = true;
+      await act(async () => {
+        for (const [poll, interval] of [...intervals.mock.calls]) {
+          if (interval === 60_000 && typeof poll === "function") poll();
+        }
+      });
+      expect(await screen.findByRole("row", { name: "Merged 0 2" })).toBeVisible();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(syncs).toBe(0);
+    } finally {
+      intervals.mockRestore();
+      client.interceptors.response.eject(syncHistory);
+    }
+  });
 
   it("keeps the date and task filters across Spend, Health and Velocity", async () => {
     const user = userEvent.setup();

@@ -1204,7 +1204,9 @@ CREATE TABLE public.factory_velocity_syncs (
     sync_state integer DEFAULT 0 NOT NULL,
     scope_repository text DEFAULT ''::text NOT NULL,
     pr_synced_at timestamp with time zone,
-    pr_next_page integer DEFAULT 0 NOT NULL
+    pr_next_page integer DEFAULT 0 NOT NULL,
+    pr_host text,
+    pr_resume_from timestamp with time zone
 );
 
 
@@ -4853,6 +4855,20 @@ CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assign
 
 
 --
+-- Name: factory_velocity_prs_by_merged_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_velocity_prs_by_merged_at ON public.factory_velocity_pull_requests USING btree (factory_id, repository, merged_at) WHERE (merged_at IS NOT NULL);
+
+
+--
+-- Name: factory_velocity_prs_by_opened_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_velocity_prs_by_opened_at ON public.factory_velocity_pull_requests USING btree (factory_id, repository, opened_at);
+
+
+--
 -- Name: factory_work_order_labels_label_id_work_order_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8481,7 +8497,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261229105807	f
+20261229122931	f
 \.
 
 

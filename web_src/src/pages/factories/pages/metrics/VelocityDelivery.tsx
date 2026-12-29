@@ -260,7 +260,29 @@ function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal
   return "No PR activity to show for this period.";
 }
 
+function shouldShowTrackedPRs({ prActivity, workspace, imported }: DeliveryProps["current"]) {
+  if (!prActivity?.githubIncomplete || allSources.some((source) => prActivity[source]?.length)) return false;
+  return [workspace, imported].some((group) => group?.status?.open || group?.status?.merged || group?.status?.closed);
+}
+
 export function VelocityDelivery({ current }: DeliveryProps) {
+  const trackedOnly = shouldShowTrackedPRs(current);
+  const report = trackedOnly ? { ...current, prActivity: undefined } : current;
+  return (
+    <>
+      {current.prActivity?.githubIncomplete && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {trackedOnly
+            ? "GitHub history is incomplete. Only PRs linked to tasks appear here."
+            : "SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete."}
+        </p>
+      )}
+      <DeliveryPanels key={report.prActivity ? "pr-activity" : "legacy"} current={report} />
+    </>
+  );
+}
+
+function DeliveryPanels({ current }: DeliveryProps) {
   const legacy = !current.prActivity;
   const preference = usePRSources(legacy);
   const available = current.prActivity?.githubAvailable ? allSources : linkedSources;
@@ -272,33 +294,26 @@ export function VelocityDelivery({ current }: DeliveryProps) {
   const end = current.days?.at(-1)?.date;
 
   return (
-    <>
-      {current.prActivity?.githubIncomplete && (
-        <p role="status" className="text-sm text-muted-foreground">
-          SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete.
-        </p>
+    <div
+      className={cn(
+        "grid gap-4",
+        included.length > 0 &&
+          (included.length === 3
+            ? "lg:grid-cols-[minmax(0,2fr)_minmax(410px,1fr)]"
+            : "lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)]"),
       )}
-      <div
-        className={cn(
-          "grid gap-4",
-          included.length > 0 &&
-            (included.length === 3
-              ? "lg:grid-cols-[minmax(0,2fr)_minmax(410px,1fr)]"
-              : "lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)]"),
+    >
+      <section className={panel} aria-label={legacy ? "PRs by status" : "PR activity"}>
+        <ActivityHeader {...preference} available={available} activity={current.prActivity} />
+        {hasActivity ? (
+          <VelocityActivityChart points={days} selected={selected} legacyTotal={legacyTotal} />
+        ) : (
+          <p className="mt-4 grid h-[220px] place-items-center text-sm text-muted-foreground">
+            {emptyChartMessage(selected, waiting, bySource.github?.total)}
+          </p>
         )}
-      >
-        <section className={panel} aria-label={legacy ? "PRs by status" : "PR activity"}>
-          <ActivityHeader {...preference} available={available} activity={current.prActivity} />
-          {hasActivity ? (
-            <VelocityActivityChart points={days} selected={selected} legacyTotal={legacyTotal} />
-          ) : (
-            <p className="mt-4 grid h-[220px] place-items-center text-sm text-muted-foreground">
-              {emptyChartMessage(selected, waiting, bySource.github?.total)}
-            </p>
-          )}
-        </section>
-        {included.length > 0 && <PullRequestDelivery end={end} groups={bySource} included={included} legacy={legacy} />}
-      </div>
-    </>
+      </section>
+      {included.length > 0 && <PullRequestDelivery end={end} groups={bySource} included={included} legacy={legacy} />}
+    </div>
   );
 }

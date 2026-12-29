@@ -68,7 +68,7 @@ func velocityPrimaryRepository(factory *models.Factory) string {
 	if config.EffectiveVCSProvider() != models.ProviderGitHub {
 		return ""
 	}
-	return models.CanonicalContextRepo(config.AppRepository)
+	return config.VCSIntegrationID + "/" + models.CanonicalContextRepo(config.AppRepository)
 }
 
 func velocityContextRepository(factory *models.Factory, resource *models.FactoryAgentResource) string {
@@ -81,7 +81,7 @@ func velocityContextRepository(factory *models.Factory, resource *models.Factory
 	}
 	primary := velocityPrimaryRepository(factory)
 	repository := models.CanonicalContextRepo(config.Repository)
-	if primary == "" || primary == repository {
+	if primary == "" || models.CanonicalContextRepo(factory.OnboardingConfigValue().AppRepository) == repository {
 		return ""
 	}
 	return repository

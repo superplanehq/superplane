@@ -39,6 +39,7 @@ type FactoryMetricVelocityEvent struct {
 }
 
 type FactoryMetricVelocityPR struct {
+	ID       uuid.UUID
 	TaskID   uuid.UUID
 	Imported bool
 	// CreatedAt is when the workspace linked the PR.
@@ -63,7 +64,7 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 	if err := tx.Raw(metricVelocityPullRequestsSQL, args).Scan(&data.PullRequests).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity pull requests: %w", err)
 	}
-	activity, err := f.metricPRActivity(tx, from, until)
+	activity, err := f.metricPRActivity(tx, from, until, data.PullRequests)
 	if err != nil {
 		return nil, fmt.Errorf("read repository pull requests: %w", err)
 	}
@@ -162,7 +163,7 @@ LEFT JOIN LATERAL (
 // closures come from state changes, not edits to an already closed PR.
 // A closure still applies at the cutoff only if no state change followed it.
 const metricVelocityPullRequestsSQL = `
-SELECT p.work_order_id AS task_id, p.created_at,
+SELECT p.id, p.work_order_id AS task_id, p.created_at,
 	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(COALESCE(link.url, p.url)), false) AS imported,
 	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
 	(p.merged_at IS NULL OR p.merged_at >= @end) AND closures.still_closed AS closed_at_end,

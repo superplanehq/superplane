@@ -13,9 +13,10 @@ import (
 )
 
 type githubPRSnapshot struct {
-	rows     []models.FactoryVelocityPR
-	syncedAt time.Time
-	nextPage int
+	rows       []models.FactoryVelocityPR
+	syncedAt   time.Time
+	nextPage   int
+	resumeFrom *time.Time
 }
 
 type githubPullPages struct {
@@ -39,6 +40,25 @@ func (pages githubPullPages) coverage(from time.Time) velocityReadCoverage {
 	return coverage
 }
 
+// Keep the original cutoff across batches. PRSyncedAt advances each time
+// the worker reads the newest pages, even while older updates are pending.
+func githubPRUpdateStart(sync *models.FactoryVelocitySync, historyStart time.Time) time.Time {
+	if sync.PRNextPage > 0 {
+		if sync.PRResumeFrom != nil && sync.PRResumeFrom.After(historyStart) {
+			return *sync.PRResumeFrom
+		}
+		return historyStart
+	}
+	if sync.PRSyncedAt == nil {
+		return historyStart
+	}
+	from := sync.PRSyncedAt.Add(-time.Hour)
+	if from.Before(historyStart) {
+		return historyStart
+	}
+	return from
+}
+
 // Both reports share one page budget. Fetch the latest 60 days first. On
 // later syncs, refresh recent changes before resuming older history.
 func listGitHubVelocityPRs(
@@ -56,12 +76,10 @@ func listGitHubVelocityPRs(
 	}
 
 	start := models.FactoryVelocityPRHistoryStart(now)
-	from := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -velocitySyncBackfillDays)
-	if sync.PRSyncedAt != nil {
-		from = sync.PRSyncedAt.Add(-time.Hour)
-		if from.Before(start) || sync.PRNextPage > 0 {
-			from = start
-		}
+	updateFrom := githubPRUpdateStart(sync, start)
+	from := updateFrom
+	if sync.PRSyncedAt == nil {
+		from = now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -velocitySyncBackfillDays)
 	}
 	if mergeFrom.Before(from) {
 		from = mergeFrom
@@ -75,14 +93,11 @@ func listGitHubVelocityPRs(
 		return githubPullPages{}, nil, err
 	}
 	snapshot := &githubPRSnapshot{rows: rows, syncedAt: now}
-	if pages.nextPage != 0 {
-		last := pages.oldestUpdate
-		// A regular refresh stops at the recent window. Only keep a cursor
-		// when history is still incomplete or the refresh hit its budget.
-		backfilling := sync.PRSyncedAt == nil || sync.PRNextPage > 0
-		if !last.Before(from) || (backfilling && !last.Before(start)) {
-			snapshot.nextPage = pages.nextPage
-		}
+	// The merge report can still need older rows after all PR updates
+	// have arrived. Only missing PR updates need a continuation.
+	if pages.nextPage != 0 && !pages.oldestUpdate.Before(updateFrom) {
+		snapshot.nextPage = pages.nextPage
+		snapshot.resumeFrom = &updateFrom
 	}
 	return pages, snapshot, nil
 }

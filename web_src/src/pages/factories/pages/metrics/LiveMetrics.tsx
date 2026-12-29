@@ -29,6 +29,8 @@ import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./use
 const maxDays = 90;
 const syncPollInterval = 2_000;
 const maxSyncPolls = 60;
+const backfillPollInterval = 60_000;
+const maxHistoryPolls = 120;
 type MetricsReport =
   | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
   | ({ view: "velocity" } & FactoriesDescribeFactoryMetricVelocityResponse)
@@ -100,8 +102,12 @@ function useWorkspaceMetrics() {
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
     refetchInterval: ({ state }) => {
-      if (state.status === "error" || state.dataUpdateCount > maxSyncPolls) return false;
-      return needsInitialSync(state.data) ? syncPollInterval : false;
+      if (state.status === "error" || state.data?.view !== "velocity" || state.dataUpdateCount > maxHistoryPolls) {
+        return false;
+      }
+      if (needsInitialSync(state.data) && state.dataUpdateCount <= maxSyncPolls) return syncPollInterval;
+      // The worker reads older history in batches. A report refresh does not start a new sync.
+      return state.data.current?.prActivity?.githubBackfilling ? backfillPollInterval : false;
     },
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });

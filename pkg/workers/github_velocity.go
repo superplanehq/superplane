@@ -44,8 +44,15 @@ func (g *githubVelocity) ListMergedPullRequests(
 	}
 	var sync *models.FactoryVelocitySync
 	var appSlug string
-	if enabled {
+	if enabled && g.sync != nil {
 		sync = g.sync
+		// A new host can use the same owner, repository and PR numbers.
+		// Discard the old cursor before the first read on that host.
+		host := client.Host().WebHostname()
+		if sync.PRHost != host {
+			sync.PRHost = host
+			sync.PRSyncedAt, sync.PRNextPage, sync.PRResumeFrom = nil, 0, nil
+		}
 		appSlug = velocityAppSlug(ctx, g.integration)
 	}
 	agentCommits, err := listAgentCommits(ctx, client, repository, from, to)

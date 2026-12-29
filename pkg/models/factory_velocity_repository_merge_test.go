@@ -120,13 +120,16 @@ func Test__ListFactoryPullRequestNumbers__IgnoresStateAndRepositoryCase(t *testi
 	})
 	require.NoError(t, err)
 
-	numbers, err := models.ListFactoryPullRequestNumbers(db, factory.ID, "Example/Repo")
+	numbers, err := models.ListFactoryPullRequestNumbers(db, factory.ID, "Example/Repo", models.ProviderGitHub, "github.com")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{4, 5}, numbers,
 		"an open pull request is still SuperPlane's, so its merge must not count as people output")
+	numbers, err = models.ListFactoryPullRequestNumbers(db, factory.ID, "Example/Repo", models.ProviderGitHub, "acme.ghe.com")
+	require.NoError(t, err)
+	assert.Empty(t, numbers)
 }
 
-func Test__ListFactoryVelocityRepositoryMerges__ScopesToFactory(t *testing.T) {
+func Test__ListFactoryVelocityRepositoryMerges__ExcludesOnlyThePRLinkedAfterSync(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 
@@ -151,6 +154,52 @@ func Test__ListFactoryVelocityRepositoryMerges__ScopesToFactory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
 	assert.Equal(t, "octocat", stored[0].AuthorLogin)
+
+	otherRepo := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, "example/other", 1, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
+	otherPR := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, mine.Repository, 2, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
+	bitbucket := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, mine.Repository, 1, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
+	bitbucket.Provider = models.ProviderBitbucket
+	require.NoError(t, db.Create(&[]models.FactoryVelocityRepositoryMerge{otherRepo, otherPR, bitbucket}).Error)
+
+	// A task can start tracking an older merge outside the next sync window.
+	order, err := first.CreateWorkOrder(db, "order", "", nil, nil, nil)
+	require.NoError(t, err)
+	_, err = order.CreatePullRequest(db, models.FactoryPullRequestParams{
+		URL:      "https://github.com/Example/Repo/pull/1",
+		State:    models.FactoryPullRequestStateMerged,
+		MergedAt: &mine.MergedAt,
+	})
+	require.NoError(t, err)
+	checkRemaining := func() {
+		t.Helper()
+		rows, err := models.ListFactoryVelocityRepositoryMerges(db, first.ID, from, to)
+		require.NoError(t, err)
+		var ids []uuid.UUID
+		for _, merge := range rows {
+			ids = append(ids, merge.ID)
+		}
+		assert.ElementsMatch(t, []uuid.UUID{otherRepo.ID, otherPR.ID, bitbucket.ID}, ids)
+	}
+	checkRemaining()
+	stored, err = models.ListFactoryVelocityRepositoryMerges(db, second.ID, from, to)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	assert.Equal(t, theirs.ID, stored[0].ID)
+
+	// A task from a different GitHub host must not hide the current host's PR.
+	sync, err := models.ClaimFactoryVelocitySync(db, first.ID, now, mine.Repository)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	require.NoError(t, db.Model(sync).UpdateColumn("pr_host", "github.com").Error)
+	_, err = order.CreatePullRequest(db, models.FactoryPullRequestParams{
+		URL:        "https://enterprise.example.com/example/repo/pull/2",
+		Repository: otherPR.Repository,
+		Number:     otherPR.Number,
+		State:      models.FactoryPullRequestStateMerged,
+		MergedAt:   &otherPR.MergedAt,
+	})
+	require.NoError(t, err)
+	checkRemaining()
 }
 
 func Test__DeleteFactoryVelocityRepositoryMerges(t *testing.T) {
@@ -343,7 +392,7 @@ func Test__ListFactoryVelocitySyncTargets__RefreshesCompletedGitHubSnapshotsEver
 		sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
 		require.NoError(t, err)
 		require.NotNil(t, sync)
-		require.NoError(t, sync.StorePullRequests(db, nil, now, nextPage))
+		require.NoError(t, sync.StorePullRequests(db, nil, now, nextPage, nil))
 		require.NoError(t, sync.RecordSuccess(db, repo, now, now.AddDate(0, 0, -60)))
 		return factory.ID
 	}

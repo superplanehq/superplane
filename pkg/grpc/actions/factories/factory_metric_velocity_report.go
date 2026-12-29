@@ -114,10 +114,11 @@ func (scope velocityScope) prActivity(window velocityWindow, selected func(uuid.
 	stale := !data.SyncedThrough.IsZero() && data.SyncedThrough.Before(window.end.Add(-staleAfter))
 	includeUnlinked := len(scope.req.Labels) == 0 && len(scope.req.OwnerIds) == 0 && len(scope.req.AutomationIds) == 0
 	result := &pb.FactoryMetricPRActivity{
-		Repositories:     data.Repositories,
-		GithubAvailable:  includeUnlinked,
-		GithubPending:    data.Pending,
-		GithubIncomplete: data.Incomplete || rollingStart.Before(data.HistoryStart) || stale,
+		Repositories:      data.Repositories,
+		GithubAvailable:   includeUnlinked,
+		GithubPending:     data.Pending,
+		GithubBackfilling: data.Backfilling,
+		GithubIncomplete:  data.Incomplete || rollingStart.Before(data.HistoryStart) || stale,
 	}
 	for _, pr := range data.PRs {
 		row := repositoryPRAt(pr, rollingStart, window)

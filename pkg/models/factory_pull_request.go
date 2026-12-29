@@ -904,16 +904,19 @@ func ListFactoryPullRequests(tx *gorm.DB, factoryID uuid.UUID, filter FactoryPul
 // it stores. State is deliberately not filtered: a pull request whose merge
 // webhook has not arrived yet is still SuperPlane's, and must not be counted as
 // people output in the meantime.
-func ListFactoryPullRequestNumbers(tx *gorm.DB, factoryID uuid.UUID, repository string) ([]int64, error) {
+func ListFactoryPullRequestNumbers(tx *gorm.DB, factoryID uuid.UUID, repository, provider, host string) ([]int64, error) {
 	repository = strings.ToLower(strings.TrimSpace(repository))
 	if repository == "" {
 		return nil, nil
 	}
 
 	var numbers []int64
-	err := tx.Model(&FactoryPullRequest{}).
-		Where("factory_id = ? AND LOWER(repository) = ?", factoryID, repository).
-		Pluck("number", &numbers).Error
+	query := tx.Table("factory_pull_requests AS p").
+		Where("p.factory_id = ? AND p.provider = ? AND LOWER(p.repository) = ?", factoryID, provider, repository)
+	if provider == ProviderGitHub && host != "" {
+		query = query.Where(velocityPRLinkHostSQL+" = ?", host)
+	}
+	err := query.Pluck("p.number", &numbers).Error
 	if err != nil {
 		return nil, err
 	}

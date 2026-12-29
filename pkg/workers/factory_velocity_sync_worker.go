@@ -422,15 +422,15 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 	)
 
 	err := database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := sync.LockClaim(tx); err != nil {
+		if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
 			return err
 		}
 		if prs := coverage.githubPRs; prs != nil {
-			if err := sync.StorePullRequests(tx, prs.rows, prs.syncedAt, prs.nextPage); err != nil {
+			if err := sync.StorePullRequests(tx, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom); err != nil {
 				return err
 			}
 		}
-		superplane, err := models.ListFactoryPullRequestNumbers(tx, target.FactoryID, target.Repository)
+		superplane, err := models.ListFactoryPullRequestNumbers(tx, target.FactoryID, target.Repository, effectiveVelocityProvider(target), sync.PRHost)
 		if err != nil {
 			return err
 		}
@@ -524,9 +524,7 @@ func effectiveVelocityProvider(target models.FactoryVelocitySyncTarget) string {
 	return provider
 }
 
-// repositoryMergeRows keeps the merges SuperPlane did not open. Subtracting here
-// rather than at read time keeps factory_velocity_repository_merges disjoint
-// from factory_pull_requests, so the report never has to reconcile the two.
+// Exclude known task PRs here. The report also checks for links added after the sync.
 func repositoryMergeRows(
 	target models.FactoryVelocitySyncTarget,
 	merged []repositoryMerge,
