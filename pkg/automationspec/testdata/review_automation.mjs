@@ -50,6 +50,8 @@ let downloads = 0;
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (args.includes("--is-ancestor") && pr.base.sha === base)
+      throw Object.assign(new Error("Not in base"), { status: 1 });
     if (args.includes("merge-base")) return pr.base.sha;
     if (mode === "shallow" && args.includes("cat-file")) throw new Error("missing commit");
     if (mode === "shallow" && args.includes("fetch") && args.at(-1) === head) mode = undefined;
@@ -289,6 +291,10 @@ const callsBeforeRetry = invocations;
 const repeat = await review();
 assert.equal(invocations, callsBeforeRetry + 1);
 assert.equal(repeat.p0 + repeat.p1, 2);
+findings = [{ ...issues[2], severity: "critical" }];
+const upgraded = await review();
+assert.equal(upgraded.p0, 2, "A retry can change priority without opening a duplicate thread.");
+assert.equal(upgraded.p1, 0);
 assert.equal(reviews.length, 1);
 // A saved thread from before badges uses a different finding ID.
 const oldRoot = threads[0].comments.nodes[0];
@@ -328,6 +334,11 @@ assert.equal(reviews.length, 1);
 
 pr.head.sha = "c".repeat(40);
 findings = [];
+mode = "moved";
+summary = "R1|OPEN";
+assert.equal((await review()).p0, 1, "An open defect must survive a file move even if collection misses it.");
+assert.equal(reviews.length, 1);
+mode = undefined;
 summary = "R1|FIXED|L1|Restores the guard.";
 patch = "";
 await assert.rejects(review(), /could not verify/);
