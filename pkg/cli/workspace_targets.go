@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/commands/organizations"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
@@ -26,17 +27,25 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 		items, err := listAccountWorkspaces(*ctx, target.credential, true)
 		return items, true, err
 	}
-	items, _, err := fetchWorkspaces(*ctx, organizations.ListItem{})
-	if err != nil || len(items) == 0 || items[0].OrganizationID != "" {
-		return items, false, err
+	response, _, err := ctx.API.FactoryAPI.FactoriesListFactories(ctx.Context).Execute()
+	if err != nil {
+		return nil, false, err
 	}
-	// Older installations omit organization metadata from the workspace response.
-	org := target.workspaceOrganization(*ctx)
-	for i := range items {
-		items[i].OrganizationID = org.ID
-		items[i].Organization = firstTarget(org.Slug, org.ID)
+	org := organizations.ListItem{ID: response.GetOrganizationId(), Slug: response.GetOrganizationSlug()}
+	if target.organizationLookupError != nil {
+		// A token can only list its own organization's workspaces.
+		if org.ID == "" {
+			return nil, false, target.organizationLookupError
+		}
+		if !strings.EqualFold(org.ID, target.organizationRef) && !strings.EqualFold(org.Slug, target.organizationRef) {
+			return nil, false, fmt.Errorf("the API token does not belong to organization %q", target.organizationRef)
+		}
 	}
-	return items, false, nil
+	if org.ID == "" && len(response.GetFactories()) > 0 {
+		// Older installations omit organization metadata from the workspace response.
+		org = target.workspaceOrganization(*ctx)
+	}
+	return workspaceListRows(response, org), false, nil
 }
 
 func (target commandTarget) workspaceOrganization(ctx core.CommandContext) organizations.ListItem {
@@ -129,11 +138,15 @@ func fetchWorkspaces(ctx core.CommandContext, org organizations.ListItem) ([]wor
 	if response.GetOrganizationId() != "" {
 		org.ID, org.Slug = response.GetOrganizationId(), response.GetOrganizationSlug()
 	}
+	return workspaceListRows(response, org), httpResponse, nil
+}
+
+func workspaceListRows(response *openapi_client.FactoriesListFactoriesResponse, org organizations.ListItem) []workspaces.ListedWorkspace {
 	items := make([]workspaces.ListedWorkspace, 0, len(response.GetFactories()))
 	for _, workspace := range response.GetFactories() {
 		items = append(items, workspaces.ListedWorkspace{FactoriesFactory: workspace, Organization: firstTarget(org.Slug, org.ID), OrganizationID: org.ID})
 	}
-	return items, httpResponse, nil
+	return items
 }
 
 func (target *commandTarget) inferWorkspace(ctx core.CommandContext) error {
