@@ -484,8 +484,10 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 		providerByApp[app] = provider.id
 		apps = append(apps, app)
 		keys.statuses[provider.id] = sourceDisconnected
-		if checked := setup.ready[provider.id]; checked.key != nil {
-			checkedKeys = append(checkedKeys, checked.key.ID)
+		for id, check := range setup.catalogChecks[provider.id] {
+			if check.key != nil {
+				checkedKeys = append(checkedKeys, id)
+			}
 		}
 	}
 	integrations, err := models.ListIntegrationConnectionVersions(db, c.organization.ID, apps, checkedKeys)
@@ -497,8 +499,10 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 		switch {
 		case key.State == models.IntegrationStateReady:
 			keys.statuses[provider] = sourceConnected
-			if checked, tracked := setup.catalogKeyIDs[provider]; tracked && !checked[key.ID] {
-				if _, ready := setup.ready[provider]; !ready {
+			if checked, tracked := setup.catalogChecks[provider]; tracked {
+				_, existed := checked[key.ID]
+				_, hasVerifiedSource := setup.ready[provider]
+				if !existed && !hasVerifiedSource {
 					keys.newlyReady[provider] = true
 				}
 			}
@@ -524,7 +528,7 @@ func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.U
 	changed := make(map[string]bool)
 	s.view.Ready = slices.DeleteFunc(s.view.Ready, func(option *pb.WorkspaceModelSource) bool {
 		source := s.ready[option.Id]
-		if source.key == nil || readyKeys[source.key.ID].matches(source) {
+		if source.key == nil || readyKeys[source.key.ID].matches(source.key, source.secrets) {
 			return false
 		}
 		delete(s.ready, source.id)
@@ -534,17 +538,28 @@ func (s *workspaceModelSources) discardStaleProviderSources(readyKeys map[uuid.U
 	if len(changed) > 0 {
 		s.finalizeView()
 	}
+	for provider, checks := range s.catalogChecks {
+		if _, stillReady := s.ready[provider]; stillReady || changed[provider] {
+			continue
+		}
+		for id, check := range checks {
+			if version := readyKeys[id]; check.key != nil && version != nil && !version.matches(check.key, check.secrets) {
+				changed[provider] = true
+				break
+			}
+		}
+	}
 	return changed
 }
 
-func (v *providerKeyVersion) matches(source workspaceModelSource) bool {
-	if v == nil || v.appName != source.key.AppName || !reflect.DeepEqual(v.updatedAt, source.key.UpdatedAt) {
+func (v *providerKeyVersion) matches(key *models.Integration, secrets []models.IntegrationSecret) bool {
+	if v == nil || v.appName != key.AppName || !reflect.DeepEqual(v.updatedAt, key.UpdatedAt) {
 		return false
 	}
-	if len(v.secrets) != len(source.secrets) {
+	if len(v.secrets) != len(secrets) {
 		return false
 	}
-	for _, secret := range source.secrets {
+	for _, secret := range secrets {
 		updatedAt, exists := v.secrets[secret.ID]
 		if !exists || !reflect.DeepEqual(updatedAt, secret.UpdatedAt) {
 			return false

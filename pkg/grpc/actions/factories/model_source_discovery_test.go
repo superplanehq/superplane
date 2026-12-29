@@ -250,46 +250,56 @@ func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T
 }
 
 func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyRotates(t *testing.T) {
-	t.Setenv(billing.BillingEnabledEnv, "yes")
-	r := support.Setup(t)
-	ctx := onboardingContext(r)
-	org := r.Organization.ID
-	db := database.DB(ctx)
-	support.SetHostedDefaultModel(t, "")
-	support.AssignOpenSystemTrial(t, org)
-	key := uuid.MustParse(createReadyOnboardingIntegration(t, org, "openai"))
-	integration, err := models.FindIntegrationInTransaction(db, org, key)
-	require.NoError(t, err)
-	secrets := contexts.NewIntegrationSecretStorage(db, r.Encryptor, integration)
-	const secretName, oldKey, newKey = "apiKey", "original-test-key", "rotated-test-key"
-	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: secretName, Value: oldKey}))
-	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
-		ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
-			value, err := ctx.Integration.Secrets().Get(secretName)
-			if err != nil {
-				return nil, err
-			}
-			if value == oldKey {
-				// Change the secret in place after the catalog reads it.
-				err = secrets.Update(secretName, newKey)
-			}
-			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, err
-		},
-	})
+	for _, tc := range []struct {
+		name         string
+		rejectOldKey bool
+	}{{name: "usable key"}, {name: "rejected key", rejectOldKey: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(billing.BillingEnabledEnv, "yes")
+			r := support.Setup(t)
+			ctx := onboardingContext(r)
+			org := r.Organization.ID
+			db := database.DB(ctx)
+			support.SetHostedDefaultModel(t, "")
+			support.AssignOpenSystemTrial(t, org)
+			key := uuid.MustParse(createReadyOnboardingIntegration(t, org, "openai"))
+			integration, err := models.FindIntegrationInTransaction(db, org, key)
+			require.NoError(t, err)
+			secrets := contexts.NewIntegrationSecretStorage(db, r.Encryptor, integration)
+			const secretName, oldKey, newKey = "apiKey", "original-test-key", "rotated-test-key"
+			require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: secretName, Value: oldKey}))
+			r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+				ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+					value, err := ctx.Integration.Secrets().Get(secretName)
+					if err != nil {
+						return nil, err
+					}
+					if value == oldKey {
+						// Change the secret in place after the catalog reads it.
+						err = secrets.Update(secretName, newKey)
+						if err == nil && tc.rejectOldKey {
+							return nil, core.NewProviderAPIError(http.StatusUnauthorized, "invalid key", nil)
+						}
+					}
+					return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, err
+				},
+			})
 
-	deps := onboardingDeps(r)
-	response, err := ListModelSources(ctx, deps, org.String())
-	require.NoError(t, err)
-	source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
-	require.Equal(t, sourceConnected, source.GetConnectionStatus())
-	require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
-	require.NotEmpty(t, response.GetDefaultSourceUnavailableReason())
-	require.Empty(t, response.GetDefaultSource())
+			deps := onboardingDeps(r)
+			response, err := ListModelSources(ctx, deps, org.String())
+			require.NoError(t, err)
+			source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
+			require.Equal(t, sourceConnected, source.GetConnectionStatus())
+			require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
+			require.NotEmpty(t, response.GetDefaultSourceUnavailableReason())
+			require.Empty(t, response.GetDefaultSource())
 
-	response, err = ListModelSources(ctx, deps, org.String())
-	require.NoError(t, err)
-	require.Equal(t, creationEligible, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetWorkspaceCreation())
-	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
+			response, err = ListModelSources(ctx, deps, org.String())
+			require.NoError(t, err)
+			require.Equal(t, creationEligible, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetWorkspaceCreation())
+			require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
+		})
+	}
 }
 
 func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
