@@ -112,8 +112,6 @@ export async function decide({ revision, candidates }, policy) {
       .trim(),
     status: fixed ? "fixed" : resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
-  if (!candidates.length && !open.length)
-    return { publish: [], fixed: [], restored: [], active: Object.fromEntries(active), unplaced: [] };
   const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const prompt = [
     isolation,
@@ -132,11 +130,15 @@ export async function decide({ revision, candidates }, policy) {
   ]
     .filter(Boolean)
     .join("\n");
-  const decisions = await classify(revision, prompt, keys);
+  const decisions = keys.size ? await classify(revision, prompt, keys) : new Map();
   const publish = [],
     fixed = [],
     unplaced = [];
   const diff = new Map();
+  function introduced({ file, line }) {
+    if (!diff.has(file)) diff.set(file, additions(revision.base, revision.head, file));
+    return diff.get(file).has(line);
+  }
   for (const candidate of candidates) {
     const { action, fields } = decisions.get(candidate.key);
     if (action === "DROP" && !fields.length) continue;
@@ -158,9 +160,8 @@ export async function decide({ revision, candidates }, policy) {
       throw new Error("RoboRev returned an invalid decision.");
     }
     const { file, line } = candidate;
-    if (!diff.has(file)) diff.set(file, additions(revision.base, revision.head, file));
     const finding = { ...candidate, title, problem };
-    if (!diff.get(file).has(line)) {
+    if (!introduced(candidate)) {
       unplaced.push(finding);
       continue;
     }
@@ -189,9 +190,14 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
-  // A revert can reintroduce a problem whose discussion was left open.
-  const restored = prior.filter((p) => p.fixed && active.has(p.id));
-  return { publish, fixed, restored, active: Object.fromEntries(active), unplaced };
+  // Returning to the original defective commit undoes a verified fix,
+  // unless the new base already contains the line.
+  const updates = prior.filter((p) => {
+    const match = active.get(p.id);
+    if (p.fixed) return match || (p.head === revision.head && introduced(p));
+    return !p.resolved && match && match.priority !== p.priority;
+  });
+  return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
 }
 
 export function publish(revision, plan) {
@@ -199,7 +205,7 @@ export function publish(revision, plan) {
   if (!current(revision)) throw new Error("Review revision changed.");
   const fresh = plan.publish.filter((f) => !latest.some((t) => matches(t, f)));
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
-  for (const item of plan.restored) updateThread(revision, item, false);
+  for (const item of plan.updates) updateThread(revision, item, false, plan.active[item.id]?.priority);
   for (const item of plan.fixed) updateThread(revision, item, true);
   for (const f of unplaced)
     console.log(

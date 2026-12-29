@@ -70,30 +70,35 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.Contains(t, httpCtx.Requests[0].URL.Path, "/pulls/42/reviews/987/comments")
 	})
 
-	t.Run("submitted review with mention in inline comment -> one event", func(t *testing.T) {
-		body := []byte(`{
+	for _, tc := range []struct{ name, filter, body string }{
+		{"inline mention with a filter", "@superplaneagent", "Contact dev@superplaneagent.example"},
+		{"inline mention when any comment starts a run", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{
 			"action":"submitted",
-			"review":{"id":987,"body":"Contact dev@superplaneagent.example","user":{"login":"jules","type":"User"}},
+			"review":{"id":987,"body":%q,"user":{"login":"jules","type":"User"}},
 			"pull_request":{"number":42,"title":"Add widget"},
 			"repository":{"full_name":"testhq/hello"}
-		}`)
-		headers := signedHeaders(body, "test-secret", eventType)
-		events := &contexts.EventContext{}
-		httpCtx := reviewCommentsHTTPContext(
-			`[{"id":1,"body":"optional nit"},{"id":2,"body":"Please @superplaneagent rename this","html_url":"https://github.com/testhq/hello/pull/42#discussion_r2","user":{"login":"jules"}}]`,
-		)
+		}`, tc.body)
+			headers := signedHeaders(body, "test-secret", eventType)
+			events := &contexts.EventContext{}
+			httpCtx := reviewCommentsHTTPContext(
+				`[{"id":1,"body":"optional nit"},{"id":2,"body":"Please @superplaneagent rename this","html_url":"https://github.com/testhq/hello/pull/42#discussion_r2","user":{"login":"jules"}}]`,
+			)
 
-		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
-			"repository":    "hello",
-			"contentFilter": "@superplaneagent",
-		}))
+			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
+				"repository":    "hello",
+				"contentFilter": tc.filter,
+			}))
 
-		assert.Equal(t, http.StatusOK, code)
-		assert.NoError(t, err)
-		require.Equal(t, 1, events.Count())
-		data := events.Payloads[0].Data.(map[string]any)
-		require.Equal(t, data["review_comments"].([]any)[1], data["review_comment"])
-	})
+			assert.Equal(t, http.StatusOK, code)
+			assert.NoError(t, err)
+			require.Equal(t, 1, events.Count())
+			data := events.Payloads[0].Data.(map[string]any)
+			require.Equal(t, data["review_comments"].([]any)[1], data["review_comment"])
+		})
+	}
 
 	t.Run("five inline comments still emit one event", func(t *testing.T) {
 		body := []byte(reviewBody)

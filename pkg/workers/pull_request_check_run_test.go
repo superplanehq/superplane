@@ -201,6 +201,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 		{"review low", "P3: 1", "failure"},
 		{"review invalid low", "incomplete", "failure"},
 		{"review missing", "incomplete", "failure"},
+		{"review missing low", "incomplete", "failure"},
 		{"review base changed", "base changed", "failure"},
 		{"review unplaced", "inline", "failure"},
 		{"review superseded", "head changed", "failure"},
@@ -268,8 +269,8 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
-			case "clean review", "review permission outage", "review low", "review invalid low", "review findings", "review missing", "review superseded", "review base changed", "review unplaced":
-				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "unplaced": 0}
+			case "clean review", "review permission outage", "review low", "review invalid low", "review findings", "review missing", "review missing low", "review superseded", "review base changed", "review unplaced":
+				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unplaced": 0}
 				switch scenario.name {
 				case "review low":
 					outcome["p3"] = 1
@@ -281,6 +282,8 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 					outcome["target"] = "old-tip"
 				case "review unplaced":
 					outcome["unplaced"] = 1
+				case "review missing low":
+					delete(outcome, "p3")
 				case "review missing":
 					delete(outcome, "p0")
 				case "review superseded":
