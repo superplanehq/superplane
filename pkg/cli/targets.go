@@ -104,6 +104,7 @@ type commandTarget struct {
 	workspace            string
 	environment          bool
 	organizationSelected bool
+	organizationResolved bool
 }
 
 func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
@@ -229,6 +230,7 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		if err != nil {
 			return commandTarget{}, err
 		}
+		result.organizationResolved = !strings.EqualFold(credential.OrganizationID, orgRef)
 	}
 	if explicit.org != "" && org != "" && !strings.EqualFold(explicit.org, org) {
 		flagOrg, err := resolveOrganization(ctx.Context, result.selected, org)

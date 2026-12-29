@@ -23,6 +23,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	setupOrganizationCLI(t)
 	t.Chdir(t.TempDir())
 	acme, ops, denied := uuid.New(), uuid.New(), uuid.New()
+	var organizationLookups atomic.Int32
 	var includeDenied atomic.Bool
 	var opsRepositoryHost atomic.Value
 	opsRepositoryHost.Store("acme.ghe.com")
@@ -39,6 +40,7 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 			orgs = append(orgs, cliauth.Organization{ID: ops.String(), Slug: "ops"})
 			_ = json.NewEncoder(w).Encode(orgs)
 		case cliauth.SessionPath:
+			organizationLookups.Add(1)
 			id, slug := acme, "acme"
 			if ref := r.Header.Get(organizationHeader); ref == "ops" || ref == ops.String() {
 				id, slug = ops, "ops"
@@ -115,12 +117,16 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	t.Setenv(envWorkspace, "")
 	_, err = executeOrganizationCLI(t, "workspace", "describe", "--org", "acme", "-W", "ops/DEMO")
 	require.ErrorContains(t, err, "--org conflicts")
-	output, err = executeOrganizationCLI(t, "workspace", "list", "--org", ops.String(), "-o", "yaml")
-	require.NoError(t, err)
-	rows = nil
-	require.NoError(t, yaml.Unmarshal([]byte(output), &rows))
-	require.Len(t, rows, 1)
-	require.Equal(t, "ops", rows[0].Organization)
+	for _, org := range []string{"ops", ops.String()} {
+		organizationLookups.Store(0)
+		output, err = executeOrganizationCLI(t, "workspace", "list", "--org", org, "-o", "yaml")
+		require.NoError(t, err)
+		rows = nil
+		require.NoError(t, yaml.Unmarshal([]byte(output), &rows))
+		require.Len(t, rows, 1)
+		require.Equal(t, "ops", rows[0].Organization)
+		require.Equal(t, int32(1), organizationLookups.Load())
+	}
 	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", denied.String())
 	require.Error(t, err)
 
@@ -165,6 +171,43 @@ func TestWorkspaceListWithoutSavedOrganization(t *testing.T) {
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "remote", "set-url", "origin", "acme/project.git").Run())
 	_, err = executeOrganizationCLI(t, "workspace", "describe")
 	require.ErrorContains(t, err, "workspace is required")
+}
+
+func TestIntegrationResourcesUseSelectedOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	orgID := uuid.New()
+	integrationID := uuid.NewString()
+	integrationPath := "/api/v1/organizations/" + orgID.String() + "/integrations/" + integrationID
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == cliauth.SessionPath {
+			assert.Equal(t, "ops", r.Header.Get(organizationHeader))
+			_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &orgID, OrganizationSlug: "ops", Email: "alice@example.com"})
+			return
+		}
+		if r.Header.Get(organizationHeader) != orgID.String() {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, orgID)
+		case integrationPath:
+			_, _ = fmt.Fprintf(w, `{"integration":{"metadata":{"id":%q}}}`, integrationID)
+		case integrationPath + "/resources":
+			assert.Equal(t, "repository", r.URL.Query().Get("type"))
+			_, _ = fmt.Fprint(w, `{"resources":[{"id":"repo-1","type":"repository"}]}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "alice@example.com"})
+
+	output, err := executeOrganizationCLI(t, "integrations", "list-resources", "--org", "ops", "--id", integrationID, "--type", "repository", "-o", "json")
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"id":"repo-1","type":"repository"}]`, output)
 }
 
 func TestWorkspaceTargetResolvesReassignedOrganizationSlug(t *testing.T) {
@@ -430,9 +473,9 @@ func TestWorkspaceRejectsBlankTargetFlags(t *testing.T) {
 
 func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	setupOrganizationCLI(t)
-	stage, prod := "https://example.test/stage", "https://example.test/prod"
+	stage, prod := "https://example.test/stage/team", "https://example.test/stage%2Fteam"
 	for _, account := range []ConfigContext{
-		{URL: "https://example.test:443/stage", Email: "alice@example.com"},
+		{URL: "https://example.test:443/stage/team", Email: "alice@example.com"},
 		{URL: stage, Email: "bob@example.com"},
 		{URL: prod, Email: "alice@example.com"},
 	} {
@@ -442,7 +485,7 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	}
 	_, err := executeOrganizationCLI(t, "auth", "switch", "--hostname", "example.test", "--user", "alice")
 	require.ErrorContains(t, err, "pass a full installation URL")
-	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "alice")
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage+"/", "--user", "alice")
 	require.NoError(t, err)
 	current, _ := GetCurrentContext()
 	require.Equal(t, prod, current.URL)
@@ -456,9 +499,9 @@ func TestAuthSwitchKeepsActiveAccountsPerInstallation(t *testing.T) {
 	}
 	output, err = executeOrganizationCLI(t, "auth", "status", "-o", "text")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/stage`, output)
-	require.Regexp(t, `(?m)^ +bob@example\.com[^\n]*https://example\.test/stage`, output)
-	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/prod`, output)
+	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/stage/team`, output)
+	require.Regexp(t, `(?m)^ +bob@example\.com[^\n]*https://example\.test/stage/team`, output)
+	require.Regexp(t, `(?m)^ +\* alice@example\.com[^\n]*https://example\.test/stage%2Fteam`, output)
 	t.Setenv(EnvURL, stage)
 	t.Setenv(EnvToken, "environment-test-token")
 	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", stage, "--user", "bob")

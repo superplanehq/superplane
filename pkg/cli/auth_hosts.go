@@ -36,7 +36,6 @@ func hostSelector(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("enter a valid SuperPlane hostname")
 	}
 	u.Host = strings.ToLower(u.Host)
-	u.Path = strings.TrimRight(u.Path, "/")
 	return u, nil
 }
 
@@ -60,7 +59,8 @@ func compatibleHosts(a, b string) bool {
 	if err != nil {
 		return false
 	}
-	if left.Scheme != "" && right.Scheme != "" && (left.Scheme != right.Scheme || left.Path != right.Path) {
+	if left.Scheme != "" && right.Scheme != "" &&
+		(left.Scheme != right.Scheme || strings.TrimRight(left.EscapedPath(), "/") != strings.TrimRight(right.EscapedPath(), "/")) {
 		return false
 	}
 	scheme := firstTarget(left.Scheme, right.Scheme)
@@ -189,8 +189,7 @@ func installationURL(baseURL string) string {
 		return ""
 	}
 	u.Host = hostWithDefaultPortOmitted(u, u.Scheme)
-	u.RawPath = ""
-	return u.String()
+	return normalizeBaseURL(u.String())
 }
 
 func activeAccountKey(baseURL string) string {
