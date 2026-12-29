@@ -388,6 +388,7 @@ type customAutomationSettings struct {
 	RunsOnTask              *bool
 	EnableReviewer          bool
 	reviewInputs            map[string]string
+	previousReviewInputs    []string
 	PublishReviewCheck      bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
@@ -1532,11 +1533,16 @@ func setCustomAutomationReviewer(configuration map[string]any, settings *customA
 		configuration[models.EnableReviewerField] = true
 	}
 	for _, input := range inputs {
+		value, declared := settings.reviewInputs[input.key]
+		managed := declared && settings.EnableReviewer
+		if !managed && !slices.Contains(settings.previousReviewInputs, input.key) {
+			continue
+		}
 		environment = slices.DeleteFunc(environment, func(item any) bool {
 			entry, _ := item.(map[string]any)
 			return entry["name"] == input.name
 		})
-		if value, ok := settings.reviewInputs[input.key]; ok && settings.EnableReviewer {
+		if managed {
 			environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
 		}
 	}

@@ -554,10 +554,34 @@ func TestCustomAutomationReviewerUpdatesCustomStage(t *testing.T) {
 	require.Equal(t, true, retained.Configuration[models.EnableReviewerField])
 	require.Equal(t, edited.Configuration["environment"], retained.Configuration["environment"])
 
+	settings.previousReviewInputs = []string{"minimum_severity"}
+	settings.reviewInputs = map[string]string{}
+	removed := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
+	require.Equal(t, []any{extra}, removed.Configuration["environment"])
+
 	settings.EnableReviewer = false
 	disabled := editCustomStagePRBranchNode(edited, []models.Node{edited}, settings)
 	require.NotContains(t, disabled.Configuration, models.EnableReviewerField)
 	require.Equal(t, []any{extra}, disabled.Configuration["environment"])
+}
+
+func TestCustomAutomationReviewerPreservesCanvasSeverity(t *testing.T) {
+	agent := &intakeAgent{Component: "runnerClaudeCode"}
+	threshold := checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", "low")
+	saved := models.Node{
+		ID:  customAutomationPRUpdatedRunnerID,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: agent.component()}},
+		Configuration: map[string]any{
+			models.EnableReviewerField: true,
+			"environment":              []any{threshold},
+		},
+	}
+	settings := &customAutomationSettings{
+		Agent: agent, EnableReviewer: true,
+		reviewInputs: map[string]string{"review_instructions": "Check for regressions."},
+	}
+	edited := editCustomStagePRBranchNode(saved, []models.Node{saved}, settings)
+	require.Contains(t, edited.Configuration["environment"], threshold)
 }
 
 func TestCustomAutomationImplementReviewerKeepsInputs(t *testing.T) {
