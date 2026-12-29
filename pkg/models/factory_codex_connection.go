@@ -135,9 +135,13 @@ func (c *FactoryCodexConnection) Reserved() bool {
 	return c != nil && c.LoginLease != nil
 }
 
+func (c *FactoryCodexConnection) HasUsableCredentials() bool {
+	return c.Status == CodexConnectionStatusReady && c.RevocationPendingAt == nil && c.CredentialVersion > 0 && len(c.BundleCiphertext) > 0
+}
+
 // AvailableSubscriptionModels returns the native catalog of a ready connection.
 func (c *FactoryCodexConnection) AvailableSubscriptionModels() []string {
-	if c.Status != CodexConnectionStatusReady || c.RevocationPendingAt != nil || c.CredentialVersion < 1 || len(c.BundleCiphertext) == 0 {
+	if !c.HasUsableCredentials() {
 		return nil
 	}
 	models := make([]string, 0, len(c.AvailableModels))
@@ -240,7 +244,7 @@ func (c *FactoryCodexConnection) BeginLogin(tx *gorm.DB, taskID uuid.UUID, now t
 		if err := c.relock(tx); err != nil {
 			return err
 		}
-		if busy, err := c.busyLease(tx); err != nil {
+		if busy, err := c.FindBlockingLease(tx); err != nil {
 			return err
 		} else if busy != nil {
 			return &CodexConnectionBusyError{TaskID: busy.TaskID}
@@ -300,14 +304,14 @@ func (c *FactoryCodexConnection) BeginCatalogRefresh(tx *gorm.DB, taskID uuid.UU
 			return err
 		}
 		if c.Status != CodexConnectionStatusReady || c.CredentialVersion < 1 || len(c.BundleCiphertext) == 0 {
-			if busy, err := c.busyLease(tx); err != nil {
+			if busy, err := c.FindBlockingLease(tx); err != nil {
 				return err
 			} else if busy != nil {
 				return &CodexConnectionBusyError{TaskID: busy.TaskID}
 			}
 			return ErrCodexConnectionNotReady
 		}
-		if busy, err := c.busyLease(tx); err != nil {
+		if busy, err := c.FindBlockingLease(tx); err != nil {
 			return err
 		} else if busy != nil {
 			return &CodexConnectionBusyError{TaskID: busy.TaskID}
