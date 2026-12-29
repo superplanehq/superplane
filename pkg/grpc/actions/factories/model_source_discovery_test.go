@@ -173,11 +173,11 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	for _, tc := range []struct {
-		name, status string
-		alternate    bool
+		name, status, eligibility string
+		alternate                 bool
 	}{
-		{"last key removed", sourceDisconnected, false},
-		{"unchecked key remains", sourceConnected, true},
+		{"last key removed", sourceDisconnected, creationIneligible, false},
+		{"unchecked key remains", sourceConnected, sourceUnknown, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -206,7 +206,7 @@ func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T
 			for _, source := range response.GetSources() {
 				if source.GetId() == modelSourceOpenAI {
 					require.Equal(t, tc.status, source.GetConnectionStatus())
-					require.Equal(t, creationIneligible, source.GetWorkspaceCreation())
+					require.Equal(t, tc.eligibility, source.GetWorkspaceCreation())
 					return
 				}
 			}
@@ -248,7 +248,8 @@ func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyRotates(t *testing.T) 
 	require.NoError(t, err)
 	source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
 	require.Equal(t, sourceConnected, source.GetConnectionStatus())
-	require.Equal(t, creationIneligible, source.GetWorkspaceCreation())
+	require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
+	require.NotEmpty(t, response.GetDefaultSourceUnavailableReason())
 	require.Empty(t, response.GetDefaultSource())
 
 	response, err = ListModelSources(ctx, deps, org.String())
