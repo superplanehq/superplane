@@ -58,8 +58,8 @@ draft status, changes its base branch, or receives commits. Runs for
 one pull request execute in sequence. Other pull requests can run
 concurrently. A retry or reset to a previous commit updates the
 existing check for that commit. During a retry, GitHub can show
-the previous result next to the new review title. Use **View in
-SuperPlane** to check the current run.
+the previous result next to the new review title. Use the GitHub check details
+to inspect the current run.
 
 Open **SuperPlane / Code review** on the assessed commit.
 New or reopened findings give the check a neutral result. The title
@@ -70,7 +70,9 @@ review.
 If the check is missing, inspect the check step for a GitHub App
 permission error.
 
-- Select **View in SuperPlane** to inspect the run.
+- Select **View in SuperPlane** to open the linked task with the
+  review expanded. If the run has no linked task, the run inspector
+  opens instead.
 - Select **Retrigger** and confirm the action to review the latest
   commit on this pull request. This action requires manual start
   access. It does not start reviews for other pull requests on the task.
@@ -95,8 +97,8 @@ run uses the Git diff to locate that line across pushes and rebases.
 The review fails if it cannot load the necessary commit.
 
 New inline findings require an added line. If a verified defect
-has no such line, the check reports an incomplete review. Select
-**View in SuperPlane** to inspect the finding in the run log.
+has no such line, the check reports an incomplete review. Open
+the GitHub check details to inspect the finding in the run log.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for

@@ -65,7 +65,7 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 		if details := reviewDetailsURL(resultURL); details != "" {
 			resultURL = details
 			const assets = "https://raw.githubusercontent.com/superplanehq/superplane/main/pkg/components/runner/review/assets/"
-			summary += "\n\n[![View in SuperPlane](" + assets + "view.svg)](" + details + ") &nbsp; " +
+			summary += "\n\n[![View in SuperPlane](" + assets + "view.svg)](" + details + "?view=task) &nbsp; " +
 				"[![Retrigger](" + assets + "retrigger.svg)](" + details + "?retrigger=review)"
 		}
 	} else if resultURL != "" {

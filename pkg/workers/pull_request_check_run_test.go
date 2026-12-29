@@ -342,7 +342,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			if context == pulls.CodeReviewCheckName {
 				const details = automationURL + "/runs/" + runID
 				require.Equal(t, details, finished.GetDetailsURL())
-				require.Contains(t, summary, "view.svg)]("+details+")")
+				require.Contains(t, summary, "view.svg)]("+details+"?view=task)")
 				require.Contains(t, summary, "retrigger.svg)]("+details+"?retrigger=review)")
 				require.Equal(t, 1, strings.Count(summary, "![Retrigger]"))
 			} else {

@@ -120,6 +120,7 @@ function renderRunPage(client: QueryClient, entry: string) {
             <BrowserControls />
             <Routes>
               <Route path="/task" element={<FailureActions />} />
+              <Route path="/org/workspaces/sp/task/:number" element={<p>Task popup</p>} />
               <Route path="/org/workspaces/sp/automations/:appId/runs/:runId?" element={<FactoryAutomationRunPage />} />
             </Routes>
           </MemoryRouter>
@@ -147,6 +148,22 @@ describe("Automation run details navigation", () => {
         },
       },
     });
+  });
+
+  it("opens the task linked to the review, even when the back link names another task", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    api.canvasesDescribeRun.mockResolvedValue({ data: { run: { ...run, task: { id: "task-id", key: "SP-8" } } } });
+    renderRunPage(client, "/org/workspaces/sp/automations/app/runs/run?view=task");
+    await screen.findByText("Task popup");
+    expect(screen.getByTestId("location")).toHaveTextContent("/org/workspaces/sp/task/8?reviewRun=run");
+    expect(api.canvasesDescribeRun).toHaveBeenCalledWith(expect.objectContaining({ query: { includeTask: true } }));
+  });
+
+  it("keeps the run inspector available when a review has no linked task", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderRunPage(client, "/org/workspaces/sp/automations/app/runs/run?view=task");
+    await screen.findByTestId("factory-automation-run-page");
+    expect(screen.getByTestId("location")).toHaveTextContent("/automations/app/runs/run");
   });
 
   it.each(["confirm", "cancel", "failure"])("handles a review retrigger link (%s)", async (action) => {
