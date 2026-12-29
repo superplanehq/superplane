@@ -68,6 +68,9 @@ func FindIntegrationDefinition(ctx CommandContext, name string) (openapi_client.
 }
 
 func ResolveOrganizationID(ctx CommandContext) (string, error) {
+	if ctx.VerifiedOrganizationID != "" {
+		return ctx.VerifiedOrganizationID, nil
+	}
 	me, _, err := ctx.API.MeAPI.MeMe(ctx.Context).Execute()
 	if err != nil {
 		return "", err
