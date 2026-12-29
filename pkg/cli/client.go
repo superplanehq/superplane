@@ -59,7 +59,13 @@ func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
 			if parseErr != nil || !withinInstallationPath(installation, req.URL) {
 				return fmt.Errorf("refusing to redirect a SuperPlane API request outside the selected installation")
 			}
-			return methodSafeRedirectPolicy()(req, via)
+			if err := methodSafeRedirectPolicy()(req, via); err != nil {
+				return err
+			}
+			if req.Method != http.MethodGet && req.Method != http.MethodHead {
+				return fmt.Errorf("refusing to redirect a SuperPlane API write request; use the final installation URL")
+			}
+			return nil
 		},
 	}}
 }

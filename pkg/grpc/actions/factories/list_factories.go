@@ -19,6 +19,10 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 	}
 
 	db := database.DB(ctx)
+	organization, err := models.FindOrganizationByIDInTransaction(db.Select("slug"), orgID.String())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to list factories")
+	}
 	factories, err := models.ListFactories(db, orgID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list factories")
@@ -81,7 +85,9 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 			factory.ConfigurationSource = state
 		}
 	}
-	return &pb.ListFactoriesResponse{Factories: serialized}, nil
+	return &pb.ListFactoriesResponse{
+		Factories: serialized, OrganizationId: orgID.String(), OrganizationSlug: organization.Slug,
+	}, nil
 }
 
 func workspaceRepositoryHost(connection *models.Integration) string {

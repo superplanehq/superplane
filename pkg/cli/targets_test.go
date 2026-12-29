@@ -315,11 +315,14 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	setupOrganizationCLI(t)
 	org := uuid.NewString()
 	var identityUnavailable atomic.Bool
+	var responseHasOrganization atomic.Bool
+	var identityReads atomic.Int32
 	var lists atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/me":
+			identityReads.Add(1)
 			if identityUnavailable.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -329,6 +332,10 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		case "/api/v1/factories":
 			lists.Add(1)
+			if responseHasOrganization.Load() {
+				_, _ = fmt.Fprintf(w, `{"factories":[{"key":"DEMO"}],"organizationId":%q,"organizationSlug":"team"}`, org)
+				return
+			}
 			_, _ = fmt.Fprint(w, `{"factories":[{"key":"DEMO"}]}`)
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
@@ -349,17 +356,21 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	require.Equal(t, org, rows[0].OrganizationID)
 
 	identityUnavailable.Store(true)
+	responseHasOrganization.Store(true)
+	identityReads.Store(0)
 	output, err = executeOrganizationCLI(t, listArgs...)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(output), &rows))
 	require.Len(t, rows, 1)
 	require.Equal(t, "DEMO", rows[0].Key)
-	require.Empty(t, rows[0].Organization)
-	require.Empty(t, rows[0].OrganizationID)
+	require.Equal(t, "team", rows[0].Organization)
+	require.Equal(t, org, rows[0].OrganizationID)
+	require.Zero(t, identityReads.Load())
 	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "team")
 	require.Error(t, err)
 	require.EqualValues(t, 2, lists.Load())
 	identityUnavailable.Store(false)
+	responseHasOrganization.Store(false)
 	t.Setenv(EnvToken, "factories-only-test-token")
 	_, err = UpsertContext(ConfigContext{URL: server.URL, APIToken: "factories-only-test-token", OrganizationID: org, OrganizationSlug: "old-team"})
 	require.NoError(t, err)

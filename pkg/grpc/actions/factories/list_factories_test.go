@@ -33,6 +33,8 @@ func Test__ListFactories_IncludesLines(t *testing.T) {
 
 	resp, err := ListFactories(ctx, r.Organization.ID.String())
 	require.NoError(t, err)
+	require.Equal(t, r.Organization.ID.String(), resp.GetOrganizationId())
+	require.Equal(t, r.Organization.Slug, resp.GetOrganizationSlug())
 
 	listedWithLine := listedFactoryByID(resp.Factories, withLine.ID.String())
 	require.NotNil(t, listedWithLine)
