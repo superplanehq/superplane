@@ -66,7 +66,7 @@ function start(stage, dir) {
     const fail = () => reject(new SuperPlaneError("unavailable", "The review runner is unavailable."));
     const request = require("node:http").request(
       {
-        socketPath: path.join(dir, "review.sock"),
+        socketPath: fs.readFileSync(path.join(dir, "review.sock"), "utf8"),
         path: "/" + stage,
         method: "POST",
         agent: false,

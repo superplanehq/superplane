@@ -8,7 +8,10 @@ import http from "node:http";
 import path from "node:path";
 
 export async function serve(dir) {
-  const socket = path.join(dir, "review.sock");
+  // A runner task directory can exceed the Unix socket path limit.
+  const endpoint = path.join(dir, "review.sock");
+  const folder = fs.mkdtempSync("/tmp/sp-review-");
+  const socket = path.join(folder, "review.sock");
   const status = path.join(dir, "review-status.json");
   let active;
   function report(job) {
@@ -23,7 +26,7 @@ export async function serve(dir) {
   }
   function stop() {
     if (!active) return;
-    const { job, child } = active;
+    const { job, child, work } = active;
     active = undefined;
     if (child.pid) {
       try {
@@ -32,6 +35,7 @@ export async function serve(dir) {
         if (error.code !== "ESRCH") throw error;
       }
     }
+    fs.rmSync(work, { recursive: true, force: true });
     failIfRunning(job);
   }
   const server = http.createServer((request, response) => {
@@ -52,31 +56,38 @@ export async function serve(dir) {
     }
     const job = { stage, operation_id: randomUUID(), state: "running" };
     report(job);
+    const work = fs.mkdtempSync(path.join(dir, "review-job-"));
     const child = spawn(process.execPath, [path.join(dir, "review/job.mjs"), stage, job.operation_id], {
+      env: { ...process.env, SUPERPLANE_REVIEW_JOB_DIR: work },
       detached: true,
       stdio: "ignore",
     });
-    active = { job, child };
+    active = { job, child, work };
     child.once("error", stop);
     child.once("close", () => {
-      if (active?.child !== child) return;
-      active = undefined;
-      failIfRunning(job);
+      // Reap descendants left behind if the foreground timeout expired.
+      if (active?.child === child) stop();
     });
     response.end(JSON.stringify(job));
   });
-  fs.rmSync(socket, { force: true });
-  // Some runner mounts do not support chmod on an existing socket.
-  const mask = process.umask(0o177);
+  function cleanup() {
+    stop();
+    fs.rmSync(endpoint, { force: true });
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
   try {
     server.listen(socket);
-  } finally {
-    process.umask(mask);
+    await once(server, "listening");
+    fs.rmSync(endpoint, { force: true });
+    fs.writeFileSync(endpoint, socket, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    server.close();
+    cleanup();
+    throw error;
   }
-  await once(server, "listening");
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"].filter((signal) => !process.listenerCount(signal));
   function shutdown(signal) {
-    stop();
+    cleanup();
     server.close();
     if (typeof signal === "string") process.kill(process.pid, signal);
   }
@@ -85,7 +96,7 @@ export async function serve(dir) {
   server.once("close", () => {
     for (const signal of signals) process.off(signal, shutdown);
     process.off("exit", shutdown);
-    stop();
+    cleanup();
   });
   server.unref();
   return server;

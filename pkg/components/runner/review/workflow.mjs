@@ -18,9 +18,9 @@ function instructions(stage, policy) {
   const text =
     policy ??
     (stage === "collect"
-      ? process.env.REVIEW_INSTRUCTIONS ||
+      ? process.env.REVIEW_INSTRUCTIONS ??
         "Report only proven defects introduced on changed lines. Omit suggestions."
-      : process.env.REVIEW_VERIFICATION_INSTRUCTIONS ||
+      : process.env.REVIEW_VERIFICATION_INSTRUCTIONS ??
         "Keep only proven regressions. Verify previous fixes and explain each defect briefly.");
   return text.trim();
 }

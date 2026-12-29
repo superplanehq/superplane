@@ -112,7 +112,12 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
+    if (process.env.SUPERPLANE_REVIEW_JOB_DIR) assert.equal(args.shift(), "--foreground");
     assert.equal(args[0], "--kill-after=10s");
+    if (mode === "empty-policy") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      assert.doesNotMatch(config, /Report only proven defects|Keep only proven regressions/);
+    }
     if (mode === "slow") {
       slowPasses.push(args[1]);
       clock += elapsedMinutes.shift() * 60_000;
@@ -722,3 +727,12 @@ try {
 }
 assert.equal(JSON.parse(read(result, "utf8")).codeReview.newFindings, false);
 assert.equal(reviews.length, 4);
+
+mode = "empty-policy";
+process.env.REVIEW_INSTRUCTIONS = "";
+process.env.REVIEW_VERIFICATION_INSTRUCTIONS = "";
+process.env.SUPERPLANE_REVIEW_JOB_DIR = dir;
+findings = [issues[0]];
+summary = "C1|DROP";
+await superplane.review.collect();
+await superplane.review.verify();

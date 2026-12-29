@@ -19,7 +19,9 @@ test("only enabled tasks can inspect reviews, and MCP cannot publish", async () 
 });
 
 test("a long MCP scan returns immediately and duplicate starts share the same job", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "review-"));
+  const dir = path.join(root, "long-task-directory-".repeat(7));
+  fs.mkdirSync(dir);
 
   const client = {
     env: { SUPERPLANE_TASK_DIR: dir },
@@ -34,7 +36,7 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   const host = await serve(dir);
   t.after(() => {
     if (host.listening) host.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
   });
   await assert.rejects(run("publish", client), /Bash step/);
   const saved = { stage: "collect", state: "completed", operation_id: "previous", candidates: 2 };
@@ -48,8 +50,12 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   assert.deepEqual(await collect(), job);
   assert.deepEqual(await status(), job);
   await assert.rejects(findTool(grants.verify).handler({}, client), /running/);
+  const work = fs.readdirSync(dir).find((name) => name.startsWith("review-job-"));
+  assert.ok(work);
   const closed = once(host, "close");
   host.close();
   await closed;
   assert.equal((await status()).state, "failed");
+  assert.equal(fs.existsSync(path.join(dir, work)), false);
+  assert.equal(fs.existsSync(path.join(dir, "review.sock")), false);
 });
