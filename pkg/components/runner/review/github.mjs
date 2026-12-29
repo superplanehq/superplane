@@ -19,6 +19,40 @@ export function current({ head, target }) {
   return pr.state === "open" && !pr.draft && pr.head.sha === head && pr.base.sha === target;
 }
 
+// A later run can own the same commit. Verify the active check immediately
+// before writing, including retries after a rejected batch.
+function requireActiveReview(revision) {
+  if (!current(revision)) throw new Error("Review revision changed.");
+  const run = process.env.REVIEW_RUN_ID;
+  if (!run) throw new Error("Review revision has no run ID.");
+  const name = "SuperPlane / Code review";
+  const endpoint =
+    "repos/" +
+    repo +
+    "/commits/" +
+    revision.head +
+    "/check-runs?filter=all&per_page=100&check_name=" +
+    encodeURIComponent(name);
+  const pages = JSON.parse(execFileSync("gh", ["api", endpoint, "--paginate", "--slurp"], options));
+  const active = pages.some((page) =>
+    page.check_runs.some((check) => {
+      // GitHub can retain the previous conclusion when a retry updates a
+      // completed check. The pending title and run URL change together.
+      const retry = check.status === "completed" && check.output?.title === "SuperPlane is reviewing this commit.";
+      if (
+        check.head_sha !== revision.head ||
+        check.name !== name ||
+        (check.status !== "in_progress" && !retry) ||
+        !check.details_url
+      )
+        return false;
+      const url = new URL(check.details_url);
+      return url.pathname.endsWith("/runs/" + run) || url.searchParams.get("run") === run;
+    }),
+  );
+  if (!active) throw new Error("Review revision has no active check for this run.");
+}
+
 export function comparison() {
   const head = git("rev-parse", "HEAD");
   const target = api(pull).base.sha;
@@ -205,7 +239,12 @@ function withPriority(item, priority) {
     );
 }
 
-export function updateThread(revision, item, fixed, priority = item.priority) {
+// A deleted guard has no head line. Bind its evidence to this exact diff.
+export function removalMarker(revision) {
+  return `<!-- superplane-reviewer:v1 removal=${revision.base}..${revision.head} -->`;
+}
+
+export function updateThread(revision, item, fixed, active = {}) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
@@ -215,7 +254,7 @@ export function updateThread(revision, item, fixed, priority = item.priority) {
   const live = result.data?.node;
   const root = live?.comments.nodes[0];
   if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
-  if (!current(revision)) throw new Error("Review revision changed.");
+  requireActiveReview(revision);
   if (live.isResolved) {
     // Only undo a resolution made by this bot. A human dismissal wins.
     if (fixed || !resolvedByReviewer(live, root)) return;
@@ -225,14 +264,19 @@ export function updateThread(revision, item, fixed, priority = item.priority) {
   if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
 
   // Preserve discussions and remember the latest verification or priority.
-  const body = fixed
+  let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
-    : withPriority(item, priority);
+    : withPriority(item, active.priority ?? item.priority);
+  if (active.change === "removed") {
+    body = body.replace(/\n<!-- superplane-reviewer:v1 removal=[a-f0-9]{40}\.\.[a-f0-9]{40} -->/, "");
+    body = body.replace("\n", "\n" + removalMarker(revision) + "\n");
+  }
   if (body === root.body) return;
   if (!root.viewerCanUpdate) {
     if (!fixed) throw new Error("Cannot update the review discussion.");
     return;
   }
+  if (live.isResolved) requireActiveReview(revision);
   const update = api("graphql", {
     query:
       "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
@@ -297,7 +341,7 @@ export function identity({ file, line, problem }) {
 
 export function submit(revision, findings) {
   if (!findings.length) return [];
-  if (!current(revision)) throw new Error("Review revision changed.");
+  requireActiveReview(revision);
   const comments = findings.map((f) => comment(f, revision.head));
   try {
     api(pull + "/reviews", { commit_id: revision.head, event: "COMMENT", comments });
