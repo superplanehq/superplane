@@ -355,6 +355,7 @@ func Test__BuildPRFeedbackCanvas(t *testing.T) {
 			prFeedbackAcknowledgeReviewReplyNodeID,
 		}, reactionIDs)
 
+		assert.Equal(t, prFeedbackCommentScopeTopLevel, findSpecNode(t, canvas, prFeedbackReviewTriggerNodeID).Configuration["commentScope"])
 		reply := findSpecNode(t, canvas, prFeedbackReplyTriggerNodeID)
 		assert.Equal(t, false, reply.Configuration["includeReviewSubmissions"])
 		assert.Equal(t, prFeedbackCommentScopeReplies, reply.Configuration["commentScope"])
