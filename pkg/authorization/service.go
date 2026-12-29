@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
@@ -83,8 +84,47 @@ func NewAuthService() (*AuthService, error) {
 	return service, nil
 }
 
+type organizationPermissionSnapshotKey struct{}
+
+type organizationPermissionSnapshot struct {
+	service       *AuthService
+	userID, orgID string
+	mu            sync.Mutex
+	enforcer      casbin.IEnforcer
+}
+
+// WithOrganizationPermissionSnapshot reuses current policy for one read-only operation.
+func (a *AuthService) WithOrganizationPermissionSnapshot(ctx context.Context, userID, orgID string) context.Context {
+	snapshot := &organizationPermissionSnapshot{service: a, userID: userID, orgID: orgID}
+	return context.WithValue(ctx, organizationPermissionSnapshotKey{}, snapshot)
+}
+
 func (a *AuthService) CheckOrganizationPermission(ctx context.Context, userID, orgID, resource, action string) (bool, error) {
-	return a.checkPermission(ctx, userID, orgID, models.DomainTypeOrganization, resource, action)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	const domainType = models.DomainTypeOrganization
+	domain := prefixDomain(domainType, orgID)
+	snapshot, _ := ctx.Value(organizationPermissionSnapshotKey{}).(*organizationPermissionSnapshot)
+	var enforcer casbin.IEnforcer
+	if snapshot != nil && snapshot.service == a && snapshot.userID == userID && snapshot.orgID == orgID {
+		snapshot.mu.Lock()
+		defer snapshot.mu.Unlock()
+		enforcer = snapshot.enforcer
+	} else {
+		snapshot = nil
+	}
+	if enforcer == nil {
+		var err error
+		enforcer, err = a.newFilteredEnforcer(database.DB(ctx), policyFiltersForDomain(domainType, orgID))
+		if err != nil {
+			return false, err
+		}
+		if snapshot != nil {
+			snapshot.enforcer = enforcer
+		}
+	}
+	return enforcer.Enforce(prefixUserID(userID), domain, resource, action)
 }
 
 func (a *AuthService) IsValidPermission(domainType string, permission *Permission) bool {
@@ -159,24 +199,6 @@ func (a *AuthService) withReadEnforcer(ctx context.Context, domainType, domainID
 	}
 
 	return fn(enforcer)
-}
-
-func (a *AuthService) checkPermission(ctx context.Context, userID, domainID, domainType, resource, action string) (bool, error) {
-	domain := prefixDomain(domainType, domainID)
-	filters := policyFiltersForDomain(domainType, domainID)
-
-	enforcer, err := a.newFilteredEnforcer(database.DB(ctx), filters)
-	if err != nil {
-		return false, err
-	}
-
-	prefixedUserID := prefixUserID(userID)
-	allowed, err := enforcer.Enforce(prefixedUserID, domain, resource, action)
-	if err != nil {
-		return false, err
-	}
-
-	return allowed, nil
 }
 
 func (a *AuthService) CreateGroup(domainID string, domainType string, groupName string, role string, displayName string, description string) error {
