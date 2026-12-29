@@ -72,7 +72,7 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
-		msg, err := cursor.ParseAppend(body)
+		msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return

@@ -141,7 +141,7 @@ func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upst
 		upstream.ServeHTTP(w, r)
 		return
 	}
-	msg, err := cursor.ParseAppend(body)
+	msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return

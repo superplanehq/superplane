@@ -18,6 +18,7 @@ const CursorFundingOwnerKey = "cursorFundingOwnerId"
 
 var ErrCursorRunIneligible = newSubscriptionAdmissionError("Grok Build requires an eligible task and an ephemeral installation runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Grok Build connection is no longer available")
+var ErrCursorStreamBusy = errors.New("Grok Build stream is still open")
 
 // FactoryCursorRunLease binds one runner task to its owner and connection version.
 // For an automation without a task, WorkOrderID is zero and AssignedAt is the
@@ -403,12 +404,12 @@ func (a *FactoryCursorRunLease) Admit(tx *gorm.DB, runner uuid.UUID, expires tim
 
 func (a *FactoryCursorRunLease) OpenStream(tx *gorm.DB, id uuid.UUID) error {
 	if a.StreamID != nil {
-		return ErrCursorRunIneligible
+		return ErrCursorStreamBusy
 	}
 	upstream := uuid.New()
 	a.UpstreamID = &upstream
 	return cursorStreamWrite(tx.Model(a).Where("stream_id IS NULL").
-		Updates(map[string]any{"stream_id": id, "upstream_id": upstream, "next_sequence": 0}))
+		Updates(map[string]any{"stream_id": id, "upstream_id": upstream, "next_sequence": 0}), ErrCursorStreamBusy)
 }
 
 func (a *FactoryCursorRunLease) AppendStream(tx *gorm.DB, id uuid.UUID, seq int64) error {
@@ -417,15 +418,15 @@ func (a *FactoryCursorRunLease) AppendStream(tx *gorm.DB, id uuid.UUID, seq int6
 	}
 	return cursorStreamWrite(tx.Model(a).
 		Where("stream_id = ? AND upstream_id = ? AND next_sequence = ?", id, *a.UpstreamID, seq).
-		Update("next_sequence", seq+1))
+		Update("next_sequence", seq+1), ErrCursorRunIneligible)
 }
 
-func cursorStreamWrite(result *gorm.DB) error {
+func cursorStreamWrite(result *gorm.DB, conflict error) error {
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
-		return ErrCursorRunIneligible
+		return conflict
 	}
 	return nil
 }
