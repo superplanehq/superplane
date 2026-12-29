@@ -16,6 +16,7 @@ type FactoryMetricVelocityData struct {
 	Tasks        []FactoryMetricVelocityTask
 	Runs         []FactorySpendRun
 	PullRequests []FactoryMetricVelocityPR
+	PRActivity   *FactoryMetricPRActivity
 	Automations  map[uuid.UUID]string
 }
 
@@ -38,6 +39,7 @@ type FactoryMetricVelocityEvent struct {
 }
 
 type FactoryMetricVelocityPR struct {
+	ID       uuid.UUID
 	TaskID   uuid.UUID
 	Imported bool
 	// CreatedAt is when the workspace linked the PR.
@@ -47,15 +49,15 @@ type FactoryMetricVelocityPR struct {
 	Closures    []time.Time `gorm:"serializer:json"`
 }
 
-// LoadMetricVelocity reads activity in [from, until) and the earlier task
-// history needed to measure cycle times and identify reopened tasks.
-func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
+// LoadMetricVelocity reads both task periods and earlier cycle history.
+// Only the current period has repository PR details.
+func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool, activity *FactoryMetricPRActivity) (*FactoryMetricVelocityData, error) {
 	args := f.metricArgs(from, until, includeLabels)
 	args["open"] = FactoryWorkOrderStateOpen
 	args["prAdded"] = factory.EventTypeOrderPullRequestAdded
 	args["prUpdated"] = factory.EventTypeOrderPullRequestUpdated
 	args["prClosed"] = FactoryPullRequestStateClosed
-	data := &FactoryMetricVelocityData{}
+	data := &FactoryMetricVelocityData{PRActivity: activity}
 	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
 	}
@@ -64,6 +66,14 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, include
 	}
 	// PRs and runs can finish after the task closes. Keep their tasks for filters.
 	linked := make(map[uuid.UUID]struct{})
+	if activity != nil {
+		activity.applyTrackedClosures(data.PullRequests, until)
+		for _, pr := range activity.PRs {
+			if pr.TaskID != nil {
+				linked[*pr.TaskID] = struct{}{}
+			}
+		}
+	}
 	for _, pr := range data.PullRequests {
 		linked[pr.TaskID] = struct{}{}
 	}
@@ -133,20 +143,8 @@ WHERE t.organization_id = @organization AND t.factory_id = @workspace AND t.crea
 	AND (t.state <> @closed OR t.updated_at >= @start OR t.id = ANY(CAST(@linked AS uuid[])))
 `
 
-// Both manual and automated PR imports set the task origin to the PR URL.
 // Compare against the original link so a URL edit cannot change attribution.
-// Use the stored first closure, which can have a provider timestamp. Later
-// closures come from state changes, not edits to an already closed PR.
-// A closure still applies at the cutoff only if no state change followed it.
-const metricVelocityPullRequestsSQL = `
-SELECT p.work_order_id AS task_id, p.created_at,
-	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(COALESCE(link.url, p.url)), false) AS imported,
-	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
-	(p.merged_at IS NULL OR p.merged_at >= @end) AND closures.still_closed AS closed_at_end,
-	closures.times AS closures
-FROM factory_pull_requests p
-JOIN factory_work_orders t ON t.id = p.work_order_id
-	AND t.organization_id = p.organization_id AND t.factory_id = p.factory_id
+const metricPROriginalLinkSQL = `
 LEFT JOIN LATERAL (
 	SELECT NULLIF(e.data#>>'{pullRequest,url}', '') AS url
 	FROM factory_work_order_events e
@@ -154,6 +152,22 @@ LEFT JOIN LATERAL (
 		AND e.data#>>'{pullRequest,id}' = p.id::text
 	ORDER BY e.created_at, e.id LIMIT 1
 ) link ON TRUE
+`
+
+// Both manual and automated PR imports set the task origin to the PR URL.
+// Use the stored first closure, which can have a provider timestamp. Later
+// closures come from state changes, not edits to an already closed PR.
+// A closure still applies at the cutoff only if no state change followed it.
+const metricVelocityPullRequestsSQL = `
+SELECT p.id, p.work_order_id AS task_id, p.created_at,
+	COALESCE(lower(rtrim(split_part(t.origin_url, '#', 1), '/')) = lower(COALESCE(link.url, p.url)), false) AS imported,
+	CASE WHEN p.merged_at < @end THEN p.merged_at END AS merged_at,
+	(p.merged_at IS NULL OR p.merged_at >= @end) AND closures.still_closed AS closed_at_end,
+	closures.times AS closures
+FROM factory_pull_requests p
+JOIN factory_work_orders t ON t.id = p.work_order_id
+	AND t.organization_id = p.organization_id AND t.factory_id = p.factory_id
+` + metricPROriginalLinkSQL + `
 LEFT JOIN LATERAL (
 	WITH snapshots AS (
 		SELECT e.id, e.created_at, e.data#>>'{pullRequest,state}' AS state,

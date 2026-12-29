@@ -12,6 +12,85 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
+func TestFactoryMetricVelocityGroupsTokenPRsDuringBackfill(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: from}
+	merged := from.Add(time.Hour)
+	data := &models.FactoryMetricVelocityData{
+		Tasks:      []models.FactoryMetricVelocityTask{task},
+		PRActivity: &models.FactoryMetricPRActivity{GroupLinked: true, Incomplete: true},
+		PullRequests: []models.FactoryMetricVelocityPR{
+			{TaskID: task.ID, CreatedAt: from, Imported: true, MergedAt: &merged},
+			{TaskID: task.ID, CreatedAt: from},
+		},
+	}
+	until := from.Add(24 * time.Hour)
+	current := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{}).Current
+	require.NotNil(t, current.PrActivity.Linked)
+	require.EqualValues(t, 1, current.Workspace.Status.Open)
+	require.EqualValues(t, 1, current.Workspace.Status.Merged)
+	require.Equal(t, current.Workspace.Status, current.Days[0].Workspace)
+	require.Zero(t, current.Imported.Status.Merged)
+}
+
+func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	at := func(hours int) *time.Time {
+		v := from.Add(time.Duration(hours) * time.Hour)
+		return &v
+	}
+	task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: *at(-48), Labels: []string{"security"}}
+	data := &models.FactoryMetricVelocityData{
+		Tasks: []models.FactoryMetricVelocityTask{task},
+		PRActivity: &models.FactoryMetricPRActivity{Repositories: []string{"owner/repo"}, PRs: []models.FactoryMetricRepositoryPR{
+			{OpenedAt: from, TaskID: &task.ID, LinkedAt: at(2), MergedAt: at(3), ClosedAt: at(3)},
+			{OpenedAt: *at(1), TaskID: &task.ID, LinkedAt: at(2), Imported: true, ClosedAt: at(5)},
+			{OpenedAt: *at(1), ClosedAt: at(24)},
+			// The comparison must not see a later import or merge.
+			{OpenedAt: *at(-2), TaskID: &task.ID, LinkedAt: at(1), Imported: true, MergedAt: at(2)},
+			// The first point includes merges over the preceding six days.
+			{OpenedAt: *at(-240), MergedAt: at(-144)},
+			{OpenedAt: *at(-240), MergedAt: at(-145)},
+		}},
+	}
+	report := func(req *pb.DescribeFactoryMetricVelocityRequest) *pb.DescribeFactoryMetricVelocityResponse {
+		return buildFactoryMetricVelocityReport(data, from, *at(24), *at(26), req)
+	}
+	result := report(&pb.DescribeFactoryMetricVelocityRequest{})
+	current := result.Current.PrActivity
+	require.NotNil(t, current)
+	require.True(t, current.GithubAvailable)
+	require.Len(t, current.Created, 1)
+	require.Equal(t, 180.0, current.Created[0].MergeMinutes)
+	require.False(t, current.Created[0].Closed)
+	require.Len(t, current.Imported, 2)
+	require.True(t, current.Imported[0].Closed)
+	require.Len(t, current.Github, 2)
+	require.False(t, current.Github[0].Closed)
+	require.Equal(t, at(-144).Format(time.DateOnly), current.Github[1].Merged)
+	require.Nil(t, result.Previous.PrActivity)
+	previous := buildFactoryMetricVelocityReport(data, *at(-24), from, *at(26), &pb.DescribeFactoryMetricVelocityRequest{}).Current.PrActivity
+	require.Empty(t, previous.Imported)
+	require.Empty(t, previous.Github[0].Merged)
+	require.Equal(t, at(-2).Format(time.DateOnly), previous.Github[0].Opened)
+
+	filtered := report(&pb.DescribeFactoryMetricVelocityRequest{Labels: []string{"security"}}).Current.PrActivity
+	require.False(t, filtered.GithubAvailable)
+	require.Empty(t, filtered.Github)
+	require.Equal(t, current.Created, filtered.Created)
+	require.Equal(t, current.Imported, filtered.Imported)
+	empty := report(&pb.DescribeFactoryMetricVelocityRequest{AutomationIds: []string{uuid.NewString()}}).Current.PrActivity
+	require.NotNil(t, empty)
+	require.Empty(t, empty.Created)
+	require.Empty(t, empty.Imported)
+	require.Empty(t, empty.Github)
+	data.PRActivity.SyncedThrough = at(24).Add(-35 * time.Minute)
+	require.False(t, report(&pb.DescribeFactoryMetricVelocityRequest{}).Current.PrActivity.GithubIncomplete)
+	data.PRActivity.SyncedThrough = *at(20)
+	stale := report(&pb.DescribeFactoryMetricVelocityRequest{})
+	require.True(t, stale.Current.PrActivity.GithubIncomplete)
+}
+
 func TestFactoryMetricVelocityCycles(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	at := func(hours int) time.Time { return from.Add(time.Duration(hours) * time.Hour) }

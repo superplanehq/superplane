@@ -3176,6 +3176,7 @@ message FactoryWorkOrderUpdatedMessage {
 message FactoryVelocitySyncRequestedMessage {
   string factory_id = 1;
   google.protobuf.Timestamp timestamp = 2;
+  bool initial_only = 3;
 }
 
 // Task delivery metrics use the same filters and inclusive UTC dates as Spend and Health.
@@ -3200,7 +3201,7 @@ message FactoryMetricVelocityPeriod {
   FactoryMetricVelocityTotals totals = 1;
   repeated FactoryMetricVelocityDay days = 2;
   bool has_task_activity = 3;
-  // Only the current period includes breakdowns and pull request activity.
+  // Only the current period includes task breakdowns and legacy PR totals.
   repeated FactoryMetricVelocityRow sources = 4;
   repeated FactoryMetricVelocityRow labels = 5;
   repeated FactoryMetricVelocityRow people = 6;
@@ -3211,6 +3212,36 @@ message FactoryMetricVelocityPeriod {
   bool run_history_incomplete = 10;
   // UTC date of the current task outcomes, including changes after this period.
   string as_of = 11;
+  // Only the current period includes repository activity.
+  FactoryMetricPRActivity pr_activity = 12;
+}
+
+message FactoryMetricPRActivity {
+  repeated string repositories = 1;
+  bool github_available = 2;
+  bool github_incomplete = 3;
+  repeated FactoryMetricPR created = 4;
+  repeated FactoryMetricPR imported = 5;
+  repeated FactoryMetricPR github = 6;
+  // At least one repository has no initial sync yet.
+  bool github_pending = 7;
+  // The worker has more pages to read after the first batch.
+  bool github_backfilling = 8;
+  // Personal tokens cannot distinguish the publisher. Group task PRs
+  // here instead of returning created and imported PRs separately.
+  FactoryMetricLinkedPRs linked = 9;
+}
+
+message FactoryMetricLinkedPRs {
+  repeated FactoryMetricPR prs = 1;
+}
+
+// UTC dates. Include earlier PRs that merged in the rolling median window.
+message FactoryMetricPR {
+  string opened = 1;
+  string merged = 2;
+  bool closed = 3;
+  double merge_minutes = 4;
 }
 
 message FactoryMetricVelocityDay {
@@ -3474,6 +3505,8 @@ message FactorySpendRow {
 // waiting for the next scheduled run.
 message SyncFactoryVelocityRequest {
   string factory_id = 1;
+  // Skip repositories that already have GitHub PR history.
+  bool initial_only = 2;
 }
 
 message SyncFactoryVelocityResponse {

@@ -175,8 +175,8 @@ func DeleteFactoryVelocityRepositoryMerges(tx *gorm.DB, factoryID uuid.UUID) err
 		Delete(&FactoryVelocityRepositoryMerge{}).Error
 }
 
-// ListFactoryVelocityRepositoryMerges returns the merges of [from, to), oldest
-// first.
+// ListFactoryVelocityRepositoryMerges excludes PRs linked to a task after
+// the worker read them. A bounded refresh can miss an older link.
 func ListFactoryVelocityRepositoryMerges(
 	tx *gorm.DB,
 	factoryID uuid.UUID,
@@ -184,8 +184,14 @@ func ListFactoryVelocityRepositoryMerges(
 ) ([]FactoryVelocityRepositoryMerge, error) {
 	var merges []FactoryVelocityRepositoryMerge
 	err := tx.
-		Where("factory_id = ? AND merged_at >= ? AND merged_at < ?", factoryID, from, to).
-		Order("merged_at ASC").
+		Table("factory_velocity_repository_merges AS m").
+		Where("m.factory_id = ? AND m.merged_at >= ? AND m.merged_at < ?", factoryID, from, to).
+		Where(`NOT EXISTS (
+			SELECT 1 FROM factory_pull_requests p
+			WHERE p.factory_id = m.factory_id AND p.provider = m.provider
+				AND lower(p.repository) = m.repository AND p.number = m.number
+		)`).
+		Order("m.merged_at ASC").
 		Find(&merges).Error
 	if err != nil {
 		return nil, err

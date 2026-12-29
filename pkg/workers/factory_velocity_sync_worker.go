@@ -19,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/factories/vcs"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	bitbucketintegration "github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -179,7 +180,7 @@ func (w *FactoryVelocitySyncWorker) consumeSyncRequested(delivery tackle.Deliver
 	}
 	defer w.semaphore.Release(1)
 
-	synced, err := w.SyncFactory(ctx, factoryID)
+	synced, err := w.syncFactory(ctx, factoryID, data.GetInitialOnly())
 	if err != nil {
 		return fmt.Errorf("sync velocity for workspace %s: %w", factoryID, err)
 	}
@@ -204,7 +205,12 @@ func (w *FactoryVelocitySyncWorker) consumeSyncRequested(delivery tackle.Deliver
 // It reports whether there was anything to sync: a workspace with no repository
 // or no version control integration has nothing to read.
 func (w *FactoryVelocitySyncWorker) SyncFactory(ctx context.Context, factoryID uuid.UUID) (bool, error) {
-	target, err := models.FindFactoryVelocitySyncTarget(database.Conn(), factoryID)
+	return w.syncFactory(ctx, factoryID, false)
+}
+
+func (w *FactoryVelocitySyncWorker) syncFactory(ctx context.Context, factoryID uuid.UUID, initialOnly bool) (bool, error) {
+	db := database.DB(ctx)
+	target, err := models.FindFactoryVelocitySyncTarget(db, factoryID)
 	if err != nil {
 		return false, fmt.Errorf("load velocity sync target: %w", err)
 	}
@@ -212,24 +218,40 @@ func (w *FactoryVelocitySyncWorker) SyncFactory(ctx context.Context, factoryID u
 		return false, nil
 	}
 
-	targets, err := models.FactoryVelocityRepositoryTargets(database.DB(ctx), *target)
+	guard := velocitySyncOnDemandGuard
+	bounds := velocityRefreshBounds
+	if initialOnly {
+		enabled, err := models.OrganizationHasExperimentalFeatures(db, target.OrganizationID, features.FeatureFactoryMetrics)
+		if err != nil || !enabled || effectiveVelocityProvider(*target) != models.ProviderGitHub {
+			return false, err
+		}
+		// Opening Metrics must not force a rebuild of existing merge history.
+		guard = velocitySyncLease
+		bounds = velocitySyncBounds
+	}
+	targets, err := models.FactoryVelocityRepositoryTargets(db, *target)
 	if err != nil {
 		return false, err
 	}
+	requested := false
 	for _, candidate := range targets {
+		if initialOnly && candidate.PRSyncedAt != nil {
+			continue
+		}
 		now := w.now()
-		from, until := velocityRefreshBounds(candidate, now)
-		if err := w.claimAndSync(ctx, candidate, now.Add(-velocitySyncOnDemandGuard), from, until, now); err != nil {
+		from, until := bounds(candidate, now)
+		if err := w.claimAndSync(ctx, candidate, now.Add(-guard), from, until, now); err != nil {
 			return false, err
 		}
+		requested = true
 	}
-	return true, nil
+	return requested, nil
 }
 
 func (w *FactoryVelocitySyncWorker) tick(ctx context.Context) {
 	now := w.now()
 	targets, err := models.ListFactoryVelocitySyncTargets(
-		database.Conn(),
+		database.DB(ctx),
 		now.Add(-velocitySyncEvery),
 		now.Add(-velocitySyncLease),
 		velocitySyncFactoriesTick,
@@ -290,7 +312,7 @@ func (w *FactoryVelocitySyncWorker) claimAndSync(
 	// recompute looks like a full refresh.
 	now := w.now()
 	to := now.Add(time.Hour)
-	merged, coverage, err := w.listTargetMerges(ctx, target, from, to, until)
+	merged, coverage, err := w.listTargetMerges(ctx, target, sync, from, to, until)
 	if err != nil {
 		w.recordSyncError(target, sync, err)
 		return nil
@@ -309,7 +331,7 @@ func (w *FactoryVelocitySyncWorker) claimAndSync(
 
 	if !coverage.Complete {
 		w.logger.Infof(
-			"Synced %d merged pull requests of %s for workspace %s; continuing before %s",
+			"Synced %d merged pull requests of %s for workspace %s; partial coverage from %s",
 			len(merged), target.Repository, target.FactoryID, coverage.ContinueBefore.Format(time.RFC3339),
 		)
 		return nil
@@ -324,6 +346,7 @@ func (w *FactoryVelocitySyncWorker) claimAndSync(
 func (w *FactoryVelocitySyncWorker) listTargetMerges(
 	ctx context.Context,
 	target models.FactoryVelocitySyncTarget,
+	sync *models.FactoryVelocitySync,
 	from, to, until time.Time,
 ) ([]repositoryMerge, velocityReadCoverage, error) {
 	if effectiveVelocityProvider(target) == models.ProviderBitbucket {
@@ -339,16 +362,23 @@ func (w *FactoryVelocitySyncWorker) listTargetMerges(
 		return repositoryMergesFromProvider(merged), coverage, nil
 	}
 
-	provider := vcs.Select(target.VCSProvider, &githubVelocity{
-		worker:         w,
+	integration, err := w.githubIntegration(ctx, target.OrganizationID, target.IntegrationID)
+	if err != nil {
+		return nil, velocityReadCoverage{}, err
+	}
+	reader := &githubVelocity{
+		sync:           sync,
+		now:            w.now(),
 		organizationID: target.OrganizationID,
-		integrationID:  target.IntegrationID,
-	})
+		integration:    integration,
+		http:           w.registry.HTTPContext(),
+	}
+	provider := vcs.Select(target.VCSProvider, reader)
 	merged, err := provider.ListMergedPullRequests(ctx, target.Repository, from, to)
 	if err != nil {
 		return nil, velocityReadCoverage{}, err
 	}
-	return repositoryMergesFromProvider(merged), completeVelocityRead(), nil
+	return repositoryMergesFromProvider(merged), reader.coverage, nil
 }
 
 func repositoryMergesFromProvider(merged []vcs.MergedPullRequest) []repositoryMerge {
@@ -396,8 +426,9 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 		target, from, until, coverage, now, repositoryChanged, requestedAt,
 	)
 
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := sync.LockClaim(tx); err != nil {
+	db := database.Conn()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
 			return err
 		}
 		superplane, err := models.ListFactoryPullRequestNumbers(tx, target.FactoryID, target.Repository)
@@ -422,6 +453,20 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 	})
 	if err != nil {
 		return fmt.Errorf("store repository merges: %w", err)
+	}
+
+	// A failed Metrics write must leave the merge report and its progress
+	// intact. The next scheduled sync retries from the previous PR cursor.
+	if prs := coverage.githubPRs; prs != nil {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
+				return err
+			}
+			return sync.StorePullRequests(tx, prs.host, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom)
+		})
+		if err != nil {
+			w.logger.WithError(err).Warnf("Could not store GitHub PR activity for workspace %s", target.FactoryID)
+		}
 	}
 
 	return nil
@@ -458,7 +503,7 @@ func (w *FactoryVelocitySyncWorker) catchUpBitbucketNewerWindow(
 		caught.SyncedRepository = sync.Repository
 	}
 	from := bitbucketCatchUpFrom(caught, now)
-	merged, coverage, err := w.listTargetMerges(ctx, caught, from, now.Add(time.Hour), time.Time{})
+	merged, coverage, err := w.listTargetMerges(ctx, caught, sync, from, now.Add(time.Hour), time.Time{})
 	if err != nil {
 		return err
 	}
@@ -530,7 +575,7 @@ func repositoryMergeRows(
 	return rows
 }
 
-func (w *FactoryVelocitySyncWorker) githubClient(orgID, integrationID uuid.UUID) (*common.Client, error) {
+func (w *FactoryVelocitySyncWorker) githubIntegration(ctx context.Context, orgID, integrationID uuid.UUID) (*contexts.IntegrationContext, error) {
 	if w.registry == nil {
 		return nil, errors.New("integration registry is unavailable")
 	}
@@ -546,20 +591,7 @@ func (w *FactoryVelocitySyncWorker) githubClient(orgID, integrationID uuid.UUID)
 		return nil, fmt.Errorf("integration %s is not ready", integrationID)
 	}
 
-	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
-		nil,
-		instance,
-		w.encryptor,
-		w.registry,
-		nil,
-	)
-
-	client, err := common.NewClient(integrationCtx, w.registry.HTTPContext())
-	if err != nil {
-		return nil, fmt.Errorf("build GitHub client: %w", err)
-	}
-	return client, nil
+	return contexts.NewIntegrationContext(database.DB(ctx), nil, instance, w.encryptor, w.registry, nil), nil
 }
 
 func (w *FactoryVelocitySyncWorker) bitbucketClient(orgID, integrationID uuid.UUID) (*bitbucketintegration.Client, error) {
@@ -668,10 +700,12 @@ func bitbucketRebuildUntil(target models.FactoryVelocitySyncTarget, now time.Tim
 
 // velocityReadCoverage reports how much of a requested window one read covered.
 type velocityReadCoverage struct {
+	// PR history has its own cursor. A partial history must not change the merge window.
+	githubPRs *githubPRSnapshot
 	// Complete reports that the read reached the requested window start.
 	Complete bool
-	// ContinueBefore is the oldest instant fully included in a short read. The
-	// next read must ask for pulls strictly older than it.
+	// ContinueBefore is the oldest instant fully included in a short read.
+	// Bitbucket uses it as a cursor for the next read.
 	ContinueBefore time.Time
 }
 
@@ -700,6 +734,12 @@ func progressAfterVelocityRead(
 	replaceTo := now.Add(time.Hour)
 	if !until.IsZero() {
 		replaceTo = until
+	}
+	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderGitHub {
+		// GitHub has no continuation for closed PRs. Keep the existing
+		// rows outside the read and allow People to display the result.
+		backfilled := earliestBackfill(target, coverage.ContinueBefore, repositoryChanged)
+		return coverage.ContinueBefore, replaceTo, backfilled, models.FactoryVelocitySyncStateIdle
 	}
 	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderBitbucket {
 		state := models.FactoryVelocitySyncStateBackfilling
@@ -908,60 +948,6 @@ type repositoryMerge struct {
 	authorName      string
 	authorAvatarURL string
 	mergedAt        time.Time
-}
-
-// listRepositoryMerges returns the pull requests of a repository that merged in
-// [from, to), each classified by who wrote it.
-//
-// It pages the repository's closed pull requests newest-updated first and stops
-// at the first one untouched since the window opened. A merge always updates its
-// pull request, so nothing inside the window sorts after that point.
-//
-// Classification needs the merge commit message, which a pull request listing
-// omits, so the commits of the window are read once and joined on the merge
-// commit. That keeps the cost at a few pages per repository rather than one
-// request per pull request.
-func listRepositoryMerges(
-	ctx context.Context,
-	client *common.Client,
-	repository string,
-	from, to time.Time,
-) ([]repositoryMerge, error) {
-	agentCommits, err := listAgentCommits(ctx, client, repository, from, to)
-	if err != nil {
-		return nil, err
-	}
-
-	opts := &github.PullRequestListOptions{
-		State:       "closed",
-		Sort:        "updated",
-		Direction:   "desc",
-		ListOptions: github.ListOptions{PerPage: velocitySyncPageSize},
-	}
-
-	var merges []repositoryMerge
-	for page := 0; page < velocitySyncMaxPages; page++ {
-		pullRequests, resp, err := client.ListPullRequests(ctx, repository, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list merged pull requests: %w", err)
-		}
-
-		for _, pullRequest := range pullRequests {
-			if pullRequest.GetUpdatedAt().Time.Before(from) {
-				return merges, nil
-			}
-			if merge, ok := toRepositoryMerge(pullRequest, repository, agentCommits, from, to); ok {
-				merges = append(merges, merge)
-			}
-		}
-
-		if resp == nil || resp.NextPage == 0 {
-			return merges, nil
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return merges, nil
 }
 
 // listAgentCommits returns the commits of the window the agent co-authored,
