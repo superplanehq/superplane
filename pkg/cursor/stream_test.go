@@ -23,14 +23,14 @@ func TestCursorStream(t *testing.T) {
 		return append(field(1, []byte(hex.EncodeToString(msg))), field(2, stream[5:])...)
 	}
 	body := wrap(field(1, request))
-	msg, err := ParseAppend(body)
+	msg, err := ParseAppend(body, "")
 	require.NoError(t, err)
 	require.True(t, msg.Allows(model))
 	require.False(t, msg.Allows(Selection{ID: "other"}))
 	require.False(t, msg.Allows(Selection{ID: model.ID}))
 	model.MaxMode = true
 	require.False(t, msg.Allows(model))
-	rewritten, err := ParseAppend(msg.Forward(upstream))
+	rewritten, err := ParseAppend(msg.Forward(upstream), "")
 	require.NoError(t, err)
 	require.Equal(t, upstream, rewritten.ID)
 	other := field(9, field(1, []byte("other")))
@@ -41,10 +41,17 @@ func TestCursorStream(t *testing.T) {
 		wrap(field(8, nil)), wrap(field(3, nil)), append(body, field(4, nil)...),
 		protowire.AppendVarint(append(body, 24), 1),
 	} {
-		_, err := ParseAppend(invalid)
+		_, err := ParseAppend(invalid, "")
 		require.Error(t, err)
 	}
-	next, err := ParseAppend(append(wrap(field(3, []byte{8, 1})), 24, 1))
+	next, err := ParseAppend(append(wrap(field(3, []byte{8, 1})), 24, 1), "")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, next.Sequence)
+
+	original := uuid.NewString()
+	retry := wrap(field(1, append(field(9, model.wire()), field(25, []byte(original))...)))
+	_, err = ParseAppend(retry, uuid.NewString())
+	require.Error(t, err)
+	_, err = ParseAppend(retry, "")
+	require.Error(t, err)
 }
