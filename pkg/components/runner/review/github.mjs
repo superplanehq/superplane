@@ -90,6 +90,7 @@ export function threads() {
         thread: thread.id,
         file: root.path,
         line: root.line ?? root.originalLine,
+        originalLine: root.originalLine,
         body: root.body.slice(0, root.body.length - verification.length),
         verification,
         resolved: thread.isResolved,
@@ -130,10 +131,23 @@ function changes(from, to, file) {
   return lines;
 }
 
-export function includedInBase(commit, base) {
+export function sameTree(from, to) {
+  if (from === to) return true;
   try {
-    git("merge-base", "--is-ancestor", commit, base);
+    git("diff", "--quiet", "--no-ext-diff", "--no-textconv", from, to);
     return true;
+  } catch {
+    // Different trees or missing history cannot prove a revert.
+    return false;
+  }
+}
+
+export function includedInBase(item, base) {
+  // Compare the original anchor. A cherry-pick can carry the same line
+  // into the base without carrying the original commit.
+  if (!item.originalLine) return false;
+  try {
+    return !additions(base, item.head, item.file).has(item.originalLine);
   } catch {
     // Missing history cannot prove that the base already contains the defect.
     return false;

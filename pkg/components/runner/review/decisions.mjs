@@ -3,6 +3,7 @@ import {
   safe,
   additions,
   includedInBase,
+  sameTree,
   evidence,
   identity,
   updateThread,
@@ -190,11 +191,11 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
-  // Returning to the original defective commit undoes a verified fix,
+  // Returning to the original defective tree undoes a verified fix,
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {
     const match = active.get(p.id);
-    if (p.fixed) return match || (p.head === revision.head && introduced(p));
+    if (p.fixed) return match || (introduced(p) && sameTree(p.head, revision.head));
     return !p.resolved && match && match.priority !== p.priority;
   });
   return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
@@ -239,10 +240,7 @@ export function publish(revision, plan) {
     if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
     // A move can leave an open thread without a current anchor. A missing
     // line alone is not evidence of a fix on a later commit.
-    if (
-      !changed.get(file).has(line) &&
-      (item.head === revision.head || includedInBase(item.head, revision.base))
-    )
+    if (!changed.get(file).has(line) && (item.head === revision.head || includedInBase(item, revision.base)))
       continue;
     counted.add(item.id);
     totals[priority.toLowerCase()]++;
