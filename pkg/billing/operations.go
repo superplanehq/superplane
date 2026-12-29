@@ -2,11 +2,37 @@ package billing
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+type planReconciliationKey struct{}
+
+// WithoutPlanReconciliation resolves effective plans without saving transitions.
+func WithoutPlanReconciliation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, planReconciliationKey{}, &sync.Map{})
+}
+
+func PlanReconciliationDisabled(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(planReconciliationKey{}) != nil
+}
+
+// ReadBillingSnapshot reuses a billing read within a non-reconciling request.
+func ReadBillingSnapshot[K comparable, V any](ctx context.Context, key K, read func() (V, error)) (V, error) {
+	if !PlanReconciliationDisabled(ctx) {
+		return read()
+	}
+	cache := ctx.Value(planReconciliationKey{}).(*sync.Map)
+	type readKey struct {
+		key K
+		_   *V
+	}
+	lookup, _ := cache.LoadOrStore(readKey{key: key}, sync.OnceValues(read))
+	return lookup.(func() (V, error))()
+}
 
 func GetPastDueGraceDays(tx *gorm.DB) (int, error) {
 	implementation, err := Current()
