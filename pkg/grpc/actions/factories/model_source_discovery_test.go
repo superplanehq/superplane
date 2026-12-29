@@ -144,13 +144,28 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
 
-	catalogErr = context.DeadlineExceeded
-	response, err = ListModelSources(ctx, deps, org.String())
-	require.NoError(t, err)
-	require.Empty(t, response.GetDefaultSource())
-	source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
-	require.Equal(t, sourceConnected, source.GetConnectionStatus())
-	require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
+	for _, result := range []struct {
+		name, state string
+		err         error
+	}{
+		{name: "timeout", state: sourceUnknown, err: context.DeadlineExceeded},
+		{name: "rate limited", state: sourceUnknown, err: core.NewProviderAPIError(http.StatusTooManyRequests, "rate limited", nil)},
+		{name: "outage", state: sourceUnknown, err: core.NewProviderAPIError(http.StatusServiceUnavailable, "unavailable", nil)},
+		{name: "invalid key", state: creationIneligible, err: core.NewProviderAPIError(http.StatusUnauthorized, "invalid key", nil)},
+	} {
+		t.Run(result.name, func(t *testing.T) {
+			catalogErr = result.err
+			response, err := ListModelSources(ctx, deps, org.String())
+			require.NoError(t, err)
+			require.Empty(t, response.GetDefaultSource())
+			source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
+			require.Equal(t, sourceConnected, source.GetConnectionStatus())
+			require.Equal(t, result.state, source.GetWorkspaceCreation())
+			if result.state == sourceUnknown {
+				require.NotEmpty(t, response.GetDefaultSourceUnavailableReason())
+			}
+		})
+	}
 }
 
 func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -21,27 +22,27 @@ import (
 
 // Only the server needs the integration and subscription owner IDs.
 type workspaceModelSource struct {
-	id              string
-	name            string
-	harness         string
-	key             *models.Integration
-	needsCatalog    bool
-	catalog         []string
-	model           string
-	secrets         []models.IntegrationSecret
-	catalogTimedOut bool
+	id                string
+	name              string
+	harness           string
+	key               *models.Integration
+	needsCatalog      bool
+	catalog           []string
+	model             string
+	secrets           []models.IntegrationSecret
+	catalogUnverified bool
 }
 
 type workspaceModelSources struct {
-	view                     *pb.WorkspaceModelSources
-	ready                    map[string]workspaceModelSource
-	hostedDefault            models.DefaultHostedLLMModel
-	subscriptions            workspaceSubscriptionConnections
-	byokAllowed              bool
-	customBYOKAllowed        bool
-	providerAccessUnknown    bool
-	policyExcludedProviders  map[string]bool
-	timedOutProviderCatalogs map[string]bool
+	view                       *pb.WorkspaceModelSources
+	ready                      map[string]workspaceModelSource
+	hostedDefault              models.DefaultHostedLLMModel
+	subscriptions              workspaceSubscriptionConnections
+	byokAllowed                bool
+	customBYOKAllowed          bool
+	providerAccessUnknown      bool
+	policyExcludedProviders    map[string]bool
+	unverifiedProviderCatalogs map[string]bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -261,7 +262,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	var candidates []workspaceModelCandidate
 	var providers []string
 	s.policyExcludedProviders = make(map[string]bool)
-	s.timedOutProviderCatalogs = make(map[string]bool)
+	s.unverifiedProviderCatalogs = make(map[string]bool)
 	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
@@ -386,14 +387,14 @@ func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm
 	defer cancel()
 	for i := range c.keys {
 		if budget.Err() != nil {
-			c.source.catalogTimedOut = true
+			c.source.catalogUnverified = true
 			return ctx.Err()
 		}
 		c.source.key = &c.keys[i]
 		c.source.catalog = nil
 		if err := c.source.loadCatalog(budget, db, deps, len(c.keys) > 1); err != nil {
 			if budget.Err() != nil {
-				c.source.catalogTimedOut = true
+				c.source.catalogUnverified = true
 				return ctx.Err()
 			}
 			return err
@@ -408,8 +409,8 @@ func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm
 
 func (s *workspaceModelSources) offerProvider(source workspaceModelSource) {
 	if source.model == "" {
-		if source.catalogTimedOut {
-			s.timedOutProviderCatalogs[source.id] = true
+		if source.catalogUnverified {
+			s.unverifiedProviderCatalogs[source.id] = true
 		}
 		s.view.Unavailable = append(s.view.Unavailable, &pb.WorkspaceModelSource{Id: source.id, DisplayName: source.name})
 		return
@@ -452,7 +453,13 @@ func (s *workspaceModelSource) loadCatalog(ctx context.Context, db *gorm.DB, dep
 		defer cancel()
 	}
 	ids, err := organizations.ListConnectedBYOKAgentModelIDs(check, db, deps.Registry, s.key)
-	s.catalogTimedOut = s.catalogTimedOut || errors.Is(err, context.DeadlineExceeded) || errors.Is(check.Err(), context.DeadlineExceeded)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(check.Err(), context.DeadlineExceeded) {
+		s.catalogUnverified = true
+	}
+	var providerErr *core.ProviderAPIError
+	if errors.As(err, &providerErr) && (providerErr.IsRateLimited() || providerErr.IsUnavailable() || providerErr.IsTransport()) {
+		s.catalogUnverified = true
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
