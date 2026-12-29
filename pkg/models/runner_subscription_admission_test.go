@@ -76,7 +76,7 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 			configuration := map[string]any{"model": model, "credentials": map[string]any{"source": scenario.source}}
 			if scenario.reviewer {
 				configuration["enableReviewer"] = true
-				configuration["steps"] = []any{map[string]any{"name": "Review", "type": "bash", "command": "runner review"}}
+				configuration["steps"] = []any{map[string]any{"name": "Review", "type": "bash", "command": "roborev review --local"}}
 			}
 			if scenario.scriptOnly {
 				configuration = map[string]any{"steps": []any{
