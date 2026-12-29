@@ -102,7 +102,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	defaultSource := setup.view.GetDefaultSource()
 	catalogUnverified := slices.ContainsFunc(providers, func(provider workspaceModelSource) bool {
 		return providerKeys.statuses[provider.id] == sourceConnected &&
-			(changedProviders[provider.id] || setup.unverifiedProviderCatalogs[provider.id])
+			(changedProviders[provider.id] || setup.unverifiedProviderCatalogs[provider.id] || providerKeys.newlyReady[provider.id])
 	})
 	switch {
 	case access.state != "":
@@ -130,7 +130,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason = creationEligible, ""
 		case connection == sourceConnected && changedProviders[id]:
 			state, reason = sourceUnknown, "The provider connection changed. List model sources again."
-		case connection == sourceConnected && setup.unverifiedProviderCatalogs[id]:
+		case connection == sourceConnected && (setup.unverifiedProviderCatalogs[id] || providerKeys.newlyReady[id]):
 			state, reason = sourceUnknown, providerCatalogUnverifiedReason
 		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
 			state = sourceUnknown
@@ -456,8 +456,9 @@ func subscriptionConnectionStatus(status string, usable bool) string {
 }
 
 type providerKeySnapshot struct {
-	statuses map[string]string
-	ready    map[uuid.UUID]*providerKeyVersion
+	statuses   map[string]string
+	ready      map[uuid.UUID]*providerKeyVersion
+	newlyReady map[string]bool
 }
 
 type providerKeyVersion struct {
@@ -471,8 +472,9 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 	apps := make([]string, 0, len(providers))
 	var checkedKeys []uuid.UUID
 	keys := providerKeySnapshot{
-		statuses: make(map[string]string, len(providers)),
-		ready:    make(map[uuid.UUID]*providerKeyVersion),
+		statuses:   make(map[string]string, len(providers)),
+		ready:      make(map[uuid.UUID]*providerKeyVersion),
+		newlyReady: make(map[string]bool),
 	}
 	for _, provider := range providers {
 		app, err := models.BYOKIntegrationAppName(provider.id)
@@ -495,6 +497,11 @@ func (c *workspaceSetupCaller) readProviderKeys(db *gorm.DB, providers []workspa
 		switch {
 		case key.State == models.IntegrationStateReady:
 			keys.statuses[provider] = sourceConnected
+			if checked, tracked := setup.catalogKeyIDs[provider]; tracked && !checked[key.ID] {
+				if _, ready := setup.ready[provider]; !ready {
+					keys.newlyReady[provider] = true
+				}
+			}
 			version := keys.ready[key.ID]
 			if version == nil {
 				version = &providerKeyVersion{appName: key.AppName, updatedAt: key.UpdatedAt}
