@@ -34,6 +34,7 @@ func UpdateFactoryOnboarding(
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
 	var wasComplete bool
+	var previousRepository string
 
 	patch, err := factoryOnboardingPatchFromRequest(req)
 	if err != nil {
@@ -53,6 +54,7 @@ func UpdateFactoryOnboarding(
 		if err := factory.LockForUpdate(tx); err != nil {
 			return err
 		}
+		previousRepository = velocityPrimaryRepository(factory)
 		wasComplete = factory.IsOnboardingComplete()
 		// Keep the saved source so first apply can reject it if it is no longer available.
 		if factory.IsAwaitingFirstApply() && !req.GetComplete() && !updatesOnboardingModelSettings(req, patch) {
@@ -122,6 +124,7 @@ func UpdateFactoryOnboarding(
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
 
+	requestInitialVelocitySync(ctx, factory, previousRepository, velocityPrimaryRepository(factory))
 	if err := ensureFactoryMergeabilityWebhook(ctx, db, deps, factory); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory onboarding")
 	}
