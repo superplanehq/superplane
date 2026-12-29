@@ -242,6 +242,9 @@ func checkFactoryConfigurationCustomSecrets(document *automationspec.Document, f
 func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
 	factory := target.factory
 	version := previous.version
+	if err := checkReviewPublisher(tx, desired.document, factory.OrganizationID, factory.ID, version); err != nil {
+		return nil, err
+	}
 	current, err := models.LockCanvasForUpdate(tx, factory.OrganizationID, previous.canvas.ID)
 	if err != nil {
 		return nil, err

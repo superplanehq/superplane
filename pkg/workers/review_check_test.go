@@ -77,6 +77,9 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	path := request.URL.Path
+	if strings.HasSuffix(path, "/access_tokens") && h.checkPermission == "unavailable" {
+		return mocks.GitHubResponse(503, `{"message":"unavailable"}`), nil
+	}
 	if strings.HasSuffix(path, "/access_tokens") && h.checkPermission != "" {
 		return mocks.GitHubResponse(201, fmt.Sprintf(`{"token":"test-token","expires_at":%q,"permissions":{"checks":%q,"pull_requests":"read"}}`, time.Now().Add(time.Hour).Format(time.RFC3339), h.checkPermission)), nil
 	}
@@ -161,7 +164,7 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 		}
 		requested, err := json.Marshal(requestedUsers)
 		require.NoError(h.t, err)
-		return mocks.GitHubResponse(200, fmt.Sprintf(`{"state":%q,"user":{"id":1,"login":"author"},"head":{"sha":%q},"requested_reviewers":%s}`, state, h.head, requested)), nil
+		return mocks.GitHubResponse(200, fmt.Sprintf(`{"state":%q,"user":{"id":1,"login":"author"},"head":{"sha":%q},"base":{"sha":"main-tip"},"requested_reviewers":%s}`, state, h.head, requested)), nil
 	}
 	return nil, fmt.Errorf("unexpected GitHub request: %s %s", request.Method, request.URL)
 }
