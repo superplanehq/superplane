@@ -69,7 +69,7 @@ export function ConsoleAutomationCard({
   factoryKey,
   orderNumber,
   expandIdle,
-  linked = false,
+  reviewRunId,
   canStopRun,
   actionBusy,
   onStopRun,
@@ -87,7 +87,7 @@ export function ConsoleAutomationCard({
   orderNumber?: string;
   /** True for the current-column card on a draft that has not started a run. */
   expandIdle: boolean;
-  linked?: boolean;
+  reviewRunId?: string | null;
   canStopRun: boolean;
   actionBusy: boolean;
   onStopRun?: (run: { appId: string; runId: string }) => void;
@@ -106,7 +106,9 @@ export function ConsoleAutomationCard({
   const ticking =
     headerStatus === "running" && [...timing.values()].some((entry) => entry.workStartedAt && !entry.workEndedAt);
   const now = useTickingNow(ticking);
-  const { card, open, handleOpenChange } = useCardExpansion(live, expandIdle, linked);
+  const linkedPhase = reviewRunId ? phases.find((entry) => entry.runId === reviewRunId) : undefined;
+  const linkedRun = automation.runs.find((run) => run.id === linkedPhase?.id);
+  const { card, open, handleOpenChange } = useCardExpansion(live, expandIdle, Boolean(linkedRun));
   const stopPhase = phaseForStop(phases, automation.runs, queuedIds) ?? shownPhase;
   const stopRun = cardStopRun({
     canStopRun,
@@ -143,6 +145,8 @@ export function ConsoleAutomationCard({
         <CollapsibleContent>
           <FramePanel className="space-y-3">
             <AutomationCardBody
+              key={linkedRun?.id}
+              linkedPhaseId={linkedRun?.id}
               queued={shownStatus === "queued"}
               automation={automation}
               phase={shownPhase}

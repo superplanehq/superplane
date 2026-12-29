@@ -55,10 +55,15 @@ function showRunDetails() {
 
 describe("AutomationsConsoleVariant run footer", () => {
   it("expands the review card for a linked earlier run and lets the reader close it", () => {
-    const fixture = feedbackFooterFixture([feedbackActivity("earlier", 8), feedbackActivity("latest", 2)]);
+    const fixture = feedbackFooterFixture([
+      feedbackActivity("earlier", 8, { title: "Earlier checks" }),
+      feedbackActivity("latest", 2),
+    ]);
     const view = renderConsole(fixture, {}, undefined, "/org-1/workspaces/sp/task/8?reviewRun=earlier");
     const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Toggle Earlier checks", expanded: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Toggle Fix failing checks", expanded: false })).toBeInTheDocument();
     fireEvent.click(toggle);
     view.rerenderConsole({ ...fixture });
     expect(toggle).toHaveAttribute("aria-expanded", "false");

@@ -13,9 +13,6 @@ export function ConsoleAutomationRunCard(props: CardProps) {
   const { phase, organizationId, factoryId, orderId } = props;
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
-  const reviewRun = params.get("reviewRun");
-  const linkedPhase = reviewRun && props.phases.find((entry) => entry.runId === reviewRun);
-  const linked = !!linkedPhase && props.automation.runs.some((run) => run.id === linkedPhase.id);
   const [pendingEventId, setPendingEventId] = useState<string>();
   const clearPendingEvent = useCallback(() => setPendingEventId(undefined), []);
   const canvasId = phase?.appId ?? "";
@@ -53,7 +50,7 @@ export function ConsoleAutomationRunCard(props: CardProps) {
           ))}
       <ConsoleAutomationCard
         {...props}
-        linked={linked}
+        reviewRunId={params.get("reviewRun")}
         actionBusy={actionBusy}
         onRestartRun={
           restartable
