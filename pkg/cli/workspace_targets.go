@@ -38,6 +38,9 @@ func (target commandTarget) workspaceOrganization(ctx core.CommandContext) organ
 		return organizations.ListItem{}
 	}
 	if target.selected.credentialType() == deviceCredential {
+		if target.organizationResolved {
+			return organizations.ListItem{ID: id, Slug: target.selected.OrganizationSlug}
+		}
 		if org, err := describeDeviceOrganization(ctx.Context, target.selected, id); err == nil && org.OrganizationID == id {
 			return organizations.ListItem{ID: id, Slug: org.OrganizationSlug}
 		}
