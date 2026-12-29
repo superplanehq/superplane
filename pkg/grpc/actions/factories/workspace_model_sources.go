@@ -21,24 +21,26 @@ import (
 
 // Only the server needs the integration and subscription owner IDs.
 type workspaceModelSource struct {
-	id           string
-	name         string
-	harness      string
-	key          *models.Integration
-	needsCatalog bool
-	catalog      []string
-	model        string
-	secrets      []models.IntegrationSecret
+	id              string
+	name            string
+	harness         string
+	key             *models.Integration
+	needsCatalog    bool
+	catalog         []string
+	model           string
+	secrets         []models.IntegrationSecret
+	catalogTimedOut bool
 }
 
 type workspaceModelSources struct {
-	view                    *pb.WorkspaceModelSources
-	ready                   map[string]workspaceModelSource
-	hostedDefault           models.DefaultHostedLLMModel
-	subscriptions           workspaceSubscriptionConnections
-	byokAllowed             bool
-	customBYOKAllowed       bool
-	policyExcludedProviders map[string]bool
+	view                     *pb.WorkspaceModelSources
+	ready                    map[string]workspaceModelSource
+	hostedDefault            models.DefaultHostedLLMModel
+	subscriptions            workspaceSubscriptionConnections
+	byokAllowed              bool
+	customBYOKAllowed        bool
+	policyExcludedProviders  map[string]bool
+	timedOutProviderCatalogs map[string]bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -244,9 +246,17 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	if err != nil {
 		return err
 	}
+	var draftPolicies map[string]*models.FactoryLLMModelAllowlist
+	if options.draft != nil {
+		draftPolicies, err = models.ListFactoryBYOKModelAllowlists(tx, options.draft.ID)
+		if err != nil {
+			return err
+		}
+	}
 	var candidates []workspaceModelCandidate
 	var providers []string
 	s.policyExcludedProviders = make(map[string]bool)
+	s.timedOutProviderCatalogs = make(map[string]bool)
 	for _, source := range workspaceProviderSources() {
 		if options.requested != "" && options.requested != source.id {
 			continue
@@ -261,9 +271,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		}
 		source.needsCatalog = !saved
 		candidate := workspaceModelCandidate{source: source, permitted: ids, restricted: saved}
-		if err := candidate.applyDraftPolicy(tx, options.draft); err != nil {
-			return err
-		}
+		candidate.applyDraftPolicy(draftPolicies[source.id])
 		if candidate.restricted && len(candidate.permitted) == 0 {
 			s.policyExcludedProviders[source.id] = true
 			continue
@@ -330,13 +338,9 @@ type workspaceModelCandidate struct {
 	restricted bool
 }
 
-func (c *workspaceModelCandidate) applyDraftPolicy(tx *gorm.DB, draft *models.Factory) error {
-	if draft == nil {
-		return nil
-	}
-	policy, err := models.FindFactoryLLMModelAllowlist(tx, draft.ID, c.source.id, models.UsageFundingSourceBYOK)
-	if err != nil || policy.InheritsParent() {
-		return err
+func (c *workspaceModelCandidate) applyDraftPolicy(policy *models.FactoryLLMModelAllowlist) {
+	if policy.InheritsParent() {
+		return
 	}
 	if c.restricted {
 		c.permitted = models.IntersectModelIDs(c.permitted, policy.AllowedModels)
@@ -344,7 +348,6 @@ func (c *workspaceModelCandidate) applyDraftPolicy(tx *gorm.DB, draft *models.Fa
 		c.permitted = policy.AllowedModels
 		c.restricted = true
 	}
-	return nil
 }
 
 func (c *workspaceModelCandidate) useCatalog() {
@@ -367,12 +370,14 @@ func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm
 	defer cancel()
 	for i := range c.keys {
 		if budget.Err() != nil {
+			c.source.catalogTimedOut = true
 			return ctx.Err()
 		}
 		c.source.key = &c.keys[i]
 		c.source.catalog = nil
 		if err := c.source.loadCatalog(budget, db, deps, len(c.keys) > 1); err != nil {
 			if budget.Err() != nil {
+				c.source.catalogTimedOut = true
 				return ctx.Err()
 			}
 			return err
@@ -387,6 +392,9 @@ func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm
 
 func (s *workspaceModelSources) offerProvider(source workspaceModelSource) {
 	if source.model == "" {
+		if source.catalogTimedOut {
+			s.timedOutProviderCatalogs[source.id] = true
+		}
 		s.view.Unavailable = append(s.view.Unavailable, &pb.WorkspaceModelSource{Id: source.id, DisplayName: source.name})
 		return
 	}
@@ -428,6 +436,7 @@ func (s *workspaceModelSource) loadCatalog(ctx context.Context, db *gorm.DB, dep
 		defer cancel()
 	}
 	ids, err := organizations.ListConnectedBYOKAgentModelIDs(check, db, deps.Registry, s.key)
+	s.catalogTimedOut = s.catalogTimedOut || errors.Is(err, context.DeadlineExceeded) || errors.Is(check.Err(), context.DeadlineExceeded)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
