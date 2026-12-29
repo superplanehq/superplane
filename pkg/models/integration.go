@@ -1,8 +1,10 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,6 +95,17 @@ type IntegrationSecret struct {
 	UpdatedAt      *time.Time
 }
 
+// IntegrationConnectionVersion contains connection state and version timestamps.
+// A checked integration has one row per secret, or one row with a nil SecretID.
+type IntegrationConnectionVersion struct {
+	ID              uuid.UUID
+	AppName         string
+	State           string
+	UpdatedAt       *time.Time
+	SecretID        *uuid.UUID
+	SecretUpdatedAt *time.Time
+}
+
 func (a *IntegrationSecret) TableName() string {
 	return "app_installation_secrets"
 }
@@ -101,7 +114,31 @@ func ListIntegrationSecrets(installationID uuid.UUID) ([]IntegrationSecret, erro
 	return ListIntegrationSecretsInTransaction(database.Conn(), installationID)
 }
 
+type integrationSecretSnapshotKey struct{}
+
+// WithIntegrationSecretSnapshot batches credential reads for read-only provider calls.
+func WithIntegrationSecretSnapshot(tx *gorm.DB, orgID uuid.UUID, installationIDs []uuid.UUID) (*gorm.DB, error) {
+	snapshot := make(map[uuid.UUID][]IntegrationSecret, len(installationIDs))
+	for _, id := range installationIDs {
+		snapshot[id] = nil
+	}
+	for batch := range slices.Chunk(installationIDs, 1000) {
+		var secrets []IntegrationSecret
+		if err := tx.Where("organization_id = ? AND installation_id IN ?", orgID, batch).Order("id").Find(&secrets).Error; err != nil {
+			return nil, err
+		}
+		for _, secret := range secrets {
+			snapshot[secret.InstallationID] = append(snapshot[secret.InstallationID], secret)
+		}
+	}
+	return tx.WithContext(context.WithValue(tx.Statement.Context, integrationSecretSnapshotKey{}, snapshot)), nil
+}
+
 func ListIntegrationSecretsInTransaction(tx *gorm.DB, installationID uuid.UUID) ([]IntegrationSecret, error) {
+	snapshot, _ := tx.Statement.Context.Value(integrationSecretSnapshotKey{}).(map[uuid.UUID][]IntegrationSecret)
+	if secrets, ok := snapshot[installationID]; ok {
+		return slices.Clone(secrets), nil
+	}
 	var secrets []IntegrationSecret
 	err := tx.Where("installation_id = ?", installationID).Find(&secrets).Error
 	if err != nil {
@@ -136,6 +173,19 @@ func ListIntegrations(db *gorm.DB, orgID uuid.UUID) ([]Integration, error) {
 		return nil, err
 	}
 	return integrations, nil
+}
+
+func ListIntegrationConnectionVersions(tx *gorm.DB, orgID uuid.UUID, apps []string, checkedKeys []uuid.UUID) ([]IntegrationConnectionVersion, error) {
+	columns := "app_installations.id, app_installations.app_name, app_installations.state, app_installations.updated_at"
+	query := tx.Model(&Integration{}).
+		Where("app_installations.organization_id = ? AND app_installations.app_name IN ?", orgID, apps)
+	if len(checkedKeys) > 0 {
+		columns += ", secrets.id AS secret_id, secrets.updated_at AS secret_updated_at"
+		query = query.Joins("LEFT JOIN app_installation_secrets AS secrets ON secrets.installation_id = app_installations.id AND app_installations.id IN ?", checkedKeys)
+	}
+	var versions []IntegrationConnectionVersion
+	err := query.Select(columns).Find(&versions).Error
+	return versions, err
 }
 
 // ListIntegrationsPage returns one page of connections for an organization.
