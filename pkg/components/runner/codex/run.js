@@ -540,6 +540,10 @@ async function runPrompt(promptFile, model, thinking) {
   if (!sp) {
     throw new Error("SUPERPLANE_TASK_DIR is required");
   }
+  if (fs.existsSync(path.join(sp, "reviewer.json"))) {
+    const { serve } = await import("./review/host.mjs");
+    await serve(sp);
+  }
   const resultFile = process.env.SUPERPLANE_RESULT_FILE;
   if (!resultFile) {
     throw new Error("SUPERPLANE_RESULT_FILE is required");

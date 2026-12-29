@@ -4,6 +4,24 @@ name: Review pull request
 icon: git-pull-request
 timeout: 50m
 publish_review_check: true
+inputs:
+  review_instructions:
+    type: string
+    default: |-
+      Report only defects introduced on changed lines.
+      Verify a reachable trigger, an existing contract and observable harm against callers and tests.
+      Omit feature requests, intentional changes, existing limitations, style and speculation.
+  verification_instructions:
+    type: string
+    default: |-
+      Check each claim independently. Keep only proven regressions in existing behavior.
+      Drop enhancements, new requirements, refactors, missing tests alone and uncertain claims.
+      Give a short title and at most two sentences about the trigger and impact. Never propose a solution.
+      Mark a previous issue fixed only when current code prevents its original failure.
+  minimum_severity:
+    type: string
+    default: P2
+    enum: [P0, P1, P2, P3]
 agent:
   enable_reviewer: true
   model: gpt-6.2-sol
@@ -14,25 +32,9 @@ triggers:
   - uses: manual
     run_context: [task]
 steps:
-  - name: Collect RoboRev findings
-    bash: |-
-      node "$SUPERPLANE_TASK_DIR/review/review.mjs" collect <<'POLICY'
-      Report only P0 to P2 defects introduced on changed lines.
-      Verify a reachable trigger, an existing contract and observable harm against callers and tests.
-      Omit feature requests, intentional changes, existing limitations, style and speculation.
-      POLICY
-  - name: Verify defects and previous fixes
-    bash: |-
-      node "$SUPERPLANE_TASK_DIR/review/review.mjs" decide <<'POLICY'
-      Check each claim independently. Keep only proven regressions in existing behavior.
-      Drop enhancements, new requirements, refactors, missing tests alone and uncertain claims.
-      Give a short title and at most two sentences about the trigger and impact. Never propose a solution.
-      Mark a previous issue fixed only when current code prevents its original failure.
-      POLICY
-  - name: Publish new inline findings
-    bash: |-
-      # Remove only the scores that the previous reviewer managed.
-      superplane task check remove \
-        --key code-review-confidence --key code-review-correctness \
-        --key code-review-security --key code-review-performance || exit $?
-      node "$SUPERPLANE_TASK_DIR/review/review.mjs" publish
+  - name: Collect findings
+    bash: superplane task review collect
+  - name: Verify findings
+    bash: superplane task review verify
+  - name: Publish review
+    bash: superplane task review publish

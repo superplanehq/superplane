@@ -125,6 +125,27 @@ func TestRunnerGitHubPullRequestProviderOperations(t *testing.T) {
 	})
 }
 
+func TestRunnerReviewGrantsFollowPublishedSource(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	db := database.DB(t.Context())
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
+	source := publishRunnerGitHubTools(t, uuid.MustParse(ctx.WorkflowID), factory.ID, r.Organization.ID, "[]")
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	assert.NotContains(t, listRunnerTools(t, server, token), "get_review_status")
+
+	source.Source = githubToolsTestSource + "agent: {enable_reviewer: true}\n"
+	require.NoError(t, source.Save(db))
+	assert.NotContains(t, listRunnerTools(t, server, token), "get_review_status", "an old token cannot gain review access")
+	enabled := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	assert.Subset(t, listRunnerTools(t, server, enabled), []string{"start_review_collection", "start_review_verification", "get_review_status"})
+
+	source.Source = githubToolsTestSource
+	require.NoError(t, source.Save(db))
+	assert.NotContains(t, listRunnerTools(t, server, enabled), "get_review_status", "disabling review revokes access")
+}
+
 func TestRunnerGitHubPullRequestGrants(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
