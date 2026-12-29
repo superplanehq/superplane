@@ -268,7 +268,7 @@ func mentionMatches(mention, body string) bool {
 		return false
 	}
 	// Keep the same mention boundaries as the feedback reply publisher.
-	pattern := `(?i)(^|[^a-z0-9_@-])@` + regexp.QuoteMeta(mention) + `([^a-z0-9_-]|$)`
+	pattern := `(?i)(^|[^a-z0-9_@-])@` + regexp.QuoteMeta(mention) + `([^a-z0-9_/-]|$)`
 	return regexp.MustCompile(pattern).MatchString(body)
 }
 

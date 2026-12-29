@@ -8,8 +8,8 @@ const [comment, review] = JSON.parse(Buffer.from(source, "base64").toString());
 function reply() {
   const author = (comment ?? review)?.user;
   if (author?.type !== "User" || !/^[a-z0-9-]+$/i.test(author.login ?? "")) return;
-  if (!/^@[a-z0-9-]+$/i.test(REVIEW_MENTION ?? "")) return;
-  const mention = new RegExp("(^|[^a-z0-9_@-])" + REVIEW_MENTION + "(?![a-z0-9_-])", "i");
+  if (!/^@[a-z0-9-]+(?:\/[a-z0-9_-]+)?$/i.test(REVIEW_MENTION ?? "")) return;
+  const mention = new RegExp("(^|[^a-z0-9_@-])" + REVIEW_MENTION + "(?![a-z0-9_/-])", "i");
   const request = comment ?? review;
   if (!mention.test(request?.body ?? "")) return;
 
