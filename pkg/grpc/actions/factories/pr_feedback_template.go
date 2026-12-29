@@ -748,11 +748,9 @@ const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment ?? root()
 // changes, but never publish an existing repository file as a reply.
 const collectFeedbackReply = `if [[ -e feedback-reply.txt || -L feedback-reply.txt ]]; then
   checkout=$(cat "$(git rev-parse --git-path superplane-checkout-head)")
-  git diff --quiet "$checkout" HEAD -- feedback-reply.txt || { echo "A commit changed the feedback reply file." >&2; exit 1; }
   tracked=$(git ls-tree "$checkout" -- feedback-reply.txt)
-  if [[ -n "$tracked" ]]; then
-    git diff --quiet "$checkout" -- feedback-reply.txt || { echo "A repository file conflicts with the feedback reply." >&2; exit 1; }
-  else
+  if [[ -z "$tracked" ]]; then
+    git diff --quiet "$checkout" HEAD -- feedback-reply.txt || { echo "A commit added the feedback reply file." >&2; exit 1; }
     reply="$SUPERPLANE_TASK_DIR/feedback-reply.txt"
     if [[ ! -f feedback-reply.txt || -L feedback-reply.txt || -e "$reply" || -L "$reply" ]]; then
       echo "Cannot safely collect the feedback reply." >&2
