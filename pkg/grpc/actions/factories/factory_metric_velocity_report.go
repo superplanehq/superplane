@@ -89,12 +89,17 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	report.Totals = p.total.finish()
 	if details {
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
+		report.Repositories = scope.data.RepositoryMerges.Repositories
+		report.RepositoryMergesIncomplete = scope.data.RepositoryMerges.Incomplete
+		report.RepositoryMergesPending = scope.data.RepositoryMerges.Pending
 	}
 	for i := range p.daily {
 		date := from.AddDate(0, 0, i).Format(time.DateOnly)
 		day := &pb.FactoryMetricVelocityDay{Date: date, Totals: p.daily[i].finish()}
 		if details {
 			day.Workspace, day.Imported = &p.workspace.days[i], &p.imported.days[i]
+			day.CreatedMerges, day.ImportedMerges = p.workspace.merges[i], p.imported.merges[i]
+			day.OtherMerges = scope.data.RepositoryMerges.ByDay[date]
 		}
 		report.Days = append(report.Days, day)
 	}
@@ -200,6 +205,7 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 	}
 	if merged {
 		group.totals.Merged++
+		group.merges[p.dayIndex(*pr.MergedAt)]++
 	}
 	if closed {
 		group.totals.ClosedUnmerged++
@@ -212,6 +218,7 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 type velocityPRGroup struct {
 	totals  pb.FactoryMetricVelocityPRs
 	days    []pb.FactoryMetricVelocityPRStatus
+	merges  []int32
 	minutes []float64
 }
 
@@ -219,6 +226,7 @@ func newVelocityPRGroup(days int) *velocityPRGroup {
 	return &velocityPRGroup{
 		totals: pb.FactoryMetricVelocityPRs{Status: &pb.FactoryMetricVelocityPRStatus{}},
 		days:   make([]pb.FactoryMetricVelocityPRStatus, days),
+		merges: make([]int32, days),
 	}
 }
 

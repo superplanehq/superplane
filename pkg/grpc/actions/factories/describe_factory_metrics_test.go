@@ -247,6 +247,138 @@ func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	require.Empty(t, report.Current.Labels)
 }
 
+func TestFactoryMetricVelocityRepositoryAccess(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	const provider = models.ProviderGitHub
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: provider, InstallationID: 901, AccountLogin: "acme"}))
+	require.NoError(t, models.UpsertVCSProviderRepositories(db, provider, 901, []models.VCSProviderRepository{
+		{RepositoryID: 902, FullName: "acme/app"}, {RepositoryID: 903, FullName: "acme/docs"},
+	}))
+	connection, err := models.FindOrCreateVCSProviderBinding(db, org, provider, 901, "acme")
+	require.NoError(t, err)
+	id, repo, repoID := connection.ID.String(), "acme/app", int64(902)
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &id, AppRepository: &repo, AppRepositoryID: &repoID}))
+	require.NoError(t, models.GrantVCSProviderBindingRepository(db, connection.ID, provider, repoID))
+	_, err = workspace.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true,
+		models.FactoryAgentResourceConfig{Repository: "acme/docs", Access: models.FactoryContextRepoAccessWrite})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	merged := now.Truncate(24 * time.Hour).Add(-time.Hour)
+	for _, name := range []string{repo, "acme/docs"} {
+		sync, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, name)
+		require.NoError(t, err)
+		require.NotNil(t, sync)
+		require.NoError(t, sync.RecordSuccess(db, name, now, now.AddDate(0, 0, -60)))
+		row := models.NewFactoryVelocityRepositoryMerge(org, workspace.ID, name, 1, models.FactoryVelocityMergeSourcePeople, merged)
+		require.NoError(t, db.Create(&row).Error)
+	}
+
+	req := &pb.DescribeFactoryMetricVelocityRequest{FactoryId: workspace.ID.String(), From: merged.Format(time.DateOnly), To: now.Format(time.DateOnly)}
+	read := func() *pb.FactoryMetricVelocityPeriod {
+		t.Helper()
+		report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+		require.NoError(t, err)
+		return report.Current
+	}
+	empty := read()
+	require.False(t, empty.HasTaskActivity)
+	require.ElementsMatch(t, []string{repo, "acme/docs"}, empty.Repositories)
+	require.EqualValues(t, 2, empty.Days[0].OtherMerges)
+	require.Zero(t, empty.Days[1].OtherMerges)
+	require.False(t, empty.RepositoryMergesIncomplete)
+	req.From = now.AddDate(0, 0, -75).Format(time.DateOnly)
+	require.True(t, read().RepositoryMergesIncomplete)
+	req.From = merged.Format(time.DateOnly)
+
+	req.OwnerIds = []string{uuid.NewString()}
+	filtered := read()
+	require.Empty(t, filtered.Repositories)
+	require.Zero(t, filtered.Days[0].OtherMerges)
+	req.OwnerIds = nil
+
+	// A task can start tracking a PR after the last repository sync.
+	task, err := workspace.CreateWorkOrder(db, "Review", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, attachVerifyHandOffPullRequest(db, workspace, task, &handOffPullRequest{
+		Provider: provider, Repository: "Acme/App", Number: 1, URL: "https://github.com/acme/app/pull/1",
+		State: models.FactoryPullRequestStateOpen, HeadBranch: "docs",
+	}))
+	require.NoError(t, db.Model(&models.FactoryPullRequest{}).Where("work_order_id = ?", task.ID).Update("merged_at", merged).Error)
+	linked := read()
+	require.EqualValues(t, 1, linked.Days[0].OtherMerges)
+	require.EqualValues(t, 1, linked.Days[0].CreatedMerges)
+
+	// The same PR was still GitHub-only at yesterday's cutoff, even after
+	// the worker removes its duplicate from repository history.
+	req.To = req.From
+	require.EqualValues(t, 2, read().Days[0].OtherMerges)
+	require.NoError(t, models.ReplaceFactoryVelocityRepositoryMerges(db, workspace.ID, provider, merged, now, nil, repo))
+	require.EqualValues(t, 2, read().Days[0].OtherMerges)
+	req.To = now.Format(time.DateOnly)
+
+	require.NoError(t, models.DeleteVCSProviderRepositories(db, provider, 901, []int64{903}))
+	remaining := read()
+	require.Equal(t, []string{repo}, remaining.Repositories)
+	require.Zero(t, remaining.Days[0].OtherMerges)
+	require.NoError(t, db.Where("integration_id = ? AND repository_id = ?", connection.ID, repoID).Delete(&models.VCSProviderIntegrationRepository{}).Error)
+	require.Empty(t, read().Repositories)
+}
+
+func TestFactoryMetricVelocityRepositoryCoverage(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	id := createReadyOnboardingIntegration(t, org, models.ProviderGitHub)
+	repo := "acme/app"
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &id, AppRepository: &repo}))
+
+	now := time.Now().UTC()
+	until := now.Truncate(24*time.Hour).AddDate(0, 0, -1)
+	from := until.AddDate(0, 0, -7)
+	read := func(to time.Time) *pb.FactoryMetricVelocityPeriod {
+		t.Helper()
+		report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), &pb.DescribeFactoryMetricVelocityRequest{
+			FactoryId: workspace.ID.String(), From: from.Format(time.DateOnly), To: to.Format(time.DateOnly),
+		})
+		require.NoError(t, err)
+		return report.Current
+	}
+	require.True(t, read(now).RepositoryMergesPending)
+	sync, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, repo)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	require.True(t, read(now).RepositoryMergesPending)
+
+	// A completed sync can still leave a gap at the end of a past range.
+	lastDay := until.AddDate(0, 0, -1)
+	require.NoError(t, sync.RecordSuccess(db, repo, until.Add(-time.Hour), from))
+	partial := read(lastDay)
+	require.True(t, partial.RepositoryMergesIncomplete)
+	require.False(t, partial.RepositoryMergesPending)
+	require.NoError(t, sync.RecordSuccess(db, repo, until, from))
+	require.False(t, read(lastDay).RepositoryMergesIncomplete)
+	require.True(t, read(now).RepositoryMergesIncomplete)
+
+	// Today's report does not need to wait for tomorrow's midnight.
+	require.NoError(t, sync.RecordSuccess(db, repo, now, from))
+	current := read(now)
+	require.False(t, current.RepositoryMergesIncomplete)
+	require.False(t, current.RepositoryMergesPending)
+
+	require.NoError(t, sync.RecordError(db, "refresh failed"))
+	failed := read(now)
+	require.True(t, failed.RepositoryMergesIncomplete)
+	require.False(t, failed.RepositoryMergesPending)
+}
+
 func TestFactoryMetricsDates(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	day := func(delta int) string { return today.AddDate(0, 0, delta).Format(time.DateOnly) }
