@@ -185,19 +185,24 @@ export function includedInBase(item, base) {
   // into the base without carrying the original commit.
   if (!item.originalLine) return false;
   try {
-    return !additions(base, item.head, item.file).has(item.originalLine);
+    return !changes(base, item.head, item.file).some((c) => c.change === "added" && c.line === item.originalLine);
   } catch {
     // Missing history cannot prove that the base already contains the defect.
     return false;
   }
 }
 
-export function additions(from, to, file) {
-  return new Set(
-    changes(from, to, file)
-      .filter((c) => c.change === "added")
-      .map((c) => c.line),
-  );
+// Keep only line numbers, and share each file diff within this review step.
+export function reviewDiff(revision) {
+  const files = new Map();
+  return (file) => {
+    if (!files.has(file)) {
+      const lines = { added: new Set(), removed: new Set() };
+      for (const { change, line } of changes(revision.base, revision.head, file)) lines[change].add(line);
+      files.set(file, lines);
+    }
+    return files.get(file);
+  };
 }
 
 function ensureCommit(parent) {
@@ -268,16 +273,19 @@ function mappedRange(from, to, file, line, change) {
 }
 
 const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
-export function anchorStillApplies(revision, item) {
+export function anchorStillApplies(revision, item, diff) {
   const match = item.body.match(anchor);
   if (!match) return undefined;
   const [, change, commit, original, path] = match;
   const file = Buffer.from(path, "hex").toString();
   const side = change === "removed" ? revision.base : revision.head;
   const [start, end] = mappedRange(commit, side, file, Number(original), change);
-  return start < end && changes(revision.base, revision.head, file).some(
-    (c) => c.change === change && c.line >= start && c.line < end,
-  );
+  if (start === end) return false;
+  const lines = diff(file)[change];
+  for (let line = start; line < end; line++) {
+    if (lines.has(line)) return true;
+  }
+  return false;
 }
 
 function readThread(item) {

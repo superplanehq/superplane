@@ -70,10 +70,12 @@ let mode,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
 let publicationReads = 0;
+let publicationDiffs = 0;
 const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (process.argv[2] === "publish" && args.includes("--unified=0")) publicationDiffs++;
     if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
       return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
     if (mode === "helper" && args.at(-1) === "service.go") return "";
@@ -375,7 +377,14 @@ assert.doesNotMatch(reviews[0].comments[1].body, /@someone|forged -->|sk-fixture
 mode = undefined;
 findings = [issues[1], issues[2]];
 const callsBeforeRetry = invocations;
+const firstRoot = threads[0].comments.nodes[0];
+const beforeMove = firstRoot.body;
+const file = Buffer.from("service.go").toString("hex");
+firstRoot.body += `\n<!-- superplane-reviewer:v1 anchor=added:${head}:2:${file} -->`;
+publicationDiffs = 0;
 const repeat = await review();
+assert.equal(publicationDiffs, 1, "Moved and original findings in one file share the same PR diff.");
+firstRoot.body = beforeMove;
 assert.equal(invocations, callsBeforeRetry + 1);
 assert.equal(repeat.p0 + repeat.p1, 2);
 assert.equal(repeat.newFindings, false);

@@ -1,7 +1,7 @@
 import {
   matches,
   safe,
-  additions,
+  reviewDiff,
   includedInBase,
   sameTree,
   anchorStillApplies,
@@ -104,11 +104,8 @@ export async function decide({ revision, candidates }, policy) {
   const open = prior.filter((p) => !p.resolved && !p.fixed && p.head !== revision.head);
   // A later push can undo a fix alongside unrelated edits. Ask about the
   // previous failure explicitly, with evidence from the current PR diff.
-  const diff = new Map();
-  function introduced({ file, line }) {
-    if (!diff.has(file)) diff.set(file, additions(revision.base, revision.head, file));
-    return diff.get(file).has(line);
-  }
+  const diff = reviewDiff(revision);
+  const introduced = ({ file, line }) => diff(file).added.has(line);
   const restored = new Set();
   const sameTrees = new Map();
   const recheck = prior.filter((p) => {
@@ -272,7 +269,7 @@ export function publish(revision, plan) {
   if (fresh.some((f) => !unplaced.includes(f) && !final.some((t) => t.id === f.id))) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
-  const changed = new Map();
+  const diff = reviewDiff(revision);
   const counted = new Set();
   for (const item of final) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
@@ -280,11 +277,10 @@ export function publish(revision, plan) {
     // A verified move replaces the original location. The old line can
     // remain in the PR after the base picks up the new location.
     const { file, line, priority } = plan.active[item.id] ?? item;
-    const anchored = anchorStillApplies(revision, item);
+    const anchored = anchorStillApplies(revision, item, diff);
     if (anchored === false) continue;
     if (anchored === undefined) {
-      if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
-      if (!changed.get(file).has(line) && (item.head === revision.head || includedInBase(item, revision.base))) {
+      if (!diff(file).added.has(line) && (item.head === revision.head || includedInBase(item, revision.base))) {
         continue;
       }
     }
