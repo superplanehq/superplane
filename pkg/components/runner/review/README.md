@@ -81,13 +81,20 @@ The reviewer compares each candidate with previous findings by cause.
 A change to the wording or line number does not establish a new defect.
 The reviewer groups new inline defects in one review without a
 preamble. It leaves the PR description unchanged. A clean run adds
-no conversation items. The reviewer can resolve a verified fix
-if the bot started the thread and nobody replied.
-A clean model response alone cannot resolve a thread. The reviewer
-respects human dismissals and leaves discussions open. A verified fix
-clears the defect from the check even if the discussion stays open.
-When the bot can edit its own comment, it records the verification
-in a hidden marker. If a defect returns, the reviewer reuses the
+no conversation items. The reviewer resolves its own threads after it
+verifies a fix, even if someone replied. A clean model response alone
+cannot resolve a thread. A verified fix clears the defect from the
+check even if the discussion stays open.
+
+The reviewer records its resolutions in a hidden marker on the first
+comment. If someone reopens a marked thread, the reviewer leaves it
+open on later runs. GitHub does not identify who reopened the thread
+in the review query. This protection also applies to other tools.
+It cannot detect a reopen if the reviewer never recorded a resolution.
+To resolve a thread that an older review verified but left open,
+retry the review on the same commit.
+
+The reviewer respects human dismissals. If a defect returns, it reuses the
 discussion. It can reopen a thread only if it resolved that thread.
 The verifier checks previous fixes even when other changes accompany
 a regression. It can cite an addition or a removal in the current
