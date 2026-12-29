@@ -25,10 +25,16 @@ import { VelocityPanels } from "./VelocityPanels";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
+// Allow one five-minute sync cycle and time for the first backfill.
+const maxInitialSyncRefreshes = 7;
 type MetricsReport =
   | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
   | ({ view: "velocity" } & FactoriesDescribeFactoryMetricVelocityResponse)
   | ({ view: "spend" } & FactoriesDescribeFactorySpendResponse);
+
+function waitingForRepositorySync(report?: MetricsReport) {
+  return report?.view === "velocity" && report.current?.repositoryMergesPending;
+}
 
 function validDay(day: string | null): day is string {
   return !!day && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) && offsetDay(day, 0) === day;
@@ -74,6 +80,11 @@ function useWorkspaceMetrics() {
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
+    refetchInterval: ({ state }) => {
+      if (!waitingForRepositorySync(state.data)) return false;
+      // The first response counts as one. Failed refreshes also use the budget.
+      return state.dataUpdateCount + state.errorUpdateCount <= maxInitialSyncRefreshes ? 60_000 : false;
+    },
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });
       if (view.id === "velocity") {
@@ -161,7 +172,7 @@ function MetricsPanels({
 
 function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
-  if (!report?.current || result.isError) {
+  if (!report?.current || (result.isError && !waitingForRepositorySync(report))) {
     return (
       <section role="alert" className={`${factoryCardClassName} space-y-3 py-16 text-center`}>
         <p className="text-sm">SuperPlane could not load workspace metrics.</p>
@@ -172,7 +183,12 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     );
   }
 
-  const active = report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current);
+  const hasRepositoryHistory =
+    report.view === "velocity" && (report.current.repositories?.length || report.current.repositoryMergesIncomplete);
+  const active =
+    report.view === "spend"
+      ? hasSpendActivity(report.current)
+      : hasTaskOrRunActivity(report.current) || hasRepositoryHistory;
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);

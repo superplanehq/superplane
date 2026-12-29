@@ -1,6 +1,6 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
@@ -39,6 +39,73 @@ describe("Workspace Metrics", () => {
     await user.click(screen.getByRole("button", { name: "Last 7 days" }));
     expect(await screen.findByRole("button", { name: "Last 7 days" })).toBeVisible();
   });
+
+  it("shows repository merges before the first workspace task or run", async () => {
+    const user = userEvent.setup();
+    const date = new Date().toISOString().slice(0, 10);
+    const current = { repositories: ["acme/app", "acme/docs"], days: [{ date, otherMerges: 3 }] };
+    render(
+      <FactoriesHarness
+        mode="app"
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
+        experimentalFeatures={["factory_metrics"]}
+        factoriesFixture={{
+          ...defaultFactoriesFixture,
+          metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
+        }}
+      />,
+    );
+    expect(await screen.findByRole("region", { name: "PRs merged" })).toHaveTextContent(/GitHub only\s*3/);
+    expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
+    expect(screen.queryByRole("article")).toBeNull();
+    await user.hover(screen.getByRole("button", { name: "2 repos" }));
+    expect(await screen.findByText("acme/app")).toBeVisible();
+    expect(screen.getByText("acme/docs")).toBeVisible();
+  });
+
+  it.each([
+    { syncFinishes: true, expectedReads: 2 },
+    { syncFinishes: false, expectedReads: 8 },
+  ])(
+    "bounds automatic refreshes while waiting for the first merge sync (%j)",
+    async ({ syncFinishes, expectedReads }) => {
+      const date = new Date().toISOString().slice(0, 10);
+      let reads = 0;
+      const report = (response: Response, request: Request) => {
+        if (!new URL(request.url).pathname.endsWith("/metrics/velocity")) return response;
+        reads++;
+        const pending = reads === 1 || !syncFinishes;
+        return Response.json({
+          current: {
+            repositoryMergesIncomplete: true,
+            repositoryMergesPending: pending,
+            repositories: pending ? [] : ["acme/app"],
+            days: [{ date, otherMerges: pending ? 0 : 3 }],
+          },
+        });
+      };
+      client.interceptors.response.use(report);
+      vi.useFakeTimers();
+      try {
+        render(
+          <FactoriesHarness
+            mode="app"
+            pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
+            experimentalFeatures={["factory_metrics"]}
+          />,
+        );
+        for (let minute = 0; minute < 12; minute++) {
+          await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        }
+        expect(reads).toBe(expectedReads);
+        if (syncFinishes)
+          expect(screen.getByRole("region", { name: "PRs merged" })).toHaveTextContent(/GitHub only\s*3/);
+      } finally {
+        client.interceptors.response.eject(report);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps the date and task filters across Spend, Health and Velocity", async () => {
     const user = userEvent.setup();
