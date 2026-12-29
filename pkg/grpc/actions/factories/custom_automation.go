@@ -387,6 +387,7 @@ type customAutomationSettings struct {
 	Triggers                []customAutomationTrigger
 	RunsOnTask              *bool
 	EnableReviewer          bool
+	reviewInputs            map[string]string
 	PublishReviewCheck      bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
@@ -1544,6 +1545,17 @@ func customAutomationRunnerConfiguration(
 	settings.Agent.applyLLMProvider(configuration)
 	if settings.EnableReviewer {
 		configuration[models.EnableReviewerField] = true
+		// Bind instructions as literal data so shell metacharacters stay in the policy.
+		for _, input := range []struct{ key, name string }{
+			{"review_instructions", "REVIEW_INSTRUCTIONS"},
+			{"verification_instructions", "REVIEW_VERIFICATION_INSTRUCTIONS"},
+			{"minimum_severity", "REVIEW_MIN_SEVERITY"},
+		} {
+			if value, ok := settings.reviewInputs[input.key]; ok {
+				environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
+			}
+		}
+		configuration["environment"] = environment
 	}
 	if settings.SkipSetupCommands != nil {
 		configuration[runner.SkipSetupCommandsField] = *settings.SkipSetupCommands
