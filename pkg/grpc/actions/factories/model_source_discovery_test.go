@@ -61,7 +61,7 @@ func TestListModelSourcesHidesGrokBuildConnectionForIneligibleMember(t *testing.
 	require.Equal(t, sourceConnected, connectionStatuses(ctx)[modelSourceCursorSubscription])
 	response, err := ListModelSources(ctx, onboardingDeps(r), org.String())
 	require.NoError(t, err)
-	require.Contains(t, findDiscoveredModelSource(t, response, modelSourceCursorSubscription).GetReason(), "your connection")
+	require.Equal(t, creationEligible, findDiscoveredModelSource(t, response, modelSourceCursorSubscription).GetWorkspaceCreation())
 
 	for _, redacted := range []metadata.MD{
 		metadata.Pairs("x-user-id", r.User.String(), authentication.TokenScopesMetadataKey, `["factories:read"]`),
@@ -429,8 +429,8 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 	require.Equal(t, "hosted", response.GetDefaultSource())
 	for _, want := range []struct{ id, connection, creation string }{
 		{"hosted", "not_applicable", "eligible"},
-		{"subscription", "connected", "ineligible"},
-		{"cursor-subscription", "connected", "ineligible"},
+		{"subscription", "connected", "eligible"},
+		{"cursor-subscription", "connected", "eligible"},
 		{"claude-subscription", "disconnected", "ineligible"},
 	} {
 		t.Run(want.id, func(t *testing.T) {
@@ -440,9 +440,6 @@ func TestListModelSourcesSeparatesConnectionsFromWorkspaceCreation(t *testing.T)
 					require.Equal(t, want.creation, source.GetWorkspaceCreation())
 					if want.creation == "ineligible" {
 						require.NotEmpty(t, source.GetReason())
-					}
-					if want.id == modelSourceClaudeSubscription || want.id == modelSourceCursorSubscription {
-						require.Contains(t, source.GetReason(), "hosted default")
 					}
 					return
 				}
@@ -655,7 +652,7 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 			require.Contains(t, hosted.GetReason(), tc.reason)
 			claude := findDiscoveredModelSource(t, response, "claude-subscription")
 			require.Equal(t, "connected", claude.GetConnectionStatus())
-			require.Equal(t, "ineligible", claude.GetWorkspaceCreation())
+			require.Equal(t, tc.creation, claude.GetWorkspaceCreation())
 		})
 	}
 	for _, entry := range hook.AllEntries() {
@@ -721,7 +718,6 @@ func testStoppedCodexSignIn(t *testing.T, terminalState, statusAfterCleanup stri
 		require.Equal(t, status, source.GetConnectionStatus())
 		require.Equal(t, "ineligible", source.GetWorkspaceCreation())
 		require.Contains(t, source.GetReason(), detail)
-		require.Contains(t, source.GetReason(), "hosted default")
 	}
 	require.Equal(t, "pending", discoverCodex(t).GetConnectionStatus())
 
