@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -150,6 +151,7 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	}{
 		{name: "timeout", state: sourceUnknown, err: context.DeadlineExceeded},
 		{name: "rate limited", state: sourceUnknown, err: core.NewProviderAPIError(http.StatusTooManyRequests, "rate limited", nil)},
+		{name: "truncated response", state: sourceUnknown, err: io.ErrUnexpectedEOF},
 		{name: "outage", state: sourceUnknown, err: core.NewProviderAPIError(http.StatusServiceUnavailable, "unavailable", nil)},
 		{name: "invalid key", state: creationIneligible, err: core.NewProviderAPIError(http.StatusUnauthorized, "invalid key", nil)},
 	} {
@@ -295,7 +297,7 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 		})
 	}
 
-	var codexReads, claudeReads, byokPolicyReads, memberReads, planReads, grantReads, secretReads atomic.Int32
+	var codexReads, claudeReads, byokPolicyReads, memberReads, planReads, grantReads, secretReads, orgPolicyReads atomic.Int32
 	const callback = "test:model_source_connection_reads"
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(modelSourceQueryCountKey{}) != true {
@@ -304,6 +306,8 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 		switch tx.Statement.Table {
 		case "users":
 			memberReads.Add(1)
+		case "casbin_rule":
+			orgPolicyReads.Add(1)
 		case (billingmodels.OrganizationBillingPlan{}).TableName():
 			planReads.Add(1)
 		case "organization_feature_grants":
@@ -331,6 +335,7 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	require.EqualValues(t, 1, planReads.Load(), "billing plan reads")
 	require.EqualValues(t, 1, grantReads.Load(), "feature grant reads")
 	require.EqualValues(t, 1, secretReads.Load(), "provider secret reads")
+	require.EqualValues(t, 2, orgPolicyReads.Load(), "organization policy and grouping rules are each read once")
 	require.Contains(t, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetReason(), "allow an agent model")
 	require.Equal(t, modelSourceClaudeSubscription, response.GetDefaultSource())
 	for _, source := range response.GetSources() {
