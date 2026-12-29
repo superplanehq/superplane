@@ -451,6 +451,9 @@ func clientForContext(selected ConfigContext) (*openapi_client.APIClient, error)
 	deviceSession := selected.credentialType() == deviceCredential
 	config := clientConfigForURL(selected.URL, !deviceSession)
 	if deviceSession {
+		if _, err := cliAuthInstallationURL(selected.URL); err != nil {
+			return nil, err
+		}
 		config.credential = &selected
 		config.OrganizationID = selected.OrganizationID
 	} else {
