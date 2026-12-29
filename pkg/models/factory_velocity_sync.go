@@ -30,6 +30,11 @@ type FactoryVelocitySync struct {
 	Repository      string
 	SyncedAt        *time.Time
 	BackfilledFrom  *time.Time
+	// GitHub activity includes open PRs and has a longer history than merges.
+	PRSyncedAt   *time.Time
+	PRNextPage   int
+	PRResumeFrom *time.Time
+	PRHost       string
 	// SyncState records which batch read must continue.
 	SyncState int
 	Error     string
@@ -52,6 +57,7 @@ type FactoryVelocitySyncTarget struct {
 	UpdatedAt        *time.Time
 	BackfilledFrom   *time.Time
 	SyncState        int
+	PRSyncedAt       *time.Time
 }
 
 func (FactoryVelocitySync) TableName() string {
@@ -114,11 +120,25 @@ func (s *FactoryVelocitySync) RecordError(tx *gorm.DB, message string) error {
 
 // LockClaim fences a write against cleanup or a newer lease. The caller must
 // hold this row lock until both the merges and progress commit.
-func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB) error {
+func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB, integrationID uuid.UUID) error {
 	var current FactoryVelocitySync
-	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("factory_id = ? AND scope_repository = ? AND updated_at = ?", s.FactoryID, s.ScopeRepository, s.UpdatedAt).
-		First(&current).Error
+	claim := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("factory_id = ? AND scope_repository = ? AND updated_at = ?", s.FactoryID, s.ScopeRepository, s.UpdatedAt)
+	if integrationID != uuid.Nil {
+		// A worker can still hold a target from before the connection changed.
+		claim = claim.Where("EXISTS (SELECT 1 FROM factories WHERE id = ? AND onboarding_config->>'vcs_integration_id' = ?)", s.FactoryID, integrationID.String())
+	}
+	return claim.First(&current).Error
+}
+
+// A new connection must refresh its own PRs. Keep the legacy merge rows
+// and their sync progress intact. Until the next sync, no host matches.
+func (f *Factory) invalidateVelocityConnection(tx *gorm.DB) error {
+	return tx.Model(&FactoryVelocitySync{}).
+		Where("factory_id = ? AND pr_host IS NOT NULL", f.ID).
+		UpdateColumns(map[string]any{
+			"pr_synced_at": nil, "pr_host": nil, "pr_next_page": 0, "pr_resume_from": nil,
+		}).Error
 }
 
 // FindFactoryVelocitySync returns the sync row of a workspace. A workspace that
@@ -156,7 +176,7 @@ func FactoryVelocityRepositoryTargets(tx *gorm.DB, target FactoryVelocitySyncTar
 		next := target
 		next.Repository = repository
 		next.SyncedRepository, next.SyncedAt, next.BackfilledFrom, next.SyncState = "", nil, nil, 0
-		next.UpdatedAt = nil
+		next.UpdatedAt, next.PRSyncedAt = nil, nil
 		sync, err := FindFactoryVelocityRepositorySync(tx, factory.ID, repository)
 		if err != nil && err != gorm.ErrRecordNotFound {
 			return nil, err
@@ -164,6 +184,7 @@ func FactoryVelocityRepositoryTargets(tx *gorm.DB, target FactoryVelocitySyncTar
 		if err == nil {
 			next.SyncedRepository, next.SyncedAt, next.BackfilledFrom, next.SyncState = sync.Repository, sync.SyncedAt, sync.BackfilledFrom, sync.SyncState
 			next.UpdatedAt = &sync.UpdatedAt
+			next.PRSyncedAt = sync.PRSyncedAt
 		}
 		targets = append(targets, next)
 	}
@@ -310,7 +331,8 @@ const claimFactoryVelocitySyncSQL = `
 UPDATE factory_velocity_syncs
 SET updated_at = ?
 WHERE factory_id = ? AND scope_repository = ? AND updated_at < ?
-RETURNING factory_id, scope_repository, repository, synced_at, backfilled_from, sync_state, error, created_at, updated_at
+RETURNING factory_id, scope_repository, repository, synced_at, backfilled_from, sync_state, error, created_at, updated_at,
+	pr_synced_at, pr_next_page, pr_resume_from, pr_host
 `
 
 func (s *FactoryVelocitySync) recordUpdates(tx *gorm.DB, updates map[string]any) error {

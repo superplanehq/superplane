@@ -7,13 +7,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 )
 
 func TestDescribeFactorySpend(t *testing.T) {
@@ -245,6 +248,93 @@ func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	require.EqualValues(t, 1, report.Current.Totals.Archived)
 	require.Empty(t, report.Labels)
 	require.Empty(t, report.Current.Labels)
+}
+
+func TestFactoryMetricVelocityRepositoryWindow(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	repo := "example/repo"
+	connection := models.NewIntegration(uuid.New(), org, models.ProviderGitHub, "GitHub", nil)
+	connection.State = models.IntegrationStateReady
+	connection.Properties = datatypes.NewJSONSlice([]core.IntegrationPropertyDefinition{
+		{Name: common.PropertyAuthMethod, Value: common.AuthMethodApp},
+	})
+	require.NoError(t, db.Create(connection).Error)
+	id := connection.ID.String()
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &id, AppRepository: &repo}))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	from := now.Truncate(24*time.Hour).AddDate(0, 0, -29)
+	previous := from.AddDate(0, 0, -10)
+	rollingStart := from.AddDate(0, 0, -6)
+	task, err := workspace.CreateWorkOrder(db, "Review", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, attachVerifyHandOffPullRequest(db, workspace, task, &handOffPullRequest{
+		Provider: models.ProviderGitHub, Repository: repo, Number: 1, URL: "https://github.com/example/repo/pull/1",
+		State: models.FactoryPullRequestStateOpen, HeadBranch: "docs",
+	}))
+	sync, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, repo)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	sync.PRHost = "github.com"
+	rows := []models.FactoryVelocityPR{
+		{FactoryID: workspace.ID, Repository: repo, Number: 1, OpenedAt: from, UpdatedAt: now},
+		{FactoryID: workspace.ID, Repository: repo, Number: 2, OpenedAt: previous, UpdatedAt: now, MergedAt: &rollingStart},
+		{FactoryID: workspace.ID, Repository: repo, Number: 3, OpenedAt: previous, UpdatedAt: now},
+	}
+	require.NoError(t, sync.StorePullRequests(db, "github.com", rows, now, 0, nil))
+	req := &pb.DescribeFactoryMetricVelocityRequest{
+		FactoryId: workspace.ID.String(), From: from.Format(time.DateOnly), To: now.Format(time.DateOnly),
+	}
+	// Keep the first rolling median sample, but omit PRs only in the comparison.
+	window, err := loadFactoryMetrics(t.Context(), org.String(), req, (*factoryMetricsScope).loadVelocity)
+	require.NoError(t, err)
+	require.NotNil(t, window.data.PRActivity)
+	require.Len(t, window.data.PRActivity.PRs, 1)
+	require.False(t, window.data.PRActivity.GroupLinked)
+
+	// With a personal token GitHub shows the same author for a human and the agent.
+	connection.Properties[0].Value = common.AuthMethodPAT
+	require.NoError(t, db.Model(connection).Update("properties", connection.Properties).Error)
+	report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	activity := report.Current.PrActivity
+	require.NotNil(t, activity)
+	require.NotNil(t, activity.Linked)
+	require.Len(t, activity.Linked.Prs, 1)
+	require.Empty(t, activity.Created)
+	require.Empty(t, activity.Imported)
+
+	// PRs tracked since the last successful GitHub sync must be visible now.
+	_, err = task.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/4"})
+	require.NoError(t, err)
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Current.PrActivity.Linked.Prs, 2)
+	require.Len(t, report.Current.PrActivity.Github, 1)
+
+	// Moving the workspace does not move the tasks or erase their PRs.
+	nextRepo := "example/next"
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &nextRepo}))
+	next, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, nextRepo)
+	require.NoError(t, err)
+	require.NoError(t, next.StorePullRequests(db, "github.com", nil, now, 0, nil))
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.False(t, report.Current.PrActivity.GithubIncomplete)
+	require.Len(t, report.Current.PrActivity.Linked.Prs, 2)
+	require.Empty(t, report.Current.PrActivity.Github)
+
+	// After a disconnect, show the linked PR without using cached GitHub rows.
+	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateError).Error)
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Nil(t, report.Current.PrActivity)
+	require.EqualValues(t, 2, report.Current.Workspace.Status.Open)
 }
 
 func TestFactoryMetricsDates(t *testing.T) {
