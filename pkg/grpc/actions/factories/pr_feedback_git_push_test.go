@@ -33,7 +33,7 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		name                                     string
 		build                                    func(prFeedbackBuildRequest) *yaml.Canvas
 		mention, noChanges, reject, replyFailure bool
-		misplacedReply, trackedReply             bool
+		newReplyFile, trackedReply               bool
 		event                                    map[string]any
 		reply, destination, configuredMention    string
 	}{
@@ -56,7 +56,7 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		{name: "review", event: map[string]any{"review": request}, reply: "Fixed.", destination: "issues/7/comments"},
 		{name: "review body takes precedence", event: map[string]any{"review": request, "review_comments": review["review_comments"]}, reply: "Fixed.", destination: "issues/7/comments"},
 		{name: "edit a tracked reply file", event: review, trackedReply: true, reply: "Updated the file.", destination: "pulls/7/comments/24/replies"},
-		{name: "answer written in checkout", event: review, reply: "Use curl.", destination: "pulls/7/comments/24/replies", noChanges: true, misplacedReply: true},
+		{name: "new repository file and separate answer", event: review, reply: "Created the file.", destination: "pulls/7/comments/24/replies", newReplyFile: true},
 		{name: "inline review mention", event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
 		{name: "summary", event: issue, reply: "### Review findings\nMore findings."},
 		{name: "secret in reply", event: issue, reply: "Token: fixture-secret-key"},
@@ -109,8 +109,8 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			for _, file := range []agentrunner.TaskFile{agentrunner.ActivityStreamTaskFile(), agentrunner.RunnerCredentialFile()} {
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, file.Path), []byte(file.Content), 0600))
 			}
-			if testCase.reply != "" && !testCase.misplacedReply {
-				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "feedback-reply.txt"), []byte(testCase.reply), 0600))
+			if testCase.reply != "" {
+				runGit(t, work, "config", "--local", "superplane.feedbackReply", testCase.reply)
 			}
 			resultFile := filepath.Join(taskDir, "result.json")
 			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "llm_usage.js"), nil, 0o644))
@@ -137,11 +137,8 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 				require.NoError(t, err, "%s", output)
 			}
 			assert.Empty(t, strings.TrimSpace(runGit(t, work, "status", "--porcelain")))
-			if testCase.trackedReply {
+			if testCase.trackedReply || testCase.newReplyFile {
 				require.NoError(t, os.WriteFile(filepath.Join(work, "feedback-reply.txt"), []byte("Requested change."), 0600))
-			}
-			if testCase.misplacedReply {
-				require.NoError(t, os.WriteFile(filepath.Join(work, "feedback-reply.txt"), []byte(testCase.reply), 0600))
 			}
 			if testCase.reject {
 				require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
@@ -201,7 +198,7 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			}
 			require.NoError(t, err, "%s", output)
 			head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-			if testCase.trackedReply {
+			if testCase.trackedReply || testCase.newReplyFile {
 				require.Equal(t, "Requested change.", runGit(t, remote, "show", "feedback:feedback-reply.txt"))
 			}
 			if testCase.noChanges {
@@ -395,7 +392,7 @@ esac
 	require.NotContains(t, string(input), "review root resolved")
 	require.NotContains(t, string(input), "review root outdated")
 	if scenario == "partial" {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "feedback-reply.txt"), []byte("Unrequested"), 0600))
+		runGit(t, work, "config", "--local", "superplane.feedbackReply", "Unrequested")
 		// Legacy output left by the model must never become a PR comment.
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "review-completion.md"), []byte("### Review findings"), 0o644))
 		require.Contains(t, string(input), "review root unfixed")

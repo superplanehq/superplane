@@ -744,31 +744,15 @@ var prFeedbackReplyScript string
 
 const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment ?? root().data.review_comment, root().data.review])) }}`
 
-// Some agents write the reply in the checkout. Collect it before staging
-// changes, but never publish an existing repository file as a reply.
-const collectFeedbackReply = `if [[ -e feedback-reply.txt || -L feedback-reply.txt ]]; then
-  checkout=$(cat "$(git rev-parse --git-path superplane-checkout-head)")
-  tracked=$(git ls-tree "$checkout" -- feedback-reply.txt)
-  if [[ -z "$tracked" ]]; then
-    git diff --quiet "$checkout" HEAD -- feedback-reply.txt || { echo "A commit added the feedback reply file." >&2; exit 1; }
-    reply="$SUPERPLANE_TASK_DIR/feedback-reply.txt"
-    if [[ ! -f feedback-reply.txt || -L feedback-reply.txt || -e "$reply" || -L "$reply" ]]; then
-      echo "Cannot safely collect the feedback reply." >&2
-      exit 1
-    fi
-    mv feedback-reply.txt "$reply"
-  fi
-fi`
-
 func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	steps := prFeedbackCommitIdentitySteps()
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
 		return append(steps, prFeedbackBitbucketWorkSteps(request)...)
 	}
-	publish := strings.Join(append([]string{"set -euo pipefail", collectFeedbackReply},
+	publish := strings.Join(append([]string{"set -euo pipefail"},
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	publish += `
-if [[ -f "$SUPERPLANE_TASK_DIR/feedback-reply.txt" ]]; then
+if git config --local --get superplane.feedbackReply >/dev/null; then
 node - "$FACTORY_CHECKOUT_HEAD" "$head" <<'FEEDBACK_REPLY' || exit $?
 const source = "` + prFeedbackReplySource + `";
 ` + prFeedbackReplyScript + `
@@ -898,7 +882,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not post comments, summaries, test logs, or work-order updates. The final step sends the reply after a successful run.",
 		prFeedbackCompletionInstructions,
-		"Only if a person mentioned the configured agent in this request, use the shell to write one short answer to \"$SUPERPLANE_TASK_DIR/feedback-reply.txt\" outside the repository.",
+		"Only if a person mentioned the configured agent in this request, save one short answer with git config --local superplane.feedbackReply 'your answer'.",
 		"Use one plain line of at most 280 characters. Answer their question, state the fix, or ask for a decision. No headings, finding IDs, or mentions.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
@@ -955,7 +939,7 @@ func prFeedbackPromptMention(request prFeedbackBuildRequest) string {
 }
 
 func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedbackBuildRequest) {
-	// Older managed publishers cannot read the new prompt's reply file.
+	// Keep the managed prompt and publisher on the same reply channel.
 	upgrade := prFeedbackVCSProvider(request) == models.ProviderGitHub && factoryEnvironmentEntry(configuration, "FEEDBACK_URL") == nil
 	if upgrade {
 		fresh := prFeedbackRunnerConfiguration(request)
@@ -974,7 +958,7 @@ func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedb
 	for _, next := range prFeedbackRunnerStepsFor(request) {
 		managed := next.(map[string]any)
 		name := managed["name"]
-		if name != "Address PR feedback" && !(upgrade && (name == "Commit and Push" || name == "Read SuperPlane review")) {
+		if name != "Address PR feedback" && name != "Commit and Push" && !(upgrade && name == "Read SuperPlane review") {
 			continue
 		}
 		for _, item := range steps {
@@ -982,7 +966,7 @@ func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedb
 			if step["name"] == name && step["type"] == managed["type"] {
 				if managed["type"] == "prompt" {
 					step["prompt"] = managed["prompt"]
-				} else {
+				} else if command, _ := step["command"].(string); upgrade || strings.Contains(command, "feedback-reply.txt") {
 					step["command"] = managed["command"]
 				}
 			}
