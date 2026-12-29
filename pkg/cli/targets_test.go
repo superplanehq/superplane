@@ -672,7 +672,7 @@ func TestRunsListInfersWorkspaceForHistoryWithAutomation(t *testing.T) {
 	}
 }
 
-func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
+func TestOrganizationUpdateScopesEnvironmentOrganization(t *testing.T) {
 	setupOrganizationCLI(t)
 	savedOrg, team := uuid.New(), uuid.New()
 	var requests atomic.Int32
@@ -747,6 +747,11 @@ func TestOrganizationUpdateDoesNotUseOrgFromAnotherInstallation(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv(envWorkspace, "")
 	t.Setenv(envOrg, "team")
+	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", prod, "--name", "Renamed", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, team.String())
+
+	t.Setenv(envHost, stage)
 	output, err = executeOrganizationCLI(t, "organizations", "update", "--hostname", prod, "--name", "Renamed", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, output, savedOrg.String())

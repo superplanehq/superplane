@@ -172,7 +172,8 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	}
 	installationOverride := explicitHost != "" || credentialID != ""
 	usesUnqualifiedEnvironmentWorkspace := environment.ref != "" && environment.host == ""
-	if installationOverride && !strings.Contains(environmentHost, "://") && (usesUnqualifiedEnvironmentWorkspace || usesEnvironmentOrg) {
+	usesHostScopedEnvironmentOrg := usesEnvironmentOrg && environmentHost != ""
+	if installationOverride && !strings.Contains(environmentHost, "://") && (usesUnqualifiedEnvironmentWorkspace || usesHostScopedEnvironmentOrg) {
 		// Bind environment defaults to the installation selected without command overrides.
 		defaultCredential, _, err := credentialForTarget(environmentHost, "")
 		if err != nil && usesUnqualifiedEnvironmentWorkspace {
