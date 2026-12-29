@@ -34,12 +34,18 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		build                                    func(prFeedbackBuildRequest) *yaml.Canvas
 		mention, noChanges, reject, replyFailure bool
 		event                                    map[string]any
-		reply, destination                       string
+		reply, destination, configuredMention    string
 	}{
 		{name: "discussion", event: issue, reply: "Fixed the timeout.", destination: "issues/7/comments"},
 		{name: "reply failed after push", event: issue, reply: "Fixed.", destination: "issues/7/comments", replyFailure: true},
 		{name: "answer failed", event: issue, reply: "No change.", destination: "issues/7/comments", replyFailure: true, noChanges: true},
 		{name: "thread reply", event: thread, reply: "Which timeout should apply?", destination: "pulls/7/comments/32/replies", noChanges: true},
+		{name: "team mention", configuredMention: "@acme/reviewers", event: map[string]any{"comment": map[string]any{
+			"body": "@Acme/Reviewers can you check?", "user": request["user"], "path": "main.go", "id": 24,
+		}}, reply: "Checked.", destination: "pulls/7/comments/24/replies"},
+		{name: "team is not the configured user", event: map[string]any{"comment": map[string]any{
+			"body": "@team/reviewers fix", "user": request["user"],
+		}}, reply: "No change."},
 		{name: "different mention", event: map[string]any{"comment": map[string]any{
 			"body": "@team-other", "user": request["user"],
 		}}, reply: "No change."},
@@ -70,7 +76,11 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			if build == nil {
 				build = buildDiscussionPRFeedbackCanvas
 			}
-			canvas := build(prFeedbackBuildRequest{Repository: "acme/app", Mention: "@team", PublishCheck: publishCheck, FixSuperPlaneReviews: testCase.mention})
+			mention := testCase.configuredMention
+			if mention == "" {
+				mention = "@team"
+			}
+			canvas := build(prFeedbackBuildRequest{Repository: "acme/app", Mention: mention, PublishCheck: publishCheck, FixSuperPlaneReviews: testCase.mention})
 			runnerID := prFeedbackRunnerNodeID
 			if testCase.mention {
 				runnerID = prFeedbackReviewRunnerNodeID

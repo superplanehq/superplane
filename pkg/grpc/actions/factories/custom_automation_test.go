@@ -999,12 +999,24 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 			require.Equal(t, want, created)
 		}
 	}
-	// Returning to the same head and base after another push starts a fresh review.
-	payload["pull_request"].(map[string]any)["updated_at"] = time.Now().UTC().Format(time.RFC3339)
-	for _, want := range []bool{true, false} {
+	// Attaching a second PR to the task replays the first PR as an opened snapshot.
+	payload["action"] = "opened"
+	pull := payload["pull_request"].(map[string]any)
+	pull["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, trigger.WorkflowID)
+	require.NoError(t, err)
+	snapshot := customAutomationStart{payloadType: "github.pullRequest", payload: payload}
+	duplicate, err := emitCustomAutomationStart(db, canvas, trigger, snapshot, true)
+	require.NoError(t, err)
+	require.Nil(t, duplicate)
+	// A real push to another commit and back must produce both events.
+	payload["action"] = "synchronize"
+	head := pull["head"].(map[string]any)
+	for _, sha := range []any{"next", head["sha"]} {
+		head["sha"] = sha
 		_, created, err := contexts.CreateFactoryPullRequestEvent(db, trigger, "github.pullRequest", payload)
 		require.NoError(t, err)
-		require.Equal(t, want, created)
+		require.True(t, created)
 	}
 	for _, action := range []string{"ready_for_review", "edited"} {
 		payload["action"] = action

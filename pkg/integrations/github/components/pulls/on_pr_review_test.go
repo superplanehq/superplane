@@ -142,6 +142,11 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		require.Len(t, httpCtx.Requests, 2)
 	})
 
+	t.Run("a team mention does not target the organization login", func(t *testing.T) {
+		assert.True(t, mentionMatches("@acme/reviewers", "Please @Acme/Reviewers check"))
+		assert.False(t, mentionMatches("@acme", "Please @Acme/Reviewers check"))
+	})
+
 	t.Run("near mention does not match", func(t *testing.T) {
 		body := []byte(`{
 			"action":"submitted",

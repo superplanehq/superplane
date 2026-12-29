@@ -69,7 +69,7 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 	created := true
 	if dedupKey != "" && s.run == nil {
-		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
+		created, err = createTriggerEvent(s.tx, s.node, event, dedupKey)
 	} else {
 		err = s.tx.Create(event).Error
 	}
@@ -96,6 +96,22 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 
 	return nil
+}
+
+const reviewEventPrefix = "code-review|"
+
+// A task startup snapshot and a push can describe the same comparison.
+// Only the latest event matters. A force-push can restore an earlier head.
+func createTriggerEvent(tx *gorm.DB, node *models.CanvasNode, event *models.CanvasEvent, key string) (bool, error) {
+	if !strings.HasPrefix(key, reviewEventPrefix) {
+		return node.CreateDeduplicatedRootEvent(tx, event, key)
+	}
+	pr, _, _ := strings.Cut(strings.TrimPrefix(key, reviewEventPrefix), "|")
+	scope := models.RootEventScope{KeyPrefix: reviewEventPrefix + pr + "|"}
+	return node.CreateRootEventUnlessLatestInScope(tx, event, scope, key, func(latest models.CanvasEvent) bool {
+		// Ready, reopen and base-change events append their action and timestamp.
+		return latest.DedupKey != nil && (*latest.DedupKey == key || strings.HasPrefix(*latest.DedupKey, key+"|"))
+	})
 }
 
 func (s *EventContext) isPullRequestOpened(payloadType string) bool {
@@ -218,11 +234,11 @@ func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, pay
 		if identity.Action == "edited" && len(identity.Changes.Base) == 0 {
 			return "", true
 		}
-		// A force-push can restore the same comparison after its run was superseded.
 		switch identity.Action {
-		case "ready_for_review", "edited", "synchronize", "reopened":
+		case "ready_for_review", "edited", "reopened":
 			revision += "|" + identity.Action + "|" + identity.GitHub.UpdatedAt
 		}
+		return reviewEventPrefix + pullRequestID + "|" + revision, false
 	}
 	return pullRequestID + "|" + revision, false
 }

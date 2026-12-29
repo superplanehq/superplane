@@ -130,6 +130,16 @@ function changes(from, to, file) {
   return lines;
 }
 
+export function includedInBase(commit, base) {
+  try {
+    git("merge-base", "--is-ancestor", commit, base);
+    return true;
+  } catch {
+    // Missing history cannot prove that the base already contains the defect.
+    return false;
+  }
+}
+
 export function additions(from, to, file) {
   return new Set(
     changes(from, to, file)

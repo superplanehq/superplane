@@ -2,6 +2,7 @@ import {
   matches,
   safe,
   additions,
+  includedInBase,
   evidence,
   identity,
   updateThread,
@@ -84,10 +85,17 @@ async function classify(revision, prompt, keys) {
 
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
-  // There is already a thread for this exact location on this commit.
-  candidates = candidates.filter(
-    (f) => !prior.some((p) => !p.fixed && p.head === revision.head && matches(p, f)),
-  );
+  const active = new Map();
+  function confirm(id, { file, line, priority }) {
+    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority });
+  }
+  // Preserve the current severity even when the exact thread needs no second pass.
+  candidates = candidates.filter((candidate) => {
+    const previous = prior.find((p) => !p.fixed && p.head === revision.head && matches(p, candidate));
+    if (!previous) return true;
+    confirm(previous.id, candidate);
+    return false;
+  });
   // A retrigger on the same head cannot supply evidence of a fix.
   const open = prior.filter((p) => !p.resolved && !p.fixed && p.head !== revision.head);
   const refs = evidence(open, revision.head);
@@ -105,7 +113,7 @@ export async function decide({ revision, candidates }, policy) {
     status: fixed ? "fixed" : resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
   if (!candidates.length && !open.length)
-    return { publish: [], fixed: [], restored: [], active: {}, unplaced: [] };
+    return { publish: [], fixed: [], restored: [], active: Object.fromEntries(active), unplaced: [] };
   const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
   const prompt = [
     isolation,
@@ -125,10 +133,6 @@ export async function decide({ revision, candidates }, policy) {
     .filter(Boolean)
     .join("\n");
   const decisions = await classify(revision, prompt, keys);
-  const active = new Map();
-  function confirm(id, { file, line, priority }) {
-    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority });
-  }
   const publish = [],
     fixed = [],
     unplaced = [];
@@ -227,7 +231,13 @@ export function publish(revision, plan) {
     // The defect can move while the original discussion stays in place.
     const { file, line, priority } = plan.active[item.id] ?? item;
     if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
-    if (!changed.get(file).has(line)) continue;
+    // A move can leave an open thread without a current anchor. A missing
+    // line alone is not evidence of a fix on a later commit.
+    if (
+      !changed.get(file).has(line) &&
+      (item.head === revision.head || includedInBase(item.head, revision.base))
+    )
+      continue;
     counted.add(item.id);
     totals[priority.toLowerCase()]++;
   }
