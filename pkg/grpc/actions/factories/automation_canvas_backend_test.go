@@ -1596,3 +1596,38 @@ steps:
 	_, err = service.Create(ctx, placement, r.User, source)
 	require.ErrorContains(t, err, "agent.model")
 }
+
+func TestVerifyReviewCheckInputDefaults(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	id := createReviewCheckAutomation(t, r, db, factory)
+	source, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+	require.NoError(t, err)
+	definition := strings.Replace(source.Source, "agent:", `inputs:
+  review_instructions: {type: string, default: 'Check "$HOME" and {{ root().suffix }}'}
+  verification_instructions: {type: string, default: 'Check callers'}
+  minimum_severity: {type: string, default: P2, enum: [P0, P1, P2, P3]}
+agent:`, 1)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	_, err = service.Update(onboardingContext(r), r.Organization.ID, id, r.User, definition, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	node := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, node)
+	action, err := r.Registry.GetAction(node.ComponentName())
+	require.NoError(t, err)
+	var fields []any
+	for _, name := range []string{"REVIEW_INSTRUCTIONS", "REVIEW_VERIFICATION_INSTRUCTIONS", "REVIEW_MIN_SEVERITY"} {
+		fields = append(fields, checkoutEnvironmentVar(name, checkoutEnvironmentValue(t, *node, name)))
+	}
+	resolved, err := contexts.NewNodeConfigurationBuilder(db, id).WithConfigurationFields(action.Configuration()).WithRootPayload(map[string]any{"suffix": "runtime"}).Build(map[string]any{"environment": fields})
+	require.NoError(t, err)
+	node.Configuration = resolved
+	require.Equal(t, `Check "$HOME" and {{ root().suffix }}`, checkoutEnvironmentValue(t, *node, "REVIEW_INSTRUCTIONS"))
+	require.Equal(t, "Check callers", checkoutEnvironmentValue(t, *node, "REVIEW_VERIFICATION_INSTRUCTIONS"))
+	require.Equal(t, "P2", checkoutEnvironmentValue(t, *node, "REVIEW_MIN_SEVERITY"))
+}

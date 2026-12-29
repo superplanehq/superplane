@@ -1,5 +1,6 @@
 import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
+import { ReviewSettings } from "./ReviewSettings";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -124,11 +125,14 @@ export function CustomAutomationSourceEditor({
       columnKey={stage}
       asCode
       integrationSettings={
-        <AutomationIntegrationSettings
-          organizationId={organizationId}
-          value={definition.integrations}
-          onChange={(integrations) => model.editCanvas({ integrations })}
-        />
+        <>
+          <ReviewSettings definition={definition} onChange={model.editCanvas} />
+          <AutomationIntegrationSettings
+            organizationId={organizationId}
+            value={definition.integrations}
+            onChange={(integrations) => model.editCanvas({ integrations })}
+          />
+        </>
       }
       error={unavailableSource || saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
@@ -176,7 +180,13 @@ function automationSourceProblem(
 // Match resolveAutomationAgent: command-only definitions can run without a model source.
 function usesScriptRunner({ agent, steps }: AutomationDefinition) {
   const inheritsScriptRunner = !agent?.harness || agent.harness === "superplane";
-  return inheritsScriptRunner && !agent?.credentials && !agent?.model && !steps.some((step) => step.prompt);
+  return (
+    inheritsScriptRunner &&
+    !agent?.enable_reviewer &&
+    !agent?.credentials &&
+    !agent?.model &&
+    !steps.some((step) => step.prompt)
+  );
 }
 
 function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: string) {

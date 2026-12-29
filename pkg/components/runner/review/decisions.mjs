@@ -28,7 +28,7 @@ export async function collect(revision, policy) {
     if (f.kind === "improvement") continue;
     if (f.kind !== "defect") throw new Error("RoboRev returned an invalid finding kind.");
     if (!Object.hasOwn(priority, f.severity)) throw new Error("RoboRev returned an invalid defect severity.");
-    if (f.nit || f.unlikely || (f.severity === "low" && minimumSeverity() !== "low")) continue;
+    if (f.nit || f.unlikely || priority[f.severity] > priority[minimumSeverity()]) continue;
     if (
       typeof f.file !== "string" ||
       !f.file ||
