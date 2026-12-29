@@ -8,6 +8,17 @@ import (
 	"gorm.io/gorm"
 )
 
+type planReconciliationKey struct{}
+
+// WithoutPlanReconciliation resolves effective plans without saving transitions.
+func WithoutPlanReconciliation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, planReconciliationKey{}, true)
+}
+
+func PlanReconciliationDisabled(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(planReconciliationKey{}) == true
+}
+
 func GetPastDueGraceDays(tx *gorm.DB) (int, error) {
 	implementation, err := Current()
 	if err != nil {
