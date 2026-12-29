@@ -481,6 +481,14 @@ patch = "@@ -1 +0,0 @@\n-if (!ready) return";
 summary = "R1|RETURNED|L1|The caller no longer checks readiness.";
 assert.equal((await review()).p0, 1);
 assert.equal(threads[0].isResolved, false);
+summary = "R1|OPEN";
+assert.equal((await review()).p0, 1, "A retry must retain the verified deletion on the same revision.");
+threads[0].isResolved = true;
+pr.head.sha = "9".repeat(40);
+mode = "revert";
+summary = "R1|RETURNED|L1|The same guard is missing again.";
+assert.equal((await review()).p0, 1, "Check deletions even when the tree matches an earlier commit.");
+assert.equal(threads[0].isResolved, false);
 patch = beforeDeletion;
 // Start again from the bot resolution, this time with a moved defect.
 threads[0].isResolved = true;

@@ -239,7 +239,12 @@ function withPriority(item, priority) {
     );
 }
 
-export function updateThread(revision, item, fixed, priority = item.priority) {
+// A deleted guard has no head line. Bind its evidence to this exact diff.
+export function removalMarker(revision) {
+  return `<!-- superplane-reviewer:v1 removal=${revision.base}..${revision.head} -->`;
+}
+
+export function updateThread(revision, item, fixed, active = {}) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
@@ -259,9 +264,13 @@ export function updateThread(revision, item, fixed, priority = item.priority) {
   if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
 
   // Preserve discussions and remember the latest verification or priority.
-  const body = fixed
+  let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
-    : withPriority(item, priority);
+    : withPriority(item, active.priority ?? item.priority);
+  if (active.change === "removed") {
+    body = body.replace(/\n<!-- superplane-reviewer:v1 removal=[a-f0-9]{40}\.\.[a-f0-9]{40} -->/, "");
+    body = body.replace("\n", "\n" + removalMarker(revision) + "\n");
+  }
   if (body === root.body) return;
   if (!root.viewerCanUpdate) {
     if (!fixed) throw new Error("Cannot update the review discussion.");
