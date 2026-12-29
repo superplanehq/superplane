@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useWorkOrder } from "@/hooks/useFactoryData";
 import { useDescribeRun } from "@/hooks/useCanvasData";
 import { useRunFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
@@ -69,10 +70,13 @@ type ReviewLinkProps = { route: ReturnType<typeof useFactoryAppCanvasRoute>; run
 function ReviewTaskRedirect({ route, runId }: ReviewLinkProps) {
   const { organizationId, factoryKey, appId } = route;
   const review = useDescribeRun(appId, runId, true, true);
-  if (review.isLoading) return <p role="status">Loading task…</p>;
+  const linked = review.data?.run?.task;
+  // Archived tasks still appear on runs, but the task popup cannot load them.
+  const order = useWorkOrder(organizationId, route.factoryId, linked?.id ?? "");
+  if (review.isLoading || order.isFetching) return <p role="status">Loading task…</p>;
 
-  const number = taskPageNumber(review.data?.run?.task?.key);
-  if (!number)
+  const number = taskPageNumber(linked?.key);
+  if (!number || order.isError || !order.data)
     return <Navigate replace to={factoryAutomationRunHistoryPath(organizationId, factoryKey, appId, runId)} />;
 
   const task = workOrderDetailPath(organizationId, factoryKey, number);

@@ -13,6 +13,7 @@ import { splitRunPhaseRunHref } from "./work-order-split-run/splitRunPopupModel"
 
 const api = vi.hoisted(() => ({
   factoriesRunFactoryCustomAutomation: vi.fn(),
+  factoriesDescribeWorkOrder: vi.fn(),
   canvasesListRuns: vi.fn(),
   canvasesDescribeRun: vi.fn(),
   canvasesListEventExecutions: vi.fn(),
@@ -152,11 +153,21 @@ describe("Automation run details navigation", () => {
 
   it("opens the task linked to the review, even when the back link names another task", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    api.factoriesDescribeWorkOrder.mockResolvedValue({ data: { order: { id: "task-id" } } });
     api.canvasesDescribeRun.mockResolvedValue({ data: { run: { ...run, task: { id: "task-id", key: "SP-8" } } } });
     renderRunPage(client, "/org/workspaces/sp/automations/app/runs/run?view=task");
     await screen.findByText("Task popup");
     expect(screen.getByTestId("location")).toHaveTextContent("/org/workspaces/sp/task/8?reviewRun=run");
     expect(api.canvasesDescribeRun).toHaveBeenCalledWith(expect.objectContaining({ query: { includeTask: true } }));
+  });
+
+  it("keeps an archived task's review readable in the run inspector", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    api.canvasesDescribeRun.mockResolvedValue({ data: { run: { ...run, task: { id: "task-id", key: "SP-8" } } } });
+    api.factoriesDescribeWorkOrder.mockRejectedValue({ status: 404 });
+    renderRunPage(client, "/org/workspaces/sp/automations/app/runs/run?view=task");
+    await screen.findByTestId("factory-automation-run-page");
+    expect(screen.getByTestId("location")).toHaveTextContent("/automations/app/runs/run");
   });
 
   it("keeps the run inspector available when a review has no linked task", async () => {
