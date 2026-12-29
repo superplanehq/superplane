@@ -167,6 +167,9 @@ func applyPRFeedbackSettings(
 					configuration["ignoreBots"] = updated.IgnoreBots
 					configuration["allowedBots"] = allowedBotsNodeValue(updated.AllowedBots)
 					configuration["addressAllBots"] = updated.AddressAllBots
+					if nodes[i].ID == graph.ReviewTriggerNodeID && graph.ReplyTriggerNodeID != "" {
+						configuration["commentScope"] = prFeedbackCommentScopeTopLevel
+					}
 				}
 				nodes[i].Configuration = configuration
 				continue

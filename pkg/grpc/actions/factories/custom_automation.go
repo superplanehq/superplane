@@ -1058,9 +1058,9 @@ func attachCodeReviewCheck(doc *yaml.Canvas, integrationID string) {
 			node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)["publishReviewCheck"] = true
 		}
 		if node.ID == customAutomationRunnerID {
-			node.Concurrency = &yaml.ConcurrencySpec{Key: reviewQueueKey, Max: new(1)}
+			node.Concurrency = &yaml.ConcurrencySpec{Key: reviewQueueKey}
 			env, _ := node.Configuration["environment"].([]any)
-			node.Configuration["environment"] = append(env, checkoutEnvironmentVar("REVIEW_HEAD", head))
+			node.Configuration["environment"] = append(env, checkoutEnvironmentVar("REVIEW_HEAD", head), checkoutEnvironmentVar("REVIEW_RUN_ID", "{{ run().id }}"))
 		}
 	}
 	for i, edge := range doc.Spec.Edges {

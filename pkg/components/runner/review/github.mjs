@@ -19,6 +19,40 @@ export function current({ head, target }) {
   return pr.state === "open" && !pr.draft && pr.head.sha === head && pr.base.sha === target;
 }
 
+// A later run can own the same commit. Verify the active check immediately
+// before writing, including retries after a rejected batch.
+function requireActiveReview(revision) {
+  if (!current(revision)) throw new Error("Review revision changed.");
+  const run = process.env.REVIEW_RUN_ID;
+  if (!run) throw new Error("Review revision has no run ID.");
+  const name = "SuperPlane / Code review";
+  const endpoint =
+    "repos/" +
+    repo +
+    "/commits/" +
+    revision.head +
+    "/check-runs?filter=all&per_page=100&check_name=" +
+    encodeURIComponent(name);
+  const pages = JSON.parse(execFileSync("gh", ["api", endpoint, "--paginate", "--slurp"], options));
+  const active = pages.some((page) =>
+    page.check_runs.some((check) => {
+      // GitHub can retain the previous conclusion when a retry updates a
+      // completed check. The pending title and run URL change together.
+      const retry = check.status === "completed" && check.output?.title === "SuperPlane is reviewing this commit.";
+      if (
+        check.head_sha !== revision.head ||
+        check.name !== name ||
+        (check.status !== "in_progress" && !retry) ||
+        !check.details_url
+      )
+        return false;
+      const url = new URL(check.details_url);
+      return url.pathname.endsWith("/runs/" + run) || url.searchParams.get("run") === run;
+    }),
+  );
+  if (!active) throw new Error("Review revision has no active check for this run.");
+}
+
 export function comparison() {
   const head = git("rev-parse", "HEAD");
   const target = api(pull).base.sha;
@@ -101,8 +135,8 @@ export function threads() {
   return prior;
 }
 
-function changes(from, to, file) {
-  const diff = git(
+function patch(from, to, file) {
+  return git(
     "--literal-pathspecs",
     "diff",
     "--no-ext-diff",
@@ -115,6 +149,10 @@ function changes(from, to, file) {
     "--",
     file,
   );
+}
+
+function changes(from, to, file) {
+  const diff = patch(from, to, file);
   const lines = [];
   let next, previous;
   for (const row of diff.split("\n")) {
@@ -162,18 +200,22 @@ export function additions(from, to, file) {
   );
 }
 
+function ensureCommit(parent) {
+  try {
+    git("cat-file", "-e", parent + "^{commit}");
+  } catch {
+    // A force-push can remove the original commit from the PR history.
+    git("fetch", "-q", "--no-tags", "--depth=1", "origin", parent);
+  }
+}
+
 // Use the cumulative diff to HEAD so a reverted intermediate fix cannot be cited.
 export function evidence(prior, head) {
   const refs = [];
   const parents = new Set(prior.filter((p) => !p.resolved && p.head !== head).map((p) => p.head));
   for (const parent of parents) {
     try {
-      try {
-        git("cat-file", "-e", parent + "^{commit}");
-      } catch {
-        // A force-push can remove the original commit from the PR history.
-        git("fetch", "-q", "--no-tags", "--depth=1", "origin", parent);
-      }
+      ensureCommit(parent);
       const files = git("diff", "--name-only", "--no-renames", "-z", parent, head)
         .split("\0")
         .filter(Boolean);
@@ -205,34 +247,87 @@ function withPriority(item, priority) {
     );
 }
 
-export function updateThread(revision, item, fixed, priority = item.priority) {
+// Track the exact source line through insertions and deletions. An
+// identical guard elsewhere in the file must not replace a removed one.
+function mappedLine(from, to, file, line) {
+  if (from === to) return line;
+  ensureCommit(from);
+  let offset = 0;
+  for (const hunk of patch(from, to, file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+    const start = Number(hunk[1]);
+    const removed = Number(hunk[2] ?? 1);
+    if (start > line || (start === line && !removed)) break;
+    if (line < start + removed) return null;
+    offset += Number(hunk[3] ?? 1) - removed;
+  }
+  return line + offset;
+}
+
+const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
+export function anchorStillApplies(revision, item) {
+  const match = item.body.match(anchor);
+  if (!match) return false;
+  const [, change, commit, original, path] = match;
+  const file = Buffer.from(path, "hex").toString();
+  const side = change === "removed" ? revision.base : revision.head;
+  const line = mappedLine(commit, side, file, Number(original));
+  return line !== null && changes(revision.base, revision.head, file).some(
+    (c) => c.change === change && c.line === line,
+  );
+}
+
+function readThread(item) {
   // Recheck only this thread in case someone replied during verification.
   const result = api("graphql", {
     query:
       "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){totalCount nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
     variables: { id: item.thread },
   });
-  const live = result.data?.node;
+  return result.data?.node;
+}
+
+export function updateThread(revision, item, fixed, active = {}) {
+  const live = readThread(item);
   const root = live?.comments.nodes[0];
   if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
-  if (!current(revision)) throw new Error("Review revision changed.");
+  requireActiveReview(revision);
   if (live.isResolved) {
     // Only undo a resolution made by this bot. A human dismissal wins.
     if (fixed || !resolvedByReviewer(live, root)) return;
     if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
-    setResolved(item.thread, false);
   }
   if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
 
   // Preserve discussions and remember the latest verification or priority.
-  const body = fixed
+  let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
-    : withPriority(item, priority);
-  if (body === root.body) return;
-  if (!root.viewerCanUpdate) {
-    if (!fixed) throw new Error("Cannot update the review discussion.");
-    return;
+    : withPriority(item, active.priority ?? item.priority);
+  if (!fixed && (item.fixed || active.change)) body = body.replace(anchor, "");
+  if (active.change && (active.change === "removed" || active.file !== item.file || active.line !== item.line)) {
+    const commit = active.change === "removed" ? revision.base : revision.head;
+    const file = Buffer.from(active.file).toString("hex");
+    const marker = `<!-- superplane-reviewer:v1 anchor=${active.change}:${commit}:${active.line}:${file} -->`;
+    body = body.replace("\n", "\n" + marker + "\n");
   }
+  // A failed edit must leave the thread eligible for verification on retry.
+  const changed = body !== root.body;
+  if (changed) {
+    if (!root.viewerCanUpdate) {
+      if (fixed) return;
+      throw new Error("Cannot update the review discussion.");
+    }
+    editComment(root, body);
+  }
+  if (!live.isResolved) return;
+  if (changed) {
+    const latest = readThread(item);
+    if (!latest || !resolvedByReviewer(latest, root)) return;
+    requireActiveReview(revision);
+  }
+  setResolved(item.thread, false);
+}
+
+function editComment(root, body) {
   const update = api("graphql", {
     query:
       "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}",
@@ -297,7 +392,7 @@ export function identity({ file, line, problem }) {
 
 export function submit(revision, findings) {
   if (!findings.length) return [];
-  if (!current(revision)) throw new Error("Review revision changed.");
+  requireActiveReview(revision);
   const comments = findings.map((f) => comment(f, revision.head));
   try {
     api(pull + "/reviews", { commit_id: revision.head, event: "COMMENT", comments });

@@ -50,6 +50,9 @@ func publishPullRequestCheckRun(ctx context.Context, client *common.Client, stat
 		if state.State == "success" {
 			conclusion = github.Ptr("success")
 		}
+		if state.Configuration.Context == CodeReviewCheckName && state.State == "neutral" {
+			conclusion = github.Ptr("neutral")
+		}
 		if state.Configuration.Context == FeedbackCheckName && state.Configuration.followsRunnerStep() && state.State != "success" {
 			conclusion = github.Ptr("neutral")
 		}
