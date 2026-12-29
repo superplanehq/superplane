@@ -103,11 +103,16 @@ func sameAPIOrigin(from, to *url.URL, allowHTTPSUpgrade bool) bool {
 func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 	apiConfig := openapi_client.NewConfiguration()
 
-	apiConfig.Servers = openapi_client.ServerConfigurations{
-		{
-			URL: config.BaseURL,
-		},
+	baseURL := config.BaseURL
+	if config.APIToken != "" {
+		// Upgrade legacy installation URLs before sending a token.
+		if parsed, err := url.Parse(baseURL); err == nil && parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
+			parsed.Host = hostWithDefaultPortOmitted(parsed, "http")
+			parsed.Scheme = "https"
+			baseURL = parsed.String()
+		}
 	}
+	apiConfig.Servers = openapi_client.ServerConfigurations{{URL: baseURL}}
 
 	if config.APIToken != "" {
 		apiConfig.DefaultHeader["Authorization"] = "Bearer " + config.APIToken

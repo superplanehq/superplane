@@ -75,6 +75,26 @@ func TestMethodSafeRedirectPolicyAllowsMethodPreservingRedirect(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
+func TestAPITokenUsesTLSFromTheFirstRequestOutsideLoopback(t *testing.T) {
+	for _, tc := range []struct{ saved, want string }{
+		{"http://example.test:80/stage", "https://example.test/stage"},
+		{"http://example.test:8443/stage", "https://example.test:8443/stage"},
+		{"http://127.0.0.1:8000/stage", "http://127.0.0.1:8000/stage"},
+	} {
+		t.Run(tc.saved, func(t *testing.T) {
+			api, err := clientForContext(ConfigContext{URL: tc.saved, APIToken: "test-token"})
+			require.NoError(t, err)
+			api.GetConfig().HTTPClient.Transport = redirectTestTransport(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, tc.want+"/api/v1/me", req.URL.String())
+				require.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"user":{}}`))}, nil
+			})
+			_, _, err = api.MeAPI.MeMe(t.Context()).Execute()
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 	const secureURL = "https://example.test:443/api/v1/test"
 	for _, tc := range []struct {
