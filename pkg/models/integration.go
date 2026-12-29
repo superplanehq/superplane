@@ -1,8 +1,10 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,7 +114,31 @@ func ListIntegrationSecrets(installationID uuid.UUID) ([]IntegrationSecret, erro
 	return ListIntegrationSecretsInTransaction(database.Conn(), installationID)
 }
 
+type integrationSecretSnapshotKey struct{}
+
+// WithIntegrationSecretSnapshot batches credential reads for read-only provider calls.
+func WithIntegrationSecretSnapshot(tx *gorm.DB, orgID uuid.UUID, installationIDs []uuid.UUID) (*gorm.DB, error) {
+	snapshot := make(map[uuid.UUID][]IntegrationSecret, len(installationIDs))
+	for _, id := range installationIDs {
+		snapshot[id] = nil
+	}
+	for batch := range slices.Chunk(installationIDs, 1000) {
+		var secrets []IntegrationSecret
+		if err := tx.Where("organization_id = ? AND installation_id IN ?", orgID, batch).Order("id").Find(&secrets).Error; err != nil {
+			return nil, err
+		}
+		for _, secret := range secrets {
+			snapshot[secret.InstallationID] = append(snapshot[secret.InstallationID], secret)
+		}
+	}
+	return tx.WithContext(context.WithValue(tx.Statement.Context, integrationSecretSnapshotKey{}, snapshot)), nil
+}
+
 func ListIntegrationSecretsInTransaction(tx *gorm.DB, installationID uuid.UUID) ([]IntegrationSecret, error) {
+	snapshot, _ := tx.Statement.Context.Value(integrationSecretSnapshotKey{}).(map[uuid.UUID][]IntegrationSecret)
+	if secrets, ok := snapshot[installationID]; ok {
+		return slices.Clone(secrets), nil
+	}
 	var secrets []IntegrationSecret
 	err := tx.Where("installation_id = ?", installationID).Find(&secrets).Error
 	if err != nil {
