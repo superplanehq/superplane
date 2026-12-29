@@ -83,6 +83,10 @@ function resolvedByReviewer(thread, root) {
   );
 }
 
+// GitHub does not identify who reopened a thread. Remove this marker only
+// when we reopen it ourselves, so an external reopen survives later fixes.
+const resolutionMarker = "\n<!-- superplane-reviewer:v1 resolved -->";
+
 // Track only roots written by this installation. Keep human dismissals across pushes.
 export function threads() {
   const query =
@@ -132,6 +136,7 @@ export function threads() {
         body: root.body.slice(0, root.body.length - verification.length),
         verification,
         resolved: thread.isResolved,
+        reopened: !thread.isResolved && root.body.includes(resolutionMarker),
         fixed: thread.isResolved ? resolvedByReviewer(thread, root) : Boolean(verification),
       });
     }
@@ -318,10 +323,10 @@ export function reviewAnchors(revision, diff) {
 }
 
 function readThread(item) {
-  // Recheck only this thread in case someone replied during verification.
+  // Recheck ownership and resolution immediately before publication.
   const result = api("graphql", {
     query:
-      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){totalCount nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
+      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
     variables: { id: item.thread },
   });
   return result.data?.node;
@@ -337,12 +342,18 @@ export function updateThread(revision, item, fixed, active = {}) {
     if (fixed || !resolvedByReviewer(live, root)) return;
     if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
   }
-  if (fixed && live.viewerCanResolve && live.comments.totalCount === 1) return setResolved(item.thread, true);
-
-  // Preserve discussions and remember the latest verification or priority.
   let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
+  if (fixed && live.viewerCanResolve && root.viewerCanUpdate && !item.reopened) {
+    // Record only a confirmed resolution. A rejected write must remain retryable.
+    setResolved(item.thread, true);
+    const latest = readThread(item)?.comments.nodes[0];
+    if (latest?.id !== root.id || latest.body !== root.body) return;
+    requireActiveReview(revision);
+    return editComment(root, body.replace("\n", resolutionMarker + "\n"));
+  }
+  if (live.isResolved) body = body.replace(resolutionMarker, "");
   if (!fixed && (item.fixed || active.change)) body = body.replace(anchor, "");
   if (active.change) {
     const commit = active.change === "removed" ? revision.base : revision.head;
@@ -350,7 +361,6 @@ export function updateThread(revision, item, fixed, active = {}) {
     const marker = `<!-- superplane-reviewer:v1 anchor=${active.change}:${commit}:${active.line}:${file} -->`;
     body = body.replace("\n", "\n" + marker + "\n");
   }
-  // A failed edit must leave the thread eligible for verification on retry.
   const changed = body !== root.body;
   if (changed) {
     if (!root.viewerCanUpdate) {
