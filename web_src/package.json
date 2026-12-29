@@ -154,6 +154,9 @@
     "trailingComma": "all"
   },
   "overrides": {
+    "@hey-api/shared": {
+      "semver": "7.8.6"
+    },
     "@joshwooding/vite-plugin-react-docgen-typescript": {
       "glob": "14.0.6"
     },
