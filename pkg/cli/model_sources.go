@@ -42,15 +42,20 @@ func (listModelSourcesCommand) Execute(ctx core.CommandContext) error {
 		sources = []openapi_client.FactoriesModelSourceStatus{}
 	}
 	defaultSource := result.GetDefaultSource()
+	defaultUnavailableReason := result.GetDefaultSourceUnavailableReason()
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(struct {
-			Sources       []openapi_client.FactoriesModelSourceStatus `json:"sources"`
-			DefaultSource string                                      `json:"defaultSource,omitempty"`
-		}{sources, defaultSource})
+			Sources                        []openapi_client.FactoriesModelSourceStatus `json:"sources"`
+			DefaultSource                  string                                      `json:"defaultSource,omitempty"`
+			DefaultSourceUnavailableReason string                                      `json:"defaultSourceUnavailableReason,omitempty"`
+		}{sources, defaultSource, defaultUnavailableReason})
 	}
 	return ctx.Renderer.RenderText(func(out io.Writer) error {
 		if defaultSource == "" {
 			defaultSource = "none"
+			if defaultUnavailableReason != "" {
+				defaultSource = defaultUnavailableReason
+			}
 		}
 		if _, err := fmt.Fprintln(out, "Workspace creation default:", display.TerminalText(defaultSource)); err != nil {
 			return err
