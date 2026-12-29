@@ -384,7 +384,7 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	target := created.GetFactoryId()
 	var targetArgs string
 	if organization := configuredWorkspaceOrganizationID(ctx); organization != "" {
-		target = WorkspaceLinkForOrganization(ctx, organization, target)
+		target = workspaceURL(workspaceCommandInstallation(ctx), organization, target)
 		if target != "" {
 			targetArgs = workspaceCommandArgs(ctx, target)
 		}
