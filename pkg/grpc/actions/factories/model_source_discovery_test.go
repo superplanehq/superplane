@@ -2,6 +2,8 @@ package factories
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -265,8 +269,18 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	}).Error)
 	require.NoError(t, codex.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-5"}}, now))
 	connectClaudeForTest(t, db, org, r.User)
+	deps := onboardingDeps(r)
+	for _, app := range []string{"claude", "openrouter"} {
+		createReadyOnboardingIntegration(t, org, app)
+		deps.Registry.Integrations[app] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+			ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+				_, err := ctx.Integration.GetSecrets()
+				return nil, err
+			},
+		})
+	}
 
-	var codexReads, claudeReads, byokPolicyReads, memberReads, planReads, grantReads atomic.Int32
+	var codexReads, claudeReads, byokPolicyReads, memberReads, planReads, grantReads, secretReads atomic.Int32
 	const callback = "test:model_source_connection_reads"
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(modelSourceQueryCountKey{}) != true {
@@ -279,6 +293,8 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 			planReads.Add(1)
 		case "organization_feature_grants":
 			grantReads.Add(1)
+		case "app_installation_secrets":
+			secretReads.Add(1)
 		case codex.TableName():
 			codexReads.Add(1)
 		case (models.FactoryClaudeConnection{}).TableName():
@@ -291,7 +307,7 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
 
-	response, err := ListModelSources(context.WithValue(ctx, modelSourceQueryCountKey{}, true), onboardingDeps(r), org.String())
+	response, err := ListModelSources(context.WithValue(ctx, modelSourceQueryCountKey{}, true), deps, org.String())
 	require.NoError(t, err)
 	require.EqualValues(t, 1, codexReads.Load(), "Codex connection reads")
 	require.EqualValues(t, 1, claudeReads.Load(), "Claude connection reads")
@@ -299,6 +315,7 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	require.EqualValues(t, 1, memberReads.Load(), "membership reads")
 	require.EqualValues(t, 1, planReads.Load(), "billing plan reads")
 	require.EqualValues(t, 1, grantReads.Load(), "feature grant reads")
+	require.EqualValues(t, 1, secretReads.Load(), "provider secret reads")
 	require.Contains(t, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetReason(), "allow an agent model")
 	require.Equal(t, modelSourceClaudeSubscription, response.GetDefaultSource())
 	for _, source := range response.GetSources() {
@@ -522,6 +539,29 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 	plan.RequirePaymentMethod = true
 	require.NoError(t, billingmodels.SaveBillingPlan(db, &plan))
 	t.Setenv("POLAR_ACCESS_TOKEN", "test")
+	const privateProviderBody = "test-provider-response-that-must-not-be-logged"
+	logger := log.StandardLogger()
+	hooks := logger.ReplaceHooks(make(log.LevelHooks))
+	hook := logtest.NewGlobal()
+	t.Cleanup(func() { logger.ReplaceHooks(hooks) })
+
+	t.Run("plan read unavailable", func(t *testing.T) {
+		require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+		const queryCallback = "test:discovery_plan_read_failure"
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(modelSourceQueryCountKey{}) == true &&
+				tx.Statement.Table == (billingmodels.OrganizationBillingPlan{}).TableName() {
+				_ = tx.AddError(errors.New("cannot read billing plan"))
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(queryCallback)) })
+
+		response, err := ListModelSources(context.WithValue(ctx, modelSourceQueryCountKey{}, true), onboardingDeps(r), org.String())
+		require.NoError(t, err)
+		require.Contains(t, response.GetDefaultSourceUnavailableReason(), "could not verify billing")
+		require.Equal(t, sourceConnected, findDiscoveredModelSource(t, response, modelSourceClaudeSubscription).GetConnectionStatus())
+		require.Equal(t, sourceUnknown, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetWorkspaceCreation())
+	})
 
 	for _, tc := range []struct {
 		name, creation, reason string
@@ -533,6 +573,10 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
+				if tc.status != http.StatusOK {
+					_, _ = fmt.Fprintf(w, `{"error":%q}`, privateProviderBody)
+					return
+				}
 				_, _ = w.Write([]byte(`{"items":[],"pagination":{"max_page":1}}`))
 			}))
 			t.Cleanup(server.Close)
@@ -548,6 +592,10 @@ func TestListModelSourcesReportsBillingOutcomesWithoutHidingConnections(t *testi
 			require.Equal(t, "connected", claude.GetConnectionStatus())
 			require.Equal(t, "ineligible", claude.GetWorkspaceCreation())
 		})
+	}
+	for _, entry := range hook.AllEntries() {
+		require.NotContains(t, entry.Message, privateProviderBody)
+		require.NotContains(t, fmt.Sprint(entry.Data), privateProviderBody)
 	}
 }
 

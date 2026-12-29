@@ -37,8 +37,7 @@ func (s *IntegrationSecretStorage) loadSecrets() error {
 		return nil
 	}
 
-	var secrets []models.IntegrationSecret
-	err := s.tx.Where("installation_id = ?", s.integration.ID).Find(&secrets).Error
+	secrets, err := models.ListIntegrationSecretsInTransaction(s.tx, s.integration.ID)
 	if err != nil {
 		return err
 	}
