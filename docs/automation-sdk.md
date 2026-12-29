@@ -387,6 +387,39 @@ state remain outside the catalog. This includes workflow dispatch,
 waiting for checks, and managed PR review/check publications. The SDK does not
 expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 
+### Pull request reviews
+
+Set `agent.enable_reviewer: true` in a task automation with a linked
+GitHub pull request. Use a supported workspace model and a repository
+checkout. The [review automation](../.superplane/automations/review-pull-request.yaml)
+shows the input defaults and triggers.
+
+Use one command in each Bash step. Each command waits for that step
+to finish.
+
+```bash
+superplane task review collect
+superplane task review verify
+superplane task review publish
+```
+
+Set `review_instructions` and `verification_instructions` to plain text.
+Set `minimum_severity` to P0, P1, P2 (default), or P3. P0 is the most
+severe. The reviewer checks existing threads even if the threshold changes.
+
+JavaScript steps can use `await superplane.review.collect()` and
+`await superplane.review.verify()`. Use `await superplane.review.status()`
+or `superplane task review status` to read the latest stage and counts.
+
+In a Prompt step, call `start_review_collection`. Poll `get_review_status`
+until the state is `completed`. Then call `start_review_verification` and
+wait for completion in the same way. Keep the prompt open while the job
+runs. If the state is `failed`, stop the automation. These MCP tools take
+no arguments. They use the current task and its review settings.
+
+Keep publication in the final Bash step. The SDK and MCP tools do not
+publish reviews. A change to the pull request invalidates the saved plan.
+
 ### Slack notifications and handoffs
 
 Select a ready Slack connection under `integrations.slack`. Use Slack channel IDs
