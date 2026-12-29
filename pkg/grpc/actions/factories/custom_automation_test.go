@@ -976,6 +976,21 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
 	require.Error(t, err)
 	req.WorkOrderId = ""
+
+	// Restoring the publisher creates a new node. The link on the earlier
+	// GitHub check must still point to exactly one pull request.
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	id := uuid.MustParse(automationID)
+	saved, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	disabled := strings.Replace(saved.YAML, "publish_review_check: true", "publish_review_check: false", 1)
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, disabled, nil)
+	require.NoError(t, err)
+	_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)
+	require.ErrorContains(t, err, "no longer publishes")
+	_, err = service.Update(ctx, r.Organization.ID, id, r.User, saved.YAML, nil)
+	require.NoError(t, err)
+
 	api.Head.SHA = github.Ptr("updated-api")
 	web.Head.SHA = github.Ptr("updated-web")
 	retried, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), req)

@@ -116,10 +116,10 @@ function transcriptFixture(): SplitRunFixture {
   };
 }
 
-function renderActivity(fixture: SplitRunFixture) {
+function renderActivity(fixture: SplitRunFixture, url = "/") {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[url]}>
         <ThemeProvider>
           <TooltipProvider>
             <MobileTaskActivity
@@ -142,6 +142,13 @@ function renderActivity(fixture: SplitRunFixture) {
 describe("MobileTaskActivity console cards", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("opens the completed run linked from a review", () => {
+    const fixture = transcriptFixture();
+    fixture.phases[0].status = "passed";
+    renderActivity(fixture, "/task/103?reviewRun=run-1");
+    expect(screen.getByText("Clone Repo")).toBeInTheDocument();
   });
 
   it("shows the Implement column and card header like the desktop console", () => {

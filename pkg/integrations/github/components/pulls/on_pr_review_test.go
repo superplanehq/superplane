@@ -100,6 +100,24 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		})
 	}
 
+	t.Run("the reply trigger owns replies in managed reviews", func(t *testing.T) {
+		body := []byte(strings.Replace(reviewBody, "Please fix this @superplaneagent", "", 1))
+		headers := signedHeaders(body, "test-secret", eventType)
+		for _, tc := range []struct {
+			scope string
+			want  int
+		}{{"topLevel", 0}, {"", 1}} {
+			events := &contexts.EventContext{}
+			httpCtx := reviewCommentsHTTPContext(`[{"id":2,"in_reply_to_id":1,"body":"@superplaneagent please explain","user":{"login":"jules"}}]`)
+			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
+				"repository": "hello", "contentFilter": "@superplaneagent", "commentScope": tc.scope,
+			}))
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, tc.want, events.Count(), "scope %q", tc.scope)
+		}
+	})
+
 	t.Run("five inline comments still emit one event", func(t *testing.T) {
 		body := []byte(reviewBody)
 		headers := signedHeaders(body, "test-secret", eventType)
