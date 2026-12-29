@@ -91,6 +91,14 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
   ] as const;
 }
 
+function hasPRActivity(period: FactoriesFactoryMetricVelocityPeriod) {
+  const activity = period.prActivity;
+  if (!activity) return false;
+  if (activity.githubPending || activity.githubFailed) return true;
+  const sources = [activity.created, activity.imported, activity.linked?.prs, activity.github];
+  return sources.some((prs) => prs?.length);
+}
+
 export function VelocityPanels({
   current,
   previous,
@@ -101,6 +109,8 @@ export function VelocityPanels({
   labelsEnabled: boolean;
 }) {
   const report = velocityPeriod(current);
+  const showCards = current.hasTaskActivity || report.runsOnly;
+  const showDelivery = !report.runsOnly || hasPRActivity(current);
   const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   const cards = velocityCards(
     report,
@@ -108,15 +118,10 @@ export function VelocityPanels({
   );
   return (
     <>
-      <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
-      {report.runsOnly ? (
-        <ActivityChart runs={report.days} />
-      ) : (
-        <>
-          <VelocityDelivery current={current} />
-          <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />
-        </>
-      )}
+      {showCards && <MetricCards metrics={cards} days={report.days} runCount={report.runs} />}
+      {report.runsOnly && <ActivityChart runs={report.days} />}
+      {showDelivery && <VelocityDelivery current={current} />}
+      {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
     </>
   );
 }

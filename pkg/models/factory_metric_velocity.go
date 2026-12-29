@@ -16,6 +16,7 @@ type FactoryMetricVelocityData struct {
 	Tasks        []FactoryMetricVelocityTask
 	Runs         []FactorySpendRun
 	PullRequests []FactoryMetricVelocityPR
+	PRActivity   *FactoryMetricPRActivity
 	Automations  map[uuid.UUID]string
 }
 

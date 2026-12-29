@@ -1,8 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   factoriesDescribeFactoryHealth,
   factoriesDescribeFactoryMetricVelocity,
   factoriesDescribeFactorySpend,
+  factoriesSyncFactoryVelocity,
   type FactoriesDescribeFactoryHealthResponse,
   type FactoriesDescribeFactoryMetricVelocityResponse,
   type FactoriesDescribeFactorySpendResponse,
@@ -13,6 +15,7 @@ import {
 } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { isBrowserTransportError } from "@/hooks/useFactoryWebsocketErrors";
 import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
@@ -25,6 +28,11 @@ import { VelocityPanels } from "./VelocityPanels";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
+const syncPollInterval = 2_000;
+const maxSyncPolls = 60;
+const backfillPollInterval = 60_000;
+const retryPollInterval = 5 * 60_000;
+const maxHistoryPolls = 120;
 type MetricsReport =
   | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
   | ({ view: "velocity" } & FactoriesDescribeFactoryMetricVelocityResponse)
@@ -57,6 +65,35 @@ function metricsFilter(
   return { key, title, options, selected };
 }
 
+function needsInitialSync(report?: MetricsReport) {
+  const activity = report?.view === "velocity" ? report.current?.prActivity : undefined;
+  return !!activity?.githubPending && !activity.githubFailed;
+}
+
+// Only temporary errors allow a cached report to remain visible.
+function canRetryRefresh(error: unknown) {
+  if (isBrowserTransportError(error)) return true;
+  if (!error || typeof error !== "object" || !("status" in error) || typeof error.status !== "number") return false;
+  return error.status >= 500 || error.status === 408 || error.status === 429;
+}
+
+function useInitialVelocitySync(organizationId: string, factoryId: string, pending: boolean) {
+  // One sync covers every date range and filter in this workspace.
+  const requested = useRef(new Set<string>());
+  const { mutate } = useMutation({
+    retry: false,
+    mutationFn: () =>
+      factoriesSyncFactoryVelocity(
+        withOrganizationHeader({ organizationId, path: { factoryId }, body: { initialOnly: true } }),
+      ),
+  });
+  useEffect(() => {
+    if (!pending || requested.current.has(factoryId)) return;
+    requested.current.add(factoryId);
+    mutate();
+  }, [pending, factoryId, mutate]);
+}
+
 function useWorkspaceMetrics() {
   const { organizationId, factoryId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
@@ -74,6 +111,17 @@ function useWorkspaceMetrics() {
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
+    refetchInterval: ({ state }) => {
+      if (state.data?.view !== "velocity" || state.dataUpdateCount + state.errorUpdateCount > maxHistoryPolls) {
+        return false;
+      }
+      if (state.status === "error") return canRetryRefresh(state.error) ? retryPollInterval : false;
+      const activity = state.data.current?.prActivity;
+      if (activity?.githubFailed) return retryPollInterval;
+      if (needsInitialSync(state.data) && state.dataUpdateCount <= maxSyncPolls) return syncPollInterval;
+      if (activity?.githubBackfilling) return backfillPollInterval;
+      return activity?.githubIncomplete ? retryPollInterval : false;
+    },
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });
       if (view.id === "velocity") {
@@ -93,18 +141,22 @@ function useWorkspaceMetrics() {
       if (scope.every((part, index) => key?.[index] === part)) return previous;
     },
   });
+  const report = result.isError && (view.id !== "velocity" || !canRetryRefresh(result.error)) ? undefined : result.data;
+  useInitialVelocitySync(organizationId, factoryId, !result.isPlaceholderData && needsInitialSync(report));
 
   const filters = [
-    ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, result.data?.labels)] : []),
-    metricsFilter("automation", "Automations", automationIds, result.data?.automations),
-    metricsFilter("owner", "People", ownerIds, result.data?.owners),
+    ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, report?.labels)] : []),
+    metricsFilter("automation", "Automations", automationIds, report?.automations),
+    metricsFilter("owner", "People", ownerIds, report?.owners),
   ];
   const navigation = { view, views: liveViews, asOf, maxDays, filters, update, report: { start: from, end: to } };
-  return { navigation, labelsEnabled, result, query };
+  return { navigation, labelsEnabled, result, report, query };
 }
 
 function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
-  return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
+  return Boolean(
+    period.hasTaskActivity || period.totals?.finishedRuns || ("prActivity" in period && period.prActivity),
+  );
 }
 
 function hasSpendActivity(period: FactoriesFactorySpendPeriod) {
@@ -159,9 +211,8 @@ function MetricsPanels({
   );
 }
 
-function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
-  const report = result.data;
-  if (!report?.current || result.isError) {
+function MetricsResult({ result, report, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
+  if (!report?.current) {
     return (
       <section role="alert" className={`${factoryCardClassName} space-y-3 py-16 text-center`}>
         <p className="text-sm">SuperPlane could not load workspace metrics.</p>
@@ -178,6 +229,11 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
   return (
     <>
+      {result.isRefetchError && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          SuperPlane could not refresh metrics. The last report is still visible.
+        </p>
+      )}
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
       {active ? <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} /> : <EmptyMetrics />}
     </>
