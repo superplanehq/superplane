@@ -4,17 +4,21 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"gorm.io/gorm"
 )
 
 // ResolveOrganizationProductFeatures resolves plan and organization grants.
 // A disabled grant cannot remove access included in a plan.
 func ResolveOrganizationProductFeatures(tx *gorm.DB, orgID uuid.UUID) (map[string]bool, error) {
-	plan, err := ResolveOrganizationBillingPlan(tx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	return plan.ResolveProductFeatures(tx)
+	type productFeaturesKey uuid.UUID
+	return billing.ReadBillingSnapshot(tx.Statement.Context, productFeaturesKey(orgID), func() (map[string]bool, error) {
+		plan, err := ResolveOrganizationBillingPlan(tx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		return plan.ResolveProductFeatures(tx)
+	})
 }
 
 // ResolveProductFeatures uses the loaded plan to resolve organization grants.

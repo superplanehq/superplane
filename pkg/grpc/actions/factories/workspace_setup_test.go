@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
 
 const setupTestManifest = `apiVersion: v2
@@ -78,6 +80,50 @@ func sourceIDs(sources []*pb.WorkspaceModelSource) []string {
 		ids[i] = source.Id
 	}
 	return ids
+}
+
+type workspaceProviderQueryCountKey struct{}
+
+func TestListWorkspaceModelSourcesBatchesReadyProviderKeys(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	support.SetHostedDefaultModel(t, "")
+	createReadyOnboardingIntegration(t, org, "claude")
+	createReadyOnboardingIntegration(t, org, "openai")
+	oldestOpenAI := createReadyOnboardingIntegration(t, org, "openai")
+	createReadyOnboardingIntegration(t, org, "openrouter")
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenRouter, []string{})
+	require.NoError(t, err)
+	integration := &models.Integration{}
+	require.NoError(t, db.Model(integration).Where("id = ?", oldestOpenAI).Update("created_at", time.Now().Add(-time.Minute)).Error)
+
+	stubProviderModels(r.Registry, "claude", []string{"claude-sonnet-4-6"})
+	var catalogKeys []string
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			catalogKeys = append(catalogKeys, ctx.Integration.ID().String())
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+		},
+	})
+
+	var reads atomic.Int32
+	const callback = "test:workspace_provider_key_reads"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(workspaceProviderQueryCountKey{}) == true && tx.Statement.Table == integration.TableName() {
+			reads.Add(1)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	sources, err := ListWorkspaceModelSources(context.WithValue(ctx, workspaceProviderQueryCountKey{}, true), onboardingDeps(r), org.String())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, reads.Load(), "integration reads")
+	require.Equal(t, []string{modelSourceAnthropic, modelSourceOpenAI}, sourceIDs(sources.GetReady()))
+	require.NotContains(t, sourceIDs(sources.GetConnectable()), modelSourceOpenRouter)
+	require.Empty(t, sources.GetUnavailable())
+	require.Equal(t, []string{oldestOpenAI}, catalogKeys)
 }
 
 func TestPreviewWorkspaceSetupCancelsTheProviderRequest(t *testing.T) {
