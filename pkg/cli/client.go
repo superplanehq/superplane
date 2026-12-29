@@ -63,7 +63,12 @@ func clientConfigForURL(baseURL string, allowHTTPSUpgrade bool) *ClientConfig {
 				return err
 			}
 			if req.Method != http.MethodGet && req.Method != http.MethodHead {
-				return fmt.Errorf("refusing to redirect a SuperPlane API write request; use the final installation URL")
+				// Keep legacy HTTP sign-ins working when only the scheme changes.
+				if len(via) != 1 || via[0].URL.Scheme != "http" || req.URL.Scheme != "https" ||
+					via[0].URL.EscapedPath() != req.URL.EscapedPath() || via[0].URL.RawQuery != req.URL.RawQuery ||
+					via[0].URL.ForceQuery != req.URL.ForceQuery || req.URL.User != nil {
+					return fmt.Errorf("refusing to redirect a SuperPlane API write request; use the final installation URL")
+				}
 			}
 			return nil
 		},

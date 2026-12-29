@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -51,25 +52,29 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 		return nil, factoryErrorToStatus(err, "Failed to list configuration webhooks.")
 	}
 	serialized := serializeFactories(factories, groupFactoryLinesByFactoryID(lines))
-	if slices.ContainsFunc(serialized, func(factory *pb.Factory) bool {
-		return factory.Onboarding.GetAppRepository() != "" && factory.Onboarding.GetVcsIntegrationId() != ""
-	}) {
-		connections, err := models.ListIntegrations(db, orgID)
+	workspaceConnections := make(map[*pb.Factory]uuid.UUID)
+	repositoryHosts := make(map[uuid.UUID]string)
+	for _, factory := range serialized {
+		if factory.Onboarding.GetAppRepository() == "" {
+			continue
+		}
+		integrationID, err := uuid.Parse(factory.Onboarding.GetVcsIntegrationId())
+		if err == nil {
+			workspaceConnections[factory] = integrationID
+			repositoryHosts[integrationID] = ""
+		}
+	}
+	if len(repositoryHosts) > 0 {
+		query := db.Select("id", "app_name", "configuration", "properties").Where("id IN ?", slices.Collect(maps.Keys(repositoryHosts)))
+		connections, err := models.ListIntegrations(query, orgID)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Failed to list VCS connections.")
 		}
-		byID := make(map[uuid.UUID]*models.Integration, len(connections))
 		for i := range connections {
-			byID[connections[i].ID] = &connections[i]
+			repositoryHosts[connections[i].ID] = workspaceRepositoryHost(&connections[i])
 		}
-		for _, factory := range serialized {
-			if factory.Onboarding.GetAppRepository() == "" {
-				continue
-			}
-			integrationID, err := uuid.Parse(factory.Onboarding.GetVcsIntegrationId())
-			if err == nil {
-				factory.Onboarding.RepositoryHost = workspaceRepositoryHost(byID[integrationID])
-			}
+		for factory, integrationID := range workspaceConnections {
+			factory.Onboarding.RepositoryHost = repositoryHosts[integrationID]
 		}
 	}
 	byID := make(map[string]*pb.Factory, len(serialized))
