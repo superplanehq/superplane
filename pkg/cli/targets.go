@@ -336,10 +336,10 @@ type tokenOrganizationLookupError struct{ error }
 func (e tokenOrganizationLookupError) Unwrap() error { return e.error }
 
 func resolveOrganization(ctx context.Context, credential ConfigContext, ref string) (ConfigContext, error) {
-	if strings.EqualFold(credential.OrganizationID, ref) {
-		return credential, nil
-	}
 	if credential.credentialType() == deviceCredential {
+		if strings.EqualFold(credential.OrganizationID, ref) {
+			return credential, nil
+		}
 		return describeDeviceOrganization(ctx, credential, ref)
 	}
 	client, err := clientForContext(credential)
@@ -434,6 +434,10 @@ func (target commandTarget) configure(ctx *core.CommandContext) error {
 		return err
 	}
 	ctx.API, ctx.Workspace = api, target.workspace
+	ctx.VerifiedOrganizationID = ""
+	if target.organizationSelected && target.organizationLookupError == nil && target.selected.credentialType() == apiTokenCredential {
+		ctx.VerifiedOrganizationID = target.selected.OrganizationID
+	}
 	if target.environment {
 		ctx.Config = NewEnvironmentContext(target.selected)
 	} else if target.credential.CredentialID != "" || target.credential.APIToken != "" {

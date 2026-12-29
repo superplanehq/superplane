@@ -400,6 +400,10 @@ func TestWorkspaceListSelectsSavedTokenByCredentialID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer staging-test-token", r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/stage/api/v1/me" {
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, stageOrg)
+			return
+		}
 		if r.URL.Path != "/stage/api/v1/factories" {
 			http.NotFound(w, r)
 			return
@@ -682,6 +686,8 @@ func TestRunsDescribeUsesEnvironmentWorkspaceForHistory(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/stage/api/v1/me":
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, org)
 		case "/stage/api/v1/factories/DEMO/stage-runs/" + runID:
 			_, _ = fmt.Fprintf(w, `{"run":{"run":{"id":%q,"canvasId":"canvas-id"}}}`, runID)
 		case "/prod/api/v1/canvases/canvas-id/runs/" + runID:
@@ -870,10 +876,15 @@ func TestOIDCVerifyChecksInstallationSelectorsBeforeDiscovery(t *testing.T) {
 func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	setupOrganizationCLI(t)
 	var requests atomic.Int32
+	org := uuid.NewString()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/stage/api/v1/me" {
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, org)
+			return
+		}
 		requests.Add(1)
 		assert.Equal(t, http.MethodPatch, r.Method)
-		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/stage/api/v1/factories/STAGE/orders/42/close", "/prod/api/v1/factories/STAGE/orders/42/close":
 			_, _ = fmt.Fprint(w, `{"order":{"key":"STAGE-42","result":"RESULT_COMPLETED"}}`)
@@ -886,7 +897,6 @@ func TestTaskCloseRejectsConflictingEnvironmentTargets(t *testing.T) {
 	}))
 	defer server.Close()
 	stage, prod := server.URL+"/stage", server.URL+"/prod"
-	org := uuid.NewString()
 	staging, err := UpsertContext(ConfigContext{URL: stage, APIToken: "stage-test-token", OrganizationID: org})
 	require.NoError(t, err)
 	production := ConfigContext{URL: prod, OrganizationID: org, CredentialKind: apiTokenCredential, CredentialID: uuid.NewString(), CredentialInFile: true}
@@ -991,6 +1001,40 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	require.Equal(t, before, closes.Load())
 }
 
+func TestExplicitOrganizationUsesVerifiedTokenScopeOnce(t *testing.T) {
+	setupOrganizationCLI(t)
+	savedOrg, tokenOrg := uuid.NewString(), uuid.NewString()
+	var identities, descriptions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/me":
+			identities.Add(1)
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"token-org"}}`, tokenOrg)
+		case "/api/v1/organizations/" + tokenOrg:
+			descriptions.Add(1)
+			_, _ = fmt.Fprintf(w, `{"organization":{"metadata":{"id":%q}}}`, tokenOrg)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "token", OrganizationID: savedOrg})
+	require.NoError(t, err)
+
+	_, err = executeOrganizationCLI(t, "organizations", "get", "--org", savedOrg)
+	require.ErrorContains(t, err, "the API token does not belong to organization")
+	require.EqualValues(t, 1, identities.Load())
+	require.Zero(t, descriptions.Load())
+
+	output, err := executeOrganizationCLI(t, "organizations", "get", "--org", "token-org", "-o", "json")
+	require.NoError(t, err)
+	require.Contains(t, output, tokenOrg)
+	require.EqualValues(t, 2, identities.Load())
+	require.EqualValues(t, 1, descriptions.Load())
+}
+
 func TestUnqualifiedWorkspaceDefaultDoesNotCrossTokens(t *testing.T) {
 	setupOrganizationCLI(t)
 	defaultOrg, otherOrg := uuid.NewString(), uuid.NewString()
@@ -999,8 +1043,11 @@ func TestUnqualifiedWorkspaceDefaultDoesNotCrossTokens(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/api/v1/me":
-			require.Equal(t, "Bearer default-token", r.Header.Get("Authorization"))
-			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, defaultOrg)
+			tokenOrg := defaultOrg
+			if r.Header.Get("Authorization") == "Bearer other-token" {
+				tokenOrg = otherOrg
+			}
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, tokenOrg)
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/factories/DEMO/orders/42/close":
 			closes.Add(1)
 			_, _ = fmt.Fprint(w, `{"order":{"key":"DEMO-42"}}`)
