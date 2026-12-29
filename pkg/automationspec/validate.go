@@ -2,13 +2,33 @@ package automationspec
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/triggers/schedule"
 )
+
+var fullRepositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// InvalidPROpenedRepository returns the first malformed or duplicate entry.
+func InvalidPROpenedRepository(repositories []string) (int, string) {
+	seen := make(map[string]bool, len(repositories))
+	for i, repository := range repositories {
+		if !fullRepositoryName.MatchString(repository) {
+			return i, "Enter a full repository name, such as acme/app."
+		}
+		canonical := models.CanonicalContextRepo(repository)
+		if seen[canonical] {
+			return i, "Select each repository once."
+		}
+		seen[canonical] = true
+	}
+	return -1, ""
+}
 
 func (d *Document) validateSemantics() error {
 	if err := d.validateInputs(); err != nil {
@@ -67,6 +87,11 @@ func (d *Document) validateSemantics() error {
 		if trigger.Uses == GitHubPullRequest {
 			trigger.Config.Repository = strings.TrimSpace(trigger.Config.Repository)
 			continue
+		}
+		if trigger.Uses == PullRequestOpened && trigger.Config != nil {
+			if i, message := InvalidPROpenedRepository(trigger.Config.Repositories); i >= 0 {
+				return d.Diagnostic(itemPath(triggerPath+".config.repositories", i), message)
+			}
 		}
 		if trigger.Uses == Scheduled && trigger.Config != nil {
 			cron := strings.TrimSpace(trigger.Config.Cron)

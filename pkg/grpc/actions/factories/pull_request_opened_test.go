@@ -28,6 +28,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
+	"github.com/superplanehq/superplane/test/support/impl"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/datatypes"
 )
 
@@ -147,6 +149,123 @@ func TestCustomAutomationPullRequestOpenedWebhook(t *testing.T) {
 			require.NoError(t, db.Model(&models.FactoryPullRequest{}).Where("factory_id = ?", factory.ID).Count(&associations).Error)
 			assert.EqualValues(t, 1, orders)
 			assert.EqualValues(t, 1, associations)
+
+			selected, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
+				Repository: "acme/selected", Access: models.FactoryContextRepoAccessWrite, VCSProvider: provider,
+			})
+			require.NoError(t, err)
+			deliver("acme/selected", 44, false, true)
+			require.EqualValues(t, 4, countCanvasEvents(t, canvas.ID), "all includes newly eligible repositories")
+			metadata["repositories"] = []string{"ACME/Selected"}
+			require.NoError(t, db.Save(&node).Error)
+			deliver("acme/app", 45, false, true)
+			require.EqualValues(t, 4, countCanvasEvents(t, canvas.ID), "an unselected repository creates no root event")
+			deliver("acme/selected", 45, false, true)
+			require.EqualValues(t, 5, countCanvasEvents(t, canvas.ID))
+			var selectedEvent models.CanvasEvent
+			require.NoError(t, db.Where("workflow_id = ? AND dedup_key = ?", canvas.ID, "opened|"+provider+"|acme/selected|45").First(&selectedEvent).Error)
+			_, err = models.FindCanvasRunInTransaction(db, canvas.ID, selectedEvent.RunID)
+			require.NoError(t, err)
+			metadata["repositories"] = []string{"ACME/Selected", "acme/app"}
+			require.NoError(t, db.Save(&node).Error)
+			require.NoError(t, selected.Delete(db))
+			deliver("acme/selected", 46, false, true)
+			require.EqualValues(t, 5, countCanvasEvents(t, canvas.ID), "a removed selection is no longer eligible")
+			deliver("acme/app", 46, false, true)
+			require.EqualValues(t, 6, countCanvasEvents(t, canvas.ID), "remaining selections still match")
+			metadata["repositories"] = []string{"ACME/Selected"}
+			require.NoError(t, db.Save(&node).Error)
+			deliver("acme/app", 47, false, true)
+			require.EqualValues(t, 6, countCanvasEvents(t, canvas.ID), "no eligible selections must not fall back to all")
+			_, err = factory.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
+				Repository: "acme/selected", Access: models.FactoryContextRepoAccessWrite, VCSProvider: provider,
+			})
+			require.NoError(t, err)
+			deliver("acme/selected", 47, false, true)
+			require.EqualValues(t, 7, countCanvasEvents(t, canvas.ID), "a restored repository matches the saved selection again")
+		})
+	}
+}
+
+func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testing.T) {
+	r := support.Setup(t)
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	integration := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integration}))
+	r.Registry.Integrations[models.ProviderGitHub] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})},
+	})
+	ctx, deps := onboardingContext(r), onboardingDeps(r)
+	settings := &pb.FactoryCustomAutomation_Settings{
+		Agent: &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
+		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{{
+			StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, Repositories: []string{"acme/app"},
+		}, {StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}, {
+			StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED,
+			Schedule:  &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 0},
+		}},
+		SkipSetupCommands:      new(false),
+		SkipRepositoryCheckout: new(false),
+		Steps:                  []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "git status"}},
+	}
+	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), ColumnKey: models.CanvasColumnKeyVerify, Name: "PR opened", Settings: settings,
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, trigger string
+		want          []string
+		wantError     string
+		stored        any
+	}{
+		{name: "omitted", trigger: `{}`, want: []string{"acme/app"}},
+		{name: "empty array", trigger: `{"repositories":[]}`, want: []string{"acme/app"}},
+		{name: "conflicting selection", trigger: `{"allRepositories":true,"repositories":["acme/app"]}`, wantError: "Choose all workspace repositories or select at least one repository"},
+		{name: "empty explicit selection", trigger: `{"allRepositories":false}`, wantError: "Choose all workspace repositories or select at least one repository"},
+		{name: "malformed selection", trigger: `{"repositories":["app"]}`, wantError: "Enter a full repository name"},
+		{name: "duplicate selection", trigger: `{"repositories":["acme/app","ACME/App"]}`, wantError: "Select each repository once"},
+		{name: "empty saved selection", trigger: `{}`, stored: []string{}, wantError: "The saved repository selection is invalid"},
+		{name: "unreadable saved selection", trigger: `{}`, stored: "acme/app", wantError: "The saved repository selection is invalid"},
+		{name: "unavailable saved selection", trigger: `{}`, stored: []string{"acme/removed"}, wantError: `Repository "acme/removed" is not available in this workspace`},
+		{name: "explicit replacement", trigger: `{"allRepositories":false,"repositories":["ACME/App"]}`, stored: "acme/app", want: []string{"ACME/App"}},
+		{name: "explicit all", trigger: `{"allRepositories":true}`, stored: []string{}, want: nil},
+		{name: "omitted after all", trigger: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
+			require.NoError(t, err)
+			live, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+			require.NoError(t, err)
+			for i := range live.Nodes {
+				if live.Nodes[i].ComponentName() == "schedule" {
+					live.Nodes[i].Configuration["timezone"] = "invalid offset"
+				}
+				template, _ := live.Nodes[i].Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if tc.stored != nil && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+					template["repositories"] = tc.stored
+				}
+			}
+			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+			trigger := &pb.FactoryCustomAutomation_StartTrigger{}
+			require.NoError(t, protojson.Unmarshal([]byte(tc.trigger), trigger))
+			trigger.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
+			settings.Triggers[0] = trigger
+			updated, err := UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: created.GetCustomAutomation().GetAutomation().GetId(),
+				Name: "Renamed PR opened", Settings: settings,
+			})
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				published, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+				require.NoError(t, err)
+				require.Equal(t, live.ID, published.ID)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, updated.GetCustomAutomation().GetSettings().GetTriggers()[0].GetRepositories())
+			require.Equal(t, "0 9 * * *", updated.GetCustomAutomation().GetSettings().GetTriggers()[2].GetSchedule().GetCronExpression())
 		})
 	}
 }

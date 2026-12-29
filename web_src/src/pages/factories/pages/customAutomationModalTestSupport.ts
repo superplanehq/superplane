@@ -23,6 +23,7 @@ vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: hooks.update }),
 }));
 vi.mock("@/hooks/useFactoryData", () => ({
+  factoryQueryKeys: { detail: (...parts: string[]) => ["factories", ...parts] },
   factoryAppsKey: (...parts: string[]) => ["factory-apps", ...parts],
   useDeleteFactoryAutomation: () => ({ mutateAsync: hooks.delete }),
 }));

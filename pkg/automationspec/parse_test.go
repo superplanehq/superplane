@@ -2,6 +2,7 @@ package automationspec_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -464,6 +465,33 @@ func TestParseOnlyOrgMembers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParsePROpenedRepositories(t *testing.T) {
+	for _, list := range []string{"[]", "[app]", "['']", "[acme/app, ACME/App]"} {
+		t.Run(list, func(t *testing.T) {
+			_, err := automationspec.Parse(definitionHeader + "triggers:\n  - uses: pull_request_opened\n    config:\n      repositories: " + list + "\n" + bashStep)
+			if err == nil {
+				t.Fatal("invalid repository selection reached the parsed document")
+			}
+		})
+	}
+
+	t.Run("importer keeps both filters", func(t *testing.T) {
+		source, err := os.ReadFile("../../.superplane/automations/import-pull-requests.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		withSelection := strings.Replace(string(source), "      only_org_members: true", "      only_org_members: true\n      repositories: [acme/app]", 1)
+		doc, err := automationspec.Parse(withSelection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := doc.Triggers[0].Config
+		if !reflect.DeepEqual(config.Repositories, []string{"acme/app"}) || config.IncludeDrafts == nil || !*config.IncludeDrafts || config.OnlyOrgMembers == nil || !*config.OnlyOrgMembers {
+			t.Fatalf("expected the importer to retain its repository selection and both PR filters: %+v", config)
+		}
+	})
 }
 
 func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
