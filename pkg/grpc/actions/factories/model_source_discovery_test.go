@@ -77,6 +77,11 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	org := r.Organization.ID
 	support.SetHostedDefaultModel(t, "")
 	createReadyOnboardingIntegration(t, org, "openai")
+	support.AssignOpenSystemTrial(t, org)
+	db := database.DB(ctx)
+	require.NoError(t, db.Model(&billingmodels.OrganizationBillingPlan{}).
+		Where("organization_id = ?", org).
+		Update("trial_ends_at", time.Now().Add(-time.Hour)).Error)
 
 	var catalogCalls atomic.Int32
 	catalog := []core.IntegrationResource{{Type: "model", ID: "text-embedding-3-large"}}
@@ -115,6 +120,11 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 			t.Fatal("missing OpenAI model source")
 		})
 	}
+
+	stored, err := billingmodels.FindOrganizationBillingPlan(db, org)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, billingmodels.BillingPlanTrial, stored.Plan)
 
 	support.AssignOpenSystemTrial(t, org)
 	before := catalogCalls.Load()
