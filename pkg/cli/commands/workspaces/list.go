@@ -22,8 +22,10 @@ func (w ListedWorkspace) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields["organization"] = w.Organization
-	fields["organizationId"] = w.OrganizationID
+	if w.OrganizationID != "" {
+		fields["organization"] = w.Organization
+		fields["organizationId"] = w.OrganizationID
+	}
 	return json.Marshal(fields)
 }
 

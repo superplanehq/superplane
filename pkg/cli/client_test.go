@@ -82,6 +82,7 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 		baseURL   string
 		target    string
 		status    int
+		method    string
 		downgrade bool
 		wantCalls int
 		wantError string
@@ -95,7 +96,9 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 		{name: "similar installation path", baseURL: "https://example.test/stage", target: "/stage-other/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "selected installation"},
 		{name: "noncanonical installation path", baseURL: "https://example.test/stage", target: "https://example.test/stage/%2E%2E/prod/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "selected installation"},
 		{name: "unrelated port", target: "https://example.test:8443/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
-		{name: "method change", target: secureURL, status: http.StatusFound, wantCalls: 1, wantError: "changes method"},
+		{name: "method change", method: http.MethodPost, target: secureURL, status: http.StatusFound, wantCalls: 1, wantError: "changes method"},
+		{name: "write replay", method: http.MethodPatch, baseURL: "https://example.test/stage", target: "/stage/api/v1/next", status: http.StatusTemporaryRedirect, wantCalls: 1, wantError: "write request"},
+		{name: "write replay on upgrade", method: http.MethodPost, target: secureURL, status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "write request"},
 		{name: "downgrade after upgrade", target: secureURL, status: http.StatusPermanentRedirect, downgrade: true, wantCalls: 2, wantError: "refusing to redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,11 +106,12 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 			api, err := clientForContext(ConfigContext{URL: baseURL, APIToken: "test-token"})
 			require.NoError(t, err)
 			config := api.GetConfig()
+			method := firstTarget(tc.method, http.MethodGet)
 			calls := 0
 			config.HTTPClient.Transport = redirectTestTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
 				defer r.Body.Close()
-				require.Equal(t, http.MethodPost, r.Method)
+				require.Equal(t, method, r.Method)
 				require.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
 				body, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
@@ -122,7 +126,7 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 				}
 				return response, nil
 			})
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/api/v1/test", strings.NewReader(`{}`))
+			req, err := http.NewRequestWithContext(t.Context(), method, baseURL+"/api/v1/test", strings.NewReader(`{}`))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", config.DefaultHeader["Authorization"])
 			response, err := config.HTTPClient.Do(req)
