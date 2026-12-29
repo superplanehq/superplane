@@ -1,0 +1,15 @@
+{
+  "data": {
+    "id": "abc123def456",
+    "time": 1767000000,
+    "event": "message",
+    "topic": "superplane-alerts",
+    "title": "CI",
+    "message": "Build failed on main",
+    "priority": "4",
+    "tags": "warning",
+    "clickURL": "https://github.com/superplanehq/superplane/actions"
+  },
+  "timestamp": "2026-12-29T21:00:00.000000000Z",
+  "type": "ntfy.notification.sent"
+}

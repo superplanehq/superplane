@@ -1,0 +1,79 @@
+---
+title: "ntfy"
+---
+
+Send push notifications with ntfy
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Actions
+
+<CardGrid>
+  <LinkCard title="Send Notification" href="#send-notification" description="Send a push notification to an ntfy topic" />
+</CardGrid>
+
+## Instructions
+
+To connect an ntfy server to SuperPlane:
+
+1. Use **https://ntfy.sh** or enter the URL of your self-hosted ntfy server.
+2. If your server requires authentication, create an access token and paste it into the **Access Token** field.
+3. Click **Connect** to test the server URL and access token.
+
+<a id="send-notification"></a>
+
+## Send Notification
+
+**Component key:** `ntfy.sendNotification`
+
+The Send Notification component publishes a push notification to an ntfy topic.
+
+### Use Cases
+
+- **CI alerts**: Notify a phone when a workflow run fails
+- **Cron monitoring**: Send an alert when a scheduled job does not complete
+- **Homelab monitoring**: Send status messages to a self-hosted ntfy server
+- **Workflow updates**: Send short status updates to a team topic
+
+### Configuration
+
+- **Topic**: ntfy topic to publish the notification to (supports expressions)
+- **Message**: Notification body text (required, supports expressions)
+- **Title**: Optional notification title
+- **Priority**: Optional priority from 1 (minimum) to 5 (urgent). The default is 3
+- **Tags**: Optional comma-separated list of ntfy tags
+- **Click URL**: Optional URL opened when the notification is clicked
+
+### Headers
+
+The component maps configuration values to ntfy publish headers:
+
+- **Title** header from the Title field
+- **Priority** header from the Priority field
+- **Tags** header from the Tags field
+- **Click** header from the Click URL field
+
+### Output
+
+Returns the notification details and the ntfy publish response, including the notification ID when the server returns one.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "clickURL": "https://github.com/superplanehq/superplane/actions",
+    "event": "message",
+    "id": "abc123def456",
+    "message": "Build failed on main",
+    "priority": "4",
+    "tags": "warning",
+    "time": 1767000000,
+    "title": "CI",
+    "topic": "superplane-alerts"
+  },
+  "timestamp": "2026-12-29T21:00:00.000000000Z",
+  "type": "ntfy.notification.sent"
+}
+```
+
