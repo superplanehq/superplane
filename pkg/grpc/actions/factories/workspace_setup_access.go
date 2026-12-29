@@ -109,6 +109,13 @@ func (c *workspaceSetupCaller) requireCreate(ctx context.Context, db *gorm.DB, d
 	if err != nil {
 		return err
 	}
+	if err := requireWorkspaceCreationPermission(ctx, deps, actor, org); err != nil {
+		return err
+	}
+	return requireFactoryConfigurationAccess(db, org)
+}
+
+func requireWorkspaceCreationPermission(ctx context.Context, deps IntakeDependencies, actor, org uuid.UUID) error {
 	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, actor.String(), org.String(), "factories", "create")
 	if err != nil {
 		return err
@@ -116,7 +123,7 @@ func (c *workspaceSetupCaller) requireCreate(ctx context.Context, db *gorm.DB, d
 	if !allowed {
 		return grpcerrors.PermissionDenied(nil, "Workspace creation permission is required.")
 	}
-	return requireFactoryConfigurationAccess(db, org)
+	return nil
 }
 
 // RecheckWorkspaceSetupPermissions checks the current permissions before a

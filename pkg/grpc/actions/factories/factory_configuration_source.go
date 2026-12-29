@@ -222,17 +222,27 @@ func requireFactoryConfigurationEditor(ctx context.Context, tx *gorm.DB, deps In
 		return uuid.Nil, grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
 	}
 	user, err := models.FindActiveUserByIDInTransaction(tx, factory.OrganizationID.String(), actor.String())
-	if err != nil || user.IsManagedService() {
+	if err != nil {
 		return uuid.Nil, grpcerrors.PermissionDenied(err, "Workspace update permission is required.")
 	}
-	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, actor.String(), factory.OrganizationID.String(), "factories", "update")
-	if err != nil {
+	if err := requireWorkspaceUpdatePermission(ctx, deps, user); err != nil {
 		return uuid.Nil, err
 	}
-	if !allowed {
-		return uuid.Nil, grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
-	}
 	return actor, nil
+}
+
+func requireWorkspaceUpdatePermission(ctx context.Context, deps IntakeDependencies, user *models.User) error {
+	if user.IsManagedService() || deps.AuthService == nil {
+		return grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
+	}
+	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), "factories", "update")
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return grpcerrors.PermissionDenied(nil, "Workspace update permission is required.")
+	}
+	return nil
 }
 
 func reconcileConfigurationSourceBindings(tx *gorm.DB, previous, current uuid.UUID) error {
