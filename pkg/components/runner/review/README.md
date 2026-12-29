@@ -57,7 +57,9 @@ A linked pull request starts a review when it opens, reopens, leaves
 draft status, changes its base branch, or receives commits. Runs for
 one pull request execute in sequence. Other pull requests can run
 concurrently. A retry or reset to a previous commit updates the
-existing check for that commit.
+existing check for that commit. During a retry, GitHub can show
+the previous result next to the new review title. Use **View in
+SuperPlane** to check the current run.
 
 Open **SuperPlane / Code review** on the assessed commit. A successful
 check means the review completed with no active defects. A failed check
@@ -83,8 +85,14 @@ When the bot can edit its own comment, it records the verification
 in a hidden marker. If a defect returns, the reviewer reuses the
 discussion. It can reopen a thread only if it resolved that thread.
 The verifier checks previous fixes even when other changes accompany
-a regression. It must cite a current addition to reopen the thread
-unless the original tree returns or a verified finding matches it.
+a regression. It can cite an addition or a removal in the current
+diff to reopen a thread. For a removal, the reviewer records the
+base and head commits in the original comment. A retry can reuse
+that evidence only for the same diff.
+
+New inline findings require an added line. If a verified defect
+has no such line, the check reports an incomplete review. Select
+**View in SuperPlane** to inspect the finding in the run log.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for
