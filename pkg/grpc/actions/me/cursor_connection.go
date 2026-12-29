@@ -3,7 +3,6 @@ package me
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -53,20 +52,7 @@ func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, erro
 	if err != nil {
 		return nil, err
 	}
-	var connection *models.CursorConnection
-	var enabled bool
-	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := models.CheckCursorMemberForRead(tx, organizationID, userID); err != nil {
-			return err
-		}
-		var err error
-		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
-		if err != nil {
-			return err
-		}
-		connection, err = models.FindCursorConnection(tx, organizationID, userID)
-		return err
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	connection, enabled, err := models.ReadCursorConnectionForMember(database.DB(ctx), organizationID, userID, nil)
 	if err != nil {
 		return nil, cursorConnectionError(err)
 	}
