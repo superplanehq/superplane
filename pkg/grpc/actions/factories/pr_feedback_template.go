@@ -34,14 +34,15 @@ const (
 	prFeedbackFindComponent     = "findPullRequest"
 	prFeedbackActivityComponent = "addPullRequestActivity"
 
-	prFeedbackDefaultName         = "Address PR feedback"
-	prFeedbackDefaultDescription  = "Address pull request comments and reviews after a mention."
-	prFeedbackDefaultMention      = "@superplaneagent"
-	prFeedbackCommentScopeReplies = "replies"
-	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
-	prFeedbackFixVersionKey       = "factoryReviewFixVersion"
-	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
-	prFeedbackCheckSkipCapability = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
+	prFeedbackDefaultName          = "Address PR feedback"
+	prFeedbackDefaultDescription   = "Address pull request comments and reviews after a mention."
+	prFeedbackDefaultMention       = "@superplaneagent"
+	prFeedbackCommentScopeReplies  = "replies"
+	prFeedbackCommentScopeTopLevel = "topLevel"
+	prFeedbackCheckComponent       = "github.setPullRequestCheckRun"
+	prFeedbackFixVersionKey        = "factoryReviewFixVersion"
+	prFeedbackCheckSkippedKey      = "factoryFeedbackCheckSkipped"
+	prFeedbackCheckSkipCapability  = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
 
 	prFeedbackRunnerNodeName = "Address PR feedback"
 	prFeedbackMachineType    = runner.MachineTypeE1LargeAMD64
@@ -184,7 +185,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
 			// Refresh saved discussion prompts once, including workspaces with automatic fixes off.
-			Metadata: map[string]any{prFeedbackFixVersionKey: "3"},
+			Metadata: map[string]any{prFeedbackFixVersionKey: "4"},
 		},
 		FindID:       prFeedbackReviewFindNodeID,
 		FindName:     "Find Pull Request For Review",
@@ -438,6 +439,9 @@ func prFeedbackDiscussionFlowNodes(
 ) prFeedbackDiscussionFlowSpec {
 	flow.Trigger = request.TriggerSettings[flow.Trigger.ID].configure(flow.Trigger)
 	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
+	if flow.Trigger.ID == prFeedbackReviewTriggerNodeID {
+		flow.Trigger.Configuration["commentScope"] = prFeedbackCommentScopeTopLevel
+	}
 	if request.FixSuperPlaneReviews {
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
 	}
@@ -748,7 +752,7 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	publish := strings.Join(append([]string{"set -euo pipefail"},
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	publish += `
-if [[ -f "$SUPERPLANE_TASK_DIR/feedback-reply.txt" ]]; then
+if git config --local --get superplane.feedbackReply >/dev/null; then
 node - "$FACTORY_CHECKOUT_HEAD" "$head" <<'FEEDBACK_REPLY' || exit $?
 const source = "` + prFeedbackReplySource + `";
 ` + prFeedbackReplyScript + `
@@ -867,7 +871,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 	prompt := strings.Join([]string{
 		"You address current pull request feedback for a SuperPlane work order.",
 		"The repository is already checked out in the current working directory.",
-		"Stay on this branch. Push commits to this branch. Do not create a new branch.",
+		"Stay on this branch. Leave any changes for the final step to commit and push. For a question, change no repository files.",
 		"",
 		target,
 		"",
@@ -878,7 +882,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not post comments, summaries, test logs, or work-order updates. The final step sends the reply after a successful run.",
 		prFeedbackCompletionInstructions,
-		"Only if a person mentioned the configured agent in this request, write one short answer to $SUPERPLANE_TASK_DIR/feedback-reply.txt.",
+		"Only if a person mentioned the configured agent in this request, save one short answer with git config --local superplane.feedbackReply 'your answer'.",
 		"Use one plain line of at most 280 characters. Answer their question, state the fix, or ask for a decision. No headings, finding IDs, or mentions.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
@@ -935,7 +939,7 @@ func prFeedbackPromptMention(request prFeedbackBuildRequest) string {
 }
 
 func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedbackBuildRequest) {
-	// Older managed publishers cannot read the new prompt's reply file.
+	// Keep the managed prompt and publisher on the same reply channel.
 	upgrade := prFeedbackVCSProvider(request) == models.ProviderGitHub && factoryEnvironmentEntry(configuration, "FEEDBACK_URL") == nil
 	if upgrade {
 		fresh := prFeedbackRunnerConfiguration(request)
@@ -954,7 +958,7 @@ func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedb
 	for _, next := range prFeedbackRunnerStepsFor(request) {
 		managed := next.(map[string]any)
 		name := managed["name"]
-		if name != "Address PR feedback" && !(upgrade && (name == "Commit and Push" || name == "Read SuperPlane review")) {
+		if name != "Address PR feedback" && name != "Commit and Push" && !(upgrade && name == "Read SuperPlane review") {
 			continue
 		}
 		for _, item := range steps {
@@ -962,7 +966,7 @@ func refreshDiscussionRunnerPrompt(configuration map[string]any, request prFeedb
 			if step["name"] == name && step["type"] == managed["type"] {
 				if managed["type"] == "prompt" {
 					step["prompt"] = managed["prompt"]
-				} else {
+				} else if command, _ := step["command"].(string); upgrade || strings.Contains(command, "feedback-reply.txt") {
 					step["command"] = managed["command"]
 				}
 			}

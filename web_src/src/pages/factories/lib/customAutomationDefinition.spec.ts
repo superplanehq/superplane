@@ -13,6 +13,25 @@ import type { PlanningReviewStep } from "../pages/planningReviewMockup";
 import type { CustomAutomationColumn } from "./customAutomation";
 
 describe("automation YAML validation", () => {
+  it.each([true, false])("keeps publish_review_check set to %s after a canvas edit", (enabled) => {
+    const source = `apiVersion: v2
+kind: Automation
+name: Review pull request
+publish_review_check: ${enabled}
+agent: {enable_reviewer: true}
+triggers: [{uses: pull_request_updated}, {uses: manual, run_context: [task]}]
+steps: [{name: Review, bash: "echo review"}]
+`;
+    const definition = parseAutomationForCanvas(source, "verify");
+    const edited = automationDefinitionYaml({ ...definition, name: "Review" });
+    expect(parseAutomationForCanvas(edited, "verify").publish_review_check).toBe(enabled);
+  });
+
+  it("rejects a quoted review check flag", () => {
+    const source = automationDefinitionYaml(newAutomationDefinition("verify")) + 'publish_review_check: "true"\n';
+    expect(() => parseAutomationForCanvas(source, "verify")).toThrow("Use true or false.");
+  });
+
   it("keeps input declarations and references in serialized automation YAML", () => {
     const source = `apiVersion: v2
 kind: Automation
