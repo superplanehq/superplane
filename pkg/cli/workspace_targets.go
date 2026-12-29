@@ -26,9 +26,17 @@ func listWorkspaces(ctx *core.CommandContext) ([]workspaces.ListedWorkspace, boo
 		items, err := listAccountWorkspaces(*ctx, target.credential, true)
 		return items, true, err
 	}
+	items, _, err := fetchWorkspaces(*ctx, organizations.ListItem{})
+	if err != nil || len(items) == 0 || items[0].OrganizationID != "" {
+		return items, false, err
+	}
+	// Older installations omit organization metadata from the workspace response.
 	org := target.workspaceOrganization(*ctx)
-	items, _, err := fetchWorkspaces(*ctx, org)
-	return items, false, err
+	for i := range items {
+		items[i].OrganizationID = org.ID
+		items[i].Organization = firstTarget(org.Slug, org.ID)
+	}
+	return items, false, nil
 }
 
 func (target commandTarget) workspaceOrganization(ctx core.CommandContext) organizations.ListItem {
@@ -117,6 +125,9 @@ func fetchWorkspaces(ctx core.CommandContext, org organizations.ListItem) ([]wor
 	response, httpResponse, err := ctx.API.FactoryAPI.FactoriesListFactories(ctx.Context).Execute()
 	if err != nil {
 		return nil, httpResponse, err
+	}
+	if response.GetOrganizationId() != "" {
+		org.ID, org.Slug = response.GetOrganizationId(), response.GetOrganizationSlug()
 	}
 	items := make([]workspaces.ListedWorkspace, 0, len(response.GetFactories()))
 	for _, workspace := range response.GetFactories() {

@@ -1322,6 +1322,8 @@ message ListFactoriesRequest {}
 
 message ListFactoriesResponse {
   repeated Factory factories = 1;
+  string organization_id = 2;
+  string organization_slug = 3;
 }
 
 message CreateFactoryRequest {
