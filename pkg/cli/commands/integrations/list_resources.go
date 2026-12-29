@@ -168,8 +168,8 @@ func listIntegrationResourcesRequest(
 	}
 	request.Header.Set("Accept", "application/json")
 
-	if authorization := strings.TrimSpace(config.DefaultHeader["Authorization"]); authorization != "" {
-		request.Header.Set("Authorization", authorization)
+	for name, value := range config.DefaultHeader {
+		request.Header.Set(name, value)
 	}
 
 	httpClient := config.HTTPClient
