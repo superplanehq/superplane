@@ -277,17 +277,17 @@ export function publish(revision, plan) {
   for (const item of final) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
     if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
-    // The defect can move while the original discussion stays in place.
+    // A verified move replaces the original location. The old line can
+    // remain in the PR after the base picks up the new location.
     const { file, line, priority } = plan.active[item.id] ?? item;
-    if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
-    // A move can leave an open thread without a current anchor. A missing
-    // line alone is not evidence of a fix on a later commit.
-    if (
-      !changed.get(file).has(line) &&
-      (item.head === revision.head || includedInBase(item, revision.base)) &&
-      !anchorStillApplies(revision, item)
-    )
-      continue;
+    const anchored = anchorStillApplies(revision, item);
+    if (anchored === false) continue;
+    if (anchored === undefined) {
+      if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
+      if (!changed.get(file).has(line) && (item.head === revision.head || includedInBase(item, revision.base))) {
+        continue;
+      }
+    }
     if (fresh.some((f) => f.id === item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {
       totals.newFindings = true;
     }

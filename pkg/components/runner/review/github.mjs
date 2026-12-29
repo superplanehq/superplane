@@ -266,7 +266,7 @@ function mappedLine(from, to, file, line) {
 const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
 export function anchorStillApplies(revision, item) {
   const match = item.body.match(anchor);
-  if (!match) return false;
+  if (!match) return undefined;
   const [, change, commit, original, path] = match;
   const file = Buffer.from(path, "hex").toString();
   const side = change === "removed" ? revision.base : revision.head;
