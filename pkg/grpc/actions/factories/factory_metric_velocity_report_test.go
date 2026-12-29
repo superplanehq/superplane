@@ -47,7 +47,8 @@ func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
 	require.Len(t, current.Github, 2)
 	require.False(t, current.Github[0].Closed)
 	require.Equal(t, at(-144).Format(time.DateOnly), current.Github[1].Merged)
-	previous := result.Previous.PrActivity
+	require.Nil(t, result.Previous.PrActivity)
+	previous := buildFactoryMetricVelocityReport(data, *at(-24), from, *at(26), &pb.DescribeFactoryMetricVelocityRequest{}).Current.PrActivity
 	require.Empty(t, previous.Imported)
 	require.Empty(t, previous.Github[0].Merged)
 	require.Equal(t, at(-2).Format(time.DateOnly), previous.Github[0].Opened)
@@ -62,10 +63,11 @@ func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
 	require.Empty(t, empty.Created)
 	require.Empty(t, empty.Imported)
 	require.Empty(t, empty.Github)
+	data.PRActivity.SyncedThrough = at(24).Add(-35 * time.Minute)
+	require.False(t, report(&pb.DescribeFactoryMetricVelocityRequest{}).Current.PrActivity.GithubIncomplete)
 	data.PRActivity.SyncedThrough = *at(20)
 	stale := report(&pb.DescribeFactoryMetricVelocityRequest{})
 	require.True(t, stale.Current.PrActivity.GithubIncomplete)
-	require.False(t, stale.Previous.PrActivity.GithubIncomplete)
 }
 
 func TestFactoryMetricVelocityCycles(t *testing.T) {

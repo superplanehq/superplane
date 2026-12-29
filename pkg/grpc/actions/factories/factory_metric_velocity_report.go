@@ -87,8 +87,8 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 
 	report.Totals = p.total.finish()
-	report.PrActivity = scope.prActivity(p.velocityWindow, selected)
 	if details {
+		report.PrActivity = scope.prActivity(p.velocityWindow, selected)
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
 	}
 	for i := range p.daily {
@@ -109,8 +109,9 @@ func (scope velocityScope) prActivity(window velocityWindow, selected func(uuid.
 		return nil
 	}
 	rollingStart := window.start.AddDate(0, 0, -6)
-	// Allow the background sync to finish its current lease.
-	stale := !data.SyncedThrough.IsZero() && data.SyncedThrough.Before(window.end.Add(-15*time.Minute))
+	// Allow a scheduled refresh to start on the next tick and finish its read.
+	const staleAfter = models.FactoryVelocityPRRefreshInterval + 15*time.Minute
+	stale := !data.SyncedThrough.IsZero() && data.SyncedThrough.Before(window.end.Add(-staleAfter))
 	includeUnlinked := len(scope.req.Labels) == 0 && len(scope.req.OwnerIds) == 0 && len(scope.req.AutomationIds) == 0
 	result := &pb.FactoryMetricPRActivity{
 		Repositories:     data.Repositories,

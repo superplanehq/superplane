@@ -29,7 +29,7 @@ const series = {
 type Segment = (typeof statuses)[number] | "github";
 
 type ActivityChartProps = {
-  points: Pick<PullRequestActivity["days"][number], "date" | "bar" | "mergeTime" | "merges">[];
+  points: PullRequestActivity["days"];
   selected: PRSource[];
   legacyTotal?: number;
 };

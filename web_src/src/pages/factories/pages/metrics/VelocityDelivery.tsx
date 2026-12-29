@@ -9,17 +9,15 @@ import { cn } from "@/lib/utils";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { dateLabel, formatCount, formatRate } from "./metricsReport";
 import {
-  comparisonTotals,
   legacyActivity,
   mergeDuration,
   pullRequestActivity,
   type PRSource,
   type PRTotals,
 } from "./pullRequestActivity";
-import { PullRequestCards } from "./PullRequestCards";
 import { VelocityActivityChart } from "./VelocityActivityChart";
 
-type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod; previous?: FactoriesFactoryMetricVelocityPeriod };
+type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod };
 const linkedSources: PRSource[] = ["created", "imported"];
 const allSources: PRSource[] = [...linkedSources, "github"];
 const originNames = { created: "Created", imported: "Imported", github: "GitHub only" };
@@ -245,30 +243,14 @@ function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
   );
 }
 
-function incompleteNotice({ current, previous }: DeliveryProps) {
-  if (current.prActivity?.githubIncomplete)
-    return "SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete.";
-  if (previous?.prActivity?.githubIncomplete) return "GitHub PR history is incomplete for the comparison period.";
-}
-
-function deliveryReport(props: DeliveryProps, selected: PRSource[]) {
-  const { current, previous } = props;
+function deliveryReport(current: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
   if (!current.prActivity) {
     const { days, total, bySource } = legacyActivity(current, selected);
     return { days, bySource, legacyTotal: total, included: linkedSources };
   }
-  const notice = incompleteNotice(props);
-  const activity = pullRequestActivity(current, selected);
-  const waiting = current.prActivity.githubIncomplete && !activity.totals.total;
-  return {
-    activity,
-    notice,
-    waiting,
-    days: activity.days,
-    bySource: activity.bySource,
-    comparison: !notice && previous?.prActivity ? comparisonTotals(previous, selected) : undefined,
-    included: waiting ? [] : selected,
-  };
+  const { days, bySource } = pullRequestActivity(current, selected);
+  const missing = current.prActivity.githubIncomplete && !selected.some((source) => bySource[source]?.total);
+  return { days, bySource, waiting: current.prActivity.githubPending, included: missing ? [] : selected };
 }
 
 function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal?: number) {
@@ -278,16 +260,12 @@ function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal
   return "No PR activity to show for this period.";
 }
 
-export function VelocityDelivery(props: DeliveryProps) {
-  const { current } = props;
+export function VelocityDelivery({ current }: DeliveryProps) {
   const legacy = !current.prActivity;
   const preference = usePRSources(legacy);
   const available = current.prActivity?.githubAvailable ? allSources : linkedSources;
   const selected = available.filter((source) => preference.sources[source]);
-  const { activity, comparison, notice, waiting, days, bySource, legacyTotal, included } = deliveryReport(
-    props,
-    selected,
-  );
+  const { waiting, days, bySource, legacyTotal, included } = deliveryReport(current, selected);
   const hasActivity = days.some(
     ({ bar, mergeTime }) => bar.open || bar.merged || bar.closed || bar.github || mergeTime !== null,
   );
@@ -295,12 +273,11 @@ export function VelocityDelivery(props: DeliveryProps) {
 
   return (
     <>
-      {notice && (
+      {current.prActivity?.githubIncomplete && (
         <p role="status" className="text-sm text-muted-foreground">
-          {notice}
+          SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete.
         </p>
       )}
-      {activity && <PullRequestCards activity={activity} previous={comparison} showCounts={included.length > 0} />}
       <div
         className={cn(
           "grid gap-4",

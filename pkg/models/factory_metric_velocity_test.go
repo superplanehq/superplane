@@ -52,8 +52,13 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	}
 	pr := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: 7, OpenedAt: start, UpdatedAt: now, CreatedByApp: true}
 	old := pr
-	old.Number, old.OpenedAt, old.MergedAt = 8, start.AddDate(0, 0, -25), &now
-	store(claim(), []FactoryVelocityPR{pr, old}, 4)
+	old.Number, old.OpenedAt, old.MergedAt = 8, now.AddDate(0, 0, -181), &now
+	expired := old
+	expired.Number, expired.MergedAt = 9, nil
+	store(claim(), []FactoryVelocityPR{pr, old, expired}, 4)
+	var numbers []int64
+	require.NoError(t, db.Model(&FactoryVelocityPR{}).Where("factory_id = ?", workspace.ID).Pluck("number", &numbers).Error)
+	require.ElementsMatch(t, []int64{7, 8}, numbers)
 	require.True(t, read().Incomplete)
 	next := claim()
 	require.Equal(t, 4, next.PRNextPage)

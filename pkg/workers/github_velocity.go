@@ -56,12 +56,8 @@ func (g *githubVelocity) ListMergedPullRequests(
 	if err != nil {
 		return nil, err
 	}
-	g.coverage = velocityReadCoverage{Complete: pages.covers(from), githubPRs: snapshot}
-	if !g.coverage.Complete {
-		// A page boundary can split PRs updated in the same second.
-		last := pages.pulls[len(pages.pulls)-1]
-		g.coverage.ContinueBefore = last.GetUpdatedAt().Time.Add(time.Second)
-	}
+	g.coverage = pages.coverage(from)
+	g.coverage.githubPRs = snapshot
 	var rows []vcs.MergedPullRequest
 	seen := make(map[int64]bool)
 	for _, pull := range pages.pulls {

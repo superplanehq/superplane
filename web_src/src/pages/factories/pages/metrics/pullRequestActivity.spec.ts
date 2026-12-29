@@ -20,8 +20,8 @@ it("keeps the PR opening cohort separate from the trailing seven days of merges"
     },
   };
   const activity = pullRequestActivity(period, ["created", "github"]);
-  expect(activity.totals).toMatchObject({ total: 4, open: 1, merged: 2, closed: 1, duration: 20 });
+  expect(activity.bySource.github).toMatchObject({ total: 3, open: 1, merged: 1, closed: 1, duration: 10 });
   expect(activity.days[0].bar).toEqual({ open: 0, merged: 1, closed: 0, github: 1 });
   expect(activity.days[0]).toMatchObject({ mergeTime: 50, merges: 2 });
-  expect(activity.days[1]).toMatchObject({ total: 0, mergeTime: 20, merges: 2 });
+  expect(activity.days[1]).toMatchObject({ mergeTime: 20, merges: 2 });
 });

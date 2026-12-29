@@ -9,6 +9,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const FactoryVelocityPRRefreshInterval = 30 * time.Minute
+
 // FactoryVelocityPR stores GitHub timestamps, independent of when a task
 // starts tracking the PR. The sync owns these rows for its repository.
 type FactoryVelocityPR struct {
@@ -26,9 +28,9 @@ func (FactoryVelocityPR) TableName() string {
 	return "factory_velocity_pull_requests"
 }
 
-// Two 90-day periods plus the six days before the first rolling median.
+// Retain 180 days of repository activity, including recent merges of older PRs.
 func FactoryVelocityPRHistoryStart(now time.Time) time.Time {
-	return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -186)
+	return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -180)
 }
 
 // StorePullRequests runs under LockClaim. Preserve the lease timestamp

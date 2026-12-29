@@ -36,32 +36,13 @@ function summarize(prs: PullRequest[]) {
 
 export type PRTotals = ReturnType<typeof summarize>;
 
-function openingDates(period: FactoriesFactoryMetricVelocityPeriod) {
-  return (period.days ?? []).flatMap(({ date }) => (date ? [date] : []));
-}
-
-export function comparisonTotals(period: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
-  const dates = new Set(openingDates(period));
-  const prs = selected.flatMap((source) => period.prActivity?.[source] ?? []);
-  return summarize(prs.filter((pr) => pr.opened && dates.has(pr.opened)));
-}
-
-// Card, bar, and delivery totals follow the opening date. The line uses
+// Bar and delivery totals follow the opening date. The line uses
 // the merge date, even for PRs opened before the period.
 export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
-  const dates = openingDates(period);
-  const opened = new Map(
-    dates.map((date) => [
-      date,
-      {
-        prs: [] as PullRequest[],
-        bar: { open: 0, merged: 0, closed: 0, github: 0 },
-      },
-    ]),
-  );
+  const dates = (period.days ?? []).flatMap(({ date }) => (date ? [date] : []));
+  const bars = new Map(dates.map((date) => [date, { open: 0, merged: 0, closed: 0, github: 0 }]));
   const merges = new Map<string, number[]>();
   const bySource: Partial<Record<PRSource, PRTotals>> = {};
-  const inPeriod: PullRequest[] = [];
   for (const source of selected) {
     const group: PullRequest[] = [];
     for (const pr of period.prActivity?.[source] ?? []) {
@@ -70,25 +51,23 @@ export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod
         times.push(pr.mergeMinutes ?? 0);
         merges.set(pr.merged, times);
       }
-      const day = opened.get(pr.opened ?? "");
-      if (!day) continue;
+      const bar = bars.get(pr.opened ?? "");
+      if (!bar) continue;
       if (source === "github") {
-        if (pr.merged) day.bar.github++;
+        if (pr.merged) bar.github++;
       } else {
-        day.bar[pr.merged ? "merged" : pr.closed ? "closed" : "open"]++;
+        bar[pr.merged ? "merged" : pr.closed ? "closed" : "open"]++;
       }
-      day.prs.push(pr);
       group.push(pr);
-      inPeriod.push(pr);
     }
     bySource[source] = summarize(group);
   }
 
-  const days = Array.from(opened, ([date, { prs, bar }]) => {
+  const days = Array.from(bars, ([date, bar]) => {
     const week = Array.from({ length: 7 }, (_, index) => merges.get(offsetDay(date, -index)) ?? []).flat();
-    return { date, ...summarize(prs), bar, mergeTime: median(week), merges: week.length };
+    return { date, bar, mergeTime: median(week), merges: week.length };
   });
-  return { days, totals: summarize(inPeriod), bySource };
+  return { days, bySource };
 }
 
 export type PullRequestActivity = ReturnType<typeof pullRequestActivity>;

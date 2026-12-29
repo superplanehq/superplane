@@ -19,16 +19,28 @@ type githubPRSnapshot struct {
 }
 
 type githubPullPages struct {
-	pulls    []*github.PullRequest
-	nextPage int
+	pulls        []*github.PullRequest
+	nextPage     int
+	oldestUpdate time.Time
+	headThrough  time.Time
 }
 
-func (pages githubPullPages) covers(from time.Time) bool {
-	return pages.nextPage == 0 || (len(pages.pulls) > 0 && pages.pulls[len(pages.pulls)-1].GetUpdatedAt().Time.Before(from))
+func (pages githubPullPages) coverage(from time.Time) velocityReadCoverage {
+	coverage := velocityReadCoverage{Complete: pages.oldestUpdate.Before(from)}
+	if !coverage.Complete {
+		// The last timestamp can straddle two pages.
+		coverage.ContinueBefore = pages.oldestUpdate.Add(time.Second)
+	}
+	if !pages.headThrough.Before(from) {
+		// A resumed read advances the backfill, but cannot replace the
+		// merges on pages that it skipped.
+		coverage.githubReplaceFrom = pages.headThrough.Add(time.Second)
+	}
+	return coverage
 }
 
-// The all-state walk normally serves both reports. If open PRs crowd older
-// merges out of its page budget, keep the legacy report's full closed walk.
+// Both reports share one page budget. Fetch the latest 60 days first. On
+// later syncs, refresh recent changes before resuming older history.
 func listGitHubVelocityPRs(
 	ctx context.Context,
 	client *common.Client,
@@ -39,72 +51,55 @@ func listGitHubVelocityPRs(
 	appSlug string,
 ) (githubPullPages, *githubPRSnapshot, error) {
 	if sync == nil {
-		closed, err := listGitHubPullPages(ctx, client, repository, "closed", mergeFrom, 1)
-		return closed, nil, err
-	}
-	start := models.FactoryVelocityPRHistoryStart(now)
-	since := start
-	if sync.PRSyncedAt != nil {
-		// Include late updates and any interval missed while Metrics was off.
-		if overlap := sync.PRSyncedAt.Add(-time.Hour); overlap.After(start) {
-			since = overlap
-		}
-	}
-	headFrom := since
-	if mergeFrom.Before(headFrom) {
-		headFrom = mergeFrom
-	}
-	head, err := listGitHubPullPages(ctx, client, repository, "all", headFrom, 1)
-	if err != nil {
-		return githubPullPages{}, nil, err
+		pages, err := readGitHubPRPages(ctx, client, repository, "closed", mergeFrom, nil)
+		return pages, nil, err
 	}
 
-	snapshot := &githubPRSnapshot{syncedAt: now}
-	pulls := head.pulls
-	if sync.PRNextPage > 0 && !head.covers(start) {
-		// Updates move PRs toward page one. Only jump to the saved cursor
-		// after seeing every update since the last scan. Otherwise continue
-		// directly from the head so no unseen gap is marked complete.
-		page := head.nextPage
-		if head.covers(since) {
-			page = max(page, sync.PRNextPage-1)
+	start := models.FactoryVelocityPRHistoryStart(now)
+	from := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -velocitySyncBackfillDays)
+	if sync.PRSyncedAt != nil {
+		from = sync.PRSyncedAt.Add(-time.Hour)
+		if from.Before(start) || sync.PRNextPage > 0 {
+			from = start
 		}
-		tail, err := listGitHubPullPages(ctx, client, repository, "all", start, page)
-		if err != nil {
-			return githubPullPages{}, nil, err
-		}
-		pulls = append(pulls, tail.pulls...)
-		if !tail.covers(start) {
-			snapshot.nextPage = tail.nextPage
-		}
-	} else if !head.covers(since) {
-		snapshot.nextPage = head.nextPage
 	}
-	snapshot.rows, err = velocityPRRows(sync, repository, pulls, start, appSlug)
+	if mergeFrom.Before(from) {
+		from = mergeFrom
+	}
+	pages, err := readGitHubPRPages(ctx, client, repository, "all", from, sync)
 	if err != nil {
 		return githubPullPages{}, nil, err
 	}
-	if !head.covers(mergeFrom) {
-		closed, err := listGitHubPullPages(ctx, client, repository, "closed", mergeFrom, 1)
-		return closed, snapshot, err
+	rows, err := velocityPRRows(sync, repository, pages.pulls, start, appSlug)
+	if err != nil {
+		return githubPullPages{}, nil, err
 	}
-	return head, snapshot, nil
+	snapshot := &githubPRSnapshot{rows: rows, syncedAt: now}
+	if pages.nextPage != 0 {
+		last := pages.oldestUpdate
+		// A regular refresh stops at the recent window. Only keep a cursor
+		// when history is still incomplete or the refresh hit its budget.
+		backfilling := sync.PRSyncedAt == nil || sync.PRNextPage > 0
+		if !last.Before(from) || (backfilling && !last.Before(start)) {
+			snapshot.nextPage = pages.nextPage
+		}
+	}
+	return pages, snapshot, nil
 }
 
-func listGitHubPullPages(
+func readGitHubPRPages(
 	ctx context.Context,
 	client *common.Client,
 	repository, state string,
 	from time.Time,
-	page int,
+	sync *models.FactoryVelocitySync,
 ) (githubPullPages, error) {
 	opts := &github.PullRequestListOptions{
-		State:       state,
-		Sort:        "updated",
-		Direction:   "desc",
-		ListOptions: github.ListOptions{PerPage: velocitySyncPageSize, Page: page},
+		State: state, Sort: "updated", Direction: "desc",
+		ListOptions: github.ListOptions{PerPage: velocitySyncPageSize, Page: 1},
 	}
 	var pages githubPullPages
+	var resumed bool
 	for range velocitySyncMaxPages {
 		pulls, resp, err := client.ListPullRequests(ctx, repository, opts)
 		if err != nil {
@@ -112,16 +107,35 @@ func listGitHubPullPages(
 		}
 		pages.pulls = append(pages.pulls, pulls...)
 		pages.nextPage = resp.NextPage
-		if pages.nextPage != 0 && (len(pulls) == 0 || pulls[len(pulls)-1].GetUpdatedAt().Time.IsZero()) {
-			return githubPullPages{}, fmt.Errorf("missing GitHub pull request timestamp on page %d", opts.Page)
-		}
-		if pages.covers(from) {
+		if pages.nextPage == 0 {
+			pages.oldestUpdate = time.Time{}
+			if !resumed {
+				pages.headThrough = time.Time{}
+			}
 			break
 		}
 		if pages.nextPage <= opts.Page {
 			return githubPullPages{}, fmt.Errorf("GitHub pull request pagination did not advance past page %d", opts.Page)
 		}
+		if len(pulls) == 0 || pulls[len(pulls)-1].GetUpdatedAt().Time.IsZero() {
+			return githubPullPages{}, fmt.Errorf("missing GitHub pull request timestamp on page %d", opts.Page)
+		}
+		oldest := pulls[len(pulls)-1].GetUpdatedAt().Time
+		pages.oldestUpdate = oldest
+		if !resumed {
+			pages.headThrough = oldest
+		}
+		if oldest.Before(from) {
+			break
+		}
 		opts.Page = pages.nextPage
+		// A PR may move to the front when it changes. Read all updates
+		// since the last sync, then overlap one page at the saved cursor.
+		if !resumed && sync != nil && sync.PRSyncedAt != nil && sync.PRNextPage-1 > opts.Page &&
+			oldest.Before(sync.PRSyncedAt.Add(-time.Hour)) {
+			opts.Page = sync.PRNextPage - 1
+			resumed = true
+		}
 	}
 	return pages, nil
 }

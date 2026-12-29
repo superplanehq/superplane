@@ -71,7 +71,9 @@ function useInitialVelocitySync(organizationId: string, factoryId: string, pendi
   const { mutate } = useMutation({
     retry: false,
     mutationFn: () =>
-      factoriesSyncFactoryVelocity(withOrganizationHeader({ organizationId, path: { factoryId }, body: {} })),
+      factoriesSyncFactoryVelocity(
+        withOrganizationHeader({ organizationId, path: { factoryId }, body: { initialOnly: true } }),
+      ),
   });
   useEffect(() => {
     if (!pending || requested.current.has(factoryId)) return;

@@ -19,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/factories/vcs"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	bitbucketintegration "github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -30,10 +31,6 @@ import (
 )
 
 const (
-	// How often a workspace is revisited. A tick every few minutes keeps the
-	// report near live without walking GitHub on every page load.
-	velocitySyncEvery = 5 * time.Minute
-
 	// How long a claim lasts. It must exceed the longest expected backfill so
 	// two workers never sync one workspace, and it bounds how long a workspace
 	// waits after a worker dies mid-sync.
@@ -116,7 +113,7 @@ func (w *FactoryVelocitySyncWorker) Start(ctx context.Context) {
 
 	w.tick(ctx)
 
-	ticker := time.NewTicker(velocitySyncEvery)
+	ticker := time.NewTicker(models.FactoryVelocitySyncInterval)
 	defer ticker.Stop()
 
 	for {
@@ -179,7 +176,7 @@ func (w *FactoryVelocitySyncWorker) consumeSyncRequested(delivery tackle.Deliver
 	}
 	defer w.semaphore.Release(1)
 
-	synced, err := w.SyncFactory(ctx, factoryID)
+	synced, err := w.syncFactory(ctx, factoryID, data.GetInitialOnly())
 	if err != nil {
 		return fmt.Errorf("sync velocity for workspace %s: %w", factoryID, err)
 	}
@@ -204,7 +201,12 @@ func (w *FactoryVelocitySyncWorker) consumeSyncRequested(delivery tackle.Deliver
 // It reports whether there was anything to sync: a workspace with no repository
 // or no version control integration has nothing to read.
 func (w *FactoryVelocitySyncWorker) SyncFactory(ctx context.Context, factoryID uuid.UUID) (bool, error) {
-	target, err := models.FindFactoryVelocitySyncTarget(database.Conn(), factoryID)
+	return w.syncFactory(ctx, factoryID, false)
+}
+
+func (w *FactoryVelocitySyncWorker) syncFactory(ctx context.Context, factoryID uuid.UUID, initialOnly bool) (bool, error) {
+	db := database.DB(ctx)
+	target, err := models.FindFactoryVelocitySyncTarget(db, factoryID)
 	if err != nil {
 		return false, fmt.Errorf("load velocity sync target: %w", err)
 	}
@@ -212,25 +214,40 @@ func (w *FactoryVelocitySyncWorker) SyncFactory(ctx context.Context, factoryID u
 		return false, nil
 	}
 
-	targets, err := models.FactoryVelocityRepositoryTargets(database.DB(ctx), *target)
+	guard := velocitySyncOnDemandGuard
+	if initialOnly {
+		enabled, err := models.OrganizationHasExperimentalFeatures(db, target.OrganizationID, features.FeatureFactoryMetrics)
+		if err != nil || !enabled || effectiveVelocityProvider(*target) != models.ProviderGitHub {
+			return false, err
+		}
+		// Connections and the first page visit can request the same repository.
+		// Keep the full lease while the worker is still reading history.
+		guard = velocitySyncLease
+	}
+	targets, err := models.FactoryVelocityRepositoryTargets(db, *target)
 	if err != nil {
 		return false, err
 	}
+	requested := false
 	for _, candidate := range targets {
+		if initialOnly && candidate.PRSyncedAt != nil {
+			continue
+		}
 		now := w.now()
 		from, until := velocityRefreshBounds(candidate, now)
-		if err := w.claimAndSync(ctx, candidate, now.Add(-velocitySyncOnDemandGuard), from, until, now); err != nil {
+		if err := w.claimAndSync(ctx, candidate, now.Add(-guard), from, until, now); err != nil {
 			return false, err
 		}
+		requested = true
 	}
-	return true, nil
+	return requested, nil
 }
 
 func (w *FactoryVelocitySyncWorker) tick(ctx context.Context) {
 	now := w.now()
 	targets, err := models.ListFactoryVelocitySyncTargets(
-		database.Conn(),
-		now.Add(-velocitySyncEvery),
+		database.DB(ctx),
+		now,
 		now.Add(-velocitySyncLease),
 		velocitySyncFactoriesTick,
 	)
@@ -670,6 +687,8 @@ func bitbucketRebuildUntil(target models.FactoryVelocitySyncTarget, now time.Tim
 type velocityReadCoverage struct {
 	// PR history has its own cursor. A partial history must not change the merge window.
 	githubPRs *githubPRSnapshot
+	// A resumed GitHub read can skip pages saved by an earlier sync.
+	githubReplaceFrom time.Time
 	// Complete reports that the read reached the requested window start.
 	Complete bool
 	// ContinueBefore is the oldest instant fully included in a short read.
@@ -703,9 +722,16 @@ func progressAfterVelocityRead(
 	if !until.IsZero() {
 		replaceTo = until
 	}
-	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderGitHub {
-		// Upsert older results, but only delete inside the fully covered window.
-		requestedFrom = coverage.ContinueBefore
+	if !coverage.githubReplaceFrom.IsZero() {
+		if !coverage.Complete {
+			requestedFrom = coverage.ContinueBefore
+		}
+		backfilled := earliestBackfill(target, requestedFrom, repositoryChanged)
+		state := models.FactoryVelocitySyncStateIdle
+		if coverage.githubPRs != nil && backfilled.After(velocitySyncBackfillStart(now)) {
+			state = models.FactoryVelocitySyncStateBackfilling
+		}
+		return coverage.githubReplaceFrom, replaceTo, backfilled, state
 	}
 	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderBitbucket {
 		state := models.FactoryVelocitySyncStateBackfilling

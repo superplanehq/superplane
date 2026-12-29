@@ -62,8 +62,10 @@ describe("Workspace Metrics", () => {
         }}
       />,
     );
-    expect(await screen.findByRole("article", { name: "PRs merged" })).toHaveTextContent("1");
-    expect(screen.getByRole("article", { name: "Median time to merge" })).toHaveTextContent("<1m");
+    expect(await screen.findByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub only · Merged\s*1/);
+    const delivery = within(screen.getByRole("table", { name: "PR delivery" }));
+    expect(delivery.getByRole("row", { name: /Median time to merge/ })).toHaveTextContent("<1m");
+    expect(screen.queryByRole("article")).toBeNull();
     await user.hover(screen.getByRole("button", { name: "2 repos" }));
     expect(await screen.findByText("acme/app")).toBeVisible();
     expect(screen.getByText("acme/docs")).toBeVisible();
@@ -102,11 +104,12 @@ describe("Workspace Metrics", () => {
       await waitFor(() => expect(syncs).toBe(1), { timeout: 5000 });
       await user.click(screen.getByRole("button", { name: "Last 30 days" }));
       await user.click(screen.getByRole("button", { name: "Last 7 days" }));
-      const merged = () => screen.getByRole("article", { name: "PRs merged" });
-      await waitFor(() => expect(merged()).toHaveTextContent("—"));
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/GitHub/));
+      expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
 
       finished = true;
-      await waitFor(() => expect(merged()).toHaveTextContent("1"), { timeout: 8000 });
+      const delivery = await screen.findByRole("table", { name: "PR delivery" }, { timeout: 8000 });
+      expect(within(delivery).getByRole("row", { name: /Merged 0 1/ })).toBeVisible();
       expect(syncs).toBe(1);
     } finally {
       client.interceptors.response.eject(syncHistory);

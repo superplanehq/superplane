@@ -86,18 +86,32 @@ it("handles null creation counts from the gateway when only older tasks complete
   expect(screen.queryByRole("table", { name: "Velocity by source" })).toBeNull();
 });
 
-it("shows run activity for workspaces without tasks", () => {
-  render(<VelocityPanels current={{ totals: { finishedRuns: 1234, failedRuns: 2 } }} labelsEnabled={false} />);
+it("keeps run metrics visible without tasks and adds PR delivery only when there are PRs", () => {
+  const opened = new Date().toISOString().slice(0, 10);
+  const current = {
+    days: [{ date: opened }],
+    totals: { finishedRuns: 1234, failedRuns: 2 },
+    prActivity: { githubAvailable: true },
+  };
+  const { rerender } = render(<VelocityPanels current={current} labelsEnabled={false} />);
   expect(screen.getByRole("article", { name: "Finished runs" })).toHaveTextContent("1,234");
   expect(screen.getByRole("heading", { name: "Run activity" })).toBeVisible();
   expect(screen.queryByRole("article", { name: "Tasks completed" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "PR activity" })).toBeNull();
+  const prActivity = { githubAvailable: true, github: [{ opened, merged: opened }] };
+  rerender(<VelocityPanels current={{ ...current, prActivity }} labelsEnabled={false} />);
+  expect(screen.getByRole("article", { name: "Failed runs" })).toHaveTextContent("2");
+  expect(screen.getByRole("heading", { name: "Run activity" })).toBeVisible();
+  expect(screen.getByRole("table", { name: "PR delivery" })).toBeVisible();
 });
 
-it("applies the saved PR sources to headline cards, comparisons, activity and delivery", async () => {
+it("applies saved PR sources to activity and delivery without changing task metrics", async () => {
   const user = userEvent.setup();
   const opened = new Date().toISOString().slice(0, 10);
   const merged = { opened, merged: opened };
   const current = {
+    hasTaskActivity: true,
+    totals: { createdTasks: { total: 8, completed: 2 }, completed: 7, timedTasks: 7, medianCycleMinutes: 90 },
     days: [{ date: opened }],
     prActivity: {
       githubAvailable: true,
@@ -106,10 +120,7 @@ it("applies the saved PR sources to headline cards, comparisons, activity and de
       github: [{ ...merged, mergeMinutes: 300 }, { opened, closed: true }, { opened }],
     },
   };
-  const previous = {
-    days: [{ date: opened }],
-    prActivity: { githubAvailable: true, created: [{ opened }], github: [{ opened }], imported: [{ opened }] },
-  };
+  const previous = { totals: { createdTasks: { total: 4, completed: 2 } } };
   const panels = <VelocityPanels current={current} previous={previous} labelsEnabled={false} />;
   const { unmount } = render(panels);
   const card = (name: string) => screen.getByRole("article", { name });
@@ -119,9 +130,11 @@ it("applies the saved PR sources to headline cards, comparisons, activity and de
     expect(checkbox("Created")).toBeChecked();
     expect(checkbox("GitHub only")).toBeChecked();
     expect(checkbox("Imported")).not.toBeChecked();
-    expect(card("PRs opened")).toHaveTextContent(/6.*up 200%/);
-    expect(card("PRs merged")).toHaveTextContent("3");
-    expect(card("Median time to merge")).toHaveTextContent("30m");
+    expect(screen.getAllByRole("article")).toHaveLength(4);
+    expect(card("Tasks opened")).toHaveTextContent(/8.*up 100%/);
+    expect(card("Tasks completed")).toHaveTextContent("7");
+    expect(card("Completion rate")).toHaveTextContent("25%");
+    expect(card("Median time to complete")).toHaveTextContent("1h 30m");
     const chart = screen.getByRole("region", { name: "PR activity" });
     expect(chart).toHaveTextContent(/GitHub only · Merged\s*1/);
     expect(chart).toHaveTextContent(/Closed\s*0/);
@@ -130,8 +143,7 @@ it("applies the saved PR sources to headline cards, comparisons, activity and de
 
     await user.click(checkbox("Imported"));
     await user.click(checkbox("GitHub only"));
-    expect(card("PRs opened")).toHaveTextContent(/4.*up 100%/);
-    expect(card("Median time to merge")).toHaveTextContent("20m");
+    expect(card("Tasks opened")).toHaveTextContent(/8.*up 100%/);
     expect(chart).toHaveTextContent(/Closed\s*1/);
     expect(table().getByRole("row", { name: /Total PRs 3 1/ })).toBeVisible();
 
@@ -141,7 +153,7 @@ it("applies the saved PR sources to headline cards, comparisons, activity and de
     expect(checkbox("GitHub only")).not.toBeChecked();
     await user.click(checkbox("Created"));
     await user.click(checkbox("Imported"));
-    expect(card("PRs opened")).toHaveTextContent("—");
+    expect(card("Tasks completed")).toHaveTextContent("7");
     expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
     expect(screen.getByRole("region", { name: "PR activity" })).toHaveTextContent(/Select a source/);
   } finally {
@@ -149,7 +161,7 @@ it("applies the saved PR sources to headline cards, comparisons, activity and de
   }
 });
 
-it("keeps partial totals visible without comparisons while the GitHub sync is incomplete", () => {
+it("shows partial PR counts with a notice only when the current period is incomplete", () => {
   const opened = new Date().toISOString().slice(0, 10);
   const current = {
     days: [{ date: opened }],
@@ -160,12 +172,9 @@ it("keeps partial totals visible without comparisons while the GitHub sync is in
     prActivity: { githubIncomplete: true, created: [{ opened }] },
   };
   const { rerender } = render(<VelocityPanels current={current} previous={previous} labelsEnabled={false} />);
-  const card = screen.getByRole("article", { name: "PRs opened" });
   expect(screen.queryByRole("checkbox", { name: "GitHub only" })).toBeNull();
-  expect(card).toHaveTextContent(/2.*No comparison/);
-  expect(screen.getByRole("status")).toHaveTextContent(/comparison period/);
-  const pending = { days: current.days, prActivity: { githubIncomplete: true } };
-  rerender(<VelocityPanels current={pending} previous={current} labelsEnabled={false} />);
-  expect(card).toHaveTextContent(/—.*No comparison/);
+  expect(screen.queryByRole("status")).toBeNull();
+  rerender(<VelocityPanels current={previous} previous={current} labelsEnabled={false} />);
+  expect(screen.getByRole("row", { name: "Total PRs 1" })).toBeVisible();
   expect(screen.getByRole("status")).toHaveTextContent(/GitHub/);
 });
