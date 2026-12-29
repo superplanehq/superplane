@@ -79,6 +79,9 @@ function execute(bin, args, opts) {
     if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
       return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
     if (mode === "helper" && args.at(-1) === "service.go") return "";
+    if (args.includes("--name-status")) return mode === "renamed" ? "R100\0new.go\0renamed.go\0" : "";
+    if (mode === "renamed" && args.at(-1) === "new.go")
+      return args.at(-4) === base ? "" : "@@ -1,3 +0,0 @@\n-first\n-second\n-third";
     if (mode === "edited-helper" && args.at(-4) === "9".repeat(40) && args.at(-1) === "new.go")
       return "@@ -2 +2 @@\n-second\n+  second";
     if (mode === "helper-in-base" && args.at(-1) === "new.go") return "";
@@ -572,6 +575,9 @@ summary = "R1|OPEN";
 assert.equal((await review()).p1, 1, "The last confirmed priority survives a missed scan.");
 assert.match(threads[0].comments.nodes[0].body, /P1\.svg" alt="P1"/);
 
+mode = "renamed";
+pr.head.sha = "3".repeat(40);
+assert.equal((await review()).p1, 1, "A rename preserves the verified defect when the scan misses it.");
 mode = "edited-helper";
 pr.head.sha = "6".repeat(40);
 assert.equal((await review()).p1, 1, "Reformatting the moved line leaves the verified defect open.");
@@ -579,6 +585,13 @@ mode = "helper-in-base";
 pr.base.sha = "5".repeat(40);
 assert.equal((await review()).p1, 0, "The base now includes the moved defect even though its old line still differs.");
 pr.base.sha = base;
+pr.head.sha = "2".repeat(40);
+findings = [{ ...issues[1], severity: "high" }];
+summary = "C1|SAME|R1\nR1|OPEN";
+assert.equal((await review()).p1, 1, "A confirmed return to the original file replaces the move.");
+findings = [];
+summary = "R1|OPEN";
+assert.equal((await review()).p1, 1, "A retry checks the latest confirmed location.");
 
 // Independent PR with an invalid review position.
 mode = undefined;
@@ -630,7 +643,11 @@ assert.equal((await review()).p3, 0);
 assert.equal(reviews.length, 3);
 process.env.REVIEW_MIN_SEVERITY = "low";
 summary = "C1|KEEP|Low impact|A small but reproducible regression.";
-assert.equal((await review()).p3, 1);
+delete process.env.REVIEW_RUN_ID;
+process.env.REVIEW_HEAD = pr.head.sha;
+await assert.rejects(review(), /no run ID/);
+delete process.env.REVIEW_HEAD;
+assert.equal((await review()).p3, 1, "A review without a GitHub check can still post feedback.");
 assert.equal(reviews.length, 4);
 assert.match(reviews[3].comments[0].body, /P3\.svg" alt="P3" .*align="absmiddle">/);
 delete process.env.REVIEW_MIN_SEVERITY;

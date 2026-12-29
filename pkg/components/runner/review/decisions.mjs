@@ -4,7 +4,7 @@ import {
   reviewDiff,
   includedInBase,
   sameTree,
-  anchorStillApplies,
+  reviewAnchors,
   evidence,
   identity,
   updateThread,
@@ -230,7 +230,8 @@ export async function decide({ revision, candidates }, policy) {
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {
     const match = active.get(p.id);
-    if (match && !match.change && (match.file !== p.file || match.line !== p.line) && introduced(match)) {
+    const moved = match && (p.anchored || match.file !== p.file || match.line !== p.line);
+    if (moved && !match.change && introduced(match)) {
       match.change = "added";
     }
     if (p.fixed) return match || restored.has(p);
@@ -270,6 +271,7 @@ export function publish(revision, plan) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
   const diff = reviewDiff(revision);
+  const anchorStillApplies = reviewAnchors(revision, diff);
   const counted = new Set();
   for (const item of final) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
@@ -277,7 +279,7 @@ export function publish(revision, plan) {
     // A verified move replaces the original location. The old line can
     // remain in the PR after the base picks up the new location.
     const { file, line, priority } = plan.active[item.id] ?? item;
-    const anchored = anchorStillApplies(revision, item, diff);
+    const anchored = anchorStillApplies(item);
     if (anchored === false) continue;
     if (anchored === undefined) {
       if (!diff(file).added.has(line) && (item.head === revision.head || includedInBase(item, revision.base))) {

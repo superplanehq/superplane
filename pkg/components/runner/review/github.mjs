@@ -24,6 +24,9 @@ export function current({ head, target }) {
 function requireActiveReview(revision) {
   if (!current(revision)) throw new Error("Review revision changed.");
   const run = process.env.REVIEW_RUN_ID;
+  // Only the check publisher supplies these two values. Standalone
+  // reviews still have to match the live PR head and base above.
+  if (!run && !process.env.REVIEW_HEAD) return;
   if (!run) throw new Error("Review revision has no run ID.");
   const name = "SuperPlane / Code review";
   const endpoint =
@@ -125,6 +128,7 @@ export function threads() {
         file: root.path,
         line: root.line ?? root.originalLine,
         originalLine: root.originalLine,
+        anchored: anchor.test(root.body),
         body: root.body.slice(0, root.body.length - verification.length),
         verification,
         resolved: thread.isResolved,
@@ -254,17 +258,11 @@ function withPriority(item, priority) {
 
 // A verified open defect can survive edits to its added lines. A deleted
 // guard must still match the exact base line, even after a rebase.
-function mappedRange(from, to, file, line, change) {
-  if (from === to) return [line, line + 1];
-  ensureCommit(from);
+function mappedRange(hunks, line, change) {
   let offset = 0;
-  for (const hunk of patch(from, to, file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = Number(hunk[1]);
-    const removed = Number(hunk[2] ?? 1);
+  for (const [start, removed, replacement, added] of hunks) {
     if (start > line || (start === line && !removed)) break;
-    const added = Number(hunk[4] ?? 1);
     if (line < start + removed) {
-      const replacement = Number(hunk[3]);
       return change === "added" ? [replacement, replacement + added] : [0, 0];
     }
     offset += added - removed;
@@ -273,19 +271,50 @@ function mappedRange(from, to, file, line, change) {
 }
 
 const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
-export function anchorStillApplies(revision, item, diff) {
-  const match = item.body.match(anchor);
-  if (!match) return undefined;
-  const [, change, commit, original, path] = match;
-  const file = Buffer.from(path, "hex").toString();
-  const side = change === "removed" ? revision.base : revision.head;
-  const [start, end] = mappedRange(commit, side, file, Number(original), change);
-  if (start === end) return false;
-  const lines = diff(file)[change];
-  for (let line = start; line < end; line++) {
-    if (lines.has(line)) return true;
-  }
-  return false;
+function lineEdits(from, to, file) {
+  const ranges = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
+  return Array.from(patch(from, to, file).matchAll(ranges), ([, start, removed, next, added]) => [
+    Number(start), Number(removed ?? 1), Number(next), Number(added ?? 1),
+  ]);
+}
+
+function exactRenames(from, to) {
+  const fields = git("diff", "--name-status", "-z", "--find-renames=100%", "--diff-filter=R", from, to).split("\0");
+  const renamed = new Map();
+  for (let i = 0; i + 2 < fields.length; i += 3) renamed.set(fields[i + 1], fields[i + 2]);
+  return renamed;
+}
+
+export function reviewAnchors(revision, diff) {
+  const history = new Map();
+  return (item) => {
+    const match = item.body.match(anchor);
+    if (!match) return undefined;
+    const [, change, commit, original, path] = match;
+    const file = Buffer.from(path, "hex").toString();
+    const side = change === "removed" ? revision.base : revision.head;
+    const line = Number(original);
+    if (commit === side) return diff(file)[change].has(line);
+
+    const key = commit + ":" + side;
+    if (!history.has(key)) {
+      ensureCommit(commit);
+      history.set(key, { edits: new Map() });
+    }
+    const entry = history.get(key);
+    if (!entry.edits.has(file)) entry.edits.set(file, lineEdits(commit, side, file));
+    const [start, end] = mappedRange(entry.edits.get(file), line, change);
+    if (start === end) {
+      entry.renames ??= exactRenames(commit, side);
+      const renamed = entry.renames.get(file);
+      return !!renamed && diff(renamed)[change].has(line);
+    }
+    const lines = diff(file)[change];
+    for (let i = start; i < end; i++) {
+      if (lines.has(i)) return true;
+    }
+    return false;
+  };
 }
 
 function readThread(item) {
