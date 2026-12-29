@@ -4,7 +4,7 @@ import {
   additions,
   includedInBase,
   sameTree,
-  removalMarker,
+  removalStillApplies,
   evidence,
   identity,
   updateThread,
@@ -207,7 +207,15 @@ export async function decide({ revision, candidates }, policy) {
     if (action === "CLEAR") continue;
     const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base);
     if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
-    if (!active.has(item.id)) confirm(item.id, { ...ref, priority: item.priority });
+    const match = active.get(item.id);
+    if (!match || ref.change === "removed") {
+      active.set(item.id, {
+        file: ref.file,
+        line: ref.line,
+        priority: match?.priority ?? item.priority,
+        change: ref.change,
+      });
+    }
   }
   for (const item of open) {
     const { action, fields } = decisions.get(item.key);
@@ -257,6 +265,7 @@ export function publish(revision, plan) {
     p2: 0,
     p3: 0,
     unplaced: unplaced.length,
+    newFindings: false,
   };
   const final = fresh.length || plan.updates.length || plan.fixed.length ? threads() : latest;
   if (fresh.some((f) => !unplaced.includes(f) && !final.some((t) => t.id === f.id))) {
@@ -274,11 +283,14 @@ export function publish(revision, plan) {
     // line alone is not evidence of a fix on a later commit.
     // A verified removal has a base line and no corresponding head line.
     if (
-      !item.body.includes(removalMarker(revision)) &&
+      !removalStillApplies(revision, item) &&
       !changed.get(file).has(line) &&
       (item.head === revision.head || includedInBase(item, revision.base))
     )
       continue;
+    if (fresh.some((f) => f.id === item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {
+      totals.newFindings = true;
+    }
     counted.add(item.id);
     totals[priority.toLowerCase()]++;
   }

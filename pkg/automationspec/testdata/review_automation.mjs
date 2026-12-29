@@ -93,7 +93,7 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "40m" : "10m"]);
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "15m" : "10m"]);
     const flag = (name) => args[args.indexOf(name) + 1];
     assert.equal(
       flag("--agent"),
@@ -306,7 +306,7 @@ findings = [
   { ...issues[1], nit: true },
   { ...issues[2], unlikely: true },
 ];
-assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, p3: 0, unplaced: 0 });
+assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, p3: 0, unplaced: 0, newFindings: false });
 assert.equal(reviews.length, 0);
 assert.equal(publicationReads, 1, "A clean publication reads the latest threads once.");
 mode = "no-summary";
@@ -334,7 +334,7 @@ summary = [
 mode = "lost";
 downloads = 0;
 fs.rmSync(path.join(dir, "roborev.tar.gz"), { force: true });
-assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0 });
+assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0, newFindings: true });
 assert.equal(reviews.length, 1);
 assert.equal(downloads, 1, "collection, verification and retry share one verified download");
 assert.deepEqual(
@@ -349,6 +349,7 @@ const callsBeforeRetry = invocations;
 const repeat = await review();
 assert.equal(invocations, callsBeforeRetry + 1);
 assert.equal(repeat.p0 + repeat.p1, 2);
+assert.equal(repeat.newFindings, false);
 findings = [{ ...issues[2], severity: "critical" }];
 const upgraded = await review();
 assert.equal(upgraded.p0, 2, "A retry can change priority without opening a duplicate thread.");
@@ -478,11 +479,19 @@ threads[0].isResolved = true;
 mode = undefined;
 const beforeDeletion = patch;
 patch = "@@ -1 +0,0 @@\n-if (!ready) return";
-summary = "R1|RETURNED|L1|The caller no longer checks readiness.";
-assert.equal((await review()).p0, 1);
+findings = [issues[1]];
+summary = "C1|SAME|R1\nR1|RETURNED|L1|The caller no longer checks readiness.";
+const reopened = await review();
+assert.equal(reopened.p0, 1);
+assert.equal(reopened.newFindings, true);
 assert.equal(threads[0].isResolved, false);
+findings = [];
 summary = "R1|OPEN";
-assert.equal((await review()).p0, 1, "A retry must retain the verified deletion on the same revision.");
+const retried = await review();
+assert.equal(retried.p0, 1, "A retry must retain the verified deletion on the same revision.");
+assert.equal(retried.newFindings, false);
+pr.head.sha = "8".repeat(40);
+assert.equal((await review()).p0, 1, "An unrelated push leaves the verified deletion active.");
 threads[0].isResolved = true;
 pr.head.sha = "9".repeat(40);
 mode = "revert";
@@ -523,6 +532,7 @@ assert.deepEqual(await review(), {
   p2: 0,
   p3: 0,
   unplaced: 2,
+  newFindings: true,
 });
 assert.equal(reviews.length, 2);
 assert.equal(reviews[1].comments.length, 1);

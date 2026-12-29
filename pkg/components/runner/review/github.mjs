@@ -239,9 +239,14 @@ function withPriority(item, priority) {
     );
 }
 
-// A deleted guard has no head line. Bind its evidence to this exact diff.
-export function removalMarker(revision) {
-  return `<!-- superplane-reviewer:v1 removal=${revision.base}..${revision.head} -->`;
+// Deleted guards have no head line. Keep the base coordinates and verify
+// that the same line is still removed after each push.
+const removal = /\n<!-- superplane-reviewer:v1 removal=([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
+export function removalStillApplies(revision, item) {
+  const match = item.body.match(removal);
+  if (!match || match[1] !== revision.base) return false;
+  const file = Buffer.from(match[3], "hex").toString();
+  return changes(revision.base, revision.head, file).some((c) => c.change === "removed" && c.line === Number(match[2]));
 }
 
 export function updateThread(revision, item, fixed, active = {}) {
@@ -268,8 +273,9 @@ export function updateThread(revision, item, fixed, active = {}) {
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
   if (active.change === "removed") {
-    body = body.replace(/\n<!-- superplane-reviewer:v1 removal=[a-f0-9]{40}\.\.[a-f0-9]{40} -->/, "");
-    body = body.replace("\n", "\n" + removalMarker(revision) + "\n");
+    const file = Buffer.from(active.file).toString("hex");
+    const marker = `<!-- superplane-reviewer:v1 removal=${revision.base}:${active.line}:${file} -->`;
+    body = body.replace(removal, "").replace("\n", "\n" + marker + "\n");
   }
   if (body === root.body) return;
   if (!root.viewerCanUpdate) {

@@ -10,8 +10,8 @@ uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
 hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
 report a configuration error. A direct Codex run requires a Linux runner
 that supports the Codex sandbox. All agent routes request high reasoning.
-Each OpenCode pass has a 40-minute limit. Each Codex or Claude Code pass
-has a 10-minute limit. The automation has a 90-minute limit. A second
+Each OpenCode pass has a 15-minute limit. Each Codex or Claude Code pass
+has a 10-minute limit. The automation has a 50-minute limit. A second
 pass uses the same route in a new session. If the model omits a
 decision or returns prose, the script requests the decisions once
 more within the automation time limit. An incomplete batch fails
@@ -61,9 +61,12 @@ existing check for that commit. During a retry, GitHub can show
 the previous result next to the new review title. Use **View in
 SuperPlane** to check the current run.
 
-Open **SuperPlane / Code review** on the assessed commit. A successful
-check means the review completed with no active defects. A failed check
-shows defect counts by priority or explains why the review is incomplete.
+Open **SuperPlane / Code review** on the assessed commit.
+New or reopened findings give the check a neutral result. The title
+shows 🟠 and the active counts by priority. GitHub controls the check
+icon. The check succeeds if the review finds no new defects. The title
+still lists any open defects. A failed check indicates an incomplete
+review.
 If the check is missing, inspect the check step for a GitHub App
 permission error.
 
@@ -87,8 +90,8 @@ discussion. It can reopen a thread only if it resolved that thread.
 The verifier checks previous fixes even when other changes accompany
 a regression. It can cite an addition or a removal in the current
 diff to reopen a thread. For a removal, the reviewer records the
-base and head commits in the original comment. A retry can reuse
-that evidence only for the same diff.
+base commit, file, and line in the original comment. Each run checks
+that the same line is still absent from the current diff's result.
 
 New inline findings require an added line. If a verified defect
 has no such line, the check reports an incomplete review. Select

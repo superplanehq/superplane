@@ -2,7 +2,7 @@ apiVersion: v2
 kind: Automation
 name: Review pull request
 icon: git-pull-request
-timeout: 90m
+timeout: 50m
 publish_review_check: true
 agent:
   enable_reviewer: true

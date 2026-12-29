@@ -316,7 +316,7 @@ export async function runReview({ base, head }, guidelines) {
     }
 
     // Leave time for checkout, setup, and publication.
-    const reviewMinutes = agent === "opencode" ? 40 : 10;
+    const reviewMinutes = agent === "opencode" ? 15 : 10;
     let stdout;
     try {
       stdout = execFileSync(
