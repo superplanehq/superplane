@@ -34,14 +34,15 @@ const (
 	prFeedbackFindComponent     = "findPullRequest"
 	prFeedbackActivityComponent = "addPullRequestActivity"
 
-	prFeedbackDefaultName         = "Address PR feedback"
-	prFeedbackDefaultDescription  = "Address pull request comments and reviews after a mention."
-	prFeedbackDefaultMention      = "@superplaneagent"
-	prFeedbackCommentScopeReplies = "replies"
-	prFeedbackCheckComponent      = "github.setPullRequestCheckRun"
-	prFeedbackFixVersionKey       = "factoryReviewFixVersion"
-	prFeedbackCheckSkippedKey     = "factoryFeedbackCheckSkipped"
-	prFeedbackCheckSkipCapability = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
+	prFeedbackDefaultName          = "Address PR feedback"
+	prFeedbackDefaultDescription   = "Address pull request comments and reviews after a mention."
+	prFeedbackDefaultMention       = "@superplaneagent"
+	prFeedbackCommentScopeReplies  = "replies"
+	prFeedbackCommentScopeTopLevel = "topLevel"
+	prFeedbackCheckComponent       = "github.setPullRequestCheckRun"
+	prFeedbackFixVersionKey        = "factoryReviewFixVersion"
+	prFeedbackCheckSkippedKey      = "factoryFeedbackCheckSkipped"
+	prFeedbackCheckSkipCapability  = "SuperPlane skipped feedback check publication. Enable the Set Pull Request Check Run capability in the GitHub connection."
 
 	prFeedbackRunnerNodeName = "Address PR feedback"
 	prFeedbackMachineType    = runner.MachineTypeE1LargeAMD64
@@ -184,7 +185,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
 			// Refresh saved discussion prompts once, including workspaces with automatic fixes off.
-			Metadata: map[string]any{prFeedbackFixVersionKey: "3"},
+			Metadata: map[string]any{prFeedbackFixVersionKey: "4"},
 		},
 		FindID:       prFeedbackReviewFindNodeID,
 		FindName:     "Find Pull Request For Review",
@@ -438,6 +439,9 @@ func prFeedbackDiscussionFlowNodes(
 ) prFeedbackDiscussionFlowSpec {
 	flow.Trigger = request.TriggerSettings[flow.Trigger.ID].configure(flow.Trigger)
 	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
+	if flow.Trigger.ID == prFeedbackReviewTriggerNodeID {
+		flow.Trigger.Configuration["commentScope"] = prFeedbackCommentScopeTopLevel
+	}
 	if request.FixSuperPlaneReviews {
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
 	}
@@ -740,12 +744,28 @@ var prFeedbackReplyScript string
 
 const prFeedbackReplySource = `{{ toBase64(toJSON([root().data.comment ?? root().data.review_comment, root().data.review])) }}`
 
+// Some agents write the reply in the checkout. Collect it before staging
+// changes, but never publish an existing repository file as a reply.
+const collectFeedbackReply = `if [[ -e feedback-reply.txt || -L feedback-reply.txt ]]; then
+  checkout=$(cat "$(git rev-parse --git-path superplane-checkout-head)")
+  tracked=$(git ls-tree "$checkout" -- feedback-reply.txt)
+  if [[ -z "$tracked" ]]; then
+    git diff --quiet "$checkout" HEAD -- feedback-reply.txt || { echo "A commit added the feedback reply file." >&2; exit 1; }
+    reply="$SUPERPLANE_TASK_DIR/feedback-reply.txt"
+    if [[ ! -f feedback-reply.txt || -L feedback-reply.txt || -e "$reply" || -L "$reply" ]]; then
+      echo "Cannot safely collect the feedback reply." >&2
+      exit 1
+    fi
+    mv feedback-reply.txt "$reply"
+  fi
+fi`
+
 func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	steps := prFeedbackCommitIdentitySteps()
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
 		return append(steps, prFeedbackBitbucketWorkSteps(request)...)
 	}
-	publish := strings.Join(append([]string{"set -euo pipefail"},
+	publish := strings.Join(append([]string{"set -euo pipefail", collectFeedbackReply},
 		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
 	publish += `
 if [[ -f "$SUPERPLANE_TASK_DIR/feedback-reply.txt" ]]; then
@@ -867,7 +887,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 	prompt := strings.Join([]string{
 		"You address current pull request feedback for a SuperPlane work order.",
 		"The repository is already checked out in the current working directory.",
-		"Stay on this branch. Push commits to this branch. Do not create a new branch.",
+		"Stay on this branch. Leave any changes for the final step to commit and push. For a question, change no repository files.",
 		"",
 		target,
 		"",
@@ -878,7 +898,7 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not post comments, summaries, test logs, or work-order updates. The final step sends the reply after a successful run.",
 		prFeedbackCompletionInstructions,
-		"Only if a person mentioned the configured agent in this request, write one short answer to $SUPERPLANE_TASK_DIR/feedback-reply.txt.",
+		"Only if a person mentioned the configured agent in this request, use the shell to write one short answer to \"$SUPERPLANE_TASK_DIR/feedback-reply.txt\" outside the repository.",
 		"Use one plain line of at most 280 characters. Answer their question, state the fix, or ask for a decision. No headings, finding IDs, or mentions.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
