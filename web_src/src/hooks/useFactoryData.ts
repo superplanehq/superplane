@@ -106,6 +106,8 @@ export const factoryQueryKeys = {
     ["factories", organizationId, factoryId, "task-labels"] as const,
   list: (organizationId: string) => ["factories", organizationId] as const,
   detail: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId] as const,
+  metrics: (organizationId: string, factoryId: string) =>
+    [...factoryQueryKeys.detail(organizationId, factoryId), "metrics"] as const,
   workOrders: (organizationId: string, factoryId: string) =>
     ["factories", organizationId, factoryId, "work-orders"] as const,
   historicalWorkOrders: historicalWorkOrdersKey,

@@ -19,6 +19,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
+const cursorStreamHandoffTimeout = 6 * time.Second
+
 func cursorSDKInstalled() bool {
 	b, err := os.ReadFile("/opt/cursor-sdk/node_modules/@cursor/sdk/package.json")
 	var pkg struct{ Version string }
@@ -133,15 +135,15 @@ func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upst
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !q.open(id) {
-			w.WriteHeader(http.StatusForbidden)
+		if status := q.open(r.Context(), id); status != 0 {
+			w.WriteHeader(status)
 			return
 		}
 		defer q.close()
 		upstream.ServeHTTP(w, r)
 		return
 	}
-	msg, err := cursor.ParseAppend(body)
+	msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -180,15 +182,25 @@ func (q *cursorAppendQueue) forward(w http.ResponseWriter, r *http.Request, upst
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
-func (q *cursorAppendQueue) open(id uuid.UUID) bool {
+func (q *cursorAppendQueue) open(ctx context.Context, id uuid.UUID) int {
+	ctx, cancel := context.WithTimeout(ctx, cursorStreamHandoffTimeout)
+	defer cancel()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.stream.id != uuid.Nil {
-		return false
+	for q.stream.id != uuid.Nil {
+		if q.stream.id == id {
+			return http.StatusForbidden
+		}
+		if ctx.Err() != nil || !q.waitForProgress(ctx, q.stream) {
+			return http.StatusServiceUnavailable
+		}
+	}
+	if ctx.Err() != nil {
+		return http.StatusServiceUnavailable
 	}
 	q.stream.id = id
 	q.stream.notify()
-	return true
+	return 0
 }
 
 func (q *cursorAppendQueue) close() {
@@ -216,23 +228,31 @@ func (q *cursorAppendQueue) finish(stream *cursorStream, status int) {
 func (q *cursorAppendQueue) wait(ctx context.Context, msg *cursor.Append) (*cursorStream, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.stream.id != msg.ID {
+		// The SDK can send appends for the replacement before it opens the stream.
+		handoff, cancel := context.WithTimeout(ctx, cursorStreamHandoffTimeout)
+		defer cancel()
+		for q.stream.id != msg.ID {
+			if handoff.Err() != nil || !q.waitForProgress(handoff, q.stream) {
+				return nil, http.StatusGatewayTimeout
+			}
+		}
+	}
 	stream := q.stream
 	for stream == q.stream {
 		if ctx.Err() != nil {
 			return nil, http.StatusGatewayTimeout
 		}
-		if stream.id != uuid.Nil {
-			if stream.id != msg.ID || msg.Sequence < stream.next {
-				return nil, http.StatusForbidden
-			}
-			if stream.failure != 0 {
-				return nil, stream.failure
-			}
-			if msg.Sequence == stream.next && !stream.sending {
-				stream.sending = true
-				stream.notify()
-				return stream, 0
-			}
+		if msg.Sequence < stream.next {
+			return nil, http.StatusForbidden
+		}
+		if stream.failure != 0 {
+			return nil, stream.failure
+		}
+		if msg.Sequence == stream.next && !stream.sending {
+			stream.sending = true
+			stream.notify()
+			return stream, 0
 		}
 		if !q.waitForProgress(ctx, stream) {
 			return nil, http.StatusGatewayTimeout

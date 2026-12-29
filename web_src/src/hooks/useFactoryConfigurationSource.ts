@@ -7,7 +7,7 @@ import {
   type FactoriesFactoryConfigurationSource,
 } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { matchQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { factoryQueryKeys } from "./useFactoryData";
 import { integrationKeys } from "./useIntegrations";
 import type { FactoryConfigurationSourceState } from "@/pages/factories/lib/factoryConfigurationSource";
@@ -54,13 +54,19 @@ function preserveSyncFailure(
 }
 
 function refreshAppliedConfiguration(client: QueryClient, organizationId: string, factoryId: string) {
-  void client.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) }).then(() => {
-    const factory = client.getQueryData<FactoriesFactory>(factoryQueryKeys.detail(organizationId, factoryId));
-    if (!factory) return;
-    client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
-      factories?.map((current) => (current.id === factoryId ? { ...current, ...factory } : current)),
-    );
-  });
+  const detailKey = factoryQueryKeys.detail(organizationId, factoryId);
+  const metricsFilter = { queryKey: factoryQueryKeys.metrics(organizationId, factoryId) };
+  void client
+    .invalidateQueries({ queryKey: detailKey, predicate: (query) => !matchQuery(metricsFilter, query) })
+    .then(() => {
+      const factory = client.getQueryData<FactoriesFactory>(detailKey);
+      if (!factory) return;
+      client.setQueryData<FactoriesFactory[]>(factoryQueryKeys.list(organizationId), (factories) =>
+        factories?.map((current) => (current.id === factoryId ? { ...current, ...factory } : current)),
+      );
+    });
+  // Let pending Metrics requests finish without delaying the workspace list update.
+  void client.invalidateQueries(metricsFilter, { cancelRefetch: false });
   void client.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
   void client.invalidateQueries({ queryKey: ["automation-source", organizationId, factoryId] });
   const apps = client.getQueryData<{ id?: string }[]>(factoryQueryKeys.apps(organizationId, factoryId)) ?? [];

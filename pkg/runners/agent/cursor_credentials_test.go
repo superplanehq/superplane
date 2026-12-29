@@ -27,7 +27,7 @@ func TestCursorAppendQueueWaitsForSlowAppend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := cursorAppendQueue{stream: newCursorStream()}
 		id := uuid.New()
-		require.True(t, queue.open(id))
+		require.Zero(t, queue.open(t.Context(), id))
 		defer queue.close()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -72,7 +72,7 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
-		msg, err := cursor.ParseAppend(body)
+		msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -132,6 +132,90 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 	require.Equal(t, 429, send(ctx, cursor.Bidi, frame(4)), "a later append must preserve the upstream failure")
 	require.EqualValues(t, 3, <-received)
 	require.Empty(t, received)
+}
+
+func TestCursorProxyWaitsForPreviousStreamToClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		previous, replacement := uuid.New(), uuid.New()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		previousCtx, stopPrevious := context.WithCancel(ctx)
+		defer stopPrevious()
+		opened := make(chan uuid.UUID, 2)
+		appended := make(chan uuid.UUID, 1)
+		a := &Agent{
+			Config: Config{BaseURL: "http://runner-api.test", TaskIsolation: &TaskIsolation{}},
+			HTTP: &http.Client{Transport: cursorTestTransport(func(r *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				if r.URL.Path == api.CursorSubscriptionPath+cursor.Stream {
+					id, err := cursor.ParseStream(body)
+					if err != nil {
+						return nil, err
+					}
+					opened <- id
+					if id == previous {
+						<-previousCtx.Done()
+					} else {
+						<-r.Context().Done()
+					}
+				} else {
+					msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
+					if err != nil {
+						return nil, err
+					}
+					appended <- msg.ID
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+			})},
+		}
+		proxy, err := a.startCursorProxy(&api.RunnerAccessToken{CursorSubscriptionToken: "grant", ExpiresAt: time.Now().Add(time.Minute)})
+		require.NoError(t, err)
+		defer proxy.close()
+		var session struct{ Credential string }
+		require.NoError(t, json.Unmarshal([]byte(proxy.url), &session))
+		send := func(path string, body []byte) <-chan int {
+			status := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+session.Credential)
+				out := httptest.NewRecorder()
+				proxy.server.Handler.ServeHTTP(out, req)
+				status <- out.Code
+			}()
+			return status
+		}
+
+		first := send(cursor.Stream, cursor.StreamBody(previous))
+		synctest.Wait()
+		require.Len(t, opened, 1)
+		require.Equal(t, previous, <-opened)
+
+		initial := send(cursor.Bidi, cursorAppendFrame(replacement, 0))
+		next := send(cursor.Stream, cursor.StreamBody(replacement))
+		synctest.Wait()
+		select {
+		case status := <-next:
+			t.Fatalf("replacement stream returned HTTP %d while the previous handler was open", status)
+		default:
+		}
+		require.Empty(t, initial, "the initial append must wait for its stream")
+		require.Empty(t, opened)
+		require.Empty(t, appended)
+
+		stopPrevious()
+		synctest.Wait()
+		require.Len(t, first, 1)
+		require.Equal(t, http.StatusOK, <-first)
+		require.Len(t, opened, 1)
+		require.Equal(t, replacement, <-opened)
+		require.Len(t, appended, 1)
+		require.Equal(t, replacement, <-appended)
+		require.Len(t, initial, 1)
+		require.Equal(t, http.StatusOK, <-initial)
+	})
 }
 
 func TestCursorProxyTimesOutStalledAppend(t *testing.T) {

@@ -78,7 +78,8 @@ func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.Factor
 		if err != nil {
 			return err
 		}
-		if a.AdmittedRunnerID == nil || a.GrantExpiresAt == nil || !a.GrantExpiresAt.After(time.Now()) ||
+		now := time.Now()
+		if !g.expires.After(now) || a.AdmittedRunnerID == nil || a.GrantExpiresAt == nil || !a.GrantExpiresAt.After(now) ||
 			g.claims["org_id"] != c.OrganizationID.String() || g.claims["factory_id"] != a.FactoryID.String() ||
 			g.claims["connection_id"] != a.ConnectionID.String() || g.generation != hex.EncodeToString(a.CredentialVersion) {
 			return models.ErrCursorRunIneligible
@@ -87,18 +88,26 @@ func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.Factor
 	})
 }
 
-// A work-order writer may need to cancel this runner. Release all runner
-// locks before retrying. Never retry a provider call or a policy denial.
+// Release all runner locks before waiting for a work-order writer or stream
+// cleanup. Never retry a provider call or a policy denial.
 func cursorTransaction(db *gorm.DB, check func(*gorm.DB) error) error {
 	ctx := db.Statement.Context
-	for delay := 10 * time.Millisecond; ; delay *= 2 {
+	streamDeadline := time.Now().Add(cursorStreamCleanupTimeout + time.Second)
+	for delay := 10 * time.Millisecond; ; delay = min(delay*2, 2*time.Second) {
 		err := db.Transaction(check)
 		var busy *models.CodexConnectionBusyError
-		if delay > time.Second || (!errors.As(err, &busy) && !errors.Is(err, errCursorOutOfOrder)) {
+		wait := delay
+		switch {
+		case errors.Is(err, models.ErrCursorStreamBusy), errors.Is(err, errCursorAwaitingStream):
+			wait = min(wait, 250*time.Millisecond, time.Until(streamDeadline))
+			if wait <= 0 {
+				return err
+			}
+		case delay > time.Second || (!errors.As(err, &busy) && !errors.Is(err, errCursorOutOfOrder)):
 			return err
 		}
 		select {
-		case <-time.After(delay):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -110,7 +119,7 @@ func cursorGrantStatus(err error) int {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return http.StatusGatewayTimeout
 	}
-	if errors.As(err, &busy) {
+	if errors.As(err, &busy) || errors.Is(err, models.ErrCursorStreamBusy) || errors.Is(err, errCursorAwaitingStream) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusForbidden
