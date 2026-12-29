@@ -24,7 +24,9 @@ to change the review policy. The first Bash step collects possible
 defects. The second step checks each claim against the source and checks
 previous findings against the current commit. It skips the model call
 when there is nothing to verify. Both steps run RoboRev without GitHub
-credentials. The final step publishes the verified results.
+credentials. Claude receives only the supplied diff and evidence.
+The wrapper disables file tools and starts in an empty directory.
+The final step publishes the verified results.
 
 The default policy includes P0 through P2. To include low-severity
 defects, add `export REVIEW_MIN_SEVERITY=low` before the `node`
@@ -37,10 +39,17 @@ update trigger and the manual task trigger. The manual trigger lets
 authorized users retry a review from the check.
 
 The worker supplies the scripts in this directory with the task.
-Deploy the API, UI, and workers before you sync the automation.
-The GitHub App needs write access to Checks and Pull requests. The
-runner token needs pull request write access. Keep the check optional
-until you verify delivery on the installation.
+Deploy the API, UI, and workers from both changes before you sync the
+automation. The GitHub App needs write access to Checks and Pull requests.
+The runner token needs Checks read access and Pull requests write access.
+The runner checks the PR revision and the active check for the current
+run before each write. GitHub processes these reads and writes separately.
+Keep the check optional until you verify delivery on the installation.
+
+To roll back, disable the review automation before you revert the
+workers. Wait for active reviews to finish. Check the last published
+verdict and reopen any incorrectly resolved discussions on GitHub.
+A rollback does not undo earlier GitHub writes.
 
 ## Read or repeat a review
 
@@ -73,6 +82,9 @@ clears the defect from the check even if the discussion stays open.
 When the bot can edit its own comment, it records the verification
 in a hidden marker. If a defect returns, the reviewer reuses the
 discussion. It can reopen a thread only if it resolved that thread.
+The verifier checks previous fixes even when other changes accompany
+a regression. It must cite a current addition to reopen the thread
+unless the original tree returns or a verified finding matches it.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for

@@ -47,6 +47,8 @@ let mode,
   policy,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
+let publicationReads = 0;
+const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
@@ -66,6 +68,15 @@ function execute(bin, args, opts) {
     if (args.includes("rev-parse")) return pr.head.sha;
     if (mode === "config" && args.includes("ls-tree")) return ".roborev.toml";
     return "";
+  }
+  if (bin === "sh" && args.at(-1) === "claude") {
+    const stub = path.join(dir, "claude");
+    fs.writeFileSync(
+      stub,
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify(process.argv.slice(2)));",
+      { mode: 0o700 },
+    );
+    return stub;
   }
   if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
   if (bin === "curl") {
@@ -95,6 +106,26 @@ function execute(bin, args, opts) {
       assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
 
+    if (route.harness === "claude-code") {
+      const wrapper = path.join(opts.env.PATH.split(":")[0], "claude");
+      const result = child.spawnSync(
+        process.execPath,
+        [
+          wrapper,
+          "--allowedTools",
+          "Read,Glob,Grep",
+          "--tools",
+          "Read,Glob,Grep",
+          "--disallowedTools",
+          "mcp__*",
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      const argv = JSON.parse(result.stdout);
+      assert.equal(argv[argv.indexOf("--tools") + 1], "");
+      assert.ok(!argv.includes("Read,Glob,Grep"));
+    }
     if (mode === "reply" && process.argv[2] === "decide") threads[0].comments.totalCount++;
     if (mode === "advance") pr.head.sha = "d".repeat(40);
     if (mode === "malformed") return "No result";
@@ -153,7 +184,18 @@ function execute(bin, args, opts) {
     thread.isResolved = true;
     return JSON.stringify({ data: { resolveReviewThread: { thread } } });
   }
+  if (args.some((arg) => arg.includes("/check-runs"))) {
+    const id = mode === "superseded" ? "other" : runID;
+    const check = {
+      status: "in_progress",
+      head_sha: pr.head.sha,
+      name: "SuperPlane / Code review",
+      details_url: "https://example.com/automations/app/runs/" + id,
+    };
+    return JSON.stringify([{ check_runs: [check] }]);
+  }
   if (args.includes("graphql")) {
+    if (process.argv[2] === "publish") publicationReads++;
     return JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } }]);
   }
   if (!body) return JSON.stringify(pr);
@@ -198,6 +240,7 @@ const result = path.join(dir, "result.json");
 process.env.SUPERPLANE_RESULT_FILE = result;
 Object.assign(process.env, {
   REPO: repo.full_name,
+  REVIEW_RUN_ID: runID,
   PR_NUMBER: number,
   SUPERPLANE_TASK_DIR: work,
   GITHUB_TOKEN: "ghp-fixture",
@@ -260,6 +303,7 @@ findings = [
 ];
 assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, p3: 0, unplaced: 0 });
 assert.equal(reviews.length, 0);
+assert.equal(publicationReads, 1, "A clean publication reads the latest threads once.");
 mode = "no-summary";
 findings = [];
 await assert.rejects(review(), /incomplete/);
@@ -272,6 +316,10 @@ const beforeMalformed = invocations;
 summary = "C2|KEEP|Unknown|Invalid.";
 await assert.rejects(review(), /unexpected decisions/);
 assert.equal(invocations - beforeMalformed, 3, "Collect once and retry invalid decisions only once.");
+assert.equal(reviews.length, 0);
+mode = "superseded";
+summary = "C1|KEEP|Regression|Failure.";
+await assert.rejects(review(), /no active check/);
 assert.equal(reviews.length, 0);
 findings = [...issues, issues[0]];
 summary = [
@@ -367,7 +415,7 @@ assert.equal((await review()).p0, 0, "A verified fix stays cleared without the o
 pr.head.sha = "d".repeat(40);
 patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 findings = [issues[1]];
-summary = "C1|KEEP|Critical|Fails for a || b.";
+summary = "C1|KEEP|Critical|Fails for a || b.\nR1|RETURNED|L2|Restored.";
 assert.equal((await review()).p0, 1, "A revert makes the existing discussion active again.");
 assert.equal(reviews.length, 1);
 assert.equal(threads[0].comments.nodes[0].body, original);
@@ -402,11 +450,26 @@ threads[0].isResolved = true;
 pr.head.sha = "d".repeat(40);
 mode = "revert";
 assert.equal((await review()).p0, 1, "Reverting the fix can restore the same tree under a new commit.");
+// A separate change can prevent an exact tree match.
+threads[0].isResolved = true;
+mode = undefined;
+summary = "R1|CLEAR";
+assert.equal((await review()).p0, 0, "Leave a verified fix alone on an unrelated push.");
+summary = "R1|RETURNED|L99|No matching addition.";
+await assert.rejects(review(), /could not verify/);
+assert.equal(threads[0].isResolved, true);
+summary = "R1|RETURNED|L2|The old failure is reachable again.";
+mode = "superseded";
+await assert.rejects(review(), /no active check/);
+assert.equal(threads[0].isResolved, true);
+mode = undefined;
+assert.equal((await review()).p0, 1, "Recheck a previous fix even when the scan misses the regression.");
+assert.equal(threads[0].isResolved, false);
 // Start again from the bot resolution, this time with a moved defect.
 threads[0].isResolved = true;
 mode = "moved";
 findings = [{ ...issues[1], file: "new.go", severity: "high" }];
-summary = "C1|SAME|R1";
+summary = "C1|SAME|R1\nR1|CLEAR";
 const moved = await review();
 assert.equal(moved.p1, 1, "Count the current priority when the defect affects another file.");
 assert.equal(moved.p0, 0);

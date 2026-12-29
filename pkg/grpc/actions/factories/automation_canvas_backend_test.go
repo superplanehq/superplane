@@ -1009,6 +1009,7 @@ func TestVerifyReviewCheckSurvivesExportAndReapply(t *testing.T) {
 	require.Equal(t, 1, agent.Concurrency.EffectiveMax())
 	require.Contains(t, agent.Concurrency.Key, "pull_request")
 	require.Equal(t, "{{ root().data.pull_request.head.sha }}", checkoutEnvironmentValue(t, *agent, "REVIEW_HEAD"))
+	require.Equal(t, "{{ run().id }}", checkoutEnvironmentValue(t, *agent, "REVIEW_RUN_ID"))
 	require.Contains(t, live.Edges, models.Edge{SourceID: "code-review-check", TargetID: "verify", Channel: "default"})
 	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: id.String(), Name: "Review changes",

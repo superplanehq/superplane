@@ -61,7 +61,9 @@ function parseDecisions(summary, keys) {
     const fields = first === undefined ? [] : [first.trim()];
     if (rest.length) fields.push(rest.join("|").trim());
     const kind = action?.trim();
-    const expected = key.startsWith("C") ? { KEEP: 2, SAME: 1, DROP: 0 } : { OPEN: 0, FIXED: 2 };
+    const expected = key.startsWith("C")
+      ? { KEEP: 2, SAME: 1, DROP: 0 }
+      : { OPEN: 0, FIXED: 2, CLEAR: 0, RETURNED: 2 };
     if (expected[kind] !== fields.length || fields.some((field) => !field))
       throw new Error("RoboRev returned an incomplete decision.");
     result.set(key, { action: kind, fields });
@@ -99,7 +101,19 @@ export async function decide({ revision, candidates }, policy) {
   });
   // A retrigger on the same head cannot supply evidence of a fix.
   const open = prior.filter((p) => !p.resolved && !p.fixed && p.head !== revision.head);
-  const refs = evidence(open, revision.head);
+  // A later push can undo a fix alongside unrelated edits. Ask about the
+  // previous failure explicitly, with evidence from the current PR diff.
+  const restored = new Set();
+  const recheck = prior.filter((p) => {
+    if (!p.fixed || p.verification.includes(revision.head)) return false;
+    if (!sameTree(p.head, revision.head)) return true;
+    restored.add(p);
+    return false;
+  });
+  const refs = evidence(
+    [...open, ...recheck.map((p) => ({ file: p.file, head: revision.base }))],
+    revision.head,
+  );
   const history = prior.map(({ key, head, file, line, body, resolved, fixed }) => ({
     key,
     head,
@@ -113,7 +127,11 @@ export async function decide({ revision, candidates }, policy) {
       .trim(),
     status: fixed ? "fixed" : resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
-  const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
+  const keys = new Set([
+    ...candidates.map((f) => f.key),
+    ...open.map((r) => r.key),
+    ...recheck.map((r) => r.key),
+  ]);
   const prompt = [
     isolation,
     policy,
@@ -126,7 +144,11 @@ export async function decide({ revision, candidates }, policy) {
       prior.length &&
       "Compare every candidate to all earlier threads by cause, even across files. Use KEY|SAME|R-key for the same failure, including reworded, moved or dismissed issues. KEEP only independent defects.",
     open.length &&
-      "For each requested R key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
+      "For each verify key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
+    recheck.length &&
+      "For each requested fixed key use KEY|CLEAR unless this PR reintroduces the original failure. For a proven regression use KEY|RETURNED|L-key|reason citing an added line with parent " +
+        revision.base +
+        ".",
     JSON.stringify({ candidates, history, refs }),
   ]
     .filter(Boolean)
@@ -177,6 +199,13 @@ export async function decide({ revision, candidates }, policy) {
     )
       publish.push(finding);
   }
+  for (const item of recheck) {
+    const { action, fields } = decisions.get(item.key);
+    if (action === "CLEAR") continue;
+    const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base && r.change === "added");
+    if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
+    if (!active.has(item.id)) confirm(item.id, { ...ref, priority: item.priority });
+  }
   for (const item of open) {
     const { action, fields } = decisions.get(item.key);
     if (action === "OPEN" && !fields.length) continue;
@@ -195,7 +224,7 @@ export async function decide({ revision, candidates }, policy) {
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {
     const match = active.get(p.id);
-    if (p.fixed) return match || (introduced(p) && sameTree(p.head, revision.head));
+    if (p.fixed) return match || (restored.has(p) && introduced(p));
     return !p.resolved && match && match.priority !== p.priority;
   });
   return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
@@ -226,7 +255,7 @@ export function publish(revision, plan) {
     p3: 0,
     unplaced: unplaced.length,
   };
-  const final = threads();
+  const final = fresh.length || plan.updates.length || plan.fixed.length ? threads() : latest;
   if (fresh.some((f) => !unplaced.includes(f) && !final.some((t) => t.id === f.id))) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
