@@ -50,13 +50,17 @@ let downloads = 0;
 const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (args.includes("--quiet") && args.includes("diff")) {
+      if (mode === "revert") return "";
+      throw Object.assign(new Error("Different trees"), { status: 1 });
+    }
     if (args.includes("--is-ancestor") && pr.base.sha === base)
       throw Object.assign(new Error("Not in base"), { status: 1 });
     if (args.includes("merge-base")) return pr.base.sha;
     if (mode === "shallow" && args.includes("cat-file")) throw new Error("missing commit");
     if (mode === "shallow" && args.includes("fetch") && args.at(-1) === head) mode = undefined;
     if (mode === "shallow" && args.includes("diff")) throw new Error("missing commit");
-    if (mode === "moved" && args.at(-1) === "service.go") return "";
+    if (mode === "moved" && args.at(-1) === "service.go" && args.at(-3) === pr.head.sha) return "";
     if (args.includes("--unified=0")) return patch;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
@@ -176,6 +180,7 @@ function execute(bin, args, opts) {
             viewerDidAuthor: true,
             author: { login: "bot" },
             originalCommit: { oid: pr.head.sha },
+            originalLine: c.line,
           },
         ],
       },
@@ -326,8 +331,13 @@ assert.equal((await review()).p0, 0, "A retargeted PR no longer introduces the p
 pr.head.sha = "d".repeat(40);
 summary = "R1|OPEN\nR2|OPEN";
 assert.equal((await review()).p0, 0, "A retarget also excludes previous commits already in the base.");
-pr.head.sha = head;
 pr.base.sha = base;
+assert.equal(
+  (await review()).p0,
+  0,
+  "A cherry-pick can put the original line in the base without its commit.",
+);
+pr.head.sha = head;
 patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 threads[1].isResolved = true;
 threads[1].resolvedBy = { login: "human" };
@@ -388,9 +398,12 @@ assert.equal(
 );
 assert.equal(threads[0].isResolved, false);
 assert.equal(threads[1].isResolved, true);
-// Start again from the bot resolution, this time with a moved defect.
 threads[0].isResolved = true;
 pr.head.sha = "d".repeat(40);
+mode = "revert";
+assert.equal((await review()).p0, 1, "Reverting the fix can restore the same tree under a new commit.");
+// Start again from the bot resolution, this time with a moved defect.
+threads[0].isResolved = true;
 mode = "moved";
 findings = [{ ...issues[1], file: "new.go", severity: "high" }];
 summary = "C1|SAME|R1";
