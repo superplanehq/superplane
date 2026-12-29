@@ -77,6 +77,8 @@ function execute(bin, args, opts) {
     if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
       return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
     if (mode === "helper" && args.at(-1) === "service.go") return "";
+    if (mode === "edited-helper" && args.at(-4) === "9".repeat(40) && args.at(-1) === "new.go")
+      return "@@ -2 +2 @@\n-second\n+  second";
     if (mode === "helper-in-base" && args.at(-1) === "new.go") return "";
     if (args.includes("--quiet") && args.includes("diff")) {
       if (mode === "revert") return "";
@@ -451,7 +453,7 @@ findings = [issues[1]];
 summary = "C1|KEEP|Critical|Fails for a || b.\nR1|RETURNED|L2|Restored.";
 assert.equal((await review()).p0, 1, "A revert makes the existing discussion active again.");
 assert.equal(reviews.length, 1);
-assert.equal(threads[0].comments.nodes[0].body, original);
+assert.equal(threads[0].comments.nodes[0].body.replace(/\n<!-- superplane-reviewer:v1 anchor=.* -->/, ""), original);
 pr.head.sha = "c".repeat(40);
 findings = [];
 summary = "R1|FIXED|L1|Restores the guard.";
@@ -501,6 +503,9 @@ assert.equal(threads[0].isResolved, true);
 mode = "retry";
 assert.equal((await review()).p0, 1, "Recheck a previous fix even when the scan misses the regression.");
 assert.equal(threads[0].isResolved, false);
+mode = "moved";
+summary = "R1|OPEN";
+assert.equal((await review()).p0, 0, "The base includes the replacement at the original location.");
 // The regression can come from deleting a guard without adding a new line.
 threads[0].isResolved = true;
 mode = undefined;
@@ -558,6 +563,9 @@ summary = "R1|OPEN";
 assert.equal((await review()).p1, 1, "The last confirmed priority survives a missed scan.");
 assert.match(threads[0].comments.nodes[0].body, /P1\.svg" alt="P1"/);
 
+mode = "edited-helper";
+pr.head.sha = "6".repeat(40);
+assert.equal((await review()).p1, 1, "Reformatting the moved line leaves the verified defect open.");
 mode = "helper-in-base";
 pr.base.sha = "5".repeat(40);
 assert.equal((await review()).p1, 0, "The base now includes the moved defect even though its old line still differs.");

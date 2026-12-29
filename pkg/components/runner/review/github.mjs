@@ -247,20 +247,24 @@ function withPriority(item, priority) {
     );
 }
 
-// Track the exact source line through insertions and deletions. An
-// identical guard elsewhere in the file must not replace a removed one.
-function mappedLine(from, to, file, line) {
-  if (from === to) return line;
+// A verified open defect can survive edits to its added lines. A deleted
+// guard must still match the exact base line, even after a rebase.
+function mappedRange(from, to, file, line, change) {
+  if (from === to) return [line, line + 1];
   ensureCommit(from);
   let offset = 0;
-  for (const hunk of patch(from, to, file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+  for (const hunk of patch(from, to, file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
     const start = Number(hunk[1]);
     const removed = Number(hunk[2] ?? 1);
     if (start > line || (start === line && !removed)) break;
-    if (line < start + removed) return null;
-    offset += Number(hunk[3] ?? 1) - removed;
+    const added = Number(hunk[4] ?? 1);
+    if (line < start + removed) {
+      const replacement = Number(hunk[3]);
+      return change === "added" ? [replacement, replacement + added] : [0, 0];
+    }
+    offset += added - removed;
   }
-  return line + offset;
+  return [line + offset, line + offset + 1];
 }
 
 const anchor = /\n<!-- superplane-reviewer:v1 anchor=(added|removed):([a-f0-9]{40}):(\d+):([a-f0-9]+) -->/;
@@ -270,9 +274,9 @@ export function anchorStillApplies(revision, item) {
   const [, change, commit, original, path] = match;
   const file = Buffer.from(path, "hex").toString();
   const side = change === "removed" ? revision.base : revision.head;
-  const line = mappedLine(commit, side, file, Number(original));
-  return line !== null && changes(revision.base, revision.head, file).some(
-    (c) => c.change === change && c.line === line,
+  const [start, end] = mappedRange(commit, side, file, Number(original), change);
+  return start < end && changes(revision.base, revision.head, file).some(
+    (c) => c.change === change && c.line >= start && c.line < end,
   );
 }
 
@@ -303,7 +307,7 @@ export function updateThread(revision, item, fixed, active = {}) {
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
   if (!fixed && (item.fixed || active.change)) body = body.replace(anchor, "");
-  if (active.change && (active.change === "removed" || active.file !== item.file || active.line !== item.line)) {
+  if (active.change) {
     const commit = active.change === "removed" ? revision.base : revision.head;
     const file = Buffer.from(active.file).toString("hex");
     const marker = `<!-- superplane-reviewer:v1 anchor=${active.change}:${commit}:${active.line}:${file} -->`;
