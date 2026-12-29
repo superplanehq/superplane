@@ -23,7 +23,7 @@ type logsCommand struct{ workspace string }
 func newLogsCommand(options core.BindOptions) *cobra.Command {
 	command := &logsCommand{}
 	cmd := &cobra.Command{Use: "logs RUN_ID", Short: "Read runner logs for a workspace run", Args: cobra.ExactArgs(1)}
-	cmd.Flags().StringVar(&command.workspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	core.BindWorkspaceFlag(cmd, &command.workspace)
 	core.Bind(cmd, command, options)
 	return cmd
 }
