@@ -133,15 +133,20 @@ export function useUpdateFactoryCustomAutomation(organizationId: string, factory
   });
 }
 
+type AutomationStart = { automationId: string } & (
+  | { workOrderId: string; reviewRunId?: never }
+  | { reviewRunId: string; workOrderId?: never }
+);
+
 export function useRunFactoryCustomAutomation(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ automationId, workOrderId }: { automationId: string; workOrderId: string }) => {
+    mutationFn: async ({ automationId, workOrderId, reviewRunId }: AutomationStart) => {
       const response = await factoriesRunFactoryCustomAutomation(
         withOrganizationHeader({
           organizationId,
           path: { factoryId, automationId },
-          body: workOrderId ? { workOrderId } : {},
+          body: reviewRunId ? { reviewRunId } : workOrderId ? { workOrderId } : {},
         }),
       );
       if (!response.data?.runId && !response.data?.queueItemId) {
@@ -151,9 +156,11 @@ export function useRunFactoryCustomAutomation(organizationId: string, factoryId:
     },
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: ["canvases", "runs"] });
-      void queryClient.invalidateQueries({
-        queryKey: factoryQueryKeys.workOrderDetail(organizationId, factoryId, variables.workOrderId),
-      });
+      if (variables.workOrderId) {
+        void queryClient.invalidateQueries({
+          queryKey: factoryQueryKeys.workOrderDetail(organizationId, factoryId, variables.workOrderId),
+        });
+      }
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.workOrders(organizationId, factoryId) });
       void queryClient.invalidateQueries({
         queryKey: factoryQueryKeys.workOrdersPagePrefix(organizationId, factoryId),

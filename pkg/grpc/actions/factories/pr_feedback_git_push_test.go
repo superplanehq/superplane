@@ -15,17 +15,53 @@ import (
 )
 
 func TestGitHubFeedbackPushAndResult(t *testing.T) {
+	request := map[string]any{"body": "@team fix this", "user": map[string]any{"login": "alex", "type": "User"}}
+	issue := map[string]any{"comment": request}
+	thread := map[string]any{"comment": map[string]any{
+		"body": "@team can you fix it?", "user": request["user"], "in_reply_to_id": 32, "id": 42, "path": "main.go",
+	}}
+	inline := map[string]any{"id": 24, "body": "@TEAM fix", "user": request["user"], "html_url": "https://github.com/acme/app/pull/7#discussion_r24"}
+	review := map[string]any{
+		"review":         map[string]any{"body": "", "user": request["user"], "html_url": "https://github.com/acme/app/pull/7#pullrequestreview-7"},
+		"review_comment": inline,
+		"review_comments": []any{
+			map[string]any{"id": 99, "body": "nit"},
+			inline,
+		},
+	}
 	cases := []struct {
-		name      string
-		build     func(prFeedbackBuildRequest) *yaml.Canvas
-		mention   bool
-		noChanges bool
-		reject    bool
+		name                                     string
+		build                                    func(prFeedbackBuildRequest) *yaml.Canvas
+		mention, noChanges, reject, replyFailure bool
+		event                                    map[string]any
+		reply, destination, configuredMention    string
 	}{
-		{name: "discussion", build: buildDiscussionPRFeedbackCanvas},
-		{name: "explicit review mention bypasses automatic budget", build: buildDiscussionPRFeedbackCanvas, mention: true},
-		{name: "discussion without changes", build: buildDiscussionPRFeedbackCanvas, noChanges: true},
-		{name: "discussion with rejected push", build: buildDiscussionPRFeedbackCanvas, reject: true},
+		{name: "discussion", event: issue, reply: "Fixed the timeout.", destination: "issues/7/comments"},
+		{name: "reply failed after push", event: issue, reply: "Fixed.", destination: "issues/7/comments", replyFailure: true},
+		{name: "answer failed", event: issue, reply: "No change.", destination: "issues/7/comments", replyFailure: true, noChanges: true},
+		{name: "thread reply", event: thread, reply: "Which timeout should apply?", destination: "pulls/7/comments/32/replies", noChanges: true},
+		{name: "team mention", configuredMention: "@acme/reviewers", event: map[string]any{"comment": map[string]any{
+			"body": "@Acme/Reviewers can you check?", "user": request["user"], "path": "main.go", "id": 24,
+		}}, reply: "Checked.", destination: "pulls/7/comments/24/replies"},
+		{name: "team is not the configured user", event: map[string]any{"comment": map[string]any{
+			"body": "@team/reviewers fix", "user": request["user"],
+		}}, reply: "No change."},
+		{name: "different mention", event: map[string]any{"comment": map[string]any{
+			"body": "@team-other", "user": request["user"],
+		}}, reply: "No change."},
+		{name: "bot", event: map[string]any{"comment": map[string]any{
+			"body": "@team fix", "user": map[string]any{"login": "robot", "type": "Bot"},
+		}}, reply: "No change."},
+		{name: "review", event: map[string]any{"review": request}, reply: "Fixed.", destination: "issues/7/comments"},
+		{name: "review body takes precedence", event: map[string]any{"review": request, "review_comments": review["review_comments"]}, reply: "Fixed.", destination: "issues/7/comments"},
+		{name: "inline review mention", event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
+		{name: "summary", event: issue, reply: "### Review findings\nMore findings."},
+		{name: "secret in reply", event: issue, reply: "Token: fixture-secret-key"},
+		{name: "another user", event: issue, reply: "Ask @someone."},
+		{name: "long reply", event: issue, reply: strings.Repeat("x", 281)},
+		{name: "explicit review mention bypasses automatic budget", mention: true, event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
+		{name: "discussion without changes", noChanges: true},
+		{name: "discussion with rejected push", reject: true, event: issue, reply: "Fixed."},
 		{name: "checks", build: buildChecksPRFeedbackCanvas},
 	}
 	for _, testCase := range cases {
@@ -36,7 +72,15 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
 			base := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 			publishCheck := testCase.name != "checks"
-			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app", PublishCheck: publishCheck, FixSuperPlaneReviews: testCase.mention})
+			build := testCase.build
+			if build == nil {
+				build = buildDiscussionPRFeedbackCanvas
+			}
+			mention := testCase.configuredMention
+			if mention == "" {
+				mention = "@team"
+			}
+			canvas := build(prFeedbackBuildRequest{Repository: "acme/app", Mention: mention, PublishCheck: publishCheck, FixSuperPlaneReviews: testCase.mention})
 			runnerID := prFeedbackRunnerNodeID
 			if testCase.mention {
 				runnerID = prFeedbackReviewRunnerNodeID
@@ -48,14 +92,28 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			require.NoError(t, os.Mkdir(bin, 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '{}'\n"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "jq"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$REMOTE_HEAD_FIXTURE\"\n"), 0o755))
+			sent := filepath.Join(taskDir, "sent")
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/bash
+printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
+[[ -z "${FAIL_REPLY:-}" ]]
+`), 0755))
+			for _, file := range []agentrunner.TaskFile{agentrunner.ActivityStreamTaskFile(), agentrunner.RunnerCredentialFile()} {
+				require.NoError(t, os.WriteFile(filepath.Join(taskDir, file.Path), []byte(file.Content), 0600))
+			}
+			if testCase.reply != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "feedback-reply.txt"), []byte(testCase.reply), 0600))
+			}
 			resultFile := filepath.Join(taskDir, "result.json")
 			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "llm_usage.js"), nil, 0o644))
 			env := []string{
 				"PATH=" + bin + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"REPO=acme/app", "PR_NUMBER=7", "GITHUB_TOKEN=test", "PR_REVISION=" + base,
-				"REMOTE_HEAD_FIXTURE=" + base,
+				"REMOTE_HEAD_FIXTURE=" + base, "TEST_API_KEY=fixture-secret-key",
 				"SUPERPLANE_RESULT_FILE=" + resultFile,
 				"SUPERPLANE_TASK_DIR=" + taskDir,
+			}
+			if testCase.replyFailure {
+				env = append(env, "FAIL_REPLY=1")
 			}
 			setup := exec.Command("bash", "-c", runnerStepCommand(t, runner, "Set Up DCO Signing"))
 			setup.Dir, setup.Env = work, env
@@ -74,10 +132,51 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 			}
 
-			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "push.sh"), []byte(runnerStepCommand(t, runner, "Commit and Push")), 0o644))
+			if testCase.name == "review body takes precedence" {
+				// Simulate a settings edit on an installation from before targeted replies.
+				factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL")["name"] = "OLD_URL"
+				for _, value := range runner.Configuration["steps"].([]any) {
+					step := value.(map[string]any)
+					if step["name"] == "Commit and Push" {
+						step["command"] = "exit 1"
+					}
+				}
+				refreshDiscussionRunnerPrompt(runner.Configuration, prFeedbackBuildRequest{Mention: "@team", PublishCheck: true})
+				require.NotNil(t, factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL"))
+			}
+			command := runnerStepCommand(t, runner, "Commit and Push")
+			if testCase.event != nil {
+				scope := map[string]any{"root": func() any { return map[string]any{"data": testCase.event} }}
+				if testCase.event["review_comment"] != nil {
+					url := factoryEnvironmentEntry(runner.Configuration, "FEEDBACK_URL")["value"].(string)
+					target, err := expr.Eval(templateExpressionSource(t, url), scope)
+					require.NoError(t, err)
+					require.Equal(t, inline["html_url"], target)
+				}
+				payload, err := expr.Eval(templateExpressionSource(t, prFeedbackReplySource), scope)
+				require.NoError(t, err)
+				command = strings.ReplaceAll(command, prFeedbackReplySource, payload.(string))
+				mention := factoryEnvironmentEntry(runner.Configuration, "REVIEW_MENTION")["value"].(string)
+				env = append(env, "REVIEW_MENTION="+mention)
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "push.sh"), []byte(command), 0o644))
 			push := exec.Command("bash", "-c", agentrunner.WrapAgentStepCommand(`source "$SUPERPLANE_TASK_DIR/push.sh"`))
 			push.Dir, push.Env = work, env
 			output, err = push.CombinedOutput()
+			if testCase.destination == "" {
+				require.NoFileExists(t, sent)
+			} else {
+				got, readErr := os.ReadFile(sent)
+				require.NoError(t, readErr, "%s", output)
+				require.Equal(t, "api repos/acme/app/"+testCase.destination+" -f body=@alex "+testCase.reply+"\n", string(got))
+			}
+			if testCase.replyFailure {
+				require.Contains(t, string(output), "Could not post the reply")
+				if testCase.noChanges {
+					require.Error(t, err)
+					return
+				}
+			}
 			if testCase.reject {
 				require.Error(t, err, "%s", output)
 				require.Contains(t, string(output), "pre-receive hook declined")
@@ -274,8 +373,10 @@ esac
 	require.NotContains(t, string(input), "review root other")
 	require.NotContains(t, string(input), "review root resolved")
 	require.NotContains(t, string(input), "review root outdated")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "review-completion.md"), []byte("Fixed one finding. The other needs review."), 0o644))
 	if scenario == "partial" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feedback-reply.txt"), []byte("Unrequested"), 0600))
+		// Legacy output left by the model must never become a PR comment.
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "review-completion.md"), []byte("### Review findings"), 0o644))
 		require.Contains(t, string(input), "review root unfixed")
 		// A legacy report can claim both findings are fixed even though only line 1 changes.
 		report := `[
@@ -337,20 +438,5 @@ f.StringVar(&c.modelSource, "model-source", "", "source")`), 0o644))
 	require.NoError(t, err)
 	remoteHead := strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback"))
 	require.JSONEq(t, `{"feedbackStart":"`+head+`","feedbackHead":"`+remoteHead+`"}`, string(result))
-	published, err := os.ReadFile(filepath.Join(dir, "published"))
-	require.NoError(t, err)
-	require.Contains(t, string(published), "Fixed one finding. The other needs review.")
-	if scenario == "third" {
-		require.Equal(t, 1, strings.Count(string(published), "@my-reviewer"))
-	} else {
-		require.NotContains(t, string(published), "Automatic fix limit reached")
-	}
-	if scenario == "partial" {
-		require.Contains(t, string(published), "[roborev-0123456789abcdef01234567](https://github.com/acme/app/pull/7#fixed)")
-		require.Contains(t, string(published), "[roborev-abcdef0123456789abcdef02](https://github.com/acme/app/pull/7#unfixed)")
-		require.Contains(t, string(published), "[roborev-bbbbbbbbbbbbbbbbbbbbbbbb](https://github.com/acme/app/pull/7#earlier)")
-		for _, excluded := range []string{"#resolved", "#human", "#other"} {
-			require.NotContains(t, string(published), excluded)
-		}
-	}
+	require.NoFileExists(t, filepath.Join(dir, "published"), "automatic fixes must not post summaries or limit notices")
 }

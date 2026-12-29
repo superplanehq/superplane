@@ -492,6 +492,10 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 		node.Ref.Component.Name = "runnerClaudeCode"
 		node.Configuration["model"] = model
 		node.Configuration["credentials"] = connections[node.ID]
+		// Keep the installed runner consistent with the simulated editor change.
+		require.NoError(t, db.Model(&models.CanvasNode{}).
+			Where("workflow_id = ? AND node_id = ?", canvas.ID, node.ID).
+			Update("ref", datatypes.NewJSONType(node.Ref)).Error)
 	}
 	require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
 	bundle = f.export(t)
@@ -512,6 +516,7 @@ func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing
 			node := findIntakeNode(live.Nodes, id)
 			require.NotNil(t, node)
 			require.Equal(t, credentials, node.Configuration["credentials"], id)
+			require.Equal(t, "@team", checkoutEnvironmentValue(t, *node, "REVIEW_MENTION"), id)
 			require.Equal(t, "discussion-runners", node.Configuration["machineType"], id)
 			require.Equal(t, 4, node.Concurrency.EffectiveMax(), id)
 		}

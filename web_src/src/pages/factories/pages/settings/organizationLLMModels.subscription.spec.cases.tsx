@@ -139,15 +139,18 @@ export function subscriptionModelSourceSwitchCases({ setConnection, switchSource
     vi.mocked(organizationsDescribeOrganizationWorkspaceUsage).mockResolvedValue({ data: usage } as never);
     renderPage("AGENT_HARNESS_CODEX", true, undefined, onboarding);
     const user = userEvent.setup();
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Round robin" })).toBeEnabled());
     await user.click(await screen.findByRole("button", { name: "Options for Other member" }));
-    await user.click(screen.getByRole("menuitem", { name: "Set as default task owner" }));
+    const changeOwner = screen.getByRole("menuitem", { name: "Set as default task owner" });
+    await waitFor(() => expect(changeOwner.getAttribute("aria-disabled")).toBeNull(), { timeout: 5000 });
+    await user.click(changeOwner);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Replaces every default owner, including scheduled intakes/)).toBeInTheDocument();
+    const saveOwner = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Save default owner" });
+    await waitFor(() => expect(saveOwner.disabled).toBe(false), { timeout: 5000 });
     expect(within(dialog).getByRole("combobox", { name: "Default task owner (required)" })).toHaveTextContent(
       "Other member",
     );
-    await user.click(within(dialog).getByRole("button", { name: "Save default owner" }));
+    await user.click(saveOwner);
     expect(switchSource).toHaveBeenCalledWith({ source: "subscription", defaultOwnerId: "other", apiKey: undefined });
   });
 
