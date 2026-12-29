@@ -89,8 +89,8 @@ async function classify(revision, prompt, keys) {
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   const active = new Map();
-  function confirm(id, { file, line, priority }) {
-    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority });
+  function confirm(id, { file, line, priority, change }) {
+    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority, change });
   }
   // Preserve the current severity even when the exact thread needs no second pass.
   candidates = candidates.filter((candidate) => {
@@ -104,9 +104,11 @@ export async function decide({ revision, candidates }, policy) {
   // A later push can undo a fix alongside unrelated edits. Ask about the
   // previous failure explicitly, with evidence from the current PR diff.
   const restored = new Set();
+  const sameTrees = new Map();
   const recheck = prior.filter((p) => {
     if (!p.fixed || p.verification.includes(revision.head)) return false;
-    if (!sameTree(p.head, revision.head)) return true;
+    if (!sameTrees.has(p.head)) sameTrees.set(p.head, sameTree(p.head, revision.head));
+    if (!sameTrees.get(p.head)) return true;
     restored.add(p);
     return false;
   });
@@ -146,7 +148,7 @@ export async function decide({ revision, candidates }, policy) {
     open.length &&
       "For each verify key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
     recheck.length &&
-      "For each requested fixed key use KEY|CLEAR unless this PR reintroduces the original failure. For a proven regression use KEY|RETURNED|L-key|reason citing an added line with parent " +
+      "For each requested fixed key use KEY|CLEAR unless this PR reintroduces the original failure. For a proven regression use KEY|RETURNED|L-key|reason citing an addition or removal with parent " +
         revision.base +
         ".",
     JSON.stringify({ candidates, history, refs }),
@@ -202,7 +204,7 @@ export async function decide({ revision, candidates }, policy) {
   for (const item of recheck) {
     const { action, fields } = decisions.get(item.key);
     if (action === "CLEAR") continue;
-    const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base && r.change === "added");
+    const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base);
     if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
     if (!active.has(item.id)) confirm(item.id, { ...ref, priority: item.priority });
   }
@@ -265,11 +267,16 @@ export function publish(revision, plan) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
     if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
     // The defect can move while the original discussion stays in place.
-    const { file, line, priority } = plan.active[item.id] ?? item;
+    const { file, line, priority, change } = plan.active[item.id] ?? item;
     if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
     // A move can leave an open thread without a current anchor. A missing
     // line alone is not evidence of a fix on a later commit.
-    if (!changed.get(file).has(line) && (item.head === revision.head || includedInBase(item, revision.base)))
+    // A verified removal has a base line and no corresponding head line.
+    if (
+      change !== "removed" &&
+      !changed.get(file).has(line) &&
+      (item.head === revision.head || includedInBase(item, revision.base))
+    )
       continue;
     counted.add(item.id);
     totals[priority.toLowerCase()]++;

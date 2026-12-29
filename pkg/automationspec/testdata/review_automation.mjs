@@ -473,6 +473,15 @@ assert.equal(threads[0].isResolved, true);
 mode = "retry";
 assert.equal((await review()).p0, 1, "Recheck a previous fix even when the scan misses the regression.");
 assert.equal(threads[0].isResolved, false);
+// The regression can come from deleting a guard without adding a new line.
+threads[0].isResolved = true;
+mode = undefined;
+const beforeDeletion = patch;
+patch = "@@ -1 +0,0 @@\n-if (!ready) return";
+summary = "R1|RETURNED|L1|The caller no longer checks readiness.";
+assert.equal((await review()).p0, 1);
+assert.equal(threads[0].isResolved, false);
+patch = beforeDeletion;
 // Start again from the bot resolution, this time with a moved defect.
 threads[0].isResolved = true;
 mode = "moved";
