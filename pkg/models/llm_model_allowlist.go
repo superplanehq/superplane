@@ -236,6 +236,18 @@ func FindFactoryLLMModelAllowlist(tx *gorm.DB, factoryID uuid.UUID, provider, fu
 	return &row, nil
 }
 
+func ListFactoryBYOKModelAllowlists(tx *gorm.DB, factoryID uuid.UUID) (map[string]*FactoryLLMModelAllowlist, error) {
+	var rows []FactoryLLMModelAllowlist
+	if err := tx.Where("factory_id = ? AND funding_source = ?", factoryID, UsageFundingSourceBYOK).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	policies := make(map[string]*FactoryLLMModelAllowlist, len(rows))
+	for i := range rows {
+		policies[rows[i].Provider] = &rows[i]
+	}
+	return policies, nil
+}
+
 func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, provider, fundingSource string, models datatypes.JSONSlice[string], inheritance ...*bool) (*FactoryLLMModelAllowlist, error) {
 	if _, err := FindFactory(tx, orgID, factoryID); err != nil {
 		return nil, err
@@ -415,8 +427,41 @@ func ListReadyBYOKIntegrations(tx *gorm.DB, orgID uuid.UUID, provider string) ([
 	if err != nil {
 		return nil, err
 	}
+	return listReadyBYOKIntegrations(tx, orgID, []string{appName})
+}
+
+// ListReadyBYOKIntegrationsByProvider loads the requested providers' ready
+// connections in one query and keeps the connection order for each provider.
+func ListReadyBYOKIntegrationsByProvider(tx *gorm.DB, orgID uuid.UUID, providers []string) (map[string][]Integration, error) {
+	if len(providers) == 0 {
+		return nil, nil
+	}
+	appNames := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		appName, err := BYOKIntegrationAppName(provider)
+		if err != nil {
+			return nil, err
+		}
+		appNames = append(appNames, appName)
+	}
+	integrations, err := listReadyBYOKIntegrations(tx, orgID, appNames)
+	if err != nil {
+		return nil, err
+	}
+	byApp := make(map[string][]Integration, len(appNames))
+	for _, integration := range integrations {
+		byApp[integration.AppName] = append(byApp[integration.AppName], integration)
+	}
+	byProvider := make(map[string][]Integration, len(providers))
+	for i, provider := range providers {
+		byProvider[provider] = byApp[appNames[i]]
+	}
+	return byProvider, nil
+}
+
+func listReadyBYOKIntegrations(tx *gorm.DB, orgID uuid.UUID, appNames []string) ([]Integration, error) {
 	var integrations []Integration
-	err = tx.Where("organization_id = ? AND app_name = ? AND state = ?", orgID, appName, IntegrationStateReady).
+	err := tx.Where("organization_id = ? AND app_name IN ? AND state = ?", orgID, appNames, IntegrationStateReady).
 		Order("created_at ASC, id ASC").
 		Find(&integrations).Error
 	return integrations, err
