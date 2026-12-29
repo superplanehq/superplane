@@ -453,11 +453,9 @@ func (s *workspaceModelSource) loadCatalog(ctx context.Context, db *gorm.DB, dep
 		defer cancel()
 	}
 	ids, err := organizations.ListConnectedBYOKAgentModelIDs(check, db, deps.Registry, s.key)
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(check.Err(), context.DeadlineExceeded) {
-		s.catalogUnverified = true
-	}
 	var providerErr *core.ProviderAPIError
-	if errors.As(err, &providerErr) && (providerErr.IsRateLimited() || providerErr.IsUnavailable() || providerErr.IsTransport()) {
+	authRejected := errors.As(err, &providerErr) && providerErr.IsAuth()
+	if errors.Is(check.Err(), context.DeadlineExceeded) || (err != nil && !authRejected) {
 		s.catalogUnverified = true
 	}
 	if ctx.Err() != nil {

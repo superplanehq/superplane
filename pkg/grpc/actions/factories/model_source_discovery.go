@@ -58,6 +58,7 @@ func ListModelSources(ctx context.Context, deps IntakeDependencies, organization
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load the organization member.")
 	}
+	ctx = deps.AuthService.WithOrganizationPermissionSnapshot(ctx, caller.user.ID.String(), caller.organization.ID.String())
 	view, err := caller.discoverModelSources(ctx, db, deps, cursorStatus, personalStatusHidden, supportSession)
 	return view, factoryErrorToStatus(err, "Could not load model sources.")
 }
