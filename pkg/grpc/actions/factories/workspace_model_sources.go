@@ -39,6 +39,7 @@ type workspaceModelSources struct {
 	subscriptions            workspaceSubscriptionConnections
 	byokAllowed              bool
 	customBYOKAllowed        bool
+	providerAccessUnknown    bool
 	policyExcludedProviders  map[string]bool
 	timedOutProviderCatalogs map[string]bool
 }
@@ -77,6 +78,7 @@ type workspaceModelOptions struct {
 	skipSubscriptions              bool
 	includeSubscriptionConnections bool
 	skipProviderKeys               bool
+	allowUnknownProviderAccess     bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -97,7 +99,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		}
 	}
 	if err := sources.loadProviderAccess(tx, c.organization.ID); err != nil {
-		return nil, err
+		if !options.allowUnknownProviderAccess {
+			return nil, err
+		}
+		sources.providerAccessUnknown = true
 	}
 	if options.skipEligibility {
 		return sources, nil
@@ -118,7 +123,7 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
-	if sources.byokAllowed && !options.skipProviderKeys {
+	if sources.byokAllowed && !options.skipProviderKeys && !sources.providerAccessUnknown {
 		if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
 			return nil, err
 		}
@@ -296,6 +301,7 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		return err
 	}
 	connected := candidates[:0]
+	var installationIDs []uuid.UUID
 	for _, candidate := range candidates {
 		candidate.keys = keys[candidate.source.id]
 		if len(candidate.keys) == 0 {
@@ -305,12 +311,22 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 			continue
 		}
 		connected = append(connected, candidate)
+		for _, key := range candidate.keys {
+			installationIDs = append(installationIDs, key.ID)
+		}
+	}
+	if len(connected) == 0 {
+		return nil
+	}
+	readDB, err := models.WithIntegrationSecretSnapshot(tx, org, installationIDs)
+	if err != nil {
+		return err
 	}
 	// Independent providers share the request budget. No provider runs under
 	// the creation transaction, which receives the checked catalog instead.
 	group, check := errgroup.WithContext(ctx)
 	for i := range connected {
-		group.Go(func() error { return connected[i].checkConnections(check, tx, deps) })
+		group.Go(func() error { return connected[i].checkConnections(check, readDB, deps) })
 	}
 	if err := group.Wait(); err != nil {
 		return err

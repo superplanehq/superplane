@@ -75,6 +75,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		skipSubscriptions:              personalStatusHidden,
 		includeSubscriptionConnections: true,
 		skipProviderKeys:               !canReadIntegrations,
+		allowUnknownProviderAccess:     true,
 	})
 	if err != nil {
 		return nil, err
@@ -104,6 +105,9 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		// A hidden connection could change the default when no hosted default is configured.
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = "Your credential permissions do not cover all workspace model sources."
+	case !hasHostedDefault && setup.providerAccessUnknown:
+		defaultSource = ""
+		view.DefaultSourceUnavailableReason = "SuperPlane could not verify provider access. Try again later."
 	}
 	add := func(id, name, connection, reason string) {
 		state := creationIneligible
@@ -152,9 +156,14 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		if canReadIntegrations {
 			connection = providerKeys.statuses[source.id]
 		}
-		if !allowed || !canReadIntegrations {
+		if setup.providerAccessUnknown || !allowed || !canReadIntegrations {
 			state, reason := creationIneligible, providerDisabledReason
-			if allowed {
+			if setup.providerAccessUnknown && canReadIntegrations {
+				state, reason = sourceUnknown, "SuperPlane could not verify provider access. Try again later."
+				if access.state != "" {
+					state, reason = access.state, access.reason
+				}
+			} else if allowed || setup.providerAccessUnknown {
 				state, reason = sourceUnknown, "You need permission to read integrations to check the provider connection."
 				if access.state == creationIneligible {
 					state, reason = access.state, access.reason
@@ -208,7 +217,7 @@ func (c *workspaceSetupCaller) discoveryCreationAccess(ctx context.Context, db *
 	if ctx.Err() != nil {
 		return discoveryCreationAccess{}, ctx.Err()
 	}
-	log.WithError(err).Warnf("Could not verify billing for model source discovery in organization %s", c.organization.ID)
+	log.WithField("grpc_code", grpcerrors.Code(err)).Warnf("Could not verify billing for model source discovery in organization %s", c.organization.ID)
 	return discoveryCreationAccess{sourceUnknown, "SuperPlane could not verify billing. Try again later."}, nil
 }
 
