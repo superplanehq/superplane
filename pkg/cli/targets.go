@@ -207,13 +207,13 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	if environmentHostOverridden || (environmentWorkspaceHost != "" && !compatibleHosts(environmentWorkspaceHost, credential.URL)) {
 		envOrganization = ""
 	}
-	defaultOrganizationID := credential.OrganizationID
+	workspaceCredential := credential
 	if environment.ref != "" && firstTarget(environment.org, envOrganization) == "" && credentialID != "" {
 		defaultCredential, _, err := credentialForTarget(credential.URL, "")
 		if err != nil {
 			return commandTarget{}, err
 		}
-		defaultOrganizationID = defaultCredential.OrganizationID
+		workspaceCredential = defaultCredential
 	}
 	orgRef := firstTarget(explicit.org, org, environment.org, envOrganization)
 	if !installation && orgRef != "" && !envCredential && credentialID == "" {
@@ -252,12 +252,20 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		}
 	}
 	workspaceOrg := firstTarget(environment.org, envOrganization)
-	if environment.ref != "" && workspaceOrg == "" && (org != "" || credentialID != "") &&
-		defaultOrganizationID != "" && !strings.EqualFold(defaultOrganizationID, result.selected.OrganizationID) {
-		if org != "" {
-			return commandTarget{}, errors.New("--org conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+	if environment.ref != "" && workspaceOrg == "" && (org != "" || credentialID != "") {
+		defaultOrganizationID := workspaceCredential.OrganizationID
+		if defaultOrganizationID == "" && workspaceCredential.credentialType() == apiTokenCredential &&
+			workspaceCredential.URL == result.selected.URL && workspaceCredential.APIToken == result.selected.APIToken &&
+			workspaceCredential.CredentialID == result.selected.CredentialID {
+			// Resolving the organization also proved the default token's scope.
+			defaultOrganizationID = result.selected.OrganizationID
 		}
-		return commandTarget{}, errors.New("--credential-id conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+		if defaultOrganizationID == "" || !strings.EqualFold(defaultOrganizationID, result.selected.OrganizationID) {
+			if org != "" {
+				return commandTarget{}, errors.New("--org conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+			}
+			return commandTarget{}, errors.New("--credential-id conflicts with SUPERPLANE_WORKSPACE; pass --workspace for the selected organization")
+		}
 	}
 	if environment.ref != "" && org != "" && workspaceOrg != "" && !strings.EqualFold(org, workspaceOrg) {
 		envOrg, err := resolveOrganization(ctx.Context, result.selected, workspaceOrg)

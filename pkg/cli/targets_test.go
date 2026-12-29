@@ -991,6 +991,41 @@ func TestTaskCloseRejectsEnvironmentWorkspaceInDifferentOrganization(t *testing.
 	require.Equal(t, before, closes.Load())
 }
 
+func TestUnqualifiedWorkspaceDefaultDoesNotCrossTokens(t *testing.T) {
+	setupOrganizationCLI(t)
+	defaultOrg, otherOrg := uuid.NewString(), uuid.NewString()
+	var closes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/me":
+			require.Equal(t, "Bearer default-token", r.Header.Get("Authorization"))
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q}}`, defaultOrg)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/factories/DEMO/orders/42/close":
+			closes.Add(1)
+			_, _ = fmt.Fprint(w, `{"order":{"key":"DEMO-42"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	_, err := UpsertContext(ConfigContext{URL: server.URL, APIToken: "other-token", OrganizationID: otherOrg})
+	require.NoError(t, err)
+	_, err = UpsertContext(ConfigContext{URL: server.URL, APIToken: "default-token", Organization: "legacy"})
+	require.NoError(t, err)
+	t.Setenv(envWorkspace, "DEMO")
+	args := []string{"tasks", "close", "--task", "42", "--org"}
+	_, err = executeOrganizationCLI(t, append(args, otherOrg)...)
+	require.ErrorContains(t, err, "--org conflicts with SUPERPLANE_WORKSPACE")
+	require.Zero(t, closes.Load())
+
+	output, err := executeOrganizationCLI(t, append(args, defaultOrg)...)
+	require.NoError(t, err)
+	require.Contains(t, output, "DEMO-42")
+	require.EqualValues(t, 1, closes.Load())
+}
+
 func TestWorkspaceEnvironmentURLSelectsInstallationWithBareHostname(t *testing.T) {
 	setupOrganizationCLI(t)
 	t.Chdir(t.TempDir())
