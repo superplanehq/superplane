@@ -36,10 +36,13 @@ function requireActiveReview(revision) {
   const pages = JSON.parse(execFileSync("gh", ["api", endpoint, "--paginate", "--slurp"], options));
   const active = pages.some((page) =>
     page.check_runs.some((check) => {
+      // GitHub can retain the previous conclusion when a retry updates a
+      // completed check. The pending title and run URL change together.
+      const retry = check.status === "completed" && check.output?.title === "SuperPlane is reviewing this commit.";
       if (
         check.head_sha !== revision.head ||
         check.name !== name ||
-        check.status !== "in_progress" ||
+        (check.status !== "in_progress" && !retry) ||
         !check.details_url
       )
         return false;

@@ -192,6 +192,11 @@ function execute(bin, args, opts) {
       name: "SuperPlane / Code review",
       details_url: "https://example.com/automations/app/runs/" + id,
     };
+    if (mode === "retry" || mode === "finished") {
+      check.status = "completed";
+      check.conclusion = "failure";
+      check.output = { title: mode === "retry" ? "SuperPlane is reviewing this commit." : "Code review incomplete." };
+    }
     return JSON.stringify([{ check_runs: [check] }]);
   }
   if (args.includes("graphql")) {
@@ -462,7 +467,10 @@ summary = "R1|RETURNED|L2|The old failure is reachable again.";
 mode = "superseded";
 await assert.rejects(review(), /no active check/);
 assert.equal(threads[0].isResolved, true);
-mode = undefined;
+mode = "finished";
+await assert.rejects(review(), /no active check/);
+assert.equal(threads[0].isResolved, true);
+mode = "retry";
 assert.equal((await review()).p0, 1, "Recheck a previous fix even when the scan misses the regression.");
 assert.equal(threads[0].isResolved, false);
 // Start again from the bot resolution, this time with a moved defect.
