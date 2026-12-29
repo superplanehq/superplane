@@ -295,6 +295,10 @@ findings = [{ ...issues[2], severity: "critical" }];
 const upgraded = await review();
 assert.equal(upgraded.p0, 2, "A retry can change priority without opening a duplicate thread.");
 assert.equal(upgraded.p1, 0);
+findings = [issues[2]];
+assert.equal((await review()).p1, 1);
+findings = [];
+assert.equal((await review()).p1, 1, "A missed scan preserves the downgrade.");
 assert.equal(reviews.length, 1);
 // A saved thread from before badges uses a different finding ID.
 const oldRoot = threads[0].comments.nodes[0];
@@ -375,8 +379,18 @@ assert.equal(mode, undefined);
 assert.deepEqual(resolutions, ["thread-0"]);
 threads[0].resolvedBy = { login: "bot[bot]" };
 threads[0].viewerCanUnresolve = true;
-pr.head.sha = "d".repeat(40);
+pr.head.sha = head;
 patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
+assert.equal(
+  (await review()).p0,
+  1,
+  "Restoring the defective commit reopens the bot thread even when collection misses it.",
+);
+assert.equal(threads[0].isResolved, false);
+assert.equal(threads[1].isResolved, true);
+// Start again from the bot resolution, this time with a moved defect.
+threads[0].isResolved = true;
+pr.head.sha = "d".repeat(40);
 mode = "moved";
 findings = [{ ...issues[1], file: "new.go", severity: "high" }];
 summary = "C1|SAME|R1";
@@ -386,6 +400,11 @@ assert.equal(moved.p0, 0);
 assert.equal(threads[0].isResolved, false);
 assert.equal(threads[1].isResolved, true);
 assert.equal(reviews.length, 1);
+
+findings = [];
+summary = "R1|OPEN";
+assert.equal((await review()).p1, 1, "The last confirmed priority survives a missed scan.");
+assert.match(threads[0].comments.nodes[0].body, /P1\.svg" alt="P1"/);
 
 // Independent PR with an invalid review position.
 mode = undefined;
