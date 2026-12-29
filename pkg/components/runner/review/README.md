@@ -10,12 +10,12 @@ uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
 hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
 report a configuration error. A direct Codex run requires a Linux runner
 that supports the Codex sandbox. All agent routes request high reasoning.
-Each OpenCode pass has a 15-minute limit. Each Codex or Claude Code pass
-has a 10-minute limit. The automation has a 50-minute limit. A second
-pass uses the same route in a new session. If the model omits a
-decision or returns prose, the script requests the decisions once
-more within the automation time limit. An incomplete batch fails
-before publication.
+Each OpenCode pass can take up to 40 minutes. Each Codex or Claude Code
+pass can take up to 10 minutes. All passes share 45 minutes of the
+50-minute automation. This leaves five minutes for runner setup and
+publication. Verification uses the same route in a new session. If the
+model omits a decision or returns prose, the script retries once within
+the remaining time. An incomplete batch fails before publication.
 
 ## Configure the review
 

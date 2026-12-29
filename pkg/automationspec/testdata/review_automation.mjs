@@ -69,6 +69,9 @@ let mode,
   policy,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
+const slowPasses = [];
+let clock = Date.now();
+let elapsedMinutes = [];
 let publicationReads = 0;
 let publicationDiffs = 0;
 const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
@@ -126,7 +129,13 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "15m" : "10m"]);
+    assert.equal(args[0], "--kill-after=10s");
+    if (mode === "slow") {
+      slowPasses.push(args[1]);
+      clock += elapsedMinutes.shift() * 60_000;
+    } else {
+      assert.equal(args[1], route.harness === "openrouter" ? "40m" : "10m");
+    }
     const flag = (name) => args[args.indexOf(name) + 1];
     assert.equal(
       flag("--agent"),
@@ -346,10 +355,28 @@ assert.equal(publicationReads, 1, "A clean publication reads the latest threads 
 mode = "no-summary";
 findings = [];
 await assert.rejects(review(), /incomplete/);
-mode = undefined;
+route.harness = "openrouter";
+mode = "timeout";
+await assert.rejects(review(), /timed out after 40 minutes using opencode/);
+mode = "slow";
 findings = [issues[0]];
 summary = ["C1|KEEP|No problem", "C1|DROP"];
-await review();
+const now = Date.now;
+Date.now = () => clock;
+try {
+  elapsedMinutes = [39, 4, 1];
+  await review();
+  assert.deepEqual(slowPasses, ["40m", "360s", "120s"], "Verification and retry share the remaining time.");
+  slowPasses.length = 0;
+  elapsedMinutes = [39, 6];
+  summary = ["C1|KEEP|No problem", "C1|DROP"];
+  await assert.rejects(review(), /ran out of review time/);
+  assert.deepEqual(slowPasses, ["40m", "360s"], "An expired budget cannot launch an unlimited retry.");
+} finally {
+  Date.now = now;
+}
+route.harness = "codex";
+mode = undefined;
 assert.equal(reviews.length, 0);
 const beforeMalformed = invocations;
 summary = "C2|KEEP|Unknown|Invalid.";
