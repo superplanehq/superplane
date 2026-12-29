@@ -254,7 +254,7 @@ func UpdateFactoryCustomAutomation(
 		if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, live) {
 			return invalidArgument("automation is not a custom automation")
 		}
-		if findIntakeNode(live.Nodes, reviewCheckNodeID) != nil {
+		if findReviewPublisher(live.Nodes) != nil {
 			return grpcerrors.FailedPrecondition(nil, "Edit the Automation YAML to keep the GitHub code review check.")
 		}
 		if err := checkCustomStageFormGraph(tx, factory, canvas, live); err != nil {
@@ -1846,7 +1846,7 @@ func preserveCustomRunnerQueues(live *models.CanvasVersion, doc *yaml.Canvas, ke
 			continue
 		}
 		if node.Concurrency != nil && node.Concurrency.Key != "" ||
-			previous.Concurrency != nil && previous.Concurrency.Key == reviewQueueKey && findIntakeNode(live.Nodes, reviewCheckNodeID) != nil {
+			previous.Concurrency != nil && previous.Concurrency.Key == reviewQueueKey && findReviewPublisher(live.Nodes) != nil {
 			// The review queue belongs to the check. Drop it when the check is disabled.
 			continue
 		}
@@ -1864,6 +1864,17 @@ func preserveCustomRunnerQueues(live *models.CanvasVersion, doc *yaml.Canvas, ke
 	}
 }
 
+// The canvas publisher assigns a fresh ID when a removed check returns.
+// Match the GitHub check that owns this context, including restored nodes.
+func findReviewPublisher(nodes []models.Node) *models.Node {
+	for i := range nodes {
+		if nodes[i].ComponentName() == prFeedbackCheckComponent && nodes[i].Configuration["context"] == pulls.CodeReviewCheckName {
+			return &nodes[i]
+		}
+	}
+	return nil
+}
+
 func preserveCustomAutomationIdentities(version *models.CanvasVersion, doc *yaml.Canvas) error {
 	for i := range version.Nodes {
 		if version.Nodes[i].Type == models.NodeTypeTrigger {
@@ -1876,6 +1887,9 @@ func preserveCustomAutomationIdentities(version *models.CanvasVersion, doc *yaml
 	}
 	for _, baseID := range []string{customAutomationRunnerID, customAutomationPROpenedRunnerID, customAutomationPRUpdatedRunnerID} {
 		preserveCustomAutomationRunnerIdentity(version.Nodes, doc, baseID)
+	}
+	if check := findReviewPublisher(version.Nodes); check != nil {
+		renameCustomAutomationNode(doc, reviewCheckNodeID, check.ID)
 	}
 	return nil
 }
@@ -1896,25 +1910,31 @@ func preserveCustomAutomationRunnerIdentity(nodes []models.Node, doc *yaml.Canva
 		if current.ComponentName() != node.Component {
 			targetID = baseID + "-" + strings.ToLower(strings.ReplaceAll(node.Component, ".", "-"))
 		}
-		if targetID != node.ID && customAutomationDocHasNode(doc, targetID) {
-			return
-		}
-		node.ID = targetID
-		for j := range doc.Spec.Nodes {
-			check := &doc.Spec.Nodes[j]
-			if check.ID == reviewCheckNodeID && check.Configuration["followStep"] == baseID {
-				check.Configuration["followStep"] = targetID
-			}
-		}
-		for j := range doc.Spec.Edges {
-			if doc.Spec.Edges[j].TargetID == baseID {
-				doc.Spec.Edges[j].TargetID = targetID
-			}
-			if doc.Spec.Edges[j].SourceID == baseID {
-				doc.Spec.Edges[j].SourceID = targetID
-			}
-		}
+		renameCustomAutomationNode(doc, baseID, targetID)
 		return
+	}
+}
+
+func renameCustomAutomationNode(doc *yaml.Canvas, previous, current string) {
+	if previous == current || customAutomationDocHasNode(doc, current) || !customAutomationDocHasNode(doc, previous) {
+		return
+	}
+	for i := range doc.Spec.Nodes {
+		node := &doc.Spec.Nodes[i]
+		if node.ID == previous {
+			node.ID = current
+		}
+		if node.Component == prFeedbackCheckComponent && node.Configuration["followStep"] == previous {
+			node.Configuration["followStep"] = current
+		}
+	}
+	for i := range doc.Spec.Edges {
+		if doc.Spec.Edges[i].TargetID == previous {
+			doc.Spec.Edges[i].TargetID = current
+		}
+		if doc.Spec.Edges[i].SourceID == previous {
+			doc.Spec.Edges[i].SourceID = current
+		}
 	}
 }
 

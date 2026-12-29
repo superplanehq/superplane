@@ -78,7 +78,7 @@ func RunFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to run custom automation")
 	}
-	if target != uuid.Nil && findIntakeNode(version.Nodes, reviewCheckNodeID) == nil {
+	if target != uuid.Nil && findReviewPublisher(version.Nodes) == nil {
 		return nil, factoryErrorToStatus(invalidArgument("automation no longer publishes a review check"), "failed to retrigger review")
 	}
 	if !customAutomationAllowsManualStart(version) {
@@ -426,7 +426,7 @@ func startCustomAutomation(
 			return nil, err
 		}
 		key := openPullRequests[i].ID.String() + "|" + revision
-		if findIntakeNode(version.Nodes, reviewCheckNodeID) != nil {
+		if findReviewPublisher(version.Nodes) != nil {
 			if checksStartupExcludesDraft(trigger, openPullRequests[i].Provider, payload) {
 				continue
 			}
