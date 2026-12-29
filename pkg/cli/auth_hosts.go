@@ -132,12 +132,13 @@ func savedInlineTokenForOrganization(active ConfigContext, org string) (ConfigCo
 	}
 	var selected ConfigContext
 	for _, account := range GetContexts() {
+		matchesOrganization := strings.EqualFold(account.OrganizationID, org) || strings.EqualFold(account.OrganizationSlug, org)
 		if account.CredentialID != "" || account.credentialType() != apiTokenCredential ||
-			!compatibleHosts(active.URL, account.URL) || !strings.EqualFold(account.OrganizationID, org) {
+			!compatibleHosts(active.URL, account.URL) || !matchesOrganization {
 			continue
 		}
 		if selected.URL != "" && selected.APIToken != account.APIToken {
-			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization ID %q on the selected installation", org)
+			return ConfigContext{}, fmt.Errorf("multiple saved API tokens match organization %q on the selected installation", org)
 		}
 		if selected.URL == "" || ContextSelector(account) == ContextSelector(active) {
 			selected = account

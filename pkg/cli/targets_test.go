@@ -526,7 +526,7 @@ func TestAuthSwitchSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 	require.Equal(t, stage, current.OrganizationID)
 }
 
-func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
+func TestWorkspaceTargetSelectsInlineAPIKeyByOrganization(t *testing.T) {
 	setupOrganizationCLI(t)
 	stage, prod := uuid.NewString(), uuid.NewString()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -534,6 +534,8 @@ func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 		switch r.Header.Get("Authorization") {
 		case "Bearer stage-test-token":
 			switch r.URL.Path {
+			case "/api/v1/me":
+				_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"stage"}}`, stage)
 			case "/api/v1/factories":
 				_, _ = fmt.Fprintf(w, `{"factories":[{"id":%q,"key":"DEMO"}]}`, stage)
 			case "/api/v1/factories/DEMO":
@@ -544,6 +546,9 @@ func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 		case "Bearer environment-test-token":
 			assert.Equal(t, "/api/v1/me", r.URL.Path)
 			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"prod"}}`, prod)
+		case "Bearer prod-test-token":
+			assert.Equal(t, "/api/v1/me", r.URL.Path)
+			_, _ = fmt.Fprintf(w, `{"user":{"organizationId":%q,"organizationSlug":"prod"}}`, prod)
 		default:
 			t.Errorf("unexpected credential for %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -551,15 +556,15 @@ func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 	}))
 	defer server.Close()
 	for _, account := range []ConfigContext{
-		{URL: server.URL, APIToken: "stage-test-token", OrganizationID: stage},
-		{URL: server.URL, APIToken: "prod-test-token", OrganizationID: prod},
+		{URL: server.URL, APIToken: "stage-test-token", OrganizationID: stage, OrganizationSlug: "stage"},
+		{URL: server.URL, APIToken: "prod-test-token", OrganizationID: prod, OrganizationSlug: "prod"},
 	} {
 		_, err := UpsertContext(account)
 		require.NoError(t, err)
 	}
 	before, err := os.ReadFile(cfgFile)
 	require.NoError(t, err)
-	for _, args := range [][]string{{"workspace", "list", "--org", stage}, {"workspace", "describe", "-W", stage + "/DEMO"}} {
+	for _, args := range [][]string{{"workspace", "list", "--org", stage}, {"workspace", "describe", "-W", stage + "/DEMO"}, {"workspace", "list", "--org", "stage"}} {
 		output, err := executeOrganizationCLI(t, append(args, "-o", "json")...)
 		require.NoError(t, err)
 		require.Contains(t, output, stage)
@@ -584,8 +589,10 @@ func TestWorkspaceTargetSelectsInlineAPIKeyByOrganizationID(t *testing.T) {
 
 	duplicate.APIToken = "duplicate-test-token"
 	require.NoError(t, SaveContexts(append(contexts, duplicate)))
-	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", stage)
-	require.ErrorContains(t, err, "multiple saved API tokens")
+	for _, org := range []string{stage, "stage"} {
+		_, err = executeOrganizationCLI(t, "workspace", "list", "--org", org)
+		require.ErrorContains(t, err, "multiple saved API tokens")
+	}
 }
 
 func TestCommandsRejectUnusedTargetFlags(t *testing.T) {
