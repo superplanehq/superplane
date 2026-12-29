@@ -387,6 +387,7 @@ type customAutomationSettings struct {
 	Triggers                []customAutomationTrigger
 	RunsOnTask              *bool
 	EnableReviewer          bool
+	reviewInputs            map[string]string
 	PublishReviewCheck      bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
@@ -975,10 +976,18 @@ func buildCustomAutomationCanvas(
 			"timezone": strconv.FormatFloat(settings.Schedule.GetUtcOffset(), 'f', -1, 64),
 		}
 	}
-	runnerConfiguration := customAutomationRunnerConfiguration(
-		tx, factory, settings,
-		customAutomationCheckoutEnvironment(factory, settings.StartMode, githubHostForFactory(tx, factory), workspaceScope),
-	)
+	manualWithoutTask := settings.runsWithoutTask() && settings.StartMode == pb.FactoryCustomAutomation_START_MODE_MANUAL
+	taskTrigger := customAutomationListensForTask(settings.ColumnKey, settings.StartMode)
+	var environment []any
+	switch {
+	case manualWithoutTask:
+		environment = customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false)
+	case taskTrigger:
+		environment = taskColumnCheckoutEnvironment()
+	default:
+		environment = customAutomationCheckoutEnvironment(factory, settings.StartMode, githubHostForFactory(tx, factory), workspaceScope)
+	}
+	runnerConfiguration := customAutomationRunnerConfiguration(tx, factory, settings, environment)
 
 	doc := &yaml.Canvas{
 		APIVersion: yaml.APIVersion,
@@ -1006,7 +1015,7 @@ func buildCustomAutomationCanvas(
 			},
 		},
 	}
-	if settings.runsWithoutTask() && settings.StartMode == pb.FactoryCustomAutomation_START_MODE_MANUAL {
+	if manualWithoutTask {
 		trigger := &doc.Spec.Nodes[0]
 		trigger.ID = customAutomationColumnStartID
 		trigger.Name = "Manual"
@@ -1016,9 +1025,6 @@ func buildCustomAutomationCanvas(
 		doc.Spec.Edges[0].SourceID = trigger.ID
 		doc.Spec.Nodes[1].Name = "Run automation"
 		doc.Metadata.Description = "Run prompt and Bash steps with no task."
-		runnerConfiguration["environment"] = customAutomationCheckoutEnvironment(
-			factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHostForFactory(tx, factory), false,
-		)
 		if settings.ColumnKey == models.CanvasColumnKeyBacklog {
 			attachBacklogScheduleTask(doc, customAutomationRunnerID, provider, settings.Icon, runnerConfiguration)
 		}
@@ -1028,7 +1034,7 @@ func buildCustomAutomationCanvas(
 		attachBacklogScheduleTask(doc, customAutomationRunnerID, provider, settings.Icon, runnerConfiguration)
 		return doc, nil
 	}
-	if customAutomationListensForTask(settings.ColumnKey, settings.StartMode) {
+	if taskTrigger {
 		trigger := &doc.Spec.Nodes[0]
 		trigger.ID = customAutomationTaskTriggerID
 		trigger.Name = "On Task"
@@ -1041,7 +1047,6 @@ func buildCustomAutomationCanvas(
 		if settings.StartMode == pb.FactoryCustomAutomation_START_MODE_ON_LEAVE {
 			doc.Metadata.Description = "Run prompt and Bash steps when a task leaves this column."
 		}
-		runnerConfiguration["environment"] = taskColumnCheckoutEnvironment()
 	}
 	if settings.PublishReviewCheck {
 		attachCodeReviewCheck(doc, integrationID)
@@ -1544,6 +1549,17 @@ func customAutomationRunnerConfiguration(
 	settings.Agent.applyLLMProvider(configuration)
 	if settings.EnableReviewer {
 		configuration[models.EnableReviewerField] = true
+		// Bind instructions as literal data so shell metacharacters stay in the policy.
+		for _, input := range []struct{ key, name string }{
+			{"review_instructions", "REVIEW_INSTRUCTIONS"},
+			{"verification_instructions", "REVIEW_VERIFICATION_INSTRUCTIONS"},
+			{"minimum_severity", "REVIEW_MIN_SEVERITY"},
+		} {
+			if value, ok := settings.reviewInputs[input.key]; ok {
+				environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
+			}
+		}
+		configuration["environment"] = environment
 	}
 	if settings.SkipSetupCommands != nil {
 		configuration[runner.SkipSetupCommandsField] = *settings.SkipSetupCommands

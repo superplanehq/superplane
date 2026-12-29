@@ -532,6 +532,26 @@ func TestBacklogCustomAutomationLifecycle(t *testing.T) {
 	require.Error(t, err, "tasks from another factory are not eligible")
 }
 
+func TestCustomAutomationImplementReviewerKeepsInputs(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID}))
+	settings, err := parseCustomAutomationSettings(db, factory, &pb.FactoryCustomAutomation_Settings{
+		StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
+		Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
+		Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Check", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "superplane task review collect"}},
+	})
+	require.NoError(t, err)
+	settings.ColumnKey = models.CanvasColumnKeyImplement
+	settings.EnableReviewer = true
+	settings.reviewInputs = map[string]string{"minimum_severity": "P1"}
+	doc, err := buildCustomAutomationCanvas(db, factory, "Check task", settings)
+	require.NoError(t, err)
+	require.Contains(t, doc.Spec.Nodes[1].Configuration["environment"], checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P1")))
+}
+
 func TestTaskCustomAutomationCheckoutExpressions(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

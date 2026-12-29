@@ -277,7 +277,10 @@ function decode(stdout, route, work) {
 }
 
 export function minimumSeverity() {
-  return process.env.REVIEW_MIN_SEVERITY === "low" ? "low" : "medium";
+  const level = process.env.REVIEW_MIN_SEVERITY || "P2";
+  const severity = { P0: "critical", P1: "high", P2: "medium", P3: "low", low: "low" };
+  if (!Object.hasOwn(severity, level)) throw new Error("RoboRev requires a severity from P0 to P3.");
+  return severity[level];
 }
 
 export async function runReview({ base, head, deadline }, guidelines) {
@@ -285,7 +288,8 @@ export async function runReview({ base, head, deadline }, guidelines) {
   if (!route.model || !["integration", "secret", "subscription", "hosted"].includes(route.source)) {
     throw new Error("Configure a Factory model and credentials for RoboRev.");
   }
-  const work = fs.mkdtempSync(path.join(dir, "roborev-"));
+  const job = process.env.SUPERPLANE_REVIEW_JOB_DIR;
+  const work = fs.mkdtempSync(path.join(job || dir, "roborev-"));
   try {
     const checkout = path.join(work, "source");
     const { agent, model, env, afterReview } = prepare(work, checkout, route, guidelines);
@@ -326,6 +330,8 @@ export async function runReview({ base, head, deadline }, guidelines) {
       stdout = execFileSync(
         "timeout",
         [
+          // Keep timeout and its descendants in the group the Prompt cancels.
+          ...(job ? ["--foreground"] : []),
           "--kill-after=10s",
           limited ? `${remaining}s` : `${reviewMinutes}m`,
           binary,

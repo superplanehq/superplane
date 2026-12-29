@@ -19,7 +19,19 @@ func TestReviewAutomation(t *testing.T) {
 	require.Nil(t, inputErr)
 
 	dir := t.TempDir()
-	require.NoError(t, os.CopyFS(dir+"/review", os.DirFS("../components/runner/review")))
+	for _, folder := range []string{"review", "superplane_mcp"} {
+		require.NoError(t, os.CopyFS(dir+"/"+folder, os.DirFS("../components/runner/"+folder)))
+	}
+	for _, file := range []string{"task_cli.js", "runner_credentials.js"} {
+		data, err := os.ReadFile("../components/runner/" + file)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(dir+"/"+file, data, 0600))
+	}
+	require.True(t, document.PublishReviewCheck)
+	require.Zero(t, document.MaxSimultaneousRuns)
+	require.Equal(t, "P2", inputs["minimum_severity"])
+	require.NotEmpty(t, inputs["review_instructions"])
+	require.NotEmpty(t, inputs["verification_instructions"])
 	var commands []string
 	for _, step := range document.Steps {
 		require.NotEmpty(t, step.Bash)
@@ -31,6 +43,7 @@ func TestReviewAutomation(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/review_automation.mjs")
 	require.NoError(t, err)
 	cmd := exec.Command("node", "--input-type=module", "-e", string(fixture), "review", dir)
+	cmd.Env = append(os.Environ(), "REVIEW_INSTRUCTIONS="+inputs["review_instructions"], "REVIEW_VERIFICATION_INSTRUCTIONS="+inputs["verification_instructions"])
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 }
