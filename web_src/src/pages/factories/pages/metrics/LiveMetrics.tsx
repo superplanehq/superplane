@@ -1,8 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   factoriesDescribeFactoryHealth,
   factoriesDescribeFactoryMetricVelocity,
   factoriesDescribeFactorySpend,
+  factoriesSyncFactoryVelocity,
   type FactoriesDescribeFactoryHealthResponse,
   type FactoriesDescribeFactoryMetricVelocityResponse,
   type FactoriesDescribeFactorySpendResponse,
@@ -25,6 +27,8 @@ import { VelocityPanels } from "./VelocityPanels";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
+const syncPollInterval = 2_000;
+const maxSyncPolls = 60;
 type MetricsReport =
   | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
   | ({ view: "velocity" } & FactoriesDescribeFactoryMetricVelocityResponse)
@@ -57,6 +61,27 @@ function metricsFilter(
   return { key, title, options, selected };
 }
 
+function needsInitialSync(report?: MetricsReport) {
+  return report?.view === "velocity" && !!report.current?.prActivity?.githubPending;
+}
+
+function useInitialVelocitySync(organizationId: string, factoryId: string, pending: boolean) {
+  // One sync covers every date range and filter in this workspace.
+  const requested = useRef(new Set<string>());
+  const { mutate } = useMutation({
+    retry: false,
+    mutationFn: () =>
+      factoriesSyncFactoryVelocity(
+        withOrganizationHeader({ organizationId, path: { factoryId }, body: { initialOnly: true } }),
+      ),
+  });
+  useEffect(() => {
+    if (!pending || requested.current.has(factoryId)) return;
+    requested.current.add(factoryId);
+    mutate();
+  }, [pending, factoryId, mutate]);
+}
+
 function useWorkspaceMetrics() {
   const { organizationId, factoryId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
@@ -74,6 +99,10 @@ function useWorkspaceMetrics() {
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
     staleTime: 60_000,
+    refetchInterval: ({ state }) => {
+      if (state.status === "error" || state.dataUpdateCount > maxSyncPolls) return false;
+      return needsInitialSync(state.data) ? syncPollInterval : false;
+    },
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });
       if (view.id === "velocity") {
@@ -93,6 +122,7 @@ function useWorkspaceMetrics() {
       if (scope.every((part, index) => key?.[index] === part)) return previous;
     },
   });
+  useInitialVelocitySync(organizationId, factoryId, !result.isPlaceholderData && needsInitialSync(result.data));
 
   const filters = [
     ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, result.data?.labels)] : []),
@@ -104,7 +134,9 @@ function useWorkspaceMetrics() {
 }
 
 function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
-  return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
+  return Boolean(
+    period.hasTaskActivity || period.totals?.finishedRuns || ("prActivity" in period && period.prActivity),
+  );
 }
 
 function hasSpendActivity(period: FactoriesFactorySpendPeriod) {

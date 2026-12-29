@@ -54,6 +54,8 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err := plan.repository.checkBitbucketAccess(ctx, db); err != nil {
 		return nil, err
 	}
+	var factory *models.Factory
+	var previousRepository string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := models.LockWorkspaceSetupAllocation(tx, organizationID+"/factory-key"); err != nil {
 			return err
@@ -119,7 +121,8 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 			return grpcerrors.FailedPrecondition(nil, "The provider connection changed. Review the workspace setup again.")
 		}
 		plan.source = source
-		factory, err := configureWorkspaceSetupFactory(ctx, tx, deps, caller, plan, draft)
+		previousRepository = velocityPrimaryRepository(draft)
+		factory, err = configureWorkspaceSetupFactory(ctx, tx, deps, caller, plan, draft)
 		if err != nil {
 			return err
 		}
@@ -152,6 +155,7 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, err
 	}
+	requestInitialVelocitySync(ctx, factory, previousRepository, velocityPrimaryRepository(factory))
 	return plan.WorkspaceSetupResult, nil
 }
 

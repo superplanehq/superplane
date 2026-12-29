@@ -2,20 +2,31 @@ package workers
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mitchellh/mapstructure"
+
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/factories/vcs"
+	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 // githubVelocity lists merged pull requests through the factory Git host seam.
-// Mergeability, merge, and close use the GitHub provider in the factories
-// actions package. This type only lists.
+// The same read collects PR lifecycle data when workspace Metrics is enabled.
 type githubVelocity struct {
 	vcs.Unsupported
-	worker         *FactoryVelocitySyncWorker
 	organizationID uuid.UUID
-	integrationID  uuid.UUID
+	integration    core.IntegrationContext
+	http           core.HTTPContext
+	now            time.Time
+	sync           *models.FactoryVelocitySync
+	coverage       velocityReadCoverage
 }
 
 func (g *githubVelocity) ListMergedPullRequests(
@@ -23,18 +34,39 @@ func (g *githubVelocity) ListMergedPullRequests(
 	repository string,
 	from, to time.Time,
 ) ([]vcs.MergedPullRequest, error) {
-	client, err := g.worker.githubClient(g.organizationID, g.integrationID)
+	client, err := common.NewClient(g.integration, g.http)
+	if err != nil {
+		return nil, fmt.Errorf("build GitHub client: %w", err)
+	}
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), g.organizationID, features.FeatureFactoryMetrics)
 	if err != nil {
 		return nil, err
 	}
-	merged, err := listRepositoryMerges(ctx, client, repository, from, to)
+	var sync *models.FactoryVelocitySync
+	var appSlug string
+	if enabled {
+		sync = g.sync
+		appSlug = velocityAppSlug(ctx, g.integration)
+	}
+	agentCommits, err := listAgentCommits(ctx, client, repository, from, to)
 	if err != nil {
 		return nil, err
 	}
-
-	rows := make([]vcs.MergedPullRequest, len(merged))
-	for i, merge := range merged {
-		rows[i] = vcs.MergedPullRequest{
+	pages, snapshot, err := listGitHubVelocityPRs(ctx, client, repository, from, sync, g.now, appSlug)
+	if err != nil {
+		return nil, err
+	}
+	g.coverage = pages.coverage(from)
+	g.coverage.githubPRs = snapshot
+	var rows []vcs.MergedPullRequest
+	seen := make(map[int64]bool)
+	for _, pull := range pages.pulls {
+		merge, ok := toRepositoryMerge(pull, repository, agentCommits, from, to)
+		if !ok || seen[merge.number] {
+			continue
+		}
+		seen[merge.number] = true
+		rows = append(rows, vcs.MergedPullRequest{
 			Repository:      merge.repository,
 			Number:          merge.number,
 			Source:          merge.source,
@@ -42,7 +74,24 @@ func (g *githubVelocity) ListMergedPullRequests(
 			AuthorName:      merge.authorName,
 			AuthorAvatarURL: merge.authorAvatarURL,
 			MergedAt:        merge.mergedAt,
-		}
+		})
 	}
 	return rows, nil
+}
+
+func velocityAppSlug(ctx context.Context, integration core.IntegrationContext) string {
+	if !integration.LegacySetup() {
+		slug, _ := integration.Properties().GetString(common.PropertyAppSlug)
+		return strings.TrimSpace(slug)
+	}
+	var metadata common.Metadata
+	if err := mapstructure.Decode(integration.GetMetadata(), &metadata); err != nil {
+		return ""
+	}
+	if slug := strings.TrimSpace(metadata.GitHubApp.Slug); slug != "" || !metadata.HostedApp {
+		return slug
+	}
+	// Hosted connections can omit the slug. Use the same app as common.NewClient.
+	app, _ := common.ResolveHostedApp(ctx)
+	return strings.TrimSpace(app.Slug)
 }

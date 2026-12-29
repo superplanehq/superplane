@@ -3,7 +3,9 @@ package factories
 import (
 	"context"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -42,7 +44,11 @@ func SyncFactoryVelocity(
 		return &pb.SyncFactoryVelocityResponse{Started: false}, nil
 	}
 
-	if err := messages.PublishFactoryVelocitySyncRequested(factoryID.String()); err != nil {
+	publish := messages.PublishFactoryVelocitySyncRequested
+	if req.GetInitialOnly() {
+		publish = messages.PublishInitialFactoryVelocitySync
+	}
+	if err := publish(factoryID.String()); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to sync factory velocity")
 	}
 
@@ -52,4 +58,46 @@ func SyncFactoryVelocity(
 func factoryHasVelocityRepository(factory *models.Factory) bool {
 	config := factory.OnboardingConfigValue()
 	return config.VCSIntegrationID != "" && config.AppRepository != ""
+}
+
+func velocityPrimaryRepository(factory *models.Factory) string {
+	if factory == nil || !factoryHasVelocityRepository(factory) {
+		return ""
+	}
+	config := factory.OnboardingConfigValue()
+	if config.EffectiveVCSProvider() != models.ProviderGitHub {
+		return ""
+	}
+	return models.CanonicalContextRepo(config.AppRepository)
+}
+
+func velocityContextRepository(factory *models.Factory, resource *models.FactoryAgentResource) string {
+	if resource.Kind != models.FactoryAgentResourceKindContextRepo || !resource.Enabled {
+		return ""
+	}
+	config := resource.Config.Data().NormalizedContextRepo()
+	if config.VCSProvider != models.ProviderGitHub || !config.ContextRepoWritable() {
+		return ""
+	}
+	primary := velocityPrimaryRepository(factory)
+	repository := models.CanonicalContextRepo(config.Repository)
+	if primary == "" || primary == repository {
+		return ""
+	}
+	return repository
+}
+
+// Call after the repository change commits. The scheduled worker also discovers
+// new repositories, so a failed notification must not fail the connection.
+func requestInitialVelocitySync(ctx context.Context, factory *models.Factory, previous, current string) {
+	if current == "" || previous == current {
+		return
+	}
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), factory.OrganizationID, features.FeatureFactoryMetrics)
+	if err == nil && enabled {
+		err = messages.PublishInitialFactoryVelocitySync(factory.ID.String())
+	}
+	if err != nil {
+		log.WithError(err).Warnf("factory %s: could not request initial Velocity sync", factory.ID)
+	}
 }

@@ -9,7 +9,89 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
+
+func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	_, user, workspace := setupFactoryWithUser(t, "velocity-pr")
+	workspace.OnboardingConfig = datatypes.NewJSONType(FactoryOnboardingConfig{
+		VCSIntegrationID: uuid.NewString(), AppRepository: "Example/Repo",
+	})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	start := now.AddDate(0, 0, -10)
+	read := func() *FactoryMetricPRActivity {
+		t.Helper()
+		data, err := workspace.LoadMetricVelocity(db, start, now.Add(time.Hour), false)
+		require.NoError(t, err)
+		require.NotNil(t, data.PRActivity)
+		return data.PRActivity
+	}
+	require.True(t, read().Pending)
+	const repo = "example/repo"
+	claim := func() *FactoryVelocitySync {
+		t.Helper()
+		sync, err := ClaimFactoryVelocitySync(db, workspace.ID, now.Add(time.Hour), repo)
+		require.NoError(t, err)
+		require.NotNil(t, sync)
+		return sync
+	}
+	store := func(sync *FactoryVelocitySync, rows []FactoryVelocityPR, page int) {
+		t.Helper()
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := sync.LockClaim(tx); err != nil {
+				return err
+			}
+			if err := sync.StorePullRequests(tx, rows, now, page); err != nil {
+				return err
+			}
+			return sync.RecordSuccess(tx, repo, now, start)
+		}))
+	}
+	pr := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: 7, OpenedAt: start, UpdatedAt: now, CreatedByApp: true}
+	old := pr
+	old.Number, old.OpenedAt, old.MergedAt = 8, now.AddDate(0, 0, -181), &now
+	expired := old
+	expired.Number, expired.MergedAt = 9, nil
+	store(claim(), []FactoryVelocityPR{pr, old, expired}, 4)
+	var numbers []int64
+	require.NoError(t, db.Model(&FactoryVelocityPR{}).Where("factory_id = ?", workspace.ID).Pluck("number", &numbers).Error)
+	require.ElementsMatch(t, []int64{7, 8}, numbers)
+	require.True(t, read().Incomplete)
+	next := claim()
+	require.Equal(t, 4, next.PRNextPage)
+	require.True(t, next.PRSyncedAt.Equal(now))
+	pr.UpdatedAt, pr.ClosedAt = start, &start // Older page must not overwrite a newer state.
+	store(next, []FactoryVelocityPR{pr}, 0)
+	activity := read()
+	require.False(t, activity.Incomplete)
+	require.Len(t, activity.PRs, 2)
+	for _, row := range activity.PRs {
+		require.Nil(t, row.TaskID)
+		require.Nil(t, row.ClosedAt)
+	}
+
+	// Linking a PR after the sync must reclassify the same repository row.
+	origin := OriginFromImportedIntakeItem("https://github.com/example/repo/pull/7", "Imported")
+	task, err := workspace.CreateWorkOrderWithOrigin(db, "Imported", "", &user, nil, nil, origin)
+	require.NoError(t, err)
+	imported, err := task.CreatePullRequest(db, FactoryPullRequestParams{URL: origin.URL})
+	require.NoError(t, err)
+	edited := origin.URL + "?tab=files"
+	require.NoError(t, imported.Update(db, FactoryPullRequestPatch{URL: &edited}))
+	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/8"})
+	require.NoError(t, err)
+	activity = read()
+	require.Len(t, activity.PRs, 2)
+	for _, row := range activity.PRs {
+		require.Equal(t, &task.ID, row.TaskID)
+		require.Equal(t, row.OpenedAt.Equal(start), row.Imported)
+	}
+	require.NoError(t, ReconcileFactoryVelocityRepositories(db, workspace.ID, nil))
+	require.Empty(t, read().PRs)
+}
 
 func TestFactoryLoadMetricVelocity(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
