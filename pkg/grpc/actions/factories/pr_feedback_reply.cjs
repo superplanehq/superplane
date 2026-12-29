@@ -1,5 +1,4 @@
 // The webhook selects the recipient and thread. The model supplies only the answer.
-const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { REPO, PR_NUMBER, REVIEW_MENTION, SUPERPLANE_TASK_DIR } = process.env;
@@ -20,10 +19,9 @@ function reply() {
     target = "pulls/" + PR_NUMBER + "/comments/" + root + "/replies";
   }
 
-  const file = path.join(SUPERPLANE_TASK_DIR, "feedback-reply.txt");
-  const info = fs.lstatSync(file);
-  if (!info.isFile() || info.size > 1200) return;
-  const text = fs.readFileSync(file, "utf8").trim();
+  const text = execFileSync("git", ["config", "--local", "--get", "superplane.feedbackReply"], {
+    encoding: "utf8",
+  }).trim();
   if (!text || text.length > 280 || /[\r\n@]|^#|roborev-[a-f0-9]{24}/i.test(text)) return;
   const { redactSensitiveText } = require(path.join(SUPERPLANE_TASK_DIR, "activity_stream.js"));
   if (redactSensitiveText(text) !== text) return;

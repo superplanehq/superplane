@@ -177,6 +177,17 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 		return code, nil, err
 	}
 
+	// GitHub also submits a review for a thread reply. The paired reply
+	// trigger already handles that comment, including edits.
+	if config.commentScope() == "topLevel" && len(comments) > 0 {
+		comments = slices.DeleteFunc(comments, func(c *github.PullRequestComment) bool {
+			return c.GetInReplyTo() != 0
+		})
+		if len(comments) == 0 && strings.TrimSpace(body) == "" {
+			return http.StatusOK, nil, nil
+		}
+	}
+
 	if batch != "" {
 		review, _ := data["review"].(map[string]any)
 		head, _ := review["commit_id"].(string)
