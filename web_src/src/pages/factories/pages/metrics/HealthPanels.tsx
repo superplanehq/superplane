@@ -121,7 +121,7 @@ type HealthQuery = NonNullable<FactoriesDescribeFactoryHealthData["query"]>;
 function FailedRuns({ query, tasks }: { query: HealthQuery; tasks: HealthReport["tasks"] }) {
   const { organizationId, factoryId } = useFactoriesLayout();
   const result = useInfiniteQuery({
-    queryKey: [...factoryQueryKeys.detail(organizationId, factoryId), "metrics", "health", "failures", query],
+    queryKey: [...factoryQueryKeys.metrics(organizationId, factoryId), "health", "failures", query],
     // Open a fresh first page after the dialog closes, even if the report stays mounted.
     gcTime: 0,
     initialPageParam: "",
