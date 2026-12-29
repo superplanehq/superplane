@@ -480,12 +480,15 @@ func ResolveOrganizationBillingPlan(tx *gorm.DB, orgID uuid.UUID) (*Organization
 		return nil, fmt.Errorf("organization is required")
 	}
 
-	plan, err := FindOrganizationBillingPlan(tx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	resolver := organizationBillingPlanResolver{tx: tx, now: time.Now()}
-	return resolver.resolve(orgID, plan)
+	type planKey uuid.UUID
+	return billing.ReadBillingSnapshot(tx.Statement.Context, planKey(orgID), func() (*OrganizationBillingPlan, error) {
+		plan, err := FindOrganizationBillingPlan(tx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		resolver := organizationBillingPlanResolver{tx: tx, now: time.Now()}
+		return resolver.resolve(orgID, plan)
+	})
 }
 
 // ResolveOrganizationBillingPlans batch-loads billing rows and their catalogs.

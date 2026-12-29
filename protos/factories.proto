@@ -4855,6 +4855,8 @@ message ListModelSourcesResponse {
   repeated ModelSourceStatus sources = 1;
   // The default model source for workspace creation, if one exists.
   string default_source = 2;
+  // Explains why discovery cannot determine the workspace creation default.
+  string default_source_unavailable_reason = 3;
 }
 
 message ModelSourceStatus {

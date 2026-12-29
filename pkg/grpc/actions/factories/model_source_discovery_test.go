@@ -244,6 +244,8 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	db := database.DB(ctx)
 	support.SetHostedDefaultModel(t, "")
 	support.AssignOpenSystemTrial(t, org)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOKCustomProvider))
 
 	draft, err := models.CreateFactory(db, org, "New workspace", "", "")
 	require.NoError(t, err)
@@ -264,13 +266,19 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	require.NoError(t, codex.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-5"}}, now))
 	connectClaudeForTest(t, db, org, r.User)
 
-	var codexReads, claudeReads, byokPolicyReads atomic.Int32
+	var codexReads, claudeReads, byokPolicyReads, memberReads, planReads, grantReads atomic.Int32
 	const callback = "test:model_source_connection_reads"
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(modelSourceQueryCountKey{}) != true {
 			return
 		}
 		switch tx.Statement.Table {
+		case "users":
+			memberReads.Add(1)
+		case (billingmodels.OrganizationBillingPlan{}).TableName():
+			planReads.Add(1)
+		case "organization_feature_grants":
+			grantReads.Add(1)
 		case codex.TableName():
 			codexReads.Add(1)
 		case (models.FactoryClaudeConnection{}).TableName():
@@ -288,6 +296,9 @@ func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	require.EqualValues(t, 1, codexReads.Load(), "Codex connection reads")
 	require.EqualValues(t, 1, claudeReads.Load(), "Claude connection reads")
 	require.EqualValues(t, 1, byokPolicyReads.Load(), "draft BYOK policy reads")
+	require.EqualValues(t, 1, memberReads.Load(), "membership reads")
+	require.EqualValues(t, 1, planReads.Load(), "billing plan reads")
+	require.EqualValues(t, 1, grantReads.Load(), "feature grant reads")
 	require.Contains(t, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetReason(), "allow an agent model")
 	require.Equal(t, modelSourceClaudeSubscription, response.GetDefaultSource())
 	for _, source := range response.GetSources() {
@@ -403,6 +414,8 @@ func TestListModelSourcesHidesProviderReadinessWithoutIntegrationRead(t *testing
 	creatorAfter, err := ListModelSources(creatorContext, deps, org.String())
 	require.NoError(t, err)
 	require.True(t, proto.Equal(creatorBefore, creatorAfter), "provider readiness changed the scoped creator response")
+	require.Empty(t, creatorAfter.GetDefaultSource())
+	require.Contains(t, creatorAfter.GetDefaultSourceUnavailableReason(), "permission")
 
 	admin, err := ListModelSources(onboardingContext(r), deps, org.String())
 	require.NoError(t, err)
