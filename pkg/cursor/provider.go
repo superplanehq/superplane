@@ -65,7 +65,7 @@ func (p *Provider) request(ctx context.Context, method, path, token string, body
 	if err != nil {
 		return nil, errProvider
 	}
-	for _, name := range []string{"Content-Type", "Connect-Protocol-Version", "X-Request-Id", "X-Cursor-Timezone", "X-Cursor-Streaming", "X-Blob-Encryption-Key", "X-Cursor-Agent-Allowed-Tools", "X-Original-Request-Id"} {
+	for _, name := range []string{"Content-Type", "Connect-Protocol-Version", "X-Request-Id", "X-Cursor-Timezone", "X-Cursor-Streaming", "X-Blob-Encryption-Key", "X-Cursor-Agent-Allowed-Tools", OriginalRequestIDHeader} {
 		if v := headers.Get(name); v != "" {
 			r.Header.Set(name, v)
 		}

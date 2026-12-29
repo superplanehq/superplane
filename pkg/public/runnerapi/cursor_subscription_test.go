@@ -272,7 +272,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	openingExpiry := time.Now().Add(9 * time.Second)
 	openingGrant, err := server.mintCursorGrant(db, streamTask, streamRunner.ID, openingExpiry)
 	require.NoError(t, err)
-	t.Run("stream ordering and renewal across replicas", func(t *testing.T) {
+	t.Run("stream handoff, ordering and renewal across replicas", func(t *testing.T) {
 		checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
 			tx := db.Begin()
 			require.NoError(t, tx.Error)
