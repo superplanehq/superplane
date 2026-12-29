@@ -33,6 +33,7 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		name                                     string
 		build                                    func(prFeedbackBuildRequest) *yaml.Canvas
 		mention, noChanges, reject, replyFailure bool
+		misplacedReply, trackedReply             bool
 		event                                    map[string]any
 		reply, destination, configuredMention    string
 	}{
@@ -54,6 +55,8 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 		}}, reply: "No change."},
 		{name: "review", event: map[string]any{"review": request}, reply: "Fixed.", destination: "issues/7/comments"},
 		{name: "review body takes precedence", event: map[string]any{"review": request, "review_comments": review["review_comments"]}, reply: "Fixed.", destination: "issues/7/comments"},
+		{name: "existing file is not a reply", event: review, noChanges: true, trackedReply: true},
+		{name: "answer written in checkout", event: review, reply: "Use curl.", destination: "pulls/7/comments/24/replies", noChanges: true, misplacedReply: true},
 		{name: "inline review mention", event: review, reply: "Fixed.", destination: "pulls/7/comments/24/replies"},
 		{name: "summary", event: issue, reply: "### Review findings\nMore findings."},
 		{name: "secret in reply", event: issue, reply: "Token: fixture-secret-key"},
@@ -70,6 +73,12 @@ func TestGitHubFeedbackPushAndResult(t *testing.T) {
 			commitRemoteBranch(t, remote, "feedback")
 			work := t.TempDir()
 			runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
+			if testCase.trackedReply {
+				require.NoError(t, os.WriteFile(filepath.Join(work, "feedback-reply.txt"), []byte("Existing file."), 0600))
+				runGit(t, work, "add", "feedback-reply.txt")
+				runGit(t, work, "commit", "-s", "-m", "Track an existing file")
+				runGit(t, work, "push", "origin", "HEAD")
+			}
 			base := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 			publishCheck := testCase.name != "checks"
 			build := testCase.build
@@ -100,7 +109,7 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			for _, file := range []agentrunner.TaskFile{agentrunner.ActivityStreamTaskFile(), agentrunner.RunnerCredentialFile()} {
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, file.Path), []byte(file.Content), 0600))
 			}
-			if testCase.reply != "" {
+			if testCase.reply != "" && !testCase.misplacedReply {
 				require.NoError(t, os.WriteFile(filepath.Join(taskDir, "feedback-reply.txt"), []byte(testCase.reply), 0600))
 			}
 			resultFile := filepath.Join(taskDir, "result.json")
@@ -128,6 +137,9 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 				require.NoError(t, err, "%s", output)
 			}
 			assert.Empty(t, strings.TrimSpace(runGit(t, work, "status", "--porcelain")))
+			if testCase.misplacedReply {
+				require.NoError(t, os.WriteFile(filepath.Join(work, "feedback-reply.txt"), []byte(testCase.reply), 0600))
+			}
 			if testCase.reject {
 				require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 			}
@@ -186,6 +198,9 @@ printf '%s\n' "$*" >> "$SUPERPLANE_TASK_DIR/sent"
 			}
 			require.NoError(t, err, "%s", output)
 			head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
+			if testCase.noChanges {
+				require.Equal(t, base, head)
+			}
 			assert.Equal(t, head,
 				strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
 			if publishCheck {

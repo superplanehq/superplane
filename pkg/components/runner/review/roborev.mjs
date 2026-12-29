@@ -162,8 +162,14 @@ function prepare(work, checkout, route, guidelines) {
       "claude",
       `
       const { spawnSync } = require("node:child_process");
-      const args = ["--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence"];
-      const result = spawnSync(command, [...args, ...process.argv.slice(2)], { stdio: "inherit" });
+      // Use only the supplied diff and evidence. Claude's file tools can read outside the checkout.
+      const args = process.argv.slice(2);
+      for (const flag of ["--allowedTools", "--tools"]) {
+        const index = args.indexOf(flag);
+        if (index >= 0) args.splice(index, 2);
+      }
+      args.unshift("--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence", "--tools", "");
+      const result = spawnSync(command, args, { stdio: "inherit", cwd: process.env.HOME });
       process.exit(result.status ?? 1);
     `,
     );
