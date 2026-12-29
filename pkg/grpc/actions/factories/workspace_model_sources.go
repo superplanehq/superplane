@@ -43,6 +43,7 @@ type workspaceModelSources struct {
 	providerAccessUnknown      bool
 	policyExcludedProviders    map[string]bool
 	unverifiedProviderCatalogs map[string]bool
+	catalogKeyIDs              map[string]map[uuid.UUID]bool
 }
 
 // ListWorkspaceModelSources serves web onboarding before a repository is selected.
@@ -303,8 +304,18 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	}
 	connected := candidates[:0]
 	var installationIDs []uuid.UUID
+	if options.allowUnknownProviderAccess {
+		s.catalogKeyIDs = make(map[string]map[uuid.UUID]bool, len(candidates))
+	}
 	for _, candidate := range candidates {
 		candidate.keys = keys[candidate.source.id]
+		if s.catalogKeyIDs != nil {
+			ids := make(map[uuid.UUID]bool, len(candidate.keys))
+			for _, key := range candidate.keys {
+				ids[key.ID] = true
+			}
+			s.catalogKeyIDs[candidate.source.id] = ids
+		}
 		if len(candidate.keys) == 0 {
 			if canConnect {
 				s.offer(candidate.source, false)
