@@ -112,7 +112,15 @@ func newPublicationFixture(t *testing.T) publicationFixture {
 	require.NoError(t, db.Create(&models.CanvasEvent{WorkflowID: canvas.ID, NodeID: "trigger", RunID: run.ID, State: models.CanvasEventStateRouted, Data: models.NewJSONValue(map[string]any{"data": map[string]any{"pull_request": map[string]any{"head": map[string]any{"sha": "abc"}}}})}).Error)
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: run.ID, Title: "Merge confidence"})
 	require.NoError(t, err)
-	return publicationFixture{db, workspace, order, pr, canvas, run, IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService}}
+	return publicationFixture{
+		db: db, workspace: workspace,
+		order: order, pr: pr, canvas: canvas, run: run,
+		deps: IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService},
+	}
+}
+
+func (f publicationFixture) expectedViewTaskLink() string {
+	return fmt.Sprintf("[View task](<%s/%s/workspaces/%s/task/%d>)", publicationTestBaseURL, f.workspace.OrganizationID, f.workspace.RouteSegment(), f.order.Number)
 }
 
 func (f publicationFixture) report(t *testing.T, run *models.CanvasRun, score float64) {
@@ -250,9 +258,9 @@ func TestMergeConfidenceTemplateReportFormat(t *testing.T) {
 	for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
 		for _, scenario := range []string{"complete", "caution", "mixed", "custom only", "all disabled", "unsafe text"} {
 			t.Run(provider+"/"+scenario, func(t *testing.T) {
-				t.Setenv("BASE_URL", "https://example.com")
+				t.Setenv("BASE_URL", publicationTestBaseURL)
 				if scenario == "complete" {
-					t.Setenv("BASE_URL", "https://example.com/")
+					t.Setenv("BASE_URL", publicationTestBaseURL+"/")
 				}
 				f := newPublicationFixture(t)
 				f.pr.Provider = provider
@@ -310,7 +318,7 @@ func TestMergeConfidenceTemplateReportFormat(t *testing.T) {
 				}
 				execution, _ := f.publicationRequest(t, "passed")
 				body := execution.Configuration.Data()["body"].(string)
-				suffix := "Reviewed commit: abc\n\n[View task](<https://example.com" + f.order.URLPath(f.workspace.RouteSegment()) + ">)"
+				suffix := "Reviewed commit: abc\n\n" + f.expectedViewTaskLink()
 				assert.NotContains(t, body, "Overall score")
 				assert.NotContains(t, strings.TrimSuffix(body, suffix), "/5")
 				switch scenario {
@@ -383,6 +391,7 @@ func TestAssessmentCompletionLeavesOtherAgentsUnchanged(t *testing.T) {
 }
 
 func TestMergeConfidenceTemplateUsesRunSnapshots(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	f := newPublicationFixture(t)
 	f.report(t, f.run, 4)
 	other, err := models.CreateCanvasRunInTransaction(f.db, f.canvas.ID, "trigger", models.CanvasRunStateStarted, "")
@@ -402,7 +411,7 @@ func TestMergeConfidenceTemplateUsesRunSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.db.First(execution, "id = ?", execution.ID).Error)
 	assert.Contains(t, execution.Configuration.Data()["body"], "| Security | ✅ | No security gap. |")
-	assert.Contains(t, execution.Configuration.Data()["body"], f.order.URLPath(f.workspace.RouteSegment()))
+	assert.Contains(t, execution.Configuration.Data()["body"], f.expectedViewTaskLink())
 	require.Len(t, host.Requests, 2)
 }
 
