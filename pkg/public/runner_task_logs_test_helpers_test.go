@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -56,9 +57,11 @@ func runnerLogEndpointGETAs(
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	request.Header.Set("x-organization-id", organizationID.String())
+	account, err := models.FindAccountByID(accountID.String())
+	require.NoError(t, err)
 	token, err := authentication.GenerateAccountToken(
 		signer,
-		accountID.String(),
+		account,
 		time.Now(),
 		time.Hour,
 	)

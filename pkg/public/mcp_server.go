@@ -225,7 +225,7 @@ func redirectMCPAuthorization(w http.ResponseWriter, r *http.Request, redirectUR
 
 func (s *Server) checkAccountOrganizationSSO(w http.ResponseWriter, r *http.Request, account *models.Account, member *models.User) bool {
 	session, err := authentication.AccountSessionFromRequest(r, s.jwt)
-	if err != nil || session.AccountID != account.ID.String() {
+	if err != nil || !session.MatchesAccount(account) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return false
 	}

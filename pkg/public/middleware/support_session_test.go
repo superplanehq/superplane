@@ -34,7 +34,7 @@ func setupSupportSession(t *testing.T) *supportSessionFixture {
 	_, err = models.CreateUser(r.Organization.ID, target.ID, target.Email, target.Name)
 	require.NoError(t, err)
 
-	accountToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	accountToken, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	sessionToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), target.ID.String())
 	require.NoError(t, err)

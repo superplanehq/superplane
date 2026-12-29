@@ -87,7 +87,7 @@ func TestCLIRenewalKeepsOriginalSSOProof(t *testing.T) {
 		return authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: connectionID, AuthUnix: at.Unix()})
 	}
 	original := claim(now.Add(-time.Minute))
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), now, time.Hour, map[string]string{authentication.SSOSessionClaim: original})
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, now, time.Hour, map[string]string{authentication.SSOSessionClaim: original})
 	require.NoError(t, err)
 	policy := &cliApprovalSSO{requiredClaim: original}
 	server.sso = policy

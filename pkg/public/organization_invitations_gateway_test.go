@@ -69,7 +69,7 @@ func TestInvitationGatewayPermissionsAndCapacityDetails(t *testing.T) {
 	require.NoError(t, err)
 	member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
-	token, err = authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	token, err = authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodPost, path, `{"email":"second@example.com"}`},

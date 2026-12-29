@@ -51,7 +51,7 @@ func TestAccountRoutesRejectOversizedJSON(t *testing.T) {
 				require.False(t, account.IsInstallationAdmin())
 				_, err = models.CreateAccountPasswordAuth(account.ID, passwordHash)
 				require.NoError(t, err)
-				token, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+				token, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 				require.NoError(t, err)
 
 				db := database.DB(t.Context())

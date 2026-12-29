@@ -861,7 +861,7 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	assert.Equal(t, activityID, *stored[0].ActivityID)
 
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
-	accountToken, err := authentication.GenerateAccountToken(server.jwt, r.Account.ID.String(), time.Now(), time.Hour)
+	accountToken, err := authentication.GenerateAccountToken(server.jwt, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	response := execRequest(server, requestParams{
 		method:     http.MethodGet,

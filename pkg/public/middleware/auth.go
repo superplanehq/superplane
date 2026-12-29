@@ -101,6 +101,15 @@ func MarkOwnerSetupCompleted() {
 }
 
 func AccountAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
+	return accountAuthMiddleware(jwtSigner, true)
+}
+
+// AccountAuthWithoutRefreshMiddleware lets a handler manage its own session cookie.
+func AccountAuthWithoutRefreshMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
+	return accountAuthMiddleware(jwtSigner, false)
+}
+
+func accountAuthMiddleware(jwtSigner *jwt.Signer, refresh bool) mux.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if IsOwnerSetupRequired() {
@@ -185,7 +194,9 @@ func AccountAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
 				return
 			}
 
-			authentication.MaybeRefreshAccountSession(w, r, jwtSigner, account)
+			if refresh {
+				authentication.MaybeRefreshAccountSession(w, r, jwtSigner)
+			}
 
 			r = r.WithContext(ctx)
 			next.ServeHTTP(w, r)
@@ -345,9 +356,7 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 				return
 			}
 
-			if account, err := getValidatedAccountFromCookie(r, jwtSigner); err == nil {
-				authentication.MaybeRefreshAccountSession(w, r, jwtSigner, account)
-			}
+			authentication.MaybeRefreshAccountSession(w, r, jwtSigner)
 
 			r = r.WithContext(ctx)
 			next.ServeHTTP(w, r)
@@ -779,36 +788,6 @@ func isAccountAPIPath(path string) bool {
 	}
 }
 
-func getAccountFromCookie(r *http.Request, jwtSigner *jwt.Signer) (string, int64, error) {
-	cookie, err := r.Cookie("account_token")
-	if err != nil {
-		return "", 0, fmt.Errorf("account token cookie not found")
-	}
-
-	claims, err := jwtSigner.ValidateAndGetClaims(cookie.Value)
-	if err != nil {
-		return "", 0, fmt.Errorf("invalid account token: %v", err)
-	}
-
-	if !authentication.IsAccountSessionWithinMaxAge(claims) {
-		return "", 0, fmt.Errorf("session exceeded maximum age")
-	}
-
-	accountClaim, exists := claims["sub"]
-	if !exists {
-		return "", 0, fmt.Errorf("account ID missing from token")
-	}
-
-	accountID, ok := accountClaim.(string)
-	if !ok {
-		return "", 0, fmt.Errorf("invalid account ID in token")
-	}
-
-	iat, _ := claims["iat"].(float64)
-
-	return accountID, int64(iat), nil
-}
-
 // AccountFromRequest returns the signed-in account when the session cookie is
 // valid. A missing or invalid cookie is not an error.
 func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account, bool) {
@@ -833,16 +812,14 @@ func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authent
 }
 
 // getValidatedAccountFromCookie reads the account_token cookie, loads the
-// matching account, and rejects the request if the token's iat is older
-// than the account's PasswordChangedAt. Use this anywhere a cookie-based
-// account session needs to be validated end-to-end.
+// matching account, and checks the persisted password version.
 func getValidatedAccountFromCookie(r *http.Request, jwtSigner *jwt.Signer) (*models.Account, error) {
-	accountID, iat, err := getAccountFromCookie(r, jwtSigner)
+	session, err := authentication.AccountSessionFromRequest(r, jwtSigner)
 	if err != nil {
 		return nil, err
 	}
 
-	account, err := models.FindAccountByID(accountID)
+	account, err := models.FindAccountByID(session.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -851,7 +828,7 @@ func getValidatedAccountFromCookie(r *http.Request, jwtSigner *jwt.Signer) (*mod
 		return nil, models.ErrAccountBlocked
 	}
 
-	if !account.IsSessionFresh(iat) {
+	if !session.MatchesAccount(account) {
 		return nil, fmt.Errorf("session invalidated by password change")
 	}
 
