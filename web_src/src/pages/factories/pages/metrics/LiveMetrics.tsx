@@ -30,6 +30,7 @@ const maxDays = 90;
 const syncPollInterval = 2_000;
 const maxSyncPolls = 60;
 const backfillPollInterval = 60_000;
+const retryPollInterval = 5 * 60_000;
 const maxHistoryPolls = 120;
 type MetricsReport =
   | ({ view: "health" } & FactoriesDescribeFactoryHealthResponse)
@@ -106,8 +107,11 @@ function useWorkspaceMetrics() {
         return false;
       }
       if (needsInitialSync(state.data) && state.dataUpdateCount <= maxSyncPolls) return syncPollInterval;
-      // The worker reads older history in batches. A report refresh does not start a new sync.
-      return state.data.current?.prActivity?.githubBackfilling ? backfillPollInterval : false;
+      const activity = state.data.current?.prActivity;
+      if (activity?.githubBackfilling) return backfillPollInterval;
+      // A failed batch clears the pending and backfill flags until the worker retries.
+      // Keep checking the report without requesting another sync.
+      return activity?.githubIncomplete ? retryPollInterval : false;
     },
     queryFn: async ({ signal }) => {
       const options = withOrganizationHeader({ organizationId, path: { factoryId }, query, signal });

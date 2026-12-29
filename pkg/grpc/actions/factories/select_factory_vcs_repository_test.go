@@ -7,25 +7,20 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/githubapp"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestSelectFactoryVCSProviderRepositoryWithoutAccountConnection(t *testing.T) {
@@ -251,55 +246,5 @@ func TestSelectFactoryVCSProviderRepository(t *testing.T) {
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
 		assert.Equal(t, codes.PermissionDenied, code)
-	})
-
-	t.Run("requests one initial Velocity sync when Metrics is enabled", func(t *testing.T) {
-		url, err := config.RabbitMQURL()
-		require.NoError(t, err)
-		broker, err := amqp.Dial(url)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = broker.Close() })
-		channel, err := broker.Channel()
-		require.NoError(t, err)
-		require.NoError(t, channel.ExchangeDeclare(messages.CanvasExchange, "direct", true, false, false, false, nil))
-		queue, err := channel.QueueDeclare("", false, true, true, false, nil)
-		require.NoError(t, err)
-		require.NoError(t, channel.QueueBind(queue.Name, messages.FactoryVelocitySyncRequestedRoutingKey, messages.CanvasExchange, false, nil))
-
-		factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		selectRepo := func(id int64) {
-			t.Helper()
-			_, err := SelectFactoryVCSProviderRepository(ctx, IntakeDependencies{}, r.Organization.ID.String(), &pb.SelectFactoryVCSProviderRepositoryRequest{
-				Id: factory.ID.String(), Provider: models.ProviderGitHub, RepositoryId: id,
-			})
-			require.NoError(t, err)
-		}
-		selectRepo(repositoryID)
-		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMetrics))
-		selectRepo(secondRepositoryID)
-		selectRepo(secondRepositoryID)
-
-		// Use a manual request as the end marker. Ignore other workspaces on the same broker.
-		require.NoError(t, messages.PublishFactoryVelocitySyncRequested(factory.ID.String()))
-		var initial int
-		require.Eventually(t, func() bool {
-			delivery, found, err := channel.Get(queue.Name, true)
-			require.NoError(t, err)
-			if !found {
-				return false
-			}
-			var request pb.FactoryVelocitySyncRequestedMessage
-			require.NoError(t, proto.Unmarshal(delivery.Body, &request))
-			if request.GetFactoryId() != factory.ID.String() {
-				return false
-			}
-			if request.GetInitialOnly() {
-				initial++
-				return false
-			}
-			return true
-		}, 3*time.Second, 10*time.Millisecond)
-		require.Equal(t, 1, initial)
 	})
 }

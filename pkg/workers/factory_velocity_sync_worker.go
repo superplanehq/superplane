@@ -31,6 +31,10 @@ import (
 )
 
 const (
+	// How often a workspace is revisited. A tick every few minutes keeps the
+	// report near live without walking GitHub on every page load.
+	velocitySyncEvery = 5 * time.Minute
+
 	// How long a claim lasts. It must exceed the longest expected backfill so
 	// two workers never sync one workspace, and it bounds how long a workspace
 	// waits after a worker dies mid-sync.
@@ -113,7 +117,7 @@ func (w *FactoryVelocitySyncWorker) Start(ctx context.Context) {
 
 	w.tick(ctx)
 
-	ticker := time.NewTicker(models.FactoryVelocitySyncInterval)
+	ticker := time.NewTicker(velocitySyncEvery)
 	defer ticker.Stop()
 
 	for {
@@ -215,14 +219,15 @@ func (w *FactoryVelocitySyncWorker) syncFactory(ctx context.Context, factoryID u
 	}
 
 	guard := velocitySyncOnDemandGuard
+	bounds := velocityRefreshBounds
 	if initialOnly {
 		enabled, err := models.OrganizationHasExperimentalFeatures(db, target.OrganizationID, features.FeatureFactoryMetrics)
 		if err != nil || !enabled || effectiveVelocityProvider(*target) != models.ProviderGitHub {
 			return false, err
 		}
-		// Connections and the first page visit can request the same repository.
-		// Keep the full lease while the worker is still reading history.
+		// Opening Metrics must not force a rebuild of existing merge history.
 		guard = velocitySyncLease
+		bounds = velocitySyncBounds
 	}
 	targets, err := models.FactoryVelocityRepositoryTargets(db, *target)
 	if err != nil {
@@ -234,7 +239,7 @@ func (w *FactoryVelocitySyncWorker) syncFactory(ctx context.Context, factoryID u
 			continue
 		}
 		now := w.now()
-		from, until := velocityRefreshBounds(candidate, now)
+		from, until := bounds(candidate, now)
 		if err := w.claimAndSync(ctx, candidate, now.Add(-guard), from, until, now); err != nil {
 			return false, err
 		}
@@ -247,7 +252,7 @@ func (w *FactoryVelocitySyncWorker) tick(ctx context.Context) {
 	now := w.now()
 	targets, err := models.ListFactoryVelocitySyncTargets(
 		database.DB(ctx),
-		now,
+		now.Add(-velocitySyncEvery),
 		now.Add(-velocitySyncLease),
 		velocitySyncFactoriesTick,
 	)
@@ -404,8 +409,8 @@ func (w *FactoryVelocitySyncWorker) recordSyncError(
 	}
 }
 
-// storeMerges commits the PR snapshot, legacy merges and their independent
-// progress together. Only the legacy table excludes workspace-linked PRs.
+// storeMerges writes the merges of one workspace. SuperPlane pull requests this
+// instance opened stay in factory_pull_requests and are not stored again.
 func (w *FactoryVelocitySyncWorker) storeMerges(
 	target models.FactoryVelocitySyncTarget,
 	sync *models.FactoryVelocitySync,
@@ -421,16 +426,12 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 		target, from, until, coverage, now, repositoryChanged, requestedAt,
 	)
 
-	err := database.Conn().Transaction(func(tx *gorm.DB) error {
+	db := database.Conn()
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
 			return err
 		}
-		if prs := coverage.githubPRs; prs != nil {
-			if err := sync.StorePullRequests(tx, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom); err != nil {
-				return err
-			}
-		}
-		superplane, err := models.ListFactoryPullRequestNumbers(tx, target.FactoryID, target.Repository, effectiveVelocityProvider(target), sync.PRHost)
+		superplane, err := models.ListFactoryPullRequestNumbers(tx, target.FactoryID, target.Repository)
 		if err != nil {
 			return err
 		}
@@ -452,6 +453,20 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 	})
 	if err != nil {
 		return fmt.Errorf("store repository merges: %w", err)
+	}
+
+	// A failed Metrics write must leave the merge report and its progress
+	// intact. The next scheduled sync retries from the previous PR cursor.
+	if prs := coverage.githubPRs; prs != nil {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
+				return err
+			}
+			return sync.StorePullRequests(tx, prs.host, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom)
+		})
+		if err != nil {
+			w.logger.WithError(err).Warnf("Could not store GitHub PR activity for workspace %s", target.FactoryID)
+		}
 	}
 
 	return nil
@@ -524,7 +539,9 @@ func effectiveVelocityProvider(target models.FactoryVelocitySyncTarget) string {
 	return provider
 }
 
-// Exclude known task PRs here. The report also checks for links added after the sync.
+// repositoryMergeRows keeps the merges SuperPlane did not open. Subtracting here
+// rather than at read time keeps factory_velocity_repository_merges disjoint
+// from factory_pull_requests, so the report never has to reconcile the two.
 func repositoryMergeRows(
 	target models.FactoryVelocitySyncTarget,
 	merged []repositoryMerge,
@@ -685,8 +702,6 @@ func bitbucketRebuildUntil(target models.FactoryVelocitySyncTarget, now time.Tim
 type velocityReadCoverage struct {
 	// PR history has its own cursor. A partial history must not change the merge window.
 	githubPRs *githubPRSnapshot
-	// A resumed GitHub read can skip pages saved by an earlier sync.
-	githubReplaceFrom time.Time
 	// Complete reports that the read reached the requested window start.
 	Complete bool
 	// ContinueBefore is the oldest instant fully included in a short read.
@@ -720,16 +735,11 @@ func progressAfterVelocityRead(
 	if !until.IsZero() {
 		replaceTo = until
 	}
-	if !coverage.githubReplaceFrom.IsZero() {
-		if !coverage.Complete {
-			requestedFrom = coverage.ContinueBefore
-		}
-		backfilled := earliestBackfill(target, requestedFrom, repositoryChanged)
-		state := models.FactoryVelocitySyncStateIdle
-		if coverage.githubPRs != nil && backfilled.After(velocitySyncBackfillStart(now)) {
-			state = models.FactoryVelocitySyncStateBackfilling
-		}
-		return coverage.githubReplaceFrom, replaceTo, backfilled, state
+	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderGitHub {
+		// GitHub has no continuation for closed PRs. Keep the existing
+		// rows outside the read and allow People to display the result.
+		backfilled := earliestBackfill(target, coverage.ContinueBefore, repositoryChanged)
+		return coverage.ContinueBefore, replaceTo, backfilled, models.FactoryVelocitySyncStateIdle
 	}
 	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderBitbucket {
 		state := models.FactoryVelocitySyncStateBackfilling

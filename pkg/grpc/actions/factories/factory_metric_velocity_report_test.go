@@ -12,6 +12,27 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
+func TestFactoryMetricVelocityGroupsTokenPRsDuringBackfill(t *testing.T) {
+	from := time.Now().UTC().Truncate(24 * time.Hour)
+	task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: from}
+	merged := from.Add(time.Hour)
+	data := &models.FactoryMetricVelocityData{
+		Tasks:      []models.FactoryMetricVelocityTask{task},
+		PRActivity: &models.FactoryMetricPRActivity{GroupLinked: true, Incomplete: true},
+		PullRequests: []models.FactoryMetricVelocityPR{
+			{TaskID: task.ID, CreatedAt: from, Imported: true, MergedAt: &merged},
+			{TaskID: task.ID, CreatedAt: from},
+		},
+	}
+	until := from.Add(24 * time.Hour)
+	current := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{}).Current
+	require.NotNil(t, current.PrActivity.Linked)
+	require.EqualValues(t, 1, current.Workspace.Status.Open)
+	require.EqualValues(t, 1, current.Workspace.Status.Merged)
+	require.Equal(t, current.Workspace.Status, current.Days[0].Workspace)
+	require.Zero(t, current.Imported.Status.Merged)
+}
+
 func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	at := func(hours int) *time.Time {

@@ -7,8 +7,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-
-	"github.com/superplanehq/superplane/pkg/features"
 )
 
 const (
@@ -20,7 +18,6 @@ const (
 	// CatchingUp continues a newer-window read before BackfilledFrom.
 	FactoryVelocitySyncStateCatchingUp = -3
 
-	FactoryVelocitySyncInterval          = 5 * time.Minute
 	factoryVelocitySyncCandidatePageSize = 200
 )
 
@@ -60,9 +57,7 @@ type FactoryVelocitySyncTarget struct {
 	UpdatedAt        *time.Time
 	BackfilledFrom   *time.Time
 	SyncState        int
-	MetricsEnabled   bool
 	PRSyncedAt       *time.Time
-	PRNextPage       int
 }
 
 func (FactoryVelocitySync) TableName() string {
@@ -133,42 +128,17 @@ func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB, integrationID uuid.UUID) er
 		// A worker can still hold a target from before the connection changed.
 		claim = claim.Where("EXISTS (SELECT 1 FROM factories WHERE id = ? AND onboarding_config->>'vcs_integration_id' = ?)", s.FactoryID, integrationID.String())
 	}
-	if err := claim.First(&current).Error; err != nil {
-		return err
-	}
-	if s.PRHost == "" || current.PRHost == s.PRHost {
-		return nil
-	}
-	// An existing connection can change GitHub hosts. A matching repository
-	// name and PR number on the new host do not identify the same PR.
-	if current.PRSyncedAt == nil {
-		return nil
-	}
-	if err := tx.Where("factory_id = ? AND repository = ?", s.FactoryID, s.ScopeRepository).Delete(&FactoryVelocityPR{}).Error; err != nil {
-		return err
-	}
-	return tx.Where("factory_id = ? AND provider = ? AND repository = ?", s.FactoryID, ProviderGitHub, s.ScopeRepository).
-		Delete(&FactoryVelocityRepositoryMerge{}).Error
+	return claim.First(&current).Error
 }
 
-// Reset only repositories that have GitHub PR snapshots. The foreign key
-// removes their snapshots together with the old sync cursor.
+// A new connection must refresh its own PRs. Keep the legacy merge rows
+// and their sync progress intact. Until the next sync, no host matches.
 func (f *Factory) invalidateVelocityConnection(tx *gorm.DB) error {
-	var removed []FactoryVelocitySync
-	if err := tx.Clauses(clause.Returning{}).
+	return tx.Model(&FactoryVelocitySync{}).
 		Where("factory_id = ? AND pr_synced_at IS NOT NULL", f.ID).
-		Delete(&removed).Error; err != nil {
-		return err
-	}
-	if len(removed) == 0 {
-		return nil
-	}
-	repositories := make([]string, len(removed))
-	for i, sync := range removed {
-		repositories[i] = sync.ScopeRepository
-	}
-	return tx.Where("factory_id = ? AND provider = ? AND repository IN ?", f.ID, ProviderGitHub, repositories).
-		Delete(&FactoryVelocityRepositoryMerge{}).Error
+		UpdateColumns(map[string]any{
+			"pr_synced_at": nil, "pr_host": nil, "pr_next_page": 0, "pr_resume_from": nil,
+		}).Error
 }
 
 // FindFactoryVelocitySync returns the sync row of a workspace. A workspace that
@@ -206,7 +176,7 @@ func FactoryVelocityRepositoryTargets(tx *gorm.DB, target FactoryVelocitySyncTar
 		next := target
 		next.Repository = repository
 		next.SyncedRepository, next.SyncedAt, next.BackfilledFrom, next.SyncState = "", nil, nil, 0
-		next.UpdatedAt, next.PRSyncedAt, next.PRNextPage = nil, nil, 0
+		next.UpdatedAt, next.PRSyncedAt = nil, nil
 		sync, err := FindFactoryVelocityRepositorySync(tx, factory.ID, repository)
 		if err != nil && err != gorm.ErrRecordNotFound {
 			return nil, err
@@ -214,33 +184,30 @@ func FactoryVelocityRepositoryTargets(tx *gorm.DB, target FactoryVelocitySyncTar
 		if err == nil {
 			next.SyncedRepository, next.SyncedAt, next.BackfilledFrom, next.SyncState = sync.Repository, sync.SyncedAt, sync.BackfilledFrom, sync.SyncState
 			next.UpdatedAt = &sync.UpdatedAt
-			next.PRSyncedAt, next.PRNextPage = sync.PRSyncedAt, sync.PRNextPage
+			next.PRSyncedAt = sync.PRSyncedAt
 		}
 		targets = append(targets, next)
 	}
 	return targets, nil
 }
 
-// ListFactoryVelocitySyncTargets returns repositories due for a scheduled sync.
-// Check each repository after expansion so a fresh primary does not hide a
-// newly connected repository.
+// ListFactoryVelocitySyncTargets returns the workspaces whose setup selected a
+// GitHub integration and an app repository, whose last sync is older than
+// staleBefore, and which no other worker is syncing now. A workspace that never
+// synced comes first.
 //
 // claimableBefore is the lease horizon: a row touched more recently than that
 // is either freshly synced or in flight, and either way must be left alone.
 func ListFactoryVelocitySyncTargets(
 	tx *gorm.DB,
-	now, claimableBefore time.Time,
+	staleBefore, claimableBefore time.Time,
 	limit int,
 ) ([]FactoryVelocitySyncTarget, error) {
 	result := []FactoryVelocitySyncTarget{}
-	staleBefore := now.Add(-FactoryVelocitySyncInterval)
-	prStaleBefore := now.Add(-FactoryVelocityPRRefreshInterval)
 	for offset := 0; ; offset += factoryVelocitySyncCandidatePageSize {
 		var targets []FactoryVelocitySyncTarget
-		err := tx.Raw(listFactoryVelocitySyncTargetsSQL,
-			features.IsReleased(features.FeatureFactoryMetrics), features.FeatureFactoryMetrics,
-			factoryVelocitySyncCandidatePageSize, offset,
-		).Scan(&targets).Error
+		err := tx.Raw(listFactoryVelocitySyncTargetsSQL, factoryVelocitySyncCandidatePageSize, offset).
+			Scan(&targets).Error
 		if err != nil {
 			return nil, err
 		}
@@ -252,11 +219,6 @@ func ListFactoryVelocitySyncTargets(
 			for _, candidate := range expanded {
 				if (candidate.SyncedAt != nil && !candidate.SyncedAt.Before(staleBefore)) ||
 					(candidate.UpdatedAt != nil && !candidate.UpdatedAt.Before(claimableBefore)) {
-					continue
-				}
-				// Partial backfills can continue as soon as the lease expires.
-				if candidate.MetricsEnabled && candidate.VCSProvider != ProviderBitbucket &&
-					candidate.PRNextPage == 0 && candidate.PRSyncedAt != nil && candidate.PRSyncedAt.After(prStaleBefore) {
 					continue
 				}
 				result = append(result, candidate)
@@ -272,10 +234,8 @@ func ListFactoryVelocitySyncTargets(
 }
 
 const listFactoryVelocitySyncTargetsSQL = `
-SELECT` + factoryVelocitySyncTargetColumns + `,
-	(? OR jsonb_exists(o.enabled_experimental_features, ?)) AS metrics_enabled
+SELECT` + factoryVelocitySyncTargetColumns + `
 FROM factories f
-JOIN organizations o ON o.id = f.organization_id
 LEFT JOIN factory_velocity_syncs s ON s.factory_id = f.id AND s.scope_repository = lower(trim(f.onboarding_config->>'app_repository'))
 WHERE f.deleted_at IS NULL
 	AND COALESCE(f.onboarding_config->>'vcs_integration_id', '') <> ''

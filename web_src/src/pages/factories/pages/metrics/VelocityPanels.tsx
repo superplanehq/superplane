@@ -94,7 +94,11 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
 function hasPRActivity(period: FactoriesFactoryMetricVelocityPeriod) {
   const activity = period.prActivity;
   return Boolean(
-    activity?.githubPending || activity?.created?.length || activity?.imported?.length || activity?.github?.length,
+    activity?.githubPending ||
+      activity?.created?.length ||
+      activity?.imported?.length ||
+      activity?.linked?.prs?.length ||
+      activity?.github?.length,
   );
 }
 

@@ -22,8 +22,10 @@ const (
 
 const factoryVelocityRepositoryMergeBatchSize = 200
 
-// FactoryVelocityRepositoryMerge records a repository merge that no workspace
-// task tracked when the worker synced it.
+// FactoryVelocityRepositoryMerge is one merged pull request of a workspace's
+// repository that SuperPlane did not open. The sync worker excludes the pull
+// requests this instance opened before it stores a window, so this table and
+// factory_pull_requests describe disjoint sets of pull requests.
 //
 // MergedAt keeps the exact merge instant, so the velocity chart buckets a merge
 // into the correct day whatever timezone it is rendered in.
@@ -173,8 +175,8 @@ func DeleteFactoryVelocityRepositoryMerges(tx *gorm.DB, factoryID uuid.UUID) err
 		Delete(&FactoryVelocityRepositoryMerge{}).Error
 }
 
-// ListFactoryVelocityRepositoryMerges returns untracked merges in [from, to),
-// oldest first. A task can link a PR after its merge leaves the sync window.
+// ListFactoryVelocityRepositoryMerges excludes PRs linked to a task after
+// the worker read them. A bounded refresh can miss an older link.
 func ListFactoryVelocityRepositoryMerges(
 	tx *gorm.DB,
 	factoryID uuid.UUID,
@@ -183,15 +185,11 @@ func ListFactoryVelocityRepositoryMerges(
 	var merges []FactoryVelocityRepositoryMerge
 	err := tx.
 		Table("factory_velocity_repository_merges AS m").
-		Select("m.*").
-		Joins(`LEFT JOIN factory_velocity_syncs s ON s.factory_id = m.factory_id
-			AND s.scope_repository = m.repository AND m.provider = ?`, ProviderGitHub).
 		Where("m.factory_id = ? AND m.merged_at >= ? AND m.merged_at < ?", factoryID, from, to).
 		Where(`NOT EXISTS (
 			SELECT 1 FROM factory_pull_requests p
 			WHERE p.factory_id = m.factory_id AND p.provider = m.provider
 				AND lower(p.repository) = m.repository AND p.number = m.number
-				AND (NULLIF(s.pr_host, '') IS NULL OR ` + velocityPRLinkHostSQL + ` = s.pr_host)
 		)`).
 		Order("m.merged_at ASC").
 		Find(&merges).Error

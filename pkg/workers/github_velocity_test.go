@@ -75,16 +75,18 @@ func TestGitHubVelocityBackfillsLifecycleWhenMetricsEnabled(t *testing.T) {
 		{"number":6,"created_at":%q,"updated_at":%q,"merged_at":%q}]`, older, older, stale, older, stale)
 	httpCtx = &supportcontexts.HTTPContext{Responses: []*http.Response{
 		// New activity can push the same merge onto the next page.
-		velocityPullPage("[]", 0), velocityPullPage("["+merged+"]", 2), velocityPullPage(page, 3), velocityPullPage(tail, 0),
+		velocityPullPage("[]", 0), velocityPullPage("["+merged+"]", 0),
+		velocityPullPage("["+merged+"]", 2), velocityPullPage(page, 3), velocityPullPage(tail, 0),
 	}}
 	reader.http = httpCtx
 	merges, err = reader.ListMergedPullRequests(t.Context(), repo, from, to)
 	require.NoError(t, err)
 	require.Len(t, merges, 1)
 	assert.Equal(t, int64(1), merges[0].Number)
-	require.Len(t, httpCtx.Requests, 4)
-	assert.Equal(t, "all", httpCtx.Requests[1].URL.Query().Get("state"))
-	assert.Equal(t, "updated", httpCtx.Requests[1].URL.Query().Get("sort"))
+	require.Len(t, httpCtx.Requests, 5)
+	assert.Equal(t, "closed", httpCtx.Requests[1].URL.Query().Get("state"))
+	assert.Equal(t, "all", httpCtx.Requests[2].URL.Query().Get("state"))
+	assert.Equal(t, "updated", httpCtx.Requests[2].URL.Query().Get("sort"))
 	require.NotNil(t, reader.coverage.githubPRs)
 	// The legacy report excludes tracked merges. Metrics needs their GitHub
 	// timestamps too, so the lifecycle row must survive that subtraction.
@@ -121,23 +123,75 @@ func TestGitHubVelocityBackfillsLifecycleWhenMetricsEnabled(t *testing.T) {
 	assert.Equal(t, "github.com", stored.PRHost)
 }
 
+func TestGitHubVelocityRefreshKeepsPeopleMerges(t *testing.T) {
+	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMetrics))
+	now := time.Now().UTC().Truncate(time.Second)
+	repo := "acme/app"
+	mergedAt := now.AddDate(0, 0, -25).Format(time.RFC3339)
+	merge := fmt.Sprintf(`[{"number":5001,"created_at":%q,"updated_at":%q,"merged_at":%q}]`, mergedAt, mergedAt, mergedAt)
+
+	for _, test := range []struct {
+		name    string
+		age     time.Duration
+		crowded bool
+	}{
+		{name: "fresh history skips extra GitHub requests", age: 10 * time.Minute},
+		{name: "a failed history refresh still returns the merge", age: 30 * time.Minute},
+		{name: "open PR updates cannot crowd merges out of a manual rebuild", age: 30 * time.Minute, crowded: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			last := now.Add(-test.age)
+			sync := &models.FactoryVelocitySync{FactoryID: uuid.New(), ScopeRepository: repo, PRHost: "github.com", PRSyncedAt: &last}
+			httpCtx := &supportcontexts.HTTPContext{Responses: []*http.Response{velocityPullPage("[]", 0), velocityPullPage(merge, 0)}}
+			if test.crowded {
+				recent := now.Add(-time.Minute).Format(time.RFC3339)
+				for page := 1; page <= velocitySyncMaxPages; page++ {
+					body := fmt.Sprintf(`[{"number":%d,"created_at":%q,"updated_at":%q}]`, page, recent, recent)
+					httpCtx.Responses = append(httpCtx.Responses, velocityPullPage(body, page+1))
+				}
+			} else {
+				httpCtx.Responses = append(httpCtx.Responses, githubmock.GitHubResponse(http.StatusBadGateway, "{}"))
+			}
+			reader := githubVelocity{integration: githubmock.IntegrationContextForNewSetupFlow(), http: httpCtx, now: now, organizationID: r.Organization.ID, sync: sync}
+			merges, err := reader.ListMergedPullRequests(t.Context(), repo, velocitySyncBackfillStart(now), now)
+			require.NoError(t, err)
+			require.Len(t, merges, 1)
+			assert.EqualValues(t, 5001, merges[0].Number)
+			assert.True(t, reader.coverage.Complete)
+			require.Equal(t, "closed", httpCtx.Requests[1].URL.Query().Get("state"))
+			if test.crowded {
+				require.NotNil(t, reader.coverage.githubPRs)
+				assert.Equal(t, velocitySyncMaxPages+1, reader.coverage.githubPRs.nextPage)
+				return
+			}
+			assert.Nil(t, reader.coverage.githubPRs)
+			if test.age < 30*time.Minute {
+				assert.Len(t, httpCtx.Requests, 2)
+				return
+			}
+			require.Len(t, httpCtx.Requests, 3)
+			assert.Equal(t, "all", httpCtx.Requests[2].URL.Query().Get("state"))
+		})
+	}
+}
+
 func TestGitHubVelocityPrioritizesRecentPRsThenExtendsHistory(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	repo := "acme/app"
 	sync := &models.FactoryVelocitySync{FactoryID: uuid.New(), ScopeRepository: repo}
-	from := now.AddDate(0, 0, -7)
 	page := func(days, next int) *http.Response {
 		at := now.AddDate(0, 0, -days).Format(time.RFC3339)
 		return velocityPullPage(fmt.Sprintf(`[{"number":%d,"created_at":%q,"updated_at":%q}]`, days, at, at), next)
 	}
 	client, httpCtx := velocityGitHubClient(t, page(30, 2), page(61, 3), page(120, 4), page(181, 5), page(200, 0))
-	_, first, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now, "")
+	first, err := listGitHubVelocityPRs(t.Context(), client, repo, sync, now, "")
 	require.NoError(t, err)
 	require.Len(t, httpCtx.Requests, 2)
 	require.Equal(t, 3, first.nextPage)
 	sync.PRSyncedAt, sync.PRNextPage = &first.syncedAt, first.nextPage
 	client, httpCtx = velocityGitHubClient(t, page(30, 2), page(61, 3), page(120, 4), page(181, 5), page(200, 0))
-	_, history, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now.Add(time.Minute), "")
+	history, err := listGitHubVelocityPRs(t.Context(), client, repo, sync, now.Add(time.Minute), "")
 	require.NoError(t, err)
 	require.Zero(t, history.nextPage)
 	require.Len(t, httpCtx.Requests, 4)
@@ -145,11 +199,10 @@ func TestGitHubVelocityPrioritizesRecentPRsThenExtendsHistory(t *testing.T) {
 	require.EqualValues(t, 120, history.rows[2].Number)
 }
 
-func TestGitHubVelocityContinuesBoundedReadWithoutTruncatingLegacyMerges(t *testing.T) {
+func TestGitHubVelocityResumesBoundedReadWithRecentUpdates(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	repo := "acme/app"
 	sync := &models.FactoryVelocitySync{FactoryID: uuid.New(), ScopeRepository: repo}
-	from := now.AddDate(0, 0, -7)
 	updated := now.Add(-time.Hour).Format(time.RFC3339)
 	responses := make([]*http.Response, 0, velocitySyncMaxPages+1)
 	for page := 1; page <= velocitySyncMaxPages; page++ {
@@ -160,10 +213,9 @@ func TestGitHubVelocityContinuesBoundedReadWithoutTruncatingLegacyMerges(t *test
 	closed := fmt.Sprintf(`[{"number":900,"created_at":%q,"updated_at":%q,"merged_at":%q}]`, updated, updated, updated)
 	responses = append(responses, velocityPullPage(closed, 0))
 	client, httpCtx := velocityGitHubClient(t, responses...)
-	pages, snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now, "")
+	snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, sync, now, "")
 	require.NoError(t, err)
 	require.Len(t, httpCtx.Requests, 50)
-	require.False(t, pages.coverage(from).Complete)
 	require.NotNil(t, snapshot)
 	assert.Equal(t, velocitySyncMaxPages+1, snapshot.nextPage)
 	require.Len(t, snapshot.rows, velocitySyncMaxPages)
@@ -174,7 +226,7 @@ func TestGitHubVelocityContinuesBoundedReadWithoutTruncatingLegacyMerges(t *test
 	tail := fmt.Sprintf(`[{"number":901,"created_at":%q,"updated_at":%q},{"number":902,"created_at":%q,"updated_at":%q}]`, old, old, old, old)
 	client, httpCtx = velocityGitHubClient(t, velocityPullPage(head, 2), velocityPullPage(tail, 0))
 	later := now.Add(time.Hour)
-	_, snapshot, err = listGitHubVelocityPRs(t.Context(), client, repo, from, sync, later, "")
+	snapshot, err = listGitHubVelocityPRs(t.Context(), client, repo, sync, later, "")
 	require.NoError(t, err)
 	require.NotNil(t, snapshot)
 	assert.Zero(t, snapshot.nextPage)
@@ -190,13 +242,13 @@ func TestGitHubVelocityContinuesBoundedReadWithoutTruncatingLegacyMerges(t *test
 
 	sync.PRSyncedAt, sync.PRNextPage = &snapshot.syncedAt, snapshot.nextPage
 	client, httpCtx = velocityGitHubClient(t, velocityPullPage(head, 2))
-	_, snapshot, err = listGitHubVelocityPRs(t.Context(), client, repo, from, sync, later.Add(time.Hour), "")
+	snapshot, err = listGitHubVelocityPRs(t.Context(), client, repo, sync, later.Add(time.Hour), "")
 	require.NoError(t, err)
 	assert.Zero(t, snapshot.nextPage)
 	assert.Len(t, httpCtx.Requests, 1)
 }
 
-func TestGitHubVelocityRefreshOnlyContinuesMissingUpdates(t *testing.T) {
+func TestGitHubVelocityRetainsTheRefreshCutoffAcrossClaims(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	repo := "acme/app"
 	from := now.AddDate(0, 0, -7)
@@ -204,64 +256,49 @@ func TestGitHubVelocityRefreshOnlyContinuesMissingUpdates(t *testing.T) {
 		at := updated.Format(time.RFC3339)
 		return velocityPullPage(fmt.Sprintf(`[{"number":%d,"created_at":%q,"updated_at":%q}]`, number, at, at), next)
 	}
-	refresh := func(t *testing.T, sync *models.FactoryVelocitySync) (githubPullPages, *githubPRSnapshot) {
-		t.Helper()
-		responses := make([]*http.Response, 0, velocitySyncMaxPages)
-		for i := 1; i <= velocitySyncMaxPages; i++ {
-			responses = append(responses, page(i, now.Add(-2*time.Hour), i+1))
-		}
-		client, _ := velocityGitHubClient(t, responses...)
-		pages, snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now, "")
-		require.NoError(t, err)
-		return pages, snapshot
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	last := now.AddDate(0, 0, -10)
+	sync.PRHost = "github.com"
+	sync.PRSyncedAt = &last
+	responses := make([]*http.Response, 0, velocitySyncMaxPages)
+	for i := 1; i <= velocitySyncMaxPages; i++ {
+		responses = append(responses, page(i, now.Add(-2*time.Hour), i+1))
 	}
+	client, _ := velocityGitHubClient(t, responses...)
+	snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, sync, now, "")
+	require.NoError(t, err)
+	require.Equal(t, velocitySyncMaxPages+1, snapshot.nextPage)
+	coverage := completeVelocityRead()
+	coverage.githubPRs = snapshot
+	backfilled := now.AddDate(0, 0, -60)
+	target := models.FactoryVelocitySyncTarget{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Repository: repo, BackfilledFrom: &backfilled}
+	worker := NewFactoryVelocitySyncWorker("", nil, nil)
+	require.NoError(t, worker.storeMerges(target, sync, from, time.Time{}, nil, coverage, now, now))
 
-	t.Run("a partial legacy recompute leaves the PR snapshot complete", func(t *testing.T) {
-		last := now.Add(-30 * time.Minute)
-		pages, snapshot := refresh(t, &models.FactoryVelocitySync{FactoryID: uuid.New(), ScopeRepository: repo, PRSyncedAt: &last})
-		require.False(t, pages.coverage(from).Complete)
-		require.Zero(t, snapshot.nextPage)
-	})
-
-	t.Run("a partial refresh keeps its original cutoff across claims", func(t *testing.T) {
-		r := support.Setup(t)
-		db := database.DB(t.Context())
-		factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
-		require.NoError(t, err)
-		require.NotNil(t, sync)
-		last := now.AddDate(0, 0, -10)
-		sync.PRHost = "github.com"
-		sync.PRSyncedAt = &last
-		pages, snapshot := refresh(t, sync)
-		require.Equal(t, velocitySyncMaxPages+1, snapshot.nextPage)
-		coverage := pages.coverage(from)
-		coverage.githubPRs = snapshot
-		backfilled := now.AddDate(0, 0, -60)
-		target := models.FactoryVelocitySyncTarget{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Repository: repo, BackfilledFrom: &backfilled}
-		worker := NewFactoryVelocitySyncWorker("", nil, nil)
-		require.NoError(t, worker.storeMerges(target, sync, from, time.Time{}, nil, coverage, now, now))
-
-		later := now.Add(30 * time.Minute)
-		claimed, err := models.ClaimFactoryVelocitySync(db, factory.ID, later, repo)
-		require.NoError(t, err)
-		require.NotNil(t, claimed)
-		client, httpCtx := velocityGitHubClient(t,
-			page(100, now.Add(time.Minute), 2),
-			page(1, now.Add(-2*time.Hour), 3),
-			page(50, now.AddDate(0, 0, -8), 51),
-			page(51, last.Add(-2*time.Hour), 52),
-			page(52, now.AddDate(0, 0, -90), 0),
-		)
-		_, completed, err := listGitHubVelocityPRs(t.Context(), client, repo, from, claimed, later, "")
-		require.NoError(t, err)
-		require.Zero(t, completed.nextPage)
-		require.Len(t, httpCtx.Requests, 4)
-		require.Equal(t, "50", httpCtx.Requests[2].URL.Query().Get("page"))
-		require.EqualValues(t, 100, completed.rows[0].Number)
-		require.EqualValues(t, 51, completed.rows[len(completed.rows)-1].Number)
-	})
+	later := now.Add(30 * time.Minute)
+	claimed, err := models.ClaimFactoryVelocitySync(db, factory.ID, later, repo)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	client, httpCtx := velocityGitHubClient(t,
+		page(100, now.Add(time.Minute), 2),
+		page(1, now.Add(-2*time.Hour), 3),
+		page(50, now.AddDate(0, 0, -8), 51),
+		page(51, last.Add(-2*time.Hour), 52),
+		page(52, now.AddDate(0, 0, -90), 0),
+	)
+	completed, err := listGitHubVelocityPRs(t.Context(), client, repo, claimed, later, "")
+	require.NoError(t, err)
+	require.Zero(t, completed.nextPage)
+	require.Len(t, httpCtx.Requests, 4)
+	require.Equal(t, "50", httpCtx.Requests[2].URL.Query().Get("page"))
+	require.EqualValues(t, 100, completed.rows[0].Number)
+	require.EqualValues(t, 51, completed.rows[len(completed.rows)-1].Number)
 }
 
 func TestGitHubVelocityContinuationSharesPageLimit(t *testing.T) {
@@ -276,18 +313,10 @@ func TestGitHubVelocityContinuationSharesPageLimit(t *testing.T) {
 		responses = append(responses, velocityPullPage(body, page+1))
 	}
 	client, httpCtx := velocityGitHubClient(t, responses...)
-	from := now.AddDate(0, 0, -7)
-	pages, snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, from, sync, now, "")
+	snapshot, err := listGitHubVelocityPRs(t.Context(), client, repo, sync, now, "")
 	require.NoError(t, err)
 	require.Len(t, httpCtx.Requests, 50)
 	assert.Equal(t, 99, snapshot.nextPage)
-	coverage := pages.coverage(from)
-	coverage.githubPRs = snapshot
-	backfill := velocitySyncBackfillStart(now)
-	replaceFrom, _, backfilledFrom, state := progressAfterVelocityRead(models.FactoryVelocitySyncTarget{}, backfill, time.Time{}, coverage, now, false, now)
-	assert.True(t, replaceFrom.Equal(now.Add(-2*time.Hour).Add(time.Second)), "retain merges from earlier pages")
-	assert.True(t, backfilledFrom.Equal(backfill), "the next scheduled read must not restart the 60-day backfill")
-	assert.Equal(t, models.FactoryVelocitySyncStateIdle, state)
 }
 
 func TestGitHubVelocityInitialSyncOnlyReadsNewRepositories(t *testing.T) {
@@ -309,8 +338,7 @@ func TestGitHubVelocityInitialSyncOnlyReadsNewRepositories(t *testing.T) {
 	sync, err := models.ClaimFactoryVelocitySync(db, factory.ID, now, repo)
 	require.NoError(t, err)
 	require.NotNil(t, sync)
-	sync.PRHost = "github.com"
-	require.NoError(t, sync.StorePullRequests(db, nil, now, 51, nil))
+	require.NoError(t, sync.StorePullRequests(db, "github.com", nil, now, 51, nil))
 	require.NoError(t, sync.RecordSuccess(db, repo, now, now.AddDate(0, 0, -60)))
 	worker.now = func() time.Time { return now.Add(time.Hour) }
 	requested, err = worker.syncFactory(t.Context(), factory.ID, true)
@@ -347,12 +375,14 @@ func TestGitHubVelocityShortReadPreservesOlderMerges(t *testing.T) {
 	require.NotNil(t, sync)
 	// A tie at the last updated timestamp can span the next unread page.
 	old := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, factory.ID, repo, 900, models.FactoryVelocityMergeSourcePeople, cutoff)
-	require.NoError(t, db.Create(&old).Error)
+	stale := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, factory.ID, repo, 901, models.FactoryVelocityMergeSourcePeople, cutoff.Add(time.Second))
+	require.NoError(t, db.Create(&[]models.FactoryVelocityRepositoryMerge{old, stale}).Error)
 	httpCtx := &supportcontexts.HTTPContext{Responses: []*http.Response{velocityPullPage("[]", 0)}}
 	for page := 1; page <= velocitySyncMaxPages; page++ {
 		body := fmt.Sprintf(`[{"number":%d,"created_at":%q,"updated_at":%q}]`, page, cutoff.Format(time.RFC3339), cutoff.Format(time.RFC3339))
 		httpCtx.Responses = append(httpCtx.Responses, velocityPullPage(body, page+1))
 	}
+	httpCtx.Responses = append(httpCtx.Responses, velocityPullPage("[]", 0))
 	reader := githubVelocity{integration: githubmock.IntegrationContextForNewSetupFlow(), http: httpCtx, now: now, organizationID: r.Organization.ID, sync: sync}
 	merges, err := reader.ListMergedPullRequests(t.Context(), repo, from, now.Add(time.Hour))
 	require.NoError(t, err)
@@ -368,6 +398,7 @@ func TestGitHubVelocityShortReadPreservesOlderMerges(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stored.BackfilledFrom)
 	assert.True(t, stored.BackfilledFrom.After(cutoff))
-	assert.True(t, stored.SyncInProgress())
-	assert.Equal(t, velocitySyncMaxPages+1, stored.PRNextPage)
+	assert.False(t, stored.SyncInProgress(), "a capped closed PR read must not hide the People report")
+	assert.NotNil(t, stored.SyncedAt)
+	assert.Zero(t, stored.PRNextPage, "a short merge read does not extend PR history")
 }

@@ -79,10 +79,11 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 			p.addTask(task)
 		}
 	}
+	groupLinked := scope.data.PRActivity != nil && scope.data.PRActivity.GroupLinked
 	for i := range scope.data.PullRequests {
 		pr := &scope.data.PullRequests[i]
 		if selected(pr.TaskID) && pr.CreatedAt.Before(p.end) {
-			p.addPullRequest(pr)
+			p.addPullRequest(pr, groupLinked)
 		}
 	}
 
@@ -120,6 +121,9 @@ func (scope velocityScope) prActivity(window velocityWindow, selected func(uuid.
 		GithubBackfilling: data.Backfilling,
 		GithubIncomplete:  data.Incomplete || rollingStart.Before(data.HistoryStart) || stale,
 	}
+	if data.GroupLinked {
+		result.Linked = &pb.FactoryMetricLinkedPRs{}
+	}
 	for _, pr := range data.PRs {
 		row := repositoryPRAt(pr, rollingStart, window)
 		if row == nil {
@@ -134,9 +138,12 @@ func (scope velocityScope) prActivity(window velocityWindow, selected func(uuid.
 		if !selected(*pr.TaskID) {
 			continue
 		}
-		if pr.Imported {
+		switch {
+		case data.GroupLinked:
+			result.Linked.Prs = append(result.Linked.Prs, row)
+		case pr.Imported:
 			result.Imported = append(result.Imported, row)
-		} else {
+		default:
 			result.Created = append(result.Created, row)
 		}
 	}
@@ -244,7 +251,7 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 	}
 }
 
-func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
+func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR, groupLinked bool) {
 	linked := p.contains(pr.CreatedAt)
 	merged := pr.MergedAt != nil && p.contains(*pr.MergedAt)
 	closed := (pr.MergedAt == nil || !pr.MergedAt.Before(p.end)) && slices.ContainsFunc(pr.Closures, p.contains)
@@ -253,7 +260,7 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 	}
 	p.report.HasTaskActivity = true
 	group := p.workspace
-	if pr.Imported {
+	if pr.Imported && !groupLinked {
 		group = p.imported
 	}
 	if group == nil {

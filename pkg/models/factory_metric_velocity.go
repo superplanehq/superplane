@@ -49,29 +49,25 @@ type FactoryMetricVelocityPR struct {
 	Closures    []time.Time `gorm:"serializer:json"`
 }
 
-// LoadMetricVelocity reads activity in [from, until) and the earlier task
-// history needed to measure cycle times and identify reopened tasks.
-func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
+// LoadMetricVelocity reads both task periods and earlier cycle history.
+// Only the current period has repository PR details.
+func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until time.Time, includeLabels bool, activity *FactoryMetricPRActivity) (*FactoryMetricVelocityData, error) {
 	args := f.metricArgs(from, until, includeLabels)
 	args["open"] = FactoryWorkOrderStateOpen
 	args["prAdded"] = factory.EventTypeOrderPullRequestAdded
 	args["prUpdated"] = factory.EventTypeOrderPullRequestUpdated
 	args["prClosed"] = FactoryPullRequestStateClosed
-	data := &FactoryMetricVelocityData{}
+	data := &FactoryMetricVelocityData{PRActivity: activity}
 	if err := tx.Raw(factoryMetricRunsSQL, args).Scan(&data.Runs).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity runs: %w", err)
 	}
 	if err := tx.Raw(metricVelocityPullRequestsSQL, args).Scan(&data.PullRequests).Error; err != nil {
 		return nil, fmt.Errorf("read workspace velocity pull requests: %w", err)
 	}
-	activity, err := f.metricPRActivity(tx, from, until, data.PullRequests)
-	if err != nil {
-		return nil, fmt.Errorf("read repository pull requests: %w", err)
-	}
-	data.PRActivity = activity
 	// PRs and runs can finish after the task closes. Keep their tasks for filters.
 	linked := make(map[uuid.UUID]struct{})
 	if activity != nil {
+		activity.applyTrackedClosures(data.PullRequests, until)
 		for _, pr := range activity.PRs {
 			if pr.TaskID != nil {
 				linked[*pr.TaskID] = struct{}{}

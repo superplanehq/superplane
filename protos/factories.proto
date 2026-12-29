@@ -3227,6 +3227,13 @@ message FactoryMetricPRActivity {
   bool github_pending = 7;
   // The worker has more pages to read after the first batch.
   bool github_backfilling = 8;
+  // Personal tokens cannot distinguish the publisher. Group task PRs
+  // here instead of returning created and imported PRs separately.
+  FactoryMetricLinkedPRs linked = 9;
+}
+
+message FactoryMetricLinkedPRs {
+  repeated FactoryMetricPR prs = 1;
 }
 
 // UTC dates. Include earlier PRs that merged in the rolling median window.

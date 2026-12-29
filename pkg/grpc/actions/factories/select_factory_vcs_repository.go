@@ -70,7 +70,6 @@ func SelectFactoryVCSProviderRepository(
 	})
 
 	var factory *models.Factory
-	var previousRepository string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		factory, err = findFactory(tx, orgID, req.GetId())
 		if err != nil {
@@ -103,7 +102,6 @@ func SelectFactoryVCSProviderRepository(
 			return bindErr
 		}
 
-		previousRepository = velocityPrimaryRepository(factory)
 		previousIntegrationID := factory.OnboardingConfigValue().VCSIntegrationID
 		integrationID := integration.ID.String()
 		repositoryID := repository.RepositoryID
@@ -129,7 +127,6 @@ func SelectFactoryVCSProviderRepository(
 		return nil, factoryErrorToStatus(err, "failed to select VCS repository")
 	}
 
-	requestInitialVelocitySync(ctx, factory, previousRepository, velocityPrimaryRepository(factory))
 	lines, err := factory.ListLines(db)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to select VCS repository")

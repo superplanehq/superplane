@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
+	log "github.com/sirupsen/logrus"
 
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -18,7 +19,7 @@ import (
 )
 
 // githubVelocity lists merged pull requests through the factory Git host seam.
-// The same read collects PR lifecycle data when workspace Metrics is enabled.
+// Metrics has a separate cursor and request budget for PR activity.
 type githubVelocity struct {
 	vcs.Unsupported
 	organizationID uuid.UUID
@@ -38,33 +39,25 @@ func (g *githubVelocity) ListMergedPullRequests(
 	if err != nil {
 		return nil, fmt.Errorf("build GitHub client: %w", err)
 	}
-	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), g.organizationID, features.FeatureFactoryMetrics)
-	if err != nil {
-		return nil, err
-	}
-	var sync *models.FactoryVelocitySync
-	var appSlug string
-	if enabled && g.sync != nil {
-		sync = g.sync
-		// A new host can use the same owner, repository and PR numbers.
-		// Discard the old cursor before the first read on that host.
-		host := client.Host().WebHostname()
-		if sync.PRHost != host {
-			sync.PRHost = host
-			sync.PRSyncedAt, sync.PRNextPage, sync.PRResumeFrom = nil, 0, nil
-		}
-		appSlug = velocityAppSlug(ctx, g.integration)
-	}
 	agentCommits, err := listAgentCommits(ctx, client, repository, from, to)
 	if err != nil {
 		return nil, err
 	}
-	pages, snapshot, err := listGitHubVelocityPRs(ctx, client, repository, from, sync, g.now, appSlug)
+	// Read closed PRs first so open PR updates cannot displace People
+	// merges from a scheduled refresh or a manual rebuild.
+	pages, err := readGitHubPRPages(ctx, client, repository, "closed", from, nil)
 	if err != nil {
 		return nil, err
 	}
-	g.coverage = pages.coverage(from)
-	g.coverage.githubPRs = snapshot
+	g.coverage = completeVelocityRead()
+	if !pages.oldestUpdate.Before(from) {
+		// The last timestamp can straddle two pages.
+		g.coverage = velocityReadCoverage{ContinueBefore: pages.oldestUpdate.Add(time.Second)}
+	}
+	g.coverage.githubPRs, err = g.readPRActivity(ctx, client, repository)
+	if err != nil {
+		log.WithError(err).Warnf("Could not refresh GitHub PR activity for workspace %s", g.sync.FactoryID)
+	}
 	var rows []vcs.MergedPullRequest
 	seen := make(map[int64]bool)
 	for _, pull := range pages.pulls {
@@ -84,6 +77,27 @@ func (g *githubVelocity) ListMergedPullRequests(
 		})
 	}
 	return rows, nil
+}
+
+func (g *githubVelocity) readPRActivity(ctx context.Context, client *common.Client, repository string) (*githubPRSnapshot, error) {
+	sync := g.sync
+	if sync == nil {
+		return nil, nil
+	}
+	host := client.Host().WebHostname()
+	if sync.PRHost == host && sync.PRNextPage == 0 && sync.PRSyncedAt != nil &&
+		g.now.Before(sync.PRSyncedAt.Add(models.FactoryVelocityPRRefreshInterval)) {
+		return nil, nil
+	}
+	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), g.organizationID, features.FeatureFactoryMetrics)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	if sync.PRHost != host {
+		// The original host stays on the claim until the new snapshot commits.
+		sync = &models.FactoryVelocitySync{FactoryID: sync.FactoryID, ScopeRepository: sync.ScopeRepository}
+	}
+	return listGitHubVelocityPRs(ctx, client, repository, sync, g.now, velocityAppSlug(ctx, g.integration))
 }
 
 func velocityAppSlug(ctx context.Context, integration core.IntegrationContext) string {

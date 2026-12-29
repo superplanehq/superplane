@@ -2,7 +2,7 @@ import type { FactoriesFactoryMetricVelocityPeriod, FactoriesFactoryMetricPr as 
 import { formatCompactDuration } from "@/lib/duration";
 import { offsetDay } from "./metricsReport";
 
-export type PRSource = "created" | "imported" | "github";
+export type PRSource = "created" | "imported" | "linked" | "github";
 
 export function mergeDuration(minutes: number) {
   return formatCompactDuration(minutes * 60_000) || "<1m";
@@ -36,6 +36,11 @@ function summarize(prs: PullRequest[]) {
 
 export type PRTotals = ReturnType<typeof summarize>;
 
+function sourcePRs(activity: FactoriesFactoryMetricVelocityPeriod["prActivity"], source: PRSource) {
+  if (source === "linked") return activity?.linked?.prs ?? [];
+  return activity?.[source] ?? [];
+}
+
 // Bar and delivery totals follow the opening date. The line uses
 // the merge date, even for PRs opened before the period.
 export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
@@ -45,7 +50,7 @@ export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod
   const bySource: Partial<Record<PRSource, PRTotals>> = {};
   for (const source of selected) {
     const group: PullRequest[] = [];
-    for (const pr of period.prActivity?.[source] ?? []) {
+    for (const pr of sourcePRs(period.prActivity, source)) {
       if (pr.merged) {
         const times = merges.get(pr.merged) ?? [];
         times.push(pr.mergeMinutes ?? 0);
@@ -74,10 +79,15 @@ export type PullRequestActivity = ReturnType<typeof pullRequestActivity>;
 
 // Older servers return only aggregate counts by tracking date. Keep the
 // original table independent of chart filters when showing that response.
-export function legacyActivity(period: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
+export function legacyActivity(
+  period: FactoriesFactoryMetricVelocityPeriod,
+  selected: PRSource[],
+  available: PRSource[],
+) {
   const bySource: Partial<Record<PRSource, PRTotals>> = {};
-  for (const source of ["created", "imported"] as const) {
-    const group = source === "created" ? period.workspace : period.imported;
+  // Personal tokens combine all task-linked PRs in the workspace totals.
+  for (const source of available) {
+    const group = source === "imported" ? period.imported : period.workspace;
     const { open = 0, merged = 0, closed = 0 } = group?.status ?? {};
     const total = open + merged + closed;
     bySource[source] = {
@@ -93,7 +103,7 @@ export function legacyActivity(period: FactoriesFactoryMetricVelocityPeriod, sel
   const days = (period.days ?? []).map((day) => {
     const bar = { open: 0, merged: 0, closed: 0, github: 0 };
     for (const source of selected) {
-      const counts = source === "created" ? day.workspace : day.imported;
+      const counts = source === "imported" ? day.imported : day.workspace;
       bar.open += counts?.open ?? 0;
       bar.merged += counts?.merged ?? 0;
       bar.closed += counts?.closed ?? 0;

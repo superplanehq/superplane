@@ -161,6 +161,38 @@ it("applies saved PR sources to activity and delivery without changing task metr
   }
 });
 
+it("groups task-linked PRs when GitHub cannot identify the author", async () => {
+  const user = userEvent.setup();
+  const opened = new Date().toISOString().slice(0, 10);
+  const current = {
+    hasTaskActivity: true,
+    days: [{ date: opened, workspace: { merged: 2 } }],
+    workspace: { status: { merged: 2 } },
+  };
+  const partial = { githubAvailable: true, githubIncomplete: true, linked: {} };
+  const { rerender } = render(<VelocityPanels current={{ ...current, prActivity: partial }} labelsEnabled={false} />);
+  try {
+    expect(screen.getByRole("columnheader", { name: "Task-linked" })).toBeVisible();
+    expect(screen.getByRole("row", { name: "Merged 2" })).toBeVisible();
+    const synced = {
+      githubAvailable: true,
+      linked: { prs: [{ opened }, { opened, merged: opened }] },
+      github: [{ opened, merged: opened }],
+    };
+    rerender(<VelocityPanels current={{ ...current, prActivity: synced }} labelsEnabled={false} />);
+    const linked = screen.getByRole("checkbox", { name: "Task-linked" });
+    expect(linked).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /Created|Imported/ })).toBeNull();
+    expect(screen.getByRole("row", { name: "Total PRs 2 1" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "PR activity" })).toHaveTextContent(/Open\s*1/);
+    await user.click(linked);
+    expect(screen.getByRole("row", { name: "Total PRs 1" })).toBeVisible();
+    expect(screen.queryByRole("columnheader", { name: "Task-linked" })).toBeNull();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
 it("keeps tracked PRs visible until GitHub history is available, even if the first sync fails", () => {
   const opened = new Date().toISOString().slice(0, 10);
   const imported = { merged: 2 };
@@ -169,7 +201,12 @@ it("keeps tracked PRs visible until GitHub history is available, even if the fir
     days: [{ date: opened, imported }],
     imported: { linked: 2, status: imported },
   };
-  const pending = { githubAvailable: true, githubIncomplete: true, githubPending: true };
+  const pending = {
+    repositories: ["acme/app", "acme/docs"],
+    githubAvailable: true,
+    githubIncomplete: true,
+    githubPending: true,
+  };
   const { rerender } = render(<VelocityPanels current={{ ...current, prActivity: pending }} labelsEnabled={false} />);
   expect(screen.getByRole("region", { name: "PRs by status" })).toHaveTextContent(/Merged\s*2/);
   expect(screen.getByRole("status")).toHaveTextContent(/GitHub/);
@@ -177,6 +214,11 @@ it("keeps tracked PRs visible until GitHub history is available, even if the fir
   const failed = { ...pending, githubPending: false };
   rerender(<VelocityPanels current={{ ...current, prActivity: failed }} labelsEnabled={false} />);
   expect(screen.getByRole("row", { name: "Total PRs 0 2" })).toBeVisible();
+
+  const partial = { ...pending, github: [{ opened, merged: opened }] };
+  rerender(<VelocityPanels current={{ ...current, prActivity: partial }} labelsEnabled={false} />);
+  expect(screen.getByRole("row", { name: "Total PRs 0 2" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "PRs by status" })).toHaveTextContent(/Merged\s*2/);
 
   const synced = { githubAvailable: true, github: [{ opened, merged: opened }] };
   rerender(<VelocityPanels current={{ ...current, prActivity: synced }} labelsEnabled={false} />);

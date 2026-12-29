@@ -89,7 +89,6 @@ func CreateFactoryAgentResource(
 		return nil, factoryErrorToStatus(err, "failed to create agent resource")
 	}
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
-		requestInitialVelocitySync(ctx, factory, "", velocityContextRepository(factory, resource))
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}
 	if resource.Kind == models.FactoryAgentResourceKindMCPServer && resource.Config.Data().MCPAuth() == models.FactoryAgentResourceAuthHeaders {
@@ -185,12 +184,10 @@ func UpdateFactoryAgentResource(
 		}
 	}
 
-	previousRepository := velocityContextRepository(factory, resource)
 	if err := resource.Update(db, name, enabled, config); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update agent resource")
 	}
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
-		requestInitialVelocitySync(ctx, factory, previousRepository, velocityContextRepository(factory, resource))
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}
 	return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil

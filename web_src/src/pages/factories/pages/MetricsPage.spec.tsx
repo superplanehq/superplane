@@ -116,11 +116,14 @@ describe("Workspace Metrics", () => {
     }
   }, 15_000);
 
-  it("refreshes partial GitHub history without requesting another sync", async () => {
+  it.each([
+    { phase: "during a backfill", githubBackfilling: true, pollMs: 60_000 },
+    { phase: "after a failed batch", githubBackfilling: false, pollMs: 300_000 },
+  ])("refreshes GitHub history $phase without another sync request", async ({ githubBackfilling, pollMs }) => {
     const opened = new Date().toISOString().slice(0, 10);
     const merged = { opened, merged: opened };
     const days = [{ date: opened }];
-    const prActivity = { githubAvailable: true, githubBackfilling: true, githubIncomplete: true, github: [merged] };
+    const prActivity = { githubAvailable: true, githubBackfilling, githubIncomplete: true, github: [merged] };
     const path = `/api/v1/factories/${PRIMARY_FACTORY_ID}`;
     let syncs = 0;
     let finished = false;
@@ -148,7 +151,7 @@ describe("Workspace Metrics", () => {
       finished = true;
       await act(async () => {
         for (const [poll, interval] of [...intervals.mock.calls]) {
-          if (interval === 60_000 && typeof poll === "function") poll();
+          if (interval === pollMs && typeof poll === "function") poll();
         }
       });
       expect(await screen.findByRole("row", { name: "Merged 0 2" })).toBeVisible();

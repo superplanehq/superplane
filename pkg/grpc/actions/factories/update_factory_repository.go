@@ -73,7 +73,6 @@ func UpdateFactoryRepository(
 	if factory.OnboardingConfigValue().EffectiveVCSProvider() == models.ProviderBitbucket {
 		return updateBitbucketFactoryRepository(ctx, deps, orgID, organizationID, actorID, req)
 	}
-	var previousRepository string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		loaded, err := models.FindFactory(tx, orgID, factory.ID)
 		if err != nil {
@@ -81,7 +80,6 @@ func UpdateFactoryRepository(
 		}
 		factory = loaded
 
-		previousRepository = velocityPrimaryRepository(factory)
 		previous := factory.OnboardingConfigValue()
 		if _, err := factory.OnboardingConfigAfter(models.FactoryOnboardingPatch{AppRepository: &repository}); err != nil {
 			return err
@@ -213,7 +211,6 @@ func UpdateFactoryRepository(
 		}
 		return nil, factoryErrorToStatus(err, "failed to update factory repository")
 	}
-	requestInitialVelocitySync(ctx, factory, previousRepository, velocityPrimaryRepository(factory))
 	// Workspace-scope triggers keep the same expression, so only a new Setup
 	// moves their webhooks to the new primary repository.
 	refreshWorkspaceRepositoryAutomations(ctx, deps, factory)

@@ -18,12 +18,13 @@ import {
 import { VelocityActivityChart } from "./VelocityActivityChart";
 
 type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod };
-const linkedSources: PRSource[] = ["created", "imported"];
-const allSources: PRSource[] = [...linkedSources, "github"];
-const originNames = { created: "Created", imported: "Imported", github: "GitHub only" };
+const originNames = { created: "Created", imported: "Imported", linked: "Task-linked", github: "GitHub only" };
 
 function originHelp(source: PRSource, legacy: boolean) {
   if (source === "github") return "The PR has no task in this workspace.";
+  if (source === "linked") {
+    return "Includes created and imported PRs. GitHub lists the token owner as the author when SuperPlane opens a PR.";
+  }
   if (source === "created") {
     return legacy ? "The PR links to an existing task." : "SuperPlane opened the PR for an existing task.";
   }
@@ -59,14 +60,18 @@ const deliveryRows = [
 const panel = cn(factoryCardClassName, "min-w-0 px-4 pt-4 pb-3 sm:px-5");
 
 const storageKey = "sp:metrics:velocity:pr-sources";
-const defaultSources = { created: true, imported: false, github: true };
+const defaultSources = { created: true, imported: false, linked: true, github: true };
 
 function readSources(): Record<PRSource, boolean> {
   try {
     const stored = window.localStorage.getItem(storageKey);
     if (!stored) return defaultSources;
     const selection = JSON.parse(stored);
-    if (allSources.every((source) => typeof selection?.[source] === "boolean")) return selection;
+    const sources = { ...defaultSources };
+    for (const source of Object.keys(sources) as PRSource[]) {
+      if (typeof selection?.[source] === "boolean") sources[source] = selection[source];
+    }
+    return sources;
   } catch {
     // Use the defaults if storage is blocked or the saved JSON is invalid.
   }
@@ -243,10 +248,10 @@ function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
   );
 }
 
-function deliveryReport(current: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
+function deliveryReport(current: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[], available: PRSource[]) {
   if (!current.prActivity) {
-    const { days, total, bySource } = legacyActivity(current, selected);
-    return { days, bySource, legacyTotal: total, included: linkedSources };
+    const { days, total, bySource } = legacyActivity(current, selected, available);
+    return { days, bySource, legacyTotal: total, included: available };
   }
   const { days, bySource } = pullRequestActivity(current, selected);
   const missing = current.prActivity.githubIncomplete && !selected.some((source) => bySource[source]?.total);
@@ -261,13 +266,16 @@ function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal
 }
 
 function shouldShowTrackedPRs({ prActivity, workspace, imported }: DeliveryProps["current"]) {
-  if (!prActivity?.githubIncomplete || allSources.some((source) => prActivity[source]?.length)) return false;
+  // A partial sync can include one repository but omit linked PRs from another.
+  if (!prActivity?.githubIncomplete) return false;
   return [workspace, imported].some((group) => group?.status?.open || group?.status?.merged || group?.status?.closed);
 }
 
 export function VelocityDelivery({ current }: DeliveryProps) {
   const trackedOnly = shouldShowTrackedPRs(current);
   const report = trackedOnly ? { ...current, prActivity: undefined } : current;
+  const available: PRSource[] = current.prActivity?.linked ? ["linked"] : ["created", "imported"];
+  if (report.prActivity?.githubAvailable) available.push("github");
   return (
     <>
       {current.prActivity?.githubIncomplete && (
@@ -277,17 +285,16 @@ export function VelocityDelivery({ current }: DeliveryProps) {
             : "SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete."}
         </p>
       )}
-      <DeliveryPanels key={report.prActivity ? "pr-activity" : "legacy"} current={report} />
+      <DeliveryPanels key={report.prActivity ? "pr-activity" : "legacy"} current={report} available={available} />
     </>
   );
 }
 
-function DeliveryPanels({ current }: DeliveryProps) {
+function DeliveryPanels({ current, available }: DeliveryProps & { available: PRSource[] }) {
   const legacy = !current.prActivity;
   const preference = usePRSources(legacy);
-  const available = current.prActivity?.githubAvailable ? allSources : linkedSources;
   const selected = available.filter((source) => preference.sources[source]);
-  const { waiting, days, bySource, legacyTotal, included } = deliveryReport(current, selected);
+  const { waiting, days, bySource, legacyTotal, included } = deliveryReport(current, selected, available);
   const hasActivity = days.some(
     ({ bar, mergeTime }) => bar.open || bar.merged || bar.closed || bar.github || mergeTime !== null,
   );

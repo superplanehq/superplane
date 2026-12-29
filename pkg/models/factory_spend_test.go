@@ -218,7 +218,7 @@ func TestFactoryMetricsKeepTaskSourceAfterRetention(t *testing.T) {
 	}
 	spend, err := f.LoadSpend(db, from, until, false)
 	require.NoError(t, err)
-	velocity, err := f.LoadMetricVelocity(db, from, until, false)
+	velocity, err := f.LoadMetricVelocity(db, from, until, false, nil)
 	require.NoError(t, err)
 	spendSources, velocitySources := make(map[uuid.UUID]string), make(map[uuid.UUID]string)
 	for _, task := range spend.Tasks {
