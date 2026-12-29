@@ -317,7 +317,6 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	var identityUnavailable atomic.Bool
 	var responseHasOrganization atomic.Bool
 	var identityReads atomic.Int32
-	var lists atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -331,7 +330,6 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 		case "/api/v1/organizations/" + org:
 			w.WriteHeader(http.StatusNotFound)
 		case "/api/v1/factories":
-			lists.Add(1)
 			if responseHasOrganization.Load() {
 				_, _ = fmt.Fprintf(w, `{"factories":[{"key":"DEMO"}],"organizationId":%q,"organizationSlug":"team"}`, org)
 				return
@@ -366,11 +364,19 @@ func TestWorkspaceListWithFactoriesOnlyToken(t *testing.T) {
 	require.Equal(t, "team", rows[0].Organization)
 	require.Equal(t, org, rows[0].OrganizationID)
 	require.Zero(t, identityReads.Load())
-	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "team")
-	require.Error(t, err)
-	require.EqualValues(t, 2, lists.Load())
-	identityUnavailable.Store(false)
+	for _, ref := range []string{"team", org} {
+		output, err = executeOrganizationCLI(t, "workspace", "list", "--org", ref, "-o", "json")
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal([]byte(output), &rows))
+		require.Len(t, rows, 1)
+		require.Equal(t, org, rows[0].OrganizationID)
+	}
+	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "other", "-o", "json")
+	require.ErrorContains(t, err, "API token does not belong")
 	responseHasOrganization.Store(false)
+	_, err = executeOrganizationCLI(t, "workspace", "list", "--org", "team", "-o", "json")
+	require.Error(t, err)
+	identityUnavailable.Store(false)
 	t.Setenv(EnvToken, "factories-only-test-token")
 	_, err = UpsertContext(ConfigContext{URL: server.URL, APIToken: "factories-only-test-token", OrganizationID: org, OrganizationSlug: "old-team"})
 	require.NoError(t, err)

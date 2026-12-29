@@ -99,12 +99,14 @@ func validTargetPart(value string) bool {
 }
 
 type commandTarget struct {
-	credential           ConfigContext
-	selected             ConfigContext
-	workspace            string
-	environment          bool
-	organizationSelected bool
-	organizationResolved bool
+	credential              ConfigContext
+	selected                ConfigContext
+	workspace               string
+	environment             bool
+	organizationSelected    bool
+	organizationResolved    bool
+	organizationRef         string
+	organizationLookupError error
 }
 
 func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
@@ -226,10 +228,18 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 	}
 	if orgRef != "" {
 		result.organizationSelected = true
-		result.selected, err = resolveOrganization(ctx.Context, credential, orgRef)
+		selected, err := resolveOrganization(ctx.Context, credential, orgRef)
 		if err != nil {
+			var lookup tokenOrganizationLookupError
+			parent := ctx.Cmd.Parent()
+			if parent != nil && parent.Name() == "workspace" && ctx.Cmd.Name() == "list" && errors.As(err, &lookup) {
+				result.organizationRef = orgRef
+				result.organizationLookupError = err
+				return result, nil
+			}
 			return commandTarget{}, err
 		}
+		result.selected = selected
 		result.organizationResolved = !strings.EqualFold(credential.OrganizationID, orgRef)
 	}
 	if explicit.org != "" && org != "" && !strings.EqualFold(explicit.org, org) {
@@ -313,6 +323,10 @@ func mostSpecificHost(first, second string) string {
 	return firstTarget(first, second)
 }
 
+type tokenOrganizationLookupError struct{ error }
+
+func (e tokenOrganizationLookupError) Unwrap() error { return e.error }
+
 func resolveOrganization(ctx context.Context, credential ConfigContext, ref string) (ConfigContext, error) {
 	if strings.EqualFold(credential.OrganizationID, ref) {
 		return credential, nil
@@ -326,11 +340,11 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 	}
 	identity, _, err := client.MeAPI.MeMe(ctx).Execute()
 	if err != nil {
-		return ConfigContext{}, err
+		return ConfigContext{}, tokenOrganizationLookupError{err}
 	}
 	id := identity.User.GetOrganizationId()
 	if strings.TrimSpace(id) == "" {
-		return ConfigContext{}, errors.New("organization id not found for authenticated user")
+		return ConfigContext{}, tokenOrganizationLookupError{errors.New("organization id not found for authenticated user")}
 	}
 	if id != credential.OrganizationID {
 		credential.OrganizationID, credential.OrganizationSlug, credential.Organization = id, "", ""
@@ -344,7 +358,7 @@ func resolveOrganization(ctx context.Context, credential ConfigContext, ref stri
 		// Older installations do not include the slug in the identity response.
 		org, err := describeOrganization(ctx, client, id)
 		if err != nil {
-			return ConfigContext{}, err
+			return ConfigContext{}, tokenOrganizationLookupError{err}
 		}
 		slug, name = org.Slug, org.Name
 	}
