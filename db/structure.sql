@@ -1149,6 +1149,23 @@ CREATE TABLE public.factory_task_labels (
 
 
 --
+-- Name: factory_velocity_pull_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_velocity_pull_requests (
+    factory_id uuid NOT NULL,
+    repository text NOT NULL,
+    number bigint NOT NULL,
+    opened_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    merged_at timestamp with time zone,
+    closed_at timestamp with time zone,
+    created_by_app boolean NOT NULL,
+    CONSTRAINT factory_velocity_pull_requests_number_check CHECK ((number > 0))
+);
+
+
+--
 -- Name: factory_velocity_repository_merges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1185,7 +1202,9 @@ CREATE TABLE public.factory_velocity_syncs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     sync_state integer DEFAULT 0 NOT NULL,
-    scope_repository text DEFAULT ''::text NOT NULL
+    scope_repository text DEFAULT ''::text NOT NULL,
+    pr_synced_at timestamp with time zone,
+    pr_next_page integer DEFAULT 0 NOT NULL
 );
 
 
@@ -3653,6 +3672,14 @@ ALTER TABLE ONLY public.factory_task_labels
 
 ALTER TABLE ONLY public.factory_task_labels
     ADD CONSTRAINT factory_task_labels_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_velocity_pull_requests factory_velocity_pull_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_velocity_pull_requests
+    ADD CONSTRAINT factory_velocity_pull_requests_pkey PRIMARY KEY (factory_id, repository, number);
 
 
 --
@@ -7239,6 +7266,14 @@ ALTER TABLE ONLY public.factory_task_labels
 
 
 --
+-- Name: factory_velocity_pull_requests factory_velocity_pull_requests_factory_id_repository_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_velocity_pull_requests
+    ADD CONSTRAINT factory_velocity_pull_requests_factory_id_repository_fkey FOREIGN KEY (factory_id, repository) REFERENCES public.factory_velocity_syncs(factory_id, scope_repository) ON DELETE CASCADE;
+
+
+--
 -- Name: factory_velocity_repository_merges factory_velocity_repository_merges_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8446,7 +8481,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261228164135	f
+20261229105807	f
 \.
 
 

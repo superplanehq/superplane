@@ -30,6 +30,9 @@ type FactoryVelocitySync struct {
 	Repository      string
 	SyncedAt        *time.Time
 	BackfilledFrom  *time.Time
+	// GitHub activity includes open PRs and has a longer history than merges.
+	PRSyncedAt *time.Time
+	PRNextPage int
 	// SyncState records which batch read must continue.
 	SyncState int
 	Error     string
@@ -310,7 +313,8 @@ const claimFactoryVelocitySyncSQL = `
 UPDATE factory_velocity_syncs
 SET updated_at = ?
 WHERE factory_id = ? AND scope_repository = ? AND updated_at < ?
-RETURNING factory_id, scope_repository, repository, synced_at, backfilled_from, sync_state, error, created_at, updated_at
+RETURNING factory_id, scope_repository, repository, synced_at, backfilled_from, sync_state, error, created_at, updated_at,
+	pr_synced_at, pr_next_page
 `
 
 func (s *FactoryVelocitySync) recordUpdates(tx *gorm.DB, updates map[string]any) error {
