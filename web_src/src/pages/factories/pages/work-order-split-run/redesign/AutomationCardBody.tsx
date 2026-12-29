@@ -49,6 +49,7 @@ export function AutomationCardBody(props: {
   automation: ConsoleAutomation;
   phase?: SplitRunPhase;
   phases?: SplitRunPhase[];
+  linkedPhaseId?: string;
   organizationId?: string;
   factoryId?: string;
   orderId?: string;
@@ -115,6 +116,7 @@ function AutomationCardBodyView({
   onRetry,
   actionBusy,
   phases,
+  linkedPhaseId,
   queued = false,
   actionRows,
   actionsFailed = false,
@@ -124,6 +126,7 @@ function AutomationCardBodyView({
   automation: ConsoleAutomation;
   phase?: SplitRunPhase;
   phases?: SplitRunPhase[];
+  linkedPhaseId?: string;
   organizationId?: string;
   factoryKey?: string;
   orderNumber?: string;
@@ -138,7 +141,7 @@ function AutomationCardBodyView({
   const cardPhases = phases ?? (phase ? [phase] : []);
   const pages = consolePages(latest, phase, runs, actionRows.length, actionsFailed);
   const [chosen, setChosen] = useState<ConsolePageId>();
-  const compactLog = useCompactLog(pages);
+  const compactLog = useCompactLog(pages, Boolean(linkedPhaseId));
   const active = chosen && pages.includes(chosen) ? chosen : pages[0];
   if (compactQueuedRun(queued, runs.length, automation, pages)) {
     return <CompactQueuedRun actionBusy={actionBusy} onStop={onStop} />;
@@ -179,6 +182,7 @@ function AutomationCardBodyView({
               factoryKey={factoryKey}
               orderNumber={orderNumber}
               usagePhaseId={latest.id}
+              linkedPhaseId={linkedPhaseId}
             />
           </div>
         ) : null}
@@ -207,8 +211,8 @@ function AutomationCardBodyView({
 }
 
 /** Open agent cards on the short log. Other cards keep the tabs. */
-function useCompactLog(pages: ConsolePageId[]) {
-  const [showDetails, setShowDetails] = useState(false);
+function useCompactLog(pages: ConsolePageId[], initiallyExpanded: boolean) {
+  const [showDetails, setShowDetails] = useState(initiallyExpanded);
   const available = pages.includes("agent");
   return {
     available,

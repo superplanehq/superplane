@@ -9,7 +9,10 @@ const save = (value) => fs.writeFileSync(state, JSON.stringify(value), { mode: 0
 
 async function run(stage) {
   if (stage === "collect") {
-    const revision = comparison();
+    // Share the 50-minute run across all passes. Reserve five minutes for
+    // runner setup and GitHub publication, even if verification retries.
+    const deadline = Date.now() + 45 * 60_000;
+    const revision = { ...comparison(), deadline };
     const candidates = await collect(revision, fs.readFileSync(0, "utf8"));
     save({ revision, candidates });
     return;

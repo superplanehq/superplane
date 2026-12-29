@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
@@ -84,7 +85,7 @@ func checkReviewPublisher(tx *gorm.DB, source *automationspec.Document, organiza
 	if live != nil {
 		current = live.WorkflowID
 	}
-	exists, err := factory.HasOtherVerifyNode(tx, current, reviewCheckNodeID)
+	exists, err := factory.HasOtherVerifyCheck(tx, current, prFeedbackCheckComponent, pulls.CodeReviewCheckName)
 	if err != nil {
 		return err
 	}

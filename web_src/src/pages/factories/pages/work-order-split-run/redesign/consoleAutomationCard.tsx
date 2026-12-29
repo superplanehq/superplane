@@ -27,6 +27,38 @@ function isLiveAutomationStatus(status: ConsoleDisplayStatus): boolean {
   return status === "running" || status === "waiting" || status === "queued";
 }
 
+function useCardExpansion(live: boolean, expandIdle: boolean, linked: boolean) {
+  const card = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(live || expandIdle || linked);
+  const closedByUser = useRef(false);
+  useEffect(() => {
+    if (linked) card.current?.scrollIntoView({ block: "nearest" });
+  }, [linked]);
+  useEffect(() => {
+    if (live) {
+      setOpen(true);
+      return;
+    }
+    if (closedByUser.current) {
+      setOpen(false);
+      return;
+    }
+    if (linked) {
+      setOpen(true);
+      return;
+    }
+    if (expandIdle) {
+      return;
+    }
+    setOpen(false);
+  }, [expandIdle, live, linked]);
+  const handleOpenChange = (next: boolean) => {
+    closedByUser.current = !next;
+    setOpen(next);
+  };
+  return { card, open, handleOpenChange };
+}
+
 export function ConsoleAutomationCard({
   automation,
   phase,
@@ -37,6 +69,7 @@ export function ConsoleAutomationCard({
   factoryKey,
   orderNumber,
   expandIdle,
+  reviewRunId,
   canStopRun,
   actionBusy,
   onStopRun,
@@ -54,6 +87,7 @@ export function ConsoleAutomationCard({
   orderNumber?: string;
   /** True for the current-column card on a draft that has not started a run. */
   expandIdle: boolean;
+  reviewRunId?: string | null;
   canStopRun: boolean;
   actionBusy: boolean;
   onStopRun?: (run: { appId: string; runId: string }) => void;
@@ -72,26 +106,9 @@ export function ConsoleAutomationCard({
   const ticking =
     headerStatus === "running" && [...timing.values()].some((entry) => entry.workStartedAt && !entry.workEndedAt);
   const now = useTickingNow(ticking);
-  const [open, setOpen] = useState(live || expandIdle);
-  const closedByUser = useRef(false);
-  useEffect(() => {
-    if (live) {
-      setOpen(true);
-      return;
-    }
-    if (closedByUser.current) {
-      setOpen(false);
-      return;
-    }
-    if (expandIdle) {
-      return;
-    }
-    setOpen(false);
-  }, [expandIdle, live]);
-  const handleOpenChange = (next: boolean) => {
-    closedByUser.current = !next;
-    setOpen(next);
-  };
+  const linkedPhase = reviewRunId ? phases.find((entry) => entry.runId === reviewRunId) : undefined;
+  const linkedRun = automation.runs.find((run) => run.id === linkedPhase?.id);
+  const { card, open, handleOpenChange } = useCardExpansion(live, expandIdle, Boolean(linkedRun));
   const stopPhase = phaseForStop(phases, automation.runs, queuedIds) ?? shownPhase;
   const stopRun = cardStopRun({
     canStopRun,
@@ -105,6 +122,7 @@ export function ConsoleAutomationCard({
   const retry = cardRetry(canStopRun, shownStatus, shownPhase, onRerunStep, onRestartRun);
   return (
     <Frame
+      ref={card}
       variant="default"
       spacing="sm"
       stacked
@@ -127,6 +145,8 @@ export function ConsoleAutomationCard({
         <CollapsibleContent>
           <FramePanel className="space-y-3">
             <AutomationCardBody
+              key={linkedRun?.id}
+              linkedPhaseId={linkedRun?.id}
               queued={shownStatus === "queued"}
               automation={automation}
               phase={shownPhase}
