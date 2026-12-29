@@ -81,14 +81,13 @@ func TestPullRequestDescriptionsPreserveRawMarkersAndOnlyUpdateDescription(t *te
 }
 
 type publicationFixture struct {
-	db               *gorm.DB
-	organizationSlug string
-	workspace        *models.Factory
-	order            *models.FactoryWorkOrder
-	pr               *models.FactoryPullRequest
-	canvas           *models.Canvas
-	run              *models.CanvasRun
-	deps             IntakeDependencies
+	db        *gorm.DB
+	workspace *models.Factory
+	order     *models.FactoryWorkOrder
+	pr        *models.FactoryPullRequest
+	canvas    *models.Canvas
+	run       *models.CanvasRun
+	deps      IntakeDependencies
 }
 
 func newPublicationFixture(t *testing.T) publicationFixture {
@@ -114,14 +113,14 @@ func newPublicationFixture(t *testing.T) publicationFixture {
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: run.ID, Title: "Merge confidence"})
 	require.NoError(t, err)
 	return publicationFixture{
-		db: db, organizationSlug: r.Organization.Slug, workspace: workspace,
+		db: db, workspace: workspace,
 		order: order, pr: pr, canvas: canvas, run: run,
 		deps: IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService},
 	}
 }
 
 func (f publicationFixture) expectedViewTaskLink() string {
-	return fmt.Sprintf("[View task](<%s/%s/workspaces/%s/task/%d>)", publicationTestBaseURL, f.organizationSlug, f.workspace.RouteSegment(), f.order.Number)
+	return fmt.Sprintf("[View task](<%s/%s/workspaces/%s/task/%d>)", publicationTestBaseURL, f.workspace.OrganizationID, f.workspace.RouteSegment(), f.order.Number)
 }
 
 func (f publicationFixture) report(t *testing.T, run *models.CanvasRun, score float64) {

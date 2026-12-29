@@ -99,11 +99,8 @@ func PrepareOutputs(tx *gorm.DB, execution *models.CanvasNodeExecution) (payload
 	if assessment.ReviewedCommit == "" {
 		return payloadType, nil, fmt.Errorf("assessment has no reviewed commit")
 	}
-	organization, err := models.FindOrganizationByIDInTransaction(tx, workspace.OrganizationID.String())
-	if err != nil {
-		return payloadType, nil, fmt.Errorf("find organization for merge confidence task URL: %w", err)
-	}
-	assessment.TaskURL = fmt.Sprintf("%s/%s/workspaces/%s/task/%d", strings.TrimRight(baseURL(), "/"), organization.Slug, workspace.RouteSegment(), order.Number)
+	// Use the organization ID so published links survive slug changes.
+	assessment.TaskURL = fmt.Sprintf("%s/%s/workspaces/%s/task/%d", strings.TrimRight(baseURL(), "/"), workspace.OrganizationID, workspace.RouteSegment(), order.Number)
 	outputs = map[string]core.ExecutionOutput{}
 	for _, channel := range []string{"passed", "failed"} {
 		assessment.Passed = channel == "passed" && len(run.Errors) == 0
