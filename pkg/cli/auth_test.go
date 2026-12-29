@@ -210,7 +210,7 @@ func TestBrowserLoginCopiesCodeAndOpensBrowserOnO(t *testing.T) {
 	cmd.SetErr(terminal)
 	cmd.SetOut(terminal)
 	done := make(chan error, 1)
-	go func() { done <- loginWithBrowser(cmd, client, false) }()
+	go func() { done <- loginWithBrowser(cmd, client) }()
 	select {
 	case <-polling:
 	case err := <-done:
@@ -266,6 +266,7 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
+	cmd.SetIn(strings.NewReader(""))
 	cmd.Flags().String("config", "", "")
 	require.NoError(t, cmd.Flags().Set("config", "stage 'account'.yaml"))
 	t.Setenv(envHost, "production.example.test")
@@ -274,8 +275,9 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 
-	require.NoError(t, loginWithBrowser(cmd, client, true))
+	require.NoError(t, loginWithBrowser(cmd, client))
 	require.False(t, cancelled.Load())
+	require.Contains(t, output.String(), "Open the link above to approve sign-in.")
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
 	unsetInstructions := strings.Index(output.String(), "Unset "+EnvURL+" and "+EnvToken)
 	require.NotEqual(t, -1, unsetInstructions)

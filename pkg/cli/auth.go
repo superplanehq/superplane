@@ -79,7 +79,7 @@ func init() {
 
 	auth := &cobra.Command{Use: "auth", Short: "Manage CLI authentication"}
 	var baseURL string
-	var noBrowser, withToken bool
+	var withToken bool
 	login := &cobra.Command{
 		Use:   "login",
 		Short: "Sign in to SuperPlane",
@@ -114,11 +114,10 @@ func init() {
 			if withToken {
 				return importAPIToken(cmd, client)
 			}
-			return loginWithBrowser(cmd, client, noBrowser)
+			return loginWithBrowser(cmd, client)
 		},
 	}
 	login.Flags().StringVar(&baseURL, "url", hostedAuthURL, "SuperPlane installation URL")
-	login.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the sign-in link without opening a browser")
 	login.Flags().BoolVar(&withToken, "with-token", false, "Read an existing API token from standard input")
 	logout := &cobra.Command{
 		Use:   "logout",
@@ -258,9 +257,9 @@ func (p *loginPrompt) View() tea.View {
 	}
 }
 
-func (p *loginPrompt) run(cmd *cobra.Command, noBrowser bool) (cliauth.TokenGrant, error) {
+func (p *loginPrompt) run(cmd *cobra.Command) (cliauth.TokenGrant, error) {
 	command := core.CommandContext{Cmd: cmd}
-	if noBrowser || !command.IsInteractive() {
+	if !command.IsInteractive() {
 		fmt.Fprintln(cmd.OutOrStdout(), "Open the link above to approve sign-in.")
 		return p.wait()
 	}
@@ -282,7 +281,7 @@ func (client *cliAuthClient) cancelRequest(ctx context.Context, method, path, to
 	_ = client.request(cancelContext, method, path, token, body, nil)
 }
 
-func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool) error {
+func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
@@ -311,7 +310,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	prompt := loginPrompt{ctx: wait, link: link, code: device.UserCode, wait: func() (cliauth.TokenGrant, error) {
 		return client.waitForApproval(wait, proof, time.Duration(device.Interval)*time.Second)
 	}}
-	grant, err := prompt.run(cmd, noBrowser)
+	grant, err := prompt.run(cmd)
 	if err != nil {
 		return err
 	}
