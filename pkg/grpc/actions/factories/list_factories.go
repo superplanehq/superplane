@@ -2,11 +2,14 @@ package factories
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
 func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactoriesResponse, error) {
@@ -44,6 +47,27 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 		return nil, factoryErrorToStatus(err, "Failed to list configuration webhooks.")
 	}
 	serialized := serializeFactories(factories, groupFactoryLinesByFactoryID(lines))
+	if slices.ContainsFunc(serialized, func(factory *pb.Factory) bool {
+		return factory.Onboarding.GetAppRepository() != "" && factory.Onboarding.GetVcsIntegrationId() != ""
+	}) {
+		connections, err := models.ListIntegrations(db, orgID)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Failed to list VCS connections.")
+		}
+		byID := make(map[uuid.UUID]*models.Integration, len(connections))
+		for i := range connections {
+			byID[connections[i].ID] = &connections[i]
+		}
+		for _, factory := range serialized {
+			if factory.Onboarding.GetAppRepository() == "" {
+				continue
+			}
+			integrationID, err := uuid.Parse(factory.Onboarding.GetVcsIntegrationId())
+			if err == nil {
+				factory.Onboarding.RepositoryHost = workspaceRepositoryHost(byID[integrationID])
+			}
+		}
+	}
 	byID := make(map[string]*pb.Factory, len(serialized))
 	for _, factory := range serialized {
 		byID[factory.Id] = factory
@@ -58,6 +82,21 @@ func ListFactories(ctx context.Context, organizationID string) (*pb.ListFactorie
 		}
 	}
 	return &pb.ListFactoriesResponse{Factories: serialized}, nil
+}
+
+func workspaceRepositoryHost(connection *models.Integration) string {
+	if connection == nil {
+		return ""
+	}
+	switch connection.AppName {
+	case models.ProviderBitbucket:
+		return workspaceconfig.BitbucketRepositoryHost
+	case models.ProviderGitHub:
+		if host, err := githubcommon.ConfirmedHostFromModel(connection); err == nil {
+			return host.WebHostname()
+		}
+	}
+	return ""
 }
 
 func groupFactoryLinesByFactoryID(lines []models.FactoryLine) map[uuid.UUID][]models.FactoryLine {
