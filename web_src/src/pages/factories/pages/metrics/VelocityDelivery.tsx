@@ -20,16 +20,12 @@ import { VelocityActivityChart } from "./VelocityActivityChart";
 type DeliveryProps = { current: FactoriesFactoryMetricVelocityPeriod };
 const originNames = { created: "Created", imported: "Imported", linked: "Task-linked", github: "GitHub only" };
 
-function originHelp(source: PRSource, legacy: boolean) {
-  if (source === "github") return "The PR has no task in this workspace.";
-  if (source === "linked") {
-    return "Includes created and imported PRs. GitHub lists the token owner as the author when SuperPlane opens a PR.";
-  }
-  if (source === "created") {
-    return legacy ? "The PR links to an existing task." : "SuperPlane opened the PR for an existing task.";
-  }
-  return legacy ? "SuperPlane created a task from the PR." : "The workspace linked an existing PR to a task.";
-}
+const originHelp = {
+  github: "The PR has no task in this workspace.",
+  linked: "All PRs linked to tasks, including imported PRs.",
+  created: "The PR links to an existing task.",
+  imported: "The PR created a task in this workspace.",
+};
 
 function HelpLabel({ label, help }: { label: string; help: string }) {
   return (
@@ -151,10 +147,8 @@ function ActivityHeader({ available, activity, sources, change }: HeaderProps) {
             </button>
           </TooltipTrigger>
           <TooltipContent className="max-w-64">
-            {activity
-              ? "Bars group PRs by opening date. The median uses the last seven days of merges."
-              : "Grouped by date first tracked."}
-            {activity?.githubAvailable && " PRs without a workspace task appear only if they merged."}
+            Task PRs appear on the day SuperPlane first tracked them.
+            {activity?.githubAvailable && " GitHub-only bars show merged PRs by opening date."}
           </TooltipContent>
         </Tooltip>
         {activity && <RepositoryCount repositories={activity.repositories ?? []} />}
@@ -173,7 +167,7 @@ function ActivityHeader({ available, activity, sources, change }: HeaderProps) {
                 {originNames[source]}
               </label>
             </TooltipTrigger>
-            <TooltipContent className="max-w-60">{originHelp(source, !activity)}</TooltipContent>
+            <TooltipContent className="max-w-60">{originHelp[source]}</TooltipContent>
           </Tooltip>
         ))}
       </fieldset>
@@ -185,14 +179,12 @@ interface TableProps {
   end?: string;
   groups: Partial<Record<PRSource, PRTotals>>;
   included: PRSource[];
-  legacy: boolean;
 }
 
-function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
+function PullRequestDelivery({ end, groups, included }: TableProps) {
   const help = {
-    duration: legacy
-      ? "Time from when SuperPlane first tracks the PR until it merges."
-      : "Time from opening the PR to merging it.",
+    duration:
+      "Time to merge starts when SuperPlane first tracks a PR. For GitHub-only PRs, it starts when the PR opens.",
     mergeRate: "The percentage of all PRs that merged. Open PRs count toward the total.",
   };
   return (
@@ -218,7 +210,7 @@ function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
             </th>
             {included.map((origin) => (
               <th key={origin} scope="col" className="whitespace-nowrap pl-2">
-                <HelpLabel label={originNames[origin]} help={originHelp(origin, legacy)} />
+                <HelpLabel label={originNames[origin]} help={originHelp[origin]} />
               </th>
             ))}
           </tr>
@@ -251,41 +243,43 @@ function PullRequestDelivery({ end, groups, included, legacy }: TableProps) {
 function deliveryReport(current: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[], available: PRSource[]) {
   if (!current.prActivity) {
     const { days, total, bySource } = legacyActivity(current, selected, available);
-    return { days, bySource, legacyTotal: total, included: available };
+    return { days, bySource, legacyTotal: total, included: available, chartSources: selected };
   }
   const { days, bySource } = pullRequestActivity(current, selected);
-  const missing = current.prActivity.githubIncomplete && !selected.some((source) => bySource[source]?.total);
-  return { days, bySource, waiting: current.prActivity.githubPending, included: missing ? [] : selected };
+  // Until the first GitHub result arrives, a missing count is not zero.
+  const missing = current.prActivity.githubIncomplete && !bySource.github?.total;
+  const chartSources = missing ? selected.filter((source) => source !== "github") : selected;
+  const hideEmptyTable = missing && !chartSources.some((source) => bySource[source]?.total);
+  return { days, bySource, chartSources, included: hideEmptyTable ? [] : chartSources };
 }
 
-function emptyChartMessage(selection: PRSource[], waiting?: boolean, githubTotal?: number) {
+function emptyChartMessage(
+  selection: PRSource[],
+  activity: DeliveryProps["current"]["prActivity"],
+  githubTotal?: number,
+) {
   if (!selection.length) return "Select a source to show PRs.";
-  if (waiting) return "Waiting for GitHub PR data.";
+  if (selection.includes("github") && activity?.githubIncomplete && !githubTotal) {
+    return activity.githubFailed ? "GitHub PR data is unavailable." : "Waiting for GitHub PR data.";
+  }
   if (githubTotal) return "No GitHub-only PRs merged in this period.";
   return "No PR activity to show for this period.";
 }
 
-function shouldShowTrackedPRs({ prActivity, workspace, imported }: DeliveryProps["current"]) {
-  // A partial sync can include one repository but omit linked PRs from another.
-  if (!prActivity?.githubIncomplete) return false;
-  return [workspace, imported].some((group) => group?.status?.open || group?.status?.merged || group?.status?.closed);
-}
-
 export function VelocityDelivery({ current }: DeliveryProps) {
-  const trackedOnly = shouldShowTrackedPRs(current);
-  const report = trackedOnly ? { ...current, prActivity: undefined } : current;
-  const available: PRSource[] = current.prActivity?.linked ? ["linked"] : ["created", "imported"];
-  if (report.prActivity?.githubAvailable) available.push("github");
+  const { prActivity } = current;
+  const available: PRSource[] = prActivity?.linked ? ["linked"] : ["created", "imported"];
+  if (prActivity?.githubAvailable) available.push("github");
   return (
     <>
-      {current.prActivity?.githubIncomplete && (
+      {prActivity?.githubAvailable && prActivity.githubIncomplete && (
         <p role="status" className="text-sm text-muted-foreground">
-          {trackedOnly
-            ? "GitHub history is incomplete. Only PRs linked to tasks appear here."
-            : "SuperPlane has not synced all GitHub PRs for this period. Counts may be incomplete."}
+          {prActivity.githubFailed
+            ? "SuperPlane could not sync all GitHub PRs. It will try again automatically."
+            : "GitHub-only counts may be incomplete for this period."}
         </p>
       )}
-      <DeliveryPanels key={report.prActivity ? "pr-activity" : "legacy"} current={report} available={available} />
+      <DeliveryPanels key={prActivity ? "pr-activity" : "legacy"} current={current} available={available} />
     </>
   );
 }
@@ -294,7 +288,7 @@ function DeliveryPanels({ current, available }: DeliveryProps & { available: PRS
   const legacy = !current.prActivity;
   const preference = usePRSources(legacy);
   const selected = available.filter((source) => preference.sources[source]);
-  const { waiting, days, bySource, legacyTotal, included } = deliveryReport(current, selected, available);
+  const { chartSources, days, bySource, legacyTotal, included } = deliveryReport(current, selected, available);
   const hasActivity = days.some(
     ({ bar, mergeTime }) => bar.open || bar.merged || bar.closed || bar.github || mergeTime !== null,
   );
@@ -313,14 +307,14 @@ function DeliveryPanels({ current, available }: DeliveryProps & { available: PRS
       <section className={panel} aria-label={legacy ? "PRs by status" : "PR activity"}>
         <ActivityHeader {...preference} available={available} activity={current.prActivity} />
         {hasActivity ? (
-          <VelocityActivityChart points={days} selected={selected} legacyTotal={legacyTotal} />
+          <VelocityActivityChart points={days} selected={chartSources} legacyTotal={legacyTotal} />
         ) : (
           <p className="mt-4 grid h-[220px] place-items-center text-sm text-muted-foreground">
-            {emptyChartMessage(selected, waiting, bySource.github?.total)}
+            {emptyChartMessage(selected, current.prActivity, bySource.github?.total)}
           </p>
         )}
       </section>
-      {included.length > 0 && <PullRequestDelivery end={end} groups={bySource} included={included} legacy={legacy} />}
+      {included.length > 0 && <PullRequestDelivery end={end} groups={bySource} included={included} />}
     </div>
   );
 }

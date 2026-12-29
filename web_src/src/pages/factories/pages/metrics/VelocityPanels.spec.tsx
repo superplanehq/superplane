@@ -169,7 +169,16 @@ it("groups task-linked PRs when GitHub cannot identify the author", async () => 
     days: [{ date: opened, workspace: { merged: 2 } }],
     workspace: { status: { merged: 2 } },
   };
-  const partial = { githubAvailable: true, githubIncomplete: true, linked: {} };
+  const partial = {
+    githubAvailable: true,
+    githubIncomplete: true,
+    linked: {
+      prs: [
+        { opened, merged: opened },
+        { opened, merged: opened },
+      ],
+    },
+  };
   const { rerender } = render(<VelocityPanels current={{ ...current, prActivity: partial }} labelsEnabled={false} />);
   try {
     expect(screen.getByRole("columnheader", { name: "Task-linked" })).toBeVisible();
@@ -193,37 +202,39 @@ it("groups task-linked PRs when GitHub cannot identify the author", async () => 
   }
 });
 
-it("keeps tracked PRs visible until GitHub history is available, even if the first sync fails", () => {
+it("shows tracked PRs alongside partial GitHub data without counting missing GitHub totals as zero", () => {
   const opened = new Date().toISOString().slice(0, 10);
-  const imported = { merged: 2 };
+  const merged = { opened, merged: opened, mergeMinutes: 5 };
   const current = {
     hasTaskActivity: true,
-    days: [{ date: opened, imported }],
-    imported: { linked: 2, status: imported },
+    days: [{ date: opened, workspace: { merged: 2 } }],
+    workspace: { linked: 2, status: { merged: 2 } },
   };
   const pending = {
     repositories: ["acme/app", "acme/docs"],
     githubAvailable: true,
     githubIncomplete: true,
     githubPending: true,
+    created: [merged, merged],
   };
   const { rerender } = render(<VelocityPanels current={{ ...current, prActivity: pending }} labelsEnabled={false} />);
-  expect(screen.getByRole("region", { name: "PRs by status" })).toHaveTextContent(/Merged\s*2/);
+  expect(screen.getByRole("region", { name: "PR activity" })).toHaveTextContent(/Merged\s*2/);
+  expect(screen.queryByRole("columnheader", { name: "GitHub only" })).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent(/GitHub/);
 
-  const failed = { ...pending, githubPending: false };
+  const failed = { ...pending, githubPending: false, githubFailed: true };
   rerender(<VelocityPanels current={{ ...current, prActivity: failed }} labelsEnabled={false} />);
-  expect(screen.getByRole("row", { name: "Total PRs 0 2" })).toBeVisible();
+  expect(screen.getByRole("row", { name: "Total PRs 2" })).toBeVisible();
 
-  const partial = { ...pending, github: [{ opened, merged: opened }] };
+  const partial = { ...pending, github: [merged] };
   rerender(<VelocityPanels current={{ ...current, prActivity: partial }} labelsEnabled={false} />);
-  expect(screen.getByRole("row", { name: "Total PRs 0 2" })).toBeVisible();
-  expect(screen.getByRole("region", { name: "PRs by status" })).toHaveTextContent(/Merged\s*2/);
+  expect(screen.getByRole("row", { name: "Total PRs 2 1" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub only · Merged\s*1/);
 
-  const synced = { githubAvailable: true, github: [{ opened, merged: opened }] };
+  const synced = { githubAvailable: true, created: pending.created, github: [] };
   rerender(<VelocityPanels current={{ ...current, prActivity: synced }} labelsEnabled={false} />);
   expect(screen.getByRole("checkbox", { name: "Imported" })).not.toBeChecked();
-  expect(screen.getByRole("row", { name: "Total PRs 0 1" })).toBeVisible();
+  expect(screen.getByRole("row", { name: "Total PRs 2 0" })).toBeVisible();
 });
 
 it("shows partial PR counts with a notice only when the current period is incomplete", () => {
@@ -234,7 +245,7 @@ it("shows partial PR counts with a notice only when the current period is incomp
   };
   const previous = {
     days: [{ date: opened }],
-    prActivity: { githubIncomplete: true, created: [{ opened }] },
+    prActivity: { githubAvailable: true, githubIncomplete: true, created: [{ opened }] },
   };
   const { rerender } = render(<VelocityPanels current={current} previous={previous} labelsEnabled={false} />);
   expect(screen.queryByRole("checkbox", { name: "GitHub only" })).toBeNull();

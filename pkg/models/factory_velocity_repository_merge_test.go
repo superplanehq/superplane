@@ -125,7 +125,7 @@ func Test__ListFactoryPullRequestNumbers__IgnoresStateAndRepositoryCase(t *testi
 		"an open pull request is still SuperPlane's, so its merge must not count as people output")
 }
 
-func Test__ListFactoryVelocityRepositoryMerges__ExcludesOnlyThePRLinkedAfterSync(t *testing.T) {
+func Test__ListFactoryVelocityRepositoryMerges__ScopesToFactory(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 
@@ -150,37 +150,6 @@ func Test__ListFactoryVelocityRepositoryMerges__ExcludesOnlyThePRLinkedAfterSync
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
 	assert.Equal(t, "octocat", stored[0].AuthorLogin)
-
-	otherRepo := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, "example/other", 1, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
-	otherPR := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, mine.Repository, 2, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
-	bitbucket := models.NewFactoryVelocityRepositoryMerge(r.Organization.ID, first.ID, mine.Repository, 1, models.FactoryVelocityMergeSourcePeople, mine.MergedAt)
-	bitbucket.Provider = models.ProviderBitbucket
-	require.NoError(t, db.Create(&[]models.FactoryVelocityRepositoryMerge{otherRepo, otherPR, bitbucket}).Error)
-
-	// A task can start tracking an older merge outside the next sync window.
-	order, err := first.CreateWorkOrder(db, "order", "", nil, nil, nil)
-	require.NoError(t, err)
-	_, err = order.CreatePullRequest(db, models.FactoryPullRequestParams{
-		URL:      "https://github.com/Example/Repo/pull/1",
-		State:    models.FactoryPullRequestStateMerged,
-		MergedAt: &mine.MergedAt,
-	})
-	require.NoError(t, err)
-	checkRemaining := func() {
-		t.Helper()
-		rows, err := models.ListFactoryVelocityRepositoryMerges(db, first.ID, from, to)
-		require.NoError(t, err)
-		var ids []uuid.UUID
-		for _, merge := range rows {
-			ids = append(ids, merge.ID)
-		}
-		assert.ElementsMatch(t, []uuid.UUID{otherRepo.ID, otherPR.ID, bitbucket.ID}, ids)
-	}
-	checkRemaining()
-	stored, err = models.ListFactoryVelocityRepositoryMerges(db, second.ID, from, to)
-	require.NoError(t, err)
-	require.Len(t, stored, 1)
-	assert.Equal(t, theirs.ID, stored[0].ID)
 }
 
 func Test__DeleteFactoryVelocityRepositoryMerges(t *testing.T) {

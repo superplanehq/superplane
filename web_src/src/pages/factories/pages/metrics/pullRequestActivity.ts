@@ -17,13 +17,16 @@ function median(times: number[]) {
 
 function summarize(prs: PullRequest[]) {
   const times: number[] = [];
+  let merged = 0;
   let closed = 0;
   for (const pr of prs) {
-    if (pr.merged) times.push(pr.mergeMinutes ?? 0);
-    else if (pr.closed) closed++;
+    if (pr.merged) {
+      merged++;
+      // A PR that merged before import has no measured duration.
+      if (pr.mergeMinutes != null) times.push(pr.mergeMinutes);
+    } else if (pr.closed) closed++;
   }
   const total = prs.length;
-  const merged = times.length;
   return {
     total,
     open: total - merged - closed,
@@ -41,8 +44,8 @@ function sourcePRs(activity: FactoriesFactoryMetricVelocityPeriod["prActivity"],
   return activity?.[source] ?? [];
 }
 
-// Bar and delivery totals follow the opening date. The line uses
-// the merge date, even for PRs opened before the period.
+// Task PRs start when first tracked. GitHub-only PRs start when opened.
+// The line uses merge dates, even for PRs from before the period.
 export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod, selected: PRSource[]) {
   const dates = (period.days ?? []).flatMap(({ date }) => (date ? [date] : []));
   const bars = new Map(dates.map((date) => [date, { open: 0, merged: 0, closed: 0, github: 0 }]));
@@ -51,9 +54,9 @@ export function pullRequestActivity(period: FactoriesFactoryMetricVelocityPeriod
   for (const source of selected) {
     const group: PullRequest[] = [];
     for (const pr of sourcePRs(period.prActivity, source)) {
-      if (pr.merged) {
+      if (pr.merged && pr.mergeMinutes != null) {
         const times = merges.get(pr.merged) ?? [];
-        times.push(pr.mergeMinutes ?? 0);
+        times.push(pr.mergeMinutes);
         merges.set(pr.merged, times);
       }
       const bar = bars.get(pr.opened ?? "");
@@ -85,7 +88,6 @@ export function legacyActivity(
   available: PRSource[],
 ) {
   const bySource: Partial<Record<PRSource, PRTotals>> = {};
-  // Personal tokens combine all task-linked PRs in the workspace totals.
   for (const source of available) {
     const group = source === "imported" ? period.imported : period.workspace;
     const { open = 0, merged = 0, closed = 0 } = group?.status ?? {};

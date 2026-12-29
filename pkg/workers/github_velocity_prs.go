@@ -3,10 +3,10 @@ package workers
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/go-github/v84/github"
+	"gorm.io/gorm"
 
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -14,6 +14,7 @@ import (
 
 type githubPRSnapshot struct {
 	host       string
+	readErr    error
 	rows       []models.FactoryVelocityPR
 	syncedAt   time.Time
 	nextPage   int
@@ -21,9 +22,45 @@ type githubPRSnapshot struct {
 }
 
 type githubPullPages struct {
+	requests     int
 	pulls        []*github.PullRequest
 	nextPage     int
 	oldestUpdate time.Time
+}
+
+// Metrics runs after the merge transaction commits. Failed attempts leave
+// the People report and the last successful PR cursor intact.
+func (w *FactoryVelocitySyncWorker) storePRActivity(
+	db *gorm.DB,
+	target models.FactoryVelocitySyncTarget,
+	sync *models.FactoryVelocitySync,
+	prs *githubPRSnapshot,
+) {
+	err := prs.readErr
+	if err == nil {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
+				return err
+			}
+			return sync.StorePullRequests(tx, prs.host, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom)
+		})
+	}
+	if err == nil {
+		return
+	}
+	w.logger.WithError(err).Warnf("Could not refresh GitHub PR activity for workspace %s", target.FactoryID)
+	if sync.PRSyncedAt != nil && sync.PRHost == prs.host {
+		return
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
+			return err
+		}
+		return sync.RecordPRFailure(tx, prs.host)
+	})
+	if err != nil {
+		w.logger.WithError(err).Warnf("Could not record GitHub PR sync failure for workspace %s", target.FactoryID)
+	}
 }
 
 // Keep the original cutoff across batches. PRSyncedAt advances each time
@@ -53,7 +90,7 @@ func listGitHubVelocityPRs(
 	repository string,
 	sync *models.FactoryVelocitySync,
 	now time.Time,
-	appSlug string,
+	budget int,
 ) (*githubPRSnapshot, error) {
 	start := models.FactoryVelocityPRHistoryStart(now)
 	updateFrom := githubPRUpdateStart(sync, start)
@@ -61,11 +98,11 @@ func listGitHubVelocityPRs(
 	if sync.PRSyncedAt == nil {
 		from = now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -velocitySyncBackfillDays)
 	}
-	pages, err := readGitHubPRPages(ctx, client, repository, "all", from, sync)
+	pages, err := readGitHubPRPages(ctx, client, repository, "all", from, sync, budget)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := velocityPRRows(sync, repository, pages.pulls, start, appSlug)
+	rows, err := velocityPRRows(sync, repository, pages.pulls, start)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +120,7 @@ func readGitHubPRPages(
 	repository, state string,
 	from time.Time,
 	sync *models.FactoryVelocitySync,
+	budget int,
 ) (githubPullPages, error) {
 	opts := &github.PullRequestListOptions{
 		State: state, Sort: "updated", Direction: "desc",
@@ -90,11 +128,12 @@ func readGitHubPRPages(
 	}
 	var pages githubPullPages
 	var resumed bool
-	for range velocitySyncMaxPages {
+	for range budget {
 		pulls, resp, err := client.ListPullRequests(ctx, repository, opts)
 		if err != nil {
 			return githubPullPages{}, fmt.Errorf("list repository pull requests: %w", err)
 		}
+		pages.requests++
 		pages.pulls = append(pages.pulls, pulls...)
 		pages.nextPage = resp.NextPage
 		if pages.nextPage == 0 {
@@ -129,7 +168,6 @@ func velocityPRRows(
 	repository string,
 	pulls []*github.PullRequest,
 	start time.Time,
-	appSlug string,
 ) ([]models.FactoryVelocityPR, error) {
 	repository = models.CanonicalContextRepo(repository)
 	rows := make([]models.FactoryVelocityPR, 0, len(pulls))
@@ -141,16 +179,12 @@ func velocityPRRows(
 		if pull.GetCreatedAt().Time.Before(start) && pull.GetMergedAt().Time.Before(start) {
 			continue
 		}
-		login := pull.GetUser().GetLogin()
-		createdByApp := strings.EqualFold(login, "superplaneagent[bot]") ||
-			(appSlug != "" && strings.EqualFold(login, appSlug+"[bot]"))
 		row := models.FactoryVelocityPR{
-			FactoryID:    sync.FactoryID,
-			Repository:   repository,
-			Number:       int64(pull.GetNumber()),
-			OpenedAt:     pull.GetCreatedAt().Time,
-			UpdatedAt:    pull.GetUpdatedAt().Time,
-			CreatedByApp: createdByApp,
+			FactoryID:  sync.FactoryID,
+			Repository: repository,
+			Number:     int64(pull.GetNumber()),
+			OpenedAt:   pull.GetCreatedAt().Time,
+			UpdatedAt:  pull.GetUpdatedAt().Time,
 		}
 		if pull.MergedAt != nil {
 			row.MergedAt = &pull.MergedAt.Time

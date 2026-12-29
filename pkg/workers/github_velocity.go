@@ -3,11 +3,9 @@ package workers
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mitchellh/mapstructure"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/superplanehq/superplane/pkg/core"
@@ -19,7 +17,7 @@ import (
 )
 
 // githubVelocity lists merged pull requests through the factory Git host seam.
-// Metrics has a separate cursor and request budget for PR activity.
+// Metrics has its own cursor and uses the remaining PR request budget.
 type githubVelocity struct {
 	vcs.Unsupported
 	organizationID uuid.UUID
@@ -45,7 +43,7 @@ func (g *githubVelocity) ListMergedPullRequests(
 	}
 	// Read closed PRs first so open PR updates cannot displace People
 	// merges from a scheduled refresh or a manual rebuild.
-	pages, err := readGitHubPRPages(ctx, client, repository, "closed", from, nil)
+	pages, err := readGitHubPRPages(ctx, client, repository, "closed", from, nil, velocitySyncMaxPages)
 	if err != nil {
 		return nil, err
 	}
@@ -54,10 +52,7 @@ func (g *githubVelocity) ListMergedPullRequests(
 		// The last timestamp can straddle two pages.
 		g.coverage = velocityReadCoverage{ContinueBefore: pages.oldestUpdate.Add(time.Second)}
 	}
-	g.coverage.githubPRs, err = g.readPRActivity(ctx, client, repository)
-	if err != nil {
-		log.WithError(err).Warnf("Could not refresh GitHub PR activity for workspace %s", g.sync.FactoryID)
-	}
+	g.coverage.githubPRs = g.readPRActivity(ctx, client, repository, velocitySyncMaxPages-pages.requests)
 	var rows []vcs.MergedPullRequest
 	seen := make(map[int64]bool)
 	for _, pull := range pages.pulls {
@@ -79,40 +74,31 @@ func (g *githubVelocity) ListMergedPullRequests(
 	return rows, nil
 }
 
-func (g *githubVelocity) readPRActivity(ctx context.Context, client *common.Client, repository string) (*githubPRSnapshot, error) {
+func (g *githubVelocity) readPRActivity(ctx context.Context, client *common.Client, repository string, budget int) *githubPRSnapshot {
 	sync := g.sync
-	if sync == nil {
-		return nil, nil
+	if sync == nil || budget == 0 {
+		return nil
 	}
 	host := client.Host().WebHostname()
 	if sync.PRHost == host && sync.PRNextPage == 0 && sync.PRSyncedAt != nil &&
 		g.now.Before(sync.PRSyncedAt.Add(models.FactoryVelocityPRRefreshInterval)) {
-		return nil, nil
+		return nil
 	}
 	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(ctx), g.organizationID, features.FeatureFactoryMetrics)
-	if err != nil || !enabled {
-		return nil, err
+	if err != nil {
+		log.WithError(err).Warnf("Could not check Metrics access for workspace %s", sync.FactoryID)
+		return nil
+	}
+	if !enabled {
+		return nil
 	}
 	if sync.PRHost != host {
 		// The original host stays on the claim until the new snapshot commits.
 		sync = &models.FactoryVelocitySync{FactoryID: sync.FactoryID, ScopeRepository: sync.ScopeRepository}
 	}
-	return listGitHubVelocityPRs(ctx, client, repository, sync, g.now, velocityAppSlug(ctx, g.integration))
-}
-
-func velocityAppSlug(ctx context.Context, integration core.IntegrationContext) string {
-	if !integration.LegacySetup() {
-		slug, _ := integration.Properties().GetString(common.PropertyAppSlug)
-		return strings.TrimSpace(slug)
+	snapshot, err := listGitHubVelocityPRs(ctx, client, repository, sync, g.now, budget)
+	if err != nil {
+		return &githubPRSnapshot{host: host, readErr: err}
 	}
-	var metadata common.Metadata
-	if err := mapstructure.Decode(integration.GetMetadata(), &metadata); err != nil {
-		return ""
-	}
-	if slug := strings.TrimSpace(metadata.GitHubApp.Slug); slug != "" || !metadata.HostedApp {
-		return slug
-	}
-	// Hosted connections can omit the slug. Use the same app as common.NewClient.
-	app, _ := common.ResolveHostedApp(ctx)
-	return strings.TrimSpace(app.Slug)
+	return snapshot
 }

@@ -60,7 +60,16 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 			return sync.RecordSuccess(tx, repo, now, start)
 		}))
 	}
-	pr := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: 7, OpenedAt: start, UpdatedAt: now, CreatedByApp: true}
+	// A failed first attempt has no successful snapshot. It must not look queued.
+	failed := claim()
+	require.NoError(t, failed.RecordError(db, "unavailable"))
+	require.True(t, read().Failed)
+	require.False(t, read().Pending)
+	require.NoError(t, failed.RecordSuccess(db, repo, now, start))
+	require.NoError(t, failed.RecordPRFailure(db, "github.com"))
+	require.True(t, read().Failed)
+	require.False(t, read().Pending)
+	pr := FactoryVelocityPR{FactoryID: workspace.ID, Repository: repo, Number: 7, OpenedAt: start, UpdatedAt: now}
 	old := pr
 	old.Number, old.OpenedAt, old.MergedAt = 8, now.AddDate(0, 0, -181), &now
 	expired := old
@@ -77,13 +86,13 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	store(next, []FactoryVelocityPR{pr}, 0)
 	activity := read()
 	require.False(t, activity.Incomplete)
+	require.False(t, activity.Failed)
 	require.Len(t, activity.PRs, 2)
 	for _, row := range activity.PRs {
-		require.Nil(t, row.TaskID)
 		require.Nil(t, row.ClosedAt)
 	}
 
-	// Linking a PR after the sync must reclassify the same repository row.
+	// A late task link removes the PR from GitHub-only results immediately.
 	origin := OriginFromImportedIntakeItem("https://github.com/example/repo/pull/7", "Imported")
 	task, err := workspace.CreateWorkOrderWithOrigin(db, "Imported", "", &user, nil, nil, origin)
 	require.NoError(t, err)
@@ -93,12 +102,10 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	require.NoError(t, imported.Update(db, FactoryPullRequestPatch{URL: &edited}))
 	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://www.github.com/example/repo/pull/8"})
 	require.NoError(t, err)
-	activity = read()
-	require.Len(t, activity.PRs, 2)
-	for _, row := range activity.PRs {
-		require.Equal(t, &task.ID, row.TaskID)
-		require.Equal(t, row.OpenedAt.Equal(start), row.Imported)
-	}
+	require.Empty(t, read().PRs)
+	before, err := workspace.LoadMetricPRActivity(db, start, now, "github.com")
+	require.NoError(t, err)
+	require.Len(t, before.PRs, 1, "a later task link must not change the earlier cohort")
 	require.NoError(t, ReconcileFactoryVelocityRepositories(db, workspace.ID, nil))
 	require.Empty(t, read().PRs)
 }
@@ -144,11 +151,16 @@ func TestFactoryVelocityPRConnectionChanges(t *testing.T) {
 		require.True(t, activity.Pending)
 		require.Empty(t, activity.PRs)
 	})
+	failed, err := ClaimFactoryVelocitySync(db, workspace.ID, now.Add(time.Hour), repo)
+	require.NoError(t, err)
+	require.NoError(t, failed.RecordPRFailure(db, "acme.ghe.com"))
+	require.True(t, read().Failed)
+	require.Empty(t, read().PRs)
 	store("acme.ghe.com", 7)
 	t.Run("same number on a different host has no task", func(t *testing.T) {
 		activity := read()
 		require.Len(t, activity.PRs, 1)
-		require.Nil(t, activity.PRs[0].TaskID)
+		require.False(t, activity.Failed)
 	})
 	var preserved FactoryVelocityRepositoryMerge
 	require.NoError(t, db.First(&preserved, merge.ID).Error, "changing the connection must preserve legacy merge history")
@@ -182,7 +194,7 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	require.NoError(t, imported.Update(db, FactoryPullRequestPatch{URL: &editedURL}))
 	closed := from.Add(time.Minute)
 	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{
-		URL: "https://www.github.com/example/repo/pull/8", State: FactoryPullRequestStateClosed, ClosedAt: &closed,
+		URL: "https://github.com/example/repo/pull/8", State: FactoryPullRequestStateClosed, ClosedAt: &closed,
 	})
 	require.NoError(t, err)
 	_, err = task.CreatePullRequest(db, FactoryPullRequestParams{
@@ -196,7 +208,7 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	data, err := workspace.LoadMetricVelocity(db, from, until, true, nil)
+	data, err := workspace.LoadMetricVelocity(db, from, until, true)
 	require.NoError(t, err)
 	require.Len(t, data.Tasks, 1)
 	row := data.Tasks[0]
@@ -221,7 +233,7 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 		}
 	}
 
-	before, err := workspace.LoadMetricVelocity(db, from.Add(-2*time.Hour), from, false, nil)
+	before, err := workspace.LoadMetricVelocity(db, from.Add(-2*time.Hour), from, false)
 	require.NoError(t, err)
 	require.Len(t, before.Tasks, 1)
 	require.Empty(t, before.Tasks[0].Labels)
@@ -236,7 +248,6 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	_, user, f := setupFactoryWithUser(t, "velocity-reclosure")
-	connectVelocityRepository(t, db, f, "github.com")
 	task, err := f.CreateWorkOrder(db, "Update docs", "", &user, nil, nil)
 	require.NoError(t, err)
 	pr, err := task.CreatePullRequest(db, FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/7"})
@@ -256,24 +267,8 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 		Order("created_at, id").Find(&updates).Error)
 	require.Len(t, updates, 4)
 	second := linkedAt.Add(2 * time.Hour).Truncate(time.Microsecond)
-	sync, err := ClaimFactoryVelocitySync(db, f.ID, time.Now(), "example/repo")
-	require.NoError(t, err)
-	require.NotNil(t, sync)
-	snapshot := FactoryVelocityPR{FactoryID: f.ID, Repository: "example/repo", Number: 7, OpenedAt: linkedAt, UpdatedAt: second, ClosedAt: &second}
-	require.NoError(t, sync.StorePullRequests(db, "github.com", []FactoryVelocityPR{snapshot}, second, 0, nil))
 	for i, at := range []time.Time{linkedAt.Add(time.Second), first.Add(time.Second), second, second.Add(time.Minute)} {
 		require.NoError(t, db.Model(&updates[i]).UpdateColumn("created_at", at).Error)
-	}
-	read := func(until time.Time) *FactoryMetricVelocityData {
-		t.Helper()
-		activity, err := f.LoadMetricPRActivity(db, linkedAt, until, "github.com")
-		require.NoError(t, err)
-		data, err := f.LoadMetricVelocity(db, linkedAt, until, false, activity)
-		require.NoError(t, err)
-		require.Len(t, data.PullRequests, 1)
-		require.NotNil(t, data.PRActivity)
-		require.Len(t, data.PRActivity.PRs, 1)
-		return data
 	}
 	// The first closure uses the provider timestamp, then the PR reopens.
 	// The final title edit must not move the second closure.
@@ -286,19 +281,13 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 		{second, false},
 		{second.Add(time.Second), true},
 	} {
-		data := read(tc.until)
+		data, err := f.LoadMetricVelocity(db, linkedAt, tc.until, false)
+		require.NoError(t, err)
+		require.Len(t, data.PullRequests, 1)
 		require.Equal(t, tc.closed, data.PullRequests[0].ClosedAtEnd, "cutoff %s", tc.until)
-		at := data.PRActivity.PRs[0].ClosedAt
-		require.Equal(t, tc.closed, at != nil && at.Before(tc.until), "GitHub cutoff %s", tc.until)
 	}
-	// GitHub can reopen a PR without a corresponding task event.
-	reopened := second.Add(time.Hour)
-	snapshot.UpdatedAt, snapshot.ClosedAt = reopened, nil
-	require.NoError(t, sync.StorePullRequests(db, "github.com", []FactoryVelocityPR{snapshot}, reopened, 0, nil))
-	require.NotNil(t, read(reopened).PRActivity.PRs[0].ClosedAt)
-	require.Nil(t, read(reopened.Add(time.Second)).PRActivity.PRs[0].ClosedAt)
 	for _, closure := range []time.Time{first, second} {
-		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false, nil)
+		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false)
 		require.NoError(t, err)
 		require.Len(t, data.PullRequests, 1)
 		row := data.PullRequests[0]
@@ -338,7 +327,7 @@ func TestFactoryLoadMetricVelocityRetainsCycleContext(t *testing.T) {
 
 	// The retry does not reset the cycle. The preceding completion is needed
 	// to count the reopen, and the later close belongs to the next period.
-	data, err := workspace.LoadMetricVelocity(db, from, until, false, nil)
+	data, err := workspace.LoadMetricVelocity(db, from, until, false)
 	require.NoError(t, err)
 	require.Len(t, data.Tasks, 1)
 	// The creation cohort uses the current outcome, even after the event cutoff.

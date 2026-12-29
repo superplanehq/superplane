@@ -117,20 +117,21 @@ describe("Workspace Metrics", () => {
   }, 15_000);
 
   it.each([
-    { phase: "during a backfill", githubBackfilling: true, pollMs: 60_000 },
-    { phase: "after a failed batch", githubBackfilling: false, pollMs: 300_000 },
-  ])("refreshes GitHub history $phase without another sync request", async ({ githubBackfilling, pollMs }) => {
+    { phase: "during a backfill", flags: { githubBackfilling: true }, pollMs: 60_000 },
+    { phase: "after a failed batch", flags: { githubPending: true, githubFailed: true }, pollMs: 300_000 },
+  ])("refreshes GitHub history $phase without another sync request", async ({ flags, pollMs }) => {
     const opened = new Date().toISOString().slice(0, 10);
     const merged = { opened, merged: opened };
     const days = [{ date: opened }];
-    const prActivity = { githubAvailable: true, githubBackfilling, githubIncomplete: true, github: [merged] };
+    const prActivity = { githubAvailable: true, ...flags, githubIncomplete: true, github: [merged] };
     const path = `/api/v1/factories/${PRIMARY_FACTORY_ID}`;
     let syncs = 0;
-    let finished = false;
+    let status = 0;
     const syncHistory = (response: Response, request: Request) => {
       const { pathname } = new URL(request.url);
       if (request.method === "POST" && pathname === `${path}/velocity/sync`) syncs++;
-      if (!finished || pathname !== `${path}/metrics/velocity`) return response;
+      if (!status || pathname !== `${path}/metrics/velocity`) return response;
+      if (status !== 200) throw Object.assign(new Error("Refresh failed"), { status });
       return Response.json({ current: { days, prActivity: { githubAvailable: true, github: [merged, merged] } } });
     };
     const intervals = spyOn(globalThis, "setInterval");
@@ -147,14 +148,22 @@ describe("Workspace Metrics", () => {
           }}
         />,
       );
-      expect(await screen.findByRole("row", { name: "Merged 0 1" })).toBeVisible();
-      finished = true;
-      await act(async () => {
-        for (const [poll, interval] of [...intervals.mock.calls]) {
-          if (interval === pollMs && typeof poll === "function") poll();
-        }
-      });
+      const refresh = async (ms: number, nextStatus: number) => {
+        const callback = intervals.mock.calls.find(([, interval]: readonly unknown[]) => interval === ms)?.[0];
+        intervals.mockClear();
+        status = nextStatus;
+        if (typeof callback !== "function") throw new Error("Expected a scheduled refresh");
+        await act(async () => {
+          callback();
+        });
+      };
+      expect(await screen.findByRole("row", { name: "Merged 0 1" }, { timeout: 5000 })).toBeVisible();
+      await refresh(pollMs, 503);
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(screen.getByRole("row", { name: "Merged 0 1" })).toBeVisible();
+      await refresh(300_000, 200);
       expect(await screen.findByRole("row", { name: "Merged 0 2" })).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       expect(syncs).toBe(0);
     } finally {

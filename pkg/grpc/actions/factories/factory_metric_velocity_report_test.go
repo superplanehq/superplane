@@ -27,10 +27,10 @@ func TestFactoryMetricVelocityGroupsTokenPRsDuringBackfill(t *testing.T) {
 	until := from.Add(24 * time.Hour)
 	current := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{}).Current
 	require.NotNil(t, current.PrActivity.Linked)
+	require.Len(t, current.PrActivity.Linked.Prs, 2)
 	require.EqualValues(t, 1, current.Workspace.Status.Open)
-	require.EqualValues(t, 1, current.Workspace.Status.Merged)
-	require.Equal(t, current.Workspace.Status, current.Days[0].Workspace)
-	require.Zero(t, current.Imported.Status.Merged)
+	require.EqualValues(t, 1, current.Imported.Status.Merged)
+	require.True(t, current.PrActivity.GithubIncomplete)
 }
 
 func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
@@ -42,12 +42,13 @@ func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
 	task := models.FactoryMetricVelocityTask{ID: uuid.New(), CreatedAt: *at(-48), Labels: []string{"security"}}
 	data := &models.FactoryMetricVelocityData{
 		Tasks: []models.FactoryMetricVelocityTask{task},
+		PullRequests: []models.FactoryMetricVelocityPR{
+			{TaskID: task.ID, CreatedAt: *at(2), MergedAt: at(3)},
+			{TaskID: task.ID, CreatedAt: *at(2), Imported: true, ClosedAtEnd: true},
+			{TaskID: task.ID, CreatedAt: *at(3), Imported: true, MergedAt: at(2)},
+		},
 		PRActivity: &models.FactoryMetricPRActivity{Repositories: []string{"owner/repo"}, PRs: []models.FactoryMetricRepositoryPR{
-			{OpenedAt: from, TaskID: &task.ID, LinkedAt: at(2), MergedAt: at(3), ClosedAt: at(3)},
-			{OpenedAt: *at(1), TaskID: &task.ID, LinkedAt: at(2), Imported: true, ClosedAt: at(5)},
 			{OpenedAt: *at(1), ClosedAt: at(24)},
-			// The comparison must not see a later import or merge.
-			{OpenedAt: *at(-2), TaskID: &task.ID, LinkedAt: at(1), Imported: true, MergedAt: at(2)},
 			// The first point includes merges over the preceding six days.
 			{OpenedAt: *at(-240), MergedAt: at(-144)},
 			{OpenedAt: *at(-240), MergedAt: at(-145)},
@@ -61,19 +62,16 @@ func TestFactoryMetricVelocityRepositoryPRs(t *testing.T) {
 	require.NotNil(t, current)
 	require.True(t, current.GithubAvailable)
 	require.Len(t, current.Created, 1)
-	require.Equal(t, 180.0, current.Created[0].MergeMinutes)
+	require.Equal(t, 60.0, current.Created[0].GetMergeMinutes())
 	require.False(t, current.Created[0].Closed)
 	require.Len(t, current.Imported, 2)
 	require.True(t, current.Imported[0].Closed)
+	require.NotEmpty(t, current.Imported[1].Merged)
+	require.Nil(t, current.Imported[1].MergeMinutes, "a PR merged before import has no tracked duration")
 	require.Len(t, current.Github, 2)
 	require.False(t, current.Github[0].Closed)
 	require.Equal(t, at(-144).Format(time.DateOnly), current.Github[1].Merged)
 	require.Nil(t, result.Previous.PrActivity)
-	previous := buildFactoryMetricVelocityReport(data, *at(-24), from, *at(26), &pb.DescribeFactoryMetricVelocityRequest{}).Current.PrActivity
-	require.Empty(t, previous.Imported)
-	require.Empty(t, previous.Github[0].Merged)
-	require.Equal(t, at(-2).Format(time.DateOnly), previous.Github[0].Opened)
-
 	filtered := report(&pb.DescribeFactoryMetricVelocityRequest{Labels: []string{"security"}}).Current.PrActivity
 	require.False(t, filtered.GithubAvailable)
 	require.Empty(t, filtered.Github)

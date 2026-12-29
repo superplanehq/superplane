@@ -294,7 +294,7 @@ func TestFactoryMetricVelocityRepositoryWindow(t *testing.T) {
 	window, err := loadFactoryMetrics(t.Context(), org.String(), req, (*factoryMetricsScope).loadVelocity)
 	require.NoError(t, err)
 	require.NotNil(t, window.data.PRActivity)
-	require.Len(t, window.data.PRActivity.PRs, 2)
+	require.Len(t, window.data.PRActivity.PRs, 1)
 	require.False(t, window.data.PRActivity.GroupLinked)
 
 	// With a personal token GitHub shows the same author for a human and the agent.
@@ -309,12 +309,32 @@ func TestFactoryMetricVelocityRepositoryWindow(t *testing.T) {
 	require.Empty(t, activity.Created)
 	require.Empty(t, activity.Imported)
 
+	// PRs tracked since the last successful GitHub sync must be visible now.
+	_, err = task.CreatePullRequest(db, models.FactoryPullRequestParams{URL: "https://github.com/example/repo/pull/4"})
+	require.NoError(t, err)
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Current.PrActivity.Linked.Prs, 2)
+	require.Len(t, report.Current.PrActivity.Github, 1)
+
+	// Moving the workspace does not move the tasks or erase their PRs.
+	nextRepo := "example/next"
+	require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &nextRepo}))
+	next, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, nextRepo)
+	require.NoError(t, err)
+	require.NoError(t, next.StorePullRequests(db, "github.com", nil, now, 0, nil))
+	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
+	require.NoError(t, err)
+	require.False(t, report.Current.PrActivity.GithubIncomplete)
+	require.Len(t, report.Current.PrActivity.Linked.Prs, 2)
+	require.Empty(t, report.Current.PrActivity.Github)
+
 	// After a disconnect, show the linked PR without using cached GitHub rows.
 	require.NoError(t, db.Model(connection).Update("state", models.IntegrationStateError).Error)
 	report, err = DescribeFactoryMetricVelocity(t.Context(), org.String(), req)
 	require.NoError(t, err)
 	require.Nil(t, report.Current.PrActivity)
-	require.EqualValues(t, 1, report.Current.Workspace.Status.Open)
+	require.EqualValues(t, 2, report.Current.Workspace.Status.Open)
 }
 
 func TestFactoryMetricsDates(t *testing.T) {

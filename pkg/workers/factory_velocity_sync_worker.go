@@ -47,8 +47,8 @@ const (
 	velocitySyncPageSize      = 100
 	velocitySyncFactoriesTick = 200
 
-	// Pages read per repository. This bounds a backfill of a busy repository;
-	// the REST budget is 5000 requests an hour, so the cap can be generous.
+	// GitHub shares one page limit across both PR scans. The commit
+	// scan has its own limit.
 	velocitySyncMaxPages = 50
 
 	// Extra pages used only to finish the oldest updated_on when the page cap
@@ -455,18 +455,8 @@ func (w *FactoryVelocitySyncWorker) storeMerges(
 		return fmt.Errorf("store repository merges: %w", err)
 	}
 
-	// A failed Metrics write must leave the merge report and its progress
-	// intact. The next scheduled sync retries from the previous PR cursor.
 	if prs := coverage.githubPRs; prs != nil {
-		err := db.Transaction(func(tx *gorm.DB) error {
-			if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
-				return err
-			}
-			return sync.StorePullRequests(tx, prs.host, prs.rows, prs.syncedAt, prs.nextPage, prs.resumeFrom)
-		})
-		if err != nil {
-			w.logger.WithError(err).Warnf("Could not store GitHub PR activity for workspace %s", target.FactoryID)
-		}
+		w.storePRActivity(db, target, sync, prs)
 	}
 
 	return nil
@@ -736,9 +726,9 @@ func progressAfterVelocityRead(
 		replaceTo = until
 	}
 	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderGitHub {
-		// GitHub has no continuation for closed PRs. Keep the existing
-		// rows outside the read and allow People to display the result.
-		backfilled := earliestBackfill(target, coverage.ContinueBefore, repositoryChanged)
+		// Replace only the observed interval. GitHub cannot resume a closed
+		// PR scan, so keep the normal schedule after the bounded attempt.
+		backfilled := earliestBackfill(target, requestedFrom, repositoryChanged)
 		return coverage.ContinueBefore, replaceTo, backfilled, models.FactoryVelocitySyncStateIdle
 	}
 	if !coverage.Complete && effectiveVelocityProvider(target) == models.ProviderBitbucket {

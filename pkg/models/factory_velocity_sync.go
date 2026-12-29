@@ -135,7 +135,7 @@ func (s *FactoryVelocitySync) LockClaim(tx *gorm.DB, integrationID uuid.UUID) er
 // and their sync progress intact. Until the next sync, no host matches.
 func (f *Factory) invalidateVelocityConnection(tx *gorm.DB) error {
 	return tx.Model(&FactoryVelocitySync{}).
-		Where("factory_id = ? AND pr_synced_at IS NOT NULL", f.ID).
+		Where("factory_id = ? AND pr_host IS NOT NULL", f.ID).
 		UpdateColumns(map[string]any{
 			"pr_synced_at": nil, "pr_host": nil, "pr_next_page": 0, "pr_resume_from": nil,
 		}).Error

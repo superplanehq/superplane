@@ -243,7 +243,7 @@ export function VelocityActivityChart(props: ActivityChartProps) {
             data={days}
             aria-label={
               props.legacyTotal === undefined
-                ? "PR activity by opening date and median time to merge"
+                ? "Daily PR activity and median time to merge"
                 : "PRs by date first tracked"
             }
             margin={{ top: showLine ? 24 : 10, right: 8, bottom: 0, left: 0 }}

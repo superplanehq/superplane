@@ -67,12 +67,17 @@ type factoryMetricsRequest interface {
 	GetAutomationIds() []string
 }
 
+func hasMetricTaskFilters(req factoryMetricsRequest) bool {
+	return len(req.GetLabels()) > 0 || len(req.GetOwnerIds()) > 0 || len(req.GetAutomationIds()) > 0
+}
+
 type factoryMetricsScope struct {
 	factory         *models.Factory
 	from, until     time.Time
 	now             time.Time
 	labelsEnabled   bool
 	runHistorySince time.Time
+	taskFilters     bool
 }
 
 func (s *factoryMetricsScope) previousFrom() time.Time {
@@ -88,7 +93,17 @@ func (s *factoryMetricsScope) loadVelocity(tx *gorm.DB) (*models.FactoryMetricVe
 	if err != nil {
 		return nil, fmt.Errorf("read repository pull requests: %w", err)
 	}
-	return s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, s.labelsEnabled, activity)
+	// A short date range still needs six preceding days of merges for the median.
+	from := s.previousFrom()
+	if start := s.from.AddDate(0, 0, -6); activity != nil && start.Before(from) {
+		from = start
+	}
+	data, err := s.factory.LoadMetricVelocity(tx, from, s.until, s.labelsEnabled)
+	if err != nil {
+		return nil, err
+	}
+	data.PRActivity = activity
+	return data, nil
 }
 
 func (s *factoryMetricsScope) loadPRActivity(tx *gorm.DB) (*models.FactoryMetricPRActivity, error) {
@@ -111,10 +126,14 @@ func (s *factoryMetricsScope) loadPRActivity(tx *gorm.DB) (*models.FactoryMetric
 		return nil, nil
 	}
 
-	host := common.HostFromModel(connection).WebHostname()
-	activity, err := s.factory.LoadMetricPRActivity(tx, s.from, s.until, host)
-	if err != nil || activity == nil {
-		return nil, err
+	// A GitHub-only PR cannot match a task filter. Skip the cache entirely.
+	activity := &models.FactoryMetricPRActivity{}
+	if !s.taskFilters {
+		host := common.HostFromModel(connection).WebHostname()
+		activity, err = s.factory.LoadMetricPRActivity(tx, s.from, s.until, host)
+		if err != nil || activity == nil {
+			return nil, err
+		}
 	}
 	// Personal tokens attribute both human and agent PRs to the token owner.
 	for _, property := range connection.Properties {
@@ -163,6 +182,7 @@ func resolveFactoryMetrics(ctx context.Context, organizationID string, req facto
 		return nil, factoryErrorToStatus(err, message)
 	}
 	scope := &factoryMetricsScope{factory: factory, from: from, until: until, now: now, labelsEnabled: labelsEnabled}
+	scope.taskFilters = hasMetricTaskFilters(req)
 	if days := org.UsageRetentionWindowDays; days != nil && *days > 0 {
 		scope.runHistorySince = now.AddDate(0, 0, -int(*days))
 	}
