@@ -79,7 +79,9 @@ func (s *FactoryVelocitySync) StorePullRequests(tx *gorm.DB, host string, rows [
 			return err
 		}
 	}
-	start := FactoryVelocityPRHistoryStart(syncedAt)
+	// A backfill can advance without refreshing the newest pages. Its
+	// earlier refresh timestamp must not extend retention.
+	start := FactoryVelocityPRHistoryStart(time.Now())
 	if err := tx.Where("factory_id = ? AND repository = ?", s.FactoryID, s.ScopeRepository).
 		Where("opened_at < ? AND (merged_at IS NULL OR merged_at < ?)", start, start).
 		Delete(&FactoryVelocityPR{}).Error; err != nil {

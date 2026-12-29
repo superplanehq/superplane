@@ -48,13 +48,13 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 		require.NotNil(t, sync)
 		return sync
 	}
-	store := func(sync *FactoryVelocitySync, rows []FactoryVelocityPR, page int) {
+	store := func(sync *FactoryVelocitySync, rows []FactoryVelocityPR, through time.Time, page int) {
 		t.Helper()
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 			if err := sync.LockClaim(tx, connection.ID); err != nil {
 				return err
 			}
-			if err := sync.StorePullRequests(tx, "github.com", rows, now, page, nil); err != nil {
+			if err := sync.StorePullRequests(tx, "github.com", rows, through, page, nil); err != nil {
 				return err
 			}
 			return sync.RecordSuccess(tx, repo, now, start)
@@ -74,16 +74,19 @@ func TestFactoryVelocityPRSyncAndAttribution(t *testing.T) {
 	old.Number, old.OpenedAt, old.MergedAt = 8, now.AddDate(0, 0, -181), &now
 	expired := old
 	expired.Number, expired.MergedAt = 9, nil
-	store(claim(), []FactoryVelocityPR{pr, old, expired}, 4)
+	// A history-only batch keeps the last refresh timestamp. Retention
+	// still uses today's cutoff.
+	lastRefresh := now.AddDate(0, 0, -3)
+	store(claim(), []FactoryVelocityPR{pr, old, expired}, lastRefresh, 4)
 	var numbers []int64
 	require.NoError(t, db.Model(&FactoryVelocityPR{}).Where("factory_id = ?", workspace.ID).Pluck("number", &numbers).Error)
 	require.ElementsMatch(t, []int64{7, 8}, numbers)
 	require.True(t, read().Incomplete)
 	next := claim()
 	require.Equal(t, 4, next.PRNextPage)
-	require.True(t, next.PRSyncedAt.Equal(now))
+	require.True(t, next.PRSyncedAt.Equal(lastRefresh))
 	pr.UpdatedAt, pr.ClosedAt = start, &start // Older page must not overwrite a newer state.
-	store(next, []FactoryVelocityPR{pr}, 0)
+	store(next, []FactoryVelocityPR{pr}, now, 0)
 	activity := read()
 	require.False(t, activity.Incomplete)
 	require.False(t, activity.Failed)

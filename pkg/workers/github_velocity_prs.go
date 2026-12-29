@@ -8,13 +8,19 @@ import (
 	"github.com/google/go-github/v84/github"
 	"gorm.io/gorm"
 
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
+type githubPRScan struct {
+	client    *common.Client
+	remaining int
+}
+
 type githubPRSnapshot struct {
 	host       string
-	readErr    error
 	rows       []models.FactoryVelocityPR
 	syncedAt   time.Time
 	nextPage   int
@@ -22,21 +28,45 @@ type githubPRSnapshot struct {
 }
 
 type githubPullPages struct {
-	requests     int
-	pulls        []*github.PullRequest
-	nextPage     int
-	oldestUpdate time.Time
+	requests        int
+	pulls           []*github.PullRequest
+	nextPage        int
+	oldestUpdate    time.Time
+	deferredUpdates bool
 }
 
 // Metrics runs after the merge transaction commits. Failed attempts leave
 // the People report and the last successful PR cursor intact.
-func (w *FactoryVelocitySyncWorker) storePRActivity(
-	db *gorm.DB,
+func (w *FactoryVelocitySyncWorker) syncPRActivity(
+	ctx context.Context,
 	target models.FactoryVelocitySyncTarget,
 	sync *models.FactoryVelocitySync,
-	prs *githubPRSnapshot,
+	scan *githubPRScan,
 ) {
-	err := prs.readErr
+	if scan.remaining == 0 {
+		return
+	}
+	host := scan.client.Host().WebHostname()
+	now := w.now()
+	if sync.PRHost == host && sync.PRNextPage == 0 && sync.PRSyncedAt != nil &&
+		now.Before(sync.PRSyncedAt.Add(models.FactoryVelocityPRRefreshInterval)) {
+		return
+	}
+	db := database.DB(ctx)
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, target.OrganizationID, features.FeatureFactoryMetrics)
+	if err != nil {
+		w.logger.WithError(err).Warnf("Could not check Metrics access for workspace %s", target.FactoryID)
+		return
+	}
+	if !enabled {
+		return
+	}
+	cursor := sync
+	if sync.PRHost != host {
+		// Keep the original claim until the new host's snapshot commits.
+		cursor = &models.FactoryVelocitySync{FactoryID: sync.FactoryID, ScopeRepository: sync.ScopeRepository}
+	}
+	prs, err := listGitHubVelocityPRs(ctx, scan.client, target.Repository, cursor, now, scan.remaining)
 	if err == nil {
 		err = db.Transaction(func(tx *gorm.DB) error {
 			if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
@@ -49,22 +79,22 @@ func (w *FactoryVelocitySyncWorker) storePRActivity(
 		return
 	}
 	w.logger.WithError(err).Warnf("Could not refresh GitHub PR activity for workspace %s", target.FactoryID)
-	if sync.PRSyncedAt != nil && sync.PRHost == prs.host {
+	if sync.PRSyncedAt != nil && sync.PRHost == host {
 		return
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := sync.LockClaim(tx, target.IntegrationID); err != nil {
 			return err
 		}
-		return sync.RecordPRFailure(tx, prs.host)
+		return sync.RecordPRFailure(tx, host)
 	})
 	if err != nil {
 		w.logger.WithError(err).Warnf("Could not record GitHub PR sync failure for workspace %s", target.FactoryID)
 	}
 }
 
-// Keep the original cutoff across batches. PRSyncedAt advances each time
-// the worker reads the newest pages, even while older updates are pending.
+// Keep the original cutoff across batches. PRSyncedAt advances only
+// after the worker covers the newest updates.
 func githubPRUpdateStart(sync *models.FactoryVelocitySync, historyStart time.Time) time.Time {
 	if sync.PRNextPage > 0 {
 		if sync.PRResumeFrom != nil && sync.PRResumeFrom.After(historyStart) {
@@ -107,6 +137,10 @@ func listGitHubVelocityPRs(
 		return nil, err
 	}
 	snapshot := &githubPRSnapshot{host: client.Host().WebHostname(), rows: rows, syncedAt: now}
+	if pages.deferredUpdates {
+		// The next refresh must still include changes at the front of the list.
+		snapshot.syncedAt = *sync.PRSyncedAt
+	}
 	if pages.nextPage != 0 && !pages.oldestUpdate.Before(updateFrom) {
 		snapshot.nextPage = pages.nextPage
 		snapshot.resumeFrom = &updateFrom
@@ -127,8 +161,18 @@ func readGitHubPRPages(
 		ListOptions: github.ListOptions{PerPage: velocitySyncPageSize, Page: 1},
 	}
 	var pages githubPullPages
-	var resumed bool
-	for range budget {
+	for remaining := budget; remaining > 0; remaining-- {
+		if sync != nil && sync.PRSyncedAt != nil && opts.Page < sync.PRNextPage {
+			// Reserve one request for new history. Overlap the preceding page
+			// only when it cannot consume the last request.
+			caughtUp := pages.requests > 0 && pages.oldestUpdate.Before(sync.PRSyncedAt.Add(-time.Hour))
+			if remaining == 1 {
+				opts.Page = sync.PRNextPage
+				pages.deferredUpdates = !caughtUp
+			} else if caughtUp {
+				opts.Page = sync.PRNextPage - 1
+			}
+		}
 		pulls, resp, err := client.ListPullRequests(ctx, repository, opts)
 		if err != nil {
 			return githubPullPages{}, fmt.Errorf("list repository pull requests: %w", err)
@@ -152,13 +196,6 @@ func readGitHubPRPages(
 			break
 		}
 		opts.Page = pages.nextPage
-		// A PR may move to the front when it changes. Read all updates
-		// since the last sync, then overlap one page at the saved cursor.
-		if !resumed && sync != nil && sync.PRSyncedAt != nil && sync.PRNextPage-1 > opts.Page &&
-			oldest.Before(sync.PRSyncedAt.Add(-time.Hour)) {
-			opts.Page = sync.PRNextPage - 1
-			resumed = true
-		}
 	}
 	return pages, nil
 }

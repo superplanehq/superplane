@@ -63,20 +63,30 @@ func (f *Factory) LoadMetricPRActivity(tx *gorm.DB, from, until time.Time, host 
 		}
 	}
 	activity.Incomplete = activity.Pending || activity.Backfilling || activity.Failed
-	linkHosts := []string{host}
-	if host == "github.com" {
-		linkHosts = append(linkHosts, "www.github.com")
-	}
 	err = tx.Raw(metricPRActivitySQL, map[string]any{
 		"workspace": f.ID, "org": f.OrganizationID, "provider": FactoryPullRequestProviderGitHub,
 		"repos": canonical, "start": from, "end": until, "rollingStart": from.AddDate(0, 0, -6),
-		"host": host, "linkHosts": linkHosts,
+		"host": host, "linkHosts": githubLinkHosts(host),
 	}).Scan(&activity.PRs).Error
 	if err != nil {
 		return nil, err
 	}
 	return activity, nil
 }
+
+func githubLinkHosts(host string) []string {
+	if host == "github.com" {
+		return []string{host, "www.github.com"}
+	}
+	return []string{host}
+}
+
+// Both caches identify a PR by workspace, repository and number. Match
+// task links only on the GitHub host that supplied the current read.
+const velocityGitHubLinkSQL = `
+		p.factory_id = r.factory_id AND p.organization_id = @org AND p.provider = @provider
+		AND lower(p.repository) = r.repository AND p.number = r.number
+		AND lower(rtrim(split_part(split_part(p.url, '/', 3), ':', 1), '.')) IN @linkHosts`
 
 // GitHub supplements the task report. A PR leaves this set as soon as a
 // task tracks it, even if the worker has not refreshed the cache yet.
@@ -90,8 +100,6 @@ WHERE r.factory_id = @workspace AND r.repository IN @repos
 		OR (r.merged_at >= @rollingStart AND r.merged_at < @end))
 	AND NOT EXISTS (
 		SELECT 1 FROM factory_pull_requests p
-		WHERE p.factory_id = r.factory_id AND p.organization_id = @org AND p.provider = @provider
-			AND lower(p.repository) = r.repository AND p.number = r.number AND p.created_at < @end
-			AND lower(rtrim(split_part(split_part(p.url, '/', 3), ':', 1), '.')) IN @linkHosts
+		WHERE p.created_at < @end AND ` + velocityGitHubLinkSQL + `
 	)
 `
