@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,10 +86,11 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 
 	var catalogCalls atomic.Int32
 	catalog := []core.IntegrationResource{{Type: "model", ID: "text-embedding-3-large"}}
+	var catalogErr error
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
 		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
 			catalogCalls.Add(1)
-			return catalog, nil
+			return catalog, catalogErr
 		},
 	})
 	deps := onboardingDeps(r)
@@ -137,6 +139,14 @@ func TestListModelSourcesSkipsCatalogsWhenCreationIsBlocked(t *testing.T) {
 	response, err = ListModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
+
+	catalogErr = context.DeadlineExceeded
+	response, err = ListModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Empty(t, response.GetDefaultSource())
+	source := findDiscoveredModelSource(t, response, modelSourceOpenAI)
+	require.Equal(t, sourceConnected, source.GetConnectionStatus())
+	require.Equal(t, sourceUnknown, source.GetWorkspaceCreation())
 }
 
 func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyIsRemoved(t *testing.T) {
@@ -226,7 +236,7 @@ func TestListModelSourcesDropsEligibilityWhenTheCheckedKeyRotates(t *testing.T) 
 	require.Equal(t, modelSourceOpenAI, response.GetDefaultSource())
 }
 
-func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
+func TestListModelSourcesReusesConnectionAndDraftPolicyReads(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
 	org := r.Organization.ID
@@ -241,6 +251,8 @@ func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, org, draft.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, []string{}, &inherit)
 	require.NoError(t, err)
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, org, draft.ID, models.UsageProviderOpenAI, models.UsageFundingSourceBYOK, []string{}, &inherit)
+	require.NoError(t, err)
 
 	now := time.Now()
 	codex, err := models.CreateCodexConnection(db, org, r.User, now)
@@ -252,7 +264,7 @@ func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 	require.NoError(t, codex.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-5"}}, now))
 	connectClaudeForTest(t, db, org, r.User)
 
-	var codexReads, claudeReads atomic.Int32
+	var codexReads, claudeReads, byokPolicyReads atomic.Int32
 	const callback = "test:model_source_connection_reads"
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(modelSourceQueryCountKey{}) != true {
@@ -263,6 +275,10 @@ func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 			codexReads.Add(1)
 		case (models.FactoryClaudeConnection{}).TableName():
 			claudeReads.Add(1)
+		case (models.FactoryLLMModelAllowlist{}).TableName():
+			if slices.Contains(tx.Statement.Vars, any(models.UsageFundingSourceBYOK)) {
+				byokPolicyReads.Add(1)
+			}
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
@@ -271,6 +287,8 @@ func TestListModelSourcesReadsEachSubscriptionConnectionOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, codexReads.Load(), "Codex connection reads")
 	require.EqualValues(t, 1, claudeReads.Load(), "Claude connection reads")
+	require.EqualValues(t, 1, byokPolicyReads.Load(), "draft BYOK policy reads")
+	require.Contains(t, findDiscoveredModelSource(t, response, modelSourceOpenAI).GetReason(), "allow an agent model")
 	require.Equal(t, modelSourceClaudeSubscription, response.GetDefaultSource())
 	for _, source := range response.GetSources() {
 		if source.GetId() == modelSourceSubscription || source.GetId() == modelSourceClaudeSubscription {

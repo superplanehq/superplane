@@ -236,6 +236,18 @@ func FindFactoryLLMModelAllowlist(tx *gorm.DB, factoryID uuid.UUID, provider, fu
 	return &row, nil
 }
 
+func ListFactoryBYOKModelAllowlists(tx *gorm.DB, factoryID uuid.UUID) (map[string]*FactoryLLMModelAllowlist, error) {
+	var rows []FactoryLLMModelAllowlist
+	if err := tx.Where("factory_id = ? AND funding_source = ?", factoryID, UsageFundingSourceBYOK).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	policies := make(map[string]*FactoryLLMModelAllowlist, len(rows))
+	for i := range rows {
+		policies[rows[i].Provider] = &rows[i]
+	}
+	return policies, nil
+}
+
 func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, provider, fundingSource string, models datatypes.JSONSlice[string], inheritance ...*bool) (*FactoryLLMModelAllowlist, error) {
 	if _, err := FindFactory(tx, orgID, factoryID); err != nil {
 		return nil, err

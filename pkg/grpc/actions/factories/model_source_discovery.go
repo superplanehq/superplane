@@ -99,6 +99,8 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason = sourceUnknown, access.reason
 		case ready:
 			state, reason = creationEligible, ""
+		case connection == sourceConnected && setup.timedOutProviderCatalogs[id]:
+			state, reason = sourceUnknown, "The model provider did not respond in time. Try again later."
 		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
 			state = sourceUnknown
 		}
