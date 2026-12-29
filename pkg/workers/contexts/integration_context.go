@@ -494,11 +494,7 @@ func (c *IntegrationContext) recordSecretWrite(name, operation string) {
 }
 
 func (c *IntegrationContext) GetSecrets() ([]core.IntegrationSecret, error) {
-	var fromDB []models.IntegrationSecret
-	err := c.tx.
-		Where("installation_id = ?", c.integration.ID).
-		Find(&fromDB).
-		Error
+	fromDB, err := models.ListIntegrationSecretsInTransaction(c.tx, c.integration.ID)
 
 	if err != nil {
 		return nil, err
