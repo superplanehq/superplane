@@ -356,7 +356,6 @@ func (f *Factory) completeOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch, 
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		previous := f.OnboardingConfigValue()
 		if config.SubscriptionProvider() == SubscriptionProviderCursor && f.SubscriptionProvider() != SubscriptionProviderCursor {
 			if err := RequireCursorAdmission(tx, f.OrganizationID); err != nil {
 				return err
@@ -380,12 +379,6 @@ func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig,
 			Error
 		if err != nil {
 			return err
-		}
-		if previous.VCSIntegrationID != "" && previous.VCSIntegrationID != config.VCSIntegrationID &&
-			previous.EffectiveVCSProvider() == ProviderGitHub {
-			if err := f.invalidateVelocityConnection(tx); err != nil {
-				return err
-			}
 		}
 		if saveRotation {
 			if err := f.saveCodexAssignmentRotation(tx, config); err != nil {

@@ -91,14 +91,6 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
   ] as const;
 }
 
-function hasPRActivity(period: FactoriesFactoryMetricVelocityPeriod) {
-  const activity = period.prActivity;
-  if (!activity) return false;
-  if (activity.githubPending || activity.githubFailed) return true;
-  const sources = [activity.created, activity.imported, activity.linked?.prs, activity.github];
-  return sources.some((prs) => prs?.length);
-}
-
 export function VelocityPanels({
   current,
   previous,
@@ -110,7 +102,8 @@ export function VelocityPanels({
 }) {
   const report = velocityPeriod(current);
   const showCards = current.hasTaskActivity || report.runsOnly;
-  const showDelivery = !report.runsOnly || hasPRActivity(current);
+  const showDelivery =
+    current.hasTaskActivity || Boolean(current.repositories?.length || current.repositoryMergesIncomplete);
   const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   const cards = velocityCards(
     report,

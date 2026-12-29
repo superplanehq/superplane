@@ -84,22 +84,6 @@ func (m FactoryVelocityRepositoryMerge) IsAgent() bool {
 	return m.Source == FactoryVelocityMergeSourceAgent
 }
 
-// ReconcileLinkedGitHubMerges handles the part of a refresh that GitHub's
-// page limit left unread. We know which merges now belong to tasks, even
-// when we cannot replace the rest of that window.
-func (target FactoryVelocitySyncTarget) ReconcileLinkedGitHubMerges(tx *gorm.DB, host string, from, until time.Time) error {
-	return tx.Exec(`
-		DELETE FROM factory_velocity_repository_merges r
-		USING factory_pull_requests p
-		WHERE r.factory_id = @workspace AND r.organization_id = @org
-			AND r.provider = @provider AND r.repository = @repo
-			AND r.merged_at >= @start AND r.merged_at < @end AND `+velocityGitHubLinkSQL,
-		map[string]any{
-			"workspace": target.FactoryID, "org": target.OrganizationID, "provider": FactoryPullRequestProviderGitHub,
-			"repo": CanonicalContextRepo(target.Repository), "start": from, "end": until, "linkHosts": githubLinkHosts(host),
-		}).Error
-}
-
 // ReplaceFactoryVelocityRepositoryMerges swaps the stored merges of a window for
 // a freshly computed set.
 //

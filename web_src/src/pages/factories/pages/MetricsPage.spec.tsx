@@ -1,6 +1,6 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { MemoryRouter } from "react-router";
 import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
@@ -40,17 +40,10 @@ describe("Workspace Metrics", () => {
     expect(await screen.findByRole("button", { name: "Last 7 days" })).toBeVisible();
   });
 
-  it("shows repository activity before the first workspace task or run", async () => {
+  it("shows repository merges before the first workspace task or run", async () => {
     const user = userEvent.setup();
-    const opened = new Date().toISOString().slice(0, 10);
-    const current = {
-      days: [{ date: opened }],
-      prActivity: {
-        repositories: ["acme/app", "acme/docs"],
-        githubAvailable: true,
-        github: [{ opened, merged: opened, mergeMinutes: 0 }],
-      },
-    };
+    const date = new Date().toISOString().slice(0, 10);
+    const current = { repositories: ["acme/app", "acme/docs"], days: [{ date, otherMerges: 3 }] };
     render(
       <FactoriesHarness
         mode="app"
@@ -62,114 +55,12 @@ describe("Workspace Metrics", () => {
         }}
       />,
     );
-    expect(await screen.findByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub only · Merged\s*1/);
-    const delivery = within(screen.getByRole("table", { name: "PR delivery" }));
-    expect(delivery.getByRole("row", { name: /Median time to merge/ })).toHaveTextContent("<1m");
+    expect(await screen.findByRole("region", { name: "PRs merged" })).toHaveTextContent(/GitHub only\s*3/);
+    expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
     await user.hover(screen.getByRole("button", { name: "2 repos" }));
     expect(await screen.findByText("acme/app")).toBeVisible();
     expect(screen.getByText("acme/docs")).toBeVisible();
-  });
-
-  it("starts the first GitHub sync once and refreshes PRs when the worker finishes", async () => {
-    const user = userEvent.setup();
-    const opened = new Date().toISOString().slice(0, 10);
-    const current = {
-      days: [{ date: opened }],
-      prActivity: { githubAvailable: true, githubIncomplete: true, githubPending: true },
-    };
-    const path = `/api/v1/factories/${PRIMARY_FACTORY_ID}`;
-    let syncs = 0;
-    let finished = false;
-    const syncHistory = (response: Response, request: Request) => {
-      const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === `${path}/velocity/sync`) syncs++;
-      if (!finished || pathname !== `${path}/metrics/velocity`) return response;
-      const prActivity = { githubAvailable: true, github: [{ opened, merged: opened }] };
-      return Response.json({ current: { days: current.days, prActivity } });
-    };
-    client.interceptors.response.use(syncHistory);
-    try {
-      render(
-        <FactoriesHarness
-          mode="app"
-          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-          experimentalFeatures={["factory_metrics"]}
-          factoriesFixture={{
-            ...defaultFactoriesFixture,
-            metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
-          }}
-        />,
-      );
-      await waitFor(() => expect(syncs).toBe(1), { timeout: 5000 });
-      await user.click(screen.getByRole("button", { name: "Last 30 days" }));
-      await user.click(screen.getByRole("button", { name: "Last 7 days" }));
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/GitHub/));
-      expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
-
-      finished = true;
-      const delivery = await screen.findByRole("table", { name: "PR delivery" }, { timeout: 8000 });
-      expect(within(delivery).getByRole("row", { name: /Merged 0 1/ })).toBeVisible();
-      expect(syncs).toBe(1);
-    } finally {
-      client.interceptors.response.eject(syncHistory);
-    }
-  }, 15_000);
-
-  it.each([
-    { phase: "during a backfill", flags: { githubBackfilling: true }, pollMs: 60_000 },
-    { phase: "after a failed batch", flags: { githubPending: true, githubFailed: true }, pollMs: 300_000 },
-  ])("refreshes GitHub history $phase without another sync request", async ({ flags, pollMs }) => {
-    const opened = new Date().toISOString().slice(0, 10);
-    const merged = { opened, merged: opened };
-    const days = [{ date: opened }];
-    const prActivity = { githubAvailable: true, ...flags, githubIncomplete: true, github: [merged] };
-    const path = `/api/v1/factories/${PRIMARY_FACTORY_ID}`;
-    let syncs = 0;
-    let status = 0;
-    const syncHistory = (response: Response, request: Request) => {
-      const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === `${path}/velocity/sync`) syncs++;
-      if (!status || pathname !== `${path}/metrics/velocity`) return response;
-      if (status !== 200) throw Object.assign(new Error("Refresh failed"), { status });
-      return Response.json({ current: { days, prActivity: { githubAvailable: true, github: [merged, merged] } } });
-    };
-    const intervals = spyOn(globalThis, "setInterval");
-    client.interceptors.response.use(syncHistory);
-    try {
-      render(
-        <FactoriesHarness
-          mode="app"
-          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-          experimentalFeatures={["factory_metrics"]}
-          factoriesFixture={{
-            ...defaultFactoriesFixture,
-            metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current: { days, prActivity } } },
-          }}
-        />,
-      );
-      const refresh = async (ms: number, nextStatus: number) => {
-        const callback = intervals.mock.calls.find(([, interval]: readonly unknown[]) => interval === ms)?.[0];
-        intervals.mockClear();
-        status = nextStatus;
-        if (typeof callback !== "function") throw new Error("Expected a scheduled refresh");
-        await act(async () => {
-          callback();
-        });
-      };
-      expect(await screen.findByRole("row", { name: "Merged 0 1" }, { timeout: 5000 })).toBeVisible();
-      await refresh(pollMs, 503);
-      expect(await screen.findByRole("alert")).toBeVisible();
-      expect(screen.getByRole("row", { name: "Merged 0 1" })).toBeVisible();
-      await refresh(300_000, 200);
-      expect(await screen.findByRole("row", { name: "Merged 0 2" })).toBeVisible();
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.queryByRole("status")).toBeNull();
-      expect(syncs).toBe(0);
-    } finally {
-      intervals.mockRestore();
-      client.interceptors.response.eject(syncHistory);
-    }
   });
 
   it("keeps the date and task filters across Spend, Health and Velocity", async () => {

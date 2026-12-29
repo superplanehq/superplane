@@ -33,10 +33,3 @@ func (m FactoryVelocitySyncRequestedMessage) Publish() error {
 func PublishFactoryVelocitySyncRequested(factoryID string) error {
 	return NewFactoryVelocitySyncRequestedMessage(factoryID).Publish()
 }
-
-// PublishInitialFactoryVelocitySync asks the worker to load only new repositories.
-func PublishInitialFactoryVelocitySync(factoryID string) error {
-	request := NewFactoryVelocitySyncRequestedMessage(factoryID)
-	request.message.InitialOnly = true
-	return request.Publish()
-}

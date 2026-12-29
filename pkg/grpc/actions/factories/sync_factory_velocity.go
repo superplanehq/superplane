@@ -42,11 +42,7 @@ func SyncFactoryVelocity(
 		return &pb.SyncFactoryVelocityResponse{Started: false}, nil
 	}
 
-	publish := messages.PublishFactoryVelocitySyncRequested
-	if req.GetInitialOnly() {
-		publish = messages.PublishInitialFactoryVelocitySync
-	}
-	if err := publish(factoryID.String()); err != nil {
+	if err := messages.PublishFactoryVelocitySyncRequested(factoryID.String()); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to sync factory velocity")
 	}
 

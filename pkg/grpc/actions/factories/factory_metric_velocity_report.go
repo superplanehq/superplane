@@ -64,7 +64,6 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	}
 	if details {
 		p.sources, p.people, p.labels = make(velocityRows), make(velocityRows), make(velocityRows)
-		report.PrActivity = scope.prActivity(p.velocityWindow)
 		p.workspace, p.imported = newVelocityPRGroup(len(p.daily)), newVelocityPRGroup(len(p.daily))
 	}
 
@@ -90,84 +89,21 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	report.Totals = p.total.finish()
 	if details {
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
+		report.Repositories = scope.data.RepositoryMerges.Repositories
+		report.RepositoryMergesIncomplete = scope.data.RepositoryMerges.Incomplete
 	}
 	for i := range p.daily {
 		date := from.AddDate(0, 0, i).Format(time.DateOnly)
 		day := &pb.FactoryMetricVelocityDay{Date: date, Totals: p.daily[i].finish()}
 		if details {
 			day.Workspace, day.Imported = &p.workspace.days[i], &p.imported.days[i]
+			day.CreatedMerges, day.ImportedMerges = p.workspace.merges[i], p.imported.merges[i]
+			day.OtherMerges = scope.data.RepositoryMerges.ByDay[date]
 		}
 		report.Days = append(report.Days, day)
 	}
 	report.Sources, report.People, report.Labels = p.sources.sorted(), p.people.sorted(), p.labels.sorted()
 	return report
-}
-
-// GitHub provides only the PRs outside the workspace task report.
-func (scope velocityScope) prActivity(window velocityWindow) *pb.FactoryMetricPRActivity {
-	data := scope.data.PRActivity
-	if data == nil {
-		return nil
-	}
-	result := &pb.FactoryMetricPRActivity{}
-	if data.GroupLinked {
-		result.Linked = &pb.FactoryMetricLinkedPRs{}
-	}
-	if hasMetricTaskFilters(scope.req) {
-		return result
-	}
-	// Allow a scheduled refresh to start on the next tick and finish its read.
-	const staleAfter = models.FactoryVelocityPRRefreshInterval + 15*time.Minute
-	stale := !data.SyncedThrough.IsZero() && data.SyncedThrough.Before(window.end.Add(-staleAfter))
-	result.Repositories = data.Repositories
-	result.GithubAvailable = true
-	result.GithubPending = data.Pending
-	result.GithubFailed = data.Failed
-	result.GithubBackfilling = data.Backfilling
-	result.GithubIncomplete = data.Incomplete || window.start.AddDate(0, 0, -6).Before(data.HistoryStart) || stale
-	for _, pr := range data.PRs {
-		closed := pr.ClosedAt != nil && pr.ClosedAt.Before(window.end)
-		if row := metricPRAt(window, pr.OpenedAt, pr.MergedAt, closed); row != nil {
-			result.Github = append(result.Github, row)
-		}
-	}
-	return result
-}
-
-// Earlier PRs only contribute to the rolling median on their merge date.
-func metricPRAt(window velocityWindow, start time.Time, mergedAt *time.Time, closed bool) *pb.FactoryMetricPR {
-	merged := mergedAt != nil && mergedAt.Before(window.end)
-	if !start.Before(window.end) || (start.Before(window.start) && (!merged || mergedAt.Before(window.start.AddDate(0, 0, -6)))) {
-		return nil
-	}
-	row := &pb.FactoryMetricPR{Opened: start.UTC().Format(time.DateOnly), Closed: closed && !merged}
-	if merged {
-		row.Merged = mergedAt.UTC().Format(time.DateOnly)
-		if !mergedAt.Before(start) {
-			minutes := mergedAt.Sub(start).Minutes()
-			row.MergeMinutes = &minutes
-		}
-	}
-	return row
-}
-
-func (p *velocityPeriod) addTrackedPR(pr *models.FactoryMetricVelocityPR) {
-	activity := p.report.PrActivity
-	if activity == nil {
-		return
-	}
-	row := metricPRAt(p.velocityWindow, pr.CreatedAt, pr.MergedAt, pr.ClosedAtEnd)
-	if row == nil {
-		return
-	}
-	switch {
-	case activity.Linked != nil:
-		activity.Linked.Prs = append(activity.Linked.Prs, row)
-	case pr.Imported:
-		activity.Imported = append(activity.Imported, row)
-	default:
-		activity.Created = append(activity.Created, row)
-	}
 }
 
 func (p *velocityPeriod) day(at time.Time) *velocityBucket {
@@ -252,7 +188,6 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 }
 
 func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
-	p.addTrackedPR(pr)
 	linked := p.contains(pr.CreatedAt)
 	merged := pr.MergedAt != nil && p.contains(*pr.MergedAt)
 	closed := (pr.MergedAt == nil || !pr.MergedAt.Before(p.end)) && slices.ContainsFunc(pr.Closures, p.contains)
@@ -269,6 +204,7 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 	}
 	if merged {
 		group.totals.Merged++
+		group.merges[p.dayIndex(*pr.MergedAt)]++
 	}
 	if closed {
 		group.totals.ClosedUnmerged++
@@ -281,6 +217,7 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 type velocityPRGroup struct {
 	totals  pb.FactoryMetricVelocityPRs
 	days    []pb.FactoryMetricVelocityPRStatus
+	merges  []int32
 	minutes []float64
 }
 
@@ -288,6 +225,7 @@ func newVelocityPRGroup(days int) *velocityPRGroup {
 	return &velocityPRGroup{
 		totals: pb.FactoryMetricVelocityPRs{Status: &pb.FactoryMetricVelocityPRStatus{}},
 		days:   make([]pb.FactoryMetricVelocityPRStatus, days),
+		merges: make([]int32, days),
 	}
 }
 
