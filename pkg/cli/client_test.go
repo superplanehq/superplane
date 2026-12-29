@@ -98,7 +98,9 @@ func TestAPITokenRedirectsPreserveMethodAndInstallation(t *testing.T) {
 		{name: "unrelated port", target: "https://example.test:8443/api/v1/test", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "refusing to redirect"},
 		{name: "method change", method: http.MethodPost, target: secureURL, status: http.StatusFound, wantCalls: 1, wantError: "changes method"},
 		{name: "write replay", method: http.MethodPatch, baseURL: "https://example.test/stage", target: "/stage/api/v1/next", status: http.StatusTemporaryRedirect, wantCalls: 1, wantError: "write request"},
-		{name: "write replay on upgrade", method: http.MethodPost, target: secureURL, status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "write request"},
+		{name: "write upgrade at the same endpoint", method: http.MethodPost, target: secureURL, status: http.StatusPermanentRedirect, wantCalls: 2},
+		{name: "write upgrade changes path", method: http.MethodPost, target: "https://example.test/api/v1/next", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "write request"},
+		{name: "write upgrade changes query", method: http.MethodPost, target: secureURL + "?mode=other", status: http.StatusPermanentRedirect, wantCalls: 1, wantError: "write request"},
 		{name: "downgrade after upgrade", target: secureURL, status: http.StatusPermanentRedirect, downgrade: true, wantCalls: 2, wantError: "refusing to redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

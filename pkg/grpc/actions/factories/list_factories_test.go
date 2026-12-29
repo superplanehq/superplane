@@ -59,9 +59,12 @@ func listedFactoryByID(factories []*pb.Factory, id string) *pb.Factory {
 
 func TestListFactoriesIncludesConfirmedRepositoryHosts(t *testing.T) {
 	r := support.Setup(t)
-	db := database.DB(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	db := database.DB(ctx)
 	org := r.Organization.ID
 	want := map[string]string{}
+	var referencedConnections int64
 	for _, test := range []struct{ provider, host, expected string }{
 		{"github", "acme.ghe.com", "acme.ghe.com"},
 		{"github", "", "github.com"},
@@ -76,14 +79,29 @@ func TestListFactoriesIncludesConfirmedRepositoryHosts(t *testing.T) {
 			integration, err := models.CreateIntegration(uuid.New(), org, test.provider, support.RandomName("vcs"), map[string]any{"host": test.host})
 			require.NoError(t, err)
 			integrationID = strings.ToUpper(integration.ID.String())
+			referencedConnections++
 		}
 		require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 			AppRepository: &repository, VCSProvider: &test.provider, VCSIntegrationID: &integrationID,
 		}))
 		want[workspace.ID.String()] = test.expected
 	}
-	response, err := ListFactories(t.Context(), org.String())
+	_, err := models.CreateIntegration(uuid.New(), org, "github", support.RandomName("unrelated"), nil)
 	require.NoError(t, err)
+	var connectionQueries, connectionRows int64
+	const queryCallback = "test:workspace_repository_connections"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+		if tx.Statement.Context == ctx && tx.Statement.Table == "app_installations" {
+			connectionQueries++
+			connectionRows += tx.RowsAffected
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(queryCallback) })
+
+	response, err := ListFactories(ctx, org.String())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, connectionQueries)
+	require.Equal(t, referencedConnections, connectionRows)
 	for id, expected := range want {
 		workspace := listedFactoryByID(response.GetFactories(), id)
 		require.NotNil(t, workspace)

@@ -454,6 +454,12 @@ func TestHostSelectorMatchesDefaultHTTPSPort(t *testing.T) {
 	}
 }
 
+func TestMissingSignInHintQuotesInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	_, err := executeOrganizationCLI(t, "workspace", "list", "--hostname", "https://example.test/team;west")
+	require.ErrorContains(t, err, "superplane auth login --hostname 'https://example.test/team;west'")
+}
+
 func TestCredentialSelectionRequiresExplicitURLForLegacyHTTP(t *testing.T) {
 	setupOrganizationCLI(t)
 	legacy, err := UpsertContext(ConfigContext{URL: "http://legacy.example.test", APIToken: "legacy-test-token"})
