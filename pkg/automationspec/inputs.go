@@ -90,8 +90,10 @@ func (d *Document) validateInputs() error {
 		if err := d.validateInputReferences(itemPath("steps", i)+".bash", step.Bash); err != nil {
 			return err
 		}
-		if err := d.validateInputReferences(itemPath("steps", i)+".prompt", step.Prompt); err != nil {
-			return err
+		for _, part := range d.PromptParts(step.Prompt) {
+			if err := d.validateInputReferences(itemPath("steps", i)+".prompt", part); err != nil {
+				return err
+			}
 		}
 	}
 	if d.Agent != nil && d.Agent.AdditionalInstructions != nil {
@@ -148,6 +150,19 @@ func (i Input) scalarText(value any) (string, string) {
 var inputReference = regexp.MustCompile(`^\s*inputs\.([a-z][a-z0-9_]*)\s*$`)
 var inputNamespace = regexp.MustCompile(`^\s*inputs\s*(?:[.\[]|$)`)
 var textExpression = regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
+
+// PromptParts keeps validation and input binding in sync. In review rules,
+// a literal opening delimiter must not hide the next input reference.
+func (d *Document) PromptParts(text string) []string {
+	if !d.PublishReviewCheck || d.Agent == nil || !d.Agent.EnableReviewer {
+		return []string{text}
+	}
+	parts := strings.Split(text, "{{")
+	for i := 1; i < len(parts); i++ {
+		parts[i] = "{{" + parts[i]
+	}
+	return parts
+}
 
 func (d *Document) validateInputReferences(field, text string) error {
 	for _, expression := range textExpression.FindAllStringSubmatch(text, -1) {
