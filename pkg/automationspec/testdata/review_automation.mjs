@@ -51,6 +51,7 @@ let mode,
   summary,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
+let invalidStages = [];
 const slowPasses = [];
 let clock = Date.now();
 let elapsedMinutes = [];
@@ -168,12 +169,12 @@ function execute(bin, args, opts) {
       const stdout = JSON.stringify({ type: "step_finish", part: { type: "step-finish" } });
       throw Object.assign(new Error("provider diagnostic"), { code: 124, stdout });
     }
-    let response = summary;
+    let response = summary ?? "Checked";
     if (process.argv[2] === "collect") response = "Checked";
     if (Array.isArray(response)) response = response.shift();
     const doc = {
       schema_version: 4,
-      summary: mode === "no-summary" ? undefined : (response ?? "Checked"),
+      summary: mode === "no-summary" ? undefined : response,
       verdict: findings.length ? "fail" : "pass",
       findings,
     };
@@ -183,8 +184,19 @@ function execute(bin, args, opts) {
         structured_output: doc,
         usage: { input_tokens: 20, output_tokens: 8 },
       });
-    if (route.harness === "openrouter")
-      return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
+    if (route.harness === "openrouter") {
+      let text = JSON.stringify(doc);
+      if (mode === "preamble")
+        text = process.argv[2] === "collect"
+          ? 'The caller receives {"status":404}. Using "schema_version" 4.\n```json\n' + text + "\n```"
+          : "The caller receives {}.\n" + text;
+      if (invalidStages[0] === process.argv[2]) {
+        invalidStages.shift();
+        text = text.slice(0, -1);
+      }
+      if (mode === "two-reports") text += "\n```json\n" + text + "\n```";
+      return JSON.stringify({ type: "text", part: { type: "text", text } });
+    }
     return [
       { type: "item.completed", item: { type: "agent_message", text: JSON.stringify(doc) } },
       {
@@ -398,6 +410,24 @@ mode = "no-summary";
 findings = [];
 await assert.rejects(review(), /incomplete/);
 route.harness = "openrouter";
+mode = "preamble";
+findings = [{ ...issues[2], start_line: 20, problem: "The ``` block hides the removed route." }];
+summary = "C1|KEEP|Removed route|The caller still uses the route.";
+assert.equal((await review()).unplaced, 1);
+invalidStages = ["collect", "decide"];
+const beforeRetry = invocations;
+assert.equal((await review()).unplaced, 1);
+assert.equal(invocations - beforeRetry, 4, "Retry only the pass that returned malformed JSON.");
+mode = undefined;
+const beforeMissingSummary = invocations;
+summary = [undefined, summary];
+assert.equal((await review()).unplaced, 1);
+assert.equal(invocations - beforeMissingSummary, 3, "Retry verification once when its summary is missing.");
+mode = "two-reports";
+const beforeConflict = invocations;
+await assert.rejects(review(), /RoboRev returned invalid review JSON/);
+assert.equal(invocations - beforeConflict, 2);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
 mode = "timeout";
 await assert.rejects(review(), /timed out after 40 minutes using opencode/);
 mode = "slow";
