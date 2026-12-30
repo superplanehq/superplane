@@ -19,6 +19,43 @@ The runner:
 An ephemeral runner exits after one acknowledged task. A reusable runner waits
 for another task.
 
+## EC2 host task memory
+
+The runner limits each host task to 95% of the memory available at launch.
+It compares available host memory with the unused capacity of each ancestor
+cgroup and uses the lowest value. The runner lowers the task limit
+as needed to leave at least 128 MiB for the runner and log uploader. If no task
+capacity remains, the runner rejects the launch. The runner and log uploader
+run in a separate subgroup. Docker tasks keep their existing limits.
+
+The EC2 installer requires systemd 254 or later and cgroup v2 with the memory
+controller, `memory.peak`, and `cgroup.kill`. The runner checks the sandbox
+before registration. If registration fails, check the runner journal for a
+delegation error and confirm that the service uses the bundled installer.
+
+If the kernel kills a task process because of an out-of-memory condition,
+the runner reports exit code 137 and the peak and limit in MiB. The runner
+sets `memory.oom.group=1`, so a memory kill ends every process in the task.
+A script cannot continue after the kernel kills one child process.
+The runner reports that the task exceeded its own limit only if task-local
+events indicate this. A command that returns 137 on its own does not trigger
+this message. Find the task ID in the runner log and check `peak_bytes`,
+`limit_bytes`, and `oom_kill` in `task memory usage`. The runner sends
+retained logs before it reports the failure.
+
+### Roll out the memory limit
+
+1. Run the [Linux isolation fixture](../fleets/ec2-task-egress-handoff.md#verify-on-disposable-linux).
+2. Prepare and publish a runner patch release in Semaphore. Update the
+   staging fleet's `runnerVersion` and replace idle workers. Use the current
+   Ubuntu 24.04 AMI and Fleet Manager.
+3. Verify registration, normal completion, cancellation, and log delivery.
+   Replay the affected Merge Confidence checks in staging. Compare peak
+   memory, completed checks, and model cost. Do not retry paid work automatically.
+4. Update one production fleet. Check for registration failures, memory
+   kills, and missing results before updating the other fleets. To roll
+   back, restore the previous `runnerVersion` and replace idle workers.
+
 ## Local development
 
 Start the development environment and complete owner setup. Select the CLI context for your organization. If billing is enabled, the
