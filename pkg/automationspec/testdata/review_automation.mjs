@@ -54,7 +54,7 @@ let downloads = 0;
 const slowPasses = [];
 let clock = Date.now();
 let elapsedMinutes = [];
-let publicationReads = 0;
+let publicationReads = 0, lostRead = false;
 let publicationDiffs = 0;
 const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 const resolutions = [];
@@ -239,6 +239,10 @@ function execute(bin, args, opts) {
   }
   if (args.includes("graphql")) {
     if (process.argv[2] === "publish") publicationReads++;
+    if (mode === "lost" && reviews.length && !lostRead) {
+      lostRead = true;
+      throw new Error("GitHub could not confirm the accepted comments");
+    }
     return JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } }]);
   }
   if (!body) return JSON.stringify(pr);
@@ -434,7 +438,10 @@ summary = [
 mode = "lost";
 downloads = 0;
 fs.rmSync(path.join(dir, "roborev.tar.gz"), { force: true });
-assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0, newFindings: true });
+await assert.rejects(review(), /incomplete/);
+assert.equal(lostRead, true);
+const recovered = await command(["task", "review", "publish"]);
+assert.deepEqual(recovered.codeReview, { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0, newFindings: true });
 assert.equal(reviews.length, 1);
 assert.equal(downloads, 1, "collection, verification and retry share one verified download");
 assert.deepEqual(
@@ -694,8 +701,10 @@ findings = [
   { ...issues[1], problem: "Fails on foo" },
 ];
 summary = "C1|KEEP|One|First trigger.\nC2|KEEP|Two|Second trigger.";
+mode = "lost";
 assert.equal((await review()).p0, 2);
 assert.equal(reviews[2].comments.length, 2);
+mode = undefined;
 
 findings = [{ ...issues[0], kind: "defcet" }];
 await assert.rejects(review(), /invalid finding kind/);

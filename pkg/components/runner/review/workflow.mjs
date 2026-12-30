@@ -48,7 +48,9 @@ async function execute(stage, policy, cleanup) {
   }
   if (stage !== "publish") throw new Error("Unknown review stage.");
   await cleanup?.();
-  const codeReview = publish(revision, input.plan);
+  const codeReview = publish(revision, input.plan, (attempted) => {
+    save(state, { revision, plan: { ...input.plan, attempted } });
+  });
   const file = process.env.SUPERPLANE_RESULT_FILE;
   const previous = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(previous || "{}"), codeReview }));

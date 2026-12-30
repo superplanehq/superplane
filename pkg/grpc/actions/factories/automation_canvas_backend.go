@@ -564,10 +564,9 @@ func automationPrompt(source *automationspec.Document, prompt string, inputs map
 	}
 	// Bind declared inputs once. Code examples in review rules can contain
 	// literal braces that look like canvas expressions.
-	// A literal opener before an input must not consume the input delimiter.
-	parts := strings.Split(prompt, "{{")
-	for i := 1; i < len(parts); i++ {
-		parts[i] = automationspec.BindInputText("{{"+parts[i], inputs, func(s string) string { return s })
+	parts := source.PromptParts(prompt)
+	for i, part := range parts {
+		parts[i] = automationspec.BindInputText(part, inputs, func(s string) string { return s })
 	}
 	text := strings.Join(parts, "")
 	if !strings.Contains(text, "{{") {

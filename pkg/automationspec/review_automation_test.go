@@ -44,3 +44,22 @@ func TestReviewAutomation(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 }
+
+func TestReviewPromptRejectsUnknownInputAfterLiteralBraces(t *testing.T) {
+	_, err := automationspec.Parse(`apiVersion: v2
+kind: Automation
+name: Check rules
+publish_review_check: true
+inputs:
+  severity: {type: string, default: P2}
+agent: {enable_reviewer: true}
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Check
+    prompt: 'Check {{ at {{ inputs.missing }}.'
+`)
+	require.ErrorContains(t, err, "Declare the input \"missing\"")
+}
