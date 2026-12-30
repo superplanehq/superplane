@@ -19,27 +19,40 @@ the remaining time. An incomplete batch fails before publication.
 
 ## Configure the review
 
-Edit the [shared automation](../../../../.superplane/automations/review-pull-request.yaml)
-to change the review policy. The first Bash step collects possible
-defects. The second step checks each claim against the source and checks
-previous findings against the current commit. It skips the model call
-when there is nothing to verify. Both steps run RoboRev without GitHub
-credentials. Claude receives only the supplied diff and evidence.
-The wrapper disables file tools and starts in an empty directory.
-The final step publishes the verified results.
+Open **Review pull request**. Select **Collect findings** to edit which
+bugs to find. Select **Verify findings** to edit what evidence to require,
+how to describe each bug, and when to mark an earlier finding as fixed.
+Edit the bullets under **Review rules** in each Prompt step. Keep the tool instructions
+at the end. If you manage the workspace in Git, edit the two `prompt`
+fields in the [example automation](../../../../pkg/automationspec/testdata/review-pull-request.yaml).
 
-The default policy includes P0 through P2. To include low-severity
-defects, add `export REVIEW_MIN_SEVERITY=low` before the `node`
-command in **Collect RoboRev findings**. Change the first policy
-line to include P3. The same verification rules apply. Open P3
-findings count in the check even if you restore the default policy.
+When the reviewer publishes a review check, its Prompt steps can use
+only the review MCP tools. The runner keeps the GitHub App token out
+of the Prompt agent environment. Use `{{ inputs.name }}` to include a
+declared input. Other double braces in review rules remain literal.
+
+Use a separate Prompt step for each RoboRev pass. Each step can start
+only one type of pass.
+Verification skips the RoboRev call when there is nothing to check.
+Both passes run RoboRev without GitHub credentials. Claude receives only the supplied diff and evidence.
+The wrapper disables file tools and starts in an empty directory.
+The final Bash step publishes the verified results.
+
+**Default minimum severity** starts at P2. Reviews include
+P0, P1, and P2 defects. Choose P3 to include low severity defects.
+The workspace input `with.minimum_severity` overrides this default.
+The reviewer always checks previous findings.
+
+See the [review commands and tools](../../../../docs/automation-sdk.md#pull-request-reviews)
+for the Bash, JavaScript, and MCP interfaces. Installed automations that
+pass instructions on standard input can still use the original script.
 
 Use one check publisher per workspace. Keep the pull request
 update trigger and the manual task trigger. The manual trigger lets
 authorized users retry a review from the check.
 
 The worker supplies the scripts in this directory with the task.
-Deploy the API, UI, and workers from both changes before you sync the
+Deploy the API, UI, workers, and runner before you sync the
 automation. The GitHub App needs write access to Checks and Pull requests.
 The runner token needs Checks read access and Pull requests write access.
 The runner checks the PR revision and the active check for the current
@@ -56,17 +69,15 @@ A rollback does not undo earlier GitHub writes.
 A linked pull request starts a review when it opens, reopens, leaves
 draft status, changes its base branch, or receives commits. Runs for
 one pull request execute in sequence. Other pull requests can run
-concurrently. A retry or reset to a previous commit updates the
-existing check for that commit. During a retry, GitHub can show
-the previous result next to the new review title. Use the GitHub check details
-to inspect the current run.
+concurrently. Each review starts a pending GitHub check, even when you
+retry the same commit. A delivery retry updates the check for that run.
 
 Open **SuperPlane / Code review** on the assessed commit.
 New or reopened findings give the check a neutral result. The title
 shows 🟠 and the active counts by priority. GitHub controls the check
-icon. The check succeeds if the review finds no new defects. The title
-still lists any open defects. A failed check indicates an incomplete
-review.
+icon. A clean review succeeds even if earlier findings remain open.
+A cancelled or superseded review ends with a neutral result.
+A failed check means the review failed or returned an invalid report.
 If the check is missing, inspect the check step for a GitHub App
 permission error.
 
@@ -90,9 +101,11 @@ The reviewer records its resolutions in a hidden marker on the first
 comment. If someone reopens a marked thread, the reviewer leaves it
 open on later runs. GitHub does not identify who reopened the thread
 in the review query. This protection also applies to other tools.
-It cannot detect a reopen if the reviewer never recorded a resolution.
-To resolve a thread that an older review verified but left open,
-retry the review on the same commit.
+If the marker edit fails, a retry can repair the marker while the
+thread is still resolved. If someone reopens it before that repair,
+GitHub does not identify the earlier resolution.
+The reviewer retries a skipped resolution on the verified commit or
+after it confirms the fix on a later commit.
 
 The reviewer respects human dismissals. If a defect returns, it reuses the
 discussion. It can reopen a thread only if it resolved that thread.
@@ -104,8 +117,8 @@ run uses the Git diff to locate that line across pushes and rebases.
 The review fails if it cannot load the necessary commit.
 
 New inline findings require an added line. If a verified defect
-has no such line, the check reports an incomplete review. Open
-the GitHub check details to inspect the finding in the run log.
+has no such line, the check stays neutral and shows how many findings
+have no inline comment. Open the run log to read those findings.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for

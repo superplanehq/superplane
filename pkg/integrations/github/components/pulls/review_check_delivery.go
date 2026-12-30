@@ -401,6 +401,9 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 	if config.State != "" && len(state.Retired) > 0 {
 		retired := state.Retired[0]
 		state.SHA, state.State, state.Description = retired.SHA, "error", "A newer attempt superseded this check."
+		if config.Context == CodeReviewCheckName {
+			state.State = "neutral"
+		}
 		if retired.State != "" {
 			state.State, state.Description = retired.State, retired.Description
 		}
