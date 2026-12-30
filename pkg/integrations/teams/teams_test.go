@@ -1,6 +1,7 @@
 package teams
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -151,19 +152,32 @@ func Test__Teams__HandleRequest__RejectsMalformedAuthorizationWithoutReadingBody
 	}
 }
 
-func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
+func Test__Teams__HandleRequest__MessageActivity(t *testing.T) {
 	const appID = "test-app-id"
-	const message = `{"type":"message","id":"test-message","text":"hello"}`
+	const activityID = "test-message"
+	const conversationID = "19:test-channel"
+	const messageText = "private-message-marker"
+	const senderName = "private-sender-name-marker"
+	const senderID = "private-sender-id-marker"
+	const message = `{
+		"type":"message",
+		"id":"` + activityID + `",
+		"conversation":{"id":"` + conversationID + `"},
+		"from":{"id":"` + senderID + `","name":"` + senderName + `"},
+		"text":"` + messageText + `"
+	}`
 	key := newTeamsSigningKey(t)
 	signedToken := signTeamsJWT(t, jwt.SigningMethodRS256, key, "https://api.botframework.com", appID, "test-key")
 	source := useTeamsKeySource(t, time.Now, teamsJWKS(t, "test-key", key))
 
-	deliver := func(req *http.Request) (int, []any) {
-		subscription := &recordingSubscription{}
+	deliver := func(req *http.Request, subscription *recordingSubscription) (int, string) {
+		var logs bytes.Buffer
+		logger := logrus.New()
+		logger.SetOutput(&logs)
 		req.Header.Set("Authorization", "Bearer "+signedToken)
 		resp := httptest.NewRecorder()
 		(&Teams{}).HandleRequest(core.HTTPRequestContext{
-			Logger:   logrus.NewEntry(logrus.New()),
+			Logger:   logrus.NewEntry(logger),
 			Request:  req,
 			Response: resp,
 			Integration: &activityIntegration{
@@ -171,7 +185,7 @@ func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
 				subscription:       subscription,
 			},
 		})
-		return resp.Code, subscription.messages
+		return resp.Code, logs.String()
 	}
 
 	t.Run("oversized activity with unknown content length is rejected before dispatch", func(t *testing.T) {
@@ -179,25 +193,57 @@ func Test__Teams__HandleRequest__ActivitySize(t *testing.T) {
 		body := &countingReader{Reader: strings.NewReader(message + strings.Repeat(" ", config.MaxWebhookPayloadSize))}
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/test/messages", body)
 		require.EqualValues(t, -1, req.ContentLength)
-		status, messages := deliver(req)
+		subscription := &recordingSubscription{}
+		status, _ := deliver(req, subscription)
 
 		assert.Equal(t, http.StatusRequestEntityTooLarge, status)
 		assert.LessOrEqual(t, body.bytesRead, config.MaxWebhookPayloadSize+1)
-		assert.Empty(t, messages)
+		assert.Empty(t, subscription.messages)
 		source.requireCalls(t, 0)
 	})
 
-	t.Run("small authenticated activity reaches the subscription", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/test/messages", strings.NewReader(message))
-		status, messages := deliver(req)
+	for _, tc := range []struct {
+		name         string
+		subscription *recordingSubscription
+	}{
+		{name: "receipt log excludes message content without a subscription"},
+		{name: "receipt log excludes message content and the workflow receives it", subscription: &recordingSubscription{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/test/messages", strings.NewReader(message))
+			status, logs := deliver(req, tc.subscription)
 
-		assert.Equal(t, http.StatusOK, status)
-		require.Len(t, messages, 1)
-		event, ok := messages[0].(map[string]any)
-		require.True(t, ok)
-		assert.Equal(t, "test-message", event["id"])
-		assert.Equal(t, "hello", event["text"])
-	})
+			require.Equal(t, http.StatusOK, status)
+			assert.Contains(t, logs, activityID)
+			assert.Contains(t, logs, conversationID)
+			assert.NotContains(t, logs, messageText)
+			assert.NotContains(t, logs, senderName)
+			assert.NotContains(t, logs, senderID)
+
+			if tc.subscription == nil {
+				return
+			}
+
+			require.Len(t, tc.subscription.messages, 1)
+			events := &contexts.EventContext{}
+			err := (&OnMessage{}).OnIntegrationMessage(core.IntegrationMessageContext{
+				Configuration: map[string]any{"channel": conversationID},
+				Message:       tc.subscription.messages[0],
+				Logger:        logrus.NewEntry(logrus.New()),
+				Events:        events,
+			})
+			require.NoError(t, err)
+			require.Len(t, events.Payloads, 1)
+			assert.Equal(t, "teams.channel.message", events.Payloads[0].Type)
+			event, ok := events.Payloads[0].Data.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, activityID, event["id"])
+			assert.Equal(t, messageText, event["text"])
+			from, ok := event["from"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, senderName, from["name"])
+		})
+	}
 }
 
 func Test__Teams__HandleRequest__MalformedJWTDoesNotFetchKeys(t *testing.T) {
@@ -452,6 +498,9 @@ type activityIntegration struct {
 }
 
 func (c *activityIntegration) ListSubscriptions() ([]core.IntegrationSubscriptionContext, error) {
+	if c.subscription == nil {
+		return nil, nil
+	}
 	return []core.IntegrationSubscriptionContext{c.subscription}, nil
 }
 
