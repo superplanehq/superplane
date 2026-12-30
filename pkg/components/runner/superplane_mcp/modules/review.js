@@ -61,12 +61,14 @@ function removeLegacyScores(client) {
   return removeChecks({ keys }, client);
 }
 
-function start(stage, dir) {
+function start(stage, dir, instructions) {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new SuperPlaneError("unavailable", "The review runner is unavailable."));
+    const endpoint = path.join(dir, "review.sock");
+    if (!fs.existsSync(endpoint)) return fail();
     const request = require("node:http").request(
       {
-        socketPath: fs.readFileSync(path.join(dir, "review.sock"), "utf8"),
+        socketPath: fs.readFileSync(endpoint, "utf8"),
         path: "/" + stage,
         method: "POST",
         agent: false,
@@ -78,6 +80,8 @@ function start(stage, dir) {
         });
         response.on("error", fail);
         response.on("end", () => {
+          if (response.statusCode === 403)
+            return reject(new SuperPlaneError("forbidden", "Enable code review for this automation."));
           if (response.statusCode === 409)
             return reject(new SuperPlaneError("conflict", "Another review stage is running."));
           if (response.statusCode !== 200) return fail();
@@ -91,29 +95,66 @@ function start(stage, dir) {
     );
     request.setTimeout(5000, () => request.destroy());
     request.on("error", fail);
-    request.end();
+    request.end(instructions);
   });
 }
 
+async function inspect(dir, wait) {
+  if (wait !== undefined && typeof wait !== "boolean") {
+    throw new SuperPlaneError("invalid_input", "wait must be a boolean.");
+  }
+  // Bound each call so long reviews stay within the agent's MCP deadline.
+  for (let i = 0; wait && i < 60; i++) {
+    const current = status(dir);
+    if (current.state !== "running") return current;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return status(dir);
+}
+
 function tool(stage, description) {
+  const properties =
+    stage === "status"
+      ? { wait: { type: "boolean", description: "Wait up to 30 seconds for completion." } }
+      : {
+          instructions: {
+            type: "string",
+            maxLength: 8192,
+            description: "Copy the rules from this Prompt step verbatim.",
+          },
+        };
   return {
     definition: {
       name: grants[stage],
       description,
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      inputSchema: { type: "object", properties, additionalProperties: false },
     },
     async handler(input, client) {
-      if (Object.keys(input).length)
+      if (Object.keys(input).some((key) => !Object.hasOwn(properties, key))) {
         throw new SuperPlaneError("invalid_input", "Review tools use the current pull request.");
-      await authorize(stage, client);
+      }
       const dir = client.env.SUPERPLANE_TASK_DIR;
-      if (stage === "status") return status(dir);
-      return start(stage, dir);
+      if (stage === "status") {
+        await authorize(stage, client);
+        return inspect(dir, input.wait);
+      }
+      const { instructions } = input;
+      if (
+        instructions !== undefined &&
+        (typeof instructions !== "string" ||
+          !instructions.trim() ||
+          instructions.length > 8192 ||
+          instructions.includes("\0"))
+      ) {
+        throw new SuperPlaneError("invalid_input", "Pass instructions as plain text up to 8192 characters.");
+      }
+      return start(stage, dir, instructions);
     },
   };
 }
 
 module.exports = {
+  authorize,
   grants,
   run,
   tools: [

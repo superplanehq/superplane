@@ -7,7 +7,10 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-export async function serve(dir) {
+import { createClient } from "../superplane_mcp/client.js";
+import { authorize } from "../superplane_mcp/modules/review.js";
+
+export async function serve(dir, client = createClient()) {
   // A runner task directory can exceed the Unix socket path limit.
   const endpoint = path.join(dir, "review.sock");
   const folder = fs.mkdtempSync("/tmp/sp-review-");
@@ -38,18 +41,43 @@ export async function serve(dir) {
     fs.rmSync(work, { recursive: true, force: true });
     failIfRunning(job);
   }
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     const stage = request.url.slice(1);
     if (request.method !== "POST" || !["collect", "verify"].includes(stage)) {
       response.writeHead(400).end();
       return;
     }
+    let instructions = "";
+    request.setEncoding("utf8");
+    try {
+      for await (const chunk of request) {
+        instructions += chunk;
+        if (instructions.length > 8192 || chunk.includes("\0")) {
+          response.writeHead(400).end();
+          return;
+        }
+      }
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    // Check the live task grant here, including for direct socket requests.
+    try {
+      await authorize(stage, client);
+    } catch (error) {
+      response.writeHead(error.code === "forbidden" ? 403 : 503).end();
+      return;
+    }
+    if (response.destroyed || !server.listening) return response.end();
+    const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));
+    // A job saves its result before its process exits. Release it immediately
+    // so the next stage can start as soon as it sees the completed status.
+    if (active && last?.operation_id === active.job.operation_id && last.state !== "running") stop();
     if (active) {
       if (active.job.stage !== stage) response.writeHead(409).end();
       else response.end(JSON.stringify(active.job));
       return;
     }
-    const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));
     if (last?.stage === stage && last.state === "completed") {
       response.end(JSON.stringify(last));
       return;
@@ -57,8 +85,12 @@ export async function serve(dir) {
     const job = { stage, operation_id: randomUUID(), state: "running" };
     report(job);
     const work = fs.mkdtempSync(path.join(dir, "review-job-"));
+    const env = { ...process.env, SUPERPLANE_REVIEW_JOB_DIR: work };
+    if (instructions) {
+      env[stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS"] = instructions;
+    }
     const child = spawn(process.execPath, [path.join(dir, "review/job.mjs"), stage, job.operation_id], {
-      env: { ...process.env, SUPERPLANE_REVIEW_JOB_DIR: work },
+      env,
       detached: true,
       stdio: "ignore",
     });

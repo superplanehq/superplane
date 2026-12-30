@@ -10,8 +10,7 @@ const dir = process.argv[2];
 
 const reviews = [],
   threads = [];
-const commands = JSON.parse(fs.readFileSync(path.join(dir, "commands.json"), "utf8"));
-const steps = commands.map((command) => command.trim().split(/\s+/));
+const steps = JSON.parse(fs.readFileSync(path.join(dir, "steps.json"), "utf8"));
 const tools = ["start_review_collection", "start_review_verification", "get_review_status"];
 let cleanups = 0;
 let onCleanup;
@@ -116,6 +115,11 @@ function execute(bin, args, opts) {
     invocations++;
     if (process.env.SUPERPLANE_REVIEW_JOB_DIR) assert.equal(args.shift(), "--foreground");
     assert.equal(args[0], "--kill-after=10s");
+    if (mode === "edited-policy") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      const rule = process.argv[2] === "collect" ? "Check retry limits." : "Verify the retry count.";
+      assert.ok(config.includes(rule), "Each RoboRev pass must use its edited prompt.");
+    }
     if (mode === "empty-policy") {
       const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
       assert.doesNotMatch(config, /Report only proven defects|Keep only proven regressions/);
@@ -337,11 +341,18 @@ async function command(args) {
 async function review() {
   fs.writeFileSync(path.join(dir, "reviewer.json"), JSON.stringify(route));
   fs.writeFileSync(result, '{"usage":1}');
-  for (const [bin, ...args] of steps) {
-    assert.equal(bin, "superplane");
-    process.argv[2] = args.at(-1) === "verify" ? "decide" : args.at(-1);
-    await command(args);
-  }
+  // Simulate the Prompt host's environment. Use the CLI to run the same
+  // stages in-process with the GitHub and RoboRev fixtures.
+  process.env.REVIEW_INSTRUCTIONS = steps[0].prompt.split("\n\n")[0];
+  process.env.REVIEW_VERIFICATION_INSTRUCTIONS = steps[1].prompt.split("\n\n")[0];
+  process.argv[2] = "collect";
+  await command(["task", "review", "collect"]);
+  process.argv[2] = "decide";
+  await command(["task", "review", "verify"]);
+  process.argv[2] = "publish";
+  const [bin, ...args] = steps[2].bash.split(/\s+/);
+  assert.equal(bin, "superplane");
+  await command(args);
   const report = JSON.parse(read(result, "utf8"));
   assert.equal(report.usage, 1);
   return report.codeReview;
@@ -755,6 +766,15 @@ try {
 }
 assert.equal(JSON.parse(read(result, "utf8")).codeReview.newFindings, false);
 assert.equal(reviews.length, 4);
+
+mode = "edited-policy";
+steps[0].prompt = "Check retry limits.";
+steps[1].prompt = "Verify the retry count.";
+findings = [issues[0]];
+summary = "C1|DROP";
+const beforeEdits = invocations;
+await review();
+assert.equal(invocations - beforeEdits, 2);
 
 mode = "empty-policy";
 process.env.REVIEW_INSTRUCTIONS = "";

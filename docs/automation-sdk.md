@@ -394,31 +394,31 @@ GitHub pull request. Use a supported workspace model and a repository
 checkout. The [review automation](../.superplane/automations/review-pull-request.yaml)
 shows the input defaults and triggers.
 
-Use one command in each Bash step. Each command waits for that step
-to finish.
+Open **Review pull request** and select a Prompt step. Edit the rules
+above the tool instructions. Each step sends its rules as plain text
+in the optional `instructions` argument (up to 8192 characters).
 
-```bash
-superplane task review collect
-superplane task review verify
-superplane task review publish
-```
+1. **Collect findings** calls `start_review_collection` to identify possible defects.
+2. **Verify findings** calls `start_review_verification` to check each defect
+   and recheck previous findings against the current commit.
+3. **Publish review** runs `superplane task review publish` in Bash.
+   A change to the pull request invalidates the saved plan.
 
-Set `review_instructions` and `verification_instructions` to plain text.
-Set `minimum_severity` to P0, P1, P2 (default), or P3. P0 is the most
-severe. The reviewer checks existing threads even if the threshold changes.
+In each Prompt step, call `get_review_status` with `wait: true` until the
+state is `completed` or `failed`. Each call waits up to 30 seconds. Stop
+on failure. The SDK and MCP review tools cannot publish reviews.
 
-JavaScript steps can use `await superplane.review.collect()` and
-`await superplane.review.verify()`. Use `await superplane.review.status()`
-or `superplane task review status` to read the latest stage and counts.
+In **Review settings**, set **Minimum severity** to P0, P1, P2 (default),
+or P3. P0 is the most severe. The reviewer checks existing threads even
+if you change the threshold.
 
-In a Prompt step, call `start_review_collection`. Poll `get_review_status`
-until the state is `completed`. Then call `start_review_verification` and
-wait for completion in the same way. Keep the prompt open while the job
-runs. If the state is `failed`, stop the automation. These MCP tools take
-no arguments. They use the current task and its review settings.
-
-Keep publication in the final Bash step. The SDK and MCP tools do not
-publish reviews. A change to the pull request invalidates the saved plan.
+Custom Bash steps can run `superplane task review collect` and
+`superplane task review verify`. JavaScript steps can use
+`await superplane.review.collect()` and `await superplane.review.verify()`.
+These calls wait for completion. Set the `review_instructions` and
+`verification_instructions` automation inputs to customize their rules.
+Use `superplane task review status` or `await superplane.review.status()`
+to read the latest stage and counts.
 
 ### Slack notifications and handoffs
 

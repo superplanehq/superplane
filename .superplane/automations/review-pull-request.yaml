@@ -5,19 +5,6 @@ icon: git-pull-request
 timeout: 50m
 publish_review_check: true
 inputs:
-  review_instructions:
-    type: string
-    default: |-
-      Report only defects introduced on changed lines.
-      Verify a reachable trigger, an existing contract and observable harm against callers and tests.
-      Omit feature requests, intentional changes, existing limitations, style and speculation.
-  verification_instructions:
-    type: string
-    default: |-
-      Check each claim independently. Keep only proven regressions in existing behavior.
-      Drop enhancements, new requirements, refactors, missing tests alone and uncertain claims.
-      Give a short title and at most two sentences about the trigger and impact. Never propose a solution.
-      Mark a previous issue fixed only when current code prevents its original failure.
   minimum_severity:
     type: string
     default: P2
@@ -33,8 +20,23 @@ triggers:
     run_context: [task]
 steps:
   - name: Collect findings
-    bash: superplane task review collect
+    prompt: |-
+      Find bugs introduced on changed lines. Check callers and tests for a
+      reachable trigger, an existing contract, and observable harm.
+      Skip feature requests, intentional changes, style, and speculation.
+
+      Pass these rules to start_review_collection as instructions.
+      Poll get_review_status with wait=true until completed or failed.
+      Do not post on GitHub.
   - name: Verify findings
-    bash: superplane task review verify
+    prompt: |-
+      Keep only proven regressions. Drop enhancements, refactors, missing tests
+      alone, and uncertain claims. Give each bug a short title and at most two
+      sentences about the trigger and impact. Do not propose a solution.
+      Mark a previous issue fixed only if the code prevents the original failure.
+
+      Pass these rules to start_review_verification as instructions.
+      Poll get_review_status with wait=true until completed or failed.
+      Do not post on GitHub.
   - name: Publish review
     bash: superplane task review publish

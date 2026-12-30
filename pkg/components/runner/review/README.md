@@ -19,19 +19,18 @@ the remaining time. An incomplete batch fails before publication.
 
 ## Configure the review
 
-Open **Review settings** in **Review pull request**. For a workspace
-managed in Git, edit the input defaults in the
-[shared automation](../../../../.superplane/automations/review-pull-request.yaml).
-Use plain text for the collection and verification instructions.
-SuperPlane passes the text as data. Leave the Bash steps unchanged.
+Open **Review pull request**. Select **Collect findings** to edit which
+bugs to find. Select **Verify findings** to edit what evidence to require,
+how to describe each bug, and when to mark an earlier finding as fixed.
+Edit the rules at the top of each Prompt step. Keep the tool instructions
+at the end. If you manage the workspace in Git, edit the two `prompt`
+fields in the [shared automation](../../../../.superplane/automations/review-pull-request.yaml).
 
-The first Bash step collects possible
-defects. The second step checks each claim against the source and checks
-previous findings against the current commit. It skips the model call
-when there is nothing to verify. Both steps run RoboRev without GitHub
-credentials. Claude receives only the supplied diff and evidence.
+Each Prompt step sends its rules to a separate RoboRev pass.
+Verification skips the RoboRev call when there is nothing to check.
+Both passes run RoboRev without GitHub credentials. Claude receives only the supplied diff and evidence.
 The wrapper disables file tools and starts in an empty directory.
-The final step publishes the verified results.
+The final Bash step publishes the verified results.
 
 **Minimum severity** defaults to P2. Choose P3 to include low severity
 defects. Choose P1 or P0 to show only more severe defects. This setting
@@ -46,7 +45,7 @@ update trigger and the manual task trigger. The manual trigger lets
 authorized users retry a review from the check.
 
 The worker supplies the scripts in this directory with the task.
-Deploy the API, UI, and workers before you sync the
+Deploy the API, UI, workers, and runner before you sync the
 automation. The GitHub App needs write access to Checks and Pull requests.
 The runner token needs Checks read access and Pull requests write access.
 The runner checks the PR revision and the active check for the current

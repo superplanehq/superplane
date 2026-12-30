@@ -33,7 +33,7 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   const { serve } = await import("../review/host.mjs");
   fs.mkdirSync(path.join(dir, "review"));
   fs.writeFileSync(path.join(dir, "review/job.mjs"), "setInterval(() => {}, 1000)");
-  const host = await serve(dir);
+  const host = await serve(dir, client);
   t.after(() => {
     if (host.listening) host.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -58,4 +58,47 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   assert.equal((await status()).state, "failed");
   assert.equal(fs.existsSync(path.join(dir, work)), false);
   assert.equal(fs.existsSync(path.join(dir, "review.sock")), false);
+});
+
+test("Prompt tools pass each step's plain text to its review job", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prompt-review-"));
+  const client = {
+    env: { SUPERPLANE_TASK_DIR: dir },
+    request: async () => ({ tools: Object.values(grants) }),
+  };
+  const call = (stage, input) => findTool(grants[stage]).handler(input, client);
+  const { serve } = await import("../review/host.mjs");
+  fs.mkdirSync(path.join(dir, "review"));
+  fs.writeFileSync(
+    path.join(dir, "review/job.mjs"),
+    `
+    import fs from "node:fs";
+    const [, , stage, operation_id] = process.argv;
+    const key = stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS";
+    fs.writeFileSync(new URL("../" + stage, import.meta.url), process.env[key]);
+    fs.writeFileSync(new URL("../review-status.json", import.meta.url), JSON.stringify({ stage, operation_id, state: "completed" }));
+    // Keep the process alive after publishing its terminal status.
+    setInterval(() => {}, 1000);
+  `,
+  );
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const hostClient = { request: async () => ({ tools: [] }) };
+  const host = await serve(dir, hostClient);
+  try {
+    await assert.rejects(call("collect", {}), /Enable code review/);
+    hostClient.request = client.request;
+    for (const stage of ["collect", "verify"]) {
+      const instructions = stage + " $HOME, {{ braces }}, 'quotes'\nDo not suggest new features.";
+      await assert.rejects(call(stage, { instructions: 42 }), /instructions/);
+      const job = await call(stage, { instructions });
+      const result = await call("status", { wait: true });
+      assert.equal(result.state, "completed");
+      assert.equal(result.operation_id, job.operation_id);
+      assert.equal(fs.readFileSync(path.join(dir, stage), "utf8"), instructions);
+    }
+  } finally {
+    const closed = once(host, "close");
+    host.close();
+    await closed;
+  }
 });

@@ -30,20 +30,17 @@ func TestReviewAutomation(t *testing.T) {
 	require.True(t, document.PublishReviewCheck)
 	require.Zero(t, document.MaxSimultaneousRuns)
 	require.Equal(t, "P2", inputs["minimum_severity"])
-	require.NotEmpty(t, inputs["review_instructions"])
-	require.NotEmpty(t, inputs["verification_instructions"])
-	var commands []string
-	for _, step := range document.Steps {
-		require.NotEmpty(t, step.Bash)
-		commands = append(commands, automationspec.BindInputText(step.Bash, inputs, func(s string) string { return s }))
-	}
-	data, err := json.Marshal(commands)
+	require.Len(t, document.Steps, 3)
+	require.Contains(t, document.Steps[0].Prompt, "start_review_collection")
+	require.Contains(t, document.Steps[1].Prompt, "start_review_verification")
+	require.Equal(t, "superplane task review publish", document.Steps[2].Bash)
+	data, err := json.Marshal(document.Steps)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(dir+"/commands.json", data, 0o600))
+	require.NoError(t, os.WriteFile(dir+"/steps.json", data, 0o600))
 	fixture, err := os.ReadFile("testdata/review_automation.mjs")
 	require.NoError(t, err)
 	cmd := exec.Command("node", "--input-type=module", "-e", string(fixture), "review", dir)
-	cmd.Env = append(os.Environ(), "REVIEW_INSTRUCTIONS="+inputs["review_instructions"], "REVIEW_VERIFICATION_INSTRUCTIONS="+inputs["verification_instructions"])
+	cmd.Env = append(os.Environ(), "REVIEW_MIN_SEVERITY="+inputs["minimum_severity"])
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 }
