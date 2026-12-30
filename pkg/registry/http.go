@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,7 +41,7 @@ type HTTPContext struct {
 	policyResolverInTransaction func(*gorm.DB) (HTTPPolicy, error)
 	policyCacheTTL              time.Duration
 	policyMu                    sync.RWMutex
-	policy                      compiledHTTPPolicy
+	sharedPolicy                *sharedHTTPPolicy
 	policyExpiresAt             time.Time
 	txPoliciesMu                sync.Mutex
 	txPolicies                  map[*gorm.DB]*txPolicyState
@@ -68,6 +69,12 @@ type compiledHTTPPolicy struct {
 	privateIPRanges []*net.IPNet
 }
 
+type sharedHTTPPolicy struct {
+	policy           compiledHTTPPolicy
+	defaultTransport *http.Transport
+	longTransport    *http.Transport
+}
+
 type HTTPContextInTransaction struct {
 	httpCtx *HTTPContext
 	tx      *gorm.DB
@@ -81,46 +88,84 @@ func NewHTTPContext(options HTTPOptions) (*HTTPContext, error) {
 		policyCacheTTL:              options.PolicyCacheTTL,
 	}
 
-	if httpCtx.policyResolver == nil && httpCtx.policyResolverInTransaction == nil {
-		compiledPolicy, err := compileHTTPPolicy(HTTPPolicy{
-			BlockedHosts:    options.BlockedHosts,
-			PrivateIPRanges: options.PrivateIPRanges,
-		})
-		if err != nil {
-			return nil, err
+	if httpCtx.policyResolver == nil {
+		var policy compiledHTTPPolicy
+		if httpCtx.policyResolverInTransaction == nil {
+			compiled, err := compileHTTPPolicy(HTTPPolicy{
+				BlockedHosts:    options.BlockedHosts,
+				PrivateIPRanges: options.PrivateIPRanges,
+			})
+			if err != nil {
+				return nil, err
+			}
+			policy = compiled
 		}
-		httpCtx.policy = compiledPolicy
+		httpCtx.sharedPolicy = httpCtx.newSharedPolicy(policy)
 	}
 
-	//
-	// Creates a new HTTP dialer that validates IP addresses at connection time.
-	// This prevents DNS rebinding attacks by checking the resolved IP just before connecting.
-	//
-	httpCtx.client = &http.Client{
-		Timeout:   defaultRequestTimeout,
-		Transport: httpCtx.transport(nil, false),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return httpCtx.checkRedirect(req, via, nil)
-		},
+	if _, err := httpCtx.activeSharedPolicy(); err != nil {
+		return nil, err
 	}
 
+	httpCtx.client = httpCtx.sharedClient(defaultRequestTimeout)
 	// Requests that carry an explicit context deadline beyond the default
 	// timeout (e.g. LLM generations that block until the model finishes) are
 	// served by a client with a longer cap; the request context still
 	// enforces the caller's deadline.
-	httpCtx.longClient = &http.Client{
-		Timeout:   maxLongRequestTimeout,
-		Transport: httpCtx.transport(nil, false),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return httpCtx.checkRedirect(req, via, nil)
-		},
-	}
+	httpCtx.longClient = httpCtx.sharedClient(maxLongRequestTimeout)
+	return httpCtx, nil
+}
 
-	if _, err := httpCtx.activePolicy(nil); err != nil {
+func (c *HTTPContext) sharedClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     sharedHTTPTransport{httpCtx: c, long: timeout == maxLongRequestTimeout},
+		CheckRedirect: checkRedirect,
+	}
+}
+
+type sharedHTTPTransport struct {
+	httpCtx         *HTTPContext
+	initialPolicy   *sharedHTTPPolicy
+	initialResponse *http.Response
+	long            bool
+}
+
+type sharedPolicyRefreshError struct{ error }
+
+func (t sharedHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	transport, err := t.transportFor(req)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, err
 	}
+	return transport.RoundTrip(req)
+}
 
-	return httpCtx, nil
+func (t sharedHTTPTransport) transportFor(req *http.Request) (*http.Transport, error) {
+	state := t.initialPolicy
+	// net/http sets Response to the previous hop's response on a redirect.
+	redirect := req.Response != t.initialResponse
+	if state == nil || redirect {
+		// Each redirect selects the current policy and its pool together.
+		var err error
+		state, err = t.httpCtx.activeSharedPolicy()
+		if err != nil {
+			return nil, sharedPolicyRefreshError{err}
+		}
+	}
+	if err := t.httpCtx.validateURLWithPolicy(state.policy, req.URL); err != nil {
+		if redirect {
+			return nil, fmt.Errorf("redirect blocked: %w", err)
+		}
+		return nil, err
+	}
+	if t.long {
+		return state.longTransport, nil
+	}
+	return state.defaultTransport, nil
 }
 
 func (c *HTTPContext) clientInTransaction(request *http.Request, tx *gorm.DB) *http.Client {
@@ -128,16 +173,37 @@ func (c *HTTPContext) clientInTransaction(request *http.Request, tx *gorm.DB) *h
 	if wantsLongTimeout(request) {
 		timeout = maxLongRequestTimeout
 	}
+	resolvePolicy := func() (compiledHTTPPolicy, error) { return c.activePolicy(tx) }
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: c.transport(tx, true),
+		Transport: newHTTPTransport(c.dialer(resolvePolicy), true),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return c.checkRedirect(req, via, tx)
+			if err := checkRedirect(req, via); err != nil {
+				return err
+			}
+			policy, err := c.activePolicy(tx)
+			if err != nil {
+				return err
+			}
+			if err := c.validateURLWithPolicy(policy, req.URL); err != nil {
+				return fmt.Errorf("redirect blocked: %w", err)
+			}
+			return nil
 		},
 	}
 }
 
-func (c *HTTPContext) transport(tx *gorm.DB, disableKeepAlives bool) *http.Transport {
+func (c *HTTPContext) newSharedPolicy(policy compiledHTTPPolicy) *sharedHTTPPolicy {
+	// Every connection in a pool must pass the policy that owns that pool.
+	dialer := c.dialer(func() (compiledHTTPPolicy, error) { return policy, nil })
+	return &sharedHTTPPolicy{
+		policy:           policy,
+		defaultTransport: newHTTPTransport(dialer, false),
+		longTransport:    newHTTPTransport(dialer, false),
+	}
+}
+
+func newHTTPTransport(dialer *net.Dialer, disableKeepAlives bool) *http.Transport {
 	return &http.Transport{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -145,13 +211,11 @@ func (c *HTTPContext) transport(tx *gorm.DB, disableKeepAlives bool) *http.Trans
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		DisableKeepAlives:     disableKeepAlives,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return c.dialer(tx).DialContext(ctx, network, addr)
-		},
+		DialContext:           dialer.DialContext,
 	}
 }
 
-func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *gorm.DB) error {
+func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
 	}
@@ -173,20 +237,7 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 			req.Header.Del("Private-Token")
 		}
 	}
-	if err := core.CheckRequestRedirect(req, via); err != nil {
-		return err
-	}
-
-	policy, err := c.activePolicy(tx)
-	if err != nil {
-		return err
-	}
-
-	if err := c.validateURLWithPolicy(policy, req.URL); err != nil {
-		return fmt.Errorf("redirect blocked: %w", err)
-	}
-
-	return nil
+	return core.CheckRequestRedirect(req, via)
 }
 
 func sameHTTPOrigin(a, b *url.URL) bool {
@@ -209,7 +260,7 @@ func effectiveHTTPPort(u *url.URL) string {
 	}
 }
 
-func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {
+func (c *HTTPContext) dialer(resolvePolicy func() (compiledHTTPPolicy, error)) *net.Dialer {
 	return &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -224,7 +275,7 @@ func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {
 				return fmt.Errorf("invalid IP address: %s", host)
 			}
 
-			policy, err := c.activePolicy(tx)
+			policy, err := resolvePolicy()
 			if err != nil {
 				return err
 			}
@@ -284,12 +335,16 @@ func (c *HTTPContextInTransaction) DB() *gorm.DB {
 }
 
 func (c *HTTPContext) sendAndTrack(caller context.Context, request *http.Request, tx *gorm.DB) (*http.Response, error) {
-	response, err := c.send(request, tx)
+	response, err := c.do(request, tx)
 	var denial core.NetworkDenial
 	if errors.As(err, &denial) {
 		noteNetworkDenial(request.Context(), tx)
 		if caller != nil {
 			core.NoteNetworkDenial(caller)
+		}
+		// http.Client adds the request URL, which can contain credentials.
+		if urlErr, ok := err.(*url.Error); ok {
+			return response, urlErr.Err
 		}
 	}
 	return response, err
@@ -302,21 +357,17 @@ func noteNetworkDenial(ctx context.Context, tx *gorm.DB) {
 	}
 }
 
-func (c *HTTPContext) send(request *http.Request, tx *gorm.DB) (*http.Response, error) {
+func (c *HTTPContext) validateTransactionRequest(request *http.Request, tx *gorm.DB) error {
 	policy, err := c.activePolicy(tx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if len(policy.privateIPRanges) == 0 && len(policy.blockedHosts) == 0 {
-		return c.do(request, tx)
+		return nil
 	}
 
-	if err := c.validateURLWithPolicy(policy, request.URL); err != nil {
-		return nil, err
-	}
-
-	return c.do(request, tx)
+	return c.validateURLWithPolicy(policy, request.URL)
 }
 
 func (c *HTTPContext) InvalidatePolicyCache() {
@@ -329,11 +380,34 @@ func (c *HTTPContext) InvalidatePolicyCache() {
 func (c *HTTPContext) do(request *http.Request, tx *gorm.DB) (*http.Response, error) {
 	client := c.clientFor(request)
 	if tx != nil {
+		if err := c.validateTransactionRequest(request, tx); err != nil {
+			return nil, err
+		}
 		client = c.clientInTransaction(request, tx)
+	} else if transport, ok := client.Transport.(sharedHTTPTransport); ok {
+		// Resolve the initial policy before the HTTP client starts its timeout.
+		state, err := c.activeSharedPolicy()
+		if err != nil {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, err
+		}
+		transport.initialPolicy = state
+		transport.initialResponse = request.Response
+		requestClient := *client
+		requestClient.Transport = transport
+		client = &requestClient
 	}
 
-	resp, err := client.Do(request) // #nosec G704 -- validateURLWithPolicy rejects disallowed destinations and DNS rebinding above.
+	resp, err := client.Do(request) // #nosec G704 -- URL and dial-time checks enforce the network policy.
 	if err != nil {
+		// Policy refresh errors do not need the URL that http.Client adds.
+		if urlErr, ok := err.(*url.Error); ok {
+			if refreshErr, ok := urlErr.Err.(sharedPolicyRefreshError); ok {
+				return nil, refreshErr.error
+			}
+		}
 		return nil, err
 	}
 
@@ -471,54 +545,67 @@ func (c *HTTPContext) validateIPWithPolicy(policy compiledHTTPPolicy, ip net.IP)
 }
 
 func (c *HTTPContext) activePolicy(tx *gorm.DB) (compiledHTTPPolicy, error) {
-	if c.policyResolver == nil && c.policyResolverInTransaction == nil {
-		return c.policy, nil
-	}
-
 	if tx != nil && c.policyResolverInTransaction != nil {
 		return c.policyForTransaction(tx)
 	}
 
-	now := time.Now()
+	state, err := c.activeSharedPolicy()
+	if err != nil {
+		return compiledHTTPPolicy{}, err
+	}
+	return state.policy, nil
+}
+
+func (c *HTTPContext) activeSharedPolicy() (*sharedHTTPPolicy, error) {
+	if c.policyResolver == nil {
+		return c.sharedPolicy, nil
+	}
 
 	c.policyMu.RLock()
-	if !c.policyExpiresAt.IsZero() && now.Before(c.policyExpiresAt) {
-		policy := c.policy
+	if time.Now().Before(c.policyExpiresAt) {
+		state := c.sharedPolicy
 		c.policyMu.RUnlock()
-		return policy, nil
+		return state, nil
 	}
 	c.policyMu.RUnlock()
 
 	c.policyMu.Lock()
-	defer c.policyMu.Unlock()
+	var retired *sharedHTTPPolicy
+	defer func() {
+		c.policyMu.Unlock()
+		if retired != nil {
+			// New round trips cannot select retired pools, even if they still have active streams.
+			retired.defaultTransport.CloseIdleConnections()
+			retired.longTransport.CloseIdleConnections()
+		}
+	}()
 
-	now = time.Now()
-	if !c.policyExpiresAt.IsZero() && now.Before(c.policyExpiresAt) {
-		return c.policy, nil
-	}
-
-	if c.policyResolver == nil {
-		return c.policy, nil
+	now := time.Now()
+	if now.Before(c.policyExpiresAt) {
+		return c.sharedPolicy, nil
 	}
 
 	policy, err := c.policyResolver()
 	if err != nil {
-		return compiledHTTPPolicy{}, err
+		return nil, err
 	}
 
 	compiledPolicy, err := compileHTTPPolicy(policy)
 	if err != nil {
-		return compiledHTTPPolicy{}, err
+		return nil, err
 	}
 
-	c.policy = compiledPolicy
+	if c.sharedPolicy == nil || !reflect.DeepEqual(c.sharedPolicy.policy, compiledPolicy) {
+		retired = c.sharedPolicy
+		c.sharedPolicy = c.newSharedPolicy(compiledPolicy)
+	}
 	if c.policyCacheTTL <= 0 {
 		c.policyExpiresAt = time.Time{}
 	} else {
 		c.policyExpiresAt = now.Add(c.policyCacheTTL)
 	}
 
-	return c.policy, nil
+	return c.sharedPolicy, nil
 }
 
 // policyForTransaction resolves SSRF policy through the caller's GORM
