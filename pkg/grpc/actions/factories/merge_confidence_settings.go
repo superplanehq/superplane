@@ -97,14 +97,18 @@ func configureMergeConfidenceChecks(node *yaml.Node, raw any) error {
 	}
 	if len(ids) == 0 {
 		// Runners require a prompt even when the saved selection enables no checks.
-		selected = []any{map[string]any{
-			"name":   "No checks enabled",
-			"type":   "prompt",
-			"prompt": "Enabled checks: none.\nNo merge confidence checks are enabled. Do not inspect the repository or call the report_merge_check tool.",
-		}}
+		selected = []any{noMergeChecksStep()}
 	}
 	node.Configuration["steps"] = replaceMergeCheckSteps(generated, selected)
 	return nil
+}
+
+func noMergeChecksStep() map[string]any {
+	return map[string]any{
+		"name":   "No checks enabled",
+		"type":   "prompt",
+		"prompt": "Enabled checks: none.\nNo merge confidence checks are enabled. Do not inspect the repository or call the report_merge_check tool.",
+	}
 }
 
 func mergeCheckStepsByID(steps []any) map[string]map[string]any {

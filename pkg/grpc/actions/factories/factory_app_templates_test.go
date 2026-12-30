@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/configuration/expressionvalidation"
+	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	goyaml "gopkg.in/yaml.v3"
@@ -393,6 +394,24 @@ func TestMaterializeRiskScoreOmitsDisabledChecks(t *testing.T) {
 		assert.NotEqual(t, "Performance", item["name"])
 		assert.NotEqual(t, "Security", item["name"])
 	}
+}
+
+func TestMaterializeGitHubMergeConfidenceWithNoChecks(t *testing.T) {
+	result, err := materializeFactoryTemplate("risk-score", models.ProviderGitHub, factoryTemplateInput{
+		installParams: map[string]string{"enabledChecks": "none"},
+	})
+	require.NoError(t, err)
+	canvas, err := yaml.CanvasFromYAML([]byte(result.canvasYAML))
+	require.NoError(t, err)
+	config := findYAMLNode(t, canvas, "assess-risk").Configuration
+	var steps []runner.AgentStep
+	decoder, err := runner.NewSpecDecoder(&steps)
+	require.NoError(t, err)
+	require.NoError(t, decoder.Decode(config["steps"]))
+	require.NoError(t, runner.ValidateAgentSteps(steps))
+	require.True(t, runner.HasPromptSteps(steps))
+	checks, _ := mergeconfidence.MergeConfidenceChecksFromSteps(steps)
+	require.Empty(t, checks)
 }
 
 func TestMaterializeLineImplementationDoesNotRestoreVisualEvidence(t *testing.T) {

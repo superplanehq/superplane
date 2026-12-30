@@ -35,6 +35,29 @@ describe("merge confidence step selection", () => {
     ]);
   });
 
+  it.each([false, true])("runs merge preparation once before scoring (already installed: %s)", (installed) => {
+    const prepare: PlanningReviewStep = {
+      name: "Prepare proposed merge",
+      type: "bash",
+      command: "git switch --detach merged",
+      workingDirectory: ".",
+    };
+    const correctness: PlanningReviewStep = {
+      name: "Correctness",
+      type: "prompt",
+      prompt: "Merge check: correctness.\nReview the proposed merge.",
+      workingDirectory: "repo",
+    };
+    const steps = [setup, ...(installed ? [prepare] : []), risk, custom];
+    expect(stepsWithMergeChecks(steps, ["risk", "drift"], [prepare, correctness])).toEqual([
+      setup,
+      prepare,
+      risk,
+      correctness,
+      custom,
+    ]);
+  });
+
   it("adds a runner placeholder only when no merge check remains and removes it when enabling a check", () => {
     const disabled = stepsWithMergeChecks([risk], [], []);
     expect(disabled).toEqual([
