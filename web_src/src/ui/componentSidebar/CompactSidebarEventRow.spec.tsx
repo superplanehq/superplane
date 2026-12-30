@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "bun:test";
+import { DEFAULT_EVENT_STATE_MAP } from "@/ui/componentBase/eventState";
 import type { SidebarEvent } from "./types";
 import { CompactSidebarEventRow } from "./CompactSidebarEventRow";
 
@@ -31,6 +32,46 @@ function renderRow(props: Partial<ComponentProps<typeof CompactSidebarEventRow>>
 }
 
 describe("CompactSidebarEventRow", () => {
+  it.each([
+    ["queue", "queued", "Cancel"],
+    ["execution", "running", "Cancel"],
+    ["execution", "waiting", "Cancel"],
+    ["trigger", "triggered", "Re-emit"],
+  ] as const)("shows only %s's %s action: %s", (kind, state, action) => {
+    renderRow({ event: { ...event, kind, state } });
+
+    expect(screen.queryByRole("button", { name: "Open actions" })).not.toBeInTheDocument();
+    fireEvent.mouseEnter(screen.getByTestId("compact-sidebar-event-row"));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Open actions" }), { key: "ArrowDown" });
+
+    expect(screen.getByRole("menuitem")).toHaveAccessibleName(action);
+  });
+
+  it.each([
+    ["queue", "running"],
+    ["execution", "success"],
+    [undefined, "running"],
+  ] as const)("shows no actions for kind %s in state %s", (kind, state) => {
+    renderRow({ event: { ...event, kind, state } });
+
+    fireEvent.mouseEnter(screen.getByTestId("compact-sidebar-event-row"));
+
+    expect(screen.queryByRole("button", { name: "Open actions" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["Cancelling", "cancelling", "Cancelling"],
+    ["", "success", "success"],
+    [undefined, "", "neutral"],
+  ] as const)("uses the same status label and tooltip (%s label, %s state)", (label, state, status) => {
+    renderRow({
+      event: { ...event, state },
+      getExecutionState: () => ({ map: { [state]: { ...DEFAULT_EVENT_STATE_MAP.neutral, label } }, state }),
+    });
+
+    expect(screen.getByLabelText(status)).toHaveAttribute("title", status);
+  });
+
   it("renders a router link when the run id is already known", async () => {
     const user = userEvent.setup();
     const onSelectRun = vi.fn();

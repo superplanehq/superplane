@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StoreApi } from "zustand";
 import type { QueryClient } from "@tanstack/react-query";
 import type {
   CanvasesCanvasNodeExecution,
@@ -95,6 +95,58 @@ async function fetchNodeData(
   ]);
 }
 
+async function loadFreshNodeData(
+  set: StoreApi<NodeExecutionStore>["setState"],
+  workflowId: string,
+  nodeId: string,
+  nodeType: string,
+  queryClient: QueryClient,
+): Promise<void> {
+  set((state) => {
+    const newData = new Map(state.data);
+    newData.set(nodeId, {
+      ...(newData.get(nodeId) || emptyNodeData),
+      isLoading: true,
+    });
+    return { data: newData, version: state.version + 1 };
+  });
+
+  try {
+    // Invalidate queries first to ensure fresh data.
+    await invalidateNodeQueries(workflowId, nodeId, nodeType, queryClient);
+    const [executionsResult, queueItemsResult, eventsResult] = await fetchNodeData(
+      workflowId,
+      nodeId,
+      nodeType,
+      queryClient,
+    );
+
+    set((state) => {
+      const newData = new Map(state.data);
+      newData.set(nodeId, {
+        executions: executionsResult.executions || [],
+        queueItems: queueItemsResult.items || [],
+        events: eventsResult.events || [],
+        totalInHistoryCount:
+          nodeType === "TYPE_TRIGGER" ? eventsResult?.totalCount || 0 : executionsResult?.totalCount || 0,
+        totalInQueueCount: queueItemsResult?.totalCount || 0,
+        isLoading: false,
+        isLoaded: true,
+      });
+      return { data: newData, version: state.version + 1 };
+    });
+  } catch {
+    set((state) => {
+      const newData = new Map(state.data);
+      const existing = newData.get(nodeId);
+      if (existing) {
+        newData.set(nodeId, { ...existing, isLoading: false });
+      }
+      return { data: newData, version: state.version + 1 };
+    });
+  }
+}
+
 export const useNodeExecutionStore = create<NodeExecutionStore>((set, get) => ({
   data: new Map(),
   version: 0,
@@ -127,121 +179,11 @@ export const useNodeExecutionStore = create<NodeExecutionStore>((set, get) => ({
     set({ data: initialData, version: get().version + 1 });
   },
 
-  loadNodeData: async (workflowId, nodeId, nodeType, queryClient) => {
-    set((state) => {
-      const newData = new Map(state.data);
-      newData.set(nodeId, {
-        ...(newData.get(nodeId) || emptyNodeData),
-        isLoading: true,
-      });
-      return { data: newData, version: state.version + 1 };
-    });
+  loadNodeData: (workflowId, nodeId, nodeType, queryClient) =>
+    loadFreshNodeData(set, workflowId, nodeId, nodeType, queryClient),
 
-    try {
-      // Invalidate queries first to ensure fresh data
-      await invalidateNodeQueries(workflowId, nodeId, nodeType, queryClient);
-
-      // Fetch full data in parallel
-      const [executionsResult, queueItemsResult, eventsResult] = await fetchNodeData(
-        workflowId,
-        nodeId,
-        nodeType,
-        queryClient,
-      );
-
-      // Update with full data
-      set((state) => {
-        const newData = new Map(state.data);
-        newData.set(nodeId, {
-          executions: executionsResult.executions || [],
-          queueItems: queueItemsResult.items || [],
-          events: eventsResult.events || [],
-          totalInHistoryCount:
-            nodeType === "TYPE_TRIGGER" ? eventsResult?.totalCount || 0 : executionsResult?.totalCount || 0,
-          totalInQueueCount: queueItemsResult?.totalCount || 0,
-          isLoading: false,
-          isLoaded: true,
-        });
-        return { data: newData, version: state.version + 1 };
-      });
-    } catch {
-      // Mark as not loading on error
-      set((state) => {
-        const newData = new Map(state.data);
-        const existing = newData.get(nodeId);
-        if (existing) {
-          newData.set(nodeId, { ...existing, isLoading: false });
-        }
-        return { data: newData, version: state.version + 1 };
-      });
-    }
-  },
-
-  refetchNodeData: async (workflowId, nodeId, nodeType, queryClient) => {
-    // Similar to loadNodeData but always refetches, even if already loaded
-    // This is used by websocket updates to refresh data
-
-    // Mark as loading
-    set((state) => {
-      const newData = new Map(state.data);
-      const existing = newData.get(nodeId) || emptyNodeData;
-      newData.set(nodeId, {
-        ...existing,
-        isLoading: true,
-      });
-      return { data: newData, version: state.version + 1 };
-    });
-
-    try {
-      // Invalidate queries first to ensure fresh data
-      await invalidateNodeQueries(workflowId, nodeId, nodeType, queryClient);
-
-      // Fetch fresh data in parallel
-      const [executionsResult, queueItemsResult, eventsResult]: [
-        CanvasesListNodeExecutionsResponse,
-        CanvasesListNodeQueueItemsResponse,
-        CanvasesListNodeEventsResponse,
-      ] = await Promise.all([
-        nodeType !== "TYPE_TRIGGER"
-          ? queryClient.fetchQuery(
-              nodeExecutionsQueryOptions(workflowId, nodeId, { limit: NODE_EXECUTION_HISTORY_PAGE_SIZE }),
-            )
-          : Promise.resolve({ executions: [] }),
-        nodeType !== "TYPE_TRIGGER"
-          ? queryClient.fetchQuery(nodeQueueItemsQueryOptions(workflowId, nodeId))
-          : Promise.resolve({ items: [] }),
-        nodeType === "TYPE_TRIGGER"
-          ? queryClient.fetchQuery(nodeEventsQueryOptions(workflowId, nodeId))
-          : Promise.resolve({ events: [] }),
-      ]);
-
-      // Update with fresh data
-      set((state) => {
-        const newData = new Map(state.data);
-        newData.set(nodeId, {
-          executions: executionsResult.executions || [],
-          queueItems: queueItemsResult.items || [],
-          events: eventsResult.events || [],
-          totalInHistoryCount:
-            nodeType !== "TYPE_TRIGGER" ? executionsResult?.totalCount || 0 : eventsResult?.totalCount || 0,
-          totalInQueueCount: queueItemsResult?.totalCount || 0,
-          isLoading: false,
-          isLoaded: true,
-        });
-        return { data: newData, version: state.version + 1 };
-      });
-    } catch {
-      // Mark as not loading on error
-      set((state) => {
-        const newData = new Map(state.data);
-        const existing = newData.get(nodeId);
-        if (existing) {
-          newData.set(nodeId, { ...existing, isLoading: false });
-        }
-        return { data: newData, version: state.version + 1 };
-      });
-    }
-  },
+  refetchNodeData: (workflowId, nodeId, nodeType, queryClient) =>
+    loadFreshNodeData(set, workflowId, nodeId, nodeType, queryClient),
 
   getNodeData: (nodeId) => {
     return get().data.get(nodeId) || emptyNodeData;

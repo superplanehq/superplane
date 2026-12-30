@@ -150,21 +150,56 @@ export function PRFeedbackSettingsPopup({
           onClose={onClose}
         />
       )}
-      {tab === "runs" && onDelete ? (
-        <PRFeedbackSettingsFooter
-          draft={draft}
-          confirmDelete={confirmDelete}
-          deletePending={deletePending}
-          saveError={saveError}
-          onDelete={onDelete}
-          onConfirmDelete={setConfirmDelete}
-          onSave={save}
-          saveDisabled
-          historyOnly
-          onClose={onClose}
-        />
-      ) : null}
+      <PRFeedbackHistoryDeleteFooter
+        tab={tab}
+        draft={draft}
+        confirmDelete={confirmDelete}
+        deletePending={deletePending}
+        saveError={saveError}
+        onDelete={onDelete}
+        onConfirmDelete={setConfirmDelete}
+        onSave={save}
+        onClose={onClose}
+      />
     </PopupShell>
+  );
+}
+
+function PRFeedbackHistoryDeleteFooter({
+  tab,
+  draft,
+  confirmDelete,
+  deletePending,
+  saveError,
+  onDelete,
+  onConfirmDelete,
+  onSave,
+  onClose,
+}: {
+  tab: PRFeedbackSettingsTab;
+  draft: PRFeedbackDraftSettings;
+  confirmDelete: boolean;
+  deletePending?: boolean;
+  saveError?: string;
+  onDelete?: () => Promise<void> | void;
+  onConfirmDelete: (next: boolean) => void;
+  onSave: (next: PRFeedbackDraftSettings) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  if (tab !== "runs" || !onDelete) return null;
+  return (
+    <PRFeedbackSettingsFooter
+      draft={draft}
+      confirmDelete={confirmDelete}
+      deletePending={deletePending}
+      saveError={saveError}
+      onDelete={onDelete}
+      onConfirmDelete={onConfirmDelete}
+      onSave={onSave}
+      saveDisabled
+      historyOnly
+      onClose={onClose}
+    />
   );
 }
 
