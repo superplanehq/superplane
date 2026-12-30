@@ -148,8 +148,7 @@ function FailedRuns({
   scope: FailureScope;
 }) {
   const { organizationId, factoryId } = useFactoriesLayout();
-  const query =
-    scope === "all" ? filters : { ...filters, from: scope.date, to: scope.date, automationIds: [scope.automationId] };
+  const query = scope === "all" ? filters : { ...filters, finishedOn: scope.date, automationIds: [scope.automationId] };
   const result = useInfiniteQuery({
     queryKey: [...factoryQueryKeys.metrics(organizationId, factoryId), "health", "failures", query],
     // Open a fresh first page after the dialog closes, even if the report stays mounted.

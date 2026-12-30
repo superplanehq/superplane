@@ -162,7 +162,8 @@ it("opens the failed runs and task links for one automation day with the active 
     expect(params.getAll("automationIds")).toEqual(["scan"]);
     expect(Object.fromEntries(params)).toMatchObject({
       from: yesterday,
-      to: yesterday,
+      to: today,
+      finishedOn: yesterday,
       labels: "Bug",
       ownerIds: "alex",
     });

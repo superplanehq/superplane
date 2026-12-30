@@ -176,6 +176,61 @@ func TestListFactoryHealthFailures(t *testing.T) {
 	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
 }
 
+func TestListFactoryHealthFailuresByFinishDay(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	task, err := factory.CreateWorkOrder(db, "Check dependencies", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -4)
+	require.NoError(t, db.Model(task).UpdateColumn("created_at", start).Error)
+	canvas, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Check", "start")
+
+	// Only the usage event on the first day links each run to the assigned task.
+	failAfter := func(duration time.Duration) uuid.UUID {
+		t.Helper()
+		run := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultFailed, start, duration)
+		require.NoError(t, db.Create(&models.WorkspaceUsageEvent{
+			ID: uuid.New(), OrganizationID: org, FactoryID: &factory.ID, WorkOrderID: &task.ID,
+			CanvasRunID: run.ID, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+			UsageKind: models.UsageKindModel, CostMicros: 100, OccurredAt: start.Add(time.Hour), Model: "gpt-5",
+		}).Error)
+		return run.ID
+	}
+	failAfter(48*time.Hour - time.Second)
+	selected := failAfter(48 * time.Hour)
+	failAfter(72 * time.Hour)
+
+	day := func(offset int) string { return start.AddDate(0, 0, offset).Format(time.DateOnly) }
+	req := &pb.DescribeFactoryHealthRequest{
+		FactoryId: factory.ID.String(), From: day(0), To: day(3), OwnerIds: []string{r.User.String()},
+	}
+	report, err := DescribeFactoryHealth(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Current.Automations, 1)
+	require.Equal(t, []int32{0, 1, 1, 1}, report.Current.Automations[0].DailyFailed)
+
+	filter := &pb.ListFactoryHealthFailuresRequest{
+		FactoryId: req.FactoryId, From: req.From, To: req.To, OwnerIds: req.OwnerIds,
+		AutomationIds: []string{canvas.ID.String()}, FinishedOn: day(2),
+	}
+	page, err := ListFactoryHealthFailures(ctx, org.String(), filter)
+	require.NoError(t, err)
+	require.Len(t, page.Failures, 1)
+	require.Equal(t, selected.String(), page.Failures[0].Id)
+	require.Equal(t, factory.WorkOrderKey(task.Number), page.Failures[0].TaskKey)
+
+	for _, invalid := range []string{"invalid", day(-1), day(4)} {
+		filter.FinishedOn = invalid
+		_, err = ListFactoryHealthFailures(ctx, org.String(), filter)
+		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	}
+}
+
 func TestDescribeMetricsMarksPeriodsOutsideRunRetention(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
