@@ -19,27 +19,38 @@ the remaining time. An incomplete batch fails before publication.
 
 ## Configure the review
 
-Edit the [shared automation](../../../../.superplane/automations/review-pull-request.yaml)
-to change the review policy. The first Bash step collects possible
-defects. The second step checks each claim against the source and checks
-previous findings against the current commit. It skips the model call
-when there is nothing to verify. Both steps run RoboRev without GitHub
-credentials. Claude receives only the supplied diff and evidence.
-The wrapper disables file tools and starts in an empty directory.
-The final step publishes the verified results.
+Open **Review pull request**. Select **Collect findings** to edit which
+bugs to find. Select **Verify findings** to edit what evidence to require,
+how to describe each bug, and when to mark an earlier finding as fixed.
+Edit the bullets under **Review rules** in each Prompt step. Keep the tool instructions
+at the end. If you manage the workspace in Git, edit the two `prompt`
+fields in the [example automation](../../../../pkg/automationspec/testdata/review-pull-request.yaml).
 
-The default policy includes P0 through P2. To include low-severity
-defects, add `export REVIEW_MIN_SEVERITY=low` before the `node`
-command in **Collect RoboRev findings**. Change the first policy
-line to include P3. The same verification rules apply. Open P3
-findings count in the check even if you restore the default policy.
+When the reviewer publishes a review check, its Prompt steps can use
+only the review MCP tools. The runner keeps the GitHub App token out
+of the Prompt agent environment. Use `{{ inputs.name }}` to include a
+declared input. Other double braces in review rules remain literal.
+
+Each Prompt step sends its rules to a separate RoboRev pass.
+Verification skips the RoboRev call when there is nothing to check.
+Both passes run RoboRev without GitHub credentials. Claude receives only the supplied diff and evidence.
+The wrapper disables file tools and starts in an empty directory.
+The final Bash step publishes the verified results.
+
+**Minimum severity** defaults to P2. Choose P3 to include low severity
+defects. Choose P1 or P0 to show only more severe defects. This setting
+applies to new findings. The reviewer still checks previous findings.
+
+See the [review commands and tools](../../../../docs/automation-sdk.md#pull-request-reviews)
+for the Bash, JavaScript, and MCP interfaces. Installed automations that
+pass instructions on standard input can still use the original script.
 
 Use one check publisher per workspace. Keep the pull request
 update trigger and the manual task trigger. The manual trigger lets
 authorized users retry a review from the check.
 
 The worker supplies the scripts in this directory with the task.
-Deploy the API, UI, and workers from both changes before you sync the
+Deploy the API, UI, workers, and runner before you sync the
 automation. The GitHub App needs write access to Checks and Pull requests.
 The runner token needs Checks read access and Pull requests write access.
 The runner checks the PR revision and the active check for the current
