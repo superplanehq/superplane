@@ -57,6 +57,7 @@ type FactoryHealthFailureFilter struct {
 	OwnerIDs      []string
 	AutomationIDs []string
 	Now           time.Time
+	FinishedOn    *time.Time
 	BeforeTime    time.Time
 	BeforeID      uuid.UUID
 	Limit         int
@@ -100,8 +101,16 @@ func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels b
 func (f *Factory) ListHealthFailures(tx *gorm.DB, from, until time.Time, filters FactoryHealthFailureFilter) ([]FactoryHealthFailure, error) {
 	args := f.metricArgs(from.Add(-until.Sub(from)), until, len(filters.Labels) > 0)
 	args["nodeFailed"] = CanvasNodeExecutionResultFailed
-	args["from"] = from.UTC()
-	args["now"] = filters.Now.UTC()
+	// Narrow only the run finish times. An earlier charge can be the only link to a task.
+	args["runFrom"] = from.UTC()
+	args["runUntil"] = filters.Now.UTC()
+	if filters.FinishedOn != nil {
+		day := filters.FinishedOn.UTC()
+		args["runFrom"] = day
+		if next := day.AddDate(0, 0, 1); next.Before(filters.Now) {
+			args["runUntil"] = next
+		}
+	}
 	args["automations"] = pq.Array(filters.AutomationIDs)
 	args["owners"] = pq.Array(filters.OwnerIDs)
 	args["selectedLabels"] = pq.Array(filters.Labels)
@@ -137,7 +146,7 @@ func (f *Factory) ListHealthFailures(tx *gorm.DB, from, until time.Time, filters
 func (filters FactoryHealthFailureFilter) pageRunsSQL() string {
 	const page = " ORDER BY r.finished_at DESC, r.id DESC LIMIT @limit "
 	query := factoryMetricFinishedRunsSQL + `
-		AND r.result = @failed AND r.finished_at >= @from AND r.finished_at < @now`
+		AND r.result = @failed AND r.finished_at >= @runFrom AND r.finished_at < @runUntil`
 	if !filters.BeforeTime.IsZero() {
 		query += " AND (r.finished_at, r.id) < (@beforeTime, @beforeID)"
 	}
