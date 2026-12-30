@@ -7,6 +7,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/gorm"
 )
@@ -18,7 +19,7 @@ func loadCanvasCreator(ctx context.Context, db *gorm.DB, canvas *models.Canvas) 
 	return models.FindMaybeDeletedUserByIDInTransaction(db.WithContext(ctx), canvas.OrganizationID.String(), canvas.CreatedBy.String())
 }
 
-func DescribeCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas) (*pb.DescribeCanvasResponse, error) {
+func DescribeCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas, reg *registry.Registry) (*pb.DescribeCanvasResponse, error) {
 	var err error
 	var user *models.User
 	if canvas.CreatedBy != nil {
@@ -33,12 +34,12 @@ func DescribeCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas) (*p
 		return nil, grpcerrors.Internal(err, "failed to load canvas spec")
 	}
 
-	canvasStatus, err := loadCanvasStatus(ctx, db, canvas.ID)
+	canvasStatus, err := loadCanvasStatus(ctx, db, canvas.ID, reg)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to load canvas status")
 	}
 
-	proto, err := serializeCanvas(ctx, canvas, liveVersion, user, canvasStatus)
+	proto, err := serializeCanvas(ctx, reg, canvas, liveVersion, user, canvasStatus)
 	if err != nil {
 		log.Errorf("failed to serialize canvas %s: %v", canvas.ID.String(), err)
 		return nil, grpcerrors.Internal(err, "failed to serialize workflow")

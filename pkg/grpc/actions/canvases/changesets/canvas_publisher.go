@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -151,6 +152,11 @@ func NewCanvasPublisher(tx *gorm.DB, canvas *models.Canvas, draft *models.Canvas
 }
 
 func (p *CanvasPublisher) Publish(ctx context.Context) error {
+	for _, node := range p.draft.Nodes {
+		if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+			return err
+		}
+	}
 	if err := models.ValidateCursorAutomationNodes(p.tx, p.canvas, p.live.Nodes, p.draft.Nodes); err != nil {
 		if errors.Is(err, models.ErrCursorFeatureDisabled) {
 			return grpcerrors.PermissionDenied(err, err.Error())

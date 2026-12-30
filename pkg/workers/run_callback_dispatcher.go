@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -98,6 +99,9 @@ func (d *RunCallbackDispatcher) dispatchPendingCallbackOnParent(callback core.Ru
 }
 
 func (d *RunCallbackDispatcher) dispatchPendingHookOnEntryNode(callback core.RunCallback, node *models.CanvasNode, input map[string]any) error {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return err
+	}
 	ref := node.Ref.Data()
 	if ref.Trigger == nil || ref.Trigger.Name == "" {
 		return fmt.Errorf("entry node %s is not a trigger", node.NodeID)
@@ -191,6 +195,9 @@ func (d *RunCallbackDispatcher) dispatchFinishedCallbackOnParent(callback core.R
 }
 
 func (d *RunCallbackDispatcher) dispatchFinishedHookOnEntryNode(callback core.RunCallback, node *models.CanvasNode, params map[string]any) error {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return err
+	}
 	ref := node.Ref.Data()
 
 	if ref.Trigger != nil && ref.Trigger.Name != "" {
@@ -234,6 +241,9 @@ func (d *RunCallbackDispatcher) dispatchActionHook(
 	execution *models.CanvasNodeExecution,
 	params map[string]any,
 ) error {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return err
+	}
 	ref := node.Ref.Data()
 	if ref.Component == nil || ref.Component.Name == "" {
 		return fmt.Errorf("node %s is not a component", node.NodeID)

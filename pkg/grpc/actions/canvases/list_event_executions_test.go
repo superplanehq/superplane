@@ -18,7 +18,7 @@ func Test__ListEventExecutions__ReturnsErrorForInvalidEventID(t *testing.T) {
 	r := support.Setup(t)
 
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{}, []models.Edge{})
-	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, "bogus")
+	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, "bogus", r.Registry)
 	require.Error(t, err)
 	assert.Nil(t, response)
 	code, _, ok := grpcerrors.HandlerStatus(err)
@@ -48,7 +48,7 @@ func Test__ListEventExecutions__ReturnsEmptyListWhenNoExecutionsExist(t *testing
 
 	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, "node-1", "default", nil)
 
-	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent.ID.String())
+	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent.ID.String(), r.Registry)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	assert.Empty(t, response.Executions)
@@ -79,7 +79,7 @@ func Test__ListEventExecutions__ReturnsParentExecutionsForEvent(t *testing.T) {
 
 	parentExecution := support.CreateCanvasNodeExecution(t, canvas.ID, "node-1", rootEvent.ID, event.ID)
 
-	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent.ID.String())
+	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent.ID.String(), r.Registry)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	require.Len(t, response.Executions, 1)
@@ -119,7 +119,7 @@ func Test__ListEventExecutions__OnlyReturnsExecutionsForSpecificRootEvent(t *tes
 	execution1 := support.CreateCanvasNodeExecution(t, canvas.ID, "node-1", rootEvent1.ID, event1.ID)
 	support.CreateCanvasNodeExecution(t, canvas.ID, "node-1", rootEvent2.ID, event2.ID)
 
-	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent1.ID.String())
+	response, err := ListEventExecutions(context.Background(), database.DB(t.Context()), canvas, rootEvent1.ID.String(), r.Registry)
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	require.Len(t, response.Executions, 1)

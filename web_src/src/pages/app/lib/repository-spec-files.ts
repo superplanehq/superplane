@@ -33,6 +33,10 @@ export async function fetchRepositorySpecFileContent(
   versionId?: string,
   stage = false,
 ): Promise<string> {
+  return (await fetchRepositorySpecFile(canvasId, path, versionId, stage)).content;
+}
+
+async function fetchRepositorySpecFile(canvasId: string, path: string, versionId?: string, stage = false) {
   const params = new URLSearchParams({ path });
   if (stage) {
     params.set("stage", "true");
@@ -50,7 +54,13 @@ export async function fetchRepositorySpecFileContent(
     throw new Error(message || `Failed to load ${path}`);
   }
 
-  return response.text();
+  return { content: await response.text(), revision: response.headers.get("X-Canvas-Draft-Revision") };
+}
+
+export async function fetchCanvasDraftSnapshot(canvasId: string) {
+  const { content, revision } = await fetchRepositorySpecFile(canvasId, CANVAS_YAML_PATH, undefined, true);
+  if (!revision) throw new Error("Reload the canvas draft before saving.");
+  return { canvasYaml: content, revision };
 }
 
 // fetchCanvasStagingSummary returns the uncommitted staging summary for the

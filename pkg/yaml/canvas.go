@@ -325,7 +325,11 @@ func VersionToCanvasYAML(name string, description string, canvasVersion *models.
 		})
 	}
 
-	jsonBytes, err := json.Marshal(resource)
+	return resource.ToYAML()
+}
+
+func (c *Canvas) ToYAML() (string, error) {
+	jsonBytes, err := json.Marshal(c)
 	if err != nil {
 		return "", fmt.Errorf("failed to serialize canvas: %w", err)
 	}

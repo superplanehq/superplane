@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
@@ -21,7 +26,7 @@ const (
 	MaxLimit     = 25
 )
 
-func ListNodeExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas, nodeID string, pbStates []pb.CanvasNodeExecution_State, pbResults []pb.CanvasNodeExecution_Result, limit uint32, before *timestamppb.Timestamp) (*pb.ListNodeExecutionsResponse, error) {
+func ListNodeExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas, nodeID string, pbStates []pb.CanvasNodeExecution_State, pbResults []pb.CanvasNodeExecution_Result, limit uint32, before *timestamppb.Timestamp, reg *registry.Registry) (*pb.ListNodeExecutionsResponse, error) {
 	_, err := models.FindCanvasNode(db, canvas.ID, nodeID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -57,7 +62,7 @@ func ListNodeExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas,
 		return nil, err
 	}
 
-	resources, err := LoadNodeExecutionResources(db, executions)
+	resources, err := LoadNodeExecutionResources(db, executions, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -79,16 +84,20 @@ type NodeExecutionResources struct {
 	rootEventsByID            map[string]models.CanvasEvent
 	outputEventsByExecutionID map[string][]models.CanvasEvent
 	cancelledByUsersByID      map[uuid.UUID]models.User
+	registry                  *registry.Registry
+	versionsByRun             map[models.CanvasRunKey]*models.CanvasVersion
 }
 
-func LoadNodeExecutionResources(db *gorm.DB, executions []models.CanvasNodeExecution) (*NodeExecutionResources, error) {
+func LoadNodeExecutionResources(db *gorm.DB, executions []models.CanvasNodeExecution, reg *registry.Registry) (*NodeExecutionResources, error) {
 	var rootEvents, outputEvents []models.CanvasEvent
 	var rootEventsErr, outputEventsErr error
 	var cancelledByUsers []models.User
 	var cancelledByUsersErr error
+	var versionsByRun map[models.CanvasRunKey]*models.CanvasVersion
+	var versionsErr error
 	var wg sync.WaitGroup
 
-	wg.Add(3)
+	wg.Add(4)
 
 	go func() {
 		defer wg.Done()
@@ -104,8 +113,15 @@ func LoadNodeExecutionResources(db *gorm.DB, executions []models.CanvasNodeExecu
 		defer wg.Done()
 		cancelledByUsers, cancelledByUsersErr = models.FindMaybeDeletedUsersByIDs(db, cancelledByIDs(executions))
 	}()
+	go func() {
+		defer wg.Done()
+		versionsByRun, versionsErr = loadExecutionVersions(db, executions)
+	}()
 
 	wg.Wait()
+	if versionsErr != nil {
+		return nil, fmt.Errorf("error finding run versions: %w", versionsErr)
+	}
 
 	if rootEventsErr != nil {
 		return nil, fmt.Errorf("error finding root events: %w", rootEventsErr)
@@ -140,7 +156,85 @@ func LoadNodeExecutionResources(db *gorm.DB, executions []models.CanvasNodeExecu
 		rootEventsByID:            rootEventsByID,
 		outputEventsByExecutionID: outputEventsByExecutionID,
 		cancelledByUsersByID:      cancelledByUsersByID,
+		registry:                  reg,
+		versionsByRun:             versionsByRun,
 	}, nil
+}
+
+func loadExecutionVersions(db *gorm.DB, executions []models.CanvasNodeExecution) (map[models.CanvasRunKey]*models.CanvasVersion, error) {
+	keys := make([]models.CanvasRunKey, 0, len(executions))
+	for _, execution := range executions {
+		keys = append(keys, executionRunKey(execution))
+	}
+	runs, err := models.FindCanvasRunsByKeys(db, keys)
+	if err != nil {
+		return nil, err
+	}
+	idsByCanvas := map[uuid.UUID]map[uuid.UUID]struct{}{}
+	for _, run := range runs {
+		if idsByCanvas[run.WorkflowID] == nil {
+			idsByCanvas[run.WorkflowID] = map[uuid.UUID]struct{}{}
+		}
+		idsByCanvas[run.WorkflowID][run.VersionID] = struct{}{}
+	}
+	versionsByCanvas := map[uuid.UUID]map[uuid.UUID]*models.CanvasVersion{}
+	for canvasID, ids := range idsByCanvas {
+		versions, err := models.FindCanvasVersionsByIDsInTransaction(db, canvasID, slices.Collect(maps.Keys(ids)))
+		if err != nil {
+			return nil, err
+		}
+		versionsByCanvas[canvasID] = versions
+	}
+	byRun := make(map[models.CanvasRunKey]*models.CanvasVersion, len(runs))
+	for _, run := range runs {
+		byRun[models.CanvasRunKey{WorkflowID: run.WorkflowID, RunID: run.ID}] = versionsByCanvas[run.WorkflowID][run.VersionID]
+	}
+	return byRun, nil
+}
+
+func executionRunKey(execution models.CanvasNodeExecution) models.CanvasRunKey {
+	return models.CanvasRunKey{WorkflowID: execution.WorkflowID, RunID: execution.RunID}
+}
+
+func (r *NodeExecutionResources) executionSchema(execution models.CanvasNodeExecution) ([]configuration.Field, bool) {
+	version := r.versionsByRun[executionRunKey(execution)]
+	if version != nil {
+		for _, node := range version.Nodes {
+			if node.ID != execution.NodeID {
+				continue
+			}
+			name := node.ComponentName()
+			if frozen := execution.FrozenComponentName(); frozen != "" {
+				frozenFields, known := canvasconfig.Schema(r.registry, node.Type, frozen)
+				if !known || frozen == name {
+					return frozenFields, known
+				}
+				originalFields, originalKnown := canvasconfig.Schema(r.registry, node.Type, name)
+				return append(slices.Clone(frozenFields), originalFields...), originalKnown
+			}
+			return canvasconfig.Schema(r.registry, node.Type, name)
+		}
+	}
+	if frozen := execution.FrozenComponentName(); frozen != "" {
+		return canvasconfig.Schema(r.registry, models.NodeTypeComponent, frozen)
+	}
+	return nil, false
+}
+
+func safeExecutionMessage(execution models.CanvasNodeExecution, canShowDetails bool) string {
+	if execution.ResultMessage == "" {
+		return execution.ResultMessage
+	}
+	if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil && err.Error() == execution.ResultMessage {
+		return err.Error()
+	}
+	if path, _ := execution.Metadata.Data()[models.CanvasNodeExecutionKeepMarkerPathKey].(string); configuration.SafeKeepMarkerPath(path) {
+		return configuration.UnresolvedKeepMarker(execution.NodeID, path).Error()
+	}
+	if canShowDetails {
+		return execution.ResultMessage
+	}
+	return "Check the node execution."
 }
 
 func SerializeNodeExecutions(executions []models.CanvasNodeExecution, resources *NodeExecutionResources) ([]*pb.CanvasNodeExecution, error) {
@@ -162,9 +256,13 @@ func SerializeNodeExecutions(executions []models.CanvasNodeExecution, resources 
 			return nil, err
 		}
 
-		configuration, err := newStructpbStruct(execution.Configuration.Data())
-		if err != nil {
-			return nil, err
+		fields, known := resources.executionSchema(execution)
+		var settings *structpb.Struct
+		if redacted := canvasconfig.RedactSnapshot(fields, known, execution.Configuration.Data()); redacted != nil {
+			settings, err = newStructpbStruct(redacted)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		result = append(result, &pb.CanvasNodeExecution{
@@ -175,11 +273,11 @@ func SerializeNodeExecutions(executions []models.CanvasNodeExecution, resources 
 			State:               NodeExecutionStateToProto(execution.State),
 			Result:              NodeExecutionResultToProto(execution.Result),
 			ResultReason:        NodeExecutionResultReasonToProto(execution.ResultReason),
-			ResultMessage:       execution.ResultMessage,
+			ResultMessage:       safeExecutionMessage(execution, known && !canvasconfig.HasSensitiveFields(fields)),
 			CreatedAt:           timestamppb.New(*execution.CreatedAt),
 			UpdatedAt:           timestamppb.New(*execution.UpdatedAt),
 			Metadata:            metadata,
-			Configuration:       configuration,
+			Configuration:       settings,
 			Outputs:             outputs,
 			RootEvent:           rootEvent,
 			CancelledBy:         cancelledByRef(execution.CancelledBy, resources.cancelledByUsersByID),

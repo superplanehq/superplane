@@ -30,6 +30,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -2475,6 +2476,9 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 }
 
 func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, node models.CanvasNode, receiptID uuid.UUID, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return http.StatusUnprocessableEntity, nil, "", err
+	}
 	ctx := r.Context()
 	if delivery := r.Header.Get("X-GitHub-Delivery"); delivery != "" {
 		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
@@ -2540,6 +2544,9 @@ func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, n
 }
 
 func (s *Server) executeActionNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return http.StatusUnprocessableEntity, nil, "", err
+	}
 	ref := node.Ref.Data()
 	action, err := s.registry.GetAction(ref.Component.Name)
 	if err != nil {
@@ -2575,6 +2582,9 @@ func (s *Server) executeActionNode(ctx context.Context, body []byte, headers htt
 		FindExecutionByKV: func(key string, value string) (*core.ExecutionContext, error) {
 			execution, err := models.FirstNodeExecutionByKVInTransaction(tx, node.WorkflowID, node.NodeID, key, value)
 			if err != nil {
+				return nil, err
+			}
+			if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
 				return nil, err
 			}
 
@@ -2613,6 +2623,9 @@ func (s *Server) executeActionNode(ctx context.Context, body []byte, headers htt
 		FindActiveExecutionByKV: func(key string, value string) (*core.ExecutionContext, error) {
 			execution, err := models.FirstActiveNodeExecutionByKV(tx, node.WorkflowID, node.NodeID, key, value)
 			if err != nil {
+				return nil, err
+			}
+			if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
 				return nil, err
 			}
 

@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/public/ws"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 )
 
@@ -27,13 +28,15 @@ const (
 // and distributes events to websocket clients
 type EventDistributer struct {
 	wsHub    *ws.Hub
+	registry *registry.Registry
 	shutdown chan struct{}
 }
 
 // NewEventDistributer creates a new event distributer coordinator
-func NewEventDistributer(wsHub *ws.Hub) *EventDistributer {
+func NewEventDistributer(wsHub *ws.Hub, reg *registry.Registry) *EventDistributer {
 	return &EventDistributer{
 		wsHub:    wsHub,
+		registry: reg,
 		shutdown: make(chan struct{}),
 	}
 }
@@ -75,7 +78,9 @@ func (e *EventDistributer) Start() error {
 		}{
 			messages.ExecutionsExchange,
 			routingKey,
-			e.createHandler(eventdistributer.HandleCanvasExecution),
+			e.createHandler(func(body []byte, hub *ws.Hub) error {
+				return eventdistributer.HandleCanvasExecution(body, hub, e.registry)
+			}),
 		})
 	}
 

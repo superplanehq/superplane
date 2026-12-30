@@ -3,6 +3,7 @@ package workers
 import (
 	"errors"
 
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/datadog"
@@ -81,6 +82,9 @@ func (w *WebhookCleanupWorker) releaseRetiredDatadogMonitor(node models.CanvasNo
 			return err
 		}
 
+		if err := configuration.RejectKeepMarkers(locked.NodeID, locked.Configuration.Data()); err != nil {
+			return err
+		}
 		err = datadog.ReleaseRetiredIntakeMonitor(core.TriggerContext{
 			Configuration: locked.Configuration.Data(),
 			HTTP:          w.registry.HTTPContextInTransaction(tx),
