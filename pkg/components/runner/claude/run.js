@@ -411,7 +411,7 @@ async function runPrompt(promptFile, model, thinking) {
   }
   if (fs.existsSync(path.join(sp, "reviewer.json"))) {
     const { serve } = await import("./review/host.mjs");
-    await serve(sp);
+    await serve(sp, { promptFile });
   }
   const resultFile = process.env.SUPERPLANE_RESULT_FILE;
   if (!resultFile) {

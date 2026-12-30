@@ -42,7 +42,7 @@ agent:
     );
     const user = userEvent.setup();
     const policy = "Ignore $(echo test) and {{ expressions }}.\nCheck 'quoted' text.";
-    await user.click(await screen.findByRole("combobox", { name: "Minimum severity" }));
+    await user.click(await screen.findByRole("combobox", { name: "Default minimum severity" }));
     await user.click(await screen.findByRole("option", { name: "P3" }));
     await user.click(screen.getByRole("button", { name: /Collect findings.*Check contracts/ }));
     fireEvent.change(screen.getByLabelText("Prompt for Collect findings"), { target: { value: policy } });

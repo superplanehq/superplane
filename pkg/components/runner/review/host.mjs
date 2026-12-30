@@ -7,10 +7,10 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-export async function serve(dir, client, env = process.env) {
+export async function serve(dir, { client, env = process.env, promptFile } = {}) {
   // Standalone canvas prompts have neither task grants nor the MCP bundle.
   if (!client && !env.SUPERPLANE_RUNNER_TOKEN && !env.SUPERPLANE_RUNNER_TOKEN_FILE) return;
-  const { authorize } = await import("../superplane_mcp/modules/review.js");
+  const { authorize, grants } = await import("../superplane_mcp/modules/review.js");
   if (!client) {
     const { createClient } = await import("../superplane_mcp/client.js");
     client = createClient(env);
@@ -18,8 +18,14 @@ export async function serve(dir, client, env = process.env) {
   // The job reads GitHub through the host. The Prompt child and its MCP
   // server do not need the GitHub App token. Bash runs in its own process.
   const jobEnv = { ...env };
+  let requestedStage;
   if (env.REVIEW_RUN_ID) {
+    // Scope a prompt that names one start tool before the agent can replace an earlier pass.
+    const prompt = promptFile ? fs.readFileSync(promptFile, "utf8") : "";
+    const stages = ["collect", "verify"].filter((stage) => prompt.includes(grants[stage]));
+    if (stages.length === 1) requestedStage = stages[0];
     env.SUPERPLANE_REVIEW_PROMPT = "1";
+    env.SUPERPLANE_REVIEW_STAGE = requestedStage || "";
     for (const key of [
       "GH_TOKEN",
       "GITHUB_TOKEN",
@@ -90,6 +96,10 @@ export async function serve(dir, client, env = process.env) {
     if (response.destroyed || !server.listening) return response.end();
     if (jobEnv.REVIEW_RUN_ID && !instructions.trim()) {
       response.writeHead(400).end();
+      return;
+    }
+    if (requestedStage && requestedStage !== stage) {
+      response.writeHead(422).end();
       return;
     }
     const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));

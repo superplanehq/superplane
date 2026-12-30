@@ -38,9 +38,10 @@ Both passes run RoboRev without GitHub credentials. Claude receives only the sup
 The wrapper disables file tools and starts in an empty directory.
 The final Bash step publishes the verified results.
 
-**Minimum severity** defaults to P2. Choose P3 to include low severity
-defects. Choose P1 or P0 to show only more severe defects. This setting
-applies to new findings. The reviewer still checks previous findings.
+**Default minimum severity** starts at P2. Reviews include
+P0, P1, and P2 defects. Choose P3 to include low severity defects.
+The workspace input `with.minimum_severity` overrides this default.
+The reviewer always checks previous findings.
 
 See the [review commands and tools](../../../../docs/automation-sdk.md#pull-request-reviews)
 for the Bash, JavaScript, and MCP interfaces. Installed automations that

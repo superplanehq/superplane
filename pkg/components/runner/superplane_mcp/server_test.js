@@ -40,8 +40,8 @@ test("tools/list shows only the tools that the backend allows", async () => {
 });
 
 test("a managed review prompt can only call granted review tools", async () => {
-  const client = fakeClient(["start_review_collection", "get_review_status", "suggest_task_owner"]);
-  client.env = { SUPERPLANE_REVIEW_PROMPT: "1" };
+  const client = fakeClient(["start_review_collection", "start_review_verification", "get_review_status", "suggest_task_owner"]);
+  client.env = { SUPERPLANE_REVIEW_PROMPT: "1", SUPERPLANE_REVIEW_STAGE: "collect" };
   const transport = recorder();
   const handle = createHandler({ client });
   await handle({ id: 1, method: "tools/list" }, transport);

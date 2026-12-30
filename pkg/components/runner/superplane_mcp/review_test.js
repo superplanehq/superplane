@@ -33,7 +33,7 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   const { serve } = await import("../review/host.mjs");
   fs.mkdirSync(path.join(dir, "review"));
   fs.writeFileSync(path.join(dir, "review/job.mjs"), "setInterval(() => {}, 1000)");
-  const host = await serve(dir, client);
+  const host = await serve(dir, { client });
   t.after(() => {
     if (host.listening) host.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -98,9 +98,12 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
       GITHUB_TOKEN: "mock",
       SUPERPLANE_GITHUB_CONTEXT_TOKEN: "mock",
     };
-    const host = await serve(dir, hostClient, env);
+    const promptFile = path.join(dir, "prompt");
+    fs.writeFileSync(promptFile, stage === "verify" ? "Always call start_review_verification." : "Check changes.");
+    const host = await serve(dir, { client: hostClient, env, promptFile });
     try {
       assert.equal(env.SUPERPLANE_REVIEW_PROMPT, "1");
+      assert.equal(env.SUPERPLANE_REVIEW_STAGE, stage === "verify" ? "verify" : "");
       assert.equal(env.GITHUB_TOKEN, undefined);
       assert.equal(env.SUPERPLANE_GITHUB_CONTEXT_TOKEN, undefined);
       assert.equal(env.GH_TOKEN, undefined);
@@ -110,6 +113,9 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
         await assert.rejects(call(stage, {}), /instructions/);
         await call("verify", { instructions: "Verify before collection" });
         assert.equal((await call("status", { wait: true })).state, "failed");
+      }
+      if (stage === "verify") {
+        await assert.rejects(call("collect", { instructions: "Replace candidates" }), /separate Prompt/);
       }
       const instructions = stage + " $HOME, {{ braces }}, 'quotes'\nDo not suggest new features.";
       await assert.rejects(call(stage, { instructions: 42 }), /instructions/);
@@ -139,7 +145,7 @@ test("a canvas Prompt without runner tools does not load the MCP bundle", async 
   const file = path.join(dir, "host.mjs");
   fs.copyFileSync(path.join(__dirname, "../review/host.mjs"), file);
   const { serve } = await import(file);
-  await serve(dir, undefined, {});
+  await serve(dir, { env: {} });
   assert.equal(fs.existsSync(path.join(dir, "review.sock")), false);
 });
 

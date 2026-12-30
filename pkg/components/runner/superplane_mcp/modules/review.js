@@ -188,5 +188,9 @@ module.exports = {
   grants,
   run,
   tools: reviewTools(false),
-  managedTools: reviewTools(true),
+  managedTools(stage) {
+    const tools = reviewTools(true);
+    if (stage !== "collect" && stage !== "verify") return tools;
+    return tools.filter(({ definition }) => [grants[stage], grants.status].includes(definition.name));
+  },
 };

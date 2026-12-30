@@ -26,14 +26,14 @@ export function ReviewSettings({
   return (
     <FactoryConfigurationReadOnlyFields>
       <section className="mx-auto max-w-3xl space-y-2 px-8 pb-8" aria-label="Review settings">
-        <Label htmlFor="minimum_severity">Minimum severity</Label>
+        <Label htmlFor="minimum_severity">Default minimum severity</Label>
         <Select
           value={input.default}
           onValueChange={(value) =>
             onChange({ inputs: { ...definition.inputs, minimum_severity: { ...input, default: value } } })
           }
         >
-          <SelectTrigger id="minimum_severity" aria-label="Minimum severity">
+          <SelectTrigger id="minimum_severity" aria-label="Default minimum severity">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -44,6 +44,9 @@ export function ReviewSettings({
             ))}
           </SelectContent>
         </Select>
+        <p className="text-muted-foreground text-sm">
+          If the workspace sets <code>with.minimum_severity</code>, reviews use that value instead of this default.
+        </p>
       </section>
     </FactoryConfigurationReadOnlyFields>
   );

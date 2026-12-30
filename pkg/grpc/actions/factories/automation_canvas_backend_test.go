@@ -1638,6 +1638,31 @@ steps: [{name: Inspect, bash: superplane task review collect}]
 	require.True(t, doc.Agent.EnableReviewer)
 }
 
+func TestReviewPromptExportPreservesLiteralBraces(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	id := createReviewCheckAutomation(t, r, db, factory)
+	source, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+	require.NoError(t, err)
+	const prompt = "Check examples with {{ user.name }}."
+	definition := strings.Replace(source.Source, "bash: git status --short", "prompt: '"+prompt+"'", 1)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	_, err = service.Update(onboardingContext(r), r.Organization.ID, id, r.User, definition, nil)
+	require.NoError(t, err)
+	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, id)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	exported, err := exportFactoryConfigurationCustom(db, factory, canvas, live, models.CanvasColumnKeyVerify)
+	require.NoError(t, err)
+	doc, err := automationspec.Parse(exported)
+	require.NoError(t, err)
+	require.Equal(t, prompt, doc.Steps[0].Prompt)
+}
+
 func TestVerifyReviewCheckInputDefaults(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
