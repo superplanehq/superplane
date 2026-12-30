@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   factoriesListFactoryHealthFailures,
@@ -223,13 +223,16 @@ export function HealthPanels({
   current,
   previous,
   query,
+  reportRef,
 }: {
   current: FactoriesFactoryHealthPeriod;
   previous?: FactoriesFactoryHealthPeriod;
   query: HealthQuery;
+  reportRef?: RefObject<HTMLElement | null>;
 }) {
   const [scope, setScope] = useState<FailureScope | null>(null);
   const failureTrigger = useRef<HTMLButtonElement>(null);
+  const reliabilityHeading = useRef<HTMLHeadingElement>(null);
   function openFailures(selection: FailureScope, trigger: HTMLButtonElement) {
     failureTrigger.current = trigger;
     setScope(selection);
@@ -244,14 +247,21 @@ export function HealthPanels({
       <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
       <HealthActivity report={report} showRunDetails={!current.runDetailsHidden} />
       {report.runs > 0 && (
-        <AutomationReliability report={report} onViewFailures={current.runDetailsHidden ? undefined : openFailures} />
+        <AutomationReliability
+          report={report}
+          headingRef={reliabilityHeading}
+          onViewFailures={current.runDetailsHidden ? undefined : openFailures}
+        />
       )}
       <Dialog open={failuresOpen} onOpenChange={() => setScope(null)}>
         <DialogContent
           className="max-h-[85vh] gap-3 overflow-hidden bg-card sm:max-w-xl"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            failureTrigger.current?.focus();
+            // A refreshed report can remove the selected bar or the entire table.
+            const trigger = failureTrigger.current;
+            const target = trigger?.isConnected ? trigger : (reliabilityHeading.current ?? reportRef?.current);
+            target?.focus();
           }}
         >
           <DialogTitle className="pr-6 leading-snug">Failed runs</DialogTitle>

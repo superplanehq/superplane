@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import { Badge } from "@/components/reui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChevronRight } from "lucide-react";
@@ -94,7 +94,11 @@ function FailureStreaks({ automation }: { automation: HealthAutomation }) {
   );
 }
 
-export function AutomationReliability({ report, onViewFailures }: { report: HealthReport } & FailureAction) {
+export function AutomationReliability({
+  report,
+  headingRef,
+  onViewFailures,
+}: { report: HealthReport; headingRef: Ref<HTMLHeadingElement> } & FailureAction) {
   const [scope, setScope] = useState<(typeof scopes)[number]["id"]>("failed");
   const { automations, failed, days } = report;
   const filtered = failed > 0 && scope === "failed";
@@ -105,7 +109,9 @@ export function AutomationReliability({ report, onViewFailures }: { report: Heal
     <section className={cn(factoryCardClassName, "min-w-0")}>
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-3">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h2 className="text-sm font-semibold">Automation reliability</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold">
+            Automation reliability
+          </h2>
           <span className="text-xs text-muted-foreground">
             {formatCount(failed)} of {formatCount(report.runs)} runs failed
           </span>

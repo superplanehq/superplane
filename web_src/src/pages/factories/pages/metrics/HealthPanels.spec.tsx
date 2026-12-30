@@ -22,15 +22,18 @@ function renderHealth(current: FactoriesFactoryHealthPeriod, previous?: Factorie
     factories: [],
     openCreateWorkOrder: () => {},
   };
-  render(
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const panels = (period: FactoriesFactoryHealthPeriod) => (
     <MemoryRouter>
       <FactoriesLayoutContext.Provider value={workspace}>
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-          <HealthPanels current={current} previous={previous} query={filters} />
+        <QueryClientProvider client={queryClient}>
+          <HealthPanels current={period} previous={previous} query={filters} />
         </QueryClientProvider>
       </FactoriesLayoutContext.Provider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  const { rerender } = render(panels(current));
+  return (period: FactoriesFactoryHealthPeriod) => rerender(panels(period));
 }
 
 it("keeps the direction of small changes in counts and percentage points", () => {
@@ -169,6 +172,32 @@ it("opens the failed runs and task links for one automation day with the active 
     });
     await user.keyboard("{Escape}");
     await waitFor(() => expect(document.activeElement === day).toBe(true));
+  } finally {
+    client.setConfig(original);
+  }
+});
+
+it("returns focus to the reliability table if a refresh removes the selected day", async () => {
+  const user = userEvent.setup();
+  const original = client.getConfig();
+  client.setConfig({ baseUrl: "http://localhost", fetch: async () => Response.json({ failures: [] }) });
+  try {
+    const scan = { id: "scan", name: "Scan", finishedRuns: 2, dailyFinished: [2] };
+    const refresh = renderHealth({
+      totals: { finishedRuns: 2, failedRuns: 1 },
+      days: [{ date: today }],
+      automations: [{ ...scan, failedRuns: 1, dailyFailed: [1] }],
+    });
+    await user.click(within(screen.getByRole("row", { name: /Scan/ })).getByRole("button"));
+    await screen.findByRole("dialog");
+    refresh({
+      totals: { finishedRuns: 1 },
+      days: [{ date: today }],
+      automations: [{ ...scan, finishedRuns: 1, dailyFinished: [1] }],
+    });
+    await user.keyboard("{Escape}");
+    const heading = await screen.findByRole("heading", { name: "Automation reliability" });
+    await waitFor(() => expect(document.activeElement === heading).toBe(true));
   } finally {
     client.setConfig(original);
   }

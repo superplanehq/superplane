@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRef, type RefObject } from "react";
 import {
   factoriesDescribeFactoryHealth,
   factoriesDescribeFactoryMetricVelocity,
@@ -65,6 +66,7 @@ function metricsFilter(
 }
 
 function useWorkspaceMetrics() {
+  const reportRef = useRef<HTMLDivElement>(null);
   const { organizationId, factoryId } = useFactoriesLayout();
   const labelsEnabled = useTaskLabelsEnabled(organizationId);
   const { params, update } = useMetricsParams();
@@ -112,7 +114,7 @@ function useWorkspaceMetrics() {
     metricsFilter("owner", "People", ownerIds, result.data?.owners),
   ];
   const navigation = { view, views: liveViews, asOf, maxDays, filters, update, report: { start: from, end: to } };
-  return { navigation, labelsEnabled, result, query };
+  return { navigation, labelsEnabled, result, query, reportRef };
 }
 
 function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
@@ -139,15 +141,23 @@ function MetricsPanels({
   report,
   labelsEnabled,
   query,
+  reportRef,
 }: {
   report: MetricsReport;
   labelsEnabled: boolean;
   query: ReturnType<typeof useWorkspaceMetrics>["query"];
+  reportRef: RefObject<HTMLElement | null>;
 }) {
   if (!report.current) return null;
   if (report.view === "health") {
     return (
-      <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} query={query} />
+      <HealthPanels
+        key={JSON.stringify(query)}
+        current={report.current}
+        previous={report.previous}
+        query={query}
+        reportRef={reportRef}
+      />
     );
   }
 
@@ -171,7 +181,7 @@ function MetricsPanels({
   );
 }
 
-function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
+function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
   if (!report?.current || (result.isError && !waitingForRepositorySync(report))) {
     return (
@@ -193,13 +203,18 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
   return (
     <>
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
-      {active ? <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} /> : <EmptyMetrics />}
+      {active ? (
+        <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} reportRef={reportRef} />
+      ) : (
+        <EmptyMetrics />
+      )}
     </>
   );
 }
 
 export function LiveMetrics() {
   const metrics = useWorkspaceMetrics();
+  const isHealth = metrics.navigation.view.id === "health";
   const loading = metrics.result.isPending || metrics.result.isPlaceholderData;
   return (
     <MetricsLayout navigation={metrics.navigation}>
@@ -209,7 +224,14 @@ export function LiveMetrics() {
         </div>
       )}
       {/* Keep chart selections but hide stale totals while filters change. */}
-      <div className="space-y-4" hidden={loading}>
+      <div
+        ref={isHealth ? metrics.reportRef : undefined}
+        tabIndex={isHealth ? -1 : undefined}
+        role={isHealth ? "region" : undefined}
+        aria-label={isHealth ? "Health" : undefined}
+        className="space-y-4"
+        hidden={loading}
+      >
         {!metrics.result.isPending && <MetricsResult {...metrics} />}
       </div>
     </MetricsLayout>
