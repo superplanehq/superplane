@@ -15,7 +15,8 @@ import (
 
 func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, req *pb.DescribeFactoryMetricVelocityRequest) (*pb.DescribeFactoryMetricVelocityResponse, error) {
 	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactoryMetricVelocityData, error) {
-		data, err := s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, s.labelsEnabled)
+		trendFrom := s.from.AddDate(0, 0, 1-mergeTrendDays)
+		data, err := s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, trendFrom, s.labelsEnabled)
 		if err != nil {
 			return nil, err
 		}

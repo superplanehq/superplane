@@ -55,7 +55,7 @@ describe("Workspace Metrics", () => {
         }}
       />,
     );
-    expect(await screen.findByRole("region", { name: "PRs merged" })).toHaveTextContent(/GitHub only\s*3/);
+    expect(await screen.findByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub only · Merged\s*3/);
     expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
     await user.hover(screen.getByRole("button", { name: "2 repos" }));
@@ -99,7 +99,7 @@ describe("Workspace Metrics", () => {
         }
         expect(reads).toBe(expectedReads);
         if (syncFinishes)
-          expect(screen.getByRole("region", { name: "PRs merged" })).toHaveTextContent(/GitHub only\s*3/);
+          expect(screen.getByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub only · Merged\s*3/);
       } finally {
         client.interceptors.response.eject(report);
         vi.useRealTimers();
