@@ -188,8 +188,12 @@ function codexExecArgs(
   if (sessionID) {
     args.push("resume", sessionID);
   }
-  args.push("--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox");
-  args.push(...workspaceMCPConfigOverrides(env));
+  args.push("--json", "--skip-git-repo-check");
+  if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
+    args.push("-c", 'sandbox_mode="read-only"', "-c", "features.shell_tool=false");
+  } else {
+    args.push("--dangerously-bypass-approvals-and-sandbox", ...workspaceMCPConfigOverrides(env));
+  }
   if (planningEnabled(env)) {
     args.push(
       "-c",

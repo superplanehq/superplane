@@ -39,6 +39,20 @@ test("tools/list shows only the tools that the backend allows", async () => {
   );
 });
 
+test("a managed review prompt can only call granted review tools", async () => {
+  const client = fakeClient(["start_review_collection", "get_review_status", "suggest_task_owner"]);
+  client.env = { SUPERPLANE_REVIEW_PROMPT: "1" };
+  const transport = recorder();
+  const handle = createHandler({ client });
+  await handle({ id: 1, method: "tools/list" }, transport);
+  assert.deepEqual(
+    transport.replies[0].result.tools.map((tool) => tool.name),
+    ["start_review_collection", "get_review_status"],
+  );
+  await handle({ id: 2, method: "tools/call", params: { name: "suggest_task_owner" } }, transport);
+  assert.equal(transport.replies[1].error.code, -32601);
+});
+
 test("task label inputs follow current read and write grants across discovery refreshes", async () => {
   const allowed = ["list_tasks", "create_task"];
   const transport = recorder();

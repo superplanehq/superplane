@@ -26,6 +26,11 @@ Edit the rules at the top of each Prompt step. Keep the tool instructions
 at the end. If you manage the workspace in Git, edit the two `prompt`
 fields in the [shared automation](../../../../.superplane/automations/review-pull-request.yaml).
 
+When the reviewer publishes a review check, its Prompt steps can use
+only the review MCP tools. The runner keeps the GitHub App token out
+of the Prompt agent environment. Use `{{ inputs.name }}` to include a
+declared input. Other double braces in review rules remain literal.
+
 Each Prompt step sends its rules to a separate RoboRev pass.
 Verification skips the RoboRev call when there is nothing to check.
 Both passes run RoboRev without GitHub credentials. Claude receives only the supplied diff and evidence.

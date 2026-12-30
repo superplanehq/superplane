@@ -7,16 +7,29 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-import { createClient } from "../superplane_mcp/client.js";
-import { authorize } from "../superplane_mcp/modules/review.js";
-
-export async function serve(dir, client = createClient()) {
+export async function serve(dir, client, env = process.env) {
+  // Standalone canvas prompts have neither task grants nor the MCP bundle.
+  if (!client && !env.SUPERPLANE_RUNNER_TOKEN && !env.SUPERPLANE_RUNNER_TOKEN_FILE) return;
+  const { authorize } = await import("../superplane_mcp/modules/review.js");
+  if (!client) {
+    const { createClient } = await import("../superplane_mcp/client.js");
+    client = createClient(env);
+  }
+  // The job reads GitHub through the host. The Prompt child and its MCP
+  // server do not need the GitHub App token. Bash runs in its own process.
+  const jobEnv = { ...env };
+  if (env.REVIEW_RUN_ID) {
+    env.SUPERPLANE_REVIEW_PROMPT = "1";
+    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) {
+      delete env[key];
+    }
+  }
   // A runner task directory can exceed the Unix socket path limit.
   const endpoint = path.join(dir, "review.sock");
   const folder = fs.mkdtempSync("/tmp/sp-review-");
   const socket = path.join(folder, "review.sock");
   const status = path.join(dir, "review-status.json");
-  let active;
+  let active, previous;
   function report(job) {
     fs.writeFileSync(status + ".tmp", JSON.stringify(job), { mode: 0o600 });
     fs.renameSync(status + ".tmp", status);
@@ -74,26 +87,34 @@ export async function serve(dir, client = createClient()) {
     // so the next stage can start as soon as it sees the completed status.
     if (active && last?.operation_id === active.job.operation_id && last.state !== "running") stop();
     if (active) {
-      if (active.job.stage !== stage) response.writeHead(409).end();
+      if (active.job.stage !== stage || previous.instructions !== instructions) response.writeHead(409).end();
       else response.end(JSON.stringify(active.job));
       return;
     }
-    if (last?.stage === stage && last.state === "completed") {
+    // Only reuse a completed operation when the same prompt requested it.
+    if (
+      last?.stage === stage &&
+      last.state === "completed" &&
+      previous?.id === last.operation_id &&
+      previous.instructions === instructions
+    ) {
       response.end(JSON.stringify(last));
       return;
     }
     const job = { stage, operation_id: randomUUID(), state: "running" };
     report(job);
     const work = fs.mkdtempSync(path.join(dir, "review-job-"));
-    const env = { ...process.env, SUPERPLANE_REVIEW_JOB_DIR: work };
+    const childEnv = { ...jobEnv, SUPERPLANE_REVIEW_JOB_DIR: work };
     if (instructions) {
-      env[stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS"] = instructions;
+      childEnv[stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS"] =
+        instructions;
     }
     const child = spawn(process.execPath, [path.join(dir, "review/job.mjs"), stage, job.operation_id], {
-      env,
+      env: childEnv,
       detached: true,
       stdio: "ignore",
     });
+    previous = { id: job.operation_id, instructions };
     active = { job, child, work };
     child.once("error", stop);
     child.once("close", () => {

@@ -938,6 +938,11 @@ function buildOpenCodeConfig({
       },
     };
   }
+  if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
+    // Only RoboRev reads the checkout. Do not load instructions from the PR.
+    config.permission = { "*": "deny", [`${GLOBAL_MCP_SERVER}_*`]: "allow" };
+    return config;
+  }
   const references = workspaceRepositoryReferences(taskDir, env);
   if (Object.keys(references).length > 0) config.references = references;
   applyWorkspaceMCPDenylist(config, workspaceMCPServers(env));

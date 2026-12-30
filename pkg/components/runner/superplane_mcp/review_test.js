@@ -42,9 +42,12 @@ test("a long MCP scan returns immediately and duplicate starts share the same jo
   const saved = { stage: "collect", state: "completed", operation_id: "previous", candidates: 2 };
   const file = path.join(dir, "review-status.json");
   fs.writeFileSync(file, JSON.stringify(saved));
-  assert.deepEqual(await collect(), saved);
-  fs.rmSync(file);
   const job = await collect();
+  assert.notEqual(job.operation_id, saved.operation_id);
+  await assert.rejects(
+    findTool(grants.collect).handler({ instructions: "Different rules" }, client),
+    /running/,
+  );
   assert.equal(job.state, "running");
   assert.ok(job.operation_id);
   assert.deepEqual(await collect(), job);
@@ -75,6 +78,7 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
     import fs from "node:fs";
     const [, , stage, operation_id] = process.argv;
     const key = stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS";
+    if (process.env.GH_TOKEN !== "mock" || process.env.GITHUB_TOKEN !== "mock") process.exit(1);
     fs.writeFileSync(new URL("../" + stage, import.meta.url), process.env[key]);
     fs.writeFileSync(new URL("../review-status.json", import.meta.url), JSON.stringify({ stage, operation_id, state: "completed" }));
     // Keep the process alive after publishing its terminal status.
@@ -83,17 +87,25 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
   );
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hostClient = { request: async () => ({ tools: [] }) };
-  const host = await serve(dir, hostClient);
+  const env = { ...process.env, REVIEW_RUN_ID: "test", GH_TOKEN: "mock", GITHUB_TOKEN: "mock" };
+  const host = await serve(dir, hostClient, env);
+  assert.equal(env.SUPERPLANE_REVIEW_PROMPT, "1");
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.equal(env.GH_TOKEN, undefined);
   try {
     await assert.rejects(call("collect", {}), /Enable code review/);
     hostClient.request = client.request;
+    const prior = { stage: "collect", operation_id: "bash", state: "completed" };
+    fs.writeFileSync(path.join(dir, "review-status.json"), JSON.stringify(prior));
     for (const stage of ["collect", "verify"]) {
       const instructions = stage + " $HOME, {{ braces }}, 'quotes'\nDo not suggest new features.";
       await assert.rejects(call(stage, { instructions: 42 }), /instructions/);
       const job = await call(stage, { instructions });
+      assert.notEqual(job.operation_id, prior.operation_id);
       const result = await call("status", { wait: true });
       assert.equal(result.state, "completed");
       assert.equal(result.operation_id, job.operation_id);
+      assert.equal((await call(stage, { instructions })).operation_id, job.operation_id);
       assert.equal(fs.readFileSync(path.join(dir, stage), "utf8"), instructions);
     }
   } finally {
@@ -101,4 +113,14 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
     host.close();
     await closed;
   }
+});
+
+test("a canvas Prompt without runner tools does not load the MCP bundle", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-review-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "host.mjs");
+  fs.copyFileSync(path.join(__dirname, "../review/host.mjs"), file);
+  const { serve } = await import(file);
+  await serve(dir, undefined, {});
+  assert.equal(fs.existsSync(path.join(dir, "review.sock")), false);
 });
