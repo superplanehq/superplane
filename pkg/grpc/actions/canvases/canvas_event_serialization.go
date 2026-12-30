@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/integrations/aws/sns"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -24,7 +25,7 @@ func SerializeCanvasEvents(events []models.CanvasEvent) ([]*pb.CanvasEvent, erro
 }
 
 func SerializeCanvasEvent(event models.CanvasEvent) (*pb.CanvasEvent, error) {
-	data, ok := event.Data.Data().(map[string]any)
+	data, ok := sns.SanitizeTopicMessageEvent(event.Data.Data()).(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("event data is not a map[string]any")
 	}
