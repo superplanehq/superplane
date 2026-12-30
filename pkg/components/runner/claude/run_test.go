@@ -15,6 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReviewPromptRestrictsClaudeTools(t *testing.T) {
+	env := map[string]string{"SUPERPLANE_REVIEW_PROMPT": "1", "SUPERPLANE_RUNNER_TOKEN": "mock"}
+	tools := allowedClaudeToolsFromScript(t, env)
+	assert.Equal(t, "mcp__superplane_global", tools)
+	assert.Equal(t, "default", claudePermissionModeFromScript(t, env))
+}
+
 func TestClaudePassesExplicitEffortToTheCLI(t *testing.T) {
 	for _, level := range []string{"low", "MEDIUM", "high", "xhigh", "max"} {
 		t.Run(level, func(t *testing.T) {

@@ -237,6 +237,10 @@ func editCustomStageRunner(node *models.Node, baseID string, settings *customAut
 	settings.Agent.applyLLMProvider(node.Configuration)
 	addCustomStageStepSecrets(node.Configuration, settings.Steps)
 	setCustomAutomationSteps(node.Configuration, settings.Steps)
+	// Only YAML supplies resolved inputs. The legacy form cannot edit the reviewer.
+	if settings.reviewInputs != nil {
+		setCustomAutomationReviewer(node.Configuration, settings)
+	}
 	node.Configuration["executionTimeoutSeconds"] = settings.ExecutionTimeoutSeconds
 	node.Configuration["machineType"] = settings.fleetID()
 	if settings.model() != "" {

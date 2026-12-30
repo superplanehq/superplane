@@ -28,7 +28,7 @@ export async function collect(revision, policy) {
     if (f.kind === "improvement") continue;
     if (f.kind !== "defect") throw new Error("RoboRev returned an invalid finding kind.");
     if (!Object.hasOwn(priority, f.severity)) throw new Error("RoboRev returned an invalid defect severity.");
-    if (f.nit || f.unlikely || (f.severity === "low" && minimumSeverity() !== "low")) continue;
+    if (f.nit || f.unlikely || priority[f.severity] > priority[minimumSeverity()]) continue;
     if (
       typeof f.file !== "string" ||
       !f.file ||
@@ -246,15 +246,20 @@ export async function decide({ revision, candidates }, policy) {
   return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
 }
 
-export function publish(revision, plan) {
+export function publish(revision, plan, remember) {
   const latest = threads();
   if (!current(revision)) throw new Error("Review revision changed.");
   const fresh = plan.publish.filter((f) => !latest.some((t) => matches(t, f)));
+  // GitHub can accept the comments and then fail the confirmation read.
+  // Keep the original batch for this plan even when a retry has nothing to send.
+  const attempted = new Set(plan.attempted ?? []);
+  for (const finding of fresh) attempted.add(finding.id);
+  if (fresh.length) remember([...attempted]);
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
   for (const item of plan.updates) updateThread(revision, item, false, plan.active[item.id]);
   for (const item of plan.fixed) updateThread(revision, item, true);
   for (const f of unplaced)
-    console.log(
+    console.error(
       "Cannot place finding",
       f.priority,
       JSON.stringify(f.file),
@@ -292,7 +297,7 @@ export function publish(revision, plan) {
         continue;
       }
     }
-    if (fresh.some((f) => f.id === item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {
+    if (attempted.has(item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {
       totals.newFindings = true;
     }
     counted.add(item.id);

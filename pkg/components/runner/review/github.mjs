@@ -2,12 +2,24 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
+import fs from "node:fs";
 
 const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
 const { redactSensitiveText } = createRequire(path.join(dir, "review.js"))("./activity_stream.js");
+
+// SDK callers can change directories. Standalone scripts can supply their
+// own checkout without the runner's launch directory or MCP bundle.
+function primaryCheckout() {
+  const cwd = path.join(dir, "task_cwd");
+  const root = fs.existsSync(cwd) && fs.readFileSync(cwd, "utf8").trim();
+  const checkout = path.join(root || dir, "repo");
+  return fs.existsSync(checkout) ? fs.realpathSync(checkout) : path.resolve("repo");
+}
+
+export const checkoutPath = primaryCheckout();
 const pull = "repos/" + repo + "/pulls/" + number;
 const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] };
-const git = (...args) => execFileSync("git", ["-C", "repo", ...args], options).replace(/\n$/, "");
+const git = (...args) => execFileSync("git", ["-C", checkoutPath, ...args], options).replace(/\n$/, "");
 
 function api(endpoint, body) {
   const args = body ? ["-X", "POST", endpoint, "--input", "-"] : [endpoint];
@@ -245,7 +257,7 @@ export function evidence(prior, head) {
         }
       }
     } catch {
-      console.log("Previous changes unavailable. Keep unverified threads open.");
+      console.error("Previous changes unavailable. Keep unverified threads open.");
     }
   }
   return refs;
@@ -419,7 +431,7 @@ function comment(f, head) {
     path: f.file,
     line: f.line,
     side: "RIGHT",
-    body: [marker, badge + " **" + safe(f.title) + "**", safe(f.problem)].join("\n\n"),
+    body: [marker, badge + "&nbsp; **" + safe(f.title) + "**", safe(f.problem)].join("\n\n"),
   };
 }
 

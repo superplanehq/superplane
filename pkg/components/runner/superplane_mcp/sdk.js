@@ -57,6 +57,12 @@ class SuperPlane {
       suggestOwner: (input) => call("suggest_task_owner", input),
       assignOwner: (input) => call("assign_task_owner", input),
     };
+    const review = require("./modules/review");
+    this.review = {
+      collect: () => review.run("collect", createClient()),
+      verify: () => review.run("verify", createClient()),
+      status: () => review.run("status", createClient()),
+    };
     this.checks = {
       list: (input) => call("list_checks", input),
       add: (input) => call("add_checks", input),
