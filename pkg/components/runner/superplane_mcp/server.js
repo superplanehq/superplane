@@ -27,7 +27,9 @@ function definitionForRun({ definition, inputGrants }, names) {
 
 function createHandler({
   client = createClient(),
-  tools = registry.allTools(),
+  tools = client.env?.SUPERPLANE_REVIEW_PROMPT
+    ? require("./modules/review").managedTools(client.env.SUPERPLANE_REVIEW_STAGE)
+    : registry.allTools(),
   prepare = (names) => registry.prepare(names, client),
   toolCallTimeoutMs = TOOL_CALL_TIMEOUT_MS,
 } = {}) {

@@ -140,5 +140,6 @@ const REMOVE_CHECKS = {
 };
 
 module.exports = {
+  removeChecks,
   tools: [LIST_CHECKS, ADD_CHECKS, REMOVE_CHECKS],
 };
