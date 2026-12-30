@@ -8,6 +8,7 @@ import { VelocityBreakdown } from "./VelocityBreakdown";
 import { VelocityDelivery } from "./VelocityDelivery";
 import {
   completionSummary,
+  hasPullRequestHistory,
   velocityPeriod,
   velocityTotals,
   type TaskOutcomes,
@@ -102,8 +103,7 @@ export function VelocityPanels({
 }) {
   const report = velocityPeriod(current);
   const showCards = current.hasTaskActivity || report.runsOnly;
-  const showDelivery =
-    current.hasTaskActivity || Boolean(current.repositories?.length || current.repositoryMergesIncomplete);
+  const showDelivery = current.hasTaskActivity || hasPullRequestHistory(current);
   const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   const cards = velocityCards(
     report,

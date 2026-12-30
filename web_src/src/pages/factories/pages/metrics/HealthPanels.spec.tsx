@@ -7,11 +7,12 @@ import type { FactoriesFactoryHealthPeriod } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesLayoutContext } from "../../layout/factoriesLayoutContext";
 import { HealthPanels } from "./HealthPanels";
+import { offsetDay } from "./metricsReport";
 
 const today = new Date().toISOString().slice(0, 10);
 const query = { from: today, to: today, labels: ["Bug"], automationIds: ["scan"], ownerIds: ["alex"] };
 
-function renderHealth(current: FactoriesFactoryHealthPeriod, previous?: FactoriesFactoryHealthPeriod) {
+function renderHealth(current: FactoriesFactoryHealthPeriod, previous?: FactoriesFactoryHealthPeriod, filters = query) {
   const workspace = {
     organizationId: "org",
     factoryId: "id",
@@ -25,7 +26,7 @@ function renderHealth(current: FactoriesFactoryHealthPeriod, previous?: Factorie
     <MemoryRouter>
       <FactoriesLayoutContext.Provider value={workspace}>
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-          <HealthPanels current={current} previous={previous} query={query} />
+          <HealthPanels current={current} previous={previous} query={filters} />
         </QueryClientProvider>
       </FactoriesLayoutContext.Provider>
     </MemoryRouter>,
@@ -43,11 +44,14 @@ it("keeps the direction of small changes in counts and percentage points", () =>
 it("keeps Health aggregates without offering run details to task-only readers", () => {
   renderHealth({
     totals: { finishedRuns: 4, failedRuns: 1 },
-    automations: [{ id: "scan", name: "Scan", finishedRuns: 4, failedRuns: 1 }],
+    days: [{ date: today }],
+    automations: [{ id: "scan", name: "Scan", finishedRuns: 4, failedRuns: 1, dailyFinished: [4], dailyFailed: [1] }],
     runDetailsHidden: true,
   });
   expect(screen.getByRole("article", { name: "Run success rate" })).toHaveTextContent("75%");
-  expect(screen.getByRole("row", { name: /Scan/ })).toBeVisible();
+  const row = screen.getByRole("row", { name: /Scan/ });
+  expect(row).toBeVisible();
+  expect(within(row).queryByRole("button")).toBeNull();
   expect(screen.queryByRole("heading", { name: "Recurring failures" })).toBeNull();
   expect(screen.queryByRole("button", { name: "View all failed runs" })).toBeNull();
 });
@@ -110,6 +114,59 @@ it("links each recurring failure to its available tasks and the matching success
   expect(tasks.getByText("Fix tests")).toBeVisible();
   expect(tasks.getByText(/SP-13.*Rejected/)).toBeVisible();
   expect(tasks.getByText("2 failures")).toBeVisible();
+});
+
+it("opens the failed runs and task links for one automation day with the active task filters", async () => {
+  const user = userEvent.setup();
+  const yesterday = offsetDay(today, -1);
+  const original = client.getConfig();
+  const requests: URL[] = [];
+  client.setConfig({
+    baseUrl: "http://localhost",
+    fetch: async (input) => {
+      requests.push(new URL(new Request(input).url));
+      return Response.json({
+        failures: [{ id: "run-1", automationId: "scan", automationName: "Scan", taskKey: "SP-12", reason: "Timeout" }],
+      });
+    },
+  });
+  try {
+    renderHealth(
+      {
+        totals: { finishedRuns: 4, failedRuns: 1 },
+        days: [{ date: yesterday }, { date: today }],
+        automations: [
+          { id: "scan", name: "Scan", finishedRuns: 4, failedRuns: 1, dailyFinished: [3, 1], dailyFailed: [1, 0] },
+        ],
+        tasks: [{ key: "SP-12", title: "Fix timeout", finishedRuns: 3, failedRuns: 1 }],
+      },
+      undefined,
+      { ...query, from: yesterday, automationIds: ["scan", "build"] },
+    );
+    const row = within(screen.getByRole("row", { name: /Scan/ }));
+    expect(requests).toHaveLength(0);
+    await user.click(row.getByRole("button"));
+    const dialog = within(await screen.findByRole("dialog", { name: "Failed runs" }));
+    expect(await dialog.findByRole("link", { name: /Fix timeout/ })).toHaveAttribute(
+      "href",
+      "/org/workspaces/sp-abcd/task/12",
+    );
+    expect(dialog.getByRole("link", { name: /Run run-1/ })).toHaveAttribute(
+      "href",
+      "/org/workspaces/sp-abcd/automations/scan?run=run-1",
+    );
+    expect(dialog.getByText("Timeout")).toBeVisible();
+    const params = requests[0].searchParams;
+    expect(params.getAll("automationIds")).toEqual(["scan"]);
+    expect(Object.fromEntries(params)).toMatchObject({
+      from: yesterday,
+      to: yesterday,
+      labels: "Bug",
+      ownerIds: "alex",
+    });
+  } finally {
+    client.setConfig(original);
+  }
 });
 
 it("requests filtered failures on demand and keeps the first page when the next page needs a retry", async () => {

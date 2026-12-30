@@ -247,6 +247,44 @@ func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	require.Empty(t, report.Current.Labels)
 }
 
+func TestFactoryMetricVelocityMergeTrend(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	from := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	origin := models.OriginFromImportedIntakeItem("https://github.com/acme/app/pull/1", "Review")
+	task, err := workspace.CreateWorkOrderWithOrigin(db, "Review", "", &r.User, nil, nil, origin)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(task).UpdateColumn("created_at", from.AddDate(0, 0, -8)).Error)
+	merge := func(url string, at time.Time, duration time.Duration) {
+		t.Helper()
+		pr, err := task.CreatePullRequest(db, models.FactoryPullRequestParams{
+			URL: url, State: models.FactoryPullRequestStateMerged, MergedAt: &at,
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Model(pr).UpdateColumn("created_at", at.Add(-duration)).Error)
+	}
+	// A merge six days earlier contributes to the first day only, even for a two-day report.
+	merge("https://github.com/acme/app/pull/2", from.AddDate(0, 0, -6), 15*time.Minute)
+	merge("https://github.com/acme/app/pull/3", from, 45*time.Minute)
+	merge(origin.URL, from, 0)
+
+	report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), &pb.DescribeFactoryMetricVelocityRequest{
+		FactoryId: workspace.ID.String(), From: from.Format(time.DateOnly), To: from.AddDate(0, 0, 1).Format(time.DateOnly),
+	})
+	require.NoError(t, err)
+	days := report.Current.Days
+	require.Len(t, days, 2)
+	require.Equal(t, new(30.0), days[0].CreatedMedianMergeMinutes)
+	require.Equal(t, new(0.0), days[0].ImportedMedianMergeMinutes)
+	require.Equal(t, new(15.0), days[0].CombinedMedianMergeMinutes)
+	require.Equal(t, new(22.5), days[1].CombinedMedianMergeMinutes)
+	require.Zero(t, report.Current.Workspace.Linked)
+}
+
 func TestFactoryMetricVelocityRepositoryAccess(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
