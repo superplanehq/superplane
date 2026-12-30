@@ -56,6 +56,14 @@ async function execute(stage, policy, cleanup) {
 }
 
 export async function runStage(stage, { policy, cleanup, operation_id = randomUUID() } = {}) {
+  // A failed or interrupted pass can leave a plan from an earlier pass.
+  // Preserve its status on rejection. Only publication itself can retry.
+  if (stage === "publish") {
+    const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));
+    if (last?.stage !== "publish" && !(last?.stage === "verify" && last.state === "completed")) {
+      throw new Error("Review must verify findings before publication.");
+    }
+  }
   const operation = { stage, operation_id };
   save(status, { ...operation, state: "running" });
   try {

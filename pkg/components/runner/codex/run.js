@@ -190,7 +190,7 @@ function codexExecArgs(
   }
   args.push("--json", "--skip-git-repo-check");
   if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
-    args.push("-c", 'sandbox_mode="read-only"', "-c", "features.shell_tool=false");
+    args.push("-c", 'sandbox_mode="read-only"', "-c", "features.shell_tool=false", "-c", 'web_search="disabled"');
   } else {
     args.push("--dangerously-bypass-approvals-and-sandbox", ...workspaceMCPConfigOverrides(env));
   }

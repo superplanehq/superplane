@@ -748,6 +748,11 @@ onCleanup = async () => {
 assert.equal((await command(["task", "review", "publish"])).codeReview.newFindings, false);
 assert.equal(onCleanup, undefined);
 
+// A failed second verification must invalidate the earlier plan, even on retry.
+await assert.rejects(superplane.review.verify(), /collect/);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+
 // Do not publish a previous plan after a failed recollection.
 mode = "timeout";
 await assert.rejects(superplane.review.collect(), /timed out/);
