@@ -396,13 +396,6 @@ Alerts include the name, threshold, and period. The output omits runbook URLs.
       ],
       "settings": {
         "http": {
-          "failIfHeaderMatchesRegexp": [
-            {
-              "allowMissing": true,
-              "header": "X-Canary",
-              "regexp": "failed"
-            }
-          ],
           "failIfNotSSL": true,
           "ipVersion": "V4",
           "method": "GET",
@@ -653,7 +646,7 @@ The Delete HTTP Synthetic Check component deletes an existing Grafana synthetic 
 
 ### Output
 
-Returns a compact confirmation payload for the deleted check.
+Returns a confirmation for the deleted check. The target includes only the URL scheme and host, with the port if present.
 
 ### Example Output
 
@@ -663,7 +656,7 @@ Returns a compact confirmation payload for the deleted check.
     "deleted": true,
     "job": "API health check",
     "syntheticCheck": "101",
-    "target": "https://api.example.com/health"
+    "target": "https://api.example.com"
   },
   "timestamp": "2026-04-15T10:35:30Z",
   "type": "grafana.syntheticCheck.deleted"

@@ -20,6 +20,10 @@ const syntheticCheckHTTPWithCredentials = `{
 	"compression": "gzip",
 	"noFollowRedirects": true,
 	"validStatusCodes": [200],
+	"failIfBodyMatchesRegexp": ["dummy-body-match"],
+	"failIfBodyNotMatchesRegexp": ["dummy-body-not-match"],
+	"failIfHeaderMatchesRegexp": [{"header": "Location", "regexp": "dummy-header-match"}],
+	"failIfHeaderNotMatchesRegexp": [{"header": "Location", "regexp": "dummy-header-not-match"}],
 	"headers": ["Authorization:dummy-header"],
 	"body": "  {\"secret\": \"dummy-body\"}\n",
 	"bearerToken": "dummy-bearer-token",
@@ -72,6 +76,12 @@ func assertSafeSyntheticCheckEvent(t *testing.T, event any, checkKey, wantTarget
 	require.Len(t, alerts, 1)
 	assert.Equal(t, check["alerts"], alerts)
 	settings := check["settings"].(map[string]any)["http"].(map[string]any)
+	for _, key := range []string{
+		"failIfBodyMatchesRegexp", "failIfBodyNotMatchesRegexp",
+		"failIfHeaderMatchesRegexp", "failIfHeaderNotMatchesRegexp",
+	} {
+		assert.NotContains(t, settings, key)
+	}
 	assert.Equal(t, "GET", settings["method"])
 	assert.Equal(t, "V6", settings["ipVersion"])
 	assert.Equal(t, "gzip", settings["compression"])

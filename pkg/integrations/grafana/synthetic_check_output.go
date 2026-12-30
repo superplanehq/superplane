@@ -32,18 +32,14 @@ type syntheticCheckSettingsOutput struct {
 }
 
 type syntheticCheckHTTPOutput struct {
-	Method                       string                      `json:"method"`
-	IPVersion                    string                      `json:"ipVersion,omitempty"`
-	TLSConfig                    *syntheticCheckTLSOutput    `json:"tlsConfig,omitempty"`
-	NoFollowRedirects            bool                        `json:"noFollowRedirects,omitempty"`
-	Compression                  string                      `json:"compression,omitempty"`
-	FailIfSSL                    bool                        `json:"failIfSSL,omitempty"`
-	FailIfNotSSL                 bool                        `json:"failIfNotSSL,omitempty"`
-	ValidStatusCodes             []int                       `json:"validStatusCodes,omitempty"`
-	FailIfBodyMatchesRegexp      []string                    `json:"failIfBodyMatchesRegexp,omitempty"`
-	FailIfBodyNotMatchesRegexp   []string                    `json:"failIfBodyNotMatchesRegexp,omitempty"`
-	FailIfHeaderMatchesRegexp    []SyntheticCheckHeaderMatch `json:"failIfHeaderMatchesRegexp,omitempty"`
-	FailIfHeaderNotMatchesRegexp []SyntheticCheckHeaderMatch `json:"failIfHeaderNotMatchesRegexp,omitempty"`
+	Method            string                   `json:"method"`
+	IPVersion         string                   `json:"ipVersion,omitempty"`
+	TLSConfig         *syntheticCheckTLSOutput `json:"tlsConfig,omitempty"`
+	NoFollowRedirects bool                     `json:"noFollowRedirects,omitempty"`
+	Compression       string                   `json:"compression,omitempty"`
+	FailIfSSL         bool                     `json:"failIfSSL,omitempty"`
+	FailIfNotSSL      bool                     `json:"failIfNotSSL,omitempty"`
+	ValidStatusCodes  []int                    `json:"validStatusCodes,omitempty"`
 }
 
 type syntheticCheckTLSOutput struct {
@@ -93,17 +89,13 @@ func projectSyntheticCheckHTTP(settings *SyntheticCheckHTTPSettings) *syntheticC
 	}
 
 	output := &syntheticCheckHTTPOutput{
-		Method:                       settings.Method,
-		IPVersion:                    settings.IPVersion,
-		NoFollowRedirects:            settings.NoFollowRedirects,
-		Compression:                  settings.Compression,
-		FailIfSSL:                    settings.FailIfSSL,
-		FailIfNotSSL:                 settings.FailIfNotSSL,
-		ValidStatusCodes:             settings.ValidStatusCodes,
-		FailIfBodyMatchesRegexp:      settings.FailIfBodyMatchesRegexp,
-		FailIfBodyNotMatchesRegexp:   settings.FailIfBodyNotMatchesRegexp,
-		FailIfHeaderMatchesRegexp:    settings.FailIfHeaderMatchesRegexp,
-		FailIfHeaderNotMatchesRegexp: settings.FailIfHeaderNotMatchesRegexp,
+		Method:            settings.Method,
+		IPVersion:         settings.IPVersion,
+		NoFollowRedirects: settings.NoFollowRedirects,
+		Compression:       settings.Compression,
+		FailIfSSL:         settings.FailIfSSL,
+		FailIfNotSSL:      settings.FailIfNotSSL,
+		ValidStatusCodes:  settings.ValidStatusCodes,
 	}
 	if tls := settings.TLSConfig; tls != nil {
 		output.TLSConfig = &syntheticCheckTLSOutput{

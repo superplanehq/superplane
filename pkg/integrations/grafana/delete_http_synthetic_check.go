@@ -38,7 +38,7 @@ func (d *DeleteHTTPSyntheticCheck) Documentation() string {
 
 ## Output
 
-Returns a compact confirmation payload for the deleted check.`
+Returns a confirmation for the deleted check. The target includes only the URL scheme and host, with the port if present.`
 }
 
 func (d *DeleteHTTPSyntheticCheck) Icon() string {
@@ -110,7 +110,7 @@ func (d *DeleteHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 		[]any{DeleteHTTPSyntheticCheckOutput{
 			SyntheticCheck: spec.SyntheticCheck,
 			Job:            check.Job,
-			Target:         check.Target,
+			Target:         syntheticCheckTargetForOutput(check.Target),
 			Deleted:        true,
 		}},
 	)

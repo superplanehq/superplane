@@ -25,14 +25,7 @@
           "method": "GET",
           "ipVersion": "V4",
           "failIfNotSSL": true,
-          "validStatusCodes": [200],
-          "failIfHeaderMatchesRegexp": [
-            {
-              "header": "X-Canary",
-              "regexp": "failed",
-              "allowMissing": true
-            }
-          ]
+          "validStatusCodes": [200]
         }
       },
       "alerts": [
