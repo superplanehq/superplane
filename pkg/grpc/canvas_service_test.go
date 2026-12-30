@@ -32,6 +32,17 @@ func canvasServiceContext(orgID, userID string) context.Context {
 	return authentication.SetUserIdInMetadata(ctx, userID)
 }
 
+func TestCanvasServiceRejectsLegacyStagingGuard(t *testing.T) {
+	r := support.Setup(t)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	ctx := canvasServiceContext(r.Organization.ID.String(), r.User.String())
+	_, err := newTestCanvasService(r).PutCanvasStaging(ctx, &pb.PutCanvasStagingRequest{
+		CanvasId: canvas.ID.String(), ExpectedCanvasYaml: []byte("legacy snapshot"), ReplaceIfStale: true,
+	})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "Reload the canvas draft")
+}
+
 func testCanvasNodes() []models.CanvasNode {
 	return []models.CanvasNode{
 		{

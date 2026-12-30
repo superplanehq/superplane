@@ -6,26 +6,20 @@ import (
 	"maps"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
 )
 
-func SerializeCanvas(
-	canvas *models.Canvas,
-	liveVersion *models.CanvasVersion,
-	user *models.User,
-	status *pb.Canvas_Status,
-) (*pb.Canvas, error) {
-	return serializePreparedCanvas(nil, canvas, liveVersion, user, status)
-}
-
 func serializePreparedCanvas(
 	tx *gorm.DB,
+	reg *registry.Registry,
 	canvas *models.Canvas,
 	liveVersion *models.CanvasVersion,
 	user *models.User,
@@ -34,7 +28,7 @@ func serializePreparedCanvas(
 	prepared := liveVersion
 	if canvas != nil && liveVersion != nil {
 		clone := *liveVersion
-		clone.Nodes = prepareCanvasNodesForResponse(tx, canvas, liveVersion.Nodes)
+		clone.Nodes = prepareCanvasNodesForResponse(tx, reg, canvas, liveVersion)
 		prepared = &clone
 	}
 
@@ -75,6 +69,7 @@ func serializePreparedCanvas(
 
 func serializeCanvas(
 	ctx context.Context,
+	reg *registry.Registry,
 	canvas *models.Canvas,
 	liveVersion *models.CanvasVersion,
 	user *models.User,
@@ -83,22 +78,30 @@ func serializeCanvas(
 	ctx, done := telemetry.Span(ctx, "canvases.serialize")
 	defer done(&err)
 
-	return serializePreparedCanvas(database.DB(ctx), canvas, liveVersion, user, status)
+	return serializePreparedCanvas(database.DB(ctx), reg, canvas, liveVersion, user, status)
 }
 
-func prepareCanvasNodesForResponse(tx *gorm.DB, canvas *models.Canvas, nodes []models.Node) []models.Node {
+func prepareCanvasNodesForResponse(tx *gorm.DB, reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion) []models.Node {
+	nodes := version.Nodes
 	prepared := make([]models.Node, len(nodes))
 	copy(prepared, nodes)
 	for i := range prepared {
 		if prepared[i].Configuration != nil {
 			prepared[i].Configuration = maps.Clone(prepared[i].Configuration)
 		}
+		if prepared[i].Ref.Component != nil {
+			component := *prepared[i].Ref.Component
+			prepared[i].Ref.Component = &component
+		}
 	}
 	models.RewriteHostedProviderRunnerNodes(prepared)
-	if tx == nil || canvas == nil {
-		return prepared
+	if tx != nil && canvas != nil {
+		_ = models.AnnotateSuperPlaneRunnerNodes(tx, canvas.OrganizationID, canvas.FactoryID, prepared)
 	}
-	_ = models.AnnotateSuperPlaneRunnerNodes(tx, canvas.OrganizationID, canvas.FactoryID, prepared)
+	scope := canvasconfig.Scope{CanvasID: version.WorkflowID, VersionID: version.ID}
+	for i, node := range prepared {
+		prepared[i] = canvasconfig.ProtectNode(reg, scope, node)
+	}
 	return prepared
 }
 

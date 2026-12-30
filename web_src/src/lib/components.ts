@@ -118,10 +118,11 @@ export function filterVisibleConfiguration(
   configuration: Record<string, unknown>,
   fields: ConfigurationField[],
 ): Record<string, unknown> {
+  if (isSavedNodeValue(configuration)) return configuration;
   const filtered: Record<string, unknown> = {};
 
   for (const field of fields) {
-    if (!field.name || !isFieldVisible(field, configuration)) {
+    if (!field.name || (!isFieldVisible(field, configuration) && !isSavedNodeValue(configuration[field.name]))) {
       continue;
     }
 
@@ -141,6 +142,7 @@ export function filterVisibleConfiguration(
 }
 
 function filterFieldValueByVisibility(field: ConfigurationField, value: unknown): unknown {
+  if (isSavedNodeValue(value)) return value;
   const objectSchema = field.typeOptions?.object?.schema;
   if (field.type === "object" && objectSchema && isRecord(value)) {
     return filterVisibleConfiguration(value, objectSchema);
@@ -192,6 +194,7 @@ export function isFieldRequired(field: ConfigurationField, allValues: Record<str
  * Validates a single field value for form submission (includes type-specific validation)
  */
 export function validateFieldForSubmission(field: ConfigurationField, value: unknown): string[] {
+  if (isSavedNodeValue(value)) return [];
   const errors: string[] = [];
 
   // Add type-specific validation for form submission
@@ -292,3 +295,4 @@ function parseTimezoneDefault(defaultValue: string): string {
   }
   return defaultValue;
 }
+import { isSavedNodeValue } from "./saved-node-values";

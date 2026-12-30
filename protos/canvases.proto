@@ -418,9 +418,10 @@ message PutCanvasStagingRequest {
   // Replaces staged files only when they still use an older live version.
   // A current draft is left unchanged.
   bool replace_if_stale = 3;
-  // When set, rejects the update if canvas.yaml no longer matches this value.
-  // An empty value does not check content.
-  bytes expected_canvas_yaml = 4;
+  // Legacy guard. Requests that set it must reload the draft.
+  optional bytes expected_canvas_yaml = 4 [deprecated = true];
+  // The revision from the same staged canvas.yaml download as the edited spec.
+  optional string expected_canvas_revision = 5;
 }
 
 message PutCanvasStagingResponse {

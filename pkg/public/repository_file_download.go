@@ -3,7 +3,6 @@ package public
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -67,7 +66,13 @@ func (s *Server) handleRepositoryFileDownload(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	reader, err := s.findFileReader(ctx, db, r, user, canvas, path)
+	var reader io.ReadCloser
+	var revision string
+	if files.NormalizePath(path) == files.CanvasYAMLPath && strings.TrimSpace(r.URL.Query().Get("version_id")) == "" && strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("stage")), "true") {
+		reader, revision, err = files.NewAppFileReader(db, canvas, user.ID, s.registry).ReadCanvasDraft(ctx)
+	} else {
+		reader, err = s.findFileReader(ctx, db, r, user, canvas, path)
+	}
 	if err != nil {
 		if errors.Is(err, files.ErrFileNotFound) || errors.Is(err, files.ErrFileDeleted) {
 			http.Error(w, "File not found", http.StatusNotFound)
@@ -81,6 +86,10 @@ func (s *Server) handleRepositoryFileDownload(w http.ResponseWriter, r *http.Req
 	defer reader.Close()
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if revision != "" {
+		w.Header().Set("X-Canvas-Draft-Revision", revision)
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{
 		"filename": filepath.Base(path),
@@ -98,7 +107,7 @@ func (s *Server) findFileReader(ctx context.Context, db *gorm.DB, r *http.Reques
 
 	version := strings.TrimSpace(r.URL.Query().Get("version_id"))
 	stage := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("stage")), "true")
-	appFileReader := files.NewAppFileReader(db, canvas, user.ID)
+	appFileReader := files.NewAppFileReader(db, canvas, user.ID, s.registry)
 
 	switch {
 
@@ -124,16 +133,10 @@ func (s *Server) findFileReader(ctx context.Context, db *gorm.DB, r *http.Reques
 	// Otherwise, we read from the live version.
 	//
 	default:
-		version, err := models.FindCanvasVersionInTransaction(db, canvas.ID, *canvas.LiveVersionID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, files.ErrFileNotFound
-			}
-
-			return nil, fmt.Errorf("failed to find canvas version: %w", err)
+		if canvas.LiveVersionID == nil {
+			return nil, files.ErrFileNotFound
 		}
-
-		return appFileReader.ReadFromVersion(ctx, path, version.ID)
+		return appFileReader.ReadFromVersion(ctx, path, *canvas.LiveVersionID)
 	}
 }
 

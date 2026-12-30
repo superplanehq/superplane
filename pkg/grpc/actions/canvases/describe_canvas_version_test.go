@@ -21,7 +21,7 @@ func Test__DescribeCanvasVersion(t *testing.T) {
 
 	t.Run("invalid version id -> error", func(t *testing.T) {
 		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-		_, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, "invalid-id")
+		_, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, "invalid-id", r.Registry)
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, code)
@@ -29,7 +29,7 @@ func Test__DescribeCanvasVersion(t *testing.T) {
 
 	t.Run("version not found -> error", func(t *testing.T) {
 		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-		_, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, uuid.New().String())
+		_, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, uuid.New().String(), r.Registry)
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.NotFound, code)
@@ -40,7 +40,7 @@ func Test__DescribeCanvasVersion(t *testing.T) {
 		liveVersion, err := models.FindLiveCanvasVersion(canvas.ID)
 		require.NoError(t, err)
 
-		response, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, liveVersion.ID.String())
+		response, err := DescribeCanvasVersion(ctx, database.DB(t.Context()), canvas, liveVersion.ID.String(), r.Registry)
 		require.NoError(t, err)
 		assert.Equal(t, liveVersion.ID.String(), response.GetVersion().GetMetadata().GetId())
 		require.NotNil(t, response.GetVersion().GetSpec())

@@ -11,9 +11,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/database"
+	_ "github.com/superplanehq/superplane/pkg/integrations/grafana"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 )
 
 func downloadFile(
@@ -120,6 +124,48 @@ func Test__RepositoryFileDownload(t *testing.T) {
 		response := downloadFile(t, server, signer, r.Organization.ID, authenticated, canvas.ID.String(), "canvas.yaml")
 		assert.Equal(t, http.StatusOK, response.Code)
 		assert.Contains(t, response.Body.String(), "kind: Canvas")
+	})
+
+	t.Run("Operator can read a canvas without its saved password", func(t *testing.T) {
+		const password = "dummy-grafana-password"
+		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+			NodeID: "grafana", Name: "Synthetic check", Type: models.NodeTypeComponent,
+			Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "grafana.createHttpSyntheticCheck"}}),
+			Configuration: datatypes.NewJSONType(map[string]any{"request": map[string]any{
+				"basicAuth": map[string]any{"username": "visible-user", "password": password},
+			}}),
+		}}, nil)
+		credential := canvasReadCredentials(t, r, signer, canvas.ID)[0]
+		base := "/api/v1/canvases/" + canvas.ID.String()
+		event := support.EmitCanvasEventForNode(t, canvas.ID, "grafana", "default", nil)
+		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "grafana", event.ID, event.ID)
+		db := database.DB(t.Context())
+		version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+		require.NoError(t, err)
+		require.NoError(t, db.Model(execution).Updates(map[string]any{
+			"configuration": datatypes.NewJSONType(version.Nodes[0].Configuration), "result_message": "invalid password: " + password,
+		}).Error)
+		for _, suffix := range []string{"", "/versions/" + canvas.LiveVersionID.String(), "/file?path=canvas.yaml", "/file?path=canvas.yaml&stage=true", "/nodes/grafana/executions"} {
+			response := canvasReadGET(server, credential.token, base+suffix)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.NotContains(t, response.Body.String(), password)
+			assert.Contains(t, response.Body.String(), "visible-user")
+		}
+		history := canvasReadGET(server, credential.token, base+"/versions")
+		require.Equal(t, http.StatusOK, history.Code, history.Body.String())
+		assert.NotContains(t, history.Body.String(), password)
+
+		raw, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+		require.NoError(t, err)
+		_, err = models.UpsertStagedFile(db, canvas.ID, r.User, version.ID, canvas.OrganizationID, "canvas.yaml", raw)
+		require.NoError(t, err)
+		staged := downloadFile(t, server, signer, r.Organization.ID, authenticated, canvas.ID.String(), "canvas.yaml&stage=true")
+		require.Equal(t, http.StatusOK, staged.Code, staged.Body.String())
+		assert.NotEmpty(t, staged.Header().Get("X-Canvas-Draft-Revision"))
+		assert.NotContains(t, staged.Body.String(), password)
+		assert.Contains(t, staged.Body.String(), "visible-user")
+		_, err = yaml.CanvasFromYAML(staged.Body.Bytes())
+		require.NoError(t, err)
 	})
 }
 

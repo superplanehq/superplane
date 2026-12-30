@@ -25,6 +25,7 @@ func Test__UpdateCanvas(t *testing.T) {
 			canvas,
 			stringPointer("   "),
 			stringPointer("description"),
+			r.Registry,
 		)
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
@@ -42,6 +43,7 @@ func Test__UpdateCanvas(t *testing.T) {
 			canvas,
 			&newName,
 			&newDescription,
+			r.Registry,
 		)
 		require.NoError(t, err)
 		require.NotNil(t, response)
@@ -67,6 +69,7 @@ func Test__UpdateCanvas(t *testing.T) {
 			targetCanvas,
 			&existingCanvas.Name,
 			&targetCanvas.Description,
+			r.Registry,
 		)
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)

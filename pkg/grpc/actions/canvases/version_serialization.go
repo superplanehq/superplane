@@ -7,6 +7,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -45,12 +46,9 @@ func SerializeCanvasVersionMetadata(version *models.CanvasVersionMetadata, organ
 	return metadata
 }
 
-func SerializeCanvasVersion(version *models.CanvasVersion, organizationID string, ownersByID map[string]*models.User) *pb.CanvasVersion {
-	return serializeCanvasVersionWithReadiness(nil, nil, version, organizationID, ownersByID)
-}
-
 func serializeCanvasVersionWithReadiness(
 	tx *gorm.DB,
+	reg *registry.Registry,
 	canvas *models.Canvas,
 	version *models.CanvasVersion,
 	organizationID string,
@@ -79,10 +77,7 @@ func serializeCanvasVersionWithReadiness(
 		metadata.UpdatedAt = timestamppb.New(*version.UpdatedAt)
 	}
 
-	nodes := version.Nodes
-	if canvas != nil {
-		nodes = prepareCanvasNodesForResponse(tx, canvas, version.Nodes)
-	}
+	nodes := prepareCanvasNodesForResponse(tx, reg, canvas, version)
 
 	return &pb.CanvasVersion{
 		Metadata: metadata,
@@ -179,28 +174,6 @@ func serializeCanvasVersionMetadataList(ctx context.Context, versions []models.C
 	protoVersions := make([]*pb.CanvasVersion_Metadata, 0, len(versions))
 	for i := range versions {
 		protoVersions = append(protoVersions, SerializeCanvasVersionMetadata(&versions[i], organizationID, ownersByID))
-	}
-
-	if span := trace.SpanFromContext(ctx); span.IsRecording() {
-		span.SetAttributes(attribute.Int("canvases.version_count", len(versions)))
-	}
-
-	return protoVersions
-}
-
-func serializeCanvasVersions(ctx context.Context, versions []models.CanvasVersion, organizationID string) []*pb.CanvasVersion {
-	var err error
-	ctx, done := telemetry.Span(ctx, "canvases.serialize_versions")
-	defer done(&err)
-
-	ownersByID, ownersErr := ownersByIDForCanvasVersions(ctx, organizationID, versions)
-	if ownersErr != nil {
-		ownersByID = nil
-	}
-
-	protoVersions := make([]*pb.CanvasVersion, 0, len(versions))
-	for i := range versions {
-		protoVersions = append(protoVersions, SerializeCanvasVersion(&versions[i], organizationID, ownersByID))
 	}
 
 	if span := trace.SpanFromContext(ctx); span.IsRecording() {

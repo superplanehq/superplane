@@ -19,8 +19,8 @@ import { registerLocalStagingWrite } from "@/lib/canvasStagingEcho";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { useCanvasId } from "@/hooks/useCanvasId";
 import { encodeRepositoryFileContent } from "../../files/lib/repository-files";
-import { fetchCanvasVersionWithSpec } from "../../lib/repository-spec-files";
-import { materializeCanvasSpec } from "../../lib/workflow-spec-files";
+import { fetchCanvasDraftSnapshot } from "../../lib/repository-spec-files";
+import { dematerializeCanvasSpec, materializeCanvasSpec } from "../../lib/workflow-spec-files";
 import { CANVAS_YAML_PATH } from "../../lib/workflow-spec-paths";
 
 /** Applies signingSecretConfigured to the given node on a canvas copy. Does not mutate. */
@@ -39,7 +39,7 @@ function applySigningSecretConfigured(
 async function commitUpdatedCanvasVersionYaml(params: {
   canvasId: string;
   organizationId: string;
-  versionId: string;
+  revision: string;
   updatedVersion: CanvasesCanvasVersion;
   queryClient: QueryClient;
 }): Promise<boolean> {
@@ -65,6 +65,7 @@ async function commitUpdatedCanvasVersionYaml(params: {
     withOrganizationHeader({
       path: { canvasId: params.canvasId },
       body: {
+        expectedCanvasRevision: params.revision,
         operations: [
           {
             path: CANVAS_YAML_PATH,
@@ -80,7 +81,10 @@ async function commitUpdatedCanvasVersionYaml(params: {
       body: { commitMessage: "Update signing secret configuration" },
     }),
   );
-  params.queryClient.setQueryData(canvasKeys.versionDetail(params.canvasId, params.versionId), params.updatedVersion);
+  await Promise.all([
+    params.queryClient.invalidateQueries({ queryKey: canvasKeys.detail(params.organizationId, params.canvasId) }),
+    params.queryClient.invalidateQueries({ queryKey: canvasKeys.canvasStaging(params.canvasId) }),
+  ]);
   return true;
 }
 
@@ -111,17 +115,14 @@ export function SetSigningSecretSection({ nodeId }: { nodeId: string }) {
       );
       const configured = (invokeResponse.data?.result?.signingSecretConfigured as boolean) ?? false;
 
-      const freshVersion = await queryClient.fetchQuery({
-        queryKey: canvasKeys.versionDetail(canvasId, versionId),
-        queryFn: async () => fetchCanvasVersionWithSpec(canvasId, versionId),
-      });
-
-      if (!freshVersion) {
-        showErrorToast("Could not load version to save");
+      const { canvasYaml, revision } = await fetchCanvasDraftSnapshot(canvasId);
+      const spec = dematerializeCanvasSpec(canvasYaml);
+      if (!spec) {
+        showErrorToast("Could not load the canvas draft.");
         return;
       }
 
-      const updatedVersion = applySigningSecretConfigured(freshVersion, nodeId, configured);
+      const updatedVersion = applySigningSecretConfigured({ spec }, nodeId, configured);
       if (!updatedVersion) {
         showErrorToast("Could not update version (invalid canvas structure).");
         return;
@@ -130,7 +131,7 @@ export function SetSigningSecretSection({ nodeId }: { nodeId: string }) {
       const committed = await commitUpdatedCanvasVersionYaml({
         canvasId,
         organizationId,
-        versionId,
+        revision,
         updatedVersion,
         queryClient,
       });
