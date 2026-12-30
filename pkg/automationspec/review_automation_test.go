@@ -11,7 +11,7 @@ import (
 )
 
 func TestReviewAutomation(t *testing.T) {
-	source, err := os.ReadFile("testdata/review-pull-request.yaml")
+	source, err := os.ReadFile("../../.superplane/automations/review-pull-request.yaml")
 	require.NoError(t, err)
 	document, err := automationspec.Parse(string(source))
 	require.NoError(t, err)
