@@ -21,7 +21,7 @@ for another task.
 
 ## EC2 host task memory
 
-The ceiling for one host task is 90% of the smaller of physical RAM and the
+The ceiling for one host task is 95% of the smaller of physical RAM and the
 lowest ancestor cgroup limit. At task launch, the runner checks available host
 memory and unused capacity in each ancestor cgroup. It lowers the task limit
 as needed to leave at least 128 MiB for the runner and log uploader. If no task

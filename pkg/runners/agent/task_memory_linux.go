@@ -46,7 +46,7 @@ func taskMemoryBudget() (string, uint64, error) {
 	for _, ancestor := range ancestors {
 		total = min(total, ancestor.limit)
 	}
-	return parent, total * 9 / 10, nil
+	return parent, total * 95 / 100, nil
 }
 
 type memoryAncestor struct {
