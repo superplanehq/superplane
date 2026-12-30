@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/public/ws"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -27,7 +28,7 @@ const (
 	ExecutionCancellingEvent = "execution_cancelling"
 )
 
-func HandleCanvasExecution(messageBody []byte, wsHub *ws.Hub) error {
+func HandleCanvasExecution(messageBody []byte, wsHub *ws.Hub, reg *registry.Registry) error {
 	log.Debugf("Received execution event")
 
 	pbMsg := &pb.CanvasNodeExecutionMessage{}
@@ -35,7 +36,7 @@ func HandleCanvasExecution(messageBody []byte, wsHub *ws.Hub) error {
 		return fmt.Errorf("failed to unmarshal execution event: %w", err)
 	}
 
-	return handleExecutionState(pbMsg.CanvasId, pbMsg.Id, wsHub)
+	return handleExecutionState(pbMsg.CanvasId, pbMsg.Id, wsHub, reg)
 }
 
 func workflowExecutionStateToWsEvent(workflowState string) string {
@@ -53,7 +54,7 @@ func workflowExecutionStateToWsEvent(workflowState string) string {
 	}
 }
 
-func handleExecutionState(workflowID string, executionID string, wsHub *ws.Hub) error {
+func handleExecutionState(workflowID string, executionID string, wsHub *ws.Hub, reg *registry.Registry) error {
 	workflowUUID, err := uuid.Parse(workflowID)
 	if err != nil {
 		return fmt.Errorf("failed to parse workflow id: %w", err)
@@ -74,7 +75,7 @@ func handleExecutionState(workflowID string, executionID string, wsHub *ws.Hub) 
 		return fmt.Errorf("unknown execution state: %s", execution.State)
 	}
 
-	resources, err := canvases.LoadNodeExecutionResources(database.Conn(), []models.CanvasNodeExecution{*execution})
+	resources, err := canvases.LoadNodeExecutionResources(database.Conn(), []models.CanvasNodeExecution{*execution}, reg)
 	if err != nil {
 		return fmt.Errorf("failed to load execution resources: %w", err)
 	}

@@ -100,25 +100,7 @@ type RegistryOptions struct {
 }
 
 func NewRegistryWithOptions(options RegistryOptions) (*Registry, error) {
-	httpCtx, err := NewHTTPContext(options.HTTP)
-	if err != nil {
-		return nil, err
-	}
-
-	r := &Registry{
-		Encryptor:       options.Encryptor,
-		httpCtx:         httpCtx,
-		Actions:         map[string]core.Action{},
-		Triggers:        map[string]core.Trigger{},
-		Integrations:    map[string]core.Integration{},
-		WebhookHandlers: map[string]core.WebhookHandler{},
-		SetupProviders:  map[string]core.IntegrationSetupProvider{},
-		Widgets:         map[string]core.Widget{},
-	}
-
-	r.Init()
-
-	return r, nil
+	return NewRegistry(options.Encryptor, options.HTTP)
 }
 
 func NewRegistry(encryptor crypto.Encryptor, httpOptions HTTPOptions) (*Registry, error) {
@@ -127,9 +109,15 @@ func NewRegistry(encryptor crypto.Encryptor, httpOptions HTTPOptions) (*Registry
 		return nil, err
 	}
 
+	r := RegisteredComponents()
+	r.Encryptor = encryptor
+	r.httpCtx = httpCtx
+	return r, nil
+}
+
+// RegisteredComponents returns the component catalog without an execution context.
+func RegisteredComponents() *Registry {
 	r := &Registry{
-		Encryptor:       encryptor,
-		httpCtx:         httpCtx,
 		Actions:         map[string]core.Action{},
 		Triggers:        map[string]core.Trigger{},
 		Integrations:    map[string]core.Integration{},
@@ -140,7 +128,7 @@ func NewRegistry(encryptor crypto.Encryptor, httpOptions HTTPOptions) (*Registry
 
 	r.Init()
 
-	return r, nil
+	return r
 }
 
 func (r *Registry) Init() {

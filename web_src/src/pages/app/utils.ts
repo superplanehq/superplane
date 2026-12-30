@@ -56,12 +56,22 @@ export function getWorkflowSaveSignature(workflow: CanvasesCanvas | null | undef
     return "";
   }
 
-  return JSON.stringify({
-    name: workflow.metadata?.name ?? "",
-    description: workflow.metadata?.description ?? "",
-    nodes: (workflow.spec?.nodes ?? []).map(normalizeNodeForSaveSignature),
-    edges: workflow.spec?.edges ?? [],
-  });
+  return JSON.stringify(
+    {
+      name: workflow.metadata?.name ?? "",
+      description: workflow.metadata?.description ?? "",
+      nodes: (workflow.spec?.nodes ?? []).map(normalizeNodeForSaveSignature),
+      edges: workflow.spec?.edges ?? [],
+    },
+    (_key, value) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+  );
 }
 
 /**

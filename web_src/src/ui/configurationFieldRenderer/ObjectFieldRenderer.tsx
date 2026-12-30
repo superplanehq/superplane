@@ -13,6 +13,7 @@ import { parseDefaultValues } from "../../lib/components";
 export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
   field,
   value,
+  persistedValue,
   onChange,
   allValues = {},
   integrationId,
@@ -22,6 +23,7 @@ export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
   readOnly = false,
 }) => {
   const [jsonError, setJsonError] = React.useState<string | null>(null);
+  const persistedObject = persistedValue?.value as Record<string, unknown> | undefined;
   const hasInitialized = React.useRef(false);
   const serializeValueForEditor = React.useCallback((input: unknown) => {
     if (typeof input === "string") {
@@ -283,6 +285,7 @@ export const ObjectFieldRenderer: React.FC<FieldRendererProps> = ({
           key={schemaField.name ?? `field-${schemaIndex}`}
           field={schemaField}
           value={objValue[schemaField.name!]}
+          persistedValue={persistedValue && { value: persistedObject?.[schemaField.name!] }}
           onChange={(val) => {
             if (readOnly) return;
             const newValue: Record<string, unknown> = { ...objValue, [schemaField.name!]: val };

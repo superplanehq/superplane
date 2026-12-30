@@ -29,6 +29,7 @@ import {
   enabledAgentResourceTools,
 } from "@/pages/factories/pages/PlanningReviewDisabledTools";
 import { useParams } from "react-router";
+import { replaceEqualDeep } from "@tanstack/react-query";
 
 const REQUIRED_FIELD_BADGE_CLASS =
   "ml-2 inline-flex items-center rounded border border-orange-300 px-1 py-0.5 text-[10px] uppercase tracking-wide leading-none text-orange-500 bg-orange-50";
@@ -141,8 +142,24 @@ function buildAutosaveSnapshot(
   });
 }
 
+function reconcileConfiguration(
+  current: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  if (replaceEqualDeep(previous, current) === previous) return incoming;
+
+  const next = { ...incoming };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+    if (replaceEqualDeep(previous[key], current[key]) === previous[key]) continue;
+    if (Object.prototype.hasOwnProperty.call(current, key)) next[key] = current[key];
+    else delete next[key];
+  }
+  return next;
+}
+
 export function SettingsTab({
-  nodeId: _nodeId,
+  nodeId,
   nodeName,
   nodeLabel: _nodeLabel,
   configuration,
@@ -197,6 +214,7 @@ export function SettingsTab({
     buildAutosaveSnapshot(configuration || {}, nodeName, integrationRef, concurrency),
   );
   const pendingAutosaveSnapshotRef = useRef<string | null>(null);
+  const lastConfigurationRef = useRef({ nodeId, configuration, nodeName });
   // Use autocompleteExampleObj directly - current node is already filtered out
   const resolvedAutocompleteExampleObj = autocompleteExampleObj;
 
@@ -268,15 +286,19 @@ export function SettingsTab({
     }
 
     const filteredConfig = filterVisibleFields(newConfig);
+    const previous = lastConfigurationRef.current;
+    lastConfigurationRef.current = { nodeId, configuration: filteredConfig, nodeName };
     autosaveBaselineSnapshotRef.current = buildAutosaveSnapshot(filteredConfig, nodeName, integrationRef, concurrency);
-    pendingAutosaveSnapshotRef.current = null;
-    setNodeConfiguration(filteredConfig);
-    setCurrentNodeName(nodeName);
+    const sameNode = nodeId !== undefined && nodeId === previous.nodeId;
+    setNodeConfiguration((current) =>
+      sameNode ? reconcileConfiguration(current, previous.configuration, filteredConfig) : filteredConfig,
+    );
+    setCurrentNodeName((current) => (sameNode && current !== previous.nodeName ? current : nodeName));
     setSelectedIntegration(integrationRef);
     setConcurrencyDraft(concurrencyDraftFromSpec(concurrency));
     setValidationErrors(new Set());
     setShowValidation(false);
-  }, [configuration, nodeName, defaultValuesWithoutToggles, filterVisibleFields, integrationRef, concurrency]);
+  }, [configuration, nodeId, nodeName, defaultValuesWithoutToggles, filterVisibleFields, integrationRef, concurrency]);
 
   // Auto-select the first installation if none is selected or selection is invalid
   useEffect(() => {
@@ -387,6 +409,7 @@ export function SettingsTab({
       return;
     }
 
+    lastConfigurationRef.current = { nodeId, configuration: nodeConfiguration, nodeName: currentNodeName };
     const result = onSave(nodeConfiguration, currentNodeName, selectedIntegration, concurrencySpec);
     if (!(result instanceof Promise)) {
       updateAutosaveBaseline(snapshot);
@@ -404,6 +427,7 @@ export function SettingsTab({
   }, [
     isReadOnly,
     validateNow,
+    nodeId,
     currentNodeName,
     selectedIntegration,
     nodeConfiguration,
@@ -507,6 +531,7 @@ export function SettingsTab({
         key={fieldName}
         field={field}
         value={nodeConfiguration[fieldName]}
+        persistedValue={{ value: configuration[fieldName] }}
         onChange={(value) => {
           const previousValue = nodeConfiguration[fieldName];
           setNodeConfiguration((previousConfiguration) => {

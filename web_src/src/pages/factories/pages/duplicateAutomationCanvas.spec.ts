@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, type Mock } from "bun:test";
+import { dematerializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
 
 import {
   consoleYamlHasContent,
@@ -94,6 +95,35 @@ describe("consoleYamlHasContent", () => {
 });
 
 describe("duplicateAutomationCanvas", () => {
+  it("keeps the graph but omits saved values and withheld node settings", async () => {
+    const nodes = [
+      {
+        id: "grafana",
+        component: "grafana.createHttpSyntheticCheck",
+        configuration: {
+          request: { basicAuth: { username: "ordinary", password: { "$superplane.keep": "field:source" } } },
+        },
+      },
+      { id: "legacy", component: "old", configuration: { "$superplane.keep": "node:source" } },
+    ];
+    const edges = [{ sourceId: "grafana", targetId: "legacy", channel: "default" }];
+    const onSettingsOmitted = vi.fn();
+    const deps = baseDeps({
+      describeCanvas: vi.fn().mockResolvedValue({ data: { canvas: { spec: { nodes, edges } } } }),
+      onSettingsOmitted,
+    });
+
+    await duplicateAutomationCanvas(deps);
+
+    const staged = dematerializeCanvasSpec(deps.putCanvasStaging.mock.calls[0][1]);
+    expect(staged?.edges).toEqual(edges);
+    expect(staged?.nodes?.map((node) => node.id)).toEqual(["grafana", "legacy"]);
+    expect(staged?.nodes?.[0].configuration).toEqual({ request: { basicAuth: { username: "ordinary" } } });
+    expect(staged?.nodes?.[1].configuration).toBeUndefined();
+    expect(nodes[0].configuration?.request?.basicAuth.password).toEqual({ "$superplane.keep": "field:source" });
+    expect(onSettingsOmitted).toHaveBeenCalledWith(expect.stringContaining("omits settings"));
+  });
+
   it("creates a canvas and stages the source live graph", async () => {
     const deps = baseDeps({
       describeCanvas: vi.fn().mockResolvedValue({

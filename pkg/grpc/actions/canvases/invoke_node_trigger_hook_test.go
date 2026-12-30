@@ -9,10 +9,62 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	_ "github.com/superplanehq/superplane/pkg/integrations/incident"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
+
+func TestIncidentSigningSecretLeavesStagingAndLiveVersionIntact(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	webhook := models.Webhook{State: models.WebhookStateReady, Secret: []byte("old-secret")}
+	require.NoError(t, db.Create(&webhook).Error)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
+		{NodeID: "incident", Type: models.NodeTypeTrigger,
+			Ref: datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "incident.onIncident"}})},
+		{NodeID: "other", Type: models.NodeTypeTrigger},
+	}, nil)
+	node, err := models.FindCanvasNode(db, canvas.ID, "incident")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(node).Update("webhook_id", webhook.ID).Error)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	draft := *live
+	draft.Nodes = nil
+	for _, node := range live.Nodes {
+		if node.ID == "incident" {
+			draft.Nodes = append(draft.Nodes, node)
+		}
+	}
+	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, &draft)
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(content)}}, StagingOptions{Registry: r.Registry})
+	require.NoError(t, err)
+	for _, secret := range []string{"dummy-signing-secret", ""} {
+		_, err := InvokeNodeTriggerHook(ctx, r.AuthService, r.Encryptor, r.Registry, db, canvas, "incident", "setSecret", map[string]any{"webhookSigningSecret": secret}, "https://example.test")
+		require.NoError(t, err)
+		current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+		require.NoError(t, err)
+		assert.Equal(t, live.ID, current.ID)
+		assert.Len(t, current.Nodes, 2)
+		staged, err := models.FindStagedFileForUser(db, canvas.ID, r.User, CanvasYAMLRepositoryPath)
+		require.NoError(t, err)
+		assert.Equal(t, content, staged.Content)
+		described, err := DescribeCanvas(ctx, db, canvas, r.Registry)
+		require.NoError(t, err)
+		var configured any
+		for _, node := range described.GetCanvas().GetSpec().GetNodes() {
+			if node.GetId() == "incident" {
+				configured = node.GetMetadata().AsMap()["signingSecretConfigured"]
+			}
+		}
+		assert.Equal(t, secret != "", configured)
+	}
+}
 
 func Test__InvokeNodeTriggerHook__StartRun(t *testing.T) {
 	r := support.Setup(t)

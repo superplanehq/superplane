@@ -13,6 +13,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +23,7 @@ func UpdateCanvas(
 	canvas *models.Canvas,
 	name *string,
 	description *string,
+	reg *registry.Registry,
 ) (*pb.UpdateCanvasResponse, error) {
 	err := db.Transaction(func(tx *gorm.DB) error {
 		locked, err := lockEditableCanvas(tx, canvas)
@@ -58,7 +60,7 @@ func UpdateCanvas(
 		return nil, grpcerrors.Internal(err, "failed to load canvas spec")
 	}
 
-	serializedCanvas, err := serializePreparedCanvas(db, refreshedCanvas, liveVersion, user, nil)
+	serializedCanvas, err := serializePreparedCanvas(db, reg, refreshedCanvas, liveVersion, user, nil)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize canvas")
 	}

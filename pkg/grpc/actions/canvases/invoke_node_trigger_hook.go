@@ -72,6 +72,9 @@ func InvokeNodeTriggerHook(
 		newEvents = append(newEvents, events...)
 	}
 
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return nil, grpcerrors.FailedPrecondition(nil, err.Error())
+	}
 	expressionParameters := buildHookExpressionParameters(node.Ref.Data().Trigger.Name, hookName, node.Configuration.Data(), parameters)
 
 	resolvedConfiguration, err := contexts.NewNodeConfigurationBuilder(db, node.WorkflowID).
@@ -83,6 +86,9 @@ func InvokeNodeTriggerHook(
 		Build(contexts.WithoutRunTitleConfiguration(node.Configuration.Data()))
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "failed to resolve trigger configuration")
+	}
+	if err := configuration.RejectKeepMarkers(node.NodeID, resolvedConfiguration); err != nil {
+		return nil, grpcerrors.FailedPrecondition(nil, err.Error())
 	}
 
 	hookCtx := core.TriggerHookContext{

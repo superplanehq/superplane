@@ -49,6 +49,9 @@ func InvokeNodeExecutionHook(
 	if node.Type != models.NodeTypeComponent || node.Ref.Data().Component == nil {
 		return nil, grpcerrors.InvalidArgument(nil, "node is not a component node")
 	}
+	if err := configuration.RejectKeepMarkers(node.NodeID, node.Configuration.Data()); err != nil {
+		return nil, grpcerrors.FailedPrecondition(nil, err.Error())
+	}
 
 	hookProvider, hookDef, err := registry.FindActionHook(node.Ref.Data().Component.Name, hookName)
 	if err != nil {

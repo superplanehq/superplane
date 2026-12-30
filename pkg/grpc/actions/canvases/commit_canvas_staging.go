@@ -11,6 +11,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -44,6 +45,9 @@ func CommitCanvasStaging(
 	var newLiveVersion *models.CanvasVersion
 	var publishResult changesets.CanvasPublishResult
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockStagedFilesForUser(tx, canvas.ID, userID); err != nil {
+			return grpcerrors.Internal(err, "failed to lock staging")
+		}
 		locked, err := lockEditableCanvas(tx, canvas)
 		if err != nil {
 			return err
@@ -151,7 +155,7 @@ func CommitCanvasStaging(
 	ownersByID, _ := ownersByIDForCanvasVersions(ctx, canvas.OrganizationID.String(), []models.CanvasVersion{*newLiveVersion})
 
 	return &pb.CommitCanvasStagingResponse{
-		Version:        SerializeCanvasVersion(newLiveVersion, canvas.OrganizationID.String(), ownersByID),
+		Version:        serializeCanvasVersionWithReadiness(nil, registry, nil, newLiveVersion, canvas.OrganizationID.String(), ownersByID),
 		StagingSummary: buildStagingSummary(canvas, []models.WorkflowStagedFile{}),
 	}, nil
 }
@@ -245,12 +249,17 @@ func createNewCanvasVersionFromLive(
 		case CanvasYAMLRepositoryPath:
 			canvas, err := yaml.CanvasFromYAML([]byte(content))
 			if err != nil {
-				return nil, grpcerrors.InvalidArgument(err, "invalid canvas yaml")
+				return nil, grpcerrors.InvalidArgument(nil, "invalid canvas yaml")
+			}
+			for _, node := range canvas.Spec.Nodes {
+				if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+					return nil, grpcerrors.InvalidArgument(nil, err.Error())
+				}
 			}
 
-			nodes, edges, err := canvas.Parse(registry, organizationID)
+			nodes, edges, err := canvas.ParseInTransaction(registry, organizationID, tx)
 			if err != nil {
-				return nil, grpcerrors.InvalidArgument(err, "invalid canvas yaml")
+				return nil, grpcerrors.InvalidArgument(nil, "invalid canvas yaml")
 			}
 
 			newNodes := injectMetadataIntoNodes(liveVersion.Nodes, nodes)

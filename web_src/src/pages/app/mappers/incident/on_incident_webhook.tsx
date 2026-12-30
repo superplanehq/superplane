@@ -17,8 +17,7 @@ export const onIncidentCustomFieldRenderer: CustomFieldRenderer = {
   render: (node: NodeInfo) => {
     const config = node.configuration as OnIncidentConfig | undefined;
     const metadata = node.metadata as OnIncidentMetadata | undefined;
-    // Prefer config (persisted with canvas) so it works without workflow_nodes metadata merge
-    const webhookConfigured = config?.signingSecretConfigured === true || metadata?.signingSecretConfigured === true;
+    const webhookConfigured = metadata?.signingSecretConfigured ?? config?.signingSecretConfigured ?? false;
 
     if (webhookConfigured) {
       return (
