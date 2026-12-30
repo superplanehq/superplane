@@ -60,7 +60,7 @@ func TestReviewRequestReadDecision(t *testing.T) {
 		{name: "correctness selection supports older reports", decision: waive, report: `{"complete":true,"checks":[{"id":"correctness","level":"positive"}]}`, checks: `["drift"]`},
 		{name: "yellow requires review by default", decision: waive, report: `{"complete":true,"checks":[{"level":"caution"}]}`, fails: true},
 		{name: "red only permits yellow", decision: waive, report: `{"complete":true,"checks":[{"level":"positive"},{"level":"caution"}]}`, threshold: "critical"},
-		{name: "red only requires review for red", decision: waive, report: `{"complete":true,"checks":[{"level":"caution"},{"level":"critical"}]}`, threshold: "critical", fails: true},
+		{name: "red only requires review for a critical correctness finding", decision: waive, report: `{"complete":true,"checks":[{"id":"risk","level":"caution"},{"id":"correctness","score":2,"level":"critical"}]}`, threshold: "critical", fails: true},
 		{name: "red only requires review for an incomplete report", decision: waive, report: `{"complete":false,"checks":[{"level":"caution"}]}`, threshold: "critical", fails: true},
 		{name: "any level requires review for green", decision: waive, report: `{"complete":true,"checks":[{"level":"positive"}]}`, threshold: "positive", fails: true},
 		{name: "waive positive report", decision: `{"reviewRequired":false,"rationale":"All checks are positive.","publicationSummary":"All checks are positive.","noCandidate":false,"reviewers":[]}`, report: `{"complete":true,"checks":[{"level":"positive"}]}`},

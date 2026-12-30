@@ -416,7 +416,7 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 						node.Configuration["executionTimeoutSeconds"] = 2400
 						node.Configuration["machineType"] = "team-builds"
 						if templateID == "risk-score" {
-							risk := maps.Clone(node.Configuration["steps"].([]any)[0].(map[string]any))
+							risk := maps.Clone(implementationStep(t, node, "Blast radius"))
 							risk["name"] = "Risk approval"
 							risk["prompt"] = strings.ReplaceAll(risk["prompt"].(string), defaultRiskScoreRules, "Escalation = 5 (critical).") + "\nRetired system instruction"
 							custom := map[string]any{"name": "Release policy", "type": "prompt", "prompt": "Merge check: custom-1.\nCheck the release policy."}
@@ -473,6 +473,11 @@ func TestResetBuiltInVerificationSettings(t *testing.T) {
 					assert.Equal(t, "team-builds", node.Configuration["machineType"])
 					if templateID == "risk-score" {
 						steps := node.Configuration["steps"].([]any)
+						if provider == models.ProviderGitHub {
+							require.NotEmpty(t, steps)
+							assert.Equal(t, "bash", steps[0].(map[string]any)["type"])
+							steps = steps[1:]
+						}
 						require.Len(t, steps, 3)
 						assert.Equal(t, "Risk approval", steps[0].(map[string]any)["name"])
 						prompt := steps[0].(map[string]any)["prompt"].(string)

@@ -153,8 +153,10 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 		environment     []map[string]any
 		environmentFrom []map[string]any
 		timeout         any
+		noChecks        bool
 	}{
 		{name: "default timeout", environment: explicit},
+		{name: "no checks skip merge preparation", environment: explicit, noChecks: true},
 		{name: "string timeout", environment: explicit, timeout: "1800"},
 		{
 			name:        "padded environment name",
@@ -186,10 +188,14 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 			if tc.timeout != nil {
 				ctx.Configuration.(map[string]any)["executionTimeoutSeconds"] = tc.timeout
 			}
+			if tc.noChecks {
+				ctx.Configuration.(map[string]any)["prompt"] = "Enabled checks: none."
+			}
 			require.NoError(t, mergeconfidence.PrepareRunner(db, &ctx))
 			environment := runner.AttachRunnerEnv(ctx, []runner.TaskEnvironmentVariable{
 				{Name: runner.EnvSuperplaneMergeConfidenceOrderID, Value: order.ID.String()},
 				{Name: "SUPERPLANE_MERGE_CONFIDENCE_TOKEN", Value: "stale"},
+				{Name: "SUPERPLANE_MERGE_CONFIDENCE_NO_CHECKS", Value: "spoofed"},
 			}, runner.DefaultExecutionTimeoutSeconds)
 			require.False(t, environmentHas(environment, runner.EnvSuperplaneMergeConfidenceOrderID))
 			require.False(t, environmentHas(environment, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN"))
@@ -199,7 +205,14 @@ func TestPreparedRunnerCredentialsPreserveConfiguration(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(authorization), &scope))
 			assert.Equal(t, runner.RunnerFlowMergeConfidence, scope.Flow)
 			assert.Equal(t, order.ID, scope.WorkOrderID)
-			assert.Equal(t, []string{"risk", "security"}, scope.MergeChecks)
+			skip, _ := environmentLookup(environment, "SUPERPLANE_MERGE_CONFIDENCE_NO_CHECKS")
+			if tc.noChecks {
+				assert.Empty(t, scope.MergeChecks)
+				assert.Equal(t, "1", skip)
+			} else {
+				assert.Equal(t, []string{"risk", "security"}, scope.MergeChecks)
+				assert.Empty(t, skip)
+			}
 			assert.Contains(t, scope.Scopes, runner.ScopeMergeChecksWrite)
 
 		})

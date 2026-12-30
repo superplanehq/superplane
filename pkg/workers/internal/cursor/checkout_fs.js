@@ -8,11 +8,15 @@ function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatt
   root = fs.realpathSync(root);
   const privateNames = new Set([".git", ".superplane"]);
   const normalize = (name) => path.posix.resolve("/", name || "/");
-  const diff = "/superplane-input/pr.diff";
+  const evidence = new Map([
+    ["/superplane-input/pr.diff", "cursor-pr.diff"],
+    ["/superplane-input/merge-confidence.snapshot", "cursor-merge-confidence.snapshot"],
+  ]);
 
   function locate(name) {
-    if (normalize(name) === diff) {
-      const destination = path.join(__dirname, "cursor-pr.diff");
+    const evidenceFile = evidence.get(normalize(name));
+    if (evidenceFile) {
+      const destination = path.join(__dirname, evidenceFile);
       const stat = fs.lstatSync(destination, { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new FileNotFoundError(name);
       return { destination, stat };
@@ -106,7 +110,7 @@ function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatt
       }
     },
     async write(name, contents) {
-      if (normalize(name) === diff) throw new WriteFailedError(name);
+    if (evidence.has(normalize(name))) throw new WriteFailedError(name);
       try {
         const { destination } = locate(name);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -114,7 +118,7 @@ function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatt
       } catch { throw new WriteFailedError(name); }
     },
     async delete(name) {
-      if (normalize(name) === diff) throw new WriteFailedError(name);
+    if (evidence.has(normalize(name))) throw new WriteFailedError(name);
       const { destination, stat } = inspect(name);
       if (!stat?.isFile()) throw new FileNotFoundError(name);
       fs.unlinkSync(destination);
