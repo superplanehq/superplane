@@ -57,7 +57,7 @@ import {
 import { canvasVersionId } from "../pages/app/lib/canvas-versions";
 import { encodeRepositoryFileContent } from "../pages/app/files/lib/repository-files";
 import { CANVAS_YAML_PATH, CONSOLE_YAML_PATH } from "../pages/app/lib/workflow-spec-paths";
-import { matchesCommittedCanvasYaml, matchesCommittedConsoleYaml } from "../pages/app/lib/staging-content-match";
+import { matchesCommittedConsoleYaml } from "../pages/app/lib/staging-content-match";
 import { dematerializeConsoleSpec, materializeConsoleSpec } from "../pages/app/lib/workflow-spec-files";
 
 function versionWithSpecFromYaml(
@@ -72,7 +72,7 @@ function versionWithSpecFromYaml(
 async function stageSpecOperations(
   canvasId: string,
   operations: CanvasesCanvasRepositoryFileOperation[],
-  options: { replaceIfStale?: boolean; expectedCanvasYaml?: string } = {},
+  options: { replaceIfStale?: boolean; expectedCanvasRevision?: string } = {},
 ) {
   registerLocalStagingWrite(canvasId);
   await canvasesPutCanvasStaging(
@@ -81,8 +81,8 @@ async function stageSpecOperations(
       body: {
         operations,
         ...(options.replaceIfStale ? { replaceIfStale: true } : {}),
-        ...(options.expectedCanvasYaml
-          ? { expectedCanvasYaml: encodeRepositoryFileContent(options.expectedCanvasYaml) }
+        ...(options.expectedCanvasRevision !== undefined
+          ? { expectedCanvasRevision: options.expectedCanvasRevision }
           : {}),
       },
     }),
@@ -609,7 +609,7 @@ export const useUpdateCanvasVersion = (canvasId: string) => {
       versionId?: string;
       canvasYaml: string;
       replaceIfStale?: boolean;
-      expectedCanvasYaml?: string;
+      expectedCanvasRevision?: string;
     }) => {
       if (!data.versionId) {
         throw new Error("version id is required");
@@ -624,18 +624,10 @@ export const useUpdateCanvasVersion = (canvasId: string) => {
           content: encodeRepositoryFileContent(data.canvasYaml),
         },
       ];
-      if (data.replaceIfStale) {
-        await stageSpecOperations(canvasId, canvasYamlOperation, { replaceIfStale: true });
-      } else if (data.expectedCanvasYaml) {
-        await stageSpecOperations(canvasId, canvasYamlOperation, { expectedCanvasYaml: data.expectedCanvasYaml });
-      } else {
-        const canvasMatchesCommitted = await matchesCommittedCanvasYaml(canvasId, data.versionId, data.canvasYaml);
-        if (canvasMatchesCommitted) {
-          await discardStagedPaths(canvasId, [CANVAS_YAML_PATH]);
-        } else {
-          await stageSpecOperations(canvasId, canvasYamlOperation);
-        }
-      }
+      await stageSpecOperations(canvasId, canvasYamlOperation, {
+        replaceIfStale: data.replaceIfStale,
+        expectedCanvasRevision: data.expectedCanvasRevision,
+      });
 
       const [canvasYaml, stagingSummary] = await Promise.all([
         fetchRepositorySpecFileContent(canvasId, CANVAS_YAML_PATH, undefined, true),

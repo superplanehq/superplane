@@ -6,6 +6,7 @@ import {
   type FactoryAutomation,
 } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
+import { copiedNodeSettingsNotice, omitCopiedNodeSettings } from "@/lib/saved-node-values";
 import { encodeRepositoryFileContent } from "@/pages/app/files/lib/repository-files";
 import { fetchRepositorySpecFileContent } from "@/pages/app/lib/repository-spec-files";
 import { dematerializeConsoleSpec, materializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
@@ -61,6 +62,7 @@ export type DuplicateAutomationCanvasDeps = {
   pendingCanvasName?: string;
   /** Called once a new empty canvas is created, before stage/commit. */
   onCanvasCreated?: (canvasId: string, canvasName: string) => void;
+  onSettingsOmitted?: (notice: string) => void;
   describeCanvas?: (sourceCanvasId: string) => Promise<{ data?: { canvas?: CanvasesCanvas } }>;
   fetchConsoleYaml?: (sourceCanvasId: string) => Promise<string | undefined>;
   putCanvasStaging?: (canvasId: string, canvasYaml: string, consoleYaml?: string) => Promise<unknown>;
@@ -225,7 +227,14 @@ function buildDuplicateCanvasYaml(args: {
   description: string;
   sourceCanvasId: string;
   sourceCanvas: CanvasesCanvas | undefined;
+  onSettingsOmitted?: (notice: string) => void;
 }): string {
+  const copies = args.sourceCanvas?.spec?.nodes?.map((node) => omitCopiedNodeSettings(node));
+  const omitted = copies?.some((copy) => copy.omitted === "configuration")
+    ? "configuration"
+    : copies?.find((copy) => copy.omitted)?.omitted;
+  const notice = copiedNodeSettingsNotice(omitted);
+  if (notice) args.onSettingsOmitted?.(notice);
   return materializeCanvasSpec({
     metadata: {
       id: args.canvasId,
@@ -233,7 +242,12 @@ function buildDuplicateCanvasYaml(args: {
       description: args.description,
     },
     spec: {
-      nodes: rewriteSelfCanvasRefs(args.sourceCanvas?.spec?.nodes, args.sourceCanvasId, args.canvasId, args.name),
+      nodes: rewriteSelfCanvasRefs(
+        copies?.map((copy) => copy.node),
+        args.sourceCanvasId,
+        args.canvasId,
+        args.name,
+      ),
       edges: args.sourceCanvas?.spec?.edges ?? [],
     },
   });
@@ -339,6 +353,7 @@ export async function duplicateAutomationCanvas(deps: DuplicateAutomationCanvasD
     return canvasId;
   }
 
+  let omissionNotice: string | undefined;
   await stageAndCommitDuplicateSpecs(
     deps,
     canvasId,
@@ -348,8 +363,12 @@ export async function duplicateAutomationCanvas(deps: DuplicateAutomationCanvasD
       description,
       sourceCanvasId,
       sourceCanvas,
+      onSettingsOmitted: (notice) => {
+        omissionNotice = notice;
+      },
     }),
     consoleYaml,
   );
+  if (omissionNotice) deps.onSettingsOmitted?.(omissionNotice);
   return canvasId;
 }

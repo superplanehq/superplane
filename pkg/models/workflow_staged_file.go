@@ -3,6 +3,8 @@ package models
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -86,6 +88,16 @@ func LockStagedFilesForUser(tx *gorm.DB, workflowID, userID uuid.UUID) error {
 	sum := sha256.Sum256(append(append([]byte("canvas-staging:"), workflowID[:]...), userID[:]...))
 	key := int64(binary.BigEndian.Uint64(sum[:8]))
 	return tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error
+}
+
+// CanvasDraftRevision depends on row identities, not on configuration values.
+func CanvasDraftRevision(liveVersionID uuid.UUID, rows []WorkflowStagedFile) string {
+	hash := sha256.New()
+	_, _ = hash.Write(liveVersionID[:])
+	for _, row := range rows {
+		_, _ = fmt.Fprintf(hash, ":%s:%s:%d", row.BaseVersionID, row.ID, row.UpdatedAt.UnixNano())
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func DiscardStagedFilesForUser(db *gorm.DB, workflowID, userID uuid.UUID, paths []string) error {

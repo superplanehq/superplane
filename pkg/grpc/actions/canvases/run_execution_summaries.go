@@ -4,14 +4,17 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"gorm.io/gorm"
 )
 
 // Load compact evidence once per canvas in the page, not once per run. Full
 // output payloads remain on the execution detail endpoint.
-func attachExecutionSummaries(db *gorm.DB, runs []models.CanvasRun, serialized []*pb.CanvasRun) error {
+func attachExecutionSummaries(db *gorm.DB, runs []models.CanvasRun, serialized []*pb.CanvasRun, executionsByRun map[string][]models.CanvasNodeExecution) error {
+	var reg *registry.Registry
 	byCanvas := map[uuid.UUID][]int{}
 	for i, run := range runs {
 		byCanvas[run.WorkflowID] = append(byCanvas[run.WorkflowID], i)
@@ -32,6 +35,9 @@ func attachExecutionSummaries(db *gorm.DB, runs []models.CanvasRun, serialized [
 		if len(executionIDs) == 0 {
 			continue
 		}
+		if reg == nil {
+			reg = registry.RegisteredComponents()
+		}
 		versions, err := models.FindCanvasVersionsByIDsInTransaction(db, canvasID, versionIDs)
 		if err != nil {
 			return fmt.Errorf("load run versions: %w", err)
@@ -46,14 +52,18 @@ func attachExecutionSummaries(db *gorm.DB, runs []models.CanvasRun, serialized [
 		}
 		for _, i := range indices {
 			components := map[string]string{}
-			if version := versions[runs[i].VersionID]; version != nil {
+			version := versions[runs[i].VersionID]
+			if version != nil {
 				for _, node := range version.Nodes {
 					components[node.ID] = node.ComponentName()
 				}
 			}
-			for _, execution := range serialized[i].Executions {
-				execution.OutputChannels = channelsByExecution[execution.Id]
-				execution.ComponentName = components[execution.NodeId]
+			for j, ref := range serialized[i].Executions {
+				execution := executionsByRun[serialized[i].Id][j]
+				fields, known := executionSchema(reg, version, execution)
+				ref.ResultMessage = safeExecutionMessage(execution, known && !canvasconfig.HasSensitiveFields(fields))
+				ref.OutputChannels = channelsByExecution[ref.Id]
+				ref.ComponentName = components[ref.NodeId]
 			}
 		}
 	}

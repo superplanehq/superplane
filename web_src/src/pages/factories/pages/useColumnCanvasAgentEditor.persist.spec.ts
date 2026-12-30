@@ -66,7 +66,7 @@ describe("persistColumnAgent", () => {
     const { showErrorToast } = await import("@/lib/toast");
     const stageYaml = vi.fn().mockRejectedValue(new Error("stage failed"));
     const commit = vi.fn();
-    const staging = stagingSaveDeps({ hasStaging: true, stale: false });
+    const staging = stagingSaveDeps();
 
     await expect(
       persistColumnAgent({
@@ -176,7 +176,7 @@ describe("persistColumnAgent", () => {
       .mockResolvedValueOnce({});
     const readStagedCanvas = vi.fn().mockResolvedValue({
       canvas: currentDraft,
-      canvasYaml: "current-draft-yaml",
+      revision: "current-draft-revision",
     });
 
     await persistColumnAgent({
@@ -202,17 +202,20 @@ describe("persistColumnAgent", () => {
     expect(stageYaml.mock.calls[0][0].canvasYaml).toContain("published-elsewhere");
     expect(stageYaml.mock.calls[1][0].replaceIfStale).toBeUndefined();
     expect(stageYaml.mock.calls[1][0].versionId).toBe("version-live");
-    expect(stageYaml.mock.calls[1][0].expectedCanvasYaml).toBe("current-draft-yaml");
+    expect(stageYaml.mock.calls[1][0].expectedCanvasRevision).toBe("current-draft-revision");
     expect(stageYaml.mock.calls[1][0].canvasYaml).toContain("published-elsewhere");
     expect(stageYaml.mock.calls[1][0].canvasYaml).toContain("opus");
     expect(showSuccessToast).toHaveBeenCalledWith("Agent saved.");
   });
 
-  it("does not discard a draft that still matches the live canvas", async () => {
+  it("guards edits to an existing draft and preserves its other nodes", async () => {
     const { showSuccessToast } = await import("@/lib/toast");
     const stageYaml = vi.fn().mockResolvedValue({});
     const commit = vi.fn().mockResolvedValue({});
     const staging = stagingSaveDeps({ hasStaging: true, stale: false });
+    const readStagedCanvas = vi
+      .fn()
+      .mockResolvedValue({ canvas: canvasWithPublishedNode("version-live"), revision: "draft-revision" });
 
     await persistColumnAgent({
       appId: "app-refund-implementer",
@@ -223,15 +226,18 @@ describe("persistColumnAgent", () => {
       commit,
       invalidate: vi.fn().mockResolvedValue({}),
       ...staging,
+      readStagedCanvas,
     });
 
     expect(staging.refreshCanvas).not.toHaveBeenCalled();
-    expect(staging.readStagedCanvas).not.toHaveBeenCalled();
+    expect(readStagedCanvas).toHaveBeenCalledTimes(1);
     expect(stageYaml).toHaveBeenCalledTimes(1);
     expect(stageYaml).toHaveBeenCalledWith({
       versionId: "version-live",
       canvasYaml: expect.stringContaining("opus"),
+      expectedCanvasRevision: "draft-revision",
     });
+    expect(stageYaml.mock.calls[0][0].canvasYaml).toContain("published-elsewhere");
     expect(commit).toHaveBeenCalledWith("Update agent");
     expect(showSuccessToast).toHaveBeenCalledWith("Agent saved.");
   });
@@ -257,7 +263,7 @@ describe("persistColumnAgent", () => {
       stageYaml,
       commit,
       invalidate: vi.fn().mockResolvedValue({}),
-      ...stagingSaveDeps({ hasStaging: true, stale: false }),
+      ...stagingSaveDeps(),
       refreshCanvas,
       readStagedCanvas,
     });
@@ -367,7 +373,7 @@ describe("persistColumnAgent", () => {
         refreshCanvas: vi.fn().mockResolvedValue(canvasWithPublishedNode("version-newer")),
         readStagedCanvas: vi.fn().mockResolvedValue({
           canvas: draftWithoutAgent,
-          canvasYaml: "draft-without-agent",
+          revision: "draft-without-agent",
         }),
       }),
     ).rejects.toThrow("The agent is not on this canvas.");
@@ -398,8 +404,8 @@ describe("persistColumnAgent", () => {
       .mockResolvedValueOnce({});
     const readStagedCanvas = vi
       .fn()
-      .mockResolvedValueOnce({ canvas: firstDraft, canvasYaml: "yaml-1" })
-      .mockResolvedValueOnce({ canvas: laterDraft, canvasYaml: "yaml-2" });
+      .mockResolvedValueOnce({ canvas: firstDraft, revision: "revision-1" })
+      .mockResolvedValueOnce({ canvas: laterDraft, revision: "revision-2" });
 
     await persistColumnAgent({
       appId: "app-refund-implementer",
@@ -416,8 +422,8 @@ describe("persistColumnAgent", () => {
 
     expect(readStagedCanvas).toHaveBeenCalledTimes(2);
     expect(stageYaml).toHaveBeenCalledTimes(3);
-    expect(stageYaml.mock.calls[1][0].expectedCanvasYaml).toBe("yaml-1");
-    expect(stageYaml.mock.calls[2][0].expectedCanvasYaml).toBe("yaml-2");
+    expect(stageYaml.mock.calls[1][0].expectedCanvasRevision).toBe("revision-1");
+    expect(stageYaml.mock.calls[2][0].expectedCanvasRevision).toBe("revision-2");
     expect(stageYaml.mock.calls[2][0].canvasYaml).toContain("later-edit");
     expect(stageYaml.mock.calls[2][0].canvasYaml).toContain("opus");
     expect(showSuccessToast).toHaveBeenCalledWith("Agent saved.");
@@ -431,7 +437,7 @@ describe("persistColumnAgent", () => {
       .mockRejectedValue(new Error("staged canvas changed"));
     const readStagedCanvas = vi.fn().mockResolvedValue({
       canvas: canvasWithPublishedNode("version-live"),
-      canvasYaml: "yaml-1",
+      revision: "revision-1",
     });
 
     await expect(
@@ -451,8 +457,8 @@ describe("persistColumnAgent", () => {
 
     expect(readStagedCanvas).toHaveBeenCalledTimes(2);
     expect(stageYaml).toHaveBeenCalledTimes(3);
-    expect(stageYaml.mock.calls[1][0].expectedCanvasYaml).toBe("yaml-1");
-    expect(stageYaml.mock.calls[2][0].expectedCanvasYaml).toBe("yaml-1");
+    expect(stageYaml.mock.calls[1][0].expectedCanvasRevision).toBe("revision-1");
+    expect(stageYaml.mock.calls[2][0].expectedCanvasRevision).toBe("revision-1");
     expect(showSuccessToast).not.toHaveBeenCalled();
     expect(showErrorToast).toHaveBeenCalled();
   });

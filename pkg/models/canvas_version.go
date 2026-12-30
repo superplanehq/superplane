@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/database"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -251,6 +252,11 @@ func CreateCommitVersionWithSpecInTransaction(
 }
 
 func PromoteToLiveInTransaction(tx *gorm.DB, version *CanvasVersion, nodes []Node, edges []Edge) error {
+	for _, node := range nodes {
+		if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+			return err
+		}
+	}
 	canvas, err := lockCanvasForVersioningInTransaction(tx, version.WorkflowID)
 	if err != nil {
 		return err

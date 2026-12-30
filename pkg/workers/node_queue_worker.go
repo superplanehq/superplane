@@ -14,6 +14,7 @@ import (
 	"github.com/renderedtext/go-tackle"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -23,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/datatypes"
 )
 
 type NodeQueueWorker struct {
@@ -606,6 +608,12 @@ func (w *NodeQueueWorker) handleNodeConfigurationError(tx *gorm.DB, configErr *c
 
 	collector.AddQueueItemConsumed(configErr.QueueItem)
 
+	reason := configErr.Err.Error()
+	var unresolved *configuration.KeepMarkerError
+	if !errors.As(configErr.Err, &unresolved) {
+		fields, known := canvasconfig.Schema(w.registry, configErr.Node.Type, configErr.Node.ComponentName())
+		reason = canvasconfig.SafeDiagnostic(reason, fields, known)
+	}
 	now := time.Now()
 	execution := models.CanvasNodeExecution{
 		WorkflowID:          configErr.QueueItem.WorkflowID,
@@ -618,9 +626,12 @@ func (w *NodeQueueWorker) handleNodeConfigurationError(tx *gorm.DB, configErr *c
 		Configuration:       configErr.Node.Configuration,
 		Result:              models.CanvasNodeExecutionResultFailed,
 		ResultReason:        models.CanvasNodeExecutionResultReasonError,
-		ResultMessage:       configErr.Err.Error(),
+		ResultMessage:       reason,
 		CreatedAt:           &now,
 		UpdatedAt:           &now,
+	}
+	if unresolved != nil {
+		execution.Metadata = datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionKeepMarkerPathKey: unresolved.Path})
 	}
 
 	err = tx.Create(&execution).Error

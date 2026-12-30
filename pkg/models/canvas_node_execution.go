@@ -29,6 +29,7 @@ const (
 	// CanvasNodeExecutionFrozenComponentKey stores the component an execution
 	// started with when a later model-source switch replaces the runtime node.
 	CanvasNodeExecutionFrozenComponentKey = "frozenComponent"
+	CanvasNodeExecutionKeepMarkerPathKey  = "unresolvedSavedValuePath"
 
 	// Records a task creation skipped by the duplicate guard. Keep this in
 	// metadata: emitting a creation output would start downstream components.

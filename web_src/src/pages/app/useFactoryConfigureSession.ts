@@ -63,6 +63,8 @@ type UseFactoryConfigureSessionOptions = {
   handleResetStaging: () => Promise<void> | Promise<unknown>;
   handleExitEditSession: () => void;
   hasStagingChanges: boolean;
+  flushNodeSettings?: () => Promise<void>;
+  discardNodeSettings?: () => void;
   hasUncommittedCanvasDraftChanges: boolean;
   applyLocalWorkflowUpdate: (updatedWorkflow: CanvasesCanvas) => void;
 };
@@ -95,6 +97,8 @@ export function useFactoryConfigureSession(options: UseFactoryConfigureSessionOp
     handleResetStaging,
     handleExitEditSession,
     hasStagingChanges,
+    flushNodeSettings,
+    discardNodeSettings,
     hasUncommittedCanvasDraftChanges,
     applyLocalWorkflowUpdate,
   } = options;
@@ -136,6 +140,7 @@ export function useFactoryConfigureSession(options: UseFactoryConfigureSessionOp
               getCurrentWorkflowSnapshot,
               setSavePending: setFactoryConfigureSavePending,
               updateCanvasVersionMutation,
+              flushNodeSettings,
               draftCanvasSpecsRef,
               setDraftCanvasSpec,
               setLastSavedWorkflowSnapshot,
@@ -149,6 +154,7 @@ export function useFactoryConfigureSession(options: UseFactoryConfigureSessionOp
             if (factoryConfigureBusy) {
               return;
             }
+            discardNodeSettings?.();
             void runFactoryConfigureDiscard({
               setSavePending: setFactoryConfigureSavePending,
               hasStagingChanges,

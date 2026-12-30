@@ -9,10 +9,11 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"gorm.io/gorm"
 )
 
-func DescribeCanvasVersion(ctx context.Context, db *gorm.DB, canvas *models.Canvas, versionID string) (*pb.DescribeCanvasVersionResponse, error) {
+func DescribeCanvasVersion(ctx context.Context, db *gorm.DB, canvas *models.Canvas, versionID string, reg *registry.Registry) (*pb.DescribeCanvasVersionResponse, error) {
 	_, ok := authentication.GetUserIdFromMetadata(ctx)
 	if !ok {
 		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
@@ -32,6 +33,6 @@ func DescribeCanvasVersion(ctx context.Context, db *gorm.DB, canvas *models.Canv
 	}
 
 	return &pb.DescribeCanvasVersionResponse{
-		Version: serializeCanvasVersionWithReadiness(db, canvas, version, canvas.OrganizationID.String(), nil),
+		Version: serializeCanvasVersionWithReadiness(db, reg, canvas, version, canvas.OrganizationID.String(), nil),
 	}, nil
 }

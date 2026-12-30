@@ -1,6 +1,8 @@
 import { Button as UIButton } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { X } from "lucide-react";
+import { useContext } from "react";
+import { SettingsSaveContext } from "@/ui/componentSidebar/SettingsSaveContext";
 import { DiffSummaryHoverCard } from "./components/DiffSummaryHoverCard";
 import type { HeaderProps } from "./Header";
 import { isCanvasTabHeaderMode } from "./canvasTabHeaderMode";
@@ -109,6 +111,7 @@ function EditModeStagingActions({
   | "onDiscardStaleStaging"
   | "discardStaleStagingPending"
 >) {
+  const settingsSave = useContext(SettingsSaveContext);
   const stagingActionPending = !!commitStagingPending || !!resetStagingPending || !!discardStaleStagingPending;
 
   if (stagingStale) {
@@ -139,7 +142,10 @@ function EditModeStagingActions({
         <ResetStagingButton onReset={() => onResetStaging()} disabled={stagingActionsDisabled} />
       ) : null}
       {onCommitStaging ? (
-        <CommitStagingButton onCommit={() => onCommitStaging()} disabled={stagingActionsDisabled} />
+        <CommitStagingButton
+          onCommit={onCommitStaging}
+          disabled={stagingActionPending || (!hasStagingChanges && !settingsSave?.hasPendingSettings)}
+        />
       ) : null}
     </div>
   );
