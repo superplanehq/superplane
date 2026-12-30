@@ -79,6 +79,7 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
     const [, , stage, operation_id] = process.argv;
     const key = stage === "collect" ? "REVIEW_INSTRUCTIONS" : "REVIEW_VERIFICATION_INSTRUCTIONS";
     if (process.env.GH_TOKEN !== "mock" || process.env.GITHUB_TOKEN !== "mock") process.exit(1);
+    if (stage === "verify" && !fs.existsSync(new URL("../collect", import.meta.url))) process.exit(1);
     fs.writeFileSync(new URL("../" + stage, import.meta.url), process.env[key]);
     fs.writeFileSync(new URL("../review-status.json", import.meta.url), JSON.stringify({ stage, operation_id, state: "completed" }));
     // Keep the process alive after publishing its terminal status.
@@ -107,6 +108,8 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
         await assert.rejects(call(stage, {}), /Enable code review/);
         hostClient.request = client.request;
         await assert.rejects(call(stage, {}), /instructions/);
+        await call("verify", { instructions: "Verify before collection" });
+        assert.equal((await call("status", { wait: true })).state, "failed");
       }
       const instructions = stage + " $HOME, {{ braces }}, 'quotes'\nDo not suggest new features.";
       await assert.rejects(call(stage, { instructions: 42 }), /instructions/);
