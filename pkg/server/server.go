@@ -168,6 +168,9 @@ func startWorkers(
 		return
 	}
 	go workers.NewOrganizationSuspensionWorker().Start(context.Background())
+	if billing.Enabled() {
+		go billingworkers.RunSponsorshipGrants(context.Background())
+	}
 
 	rabbitMQURL, err := config.RabbitMQURL()
 	if err != nil {

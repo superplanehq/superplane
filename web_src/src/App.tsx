@@ -106,6 +106,7 @@ import { OrganizationSettings } from "./pages/organization/settings";
 import { AppDefaultTabGate } from "./pages/app/AppDefaultTabGate";
 import { isNotFoundError } from "./pages/app/workflowPageHelpers";
 import InviteLinkAccept from "./pages/auth/InviteLinkAccept";
+import { RedeemSponsorship } from "./pages/auth/RedeemSponsorship";
 import AdminLayout from "./pages/admin/AdminLayout";
 import { RegistrationStats } from "./pages/admin/RegistrationStats";
 import OrganizationsListAdmin from "./pages/admin/OrganizationsList";
@@ -120,6 +121,7 @@ import { FleetManagerSetup as FleetManagerSetupAdmin } from "./pages/admin/Fleet
 import { PolarWebhooks as PolarWebhooksAdmin } from "./pages/admin/PolarWebhooks";
 import { Webhooks as WebhooksAdmin } from "./pages/admin/Webhooks";
 import { BillingPlans } from "./pages/admin/BillingPlans";
+import { Sponsorships } from "./pages/admin/Sponsorships";
 import { Features } from "./pages/admin/Features";
 import { PriceBooks as PriceBooksAdmin } from "./pages/admin/PriceBooks";
 import { SupportSessionBanner } from "./components/SupportSessionBanner";
@@ -309,6 +311,7 @@ function AppRouter() {
                 <Route path="encryption" element={<InstallationEncryptionAdmin />} />
                 <Route path="license" element={<InstallationLicenseAdmin />} />
                 <Route path="billing-plans" element={<BillingPlans />} />
+                <Route path="sponsorships" element={<Sponsorships />} />
                 <Route path="features" element={<Features />} />
                 <Route path="price-books" element={<PriceBooksAdmin />} />
                 <Route path="runner-tasks" element={<RunnerTasksAdmin />} />
@@ -321,6 +324,7 @@ function AppRouter() {
               <Route path="" element={withAuthOnly(RootOrganizationRedirect)} />
               <Route path="invite/:token" element={withAuthOnly(InviteLinkAccept)} />
               <Route path="invitations/:token" element={withAuthOnly(InviteLinkAccept)} />
+              <Route path="invitations/sponsorship/redeem" element={withAuthOnly(RedeemSponsorship)} />
               {/* GitHub App owners who approve an install request may not have a SuperPlane session. */}
               <Route path="github/approved" element={<GitHubInstallApprovedPage />} />
               {organizationScopedRouteTree()}

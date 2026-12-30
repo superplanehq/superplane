@@ -3,10 +3,31 @@ syntax = "proto3";
 package Superplane.Admin.Organizations;
 
 import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/superplanehq/superplane/pkg/protos/admin/organizations";
 
 service AdminOrganizations {
+  rpc ListSponsorships(ListSponsorshipsRequest) returns (ListSponsorshipsResponse) {
+    option (google.api.http) = { get: "/admin/api/sponsorships" };
+  }
+
+  rpc CreateSponsorship(CreateSponsorshipRequest) returns (CreateSponsorshipResponse) {
+    option (google.api.http) = { post: "/admin/api/sponsorships" body: "*" };
+  }
+
+  rpc RevokeSponsorship(RevokeSponsorshipRequest) returns (SponsorshipResponse) {
+    option (google.api.http) = { post: "/admin/api/sponsorships/{id}/revoke" body: "*" };
+  }
+
+  rpc ExtendSponsorship(ExtendSponsorshipRequest) returns (SponsorshipResponse) {
+    option (google.api.http) = { post: "/admin/api/sponsorships/{id}/extend" body: "*" };
+  }
+
+  rpc EndSponsorship(EndSponsorshipRequest) returns (SponsorshipResponse) {
+    option (google.api.http) = { post: "/admin/api/sponsorships/{id}/end" body: "*" };
+  }
+
   rpc DeleteOrganization(DeleteOrganizationRequest) returns (DeleteOrganizationResponse) {
     option (google.api.http) = {
       delete: "/admin/api/organizations/{id}"
@@ -19,3 +40,53 @@ message DeleteOrganizationRequest {
 }
 
 message DeleteOrganizationResponse {}
+
+message Sponsorship {
+  string id = 1;
+  string project = 2;
+  string plan_id = 3;
+  string plan_name = 4;
+  int64 credit_amount_cents = 5;
+  int32 months = 6;
+  string status = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp redeemed_at = 9;
+  google.protobuf.Timestamp ends_at = 10;
+  string redeemed_by_email = 11;
+  string organization_id = 12;
+  string organization_name = 13;
+}
+
+message ListSponsorshipsRequest {}
+
+message ListSponsorshipsResponse {
+  repeated Sponsorship sponsorships = 1;
+}
+
+message CreateSponsorshipRequest {
+  string plan_id = 1;
+  string project = 2;
+  optional int32 months = 3;
+}
+
+message CreateSponsorshipResponse {
+  Sponsorship sponsorship = 1;
+  string token = 2;
+}
+
+message RevokeSponsorshipRequest {
+  string id = 1;
+}
+
+message ExtendSponsorshipRequest {
+  string id = 1;
+  int32 months = 2;
+}
+
+message EndSponsorshipRequest {
+  string id = 1;
+}
+
+message SponsorshipResponse {
+  Sponsorship sponsorship = 1;
+}

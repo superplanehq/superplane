@@ -51,6 +51,7 @@ func Test__IsReservedOrganizationSlug(t *testing.T) {
 	assert.True(t, IsReservedOrganizationSlug("github"))
 	assert.True(t, IsReservedOrganizationSlug("api"))
 	assert.False(t, IsReservedOrganizationSlug("acme-corp"))
+	assert.False(t, IsReservedOrganizationSlug("sponsorships"))
 }
 
 func Test__GenerateUniqueOrganizationSlug(t *testing.T) {

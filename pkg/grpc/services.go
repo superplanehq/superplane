@@ -158,7 +158,7 @@ func NewServices(cfg ServicesConfig) (*Services, error) {
 		),
 		AdminWorkspaceTemplates: newAdminWorkspaceTemplatesService(),
 		AdminKeys:               NewAdminKeysService(cfg.EncryptionStore),
-		AdminOrganizations:      NewAdminOrganizationsService(cfg.AuthService),
+		AdminOrganizations:      NewAdminOrganizationsService(cfg.AuthService, billingImplementation),
 		AdminEnterpriseFeatures: NewAdminEnterpriseFeaturesService(organizationFeatures),
 		SSO:                     ssoImplementation,
 		SSOAPI:                  NewSSOService(ssoImplementation),
