@@ -4,6 +4,7 @@ import { formatCompactDuration } from "@/lib/duration";
 import { MetricCards } from "./MetricCards";
 import { ActivityChart } from "./MetricsCharts";
 import { formatRate } from "./metricsReport";
+import { TaskFlowPanel } from "./TaskFlowPanel";
 import { VelocityBreakdown } from "./VelocityBreakdown";
 import { VelocityDelivery } from "./VelocityDelivery";
 import {
@@ -114,6 +115,7 @@ export function VelocityPanels({
       {showCards && <MetricCards metrics={cards} days={report.days} runCount={report.runs} />}
       {report.runsOnly && <ActivityChart runs={report.days} />}
       {showDelivery && <VelocityDelivery current={current} />}
+      <TaskFlowPanel period={current} labelsEnabled={labelsEnabled} />
       {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
     </>
   );

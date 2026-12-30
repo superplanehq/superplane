@@ -92,3 +92,62 @@ it("shows run activity for workspaces without tasks", () => {
   expect(screen.getByRole("heading", { name: "Run activity" })).toBeVisible();
   expect(screen.queryByRole("article", { name: "Tasks completed" })).toBeNull();
 });
+
+it("shows the task flow on Velocity and keeps label grouping behind the label flag", async () => {
+  const user = userEvent.setup();
+  const totals = {
+    createdTasks: { total: 1, draft: 1 },
+    taskFlow: {
+      visits: [{ columnKey: "backlog", tasks: 1, draft: 1 }],
+      transitions: [
+        { toColumn: "backlog", tasks: 1 },
+        { fromColumn: "backlog", outcome: "draft", tasks: 1 },
+      ],
+    },
+  };
+  const current = {
+    hasTaskActivity: true,
+    taskColumns: [{ key: "backlog", name: "Backlog" }],
+    totals,
+    sources: [{ name: "Issues", totals }],
+    labels: [{ name: "CI", totals }],
+  };
+  const { rerender } = render(<VelocityPanels current={current} labelsEnabled={false} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByRole("button", { name: "Total", pressed: true })).toBeVisible();
+  expect(panel.queryByRole("button", { name: "Labels" })).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Sources" }));
+  expect(panel.getByText(/Issues to Backlog/)).toBeInTheDocument();
+  rerender(<VelocityPanels current={current} labelsEnabled />);
+  await user.click(panel.getByRole("button", { name: "Labels" }));
+  expect(panel.getByText(/CI to Backlog/)).toBeInTheDocument();
+});
+
+it("shows the configured stages even when no tasks were created", () => {
+  const taskColumns = [
+    { key: "backlog", name: "Backlog" },
+    { key: "test", name: "QA review" },
+    { key: "done", name: "Done" },
+  ];
+  render(<VelocityPanels current={{ taskColumns }} labelsEnabled={false} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByText("QA review")).toBeVisible();
+  expect(panel.getByText("Done")).toBeVisible();
+  expect(panel.queryByRole("img")).toBeNull();
+});
+
+it("shows the extent of missing paths and known times when no paths fit the current board", () => {
+  const current = {
+    hasTaskActivity: true,
+    taskColumns: [{ key: "verify", name: "Review" }],
+    totals: {
+      createdTasks: { total: 2, completed: 2 },
+      taskFlow: { visits: [{ columnKey: "verify", tasks: 2, timedTasks: 1, totalSeconds: 300 }] },
+    },
+  };
+  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByText(/0 of 2 tasks/)).toBeVisible();
+  expect(panel.getByTitle(/1 task/)).toHaveTextContent("5m");
+  expect(panel.queryByRole("img")).toBeNull();
+});

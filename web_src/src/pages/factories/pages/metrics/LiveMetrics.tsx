@@ -181,6 +181,15 @@ function MetricsPanels({
   );
 }
 
+function hasMetrics(report: MetricsReport) {
+  if (!report.current) return false;
+  if (report.view === "spend") return hasSpendActivity(report.current);
+  if (hasTaskOrRunActivity(report.current)) return true;
+  return (
+    report.view === "velocity" && (hasPullRequestHistory(report.current) || Boolean(report.current.taskColumns?.length))
+  );
+}
+
 function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
   if (!report?.current || (result.isError && !waitingForRepositorySync(report))) {
@@ -194,16 +203,13 @@ function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<t
     );
   }
 
-  const hasPRHistory = report.view === "velocity" && hasPullRequestHistory(report.current);
-  const active =
-    report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current) || hasPRHistory;
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
   return (
     <>
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
-      {active ? (
+      {hasMetrics(report) ? (
         <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} reportRef={reportRef} />
       ) : (
         <EmptyMetrics />
