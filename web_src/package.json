@@ -84,7 +84,7 @@
     "elkjs": "^0.10.0",
     "embla-carousel-react": "^8.6.0",
     "html-to-image": "^1.11.11",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "lodash.debounce": "^4.0.8",
     "lucide-react": "^0.545.0",
     "mermaid": "^11.17.2",
