@@ -2,6 +2,7 @@ package openrouter
 
 import (
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,11 @@ import (
 func TestPinnedOpenCodeConfigurationLoader(t *testing.T) {
 	if _, err := exec.LookPath("opencode"); err != nil {
 		t.Skip("dependency check requires the local worker image with OpenCode 1.18.31")
+	}
+	version, err := exec.Command("opencode", "--version").Output()
+	require.NoError(t, err)
+	if strings.TrimSpace(string(version)) != "1.18.31" {
+		t.Skip("legacy configuration check requires OpenCode 1.18.31")
 	}
 	// The JavaScript harness exercises the real runner and pinned OpenCode
 	// against a local synthetic model service without external credentials.

@@ -263,7 +263,7 @@ function classifyOpenRouterError(text) {
   const raw = String(text || "");
   const lower = raw.toLowerCase();
   if (
-    /configinvaliderror|configjsonerror|configuration is invalid|config file at .* is not valid json|v2 permissions are not supported/.test(
+    /ignored invalid opencode configuration|configinvaliderror|configjsonerror|configuration is invalid|config file at .* is not valid json|v2 permissions are not supported/.test(
       lower,
     )
   ) {
@@ -696,7 +696,34 @@ function thinkingArgs(thinking) {
   return [];
 }
 
-function opencodeRunArgs({ model, sessionID, prompt, cwd, thinking, env }) {
+function opencodeRunArgs({
+  model,
+  sessionID,
+  prompt,
+  cwd,
+  thinking,
+  env,
+  version = 1,
+}) {
+  if (version === 2) {
+    const args = [
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--thinking",
+      "--auto",
+      "--archived",
+      "--title",
+      "SuperPlane task",
+    ];
+    const modelID = agentModelId(model, env);
+    const variant = thinkingArgs(thinking)[1];
+    if (modelID) args.push("-m", variant ? modelID + "#" + variant : modelID);
+    if (sessionID) args.push("--session", sessionID);
+    if (prompt !== undefined) args.push("--", prompt);
+    return args;
+  }
   const args = ["--pure", "run", "--format", "json", "--thinking", "--auto"];
   const prefixed = agentModelId(model, env);
   if (prefixed) {
@@ -866,6 +893,7 @@ function buildOpenCodeConfig({
   planning = false,
   models = [],
   providerOrder = [],
+  version = 1,
 } = {}) {
   const config = {
     $schema: "https://opencode.ai/config.json",
@@ -941,14 +969,16 @@ function buildOpenCodeConfig({
   if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
     // Only RoboRev reads the checkout. Do not load instructions from the PR.
     config.permission = { "*": "deny", [`${GLOBAL_MCP_SERVER}_*`]: "allow" };
-    return config;
+    return version === 2 ? convertOpenCodeConfig(config, cwd) : config;
   }
   const references = workspaceRepositoryReferences(taskDir, env);
   if (Object.keys(references).length > 0) config.references = references;
   applyWorkspaceMCPDenylist(config, workspaceMCPServers(env));
   const instructions = repositoryInstructions(cwd);
   if (Object.keys(references).length > 0) {
-    instructions.push(writeWorkspaceRepositoryInstructions(taskDir, references));
+    instructions.push(
+      writeWorkspaceRepositoryInstructions(taskDir, references),
+    );
   }
   const protocol = planningSystemPrompt(env);
   if (protocol && taskDir) {
@@ -961,10 +991,17 @@ function buildOpenCodeConfig({
     instructions.push(protocolPath);
   }
   if (instructions.length) config.instructions = instructions;
-  return config;
+  return version === 2 ? convertOpenCodeConfig(config, cwd) : config;
 }
 
-function writeOpenCodeConfig(taskDir, env, models, cwd, providerOrder) {
+function writeOpenCodeConfig(
+  taskDir,
+  env,
+  models,
+  cwd,
+  providerOrder,
+  version,
+) {
   const config = buildOpenCodeConfig({
     taskDir,
     cwd,
@@ -972,6 +1009,7 @@ function writeOpenCodeConfig(taskDir, env, models, cwd, providerOrder) {
     planning: planningEnabled(env),
     models,
     providerOrder,
+    version,
   });
   fs.writeFileSync(
     path.join(taskDir, "opencode.json"),
@@ -979,7 +1017,7 @@ function writeOpenCodeConfig(taskDir, env, models, cwd, providerOrder) {
   );
 }
 
-function openCodeProcessEnv(taskDir, baseEnv = process.env) {
+function openCodeProcessEnv(taskDir, baseEnv = process.env, version = 1) {
   const xdg = path.join(taskDir, "xdg");
   const env = {
     ...baseEnv,
@@ -1000,6 +1038,25 @@ function openCodeProcessEnv(taskDir, baseEnv = process.env) {
     "OPENCODE_PERMISSION",
   ]) {
     delete env[key];
+  }
+  env.XDG_STATE_HOME = path.join(xdg, "state");
+  if (version === 2) {
+    delete env.OPENCODE_PURE;
+    delete env.OPENCODE_DISABLE_LSP_DOWNLOAD;
+    for (const name of Object.keys(env)) {
+      if (
+        name.startsWith("OPENCODE_") &&
+        ![
+          "OPENCODE_CONFIG",
+          "OPENCODE_DISABLE_PROJECT_CONFIG",
+          "OPENCODE_DISABLE_AUTOUPDATE",
+          "OPENCODE_DISABLE_MODELS_FETCH",
+          "OPENCODE_DISABLE_CLAUDE_CODE",
+          "OPENCODE_MODELS_URL",
+        ].includes(name)
+      )
+        delete env[name];
+    }
   }
   return env;
 }
@@ -1045,7 +1102,10 @@ function ensureOpenCodeModelCatalog(
   model,
   childEnv,
   run = spawnSync,
+  version = 1,
 ) {
+  if (version === 2)
+    return ensureOpenCodeV2Catalog(taskDir, model, childEnv, run);
   if (customLLMFromEnv(childEnv)) {
     return "config";
   }
@@ -1172,9 +1232,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   const recordAgentMessage =
     helpers.recordAgentMessage ||
     ((text) =>
-      require(path.join(sp, "agent_message.js")).recordAgentMessage(
-        text,
-      ));
+      require(path.join(sp, "agent_message.js")).recordAgentMessage(text));
   const planning = planningEnabled(env);
   if (visualEvidenceEnabled(env)) {
     const outputDir = path.join(sp, "evidence");
@@ -1195,10 +1253,20 @@ async function runPrompt(promptFile, model, helpers = {}) {
   ensureXdgDirs(sp);
 
   const currentModel = catalogModelId(model);
-  const childEnv = openCodeProcessEnv(sp, env);
+  const version = helpers.openCodeVersion
+    ? helpers.openCodeVersion()
+    : openCodeVersion(env);
+  printLiveLogLine("OpenCode runtime major " + version);
+  const childEnv = openCodeProcessEnv(sp, env, version);
   const ensureModelCatalog =
     helpers.ensureOpenCodeModelCatalog || ensureOpenCodeModelCatalog;
-  const catalogSource = ensureModelCatalog(sp, currentModel, childEnv);
+  const catalogSource = await ensureModelCatalog(
+    sp,
+    currentModel,
+    childEnv,
+    spawnSync,
+    version,
+  );
   if (catalogSource === "bundled") {
     printLiveLogLine(
       `Model catalog refresh unavailable. Using bundled metadata for ${currentModel}.`,
@@ -1206,11 +1274,23 @@ async function runPrompt(promptFile, model, helpers = {}) {
   }
   let providerOrder = [];
   if (!customLLMFromEnv(env) && currentModel) {
-    const endpoints = await listModelEndpoints(currentModel, env, helpers.fetch);
+    const endpoints = await listModelEndpoints(
+      currentModel,
+      env,
+      helpers.fetch,
+    );
     providerOrder = orderProviderTags(endpoints);
     printLiveLogLine(providerOrderLogLine(providerOrder));
   }
-  writeOpenCodeConfig(sp, env, currentModel ? [currentModel] : [], cwd, providerOrder);
+  writeOpenCodeConfig(
+    sp,
+    env,
+    currentModel ? [currentModel] : [],
+    cwd,
+    providerOrder,
+    version,
+  );
+  if (version === 2) validateOpenCodeConfig(sp, childEnv);
 
   const deadline = waitDeadlineMs(env, now);
   let lastResult = {};
@@ -1251,6 +1331,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   let attempt = 1;
   let pendingSuccessfulRoundtrips = 0;
   const modelCallOutcomes = [];
+  const reportedConfigDiagnostics = new Set();
 
   while (true) {
     printLiveLogLine(callingOpenCodeLine(currentModel, attempt, env));
@@ -1262,13 +1343,12 @@ async function runPrompt(promptFile, model, helpers = {}) {
       cwd,
       thinking,
       env,
+      version,
     });
-    const spawnResult = await spawnOpenCodeTurn(
-      args,
-      childEnv,
-      cwd,
-      formatter,
-      helpers,
+    const spawnResult = applyConfigDiagnostics(
+      await spawnOpenCodeTurn(args, childEnv, cwd, formatter, helpers),
+      sp,
+      reportedConfigDiagnostics,
     );
     if (spawnResult.sessionID) {
       sessionID = spawnResult.sessionID;
@@ -1507,8 +1587,8 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
     };
     child.stderr.on("data", (chunk) => {
       const text = String(chunk);
-      stderrText += text;
-      pending += text;
+      stderrText = (stderrText + text).slice(-512 * 1024);
+      pending = (pending + text).slice(-64 * 1024);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() || "";
       for (const line of lines) writeStderr(`${line}\n`);
@@ -1521,9 +1601,25 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
   const rl = stdout
     ? readline.createInterface({ input: stdout, crlfDelay: Infinity })
     : null;
+  let lastEventAt = Date.now();
   if (rl) {
-    rl.on("line", (raw) => formatter.handleLine(raw));
+    rl.on("line", (raw) => {
+      lastEventAt = Date.now();
+      formatter.handleLine(raw);
+    });
   }
+  const heartbeat = setInterval(() => {
+    const event = formatter.snapshot().lastEvent || {};
+    printLiveLogLine(
+      "OpenCode progress " +
+        JSON.stringify({
+          last_event: event.type || "waiting",
+          idle_ms: Date.now() - lastEventAt,
+          tool: event.part?.tool || null,
+        }),
+    );
+  }, 60000);
+  heartbeat.unref();
   const stdoutDone = rl
     ? new Promise((resolve) => {
         rl.on("close", resolve);
@@ -1542,9 +1638,11 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
       child.on("close", (code) => resolve(code == null ? 1 : code));
     });
   } catch (err) {
+    clearInterval(heartbeat);
     await Promise.all([stdoutDone, stderrDone]);
     throw err;
   }
+  clearInterval(heartbeat);
   await Promise.all([stdoutDone, stderrDone]);
 
   const snapshot = formatter.snapshot();
@@ -1829,7 +1927,13 @@ function collectJsonFiles(dir, files = []) {
 }
 
 function sessionStepUsage(key, raw) {
-  const usage = usageFromStoredPart(parseStoredPart(raw));
+  const part = parseStoredPart(raw);
+  const usage =
+    part && !part.type && part.tokens
+      ? usageFromStepFinish(part)
+      : part && (part.role === "assistant" || part.type === "assistant")
+        ? usageFromStepFinish(part)
+        : usageFromStoredPart(part);
   if (tokenTotal(usage) <= 0 && !(Number(usage.total_cost_usd) > 0)) {
     return null;
   }
@@ -1922,13 +2026,15 @@ function readSessionStepUsagesFromSqliteNative(dbPath) {
     }
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const rows = db
+      const hasV2 = db
         .prepare(
-          `SELECT id, data FROM part
-           WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish')
-           ORDER BY time_created, id`,
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='session_message'",
         )
-        .all();
+        .get();
+      const query = hasV2
+        ? "SELECT id, data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
+        : "SELECT id, data FROM part WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish') ORDER BY time_created, id";
+      const rows = db.prepare(query).all();
       return stepUsagesFromRows(dbPath, rows);
     } finally {
       db.close();
@@ -1937,20 +2043,33 @@ function readSessionStepUsagesFromSqliteNative(dbPath) {
 }
 
 function readSessionStepUsagesFromSqliteCli(dbPath) {
+  const schema = spawnSync(
+    "sqlite3",
+    [
+      "-readonly",
+      dbPath,
+      "SELECT name FROM sqlite_master WHERE name='session_message'",
+    ],
+    { encoding: "utf8" },
+  );
+  const hasV2 =
+    schema.status === 0 && String(schema.stdout).trim() === "session_message";
   const result = spawnSync(
     "sqlite3",
     [
       "-readonly",
       "-json",
       dbPath,
-      `SELECT id, data FROM part
+      hasV2
+        ? "SELECT id, data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
+        : `SELECT id, data FROM part
        WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish')
        ORDER BY time_created, id`,
     ],
     { encoding: "utf8" },
   );
   if (result.status !== 0 || !String(result.stdout || "").trim()) {
-    return emptyUsage();
+    return [];
   }
   let rows;
   try {
@@ -2047,6 +2166,7 @@ function collectErrorText(value, parts, depth) {
     "statusCode",
     "type",
     "responseBody",
+    "body",
   ]) {
     if (value[key] != null && value[key] !== value) {
       collectErrorText(value[key], parts, depth + 1);
@@ -2058,6 +2178,8 @@ function collectErrorText(value, parts, depth) {
   if (value.error && value.error !== value) {
     collectErrorText(value.error, parts, depth + 1);
   }
+  if (value.response && value.response !== value)
+    collectErrorText(value.response, parts, depth + 1);
   if (value.cause && value.cause !== value) {
     collectErrorText(value.cause, parts, depth + 1);
   }
@@ -2262,7 +2384,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           beginRound(undefined, {});
           break;
         case "text": {
-          const text = typeof part.text === "string" ? part.text : "";
+          const text = openCodePartText(contentText, part);
           if (text.trim()) {
             lastText = text.replace(/\s+$/, "");
             if (!roundOpen) {
@@ -2285,7 +2407,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           break;
         }
         case "reasoning": {
-          const thinking = typeof part.text === "string" ? part.text : "";
+          const thinking = openCodePartText(contentText, part);
           if (thinking.trim()) {
             const contentID = emitOpenCodeContent(
               activity,
@@ -2372,12 +2494,23 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
   };
 }
 
+function openCodePartText(seenText, part) {
+  const text = typeof part.text === "string" ? part.text : "";
+  const id = String(part.id || part.partID || "");
+  const previous = id ? seenText.get(id) : undefined;
+  if (previous && !text.startsWith(previous)) {
+    return previous + text;
+  }
+  return text;
+}
+
 function emitOpenCodeContent(activity, seenText, kind, part, nextText) {
   const id = String(part.id || part.partID || `${kind}-${seenText.size + 1}`);
+  const previous = seenText.get(id) || "";
   if (!activity.enabled) {
+    seenText.set(id, nextText);
     return id;
   }
-  const previous = seenText.get(id) || "";
   const delta = nextText.startsWith(previous)
     ? nextText.slice(previous.length)
     : nextText;
@@ -2676,11 +2809,296 @@ function formatOpenCodeJsonLines(rawLines) {
   return { failed };
 }
 
+function parseLogfmtLine(line) {
+  const fields = {};
+  const pattern = /([A-Za-z0-9_.]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
+  let match;
+  while ((match = pattern.exec(line))) {
+    let value = match[2];
+    if (value.startsWith('"')) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        value = value.slice(1, -1);
+      }
+    }
+    fields[match[1]] = value;
+  }
+  return fields;
+}
+
+// OpenCode 2 drops an invalid setting with only a log warning, then runs
+// with its default for that setting. A dropped permissions list falls back
+// to allowing every tool, so the runner reports these instead of trusting
+// the config it wrote.
+function readOpenCodeConfigDiagnostics(taskDir) {
+  const logPath = path.join(openCodeDataHome(taskDir), "log", "opencode.log");
+  const configPath = path.join(taskDir, "opencode.json");
+  let text = "";
+  try {
+    const file = fs.openSync(logPath, "r");
+    try {
+      const size = fs.fstatSync(file).size;
+      const buffer = Buffer.alloc(Math.min(size, 512 * 1024));
+      const length = fs.readSync(
+        file,
+        buffer,
+        0,
+        buffer.length,
+        size - buffer.length,
+      );
+      text = buffer.subarray(0, length).toString("utf8");
+    } finally {
+      fs.closeSync(file);
+    }
+  } catch {
+    return [];
+  }
+  const seen = new Set();
+  const diagnostics = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes("configuration normalization diagnostic")) {
+      continue;
+    }
+    const fields = parseLogfmtLine(line);
+    if (
+      fields.source !== configPath ||
+      !["invalid", "removed"].includes(fields.kind)
+    ) {
+      continue;
+    }
+    const diagnostic = {
+      path: fields.path || "$",
+      kind: fields.kind || "",
+      action: fields.action || "",
+    };
+    const key = `${diagnostic.path}\0${diagnostic.kind}\0${diagnostic.action}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    diagnostics.push(diagnostic);
+  }
+  return diagnostics;
+}
+
+function configDiagnosticLine(diagnostic) {
+  const label =
+    diagnostic.kind === "removed"
+      ? "Ignored removed OpenCode setting"
+      : "Ignored invalid OpenCode configuration";
+  return `${label} at ${diagnostic.path}: ${diagnostic.action || diagnostic.kind}`;
+}
+
+function applyConfigDiagnostics(spawnResult, taskDir, reported) {
+  const invalid = [];
+  for (const diagnostic of readOpenCodeConfigDiagnostics(taskDir)) {
+    const line = configDiagnosticLine(diagnostic);
+    if (diagnostic.kind === "invalid") {
+      // The failed turn prints these as its error.
+      invalid.push(line);
+    } else if (!reported.has(line)) {
+      reported.add(line);
+      printLiveLogLine(line);
+    }
+  }
+  if (invalid.length === 0) {
+    return spawnResult;
+  }
+  return {
+    ...spawnResult,
+    resultFailed: true,
+    errorText: combineErrorText(
+      invalid.join("\n"),
+      spawnResult.errorText || "",
+    ),
+  };
+}
+
+function validateOpenCodeConfig(taskDir, env) {
+  const result = spawnSync("opencode", ["debug", "config", "--standalone"], {
+    env,
+    cwd: taskDir,
+    encoding: "utf8",
+    timeout: 15000,
+    maxBuffer: 1024 * 1024,
+  });
+  if (result.error || result.status !== 0)
+    throw new Error("OpenCode configuration validation failed");
+  const invalid = readOpenCodeConfigDiagnostics(taskDir).filter(
+    (item) => item.kind === "invalid",
+  );
+  if (invalid.length)
+    throw new Error(invalid.map(configDiagnosticLine).join("\n"));
+}
+
+function openCodeVersion(env = process.env) {
+  const result = spawnSync("opencode", ["--version"], {
+    env,
+    encoding: "utf8",
+    timeout: 15000,
+    maxBuffer: 65536,
+  });
+  const text = String(result.stdout || "").trim();
+  const match = text.match(/^(?:opencode v?)?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  if (
+    result.error ||
+    result.status !== 0 ||
+    !match ||
+    ![1, 2].includes(Number(match[1])) ||
+    (Number(match[1]) === 2 && Number(match[2]) < 7)
+  ) {
+    throw new Error(
+      "Unsupported OpenCode runtime. Install OpenCode 1.18.31 or @opencode/cli 2.7.0 on the runner.",
+    );
+  }
+  printLiveLogLine("OpenCode version " + text);
+  return Number(match[1]);
+}
+
+function reviewOpenCodeArgs(args, version) {
+  if (args[0] !== "run") return args;
+  const result = [...args];
+  if (version === 1)
+    return [...result, "--variant", "high", "--title", "RoboRev review"];
+  const modelIndex = result.findIndex(
+    (arg) => arg === "--model" || arg === "-m",
+  );
+  if (modelIndex >= 0)
+    result[modelIndex + 1] =
+      result[modelIndex + 1].replace(/#.*$/, "") + "#high";
+  return [
+    ...result,
+    "--standalone",
+    "--auto",
+    "--archived",
+    "--title",
+    "RoboRev review",
+  ];
+}
+
+function convertOpenCodeConfig(config, cwd) {
+  const permissions = [];
+  for (const [name, effect] of Object.entries(config.permission || {})) {
+    const action =
+      { bash: "shell", task: "subagent", write: "edit", patch: "edit" }[name] ||
+      name;
+    permissions.push({ action, resource: "*", effect });
+  }
+  config.permissions = permissions;
+  delete config.permission;
+  config.providers = {};
+  for (const [name, provider] of Object.entries(config.provider || {})) {
+    const converted = { settings: { ...provider.options }, models: {} };
+    if (provider.npm) converted.package = "aisdk:" + provider.npm;
+    if (provider.name) converted.name = provider.name;
+    for (const [id, model] of Object.entries(provider.models || {})) {
+      const { attachment, modalities, options, ...rest } = model;
+      converted.models[id] = {
+        ...rest,
+        capabilities: { ...modalities },
+        settings: options || {},
+      };
+    }
+    config.providers[name] = converted;
+  }
+  delete config.provider;
+  const servers = {};
+  for (const [name, server] of Object.entries(config.mcp || {})) {
+    const { type, enabled, ...rest } = server;
+    servers[name] = {
+      type,
+      ...rest,
+      disabled: enabled === false,
+      codemode: false,
+    };
+  }
+  if (Object.keys(servers).length) config.mcp = { servers };
+  const skills = [];
+  for (const directory of repositoryDirectories(cwd)) {
+    const skillDir = path.join(directory, ".agents", "skills");
+    if (fs.existsSync(skillDir)) skills.push(skillDir);
+  }
+  if (skills.length) config.skills = skills;
+  return config;
+}
+
+function repositoryDirectories(cwd) {
+  if (!cwd) return [];
+  const dirs = [];
+  let dir = path.resolve(cwd);
+  for (;;) {
+    dirs.push(dir);
+    if (fs.existsSync(path.join(dir, ".git")) || path.dirname(dir) === dir)
+      return dirs;
+    dir = path.dirname(dir);
+  }
+}
+
+async function ensureOpenCodeV2Catalog(taskDir, model, env, run = spawnSync) {
+  if (customLLMFromEnv(env) || !model) return "config";
+  const catalogPath = openCodeModelCatalogPath(taskDir);
+  if (!modelCatalogIncludes(catalogPath, model)) {
+    const base = String(
+      env.OPENCODE_MODELS_URL || "https://models.opencode.ai",
+    ).replace(/\/$/, "");
+    try {
+      const response = await fetch(
+        base + "/experimental/v2.0/api.json?type=chat",
+        { signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS) },
+      );
+      if (response.ok) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+          size += chunk.byteLength;
+          if (size > MODEL_CATALOG_REFRESH_MAX_BUFFER)
+            throw new Error("Model catalog exceeds its size limit");
+          chunks.push(chunk);
+        }
+        const body = Buffer.concat(chunks).toString("utf8");
+        const parsed = JSON.parse(body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          throw new Error("Invalid model catalog");
+        fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+        fs.writeFileSync(catalogPath + ".partial", body, { mode: 0o600 });
+        fs.renameSync(catalogPath + ".partial", catalogPath);
+      }
+    } catch {}
+  }
+  if (modelCatalogIncludes(catalogPath, model)) {
+    env.OPENCODE_MODELS_PATH = catalogPath;
+    return "cache";
+  }
+  const bundledEnv = { ...env };
+  delete bundledEnv.OPENCODE_CONFIG;
+  delete bundledEnv.OPENCODE_MODELS_PATH;
+  const bundled = run("opencode", ["models", "--standalone"], {
+    env: bundledEnv,
+    encoding: "utf8",
+    timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
+    maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
+    cwd: "/",
+  });
+  if (
+    String(bundled.stdout || "")
+      .split(/\r?\n/)
+      .some((line) => line.trim() === openRouterModelId(model))
+  )
+    return "bundled";
+  throw new Error(
+    "OpenCode model metadata is unavailable for " + catalogModelId(model),
+  );
+}
+
 if (require.main === module) {
   main();
 }
 
 module.exports = {
+  openCodeVersion,
+  validateOpenCodeConfig,
+  reviewOpenCodeArgs,
   catalogModelId,
   openRouterAPIBaseURL,
   customLLMFromEnv,
