@@ -361,6 +361,15 @@ func trialCreditDeltaForTarget(tx *gorm.DB, orgID uuid.UUID, target int64, now t
 	if err != nil {
 		return 0, err
 	}
+	if slices.ContainsFunc(grants, OrganizationLLMCreditGrant.isSponsorship) {
+		// A new trial grant cannot take over usage paid by a sponsorship.
+		// Recheck the balance after restoring an expired welcome grant.
+		credit, err := DescribeOrganizationLLMCredit(tx, orgID)
+		if err != nil {
+			return 0, err
+		}
+		return target - credit.WelcomeRemainingMicros, nil
+	}
 	billed, err := sumHostedBilledMicros(tx, orgID, nil)
 	if err != nil {
 		return 0, err

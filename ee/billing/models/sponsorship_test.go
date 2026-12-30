@@ -232,3 +232,69 @@ func TestSponsorshipPreservesUsedTopup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.PurchasedRemainingMicros, balances[orgID])
 }
+
+func TestSponsorshipCreditAdjustments(t *testing.T) {
+	for _, scenario := range []string{"redeem after adjustment", "reduce remaining credit", "set trial credit"} {
+		t.Run(scenario, func(t *testing.T) {
+			restoreInstallationLLMSettings(t)
+			r := support.Setup(t)
+			db := database.DB(t.Context())
+			orgID := r.Organization.ID
+			require.NoError(t, db.Where("organization_id = ? AND kind = ?", orgID, billingmodels.LLMCreditGrantKindWelcome).
+				Delete(&billingmodels.OrganizationLLMCreditGrant{}).Error)
+			purchased := billingmodels.CentsToMicros(10000)
+			_, err := billingmodels.AddTopupLLMCreditGrant(db, orgID, purchased, uuid.NewString())
+			require.NoError(t, err)
+			plan := sponsorshipPlan(t, db)
+			_, token, err := billingmodels.CreateSponsorship(db, "", plan.ID, 6, r.Account.ID)
+			require.NoError(t, err)
+			redeem := func() {
+				t.Helper()
+				_, err := billingmodels.RedeemSponsorship(db, token, orgID, r.Account.ID)
+				require.NoError(t, err)
+			}
+			adjust := func(bucket string, current, target int64) {
+				t.Helper()
+				_, err := billingmodels.AdjustOrganizationLLMCreditBalance(db, billingmodels.CreditBalanceAdjustment{
+					OrganizationID: orgID, Bucket: bucket, ExpectedMicros: current, TargetMicros: target,
+					ExpirationChoice: new("at"), ExpiresAt: new(time.Now().Add(time.Hour)), ActorAccountID: &r.Account.ID,
+				})
+				require.NoError(t, err)
+			}
+			if scenario != "redeem after adjustment" {
+				redeem()
+			}
+			execution := dispatchWorkOrderExecution(t, r)
+			recordHostedPromptUsage(t, db, orgID, requireExecutionRunID(t, execution))
+			before := describeCredit(t, db, orgID)
+			require.Positive(t, before.BilledMicros)
+			extra := before.BilledMicros / 2
+			included := billingmodels.CentsToMicros(plan.CreditAmountCents) - before.BilledMicros
+			var trial int64
+			switch scenario {
+			case "redeem after adjustment":
+				adjust(billingmodels.CreditBalanceBucketIncluded, 0, extra)
+				require.Equal(t, purchased, describeCredit(t, db, orgID).PurchasedRemainingMicros)
+				redeem()
+				included = billingmodels.CentsToMicros(plan.CreditAmountCents) + extra
+			case "reduce remaining credit":
+				adjust(billingmodels.CreditBalanceBucketIncluded, included, included+extra)
+				require.Equal(t, included+extra, describeCredit(t, db, orgID).IncludedRemainingMicros)
+				adjust(billingmodels.CreditBalanceBucketIncluded, included+extra, 0)
+				included = 0
+			case "set trial credit":
+				_, err = billingmodels.SetAdminOrganizationPlan(db, orgID, billingmodels.BillingPlanTrial, nil)
+				require.NoError(t, err)
+				trial = billingmodels.CentsToMicros(1000)
+				adjust(billingmodels.CreditBalanceBucketTrial, 0, trial)
+			}
+			after := describeCredit(t, db, orgID)
+			require.Equal(t, purchased, after.PurchasedRemainingMicros)
+			require.Equal(t, included, after.IncludedRemainingMicros)
+			require.Equal(t, trial, after.WelcomeRemainingMicros)
+			balances, err := billingmodels.RemainingHostedCreditMicros(db, []uuid.UUID{orgID})
+			require.NoError(t, err)
+			require.Equal(t, purchased+included+trial, balances[orgID])
+		})
+	}
+}
