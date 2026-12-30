@@ -13,11 +13,11 @@ import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryAppRunPath, workOrderDetailPath } from "../../lib/factoryPagePaths";
-import { AutomationReliability } from "./AutomationReliability";
+import { AutomationReliability, type FailureScope } from "./AutomationReliability";
 import { healthPeriod, healthTotals, type HealthReport } from "./healthReport";
 import { MetricCards } from "./MetricCards";
 import { dateLabel, formatRate, formatSpend } from "./metricsReport";
-import { RecurringFailures, TaskOutliers } from "./HealthActivity";
+import { RecurringFailures, TaskLink, TaskOutliers } from "./HealthActivity";
 
 function healthCards(report: HealthReport, previous?: ReturnType<typeof healthTotals>) {
   const success = {
@@ -71,10 +71,11 @@ function healthCards(report: HealthReport, previous?: ReturnType<typeof healthTo
 }
 
 const linkStyle = "break-words underline-offset-4 hover:underline focus-visible:underline";
-function TaskLink({ taskKey }: { taskKey: string }) {
+function TaskKeyLink({ taskKey, archived }: { taskKey?: string; archived?: boolean }) {
   const { organizationId, routeSegment } = useFactoriesLayout();
+  if (!taskKey) return null;
   const number = taskKey.match(/-(\d+)$/)?.[1];
-  if (!number) return <span>{taskKey}</span>;
+  if (archived || !number) return <span>{taskKey}</span>;
   return (
     <Link className={linkStyle} href={workOrderDetailPath(organizationId, routeSegment, number)}>
       {taskKey}
@@ -82,23 +83,43 @@ function TaskLink({ taskKey }: { taskKey: string }) {
   );
 }
 
-function FailureRow({ run, tasks }: { run: FactoriesFactoryHealthFailure; tasks: HealthReport["tasks"] }) {
+function RunLink({
+  run,
+  label = run.automationName || "Unknown automation",
+}: {
+  run: FactoriesFactoryHealthFailure;
+  label?: string;
+}) {
   const { organizationId, routeSegment } = useFactoriesLayout();
-  const name = run.automationName || "Unknown automation";
-  const href =
-    run.automationId && run.id && !name.endsWith(" (deleted)")
-      ? factoryAppRunPath(organizationId, routeSegment, run.automationId, run.id)
-      : undefined;
+  if (!run.automationId || !run.id || run.automationName?.endsWith(" (deleted)")) return <span>{label}</span>;
+  return (
+    <Link
+      className={linkStyle + " underline decoration-current/40"}
+      title={run.id}
+      href={factoryAppRunPath(organizationId, routeSegment, run.automationId, run.id)}
+    >
+      {label}
+    </Link>
+  );
+}
+
+function FailureRow({
+  run,
+  tasks,
+  daily,
+}: {
+  run: FactoriesFactoryHealthFailure;
+  tasks: HealthReport["tasks"];
+  daily: boolean;
+}) {
+  const task = run.taskKey ? tasks.get(run.taskKey) : undefined;
+  const dailyTask = daily ? task : undefined;
+  const runLabel = run.id ? "Run " + run.id.slice(0, 8) : "Run";
+  const runLink = <RunLink run={run} label={daily ? runLabel : undefined} />;
   return (
     <div className="space-y-1 py-3">
       <div className="flex justify-between gap-3 font-medium">
-        {href ? (
-          <Link className={linkStyle} href={href}>
-            {name}
-          </Link>
-        ) : (
-          <span>{name}</span>
-        )}
+        {dailyTask ? <TaskLink task={dailyTask} /> : runLink}
         <span>{formatSpend(Number(run.costMicros ?? 0) / 10_000)}</span>
       </div>
       <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
@@ -107,9 +128,8 @@ function FailureRow({ run, tasks }: { run: FactoriesFactoryHealthFailure; tasks:
             {dateLabel(run.finishedAt)} · {run.finishedAt.slice(11, 16)} UTC
           </time>
         )}
-        {run.taskKey &&
-          (tasks.get(run.taskKey)?.archived ? <span>{run.taskKey}</span> : <TaskLink taskKey={run.taskKey} />)}
-        {run.id && <span title={run.id}>Run {run.id.slice(0, 8)}</span>}
+        {dailyTask ? runLink : <TaskKeyLink taskKey={run.taskKey} archived={task?.archived} />}
+        {!daily && run.id && <span title={run.id}>{runLabel}</span>}
       </div>
       {run.reason && <p className="wrap-anywhere text-rose-600 dark:text-rose-400">{run.reason}</p>}
     </div>
@@ -118,8 +138,18 @@ function FailureRow({ run, tasks }: { run: FactoriesFactoryHealthFailure; tasks:
 
 type HealthQuery = NonNullable<FactoriesDescribeFactoryHealthData["query"]>;
 
-function FailedRuns({ query, tasks }: { query: HealthQuery; tasks: HealthReport["tasks"] }) {
+function FailedRuns({
+  query: filters,
+  tasks,
+  scope,
+}: {
+  query: HealthQuery;
+  tasks: HealthReport["tasks"];
+  scope: FailureScope;
+}) {
   const { organizationId, factoryId } = useFactoriesLayout();
+  const query =
+    scope === "all" ? filters : { ...filters, from: scope.date, to: scope.date, automationIds: [scope.automationId] };
   const result = useInfiniteQuery({
     queryKey: [...factoryQueryKeys.metrics(organizationId, factoryId), "health", "failures", query],
     // Open a fresh first page after the dialog closes, even if the report stays mounted.
@@ -142,7 +172,7 @@ function FailedRuns({ query, tasks }: { query: HealthQuery; tasks: HealthReport[
   return (
     <div className="min-h-0 divide-y divide-border overflow-y-auto border-t border-border text-[13px]">
       {runs.map((run) => (
-        <FailureRow key={run.id} run={run} tasks={tasks} />
+        <FailureRow key={run.id} run={run} tasks={tasks} daily={scope !== "all"} />
       ))}
       {result.isPending && (
         <p role="status" className="pt-3">
@@ -199,9 +229,9 @@ export function HealthPanels({
   previous?: FactoriesFactoryHealthPeriod;
   query: HealthQuery;
 }) {
-  const [showFailures, setShowFailures] = useState(false);
+  const [scope, setScope] = useState<FailureScope | null>(null);
   const report = healthPeriod(current);
-  const failuresOpen = showFailures && !current.runDetailsHidden;
+  const failuresOpen = scope !== null && !current.runDetailsHidden;
   const comparable = previous && !current.runHistoryIncomplete && !previous.runHistoryIncomplete;
   const cards = healthCards(report, comparable ? healthTotals(previous.totals) : undefined);
   return (
@@ -209,18 +239,17 @@ export function HealthPanels({
       <MetricCards metrics={cards} days={report.days} runCount={report.runs} />
       <HealthActivity report={report} showRunDetails={!current.runDetailsHidden} />
       {report.runs > 0 && (
-        <AutomationReliability
-          report={report}
-          onViewAll={current.runDetailsHidden ? undefined : () => setShowFailures(true)}
-        />
+        <AutomationReliability report={report} onViewFailures={current.runDetailsHidden ? undefined : setScope} />
       )}
-      <Dialog open={failuresOpen} onOpenChange={setShowFailures}>
+      <Dialog open={failuresOpen} onOpenChange={() => setScope(null)}>
         <DialogContent className="max-h-[85vh] gap-3 overflow-hidden bg-card sm:max-w-xl">
           <DialogTitle className="pr-6 leading-snug">Failed runs</DialogTitle>
           <DialogDescription className="text-[13px]">
-            Runs that failed in this period, most recent first.
+            {scope && scope !== "all"
+              ? `${scope.name} · ${dateLabel(scope.date, true)} UTC`
+              : "Runs that failed in this period, most recent first."}
           </DialogDescription>
-          {failuresOpen && <FailedRuns query={query} tasks={report.tasks} />}
+          {failuresOpen && <FailedRuns query={query} tasks={report.tasks} scope={scope} />}
         </DialogContent>
       </Dialog>
     </>
