@@ -121,7 +121,8 @@ Coordinate revocation with the incident owner. Revoke any still-valid role sessi
 
 ## Verify on disposable Linux
 
-Use a disposable Linux host with Bubblewrap, Docker, `iproute2`, OpenSSL, and Python 3.
+Use a disposable Linux host with systemd 254 or later, cgroup v2, Bubblewrap, Docker, `iproute2`, OpenSSL, and Python 3.
+The fixture forces a memory kill inside a 64 MiB task cgroup. It checks that the runner can still upload logs, return results, and process a cancellation.
 Install Git and Node.js where the host task sandbox can run them with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`.
 Use Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.
 The online check needs `fetch` support for `NODE_USE_ENV_PROXY`.

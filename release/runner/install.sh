@@ -67,7 +67,10 @@ ec2_unit_restrictions=
 if [ "$service_user" = root ]; then
   working_directory=/var/lib/superplane-runner
   ec2_unit_dependencies='After=docker.service'
-  ec2_unit_restrictions='RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
+  ec2_unit_restrictions='Delegate=memory
+DelegateSubgroup=supervisor
+OOMPolicy=continue
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
 fi
 
 # Azure gallery images do not include the Ubuntu cloud user. The service
