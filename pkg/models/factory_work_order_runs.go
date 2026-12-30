@@ -1,8 +1,6 @@
 package models
 
 import (
-	"bytes"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -311,20 +309,27 @@ type taskRunCountRow struct {
 }
 
 func (o *FactoryWorkOrder) cancelRuns(tx *gorm.DB, update FactoryWorkOrderStatusUpdate) error {
-	runs, err := o.ListRuns(tx)
+	query, args, err := o.taskRunQuery(tx)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(runs, func(a, b CanvasRun) int {
-		return bytes.Compare(a.ID[:], b.ID[:])
-	})
-	results := make([]*RunCancellationResult, 0, len(runs))
-	for i := range runs {
+	// Filter after resolving associations so active children of finished runs still cancel.
+	var runIDs []uuid.UUID
+	err = tx.Raw(query+`
+		SELECT r.id FROM workflow_runs r JOIN task_runs t ON r.id = t.id
+		WHERE r.state <> ? ORDER BY r.id
+	`, append(args, CanvasRunStateFinished)...).Scan(&runIDs).Error
+	if err != nil {
+		return err
+	}
+	results := make([]*RunCancellationResult, 0, len(runIDs))
+	for _, runID := range runIDs {
 		// An automation can close its own task. Let that run finish its status update.
-		if update.Run != nil && runs[i].ID == update.Run.ID {
+		if update.Run != nil && runID == update.Run.ID {
 			continue
 		}
-		result, err := runs[i].requestRunTermination(tx, update.Actor, "")
+		run := CanvasRun{ID: runID}
+		result, err := run.requestRunTermination(tx, update.Actor, "")
 		if err != nil {
 			return err
 		}
