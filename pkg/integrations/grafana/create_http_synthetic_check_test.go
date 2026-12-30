@@ -39,17 +39,7 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 	httpContext := &contexts.HTTPContext{
 		Responses: []*http.Response{
 			grafanaSyntheticDataSourceResponse(),
-			grafanaSyntheticHTTPResponse(`{
-				"id": 101,
-				"job": "API health",
-				"target": "https://api.example.com/health",
-				"frequency": 60000,
-				"timeout": 3000,
-				"enabled": true,
-				"basicMetricsOnly": true,
-				"settings": {"http": {"method": "GET"}},
-				"probes": [1]
-			}`),
+			grafanaSyntheticHTTPResponse(syntheticCheckWithCredentials),
 			grafanaSyntheticHTTPResponse(`{}`),
 		},
 	}
@@ -76,9 +66,10 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 			},
 			"alerts": []map[string]any{
 				{
-					"name":      "HTTPRequestDurationTooHighAvg",
-					"threshold": 500,
-					"period":    "5m",
+					"name":       "HTTPRequestDurationTooHighAvg",
+					"threshold":  500,
+					"period":     "5m",
+					"runbookUrl": syntheticCheckRunbookWithCredentials,
 				},
 			},
 		},
@@ -94,7 +85,9 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "grafana.syntheticCheck.created", execCtx.Type)
+	assert.Equal(t, core.DefaultOutputChannel.Name, execCtx.Channel)
 	require.Len(t, execCtx.Payloads, 1)
+	assertSafeSyntheticCheckEvent(t, execCtx.Payloads[0], "check", "https://api.example.com")
 	payload := execCtx.Payloads[0].(map[string]any)
 	data := payload["data"].(map[string]any)
 	assert.Equal(t, "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101", data["checkUrl"])
@@ -122,6 +115,7 @@ func Test__CreateHTTPSyntheticCheck__Execute(t *testing.T) {
 	alerts := alertPayload["alerts"].([]any)
 	require.Len(t, alerts, 1)
 	assert.Equal(t, "HTTPRequestDurationTooHighAvg", alerts[0].(map[string]any)["name"])
+	assert.Equal(t, syntheticCheckRunbookWithCredentials, alerts[0].(map[string]any)["runbookUrl"])
 }
 
 func Test__CreateHTTPSyntheticCheck__Execute__DeletesCheckWhenAlertConfigurationFails(t *testing.T) {
