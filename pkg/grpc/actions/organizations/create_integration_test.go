@@ -409,7 +409,7 @@ func Test__CreateIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		name := support.RandomName("integration")
-		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig)
+		response, err := CreateIntegration(authentication.WithBrowserAccount(ctx, r.Account.ID), r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig)
 		require.NoError(t, err)
 		require.NotNil(t, response.Integration)
 		assert.Nil(t, response.Integration.Status.SetupState)
