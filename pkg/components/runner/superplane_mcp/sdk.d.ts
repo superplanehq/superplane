@@ -1,5 +1,15 @@
 /** Authoring types for the bundled JavaScript SDK. Inputs use runner tool field names. */
 declare module "@superplane/sdk" {
+  export interface ReviewStatus {
+    stage: "collect" | "verify" | "publish" | "idle";
+    state: "running" | "completed" | "failed" | "idle";
+    operation_id?: string;
+    error?: string;
+    head?: string;
+    candidates?: number;
+    new_findings?: number;
+    fixes?: number;
+  }
   export type TaskState = "draft" | "open" | "closed";
   export type TaskResult = "completed" | "rejected" | "failed" | "archived";
   export type ArtifactType = "markdown" | "link" | "file";
@@ -253,6 +263,11 @@ declare module "@superplane/sdk" {
         | { status: "assigned"; owner: Member }
         | { status: "kept"; owners: Member[] }
       >;
+    };
+    review: {
+      collect(): Promise<ReviewStatus>;
+      verify(): Promise<ReviewStatus>;
+      status(): Promise<ReviewStatus>;
     };
     checks: {
       /** Read task checks. Defaults to SUPERPLANE_TASK_ID. */

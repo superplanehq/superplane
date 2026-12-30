@@ -203,9 +203,11 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 		{"review invalid low", "incomplete", "failure"},
 		{"review missing", "incomplete", "failure"},
 		{"review missing low", "incomplete", "failure"},
-		{"review base changed", "base changed", "failure"},
-		{"review unplaced", "inline", "failure"},
-		{"review superseded", "head changed", "failure"},
+		{"review base changed", "base changed", "neutral"},
+		{"review unplaced", "inline", "neutral"},
+		{"review superseded", "head changed", "neutral"},
+		{"review cancelled", "cancelled", "neutral"},
+		{"review failed", "incomplete", "failure"},
 		{"push", "pushed changes", "success"},
 		{"no changes", "No code changes were needed", "success"},
 		{"GitHub lookup outage", "No code changes were needed", "success"},
@@ -297,9 +299,9 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			case "removed while running":
 				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
 				require.NoError(t, err)
-			case "cancelled":
+			case "cancelled", "review cancelled":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
-			case "checkout failed", "time limit":
+			case "checkout failed", "time limit", "review failed":
 				message := "checkout failed"
 				if scenario.name == "time limit" {
 					message = "execution timed out"
@@ -351,7 +353,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			}
 			require.Contains(t, finished.GetOutput().GetSummary(), scenario.summary)
 			require.Nil(t, f.record().WakeAt)
-			if scenario.name == "clean review" {
+			if scenario.name == "clean review" || scenario.name == "review missing" {
 				configuration := f.ctx.Configuration
 				reviewHead := func(sha string) {
 					f.http.head = sha
@@ -361,15 +363,20 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 					require.NoError(t, f.processDue())
 				}
 				reviewHead("abc")
-				require.Len(t, f.http.checkRuns, 1, "a retrigger must update the existing verdict for this commit")
-				require.Equal(t, "in_progress", f.http.checkRuns[0].GetStatus())
+				require.Len(t, f.http.checkRuns, 2)
+				retry := f.http.checkRuns[1]
+				require.NotEqual(t, finished.GetExternalID(), retry.GetExternalID())
+				require.Equal(t, scenario.conclusion, f.http.checkRuns[0].GetConclusion())
+				require.Equal(t, "in_progress", retry.GetStatus())
+				require.Empty(t, retry.GetConclusion())
 				reviewHead("def")
 				require.NoError(t, f.processDue()) // After the previous spinner retires.
-				require.Len(t, f.http.checkRuns, 2)
+				require.Len(t, f.http.checkRuns, 3)
+				require.Equal(t, "neutral", f.http.checkRuns[1].GetConclusion())
 				reviewHead("abc")
 				require.NoError(t, f.processDue())
-				require.Len(t, f.http.checkRuns, 2, "a reset must reuse the original check")
-				require.Equal(t, "in_progress", f.http.checkRuns[0].GetStatus())
+				require.Len(t, f.http.checkRuns, 4, "a reset starts a fresh check on the original commit")
+				require.Equal(t, "in_progress", f.http.checkRuns[3].GetStatus())
 			}
 			if scenario.name == "push" || scenario.name == "checkout failed" {
 				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
@@ -449,7 +456,7 @@ func TestPullRequestCheckRunEndsWithoutFinalResult(t *testing.T) {
 			require.NoError(t, f.applyCheckRun("pending", "abc"))
 			require.NoError(t, f.processDue())
 			switch scenario {
-			case "cancelled":
+			case "cancelled", "review cancelled":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
 			case "finished":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateFinished).Error)

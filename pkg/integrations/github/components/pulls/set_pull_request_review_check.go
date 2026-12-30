@@ -309,17 +309,13 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 		}
 		// A replacement waits for a claimed write and retires its attempt's spinner.
 		retired := previous.Retired
-		// Reuse the code review check on a manual retry of the same commit.
-		// Publication order still fences off the previous runner's result.
+		// GitHub retains a completed check's conclusion when it is set back to pending.
+		// Reuse the check only for another delivery of the same attempt.
 		sameCommit := previous.Configuration.AssessedSHA == config.AssessedSHA && previous.Configuration.CheckRun == config.CheckRun
-		sameAttempt := sameCommit && (comparison == 0 || config.Context == CodeReviewCheckName)
+		sameAttempt := sameCommit && comparison == 0
 		checkRun := previous.CheckRun
 		if config.CheckRun && (!sameAttempt || checkRun == nil) {
 			identity := fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration)
-			if config.Context == CodeReviewCheckName {
-				// Find the original check when a force-push restores an earlier head.
-				identity = fmt.Sprintf("%s/%s/%s", ctx.Integration.ID(), key, config.AssessedSHA)
-			}
 			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(identity)).String()
 			checkRun = &pullRequestCheckRun{ExternalID: externalID}
 		}
