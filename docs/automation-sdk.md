@@ -388,7 +388,7 @@ expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 
 Set `agent.enable_reviewer: true` in a task automation with a linked
 GitHub pull request. Use a supported workspace model and a repository
-checkout. The [review automation](../pkg/automationspec/testdata/review-pull-request.yaml)
+checkout. The [review automation](../.superplane/automations/review-pull-request.yaml)
 shows the input defaults and triggers.
 
 Open **Review pull request** and select a Prompt step. Edit the bullets
