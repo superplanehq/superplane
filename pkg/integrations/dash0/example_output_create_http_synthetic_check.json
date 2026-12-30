@@ -27,9 +27,7 @@
                 "spec": {
                     "request": {
                         "method": "get",
-                        "url": "https://api.example.com/health",
-                        "headers": [],
-                        "queryParameters": [],
+                        "url": "https://api.example.com",
                         "redirects": "follow",
                         "tls": {
                             "allowInsecure": false
@@ -43,16 +41,13 @@
                             {
                                 "kind": "status_code",
                                 "spec": {
-                                    "operator": "is",
-                                    "value": "200"
+                                    "operator": "is"
                                 }
                             },
                             {
                                 "kind": "timing",
                                 "spec": {
-                                    "type": "response",
-                                    "operator": "lte",
-                                    "value": "5000ms"
+                                    "operator": "lte"
                                 }
                             }
                         ],
@@ -60,9 +55,7 @@
                             {
                                 "kind": "timing",
                                 "spec": {
-                                    "type": "response",
-                                    "operator": "lte",
-                                    "value": "2000ms"
+                                    "operator": "lte"
                                 }
                             }
                         ]
