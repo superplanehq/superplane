@@ -769,7 +769,8 @@ func (o *FactoryWorkOrder) ListAssignees(tx *gorm.DB) ([]FactoryWorkOrderAssigne
 }
 
 func (o *FactoryWorkOrder) visibleEvents(tx *gorm.DB) *gorm.DB {
-	query := tx.Model(&FactoryWorkOrderEvent{}).Where("work_order_id = ?", o.ID)
+	query := tx.Model(&FactoryWorkOrderEvent{}).
+		Where("work_order_id = ? AND type <> ?", o.ID, factory.EventTypeOrderColumnEntered)
 	// Exclude label events before the page limit and count when labels are unavailable.
 	if o.Labels == nil {
 		return query.Where("type <> ?", factory.EventTypeOrderLabelsUpdated)

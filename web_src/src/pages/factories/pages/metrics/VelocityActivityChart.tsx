@@ -19,11 +19,11 @@ function GitHubIndicator() {
 }
 
 const series = {
-  github: { label: "GitHub only · Merged", color: "var(--color-emerald-400)" },
+  github: { label: "GitHub Merged", color: "var(--color-emerald-400)" },
   open: { label: "Open", color: "var(--color-indigo-400)" },
   merged: { label: "Merged", color: "var(--color-emerald-500)" },
   closed: { label: "Closed", color: "var(--color-red-400)" },
-  mergeTime: { label: "7-day median time to merge", color: "var(--color-amber-500)" },
+  mergeTime: { label: "Time to merge", color: "var(--color-amber-500)" },
 };
 
 function prCount(count: number) {
