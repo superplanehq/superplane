@@ -69,17 +69,15 @@ A rollback does not undo earlier GitHub writes.
 A linked pull request starts a review when it opens, reopens, leaves
 draft status, changes its base branch, or receives commits. Runs for
 one pull request execute in sequence. Other pull requests can run
-concurrently. A retry or reset to a previous commit updates the
-existing check for that commit. During a retry, GitHub can show
-the previous result next to the new review title. Use the GitHub check details
-to inspect the current run.
+concurrently. Each review starts a pending GitHub check, even when you
+retry the same commit. A delivery retry updates the check for that run.
 
 Open **SuperPlane / Code review** on the assessed commit.
 New or reopened findings give the check a neutral result. The title
 shows 🟠 and the active counts by priority. GitHub controls the check
-icon. The check succeeds if the review finds no new defects. The title
-still lists any open defects. A failed check indicates an incomplete
-review.
+icon. A clean review succeeds even if earlier findings remain open.
+A cancelled or superseded review ends with a neutral result.
+A failed check means the review failed or returned an invalid report.
 If the check is missing, inspect the check step for a GitHub App
 permission error.
 
@@ -103,9 +101,11 @@ The reviewer records its resolutions in a hidden marker on the first
 comment. If someone reopens a marked thread, the reviewer leaves it
 open on later runs. GitHub does not identify who reopened the thread
 in the review query. This protection also applies to other tools.
-It cannot detect a reopen if the reviewer never recorded a resolution.
-To resolve a thread that an older review verified but left open,
-retry the review on the same commit.
+If the marker edit fails, a retry can repair the marker while the
+thread is still resolved. If someone reopens it before that repair,
+GitHub does not identify the earlier resolution.
+The reviewer retries a skipped resolution on the verified commit or
+after it confirms the fix on a later commit.
 
 The reviewer respects human dismissals. If a defect returns, it reuses the
 discussion. It can reopen a thread only if it resolved that thread.
@@ -117,8 +117,8 @@ run uses the Git diff to locate that line across pushes and rebases.
 The review fails if it cannot load the necessary commit.
 
 New inline findings require an added line. If a verified defect
-has no such line, the check reports an incomplete review. Open
-the GitHub check details to inspect the finding in the run log.
+has no such line, the check stays neutral and shows how many findings
+have no inline comment. Open the run log to read those findings.
 
 Both [SuperPlane](../../../../.superplane/super.yml) and
 [Codex](../../../../.superplane/codex.yml) disable automatic fixes for

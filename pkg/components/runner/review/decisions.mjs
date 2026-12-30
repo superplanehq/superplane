@@ -201,7 +201,11 @@ export async function decide({ revision, candidates }, policy) {
   }
   for (const item of recheck) {
     const { action, fields } = decisions.get(item.key);
-    if (action === "CLEAR") continue;
+    if (action === "CLEAR") {
+      // Repair a confirmed bot resolution if publication stopped before the marker edit.
+      if (item.resolved && !item.verification && !active.has(item.id)) fixed.push(item);
+      continue;
+    }
     const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base);
     if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
     const match = active.get(item.id);

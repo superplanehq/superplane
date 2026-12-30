@@ -28,6 +28,9 @@ func evaluateFeedbackCheck(client *common.Client, store core.PublicationStore, r
 	data, _ := output["data"].(map[string]any)
 	if step.Result != "" && (step.Result != core.RunResultPassed || step.Channel != "passed") {
 		if config.Context == CodeReviewCheckName {
+			if step.Result == core.RunResultCancelled || data["status"] == "canceled" {
+				return finishFeedbackCheck(state, "neutral", "The review was cancelled.")
+			}
 			return finishFeedbackCheck(state, "error", "Code review incomplete. Check the run and retry the review.")
 		}
 		reason := "SuperPlane could not complete the feedback run."
@@ -49,13 +52,13 @@ func evaluateFeedbackCheck(client *common.Client, store core.PublicationStore, r
 		return true, err
 	}
 	if pr.GetState() != "open" || pr.GetMerged() {
-		return finishFeedbackCheck(state, "error", "The pull request closed during this attempt.")
+		return finishFeedbackCheck(state, "neutral", "The pull request closed during this attempt.")
 	}
 	head := pr.GetHead().GetSHA()
 	if step.Result == "" {
 		if head != config.AssessedSHA || headChanged {
 			// Retire the spinner now. The runner can still confirm that this attempt pushed the new head.
-			state.State, state.Description = "error", feedbackHeadChanged
+			state.State, state.Description = "neutral", feedbackHeadChanged
 		}
 		return true, nil
 	}
@@ -63,14 +66,14 @@ func evaluateFeedbackCheck(client *common.Client, store core.PublicationStore, r
 	result, _ := data["result"].(map[string]any)
 	if config.Context == CodeReviewCheckName {
 		if headChanged || head != config.AssessedSHA {
-			return finishFeedbackCheck(state, "error", feedbackHeadChanged)
+			return finishFeedbackCheck(state, "neutral", feedbackHeadChanged)
 		}
 		report, _ := result["codeReview"].(map[string]any)
 		if pr.GetDraft() {
-			return finishFeedbackCheck(state, "error", "The pull request is now a draft.")
+			return finishFeedbackCheck(state, "neutral", "The pull request is now a draft.")
 		}
 		if report != nil && report["target"] != pr.GetBase().GetSHA() {
-			return finishFeedbackCheck(state, "error", "The pull request base changed. Run the review again.")
+			return finishFeedbackCheck(state, "neutral", "The pull request base changed. Run the review again.")
 		}
 		return finishCodeReviewCheck(state, report)
 	}
@@ -116,7 +119,7 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 		counts[key] = int(n)
 	}
 	if counts["unplaced"] > 0 {
-		return finishFeedbackCheck(state, "failure", fmt.Sprintf("Code review incomplete. %d findings could not be placed inline. See the run.", counts["unplaced"]))
+		return finishFeedbackCheck(state, "neutral", fmt.Sprintf("🟠 Verified findings · %d without inline comments · See the run log", counts["unplaced"]))
 	}
 	if counts["p0"]+counts["p1"]+counts["p2"]+counts["p3"] == 0 {
 		return finishFeedbackCheck(state, "success", "No verified defects.")

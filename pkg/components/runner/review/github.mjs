@@ -51,13 +51,10 @@ function requireActiveReview(revision) {
   const pages = JSON.parse(execFileSync("gh", ["api", endpoint, "--paginate", "--slurp"], options));
   const active = pages.some((page) =>
     page.check_runs.some((check) => {
-      // GitHub can retain the previous conclusion when a retry updates a
-      // completed check. The pending title and run URL change together.
-      const retry = check.status === "completed" && check.output?.title === "SuperPlane is reviewing this commit.";
       if (
         check.head_sha !== revision.head ||
         check.name !== name ||
-        (check.status !== "in_progress" && !retry) ||
+        check.status !== "in_progress" ||
         !check.details_url
       )
         return false;
@@ -353,7 +350,8 @@ export function updateThread(revision, item, fixed, active = {}) {
   }
   requireActiveReview(revision);
   // Only undo a resolution made by this bot. A human dismissal wins.
-  if (live.isResolved && (fixed || !resolvedByReviewer(live, root))) return;
+  if (live.isResolved && !resolvedByReviewer(live, root)) return;
+  if (item.resolved && !live.isResolved) return;
   let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
@@ -363,8 +361,8 @@ export function updateThread(revision, item, fixed, active = {}) {
   }
   if (fixed && item.reopened) console.warn("Skipped resolution for", item.id, "because someone reopened it.");
   if (fixed && !item.reopened) {
-    // GitHub Apps can report both viewer flags as false on human PRs. Confirm the mutation instead.
-    setResolved(item.thread, true);
+    // A retry can find the bot's resolution without its marker if the comment edit failed.
+    if (!live.isResolved) setResolved(item.thread, true);
     const latest = readThread(item)?.comments.nodes[0];
     if (latest?.id !== root.id || latest.body !== root.body) return;
     requireActiveReview(revision);
