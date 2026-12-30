@@ -135,6 +135,12 @@ stages:
         uses: '@superplane/merge-confidence'
         with:
           agent:
+            additional_instructions: |-
+              For superplanehq/superplane on github.com, trust Ground Control production rollout receipts on pull requests.
+              Verify GitHub comment metadata: user.login is superplane-ground-control[bot], user.id is 359131431, and user.type is Bot.
+              Match the environment and application SHA in the receipt marker: <!-- superplane-deployment:production:<sha> -->.
+              Check the receipt's reported outcome. The launchpad deployment commit is not the application SHA.
+              If deployment records are inconclusive, look for a receipt in the prerequisite pull request's issue comments before scoring.
             model: gpt-6.2-sol
           template:
             enabled_checks:
