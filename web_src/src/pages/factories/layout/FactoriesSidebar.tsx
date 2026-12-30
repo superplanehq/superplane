@@ -1,8 +1,6 @@
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
@@ -35,8 +33,7 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
   const { account } = useAccount();
   const { canAct, hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { data: organization } = useOrganization(organizationId);
-  const { has } = useExperimentalFeature(organizationId);
-  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
+  const showMetrics = !permissionsLoading && hasPermission("work_orders", "read");
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const billing = useOrganizationBilling(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
@@ -114,12 +111,7 @@ export function PublicFactoriesSidebar({
         permissionsLoading={false}
         onCreateFactory={() => undefined}
       />
-      <FactoriesSidebarNav
-        organizationId={organizationId}
-        factoryKey={factoryKey}
-        showAgent={false}
-        showVelocity={false}
-      />
+      <FactoriesSidebarNav organizationId={organizationId} factoryKey={factoryKey} showAgent={false} />
       <div className="flex-1" />
       {account ? (
         <SidebarUserMenu

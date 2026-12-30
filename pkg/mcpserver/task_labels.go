@@ -4,24 +4,9 @@ import (
 	"context"
 	"math"
 
-	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
-
-func TaskLabelsEnabled(orgID uuid.UUID) bool {
-	if orgID == uuid.Nil {
-		return false
-	}
-	enabled, err := models.HasExperimentalFeature(orgID, features.FeatureFactoryTaskLabels)
-	return err == nil && enabled
-}
-
-func taskLabelTool(name string) bool {
-	return name == "list_task_labels" || name == "update_task_labels"
-}
 
 func labelNamesSchema(description string) map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": description}

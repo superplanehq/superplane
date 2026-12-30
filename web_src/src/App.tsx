@@ -69,7 +69,6 @@ import {
   NewWorkspacePage,
   OnboardingGate,
   OnboardingPage,
-  VelocityPage,
   WikiPage,
   WorkOrdersPage,
   WorkspaceOverviewPage,
@@ -188,7 +187,7 @@ function organizationScopedRouteTree() {
             <Route path="overview" element={<WorkspaceOverviewPage />} />
             <Route path="missions" element={<MissionsPage />} />
             <Route path="wiki" element={<WikiPage />} />
-            <Route path="velocity" element={<VelocityPage />} />
+            <Route path="velocity" element={<Navigate to="../metrics" replace />} />
             <Route path="metrics" element={<MetricsPage />} />
             {agentSectionRoute}
             <Route path="more" element={<FactoryMoreRouteSwitch />} />

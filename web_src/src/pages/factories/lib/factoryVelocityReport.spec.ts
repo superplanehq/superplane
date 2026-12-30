@@ -3,7 +3,6 @@ import { describe, expect, it } from "bun:test";
 
 import {
   VELOCITY_PERIOD_OPTIONS,
-  formatPersonWaste,
   hasVelocityOutput,
   isVelocityPeriodDays,
   roundedShares,
@@ -57,21 +56,7 @@ const RESPONSE: FactoriesDescribeFactoryVelocityResponse = {
     { key: "github-issues", label: "GitHub issue", merged: 14 },
     { key: "manual", label: "Manually created", merged: 6 },
   ],
-  people: [
-    {
-      id: "user-1",
-      name: "Igor Šarčević",
-      email: "igor@superplane.com",
-      avatarUrl: "https://avatars.example/igor.png",
-      authoredMerged: 7,
-      factoryMerged: 5,
-      factoryWaste: 2,
-      medianCycleHours: 18,
-      costCents: "3000",
-    },
-  ],
   hasPeopleCohort: true,
-  repository: "acme/refunds",
 };
 
 describe("toVelocityReport", () => {
@@ -149,16 +134,6 @@ describe("toVelocityReport", () => {
     expect(report.intakeSeries[0].label).toBe("linear-issues");
   });
 
-  it("names a person without a display name by email", () => {
-    const report = toVelocityReport({
-      ...RESPONSE,
-      people: [{ id: "user-2", email: "pedro@superplane.com", authoredMerged: 1 }],
-    });
-
-    expect(report.people[0].name).toBe("pedro@superplane.com");
-    expect(report.people[0].avatarUrl).toBeUndefined();
-  });
-
   it("tolerates a response with no series at all", () => {
     const report = toVelocityReport({});
 
@@ -166,23 +141,7 @@ describe("toVelocityReport", () => {
     expect(report.totals.tasksClosed).toBe(0);
     expect(report.points).toEqual([]);
     expect(report.intakeSeries).toEqual([]);
-    expect(report.people).toEqual([]);
     expect(report.hasPeopleCohort).toBe(false);
-    expect(report.repository).toBeUndefined();
-  });
-
-  it("reports the total people count and whether more pages are available", () => {
-    const report = toVelocityReport({ ...RESPONSE, peopleTotal: 12, peopleHasMore: true });
-
-    expect(report.peopleTotal).toBe(12);
-    expect(report.peopleHasMore).toBe(true);
-  });
-
-  it("falls back the total to the page length when the API omits it", () => {
-    const report = toVelocityReport(RESPONSE);
-
-    expect(report.peopleTotal).toBe(RESPONSE.people?.length);
-    expect(report.peopleHasMore).toBe(false);
   });
 });
 
@@ -201,20 +160,6 @@ describe("hasVelocityOutput", () => {
     const report = toVelocityReport({ totals: { waste: 2 } });
 
     expect(hasVelocityOutput(report)).toBe(true);
-  });
-});
-
-describe("formatPersonWaste", () => {
-  it("shows the waste count and the rounded share of SuperPlane closures", () => {
-    expect(formatPersonWaste({ factoryWaste: 3, factoryMerged: 9 })).toBe("3 (25%)");
-  });
-
-  it("shows zero when every SuperPlane closure merged", () => {
-    expect(formatPersonWaste({ factoryWaste: 0, factoryMerged: 5 })).toBe("0 (0%)");
-  });
-
-  it("shows an em dash when the person has no SuperPlane closures", () => {
-    expect(formatPersonWaste({ factoryWaste: 0, factoryMerged: 0 })).toBe("—");
   });
 });
 

@@ -1,5 +1,4 @@
 import type { FactoriesFactoryLine } from "@/api-client";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/date";
 import { Link } from "react-router";
@@ -30,7 +29,6 @@ interface WorkOrdersListViewProps {
  * users have a single mental model across layouts.
  */
 export function WorkOrdersListView(props: WorkOrdersListViewProps) {
-  const showLabels = useTaskLabelsEnabled(props.organizationId);
   const grouped = groupWorkOrderEntriesByLane(props.entries);
   return (
     <div className="flex flex-col gap-4" data-testid="work-orders-list">
@@ -50,7 +48,7 @@ export function WorkOrdersListView(props: WorkOrdersListViewProps) {
             <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
               {laneEntries.map((entry) => (
                 <li key={entry.id}>
-                  <ListRow entry={entry} showLabels={showLabels} {...props} />
+                  <ListRow entry={entry} {...props} />
                 </li>
               ))}
             </ul>
@@ -62,7 +60,6 @@ export function WorkOrdersListView(props: WorkOrdersListViewProps) {
 }
 
 function ListRow({
-  showLabels,
   entry,
   organizationId,
   factoryKey,
@@ -73,11 +70,11 @@ function ListRow({
   isAssigneesSaving,
   onDispatch,
   onAssigneesSave,
-}: WorkOrdersListViewProps & { entry: WorkOrderListEntry; showLabels: boolean }) {
+}: WorkOrdersListViewProps & { entry: WorkOrderListEntry }) {
   const meta = getWorkOrderDisplayStatusMeta(entry.displayStatus);
   const href = workOrderOpenPath(organizationId, factoryKey, entry.order.number);
   const timeLabel = entry.updatedAtMs > 0 ? formatTimeAgo(new Date(entry.updatedAtMs)) : "—";
-  const labels = showLabels ? taskLabelNames(entry.order.labels) : [];
+  const labels = organizationId ? taskLabelNames(entry.order.labels) : [];
   return (
     <article
       className="group relative flex items-center gap-3 px-3 py-2 transition-colors hover:bg-accent/40"

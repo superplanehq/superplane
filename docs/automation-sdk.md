@@ -145,11 +145,8 @@ if (task) console.log(task.key, task.title);
 
 ## Task labels
 
-Enable the `factory_task_labels` experimental feature in your organization
-before you start a run that changes labels. A run needs the label write
-permission at dispatch. If you disable the feature, existing runs lose
-access immediately. Task responses omit `labels` and label requests return
-HTTP 404. Existing labels stay on their tasks.
+A run needs the label write permission to add or remove labels, including
+when it creates a task. SuperPlane assigns this permission when the run starts.
 
 Task details and task lists include `labels`. Each label has an `id` and a
 `name`. Use names to filter tasks and change labels. Reuse matching names

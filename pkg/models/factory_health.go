@@ -64,8 +64,8 @@ type FactoryHealthFailureFilter struct {
 }
 
 // LoadHealth reads runs finished in [from, until) and task states for both periods.
-func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactoryHealthData, error) {
-	args := f.metricArgs(from, until, includeLabels)
+func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time) (*FactoryHealthData, error) {
+	args := f.metricArgs(from, until)
 	args["nodeFailed"] = CanvasNodeExecutionResultFailed
 
 	data := &FactoryHealthData{}
@@ -99,7 +99,7 @@ func (f *Factory) LoadHealth(tx *gorm.DB, from, until time.Time, includeLabels b
 // ListHealthFailures returns the next page of failed runs, newest first.
 // Resolve charges and task links over the same interval as the full report.
 func (f *Factory) ListHealthFailures(tx *gorm.DB, from, until time.Time, filters FactoryHealthFailureFilter) ([]FactoryHealthFailure, error) {
-	args := f.metricArgs(from.Add(-until.Sub(from)), until, len(filters.Labels) > 0)
+	args := f.metricArgs(from.Add(-until.Sub(from)), until)
 	args["nodeFailed"] = CanvasNodeExecutionResultFailed
 	// Narrow only the run finish times. An earlier charge can be the only link to a task.
 	args["runFrom"] = from.UTC()

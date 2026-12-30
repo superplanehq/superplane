@@ -14,7 +14,6 @@ import {
 } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
@@ -68,17 +67,16 @@ function metricsFilter(
 function useWorkspaceMetrics() {
   const reportRef = useRef<HTMLDivElement>(null);
   const { organizationId, factoryId } = useFactoriesLayout();
-  const labelsEnabled = useTaskLabelsEnabled(organizationId);
   const { params, update } = useMetricsParams();
   const view = liveViews.find((item) => item.id === params.get("view")) ?? defaultLiveView;
   const asOf = new Date().toISOString().slice(0, 10);
   const { from, to } = metricsRange(params, asOf);
   const selected = (key: Filter["key"]) => [...new Set(params.getAll(key).filter(Boolean))];
-  const labels = labelsEnabled ? selected("label") : [];
+  const labels = selected("label");
   const automationIds = selected("automation");
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
-  const scope = [...factoryQueryKeys.metrics(organizationId, factoryId), view.id, labelsEnabled];
+  const scope = [...factoryQueryKeys.metrics(organizationId, factoryId), view.id];
   const result = useQuery<MetricsReport>({
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
@@ -109,12 +107,12 @@ function useWorkspaceMetrics() {
   });
 
   const filters = [
-    ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, result.data?.labels)] : []),
+    metricsFilter("label", "Labels", labels, result.data?.labels),
     metricsFilter("automation", "Automations", automationIds, result.data?.automations),
     metricsFilter("owner", "People", ownerIds, result.data?.owners),
   ];
   const navigation = { view, views: liveViews, asOf, maxDays, filters, update, report: { start: from, end: to } };
-  return { navigation, labelsEnabled, result, query, reportRef };
+  return { navigation, result, query, reportRef };
 }
 
 function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
@@ -137,12 +135,10 @@ function RunHistoryNotice({ currentIncomplete }: { currentIncomplete?: boolean }
 
 function MetricsPanels({
   report,
-  labelsEnabled,
   query,
   reportRef,
 }: {
   report: MetricsReport;
-  labelsEnabled: boolean;
   query: ReturnType<typeof useWorkspaceMetrics>["query"];
   reportRef: RefObject<HTMLElement | null>;
 }) {
@@ -160,9 +156,9 @@ function MetricsPanels({
   }
 
   if (report.view === "velocity") {
-    return <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
+    return <VelocityPanels current={report.current} previous={report.previous} />;
   }
-  return <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
+  return <SpendPanels current={report.current} previous={report.previous} />;
 }
 
 function hasMetrics(report: MetricsReport) {
@@ -186,7 +182,7 @@ function reportForComparison(report: MetricsReport, automationIds: string[]): Me
   return report;
 }
 
-function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
+function MetricsResult({ result, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
   if (!report?.current || (result.isError && !waitingForRepositorySync(report))) {
     return (
@@ -206,11 +202,7 @@ function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<t
   return (
     <>
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
-      {hasMetrics(visible) ? (
-        <MetricsPanels report={visible} labelsEnabled={labelsEnabled} query={query} reportRef={reportRef} />
-      ) : (
-        <EmptyMetrics />
-      )}
+      {hasMetrics(visible) ? <MetricsPanels report={visible} query={query} reportRef={reportRef} /> : <EmptyMetrics />}
     </>
   );
 }

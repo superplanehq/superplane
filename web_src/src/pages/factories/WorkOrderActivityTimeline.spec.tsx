@@ -4,9 +4,6 @@ import { describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderEvent } from "@/api-client";
 
-const { labels } = vi.hoisted(() => ({ labels: { enabled: false } }));
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => labels.enabled }));
-
 vi.mock("@/hooks/useOrganizationData", () => ({
   useOrganizationUsers: () => ({ data: [] }),
 }));
@@ -52,13 +49,12 @@ function renderTimeline(
 }
 
 describe("WorkOrderActivityTimeline task labels", () => {
-  it.each([true, false])("keeps label history behind the organization flag enabled=%s", (enabled) => {
-    labels.enabled = enabled;
+  it("shows label history alongside other task activity", () => {
     renderTimeline(undefined, [
       PULL_REQUEST_ADDED_EVENT,
       { type: "order.labels.updated", event: { added: [{ name: "Security" }] } },
     ]);
-    expect(Boolean(screen.queryByText(/Security/))).toBe(enabled);
+    expect(screen.getByText(/Security/)).toBeVisible();
     expect(screen.getByRole("link")).toHaveTextContent("#42");
   });
 });

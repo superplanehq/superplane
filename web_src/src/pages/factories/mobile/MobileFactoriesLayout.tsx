@@ -3,8 +3,6 @@ import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionP
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { useFactories, useFactory } from "@/hooks/useFactoryData";
 import { useWorkspaceConfigurationStatus } from "@/hooks/useWorkspaceConfigurationStatus";
 import { FactoryConfigurationSyncError } from "../components/FactoryConfigurationSyncError";
@@ -102,9 +100,7 @@ function MobileFactoryShell({
 }) {
   useFactoriesThemeClass();
   const { pathname } = useLocation();
-  const { has } = useExperimentalFeature(organizationId);
-  const showWorkspaceSwitcher =
-    pathname.endsWith("/velocity") || (isMetricsPath(pathname) && has(FEATURE_FACTORY_METRICS));
+  const showWorkspaceSwitcher = isMetricsPath(pathname);
   const { account } = useAccount();
   const { canAct } = usePermissions();
   const { data: describedFactory, error: factoryError } = useFactory(organizationId, factoryId);

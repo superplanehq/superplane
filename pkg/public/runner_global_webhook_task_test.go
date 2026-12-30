@@ -178,7 +178,6 @@ func TestRunnerAttachTaskLinksWebhookRunToWaitingTask(t *testing.T) {
 
 func TestRunnerWorkspaceRunLabelsOnlyTasksItsAutomationCreated(t *testing.T) {
 	server, _, order, _, _ := moveTaskFixture(t)
-	enableRunnerTaskLabels(t, order.OrganizationID)
 	taskToken := manualTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	token := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)
 	other := noTaskRunnerToken(t, order, models.CanvasColumnKeyBacklog)

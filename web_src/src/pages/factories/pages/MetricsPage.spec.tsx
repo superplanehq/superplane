@@ -5,7 +5,12 @@ import { MemoryRouter } from "react-router";
 import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
-import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY, defaultFactoriesFixture } from "../__fixtures__/factoryPageResponses";
+import {
+  PRIMARY_FACTORY_ID,
+  PRIMARY_FACTORY_KEY,
+  REFUND_FACTORY,
+  defaultFactoriesFixture,
+} from "../__fixtures__/factoryPageResponses";
 import { useMetricsParams } from "./metrics/useMetricsNavigation";
 
 describe("Workspace Metrics", () => {
@@ -17,19 +22,12 @@ describe("Workspace Metrics", () => {
     client.setConfig(original);
   });
 
-  it("opens Metrics from the link after Velocity when the organization enables it", async () => {
+  it("opens Metrics on the Velocity tab without an experimental feature", async () => {
     const user = userEvent.setup();
-    render(
-      <FactoriesHarness
-        mode="app"
-        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/overview`}
-        experimentalFeatures={["factory_metrics"]}
-      />,
-    );
+    render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/overview`} />);
 
     const metrics = await screen.findByRole("link", { name: "Metrics" });
-    const links = within(screen.getByTestId("factories-sidebar-nav")).getAllByRole("link");
-    expect(links[links.indexOf(screen.getByRole("link", { name: "Velocity" })) + 1]).toBe(metrics);
+    expect(screen.queryByRole("link", { name: "Velocity" })).not.toBeInTheDocument();
     await user.click(metrics);
     expect(await screen.findByRole("heading", { name: "Metrics" })).toBeVisible();
     expect(metrics).toHaveAttribute("aria-current", "page");
@@ -47,7 +45,6 @@ describe("Workspace Metrics", () => {
       <FactoriesHarness
         mode="app"
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-        experimentalFeatures={["factory_metrics"]}
         factoriesFixture={{
           ...defaultFactoriesFixture,
           metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
@@ -59,22 +56,29 @@ describe("Workspace Metrics", () => {
     expect(screen.queryByRole("article")).toBeNull();
   });
 
-  it("shows repository merges before the first workspace task or run", async () => {
+  it("shows Bitbucket merges before the first workspace task or run", async () => {
     const user = userEvent.setup();
     const date = new Date().toISOString().slice(0, 10);
-    const current = { repositories: ["acme/app", "acme/docs"], days: [{ date, otherMerges: 3 }] };
+    const current = {
+      repositories: ["acme/app", "acme/docs"],
+      repositoryMergesIncomplete: true,
+      days: [{ date, otherMerges: 3 }],
+    };
     render(
       <FactoriesHarness
         mode="app"
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-        experimentalFeatures={["factory_metrics"]}
         factoriesFixture={{
           ...defaultFactoriesFixture,
+          factories: [{ ...REFUND_FACTORY, onboarding: { ...REFUND_FACTORY.onboarding, vcsProvider: "bitbucket" } }],
           metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
         }}
       />,
     );
-    expect(await screen.findByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub Merged\s*3/);
+    const activity = await screen.findByRole("region", { name: "PR activity" });
+    expect(within(activity).getByRole("checkbox", { name: "Bitbucket only" })).toBeChecked();
+    expect(activity).toHaveTextContent(/Bitbucket Merged\s*3/);
+    expect(within(activity).getByRole("status")).toHaveTextContent(/Bitbucket/);
     expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
     await user.hover(screen.getByRole("button", { name: "2 repos" }));
@@ -106,13 +110,7 @@ describe("Workspace Metrics", () => {
       client.interceptors.response.use(report);
       vi.useFakeTimers();
       try {
-        render(
-          <FactoriesHarness
-            mode="app"
-            pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-            experimentalFeatures={["factory_metrics"]}
-          />,
-        );
+        render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`} />);
         for (let minute = 0; minute < 12; minute++) {
           await act(async () => vi.advanceTimersByTimeAsync(60_000));
         }
@@ -183,7 +181,6 @@ describe("Workspace Metrics", () => {
         <FactoriesHarness
           mode="app"
           pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend&from=${today}&to=${today}&owner=alex&automation=scan&automation=patch&label=Security&label=Tests`}
-          experimentalFeatures={["factory_metrics", "factory_task_labels"]}
           factoriesFixture={{
             ...defaultFactoriesFixture,
             spendByFactoryId: { [PRIMARY_FACTORY_ID]: report },
@@ -241,7 +238,6 @@ describe("Workspace Metrics", () => {
       <FactoriesHarness
         mode="app"
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend`}
-        experimentalFeatures={["factory_metrics"]}
         factoriesFixture={{
           ...defaultFactoriesFixture,
           spendByFactoryId: { [PRIMARY_FACTORY_ID]: { current: {}, previous } },
@@ -276,7 +272,6 @@ describe("Workspace Metrics", () => {
       <FactoriesHarness
         mode="app"
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend&automation=scan`}
-        experimentalFeatures={["factory_metrics"]}
         factoriesFixture={{ ...defaultFactoriesFixture, spendByFactoryId: { [PRIMARY_FACTORY_ID]: report } }}
       />,
     );
@@ -298,15 +293,14 @@ describe("Workspace Metrics", () => {
     });
   });
 
-  it("keeps the board accessible and hides Metrics on a direct visit when disabled", async () => {
-    render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`} />);
+  it("redirects old Velocity bookmarks to the current workspace Metrics page", async () => {
+    render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/velocity`} />);
 
-    expect(await screen.findByRole("link", { name: "Board", current: "page" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Metrics", current: "page" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Velocity", pressed: true })).toBeVisible();
   });
 
-  it("hides Metrics and denies direct access to workspace members without task read permission", async () => {
+  it.each(["metrics", "velocity"])("denies /%s to workspace members without task read permission", async (path) => {
     const withoutTaskRead = async (response: Response, request: Request) => {
       if (new URL(request.url).pathname !== "/api/v1/me") return response;
       const { user }: MeMeResponse = await response.json();
@@ -317,15 +311,8 @@ describe("Workspace Metrics", () => {
     };
     client.interceptors.response.use(withoutTaskRead);
     try {
-      render(
-        <FactoriesHarness
-          mode="app"
-          pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
-          experimentalFeatures={["factory_metrics"]}
-        />,
-      );
+      render(<FactoriesHarness mode="app" pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/${path}`} />);
       expect(await screen.findByTestId("permission-denied-page")).toHaveTextContent("work_orders.read");
-      expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
       expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
     } finally {
       client.interceptors.response.eject(withoutTaskRead);

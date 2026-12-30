@@ -118,34 +118,6 @@ export interface VelocityIntakeSeries {
   merged: number;
 }
 
-export interface VelocityPerson {
-  id: string;
-  name: string;
-  email: string;
-  avatarUrl?: string;
-  /** Pull requests the person authored outside SuperPlane. */
-  authoredMerged: number;
-  /** Merged pull requests from SuperPlane tasks this person opened. */
-  factoryMerged: number;
-  /** SuperPlane tasks credited to this person that closed without a merge. */
-  factoryWaste: number;
-  medianCycleHours: number;
-  costUsd: number;
-}
-
-/**
- * Waste count and rate for one person.
- * The rate is the rounded share of that person's SuperPlane closures.
- * An empty closure count has no rate, so the cell shows an em dash.
- */
-export function formatPersonWaste(person: Pick<VelocityPerson, "factoryWaste" | "factoryMerged">): string {
-  const closures = person.factoryMerged + person.factoryWaste;
-  if (closures === 0) return "—";
-
-  const rate = Math.round((person.factoryWaste * 100) / closures);
-  return `${person.factoryWaste} (${rate}%)`;
-}
-
 /** One automation of the workspace, summed over the reported window. */
 export interface VelocityAutomation {
   /** Canvas id of the automation, used to link to its detail page. */
@@ -164,19 +136,9 @@ export interface VelocityReport {
   previous?: VelocityTotals;
   points: VelocityPoint[];
   intakeSeries: VelocityIntakeSeries[];
-  people: VelocityPerson[];
-  /** Total people with activity in the window, before paging. */
-  peopleTotal: number;
-  /** True when the People table has rows beyond the ones already fetched. */
-  peopleHasMore: boolean;
   /** Automations with runs in the window, busiest first. */
   automations: VelocityAutomation[];
   hasPeopleCohort: boolean;
-  /** When the background sync last stored repository merges. */
-  peopleSyncedAt?: Date;
-  /** True while the first repository sync has not stored any merges yet. */
-  peopleSyncPending: boolean;
-  repository?: string;
 }
 
 function centsToUsd(value: string | number | undefined): number {
@@ -329,18 +291,6 @@ export function toVelocityReport(response: FactoriesDescribeFactoryVelocityRespo
       merged: source.merged ?? 0,
     }));
 
-  const people: VelocityPerson[] = (response.people ?? []).map((person) => ({
-    id: person.id ?? "",
-    name: person.name || person.email || "Unknown member",
-    email: person.email ?? "",
-    avatarUrl: person.avatarUrl || undefined,
-    authoredMerged: person.authoredMerged ?? 0,
-    factoryMerged: person.factoryMerged ?? 0,
-    factoryWaste: person.factoryWaste ?? 0,
-    medianCycleHours: person.medianCycleHours ?? 0,
-    costUsd: centsToUsd(person.costCents),
-  }));
-
   const automations: VelocityAutomation[] = (response.automations ?? []).map((automation) => {
     const runs = automation.runs ?? 0;
     const totalCostUsd = centsToUsd(automation.costCents);
@@ -362,13 +312,7 @@ export function toVelocityReport(response: FactoriesDescribeFactoryVelocityRespo
     points: (response.points ?? []).map(toPoint),
     intakeSeries,
     automations,
-    people,
-    peopleTotal: response.peopleTotal ?? people.length,
-    peopleHasMore: Boolean(response.peopleHasMore),
     hasPeopleCohort: Boolean(response.hasPeopleCohort),
-    peopleSyncedAt: response.peopleSyncedAt ? new Date(response.peopleSyncedAt) : undefined,
-    peopleSyncPending: Boolean(response.peopleSyncPending),
-    repository: response.repository || undefined,
   };
 }
 
