@@ -10,6 +10,7 @@ const (
 	AutomationsPath        = "/api/v2/automations"
 	AutomationPath         = AutomationsPath + "/{id}"
 	ValidateAutomationPath = AutomationsPath + ":validate"
+	deleteSecretPath       = "/api/v1/secrets/{id_or_name}"
 )
 
 func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
@@ -213,7 +214,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Action:     "delete",
 			DomainType: models.DomainTypeOrganization,
 		},
-		{Method: "DELETE", Pattern: "/api/v1/secrets/{id_or_name}"}: {
+		{Method: "DELETE", Pattern: deleteSecretPath}: {
 			Resource:   "secrets",
 			Action:     "delete",
 			DomainType: models.DomainTypeOrganization,
