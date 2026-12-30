@@ -51,6 +51,7 @@ let mode,
   summary,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
+let invalidStages = [];
 const slowPasses = [];
 let clock = Date.now();
 let elapsedMinutes = [];
@@ -183,8 +184,17 @@ function execute(bin, args, opts) {
         structured_output: doc,
         usage: { input_tokens: 20, output_tokens: 8 },
       });
-    if (route.harness === "openrouter")
-      return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
+    if (route.harness === "openrouter") {
+      let text = JSON.stringify(doc);
+      if (mode === "preamble")
+        text = process.argv[2] === "collect" ? "The caller receives {}.\n```json\n" + text + "\n```" : "Verified.\n" + text;
+      if (invalidStages[0] === process.argv[2]) {
+        invalidStages.shift();
+        text = text.slice(0, -1);
+      }
+      if (mode === "two-reports") text += "\n```json\n" + text + "\n```";
+      return JSON.stringify({ type: "text", part: { type: "text", text } });
+    }
     return [
       { type: "item.completed", item: { type: "agent_message", text: JSON.stringify(doc) } },
       {
@@ -398,6 +408,19 @@ mode = "no-summary";
 findings = [];
 await assert.rejects(review(), /incomplete/);
 route.harness = "openrouter";
+mode = "preamble";
+findings = [{ ...issues[2], start_line: 20, problem: "The ``` block hides the removed route." }];
+summary = "C1|KEEP|Removed route|The caller still uses the route.";
+assert.equal((await review()).unplaced, 1);
+invalidStages = ["collect", "decide"];
+const beforeRetry = invocations;
+assert.equal((await review()).unplaced, 1);
+assert.equal(invocations - beforeRetry, 4, "Retry only the pass that returned malformed JSON.");
+mode = "two-reports";
+const beforeConflict = invocations;
+await assert.rejects(review(), /RoboRev returned invalid review JSON/);
+assert.equal(invocations - beforeConflict, 2);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
 mode = "timeout";
 await assert.rejects(review(), /timed out after 40 minutes using opencode/);
 mode = "slow";

@@ -13,9 +13,11 @@ that supports the Codex sandbox. All agent routes request high reasoning.
 Each OpenCode pass can take up to 40 minutes. Each Codex or Claude Code
 pass can take up to 10 minutes. All passes share 45 minutes of the
 50-minute automation. This leaves five minutes for runner setup and
-publication. Verification uses the same route in a new session. If the
-model omits a decision or returns prose, the script retries once within
-the remaining time. An incomplete batch fails before publication.
+publication. Verification uses the same route in a new session.
+The reviewer accepts introductory text before a single JSON report.
+If the model returns invalid JSON or omits a decision, the reviewer
+retries that pass once within the remaining time. A second invalid
+response stops the review before publication.
 
 ## Configure the review
 

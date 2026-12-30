@@ -213,6 +213,23 @@ function prepare(work, checkout, route, guidelines) {
   return { agent, model, env, afterReview };
 }
 
+export class ReviewFormatError extends Error {}
+
+function parseReport(text) {
+  // OpenCode can mention code with braces before a fenced report.
+  // Never skip an earlier report or discard text after the JSON.
+  const report = text.trim();
+  const fence = report.indexOf("```");
+  const fenced = fence >= 0 && report.endsWith("```") && !report.slice(0, fence).includes('"schema_version"');
+  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.replace(/^[^{}[\]]+/, "");
+  try {
+    return JSON.parse(json);
+  } catch {
+    // JSON parser errors can include repository content.
+    throw new ReviewFormatError("RoboRev returned invalid review JSON.");
+  }
+}
+
 function decode(stdout, route, work) {
   let output,
     partial = "";
@@ -262,10 +279,9 @@ function decode(stdout, route, work) {
     account({ usage, total_cost_usd });
   }
   if (!output) throw new Error("RoboRev did not return a structured review.");
-  const decoded =
-    typeof output === "string" ? JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) : output;
+  const decoded = typeof output === "string" ? parseReport(output) : output;
   if (
-    decoded.schema_version !== 4 ||
+    decoded?.schema_version !== 4 ||
     typeof decoded.summary !== "string" ||
     !["pass", "fail"].includes(decoded.verdict) ||
     !Array.isArray(decoded.findings)
