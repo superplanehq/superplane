@@ -65,10 +65,10 @@ The configuration includes:
 - Check ID, enabled status, and display name
 - HTTP method, target URL, redirect mode, TLS validation setting, and tracing setting
 - Schedule (interval, locations, strategy)
-- Assertions (critical and degraded thresholds)
+- Critical and degraded assertions (kind and operator only)
 - Retry and notification settings
 
-The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
+The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.
 
 ### Metrics
 Operational metrics from the Dash0 Prometheus API:

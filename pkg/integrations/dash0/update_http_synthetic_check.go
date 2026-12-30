@@ -47,7 +47,7 @@ func (c *UpdateHTTPSyntheticCheck) Documentation() string {
 
 ## Output
 
-Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.`
+Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.`
 }
 
 func (c *UpdateHTTPSyntheticCheck) Icon() string {

@@ -161,14 +161,17 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 										"assertions": {
 											"criticalAssertions": [
 												{
-													"kind": "status_code",
+													"kind": "response_header",
 													"spec": {
 														"operator": "is",
-														"value": "200"
+														"value": "dummy-expected-value",
+														"name": "dummy-header-name"
 													}
 												}
 											],
-											"degradedAssertions": []
+											"degradedAssertions": [
+												{"kind": "json_body", "spec": {"operator": "contains", "expression": "dummy-expression"}}
+											]
 										},
 										"request": {
 											"headers": [
@@ -185,8 +188,9 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 											"tracing": {
 												"addTracingHeaders": true
 											},
-											"url": "https://dummy-user:dummy-password@example.com/health?key=dummy-url-query#dummy-fragment"
-										}
+											"url": "` + syntheticCheckURLWithCredentials + `"
+										},
+										"futurePluginField": "dummy-plugin-field"
 									}
 								},
 								"retries": {
@@ -384,6 +388,10 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 		})
 
 		require.NoError(t, err)
+		require.NotEmpty(t, httpContext.Requests)
+		outbound := httpContext.Requests[0]
+		assert.Equal(t, http.MethodGet, outbound.Method)
+		assert.Equal(t, "/api/synthetic-checks/64617368-3073-796e-7468-73599f287bf4?dataset=default", outbound.URL.RequestURI())
 		assert.True(t, execCtx.Finished)
 		assert.True(t, execCtx.Passed)
 		assert.Equal(t, ChannelNameHealthy, execCtx.Channel)
@@ -392,6 +400,10 @@ func Test__GetHTTPSyntheticCheck__Execute(t *testing.T) {
 		check := payload["configuration"].(map[string]any)
 		spec := check["spec"].(map[string]any)
 		assertSafeSyntheticCheck(t, check, "64617368-3073-796e-7468-73599f287bf4")
+		assertions := syntheticCheckPluginSpec(check)["assertions"].(map[string]any)
+		assert.Equal(t, []any{map[string]any{
+			"kind": "json_body", "spec": map[string]any{"operator": "contains"},
+		}}, assertions["degradedAssertions"])
 		assert.Equal(t, map[string]any{"name": "New synthetic check"}, spec["display"])
 		assert.Contains(t, spec, "notifications")
 		assert.Contains(t, spec, "retries")

@@ -31,8 +31,7 @@
                 {
                   "kind": "status_code",
                   "spec": {
-                    "operator": "is",
-                    "value": "200"
+                    "operator": "is"
                   }
                 }
               ],
@@ -40,9 +39,7 @@
                 {
                   "kind": "timing",
                   "spec": {
-                    "operator": "lte",
-                    "type": "total",
-                    "value": "2000ms"
+                    "operator": "lte"
                   }
                 }
               ]
@@ -56,7 +53,7 @@
               "tracing": {
                 "addTracingHeaders": true
               },
-              "url": "https://example.com/health"
+              "url": "https://example.com"
             }
           }
         },

@@ -13,7 +13,7 @@ import (
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
-const syntheticCheckURLWithCredentials = "https://dummy-user:dummy-password@example.com/health?key=dummy-url-query#dummy-fragment"
+const syntheticCheckURLWithCredentials = "https://dummy-user:dummy-password@example.com/webhook/dummy-path%2Fkey?key=dummy-url-query#dummy-fragment"
 
 func Test__WriteHTTPSyntheticCheck__Execute(t *testing.T) {
 	const checkID = "64617368-3073-796e-7468-abc123def456"
@@ -42,8 +42,17 @@ func Test__WriteHTTPSyntheticCheck__Execute(t *testing.T) {
 						"url": "` + syntheticCheckURLWithCredentials + `",
 						"futureField": "dummy-future-field"
 					},
-					"assertions": {"criticalAssertions": [{"kind": "status_code"}]},
-					"retries": {"kind": "fixed"}
+					"assertions": {
+						"criticalAssertions": [{"kind": "response_header", "spec": {"operator": "is", "value": "dummy-expected-value", "name": "dummy-header-name"}}],
+						"degradedAssertions": [
+							{"kind": "json_body", "spec": {"operator": "contains", "expression": "dummy-expression"}},
+							{"kind": "dummy-unknown-kind", "spec": {"operator": "is"}},
+							{"kind": "text_body", "spec": {"operator": "dummy-unknown-operator"}}
+						],
+						"futureAssertionGroup": []
+					},
+					"retries": {"kind": "fixed", "spec": {"attempts": 3, "delay": "1s", "futureRetryField": "dummy-retry-field"}},
+					"futurePluginField": "dummy-plugin-field"
 				}
 			}
 		}
@@ -81,6 +90,9 @@ func Test__WriteHTTPSyntheticCheck__Execute(t *testing.T) {
 						"body": "dummy-body",
 					},
 					"schedule": map[string]any{"locations": []string{"de-frankfurt"}},
+					"assertions": []map[string]any{{
+						"kind": "response_header", "operator": "is", "name": "X-Check-Key", "value": "dummy-expected-value",
+					}},
 				},
 			})
 			require.NoError(t, err)
@@ -98,6 +110,10 @@ func Test__WriteHTTPSyntheticCheck__Execute(t *testing.T) {
 				map[string]any{"name": "Authorization", "value": "dummy-authorization"},
 				map[string]any{"name": "X-Check-Key", "value": "dummy-custom-header"},
 			}, request["headers"])
+			sentAssertions := syntheticCheckPluginSpec(sent)["assertions"].(map[string]any)
+			assert.Equal(t, []any{map[string]any{
+				"kind": "response_header", "spec": map[string]any{"operator": "is", "name": "X-Check-Key", "value": "dummy-expected-value"},
+			}}, sentAssertions["criticalAssertions"])
 
 			assert.Equal(t, core.DefaultOutputChannel.Name, execution.Channel)
 			assert.Equal(t, tc.eventType, execution.Type)
@@ -106,7 +122,13 @@ func Test__WriteHTTPSyntheticCheck__Execute(t *testing.T) {
 			assert.Equal(t, map[string]any{"state": "active"}, check["status"])
 			plugin := check["spec"].(map[string]any)["plugin"].(map[string]any)
 			assert.Equal(t, map[string]any{"name": "Test Check"}, plugin["display"])
-			assert.Equal(t, map[string]any{"kind": "fixed"}, plugin["spec"].(map[string]any)["retries"])
+			assert.Equal(t, []any{
+				map[string]any{"kind": "json_body", "spec": map[string]any{"operator": "contains"}},
+				map[string]any{"kind": "text_body", "spec": map[string]any{}},
+			}, syntheticCheckPluginSpec(check)["assertions"].(map[string]any)["degradedAssertions"])
+			assert.Equal(t, map[string]any{
+				"kind": "fixed", "spec": map[string]any{"attempts": float64(3), "delay": "1s"},
+			}, syntheticCheckPluginSpec(check)["retries"])
 		})
 	}
 }
@@ -134,10 +156,15 @@ func assertSafeSyntheticCheck(t *testing.T, check map[string]any, checkID string
 	assert.Equal(t, true, spec["enabled"])
 	assert.Equal(t, "1m", spec["schedule"].(map[string]any)["interval"])
 	pluginSpec := spec["plugin"].(map[string]any)["spec"].(map[string]any)
-	assert.NotEmpty(t, pluginSpec["assertions"].(map[string]any)["criticalAssertions"])
+	assert.NotContains(t, pluginSpec, "futurePluginField")
+	assertions := pluginSpec["assertions"].(map[string]any)
+	assert.NotContains(t, assertions, "futureAssertionGroup")
+	assert.Equal(t, []any{map[string]any{
+		"kind": "response_header", "spec": map[string]any{"operator": "is"},
+	}}, assertions["criticalAssertions"])
 	assert.Equal(t, map[string]any{
 		"method":    "post",
-		"url":       "https://example.com/health",
+		"url":       "https://example.com",
 		"redirects": "follow",
 		"tls":       map[string]any{"allowInsecure": false},
 		"tracing":   map[string]any{"addTracingHeaders": true},
@@ -145,7 +172,11 @@ func assertSafeSyntheticCheck(t *testing.T, check map[string]any, checkID string
 }
 
 func syntheticCheckRequestFields(check map[string]any) map[string]any {
+	return syntheticCheckPluginSpec(check)["request"].(map[string]any)
+}
+
+func syntheticCheckPluginSpec(check map[string]any) map[string]any {
 	spec := check["spec"].(map[string]any)
 	plugin := spec["plugin"].(map[string]any)
-	return plugin["spec"].(map[string]any)["request"].(map[string]any)
+	return plugin["spec"].(map[string]any)
 }

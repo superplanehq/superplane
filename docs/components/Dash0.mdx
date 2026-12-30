@@ -351,7 +351,7 @@ Each assertion has a kind, severity (critical or degraded), and kind-specific pa
 
 ### Output
 
-Returns the created check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
+Returns the created check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.
 
 ### Example Output
 
@@ -382,16 +382,13 @@ Returns the created check details, including the check ID at metadata.labels["da
               {
                 "kind": "status_code",
                 "spec": {
-                  "operator": "is",
-                  "value": "200"
+                  "operator": "is"
                 }
               },
               {
                 "kind": "timing",
                 "spec": {
-                  "operator": "lte",
-                  "type": "response",
-                  "value": "5000ms"
+                  "operator": "lte"
                 }
               }
             ],
@@ -399,9 +396,7 @@ Returns the created check details, including the check ID at metadata.labels["da
               {
                 "kind": "timing",
                 "spec": {
-                  "operator": "lte",
-                  "type": "response",
-                  "value": "2000ms"
+                  "operator": "lte"
                 }
               }
             ]
@@ -415,7 +410,7 @@ Returns the created check details, including the check ID at metadata.labels["da
             "tracing": {
               "addTracingHeaders": true
             },
-            "url": "https://api.example.com/health"
+            "url": "https://api.example.com"
           },
           "retries": {
             "kind": "fixed",
@@ -602,10 +597,10 @@ The configuration includes:
 - Check ID, enabled status, and display name
 - HTTP method, target URL, redirect mode, TLS validation setting, and tracing setting
 - Schedule (interval, locations, strategy)
-- Assertions (critical and degraded thresholds)
+- Critical and degraded assertions (kind and operator only)
 - Retry and notification settings
 
-The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
+The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.
 
 #### Metrics
 Operational metrics from the Dash0 Prometheus API:
@@ -653,8 +648,7 @@ Note: Metrics are fetched on a best-effort basis. If Prometheus metrics are unav
                 {
                   "kind": "status_code",
                   "spec": {
-                    "operator": "is",
-                    "value": "200"
+                    "operator": "is"
                   }
                 }
               ],
@@ -662,9 +656,7 @@ Note: Metrics are fetched on a best-effort basis. If Prometheus metrics are unav
                 {
                   "kind": "timing",
                   "spec": {
-                    "operator": "lte",
-                    "type": "total",
-                    "value": "2000ms"
+                    "operator": "lte"
                   }
                 }
               ]
@@ -678,7 +670,7 @@ Note: Metrics are fetched on a best-effort basis. If Prometheus metrics are unav
               "tracing": {
                 "addTracingHeaders": true
               },
-              "url": "https://example.com/health"
+              "url": "https://example.com"
             }
           }
         },
@@ -989,7 +981,7 @@ The Update HTTP Synthetic Check component updates an existing synthetic check in
 
 ### Output
 
-Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. It also removes user information, the query string, and the fragment from the target URL. The output omits the URL if it is not a valid HTTP or HTTPS target.
+Returns the updated check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.
 
 ### Example Output
 
@@ -1020,8 +1012,7 @@ Returns the updated check details, including the check ID at metadata.labels["da
               {
                 "kind": "status_code",
                 "spec": {
-                  "operator": "is",
-                  "value": "200"
+                  "operator": "is"
                 }
               }
             ],
@@ -1036,7 +1027,7 @@ Returns the updated check details, including the check ID at metadata.labels["da
             "tracing": {
               "addTracingHeaders": true
             },
-            "url": "https://api.example.com/health"
+            "url": "https://api.example.com"
           },
           "retries": {
             "kind": "fixed",
@@ -1061,4 +1052,3 @@ Returns the updated check details, including the check ID at metadata.labels["da
   "type": "dash0.syntheticCheck.updated"
 }
 ```
-
