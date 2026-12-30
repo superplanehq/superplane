@@ -25,3 +25,8 @@ export function dateLabel(day: string, year = false) {
     year: year ? "numeric" : undefined,
   });
 }
+
+export function rangeLabel(start: string, end: string) {
+  if (start === end) return dateLabel(start, true);
+  return `${dateLabel(start, start.slice(0, 4) !== end.slice(0, 4))} – ${dateLabel(end, true)}`;
+}

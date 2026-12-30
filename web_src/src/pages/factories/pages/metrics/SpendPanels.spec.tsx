@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "bun:test";
 import { SpendPanels } from "./SpendPanels";
@@ -70,11 +70,11 @@ it("keeps the spend chart grouped by source while viewing the complete label ran
     labels,
     modelMicros: "1542500000",
     sources: [{ id: "sentry", name: "Sentry", spendMicros: "1542500000" }],
-    automations: [{ id: "scan", name: "Scan", finishedRuns: 1234, spendMicros: "1542500000" }],
+    automations: [{ id: "scan", name: "Scan", spendMicros: "1542500000" }],
   };
   const { rerender } = render(<SpendPanels current={current} labelsEnabled={false} />);
   expect(screen.queryByRole("button", { name: "Labels" })).toBeNull();
-  expect(screen.getByRole("region", { name: "Automations" })).toHaveTextContent("1,234");
+  expect(screen.queryByRole("region", { name: "Spend changes by automation" })).toBeNull();
   rerender(<SpendPanels current={current} labelsEnabled />);
   await user.click(screen.getByRole("button", { name: "Group spend by automation" }));
   await user.click(await screen.findByRole("menuitemradio", { name: "Source" }));
@@ -85,4 +85,53 @@ it("keeps the spend chart grouped by source while viewing the complete label ran
   expect(list).not.toHaveTextContent("Maintenance");
   await user.click(screen.getByRole("button", { name: "View all 6 labels" }));
   expect(await screen.findByRole("dialog", { name: "Spend by labels" })).toHaveTextContent("Maintenance");
+});
+
+it("ranks changes by magnitude across both periods and compares renamed automations by ID", async () => {
+  const user = userEvent.setup();
+  const previous = {
+    days: [{ date: "2026-12-30" }, { date: "2026-12-31" }],
+    modelMicros: "25000000",
+    automations: [
+      { id: "old", name: "Retired", spendMicros: "20000000" },
+      { id: "scan", name: "Scan", spendMicros: "5000000" },
+    ],
+  };
+  const current = {
+    days: [{ date: "2027-01-01" }, { date: "2027-01-02" }],
+    modelMicros: "16000000",
+    automations: [
+      { id: "scan", name: "Security scan", spendMicros: "8000000" },
+      { id: "review", name: "Review", spendMicros: "8000000" },
+    ],
+  };
+  render(<SpendPanels current={current} previous={previous} labelsEnabled={false} />);
+  const panel = screen.getByRole("region", { name: "Spend changes by automation" });
+  expect(panel).toHaveTextContent(/Jan 1.*Jan 2, 2027/);
+  expect(panel).toHaveTextContent(/Dec 30.*Dec 31, 2026/);
+  expect(panel).toHaveTextContent("-$9.00");
+  const rows = within(panel).getAllByRole("listitem");
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toHaveTextContent(/Retired.*-\$20.00/);
+  expect(rows[1]).toHaveTextContent(/Review.*\+\$8.00/);
+  expect(rows[2]).toHaveTextContent(/Security scan.*\+\$3.00/);
+  await user.hover(within(rows[2]).getByText("Security scan"));
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip).toHaveTextContent(/Dec 30.*\$5.00/);
+  expect(tooltip).toHaveTextContent(/Jan 1.*\$8.00/);
+});
+
+it("shows all automation changes on request when the comparison period has no spend", async () => {
+  const user = userEvent.setup();
+  const automations = Array.from({ length: 9 }, (_, i) => ({
+    id: String(i),
+    name: `Job ${i}`,
+    spendMicros: String((i + 1) * 100_000),
+  }));
+  render(<SpendPanels current={{ automations, modelMicros: "4500000" }} previous={{}} labelsEnabled={false} />);
+  const panel = within(screen.getByRole("region", { name: "Spend changes by automation" }));
+  expect(panel.queryByText("Job 0")).toBeNull();
+  await user.click(panel.getByRole("button", { name: /View all 9/ }));
+  expect(panel.getByText("Job 0")).toBeVisible();
+  expect(panel.getByText("+$0.10")).toBeVisible();
 });
