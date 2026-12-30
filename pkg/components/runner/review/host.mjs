@@ -20,7 +20,13 @@ export async function serve(dir, client, env = process.env) {
   const jobEnv = { ...env };
   if (env.REVIEW_RUN_ID) {
     env.SUPERPLANE_REVIEW_PROMPT = "1";
-    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) {
+    for (const key of [
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "GH_ENTERPRISE_TOKEN",
+      "GITHUB_ENTERPRISE_TOKEN",
+      "SUPERPLANE_GITHUB_CONTEXT_TOKEN",
+    ]) {
       delete env[key];
     }
   }

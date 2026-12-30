@@ -87,10 +87,17 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
   );
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hostClient = { request: async () => ({ tools: [] }) };
-  const env = { ...process.env, REVIEW_RUN_ID: "test", GH_TOKEN: "mock", GITHUB_TOKEN: "mock" };
+  const env = {
+    ...process.env,
+    REVIEW_RUN_ID: "test",
+    GH_TOKEN: "mock",
+    GITHUB_TOKEN: "mock",
+    SUPERPLANE_GITHUB_CONTEXT_TOKEN: "mock",
+  };
   const host = await serve(dir, hostClient, env);
   assert.equal(env.SUPERPLANE_REVIEW_PROMPT, "1");
   assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.equal(env.SUPERPLANE_GITHUB_CONTEXT_TOKEN, undefined);
   assert.equal(env.GH_TOKEN, undefined);
   try {
     await assert.rejects(call("collect", {}), /Enable code review/);

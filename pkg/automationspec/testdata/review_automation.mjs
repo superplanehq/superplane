@@ -168,7 +168,7 @@ function execute(bin, args, opts) {
     if (mode === "malformed") return "No result";
     if (mode === "timeout") {
       const stdout = JSON.stringify({ type: "step_finish", part: { type: "step-finish" } });
-      throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
+      throw Object.assign(new Error("provider diagnostic"), { code: 124, stdout });
     }
     let response = summary;
     if (process.argv[2] === "collect") response = "Checked";
@@ -276,6 +276,19 @@ function execute(bin, args, opts) {
 }
 const read = fs.readFileSync;
 
+const execFile = child.execFile;
+child.execFile = (bin, args, opts, callback) => {
+  if (mode === "held-pipes") {
+    // Simulate timeout exiting while a descendant holds both output pipes.
+    return execFile("sh", ["-c", "sleep 5 & exit 124"], { ...opts, cwd: dir }, callback);
+  }
+  try {
+    callback(null, execute(bin, args, opts), "");
+  } catch (error) {
+    callback(error, error.stdout, error.stderr);
+  }
+  return new child.ChildProcess();
+};
 child.execFileSync = execute;
 syncBuiltinESMExports();
 const work = dir;
@@ -784,3 +797,8 @@ findings = [issues[0]];
 summary = "C1|DROP";
 await superplane.review.collect();
 await superplane.review.verify();
+
+mode = "held-pipes";
+const started = Date.now();
+await assert.rejects(superplane.review.collect(), /timed out/);
+assert.ok(Date.now() - started < 3000, "A timed out review must not wait for a descendant to close its pipes.");
