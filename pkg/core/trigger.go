@@ -149,6 +149,9 @@ type WebhookRequestContext struct {
 	Integration   IntegrationContext
 	Factory       FactoryContext
 
+	// MalformedQuery is true if parsing the query discarded any parameters.
+	MalformedQuery bool
+
 	//
 	// Return an execution context for a given execution,
 	// through a referencing key-value pair.

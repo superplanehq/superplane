@@ -80,6 +80,7 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -361,6 +362,13 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, newGRPCGatewayMarshaler()),
 		runtime.WithForwardResponseOption(middleware.GatewayForwardResponseTraceOption()),
 		runtime.WithForwardResponseOption(grpc.AuditGatewayResponse),
+		runtime.WithForwardResponseOption(func(_ context.Context, w http.ResponseWriter, response proto.Message) error {
+			if _, ok := response.(*pbCanvases.InvokeNodeTriggerHookResponse); ok {
+				// Trigger hooks can return delivery credentials.
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			return nil
+		}),
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(
 			middleware.GatewayRouteProbe,
@@ -931,7 +939,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	//
 	publicRoute.
 		HandleFunc(s.BasePath+"/webhooks/{webhookID}", s.HandleWebhook).
-		Methods("POST")
+		Methods("POST").Name(middleware.NodeWebhookRoute)
 
 	//
 	// HTTP endpoints for app installations
@@ -2520,21 +2528,23 @@ func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, n
 		events = &linearReceiptEvents{inner: events, receiptID: receiptID}
 	}
 
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
 	code, response, err := trigger.HandleWebhook(core.WebhookRequestContext{
-		Context:       ctx,
-		Body:          body,
-		Headers:       r.Header,
-		Query:         r.URL.Query(),
-		WorkflowID:    node.WorkflowID.String(),
-		NodeID:        node.NodeID,
-		Configuration: node.Configuration.Data(),
-		Metadata:      contexts.NewNodeMetadataContext(tx, &node),
-		Logger:        webhookNodeLogger(node, integration),
-		HTTP:          s.registry.HTTPContext(),
-		Webhook:       contexts.NewNodeWebhookContext(ctx, tx, s.encryptor, &node, s.BaseURL+s.BasePath),
-		Events:        events,
-		Integration:   integrationCtx,
-		Factory:       factory,
+		Context:        ctx,
+		Body:           body,
+		Headers:        r.Header,
+		Query:          query,
+		MalformedQuery: queryErr != nil,
+		WorkflowID:     node.WorkflowID.String(),
+		NodeID:         node.NodeID,
+		Configuration:  node.Configuration.Data(),
+		Metadata:       contexts.NewNodeMetadataContext(tx, &node),
+		Logger:         webhookNodeLogger(node, integration),
+		HTTP:           s.registry.HTTPContext(),
+		Webhook:        contexts.NewNodeWebhookContext(ctx, tx, s.encryptor, &node, s.BaseURL+s.BasePath),
+		Events:         events,
+		Integration:    integrationCtx,
+		Factory:        factory,
 	})
 	return code, response, integrationOrganizationID(integration), err
 }
