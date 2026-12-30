@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "bun:test";
 import { MemoryRouter } from "react-router";
@@ -145,7 +145,9 @@ it("opens the failed runs and task links for one automation day with the active 
     );
     const row = within(screen.getByRole("row", { name: /Scan/ }));
     expect(requests).toHaveLength(0);
-    await user.click(row.getByRole("button"));
+    const day = row.getByRole("button");
+    day.focus();
+    await user.keyboard("{Enter}");
     const dialog = within(await screen.findByRole("dialog", { name: "Failed runs" }));
     expect(await dialog.findByRole("link", { name: /Fix timeout/ })).toHaveAttribute(
       "href",
@@ -164,6 +166,8 @@ it("opens the failed runs and task links for one automation day with the active 
       labels: "Bug",
       ownerIds: "alex",
     });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement === day).toBe(true));
   } finally {
     client.setConfig(original);
   }
@@ -196,7 +200,8 @@ it("requests filtered failures on demand and keeps the first page when the next 
       ],
     });
     expect(requests).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "View all failed runs" }));
+    const viewAll = screen.getByRole("button", { name: "View all failed runs" });
+    await user.click(viewAll);
     const failures = within(await screen.findByRole("dialog", { name: "Failed runs" }));
     expect(await failures.findByRole("link", { name: "Scan" })).toHaveAttribute(
       "href",
@@ -224,6 +229,8 @@ it("requests filtered failures on demand and keeps the first page when the next 
         automationIds: "scan",
       });
     }
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement === viewAll).toBe(true));
   } finally {
     client.setConfig(original);
   }

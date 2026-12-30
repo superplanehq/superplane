@@ -21,7 +21,7 @@ const status = {
 };
 
 export type FailureScope = "all" | { automationId: string; name: string; date: string };
-type FailureAction = { onViewFailures?: (scope: FailureScope) => void };
+type FailureAction = { onViewFailures?: (scope: FailureScope, trigger: HTMLButtonElement) => void };
 
 function DailyResults({ automation, onViewFailures }: { automation: HealthAutomation } & FailureAction) {
   const { id, name, daily } = automation;
@@ -50,7 +50,7 @@ function DailyResults({ automation, onViewFailures }: { automation: HealthAutoma
                 bar,
                 "h-full min-w-0 cursor-pointer items-stretch gap-0 p-0 hover:bg-transparent dark:hover:bg-transparent",
               )}
-              onClick={() => onViewFailures({ automationId: id, name, date })}
+              onClick={(event) => onViewFailures({ automationId: id, name, date }, event.currentTarget)}
             >
               {result}
             </Button>
@@ -185,7 +185,7 @@ export function AutomationReliability({ report, onViewFailures }: { report: Heal
             variant="link"
             size="xs"
             className="h-5 px-0 text-muted-foreground"
-            onClick={() => onViewFailures("all")}
+            onClick={(event) => onViewFailures("all", event.currentTarget)}
           >
             View all failed runs <ChevronRight className="size-3" />
           </Button>
