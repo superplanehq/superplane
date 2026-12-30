@@ -216,12 +216,13 @@ function prepare(work, checkout, route, guidelines) {
 export class ReviewFormatError extends Error {}
 
 function parseReport(text) {
-  // OpenCode can mention code with braces before a fenced report.
-  // Never skip an earlier report or discard text after the JSON.
   const report = text.trim();
   const fence = report.indexOf("```");
-  const fenced = fence >= 0 && report.endsWith("```") && !report.slice(0, fence).includes('"schema_version"');
-  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.replace(/^[^{}[\]]+/, "");
+  // Prose can mention "schema_version". An earlier report must not be skipped.
+  const fenced = fence >= 0 && report.endsWith("```") && !/[{,]\s*"schema_version"\s*:/.test(report.slice(0, fence));
+  // Ignore empty braces in prose, but keep the entire JSON value and any trailing text.
+  const start = report.search(/\{\s*"|\[\s*\{/);
+  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.slice(start < 0 ? 0 : start);
   try {
     return JSON.parse(json);
   } catch {
@@ -282,7 +283,6 @@ function decode(stdout, route, work) {
   const decoded = typeof output === "string" ? parseReport(output) : output;
   if (
     decoded?.schema_version !== 4 ||
-    typeof decoded.summary !== "string" ||
     !["pass", "fail"].includes(decoded.verdict) ||
     !Array.isArray(decoded.findings)
   ) {
@@ -290,6 +290,8 @@ function decode(stdout, route, work) {
   }
   if (decoded.verdict === "fail" && !decoded.findings.length)
     throw new Error("RoboRev returned an incomplete review.");
+  if (typeof decoded.summary !== "string")
+    throw new ReviewFormatError("RoboRev returned an incomplete review without a summary.");
   return decoded;
 }
 

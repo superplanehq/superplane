@@ -169,12 +169,12 @@ function execute(bin, args, opts) {
       const stdout = JSON.stringify({ type: "step_finish", part: { type: "step-finish" } });
       throw Object.assign(new Error("provider diagnostic"), { code: 124, stdout });
     }
-    let response = summary;
+    let response = summary ?? "Checked";
     if (process.argv[2] === "collect") response = "Checked";
     if (Array.isArray(response)) response = response.shift();
     const doc = {
       schema_version: 4,
-      summary: mode === "no-summary" ? undefined : (response ?? "Checked"),
+      summary: mode === "no-summary" ? undefined : response,
       verdict: findings.length ? "fail" : "pass",
       findings,
     };
@@ -187,7 +187,9 @@ function execute(bin, args, opts) {
     if (route.harness === "openrouter") {
       let text = JSON.stringify(doc);
       if (mode === "preamble")
-        text = process.argv[2] === "collect" ? "The caller receives {}.\n```json\n" + text + "\n```" : "Verified.\n" + text;
+        text = process.argv[2] === "collect"
+          ? 'The caller receives {"status":404}. Using "schema_version" 4.\n```json\n' + text + "\n```"
+          : "The caller receives {}.\n" + text;
       if (invalidStages[0] === process.argv[2]) {
         invalidStages.shift();
         text = text.slice(0, -1);
@@ -416,6 +418,11 @@ invalidStages = ["collect", "decide"];
 const beforeRetry = invocations;
 assert.equal((await review()).unplaced, 1);
 assert.equal(invocations - beforeRetry, 4, "Retry only the pass that returned malformed JSON.");
+mode = undefined;
+const beforeMissingSummary = invocations;
+summary = [undefined, summary];
+assert.equal((await review()).unplaced, 1);
+assert.equal(invocations - beforeMissingSummary, 3, "Retry verification once when its summary is missing.");
 mode = "two-reports";
 const beforeConflict = invocations;
 await assert.rejects(review(), /RoboRev returned invalid review JSON/);
