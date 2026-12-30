@@ -16,6 +16,7 @@ type VelocityPerson = NonNullable<FactoriesDescribeFactoryVelocityResponse["peop
 
 export interface VelocityHookState {
   data?: FactoriesDescribeFactoryVelocityResponse;
+  repositoryChoicesQuery?: { data?: Pick<FactoriesDescribeFactoryVelocityResponse, "repositories"> };
   isLoading?: boolean;
   isFetching?: boolean;
   error?: Error | null;
@@ -69,6 +70,10 @@ export function manyPeople(count: number): VelocityPerson[] {
 
 export function factoryVelocityHookResult(params: FactoryVelocityParams) {
   velocityHookCalls.push(params);
+
+  if (params.peopleOffset === undefined && velocityHookState.repositoryChoicesQuery) {
+    return { data: velocityHookState.repositoryChoicesQuery.data, refetch: vi.fn() };
+  }
 
   const base = velocityHookState.data;
   const allPeople = velocityHookState.allPeople ?? base?.people ?? [];
@@ -178,6 +183,7 @@ export function resetState() {
   startSync.mockClear();
   syncHookState.isPending = false;
   velocityHookState.data = undefined;
+  velocityHookState.repositoryChoicesQuery = undefined;
   velocityHookState.isLoading = false;
   velocityHookState.isFetching = false;
   velocityHookState.error = null;
