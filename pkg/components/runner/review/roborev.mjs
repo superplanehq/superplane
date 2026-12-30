@@ -89,10 +89,14 @@ function prepare(work, checkout, route, guidelines) {
     "NODE_USE_ENV_PROXY",
   ]);
 
-  const settings = ["allow_unsafe_agents = false", "review_guidelines = " + JSON.stringify(guidelines)];
+  const settings = [
+    "allow_unsafe_agents = false",
+    "review_guidelines = " + JSON.stringify(guidelines),
+  ];
   let agent;
   let model = route.model;
   let afterReview;
+  let runtimeVersion;
   function wrapper(name, source) {
     const command = execFileSync("sh", ["-c", 'command -v "$1"', "sh", name], {
       ...options,
@@ -129,7 +133,9 @@ function prepare(work, checkout, route, guidelines) {
       "features.goals = false",
     );
     if (injected.OPENAI_BASE_URL)
-      settings.push("openai_base_url = " + JSON.stringify(injected.OPENAI_BASE_URL));
+      settings.push(
+        "openai_base_url = " + JSON.stringify(injected.OPENAI_BASE_URL),
+      );
     // RoboRev supplies the broad built-in read-only mode. Use a profile scoped to this checkout.
     wrapper(
       "codex",
@@ -187,30 +193,62 @@ function prepare(work, checkout, route, guidelines) {
         : ["OPENROUTER_API_KEY", "OPENROUTER_BASE_URL"],
     );
     if (custom ? !run.customLLMFromEnv(env) : !env.OPENROUTER_API_KEY) {
-      throw new Error("Factory did not supply credentials for the selected OpenCode provider.");
+      throw new Error(
+        "Factory did not supply credentials for the selected OpenCode provider.",
+      );
     }
-    model = custom ? "custom/" + run.catalogModelId(model) : run.openRouterModelId(model);
-    const config = run.buildOpenCodeConfig({ cwd: checkout, env, models: [model] });
-    config.permission = { "*": "deny", read: "allow", grep: "allow", glob: "allow", list: "allow" };
+    model = custom
+      ? "custom/" + run.catalogModelId(model)
+      : run.openRouterModelId(model);
+    const version = run.openCodeVersion(env);
+    runtimeVersion = version;
+    const config = run.buildOpenCodeConfig({
+      cwd: checkout,
+      env,
+      models: [model],
+      version,
+    });
+    if (version === 1) {
+      config.permission = {
+        "*": "deny",
+        read: "allow",
+        grep: "allow",
+        glob: "allow",
+        list: "allow",
+      };
+      config.snapshot = false;
+    } else {
+      config.permissions = ["*", "read", "grep", "glob"].map((action) => ({
+        action,
+        resource: "*",
+        effect: action === "*" ? "deny" : "allow",
+      }));
+      config.snapshots = false;
+    }
     delete config.instructions;
-    fs.writeFileSync(path.join(work, "opencode.json"), JSON.stringify(config), { mode: 0o600 });
-    env = run.openCodeProcessEnv(work, env);
+    fs.writeFileSync(path.join(work, "opencode.json"), JSON.stringify(config), {
+      mode: 0o600,
+    });
+    env = run.openCodeProcessEnv(work, env, version);
     wrapper(
       "opencode",
       `
       const { spawnSync } = require("node:child_process");
-      const args = process.argv.slice(2);
-      // A fixed title prevents a separate request to OpenCode's default small model.
-      if (args[0] === "run") args.push("--variant", "high", "--title", "RoboRev review");
+      const runtime = require(${JSON.stringify(path.join(dir, "run.js"))});
+      const args = runtime.reviewOpenCodeArgs(process.argv.slice(2), ${version});
       const result = spawnSync(command, args, { stdio: "inherit" });
       process.exit(result.status ?? 1);
     `,
     );
   } else {
-    throw new Error("The configured Factory agent does not support this RoboRev review.");
+    throw new Error(
+      "The configured Factory agent does not support this RoboRev review.",
+    );
   }
-  fs.writeFileSync(path.join(work, "config.toml"), settings.join("\n") + "\n", { mode: 0o600 });
-  return { agent, model, env, afterReview };
+  fs.writeFileSync(path.join(work, "config.toml"), settings.join("\n") + "\n", {
+    mode: 0o600,
+  });
+  return { agent, model, env, afterReview, runtimeVersion };
 }
 
 export class ReviewFormatError extends Error {}
@@ -320,19 +358,42 @@ function runWithTimeout(args, options) {
 }
 
 export async function runReview({ base, head, deadline }, guidelines) {
-  const route = JSON.parse(fs.readFileSync(path.join(dir, "reviewer.json"), "utf8"));
-  if (!route.model || !["integration", "secret", "subscription", "hosted"].includes(route.source)) {
+  const route = JSON.parse(
+    fs.readFileSync(path.join(dir, "reviewer.json"), "utf8"),
+  );
+  if (
+    !route.model ||
+    !["integration", "secret", "subscription", "hosted"].includes(route.source)
+  ) {
     throw new Error("Configure a Factory model and credentials for RoboRev.");
   }
   const job = process.env.SUPERPLANE_REVIEW_JOB_DIR;
   const work = fs.mkdtempSync(path.join(job || dir, "roborev-"));
   try {
     const checkout = path.join(work, "source");
-    const { agent, model, env, afterReview } = prepare(work, checkout, route, guidelines);
-    if (agent === "opencode") taskModule("./run.js").ensureOpenCodeModelCatalog(work, model, env);
+    const { agent, model, env, afterReview, runtimeVersion } = prepare(
+      work,
+      checkout,
+      route,
+      guidelines,
+    );
+    if (agent === "opencode") {
+      const run = taskModule("./run.js");
+      await run.ensureOpenCodeModelCatalog(
+        work,
+        model,
+        env,
+        undefined,
+        runtimeVersion,
+      );
+      if (runtimeVersion === 2) run.validateOpenCodeConfig(work, env);
+    }
     const binary = install(work);
     const cleanGit = (...args) =>
-      execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { ...options, env }).trim();
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+        ...options,
+        env,
+      }).trim();
     // Keep GitHub remotes, hooks, credentials and untracked files out of the review.
     cleanGit("init", "-q", checkout);
     cleanGit(
@@ -349,9 +410,19 @@ export async function runReview({ base, head, deadline }, guidelines) {
     cleanGit("-C", checkout, "checkout", "-q", "--detach", head);
     for (const sha of [base, head]) {
       if (
-        cleanGit("-C", checkout, "ls-tree", "--name-only", sha, "--", ".roborev.toml") === ".roborev.toml"
+        cleanGit(
+          "-C",
+          checkout,
+          "ls-tree",
+          "--name-only",
+          sha,
+          "--",
+          ".roborev.toml",
+        ) === ".roborev.toml"
       ) {
-        throw new Error("Repository RoboRev configuration is unavailable in Factory reviews.");
+        throw new Error(
+          "Repository RoboRev configuration is unavailable in Factory reviews.",
+        );
       }
     }
 
@@ -396,10 +467,17 @@ export async function runReview({ base, head, deadline }, guidelines) {
         const duration = limited ? `${remaining} seconds` : `${reviewMinutes} minutes`;
         throw new Error(`RoboRev timed out after ${duration} using ${agent}.`);
       }
-      if (agent === "codex" && error.stderr?.includes("fs sandbox helper failed")) {
-        throw new Error("RoboRev could not start the Codex filesystem sandbox on this runner.");
+      if (
+        agent === "codex" &&
+        error.stderr?.includes("fs sandbox helper failed")
+      ) {
+        throw new Error(
+          "RoboRev could not start the Codex filesystem sandbox on this runner.",
+        );
       }
-      throw new Error(`RoboRev execution failed using ${agent}. Check the Factory agent and model access.`);
+      throw new Error(
+        `RoboRev execution failed using ${agent}. Check the Factory agent and model access.`,
+      );
     } finally {
       await afterReview?.();
     }
