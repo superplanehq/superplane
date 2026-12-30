@@ -226,11 +226,10 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
-  // Older reviews left verified discussions open if they had replies.
-  // Reuse the evidence only on the exact commit that passed verification.
+  // Retry a skipped resolution only on the verified head or after a fresh confirmation.
   for (const item of prior) {
-    if (!item.resolved && !item.reopened && item.verification.includes(revision.head) && !active.has(item.id))
-      fixed.push(item);
+    if (!item.verification || item.resolved || item.reopened || active.has(item.id)) continue;
+    if (item.verification.includes(revision.head) || decisions.get(item.key)?.action === "CLEAR") fixed.push(item);
   }
   // Returning to the original defective tree undoes a verified fix,
   // unless the new base already contains the line.

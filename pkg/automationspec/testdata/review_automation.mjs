@@ -218,7 +218,7 @@ function execute(bin, args, opts) {
     if (mode === "revoked") throw new Error("Forbidden");
     thread.isResolved = true;
     thread.resolvedBy = { login: "bot[bot]" };
-    thread.viewerCanUnresolve = true;
+    thread.viewerCanUnresolve = false;
     return JSON.stringify({ data: { resolveReviewThread: { thread } } });
   }
   if (args.some((arg) => arg.includes("/check-runs"))) {
@@ -550,12 +550,21 @@ firstRoot.body = original;
 threads[0].viewerCanResolve = false;
 patch = "@@ -1 +0,0 @@\n-" + "x".repeat(600);
 assert.equal((await review()).p0, 0);
-assert.equal(threads[0].isResolved, false);
-// Older runs also left a verification marker on discussions with replies.
-assert.equal(firstRoot.body, original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->");
-threads[0].viewerCanResolve = true;
+assert.equal(threads[0].isResolved, true, "An app can resolve its own finding on a human PR despite viewerCanResolve.");
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+// Older runs only recorded verification when viewerCanResolve was false.
+firstRoot.body = original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->";
 await review();
 assert.equal(threads[0].isResolved, true, "Resolve a previous verification on retry of the same commit.");
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+firstRoot.body = original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->";
+pr.head.sha = "d".repeat(40);
+summary = "R1|CLEAR";
+await review();
+assert.equal(threads[0].isResolved, true, "Resolve an older verification after confirming the fix on a new head.");
+summary = "R1|FIXED|L1|Restores the guard.";
 firstRoot.body = original;
 threads[0].isResolved = false;
 threads[0].resolvedBy = null;

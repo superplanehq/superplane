@@ -338,7 +338,7 @@ function readThread(item) {
   // Recheck ownership and resolution immediately before publication.
   const result = api("graphql", {
     query:
-      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} viewerCanUnresolve viewerCanResolve comments(first:1){nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
+      "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved resolvedBy{login} comments(first:1){nodes{id body author{login} viewerDidAuthor viewerCanUpdate}}}}}",
     variables: { id: item.thread },
   });
   return result.data?.node;
@@ -347,18 +347,23 @@ function readThread(item) {
 export function updateThread(revision, item, fixed, active = {}) {
   const live = readThread(item);
   const root = live?.comments.nodes[0];
-  if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) return;
-  requireActiveReview(revision);
-  if (live.isResolved) {
-    // Only undo a resolution made by this bot. A human dismissal wins.
-    if (fixed || !resolvedByReviewer(live, root)) return;
-    if (!live.viewerCanUnresolve) throw new Error("Cannot reopen the review discussion.");
+  if (!root?.viewerDidAuthor || root.body !== item.body + item.verification) {
+    if (fixed) console.warn("Skipped resolution for", item.id, "because the original comment changed or is unavailable.");
+    return;
   }
+  requireActiveReview(revision);
+  // Only undo a resolution made by this bot. A human dismissal wins.
+  if (live.isResolved && (fixed || !resolvedByReviewer(live, root))) return;
   let body = fixed
     ? item.body + "\n<!-- superplane-reviewer:v1 verified=" + revision.head + " -->"
     : withPriority(item, active.priority ?? item.priority);
-  if (fixed && live.viewerCanResolve && root.viewerCanUpdate && !item.reopened) {
-    // Record only a confirmed resolution. A rejected write must remain retryable.
+  if (fixed && !root.viewerCanUpdate) {
+    console.warn("Skipped resolution for", item.id, "because the reviewer cannot edit its comment.");
+    return;
+  }
+  if (fixed && item.reopened) console.warn("Skipped resolution for", item.id, "because someone reopened it.");
+  if (fixed && !item.reopened) {
+    // GitHub Apps can report both viewer flags as false on human PRs. Confirm the mutation instead.
     setResolved(item.thread, true);
     const latest = readThread(item)?.comments.nodes[0];
     if (latest?.id !== root.id || latest.body !== root.body) return;
@@ -375,10 +380,7 @@ export function updateThread(revision, item, fixed, active = {}) {
   }
   const changed = body !== root.body;
   if (changed) {
-    if (!root.viewerCanUpdate) {
-      if (fixed) return;
-      throw new Error("Cannot update the review discussion.");
-    }
+    if (!root.viewerCanUpdate) throw new Error("Cannot update the review discussion.");
     editComment(root, body);
   }
   if (!live.isResolved) return;
