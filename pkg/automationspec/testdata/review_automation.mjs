@@ -735,6 +735,8 @@ const legacy = fs.mkdtempSync(path.join(dir, "legacy-"));
 for (const file of ["review", "activity_stream.js", "run.js", "llm_usage.js", "reviewer.json"]) {
   fs.cpSync(path.join(dir, file), path.join(legacy, file), { recursive: true });
 }
+// The launch directory differs from the working directory that holds repo/.
+fs.writeFileSync(path.join(legacy, "task_cwd"), dir + "\n");
 process.env.SUPERPLANE_TASK_DIR = legacy;
 process.chdir(workspace);
 process.env.REVIEW_MIN_SEVERITY = "low";

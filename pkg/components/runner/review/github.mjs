@@ -12,9 +12,8 @@ const { redactSensitiveText } = createRequire(path.join(dir, "review.js"))("./ac
 function primaryCheckout() {
   const cwd = path.join(dir, "task_cwd");
   const root = fs.existsSync(cwd) && fs.readFileSync(cwd, "utf8").trim();
-  if (root) return path.join(fs.realpathSync(root), "repo");
-  const checkout = path.join(dir, "repo");
-  return fs.existsSync(checkout) ? checkout : path.resolve("repo");
+  const checkout = path.join(root || dir, "repo");
+  return fs.existsSync(checkout) ? fs.realpathSync(checkout) : path.resolve("repo");
 }
 
 export const checkoutPath = primaryCheckout();

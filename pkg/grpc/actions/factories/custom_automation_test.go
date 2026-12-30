@@ -540,7 +540,7 @@ func TestCustomAutomationReviewerUpdatesCustomStage(t *testing.T) {
 		Ref: models.NodeRef{Component: &models.ComponentRef{Name: agent.component()}},
 		Configuration: map[string]any{
 			models.EnableReviewerField: true,
-			"environment":              []any{extra, checkoutEnvironmentVar("REVIEW_MIN_SEVERITY", automationInputLiteral("P2"))},
+			"environment":              []any{extra, checkoutEnvironmentVar(" REVIEW_MIN_SEVERITY ", automationInputLiteral("P2"))},
 		},
 	}
 	settings := &customAutomationSettings{

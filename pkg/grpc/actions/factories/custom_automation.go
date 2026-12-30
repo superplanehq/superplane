@@ -1540,7 +1540,7 @@ func setCustomAutomationReviewer(configuration map[string]any, settings *customA
 		}
 		environment = slices.DeleteFunc(environment, func(item any) bool {
 			entry, _ := item.(map[string]any)
-			return entry["name"] == input.name
+			return strings.TrimSpace(configString(entry, "name")) == input.name
 		})
 		if managed {
 			environment = append(environment, checkoutEnvironmentVar(input.name, automationInputLiteral(value)))
