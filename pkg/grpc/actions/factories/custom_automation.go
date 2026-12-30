@@ -290,6 +290,7 @@ func UpdateFactoryCustomAutomation(
 				settings.AdditionalInstructions = &instructions
 			}
 			settings.ThinkingLevel = configString(agent.Configuration, "thinkingLevel")
+			settings.EnableReviewer = runner.ReviewerEnabled(agent.Configuration)
 		}
 		if canvas.ColumnKey != nil {
 			settings.ColumnKey = *canvas.ColumnKey
