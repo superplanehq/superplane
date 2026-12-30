@@ -15,6 +15,7 @@ import (
 )
 
 const legacyMergeConfidenceToken = "SUPERPLANE_MERGE_CONFIDENCE_TOKEN"
+const noMergeChecksEnv = "SUPERPLANE_MERGE_CONFIDENCE_NO_CHECKS"
 
 var (
 	mergeConfidenceChecksLine = regexp.MustCompile(`(?m)^Enabled checks: (none|(?:risk|performance|security|drift|reversibility)(?:, (?:risk|performance|security|drift|reversibility))*)\.$`)
@@ -244,7 +245,7 @@ func PrepareCursorRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
 }
 
 func prepareRunner(tx *gorm.DB, ctx *core.ExecutionContext, requirePersistedOrder bool) error {
-	ctx.RunnerEnvironmentRemove = []string{legacyMergeConfidenceToken, runner.EnvSuperplaneMergeConfidenceOrderID}
+	ctx.RunnerEnvironmentRemove = []string{legacyMergeConfidenceToken, runner.EnvSuperplaneMergeConfidenceOrderID, noMergeChecksEnv}
 	var configuration struct {
 		EnvironmentFrom []runner.EnvironmentFromEntry `mapstructure:"environmentFrom"`
 		Environment     []runner.EnvironmentVariable  `mapstructure:"environment"`
@@ -292,6 +293,9 @@ func prepareRunner(tx *gorm.DB, ctx *core.ExecutionContext, requirePersistedOrde
 	}
 	prepared := runner.AttachScopedRunnerEnv(tx, *ctx, environment, configuration.Timeout, scope)
 	ctx.RunnerEnvironment = map[string]string{}
+	if len(merge.EnabledChecks) == 0 {
+		ctx.RunnerEnvironment[noMergeChecksEnv] = "1"
+	}
 	for _, item := range prepared {
 		switch item.Name {
 		case runner.EnvSuperplaneBaseURL, runner.EnvSuperplaneRunnerAuthorization, runner.EnvSuperplaneTaskID:
