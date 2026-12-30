@@ -421,8 +421,7 @@ func (c *IntegrationContext) Ready() {
 }
 
 func (c *IntegrationContext) Error(message string) {
-	c.integration.State = models.IntegrationStateError
-	c.integration.StateDescription = message
+	c.integration.SetErrorState(message)
 }
 
 func (c *IntegrationContext) SetSecret(name string, value []byte) error {
