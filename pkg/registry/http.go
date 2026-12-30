@@ -125,8 +125,10 @@ func (c *HTTPContext) sharedClient(timeout time.Duration) *http.Client {
 }
 
 type sharedHTTPTransport struct {
-	httpCtx *HTTPContext
-	long    bool
+	httpCtx         *HTTPContext
+	initialPolicy   *sharedHTTPPolicy
+	initialResponse *http.Response
+	long            bool
 }
 
 type sharedPolicyRefreshError struct{ error }
@@ -143,13 +145,19 @@ func (t sharedHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (t sharedHTTPTransport) transportFor(req *http.Request) (*http.Transport, error) {
-	// Each round trip, including a redirect, selects its policy and pool together.
-	state, err := t.httpCtx.activeSharedPolicy()
-	if err != nil {
-		return nil, sharedPolicyRefreshError{err}
+	state := t.initialPolicy
+	// net/http sets Response to the previous hop's response on a redirect.
+	redirect := req.Response != t.initialResponse
+	if state == nil || redirect {
+		// Each redirect selects the current policy and its pool together.
+		var err error
+		state, err = t.httpCtx.activeSharedPolicy()
+		if err != nil {
+			return nil, sharedPolicyRefreshError{err}
+		}
 	}
 	if err := t.httpCtx.validateURLWithPolicy(state.policy, req.URL); err != nil {
-		if req.Response != nil {
+		if redirect {
 			return nil, fmt.Errorf("redirect blocked: %w", err)
 		}
 		return nil, err
@@ -376,6 +384,20 @@ func (c *HTTPContext) do(request *http.Request, tx *gorm.DB) (*http.Response, er
 			return nil, err
 		}
 		client = c.clientInTransaction(request, tx)
+	} else if transport, ok := client.Transport.(sharedHTTPTransport); ok {
+		// Resolve the initial policy before the HTTP client starts its timeout.
+		state, err := c.activeSharedPolicy()
+		if err != nil {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, err
+		}
+		transport.initialPolicy = state
+		transport.initialResponse = request.Response
+		requestClient := *client
+		requestClient.Transport = transport
+		client = &requestClient
 	}
 
 	resp, err := client.Do(request) // #nosec G704 -- URL and dial-time checks enforce the network policy.

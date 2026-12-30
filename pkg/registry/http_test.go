@@ -552,6 +552,31 @@ func TestHTTPContextPolicyRefreshErrorDoesNotExposeRequestURL(t *testing.T) {
 	assert.NotContains(t, err.Error(), "test-setup-code")
 }
 
+func TestHTTPContextInitialPolicyRefreshDoesNotConsumeClientTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	const clientTimeout = 500 * time.Millisecond
+	refresh := false
+	ctx, err := NewHTTPContext(HTTPOptions{
+		PolicyResolver: func() (HTTPPolicy, error) {
+			if refresh {
+				time.Sleep(2 * clientTimeout)
+			}
+			return HTTPPolicy{}, nil
+		},
+		PolicyCacheTTL: time.Hour,
+	})
+	require.NoError(t, err)
+	ctx.client.Timeout = clientTimeout
+	refresh = true
+	ctx.InvalidatePolicyCache()
+
+	require.NoError(t, getRegistryResponse(t.Context(), t, ctx, server.URL))
+}
+
 func TestHTTPContextRefreshesBothConnectionPools(t *testing.T) {
 	for _, refresh := range []struct {
 		name string
