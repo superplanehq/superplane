@@ -121,8 +121,7 @@ func UpdateIntegration(
 	})
 
 	if syncErr != nil {
-		instance.State = models.IntegrationStateError
-		instance.StateDescription = fmt.Sprintf("Sync failed: %v", syncErr)
+		instance.SetErrorState(fmt.Sprintf("Sync failed: %v", syncErr))
 	} else if instance.State == models.IntegrationStateError && instance.StateDescription == "" {
 		if instance.BrowserAction != nil && instance.BrowserAction != previousAction {
 			instance.State = models.IntegrationStatePending
