@@ -3,12 +3,14 @@ package factories
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
@@ -16,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -72,15 +75,20 @@ func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, de
 }
 
 type workspaceModelOptions struct {
-	draft                          *models.Factory
-	requested                      string
-	checked                        *workspaceModelSource
-	webOnboarding                  bool
-	skipEligibility                bool
-	skipSubscriptions              bool
-	includeSubscriptionConnections bool
-	skipProviderKeys               bool
-	allowUnknownProviderAccess     bool
+	draft                      *models.Factory
+	requested                  string
+	checked                    *workspaceModelSource
+	webOnboarding              bool
+	skipEligibility            bool
+	skipCursor                 bool
+	skipProviderKeys           bool
+	allowUnknownProviderAccess bool
+}
+
+func hidesPersonalModelSources(ctx context.Context) bool {
+	md, _ := metadata.FromIncomingContext(ctx)
+	_, scoped := md[authentication.TokenScopesMetadataKey]
+	return scoped || authentication.IsSupportSessionFromMetadata(ctx)
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -93,8 +101,11 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		ready:         make(map[string]workspaceModelSource),
 		hostedDefault: hosted,
 	}
-	allowPersonalSubscriptions := c.user.IsHuman() && !options.skipSubscriptions
-	if allowPersonalSubscriptions && (!hosted.IsSet() || options.includeSubscriptionConnections) {
+	allowPersonalSubscriptions := c.user.IsHuman() && !hidesPersonalModelSources(ctx)
+	if options.webOnboarding {
+		allowPersonalSubscriptions = c.user.IsHuman() && !hosted.IsSet()
+	}
+	if allowPersonalSubscriptions {
 		sources.subscriptions, err = c.loadWorkspaceSubscriptionConnections(tx)
 		if err != nil {
 			return nil, err
@@ -113,16 +124,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		if err := sources.addHosted(tx, c, options.draft); err != nil {
 			return nil, err
 		}
-	} else if allowPersonalSubscriptions {
-		if err := sources.addCodexSubscription(tx, options.draft); err != nil {
+	}
+	if allowPersonalSubscriptions {
+		if err := sources.addSubscriptions(tx, c, options); err != nil {
 			return nil, err
-		}
-		if err := sources.addClaudeSubscription(tx, options.draft); err != nil {
-			return nil, err
-		}
-		if options.webOnboarding {
-			// Grok Build needs the owner selected in the browser before it can run.
-			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
 	}
 	if sources.byokAllowed && !options.skipProviderKeys && !sources.providerAccessUnknown {
@@ -193,40 +198,82 @@ func (c *workspaceSetupCaller) loadWorkspaceSubscriptionConnections(tx *gorm.DB)
 	return workspaceSubscriptionConnections{codex: codex, claude: claude}, nil
 }
 
-func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, draft *models.Factory) error {
-	ids, err := onboardingCodexModels(tx, s.subscriptions.codex)
-	var busy *models.CodexConnectionBusyError
-	if err != nil && !errors.Is(err, errCodexConnectionRequired) && !errors.As(err, &busy) {
+func (s *workspaceModelSources) addSubscriptions(tx *gorm.DB, caller *workspaceSetupCaller, options workspaceModelOptions) error {
+	var draftID uuid.UUID
+	if options.draft != nil {
+		draftID = options.draft.ID
+	}
+	codexReady, err := workspaceCodexSubscriptionReady(tx, s.subscriptions.codex, draftID)
+	if err != nil {
 		return err
 	}
-	codexReady := err == nil
-	if codexReady && draft != nil {
-		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draft.ID, models.UsageProviderOpenAI, models.UsageFundingSourceSubscription, ids)
-		if err != nil {
-			return err
-		}
-		codexReady = len(ids) > 0
+	claudeReady, err := workspaceClaudeSubscriptionReady(tx, s.subscriptions.claude, draftID)
+	if err != nil {
+		return err
 	}
-	s.offer(workspaceModelSource{id: modelSourceSubscription, name: "Codex subscription", harness: models.FactoryOnboardingAgentHarnessCodex}, codexReady)
+	if codexReady || !s.hostedDefault.IsSet() {
+		s.offer(workspaceModelSource{id: modelSourceSubscription, name: "Codex subscription", harness: models.FactoryOnboardingAgentHarnessCodex}, codexReady)
+	}
+	if claudeReady || !s.hostedDefault.IsSet() {
+		s.offer(workspaceModelSource{id: modelSourceClaudeSubscription, name: "Claude Code subscription", harness: models.FactoryOnboardingAgentHarnessClaudeCode}, claudeReady)
+	}
+	cursor := workspaceModelSource{id: modelSourceCursorSubscription, name: "Grok Build subscription", harness: models.FactoryOnboardingAgentHarnessCursor}
+	if options.webOnboarding {
+		// Grok Build needs the owner selected in the browser before it can run.
+		s.offer(cursor, false)
+		return nil
+	}
+	if options.skipCursor || (options.requested != "" && options.requested != cursor.id) {
+		return nil
+	}
+	ready, err := workspaceCursorSubscriptionReady(tx, caller.organization.ID, caller.user.ID, draftID)
+	if err != nil {
+		return err
+	}
+	if ready {
+		s.offer(cursor, true)
+	}
 	return nil
 }
 
-func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, draft *models.Factory) error {
-	connection := s.subscriptions.claude
-	ready := connection.HasUsableToken(time.Now())
-	if ready {
-		var draftID uuid.UUID
-		if draft != nil {
-			draftID = draft.ID
-		}
-		ids, err := models.ApplyFactoryLLMModelPolicy(tx, draftID, models.UsageProviderAnthropic, models.UsageFundingSourceSubscription, connection.AvailableSubscriptionModels())
-		if err != nil {
-			return err
-		}
-		ready = len(ids) > 0
+func workspaceCodexSubscriptionReady(tx *gorm.DB, connection *models.FactoryCodexConnection, factoryID uuid.UUID) (bool, error) {
+	ids, err := onboardingCodexModels(tx, connection)
+	var busy *models.CodexConnectionBusyError
+	if errors.Is(err, errCodexConnectionRequired) || errors.As(err, &busy) {
+		return false, nil
 	}
-	s.offer(workspaceModelSource{id: modelSourceClaudeSubscription, name: "Claude Code subscription", harness: models.FactoryOnboardingAgentHarnessClaudeCode}, ready)
-	return nil
+	if err != nil {
+		return false, err
+	}
+	return hasPermittedSubscriptionModels(tx, factoryID, models.UsageProviderOpenAI, ids)
+}
+
+func workspaceClaudeSubscriptionReady(tx *gorm.DB, connection *models.FactoryClaudeConnection, factoryID uuid.UUID) (bool, error) {
+	return hasPermittedSubscriptionModels(tx, factoryID, models.UsageProviderAnthropic, connection.AvailableSubscriptionModels())
+}
+
+func workspaceCursorSubscriptionReady(tx *gorm.DB, org, member, factoryID uuid.UUID) (bool, error) {
+	// Use this member's catalog, regardless of the source saved on the draft.
+	selection, err := models.SelectableCursorModels(tx, org, nil, member, "")
+	if errors.Is(err, models.ErrCursorMemberIneligible) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ids := make([]string, 0, len(selection.Models))
+	for _, model := range selection.Models {
+		ids = append(ids, model.Model.ID)
+	}
+	return hasPermittedSubscriptionModels(tx, factoryID, models.UsageProviderCursor, ids)
+}
+
+func hasPermittedSubscriptionModels(tx *gorm.DB, factoryID uuid.UUID, provider string, ids []string) (bool, error) {
+	if len(ids) == 0 || factoryID == uuid.Nil {
+		return len(ids) > 0, nil
+	}
+	permitted, err := models.ApplyFactoryLLMModelPolicy(tx, factoryID, provider, models.UsageFundingSourceSubscription, ids)
+	return len(permitted) > 0, err
 }
 
 func (s *workspaceModelSources) loadProviderAccess(tx *gorm.DB, org uuid.UUID) error {
@@ -446,16 +493,13 @@ func (s *workspaceModelSources) selectSource(requested string) (workspaceModelSo
 	if source, ok := s.ready[id]; ok {
 		return source, nil
 	}
-	if slices.ContainsFunc(s.view.Unavailable, func(option *pb.WorkspaceModelSource) bool { return option.Id == id }) {
-		return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "The selected provider has no available agent models. Check the connection and model access.")
+	if id != "" {
+		return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, fmt.Sprintf("Model source %q is not ready. Check the connection and model access.", id))
 	}
 	if s.view.BrowserSetupRequired {
 		return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "Connect an agent before you create a workspace.")
 	}
-	if id == "" {
-		return workspaceModelSource{}, grpcerrors.InvalidArgument(nil, "Select a model source.")
-	}
-	return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "The selected model source is unavailable. Review the workspace setup again.")
+	return workspaceModelSource{}, grpcerrors.InvalidArgument(nil, "Select a model source.")
 }
 
 // Read the credential snapshot before the provider call. Creation verifies
@@ -556,7 +600,7 @@ func (s workspaceModelSource) settings(member *models.User) models.FactoryOnboar
 	if provider := modelSourceSubscriptionProvider(s.id); provider != "" {
 		enabled, owner := true, member.ID.String()
 		patch.CodexSubscription, patch.CodexDefaultOwnerID = &enabled, &owner
-		if provider == models.SubscriptionProviderClaude {
+		if provider != models.SubscriptionProviderCodex {
 			value := string(provider)
 			patch.MemberSubscriptionProvider = &value
 		}

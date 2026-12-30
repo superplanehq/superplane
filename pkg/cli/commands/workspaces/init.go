@@ -48,6 +48,7 @@ func newInitCommand(options InitOptions) *cobra.Command {
 		Short: "Create an empty workspace and download its template",
 		Long: `Create an empty workspace and download its template to .superplane/.
 Run superplane auth login first. Select an organization and a repository.
+Use --org or a qualified --workspace to select the organization for this command.
 If required, grant repository access, complete billing, or connect an agent in the browser.
 If SuperPlane offers multiple model sources, select one in the terminal.
 Review the template in the terminal before you create the workspace.
@@ -56,7 +57,8 @@ Use superplane organizations list to find an organization to select.
 Use superplane workspace repositories list and superplane workspace templates list
 to find values for --repo and --template. Supply both flags to skip the wizard.
 Use superplane model-sources list to discover source IDs and check their eligibility.
-Use --model-source with a ready source ID to override the default.
+Use --model-source with a ready source ID to override the default for the new workspace.
+The organization default stays the same.
 If multiple sources are ready without a default, supply --model-source.
 If your CLI sign-in requires browser setup, the command prints
 a setup URL and exits with status 1. Open the URL within 30 minutes.
@@ -68,7 +70,8 @@ If the download fails after creation, a retry can create another workspace.`,
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
 	f.StringVar(&c.repository, "repo", "", "repository (owner/name or HTTPS URL)")
 	f.StringVar(&c.host, "host", "", "repository host (default github.com)")
-	f.StringVar(&c.modelSource, "model-source", "", "ready model source ID")
+	f.StringVar(&c.modelSource, "model-source", "", "ready model source ID for the new workspace (overrides the organization default)")
+	core.BindOrganizationWorkspaceFlag(cmd)
 	core.Bind(cmd, c, options.BindOptions)
 	return cmd
 }
@@ -118,7 +121,11 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	if template != "" {
 		request.SetTemplate(template)
 	}
-	if source := strings.TrimSpace(c.modelSource); source != "" {
+	if ctx.Cmd.Flags().Changed("model-source") {
+		source := strings.TrimSpace(c.modelSource)
+		if source == "" {
+			return errors.New("pass a ready source ID with --model-source")
+		}
 		request.SetModelSource(source)
 	}
 	unattended := repository != "" && template != ""
@@ -163,7 +170,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	}
 
 	if unattended {
-		check, err := checkWorkspaceSetup(ctx, repository, request.GetRepositoryHost())
+		check, err := checkWorkspaceSetup(ctx, repository, request.GetRepositoryHost(), request.GetModelSource())
 		if err != nil {
 			return err
 		}
@@ -264,7 +271,7 @@ type workspaceSetupRequirements struct {
 	sources *openapi_client.FactoriesWorkspaceModelSources
 }
 
-func checkWorkspaceSetup(ctx core.CommandContext, repository, host string) (workspaceSetupRequirements, error) {
+func checkWorkspaceSetup(ctx core.CommandContext, repository, host, requestedSource string) (workspaceSetupRequirements, error) {
 	request := ctx.API.FactoriesAPI.FactoriesCheckWorkspaceSetup(ctx.Context).Repository(repository)
 	if host != "" {
 		request = request.RepositoryHost(host)
@@ -280,31 +287,62 @@ func checkWorkspaceSetup(ctx core.CommandContext, repository, host string) (work
 		result.browser = grantRepositoryAccess
 	case repository != "" && check.GetBillingRequired():
 		result.browser = completeBilling
-	case repository != "" && check.ModelSources.GetBrowserSetupRequired():
+	case repository != "" && needsModelSourceHandoff(result.sources, requestedSource):
 		result.browser = connectAgent
+	case repository != "" && requestedSource != "":
+		if _, err := readyModelSource(result.sources, requestedSource); err != nil {
+			return workspaceSetupRequirements{}, fmt.Errorf("%w. Run %s to check model sources for this organization", err, modelSourceListCommand(ctx))
+		}
 	}
 	return result, nil
 }
 
+func needsModelSourceHandoff(sources *openapi_client.FactoriesWorkspaceModelSources, requested string) bool {
+	if !sources.GetBrowserSetupRequired() {
+		return false
+	}
+	return requested == "" || slices.ContainsFunc(sources.GetConnectable(), func(source openapi_client.FactoriesWorkspaceModelSource) bool {
+		return source.GetId() == requested
+	})
+}
+
 func readyModelSource(sources *openapi_client.FactoriesWorkspaceModelSources, requested string) (*openapi_client.FactoriesWorkspaceModelSource, error) {
 	ready := sources.GetReady()
-	if len(ready) == 0 {
-		return nil, errors.New("no model source is ready. Ask your organization administrator to connect an agent")
-	}
-	if requested == "" {
-		if len(ready) == 1 {
-			return &ready[0], nil
-		}
-		requested = sources.GetDefaultSource()
+	id := requested
+	if id == "" {
+		id = sources.GetDefaultSource()
 	}
 	var ids []string
 	for i, source := range ready {
-		if source.GetId() == requested {
+		if source.GetId() == id {
 			return &ready[i], nil
 		}
 		ids = append(ids, terminalText(source.GetId()))
 	}
+	if requested != "" {
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("model source %q is not ready", terminalText(requested))
+		}
+		return nil, fmt.Errorf("model source %q is not ready. Use --model-source with a ready source ID (%s)", terminalText(requested), strings.Join(ids, ", "))
+	}
+	if len(ready) == 0 {
+		return nil, errors.New("no model source is ready. Ask your organization administrator to connect an agent")
+	}
+	if len(ready) == 1 {
+		return &ready[0], nil
+	}
 	return nil, fmt.Errorf("use --model-source with a ready source ID (%s)", strings.Join(ids, ", "))
+}
+
+func modelSourceListCommand(ctx core.CommandContext) string {
+	command := "superplane model-sources list"
+	if base := workspaceCommandInstallation(ctx); base != "" {
+		command += " --hostname " + core.QuoteShellArgument(base)
+	}
+	if org := configuredWorkspaceOrganizationID(ctx); org != "" {
+		command += " --org " + core.QuoteShellArgument(org)
+	}
+	return command + credentialCommandArgs(ctx)
 }
 
 func workspaceSetupError(response *http.Response, err error) error {
