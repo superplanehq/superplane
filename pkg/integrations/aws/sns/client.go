@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,10 +39,14 @@ type Client struct {
 // NewClient creates a region-scoped SNS client.
 func NewClient(httpCtx core.HTTPContext, credentials *aws.Credentials, region string) *Client {
 	normalizedRegion := strings.TrimSpace(region)
+	dnsSuffix := "amazonaws.com"
+	if strings.HasPrefix(normalizedRegion, "cn-") {
+		dnsSuffix = "amazonaws.com.cn"
+	}
 	return &Client{
 		http:        httpCtx,
 		region:      normalizedRegion,
-		endpoint:    fmt.Sprintf("https://sns.%s.amazonaws.com/", normalizedRegion),
+		endpoint:    fmt.Sprintf("https://sns.%s.%s/", normalizedRegion, dnsSuffix),
 		credentials: credentials,
 		signer:      v4.NewSigner(),
 	}
@@ -198,6 +203,23 @@ func (c *Client) Subscribe(parameters SubscribeParameters) (*Subscription, error
 	return subscription, nil
 }
 
+// ConfirmSubscription requires AWS authentication to remove the subscription.
+func (c *Client) ConfirmSubscription(topicArn, token string) error {
+	if err := c.postForm("ConfirmSubscription", map[string]string{
+		"TopicArn":                  topicArn,
+		"Token":                     token,
+		"AuthenticateOnUnsubscribe": "true",
+	}, nil); err != nil {
+		// Do not return provider error text. It can contain the confirmation token.
+		var awsErr *common.Error
+		if errors.As(err, &awsErr) && awsErr.Code == "AuthorizationError" {
+			return errors.New("AWS denied SNS subscription confirmation; check the sns:ConfirmSubscription permission")
+		}
+		return errors.New("SNS subscription confirmation failed")
+	}
+	return nil
+}
+
 // Unsubscribe removes a subscription identified by the provided ARN.
 func (c *Client) Unsubscribe(subscriptionArn string) error {
 	if err := c.postForm("Unsubscribe", map[string]string{
@@ -288,7 +310,8 @@ func (c *Client) postForm(action string, params map[string]string, out any) erro
 	}
 
 	body := values.Encode()
-	request, err := http.NewRequest(http.MethodPost, c.endpoint, strings.NewReader(body))
+	ctx := core.WithCredentialRedirectPolicy(context.Background())
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("sns client: failed to build %s request: %w", action, err)
 	}

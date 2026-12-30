@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/aws/sns"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -377,27 +378,7 @@ func getRootEventForExecution(execution models.CanvasNodeExecution, rootEvents m
 		return nil, fmt.Errorf("root event not found for execution %s", execution.ID.String())
 	}
 
-	data, ok := rootEvent.Data.Data().(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("event data is not a map[string]any")
-	}
-
-	s, err := newStructpbStruct(data)
-	if err != nil {
-		return nil, err
-	}
-
-	return &pb.CanvasEvent{
-		Id:         rootEvent.ID.String(),
-		CanvasId:   rootEvent.WorkflowID.String(),
-		NodeId:     rootEvent.NodeID,
-		Channel:    rootEvent.Channel,
-		CustomName: valueOrEmpty(rootEvent.CustomName),
-		Data:       s,
-		CreatedAt:  timestamppb.New(*rootEvent.CreatedAt),
-		Root:       rootEvent.ExecutionID == nil,
-		RunId:      uuidStringOrEmpty(rootEvent.RunID),
-	}, nil
+	return SerializeCanvasEvent(rootEvent)
 }
 
 func getOutputsForExecution(execution models.CanvasNodeExecution, events map[string][]models.CanvasEvent) (*structpb.Struct, error) {
@@ -418,11 +399,7 @@ func getOutputsForExecution(execution models.CanvasNodeExecution, events map[str
 
 	outputMap := map[string][]any{}
 	for _, event := range outputEvents {
-		if _, ok := outputMap[event.Channel]; !ok {
-			outputMap[event.Channel] = []any{event.Data.Data()}
-		} else {
-			outputMap[event.Channel] = append(outputMap[event.Channel], event.Data.Data())
-		}
+		outputMap[event.Channel] = append(outputMap[event.Channel], sns.SanitizeTopicMessageEvent(event.Data.Data()))
 	}
 
 	outputs := make(map[string]any, len(outputMap))

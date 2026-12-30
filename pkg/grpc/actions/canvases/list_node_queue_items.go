@@ -6,6 +6,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/aws/sns"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -124,7 +125,7 @@ func getInputForQueueItem(queueItem models.CanvasNodeQueueItem, eventsByID map[s
 		return nil, fmt.Errorf("input not found for queue item %s", queueItem.ID.String())
 	}
 
-	eventData, ok := event.Data.Data().(map[string]any)
+	eventData, ok := sns.SanitizeTopicMessageEvent(event.Data.Data()).(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("event data cannot be turned into input for queue item %s", queueItem.ID.String())
 	}
