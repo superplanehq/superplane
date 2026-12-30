@@ -26,7 +26,7 @@ bugs to find. Select **Verify findings** to edit what evidence to require,
 how to describe each bug, and when to mark an earlier finding as fixed.
 Edit the bullets under **Review rules** in each Prompt step. Keep the tool instructions
 at the end. If you manage the workspace in Git, edit the two `prompt`
-fields in the [example automation](../../../../pkg/automationspec/testdata/review-pull-request.yaml).
+fields in the [review automation](../../../../.superplane/automations/review-pull-request.yaml).
 
 When the reviewer publishes a review check, its Prompt steps can use
 only the review MCP tools. The runner keeps the GitHub App token out

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -180,47 +181,52 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Contains(t, msg, "integration nonexistent-app not found")
 	})
 
-	t.Run("sync fails -> integration created in error state", func(t *testing.T) {
-		//
-		// Register a test integration that always fails on Sync
-		//
-		r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
-			OnSync: func(ctx core.SyncContext) error {
-				return errors.New("oops")
+	const providerErrorPrefix = "Provider error: "
+	longError := providerErrorPrefix + strings.Repeat("界", 1024)
+	// The ASCII prefix and suffix each use one byte per character.
+	shortenedError := providerErrorPrefix + strings.Repeat("界", 1024-len(providerErrorPrefix)-len("...")) + "..."
+	for _, tc := range []struct {
+		name            string
+		onSync          func(core.SyncContext) error
+		wantDescription string
+	}{
+		{
+			name:            "short sync error is preserved",
+			onSync:          func(core.SyncContext) error { return errors.New("oops") },
+			wantDescription: "oops",
+		},
+		{
+			name:            "oversized error returned from sync is shortened",
+			onSync:          func(core.SyncContext) error { return errors.New(longError) },
+			wantDescription: shortenedError,
+		},
+		{
+			name: "oversized error set through the integration context is shortened",
+			onSync: func(ctx core.SyncContext) error {
+				ctx.Integration.Error(longError)
+				return nil
 			},
+			wantDescription: shortenedError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := r.Registry.Integrations["dummy"]
+			t.Cleanup(func() { r.Registry.Integrations["dummy"] = original })
+			r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{OnSync: tc.onSync})
+			name := support.RandomName("integration")
+			response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", name, nil)
+			require.NoError(t, err)
+			status := response.GetIntegration().GetStatus()
+			require.NotNil(t, status)
+
+			stored, err := models.FindIntegrationByName(database.DB(ctx), r.Organization.ID, name)
+			require.NoError(t, err)
+			assert.Equal(t, models.IntegrationStateError, stored.State)
+			assert.Equal(t, tc.wantDescription, stored.StateDescription)
+			assert.Equal(t, stored.State, status.GetState())
+			assert.Equal(t, stored.StateDescription, status.GetStateDescription())
 		})
-
-		name := support.RandomName("integration")
-		appConfig, err := structpb.NewStruct(map[string]interface{}{})
-		require.NoError(t, err)
-
-		//
-		// Create the integration
-		//
-		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", name, appConfig)
-		require.NoError(t, err)
-		require.NotNil(t, response)
-		require.NotNil(t, response.Integration)
-
-		//
-		// Verify integration was created
-		//
-		integration, err := models.FindIntegrationByName(database.Conn(), r.Organization.ID, name)
-		require.NoError(t, err)
-		assert.Equal(t, name, integration.InstallationName)
-
-		//
-		// Verify integration is in error state with the error message
-		//
-		assert.Equal(t, models.IntegrationStateError, integration.State)
-		assert.Equal(t, "oops", integration.StateDescription)
-
-		//
-		// Verify the response also reflects the error state
-		//
-		assert.Equal(t, models.IntegrationStateError, response.Integration.Status.State)
-		assert.Equal(t, "oops", response.Integration.Status.StateDescription)
-	})
+	}
 
 	for _, appName := range []string{"claude", "openai"} {
 		t.Run(appName+" rejects an invalid key before saving", func(t *testing.T) {

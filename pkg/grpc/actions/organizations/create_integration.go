@@ -253,8 +253,7 @@ func syncIntegration(
 		}
 
 		if syncErr != nil {
-			newIntegration.State = "error"
-			newIntegration.StateDescription = syncErr.Error()
+			newIntegration.SetErrorState(syncErr.Error())
 		}
 		if err := db.Save(newIntegration).Error; err != nil {
 			return grpcerrors.Internal(err, "failed to save integration after sync")
