@@ -40,10 +40,8 @@ const (
 func ListModelSources(ctx context.Context, deps IntakeDependencies, organizationID string) (*pb.ListModelSourcesResponse, error) {
 	ctx = billing.WithoutPlanReconciliation(ctx)
 	db := database.DB(ctx)
-	md, _ := metadata.FromIncomingContext(ctx)
-	_, scoped := md[authentication.TokenScopesMetadataKey]
 	supportSession := authentication.IsSupportSessionFromMetadata(ctx)
-	personalStatusHidden := scoped || supportSession
+	personalStatusHidden := hidesPersonalModelSources(ctx)
 	var caller *workspaceSetupCaller
 	var cursorStatus string
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -73,11 +71,10 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		return nil, err
 	}
 	setup, err := c.modelSources(ctx, db, deps, workspaceModelOptions{
-		skipEligibility:                access.state != "",
-		skipSubscriptions:              personalStatusHidden,
-		includeSubscriptionConnections: true,
-		skipProviderKeys:               !canReadIntegrations,
-		allowUnknownProviderAccess:     true,
+		skipEligibility:            access.state != "",
+		skipCursor:                 cursorStatus != sourceConnected,
+		skipProviderKeys:           !canReadIntegrations,
+		allowUnknownProviderAccess: true,
 	})
 	if err != nil {
 		return nil, err
@@ -107,11 +104,11 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 	switch {
 	case access.state != "":
 		view.DefaultSourceUnavailableReason = access.reason
-	case !hasHostedDefault && (personalStatusHidden || !canReadIntegrations):
-		// A hidden connection could change the default when no hosted default is configured.
+	case defaultSource != modelSourceHosted && (personalStatusHidden || !canReadIntegrations):
+		// A hidden connection could change the sole-ready fallback.
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = "Your credential permissions do not cover all workspace model sources."
-	case !hasHostedDefault && setup.providerAccessUnknown:
+	case defaultSource != modelSourceHosted && setup.providerAccessUnknown:
 		defaultSource = ""
 		view.DefaultSourceUnavailableReason = "SuperPlane could not verify provider access. Try again later."
 	case defaultSource != modelSourceHosted && catalogUnverified:
@@ -132,7 +129,7 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 			state, reason = sourceUnknown, "The provider connection changed. List model sources again."
 		case connection == sourceConnected && (setup.unverifiedProviderCatalogs[id] || providerKeys.newlyReady[id]):
 			state, reason = sourceUnknown, providerCatalogUnverifiedReason
-		case connection == sourceUnknown && !hasHostedDefault && (id == modelSourceSubscription || id == modelSourceClaudeSubscription):
+		case connection == sourceUnknown && (id == modelSourceSubscription || id == modelSourceClaudeSubscription || (id == modelSourceCursorSubscription && personalStatusHidden)):
 			state = sourceUnknown
 		}
 		if state == creationEligible && id == defaultSource {
@@ -148,16 +145,14 @@ func (c *workspaceSetupCaller) discoverModelSources(ctx context.Context, db *gor
 		hostedReason = "No hosted model is available under the current model policy."
 	}
 	add(modelSourceHosted, "SuperPlane-hosted models", sourceNotApplicable, hostedReason)
-	add(modelSourceSubscription, "Codex subscription", connections.codex.status, connections.codex.setupReason(hasHostedDefault))
-	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude, hasHostedDefault))
-	cursorReason := "Select Grok Build in browser workspace setup. SuperPlane uses your connection."
+	add(modelSourceSubscription, "Codex subscription", connections.codex.status, connections.codex.setupReason())
+	add(modelSourceClaudeSubscription, "Claude Code subscription", connections.claude, subscriptionSetupReason(connections.claude))
+	cursorReason := subscriptionSetupReason(connections.cursor)
 	switch {
-	case hasHostedDefault:
-		cursorReason = subscriptionHostedReason
-	case connections.cursor == sourceNotApplicable:
-		cursorReason = subscriptionSetupReason(sourceNotApplicable, false)
 	case !personalStatusHidden && c.user.IsHuman() && connections.cursor == sourceUnknown:
 		cursorReason = "Grok Build requires an active member account."
+	case hasHostedDefault && !c.organization.HasExperimentalFeature(features.FeatureCursor) && connections.cursor == sourceConnected:
+		cursorReason = "Grok Build is not enabled for the organization."
 	}
 	add(modelSourceCursorSubscription, "Grok Build subscription", connections.cursor, cursorReason)
 
@@ -234,9 +229,7 @@ func mayQualifyAfterBillingCheck(id, connection string, hasHostedDefault bool) b
 	case modelSourceHosted:
 		return hasHostedDefault
 	case modelSourceSubscription, modelSourceClaudeSubscription:
-		return !hasHostedDefault && (connection == sourceConnected || connection == sourceUnknown)
-	case modelSourceCursorSubscription:
-		return false
+		return connection == sourceConnected || connection == sourceUnknown
 	default:
 		return connection == sourceConnected
 	}
@@ -270,20 +263,12 @@ func (c *workspaceSetupCaller) requireDiscoveryCreationPermission(ctx context.Co
 	return nil
 }
 
-const subscriptionHostedReason = "Workspace setup does not offer this subscription when a hosted default is configured."
 const subscriptionCleanupReason = "Wait for cleanup to finish before you try again."
 
-func subscriptionSetupReason(connection string, hasHostedDefault bool) string {
-	if connection == sourceCanceling {
-		if hasHostedDefault {
-			return subscriptionCleanupReason + " " + subscriptionHostedReason
-		}
-		return subscriptionCleanupReason
-	}
-	if hasHostedDefault {
-		return subscriptionHostedReason
-	}
+func subscriptionSetupReason(connection string) string {
 	switch connection {
+	case sourceCanceling:
+		return subscriptionCleanupReason
 	case sourceNotApplicable:
 		return "A member account is required to use a subscription."
 	case sourceUnknown:
@@ -352,18 +337,14 @@ type codexDiscoveryStatus struct {
 	waitForRun bool
 }
 
-func (s codexDiscoveryStatus) setupReason(hasHostedDefault bool) string {
+func (s codexDiscoveryStatus) setupReason() string {
 	switch {
 	case s.status == models.CodexConnectionStatusFinishing:
-		reason := "Codex saved your credentials. Wait for cleanup to finish."
-		if hasHostedDefault {
-			return reason + " " + subscriptionHostedReason
-		}
-		return reason
-	case s.waitForRun && !hasHostedDefault:
+		return "Codex saved your credentials. Wait for cleanup to finish."
+	case s.waitForRun:
 		return "Wait for active Codex runs to finish or stop them before you reconnect."
 	default:
-		return subscriptionSetupReason(s.status, hasHostedDefault)
+		return subscriptionSetupReason(s.status)
 	}
 }
 

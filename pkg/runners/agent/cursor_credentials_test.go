@@ -27,10 +27,10 @@ func TestCursorAppendQueueWaitsForSlowAppend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := cursorAppendQueue{stream: newCursorStream()}
 		id := uuid.New()
-		require.Zero(t, queue.open(t.Context(), id))
-		defer queue.close()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
+		require.Zero(t, queue.open(ctx, id, cancel))
+		defer queue.close()
 		appendAsync := func(sequence int64) <-chan int {
 			result := make(chan int, 1)
 			go func() {
@@ -63,13 +63,16 @@ func TestCursorAppendQueueWaitsForSlowAppend(t *testing.T) {
 }
 
 func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
-	opened := make(chan struct{})
+	replacement := uuid.New()
+	opened := make(chan struct{}, 1)
+	closed := make(chan struct{}, 2)
 	received := make(chan int64, 8)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path == api.CursorSubscriptionPath+cursor.Stream {
-			close(opened)
+			opened <- struct{}{}
 			<-r.Context().Done()
+			closed <- struct{}{}
 			return
 		}
 		msg, err := cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
@@ -79,6 +82,9 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 		}
 		received <- msg.Sequence
 		if msg.Sequence == 3 {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		if msg.ID == replacement && msg.Sequence == 1 {
 			w.WriteHeader(http.StatusTooManyRequests)
 		}
 	}))
@@ -128,9 +134,26 @@ func TestCursorProxyOrdersAppendsWhileStreamIsOpen(t *testing.T) {
 	wait, stop := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer stop()
 	require.Equal(t, 504, send(wait, cursor.Bidi, frame(4)))
-	require.Equal(t, 429, send(ctx, cursor.Bidi, frame(3)))
-	require.Equal(t, 429, send(ctx, cursor.Bidi, frame(4)), "a later append must preserve the upstream failure")
+	require.Equal(t, 403, send(ctx, cursor.Bidi, frame(3)))
 	require.EqualValues(t, 3, <-received)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("the rejected append left the upstream stream open")
+	}
+	require.Equal(t, 403, send(ctx, cursor.Bidi, frame(4)), "a later append must preserve the upstream failure")
+	require.Empty(t, received)
+	go send(ctx, cursor.Stream, cursor.StreamBody(replacement))
+	select {
+	case <-opened:
+	case <-ctx.Done():
+		t.Fatal("replacement stream did not open")
+	}
+	require.Equal(t, 200, send(ctx, cursor.Bidi, cursorAppendFrame(replacement, 0)))
+	require.EqualValues(t, 0, <-received)
+	require.Equal(t, 429, send(ctx, cursor.Bidi, cursorAppendFrame(replacement, 1)))
+	require.Equal(t, 429, send(ctx, cursor.Bidi, cursorAppendFrame(replacement, 2)))
+	require.EqualValues(t, 1, <-received)
 	require.Empty(t, received)
 }
 
@@ -265,7 +288,7 @@ func TestCursorProxyTimesOutStalledAppend(t *testing.T) {
 		require.Equal(t, http.StatusGatewayTimeout, <-first)
 		require.Len(t, queued, 1, "the timeout must release queued appends")
 		require.Equal(t, http.StatusGatewayTimeout, <-queued)
-		require.Empty(t, stream, "the append deadline must not close the stream")
+		require.Len(t, stream, 1, "a failed append must release the stream for SDK recovery")
 		retry := send(cursor.Bidi, cursorAppendFrame(id, 0))
 		synctest.Wait()
 		require.Len(t, retry, 1)

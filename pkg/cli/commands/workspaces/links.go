@@ -92,7 +92,11 @@ func workspaceCommandInstallation(ctx core.CommandContext) string {
 }
 
 func workspaceCommandArgs(ctx core.CommandContext, target string) string {
-	args := " --workspace " + core.QuoteShellArgument(target)
+	return " --workspace " + core.QuoteShellArgument(target) + credentialCommandArgs(ctx)
+}
+
+func credentialCommandArgs(ctx core.CommandContext) string {
+	args := ""
 	if id, _ := ctx.Cmd.Flags().GetString("credential-id"); strings.TrimSpace(id) != "" {
 		args += " --credential-id " + core.QuoteShellArgument(strings.TrimSpace(id))
 	}

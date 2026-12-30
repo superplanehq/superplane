@@ -256,9 +256,24 @@ func TestUnattendedInitRequiresAReadyModelSourceWithoutADefault(t *testing.T) {
 			}
 			require.ErrorContains(t, err, "--model-source")
 			require.ErrorContains(t, err, "first, second")
+			if requested != "" {
+				require.ErrorContains(t, err, requested)
+				require.ErrorContains(t, err, "superplane model-sources list")
+			}
 			require.Empty(t, selected)
 		})
 	}
+}
+
+func TestUnattendedInitRejectsExplicitSourceBeforeAgentHandoff(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/workspace-setups/check", r.URL.Path)
+		writeSetupSources(w, `{"browserSetupRequired":true,"connectable":[{"id":"claude-subscription"}]}`)
+	})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--model-source", "cursor-subscription"})
+	err := root.Execute()
+	require.ErrorContains(t, err, `model source "cursor-subscription" is not ready`)
+	require.ErrorContains(t, err, "superplane model-sources list")
 }
 
 const singleSetupSource = `{"ready":[{"id":"only","displayName":"Only source"}]}`

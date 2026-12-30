@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	envHost                 = "SUPERPLANE_HOST"
-	envOrg                  = "SUPERPLANE_ORG"
-	envWorkspace            = "SUPERPLANE_WORKSPACE"
-	ignoreWorkspaceDefaults = "ignore-workspace-defaults"
+	envHost      = "SUPERPLANE_HOST"
+	envOrg       = "SUPERPLANE_ORG"
+	envWorkspace = "SUPERPLANE_WORKSPACE"
 )
 
 type workspaceTarget struct{ host, org, ref string }
@@ -136,6 +135,15 @@ func resolveCommandTarget(ctx core.CommandContext) (commandTarget, error) {
 		if err != nil {
 			return commandTarget{}, err
 		}
+		if ctx.Cmd.Annotations[core.IgnoreWorkspaceDefaults] == "true" {
+			if explicit.org == "" {
+				return commandTarget{}, errors.New("use [HOST/]ORG/WORKSPACE or a workspace URL to select the organization")
+			}
+			explicit.ref = ""
+		}
+	}
+	if host != "" && explicit.host != "" && !compatibleHosts(host, explicit.host) {
+		return commandTarget{}, errors.New("--hostname conflicts with the workspace host")
 	}
 	var environmentWorkspaceHost string
 	envOrganization := strings.TrimSpace(os.Getenv(envOrg))
@@ -289,7 +297,7 @@ func isWorkspaceActive(ctx core.CommandContext) bool {
 }
 
 func usesWorkspaceDefaults(ctx core.CommandContext) bool {
-	return ctx.Cmd.Flags().Lookup("workspace") != nil && ctx.Cmd.Annotations[ignoreWorkspaceDefaults] != "true"
+	return ctx.Cmd.Flags().Lookup("workspace") != nil && ctx.Cmd.Annotations[core.IgnoreWorkspaceDefaults] != "true"
 }
 
 func usesEnvironmentWorkspace(ctx core.CommandContext) bool {

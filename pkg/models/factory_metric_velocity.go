@@ -15,6 +15,7 @@ import (
 
 type FactoryMetricVelocityData struct {
 	Tasks            []FactoryMetricVelocityTask
+	TaskColumns      []FactoryLineStage
 	Runs             []FactorySpendRun
 	PullRequests     []FactoryMetricVelocityPR
 	RepositoryMerges FactoryMetricRepositoryMerges
@@ -38,6 +39,8 @@ type FactoryMetricVelocityTask struct {
 	Source         string
 	Labels         []string                     `gorm:"serializer:json"`
 	Events         []FactoryMetricVelocityEvent `gorm:"serializer:json"`
+	Visits         []FactoryMetricTaskVisit     `gorm:"-"`
+	TimeToClose    *time.Duration               `gorm:"-"`
 }
 
 type FactoryMetricVelocityEvent struct {

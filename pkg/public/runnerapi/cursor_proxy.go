@@ -300,16 +300,17 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 	var connection *models.CursorConnection
 	var upstream, waitingOn uuid.UUID
 	var expectedSequence int64
-	var sequenceKnown bool
+	var sequenceKnown, streamMatches bool
 	advance := func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
 		expectedSequence, sequenceKnown = a.NextSequence, true
+		streamMatches = a.StreamID != nil && *a.StreamID == msg.ID
 		if waitingOn != uuid.Nil && (a.UpstreamID == nil || *a.UpstreamID != waitingOn) {
 			return models.ErrCursorRunIneligible
 		}
-		if msg.Sequence == 0 && (a.StreamID == nil || *a.StreamID != msg.ID) {
+		if msg.Sequence == 0 && !streamMatches {
 			return errCursorAwaitingStream
 		}
-		if a.StreamID != nil && *a.StreamID == msg.ID && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
+		if streamMatches && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
 			if a.NextSequence == 0 && a.UpstreamID != nil {
 				waitingOn = *a.UpstreamID
 				return errCursorAwaitingInitialAppend
@@ -337,20 +338,33 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 				err = ctx.Err()
 			}
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			if !g.expires.After(time.Now()) {
-				return nil, nil, models.ErrCursorRunIneligible
-			}
-			fields := log.Fields{
-				"task_id": g.task, "sequence": msg.Sequence,
-				"waited_for_initial_append": waitingOn != uuid.Nil,
-			}
-			if sequenceKnown {
-				fields["expected_sequence"] = expectedSequence
-			}
+		fields := log.Fields{
+			"task_id": g.task, "sequence": msg.Sequence,
+			"waited_for_initial_append": waitingOn != uuid.Nil,
+		}
+		if sequenceKnown {
+			fields["expected_sequence"] = expectedSequence
+		}
+		switch {
+		case !g.expires.After(time.Now()):
+			err = models.ErrCursorRunIneligible
+			fields["reason"] = "grant_expired"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			log.WithFields(fields).Warn("Grok Build append timed out before forwarding")
 			return nil, nil, context.DeadlineExceeded
+		case errors.Is(err, context.Canceled):
+			fields["reason"] = "request_canceled"
+		case !sequenceKnown:
+			fields["reason"] = "authorization_failed"
+		case !streamMatches:
+			fields["reason"] = "stream_mismatch"
+		case msg.Sequence != expectedSequence:
+			fields["reason"] = "sequence_mismatch"
+		default:
+			fields["reason"] = "lease_update_failed"
 		}
+		fields["status"] = cursorGrantStatus(err)
+		log.WithFields(fields).Warn("Grok Build append rejected before forwarding")
 		return nil, nil, err
 	}
 }

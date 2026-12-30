@@ -3227,6 +3227,46 @@ message FactoryMetricVelocityPeriod {
   bool repository_merges_incomplete = 13;
   // At least one repository is waiting for its first successful sync.
   bool repository_merges_pending = 14;
+  // Current board columns, including empty ones, and historical columns
+  // reached by the selected tasks. Only present on the current period.
+  repeated FactoryMetricTaskColumn task_columns = 15;
+}
+
+message FactoryMetricTaskColumn {
+  string key = 1;
+  string name = 2;
+}
+
+message FactoryMetricTaskFlow {
+  repeated FactoryMetricTaskTransition transitions = 1;
+  // Time from creation to closure, excluding intervals when the task was closed.
+  int32 timed_closures = 2;
+  double total_close_seconds = 3;
+  // Includes visits that cannot appear on a forward-only path.
+  repeated FactoryMetricTaskVisit visits = 4;
+}
+
+message FactoryMetricTaskVisit {
+  string column_key = 1;
+  int32 tasks = 2;
+  // Sum measured visits per task before calculating the column average.
+  int32 timed_tasks = 3;
+  double total_seconds = 4;
+  int32 open = 5;
+  int32 draft = 6;
+}
+
+message FactoryMetricTaskTransition {
+  // An empty source marks the first column the task entered.
+  string from_column = 1;
+  string to_column = 2;
+  // Only the last column has an outcome. Open tasks and drafts stay there.
+  string outcome = 3;
+  int32 tasks = 4;
+  // Time in the source column, or the first column for an entry.
+  // Only visits with a known duration contribute.
+  int32 timed_tasks = 5;
+  double total_seconds = 6;
 }
 
 message FactoryMetricVelocityDay {
@@ -3261,6 +3301,8 @@ message FactoryMetricVelocityTotals {
   int32 failed_runs = 11;
   // Unlike completed above, these outcomes follow tasks created in this window.
   FactoryMetricVelocityOutcomes created_tasks = 12;
+  // Only present on current period totals and breakdown rows.
+  FactoryMetricTaskFlow task_flow = 13;
 }
 
 message FactoryMetricVelocityOutcomes {

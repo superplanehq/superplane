@@ -68,12 +68,9 @@ func newModelSourcesCommand(options core.BindOptions) *cobra.Command {
 			"No repository or workspace is required.",
 		Example: `  superplane model-sources list
   superplane model-sources list --org acme -o json`,
-		Args:        cobra.NoArgs,
-		Annotations: map[string]string{ignoreWorkspaceDefaults: "true"},
+		Args: cobra.NoArgs,
 	}
-	var workspace string
-	core.BindWorkspaceFlag(list, &workspace)
-	list.Flags().Lookup("workspace").Usage += " (selects the organization only)"
+	core.BindOrganizationWorkspaceFlag(list)
 	core.Bind(list, listModelSourcesCommand{}, options)
 	root.AddCommand(list)
 	return root

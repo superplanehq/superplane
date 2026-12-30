@@ -59,6 +59,8 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	current := *config.saved
 	selected := config.context
 	commandOrganization := config.organizationSelected
+	explicitTarget := commandOrganization || flagTarget(*ctx, "hostname") != "" || flagTarget(*ctx, "credential-id") != ""
+	hostSelected := commandHost(*ctx) != ""
 	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, err
@@ -82,28 +84,31 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			return errors.New("workspace setup does not match the selected organization")
 		}
 		pendingOrg := session.OrganizationID
-		err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
-			if setupCompleted {
-				saved.setPendingSetup(pendingOrg, nil)
+		setOrganization := func(target *ConfigContext) {
+			if target.OrganizationID != org {
+				target.App, target.Canvas = nil, nil
+				target.Workspace, target.Factory = nil, nil
 			}
-			if commandOrganization {
-				return
-			}
-			if saved.OrganizationID != org {
-				saved.App, saved.Canvas = nil, nil
-				saved.Workspace, saved.Factory = nil, nil
-			}
-			saved.OrganizationID, saved.Organization, saved.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
-			saved.Email = identity.Email
-		}, pendingOrg)
-		if err != nil {
-			return err
+			target.OrganizationID, target.Organization, target.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
+			target.Email = identity.Email
 		}
-		resolved := current
-		if commandOrganization {
-			resolved = selected
+		// SUPERPLANE_HOST can fill an empty organization after setup without replacing a saved one.
+		saveOrganization := !explicitTarget && (!hostSelected || (setupCompleted && current.OrganizationID == ""))
+		if setupCompleted || saveOrganization {
+			err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
+				if setupCompleted {
+					saved.setPendingSetup(pendingOrg, nil)
+				}
+				if saveOrganization {
+					setOrganization(saved)
+				}
+			}, pendingOrg)
+			if err != nil {
+				return err
+			}
 		}
-		if err := (commandTarget{credential: current, selected: resolved, organizationSelected: commandOrganization}).configure(command); err != nil {
+		setOrganization(&selected)
+		if err := (commandTarget{credential: current, selected: selected, organizationSelected: commandOrganization}).configure(command); err != nil {
 			return err
 		}
 		session.OrganizationID = org
