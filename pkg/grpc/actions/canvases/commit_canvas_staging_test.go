@@ -8,14 +8,47 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 )
+
+func TestCommitCanvasStagingRejectsPersistedKeepMarkerBeforeSetup(t *testing.T) {
+	r, ctx, canvas, version := setupLiveCanvasStaging(t)
+	db := database.DB(ctx)
+	const component = "guarded-setup"
+	setupCalled := false
+	r.Registry.Actions[component] = impl.NewDummyAction(impl.DummyActionOptions{Name: component, SetupFunc: func(core.SetupContext) error {
+		setupCalled = true
+		return nil
+	}})
+	version.Nodes = append(version.Nodes, models.Node{
+		ID: "blocked", Name: "Blocked", Type: models.NodeTypeComponent,
+		Ref:           models.NodeRef{Component: &models.ComponentRef{Name: component}},
+		Configuration: map[string]any{"password": map[string]any{configuration.KeepMarkerKey: "field:dummy-payload"}},
+	})
+	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+	require.NoError(t, err)
+	_, err = models.UpsertStagedFile(db, canvas.ID, r.User, version.ID, canvas.OrganizationID, CanvasYAMLRepositoryPath, content)
+	require.NoError(t, err)
+
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Blocked", "https://example.test", r.AuthService)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	assert.ErrorContains(t, err, `node "blocked": unresolved saved value at configuration.password`)
+	assert.NotContains(t, err.Error(), "dummy-payload")
+	assert.False(t, setupCalled)
+	current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	assert.Equal(t, version.ID, current.ID)
+}
 
 func Test__CommitCanvasStaging__AppliesStagedCanvas(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)

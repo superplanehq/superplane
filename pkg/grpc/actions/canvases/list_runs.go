@@ -48,6 +48,7 @@ func ListRuns(ctx context.Context, db *gorm.DB, canvas *models.Canvas, req *pb.L
 
 	serialized, err := serializeCanvasRuns(
 		ctx,
+		db,
 		runs,
 		runDetails.rootEventsByRunID,
 		runDetails.executionsByRunID,
@@ -151,7 +152,7 @@ func SerializeCanvasRuns(
 		result = append(result, serializedRun)
 	}
 
-	if err := attachExecutionSummaries(db, runs, result); err != nil {
+	if err := attachExecutionSummaries(db, runs, result, executionsByRunID); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -180,7 +181,7 @@ func SerializeCanvasRun(
 	if err != nil {
 		return nil, err
 	}
-	if err := attachExecutionSummaries(db, []models.CanvasRun{run}, []*pb.CanvasRun{serialized}); err != nil {
+	if err := attachExecutionSummaries(db, []models.CanvasRun{run}, []*pb.CanvasRun{serialized}, map[string][]models.CanvasNodeExecution{run.ID.String(): executions}); err != nil {
 		return nil, err
 	}
 	return serialized, nil
@@ -206,7 +207,7 @@ func serializeCanvasRunWithQueueItemInputs(
 
 	executionRefs := make([]*pb.CanvasNodeExecutionRef, 0, len(executions))
 	for _, execution := range executions {
-		executionRefs = append(executionRefs, SerializeNodeExecutionRef(
+		executionRefs = append(executionRefs, serializeNodeExecutionRef(
 			execution,
 			childRunsByExecutionID[execution.ID.String()],
 		))
@@ -582,6 +583,7 @@ func ApplyCanvasRunUsage(run *pb.CanvasRun, usage models.UsageTotals, modelNames
 
 func serializeCanvasRuns(
 	ctx context.Context,
+	db *gorm.DB,
 	runs []models.CanvasRun,
 	rootEventsByRunID map[string]models.CanvasEvent,
 	executionsByRunID map[string][]models.CanvasNodeExecution,
@@ -593,7 +595,7 @@ func serializeCanvasRuns(
 	defer done(&err)
 
 	serialized, err = SerializeCanvasRuns(
-		database.DB(ctx),
+		db.WithContext(ctx),
 		runs,
 		rootEventsByRunID,
 		executionsByRunID,

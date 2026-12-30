@@ -2,18 +2,127 @@ package canvases
 
 import (
 	"context"
+	"io"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	_ "github.com/superplanehq/superplane/pkg/integrations/render"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/services/files"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 )
+
+func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
+	r, ctx, _, _ := setupLiveCanvasStaging(t)
+	db := database.DB(ctx)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "render", "Render", nil)
+	require.NoError(t, err)
+	integrationID := integration.ID.String()
+	version.Nodes = append(version.Nodes, models.Node{
+		ID: "env", Name: "Environment", Type: models.NodeTypeComponent,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: "render.updateEnvVar"}}, IntegrationID: &integrationID,
+		Configuration: map[string]any{"service": "test-service", "key": "DEMO", "valueStrategy": "set", "value": "first-dummy-value"},
+	})
+	stage := func(draft *yaml.Canvas, revision string) error {
+		t.Helper()
+		content, err := draft.ToYAML()
+		require.NoError(t, err)
+		_, err = StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(content)}}, StagingOptions{Registry: r.Registry, ExpectedRevision: revision})
+		return err
+	}
+	readDraft := func() (*yaml.Canvas, string) {
+		t.Helper()
+		reader, revision, err := files.NewAppFileReader(db, canvas, r.User, r.Registry).ReadCanvasDraft(ctx)
+		require.NoError(t, err)
+		defer reader.Close()
+		raw, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "dummy-value")
+		draft, err := yaml.CanvasFromYAML(raw)
+		require.NoError(t, err)
+		return draft, revision
+	}
+	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+	require.NoError(t, err)
+	initial, err := yaml.CanvasFromYAML([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, stage(initial, ""))
+	protected, oldRevision := readDraft()
+	initial.Spec.Nodes[0].Configuration["value"] = "second-dummy-value"
+	require.NoError(t, stage(initial, oldRevision))
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(stage(protected, oldRevision)))
+
+	draft, revision := readDraft()
+	draft.Spec.Nodes[0].ID = "different-node"
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(stage(draft, revision)))
+	draft.Spec.Nodes[0].ID = "env"
+	draft.Spec.Nodes[0].Name = "Renamed environment"
+	require.NoError(t, stage(draft, revision))
+	response, err := CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Keep replacement", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	assert.NotContains(t, response.String(), "second-dummy-value")
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.Len(t, live.Nodes, 1)
+	assert.Equal(t, "Renamed environment", live.Nodes[0].Name)
+	assert.Equal(t, "second-dummy-value", live.Nodes[0].Configuration["value"])
+
+	draft, revision = readDraft()
+	copy, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	delete(draft.Spec.Nodes[0].Configuration, "value")
+	copyContent, err := draft.ToYAML()
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, db, copy, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(copyContent)}}, StagingOptions{Registry: r.Registry})
+	require.NoError(t, err)
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, copy, "Copy without credential", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	copied, err := models.FindCanvasNode(db, copy.ID, "env")
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasNodeStateError, copied.State)
+	assert.Equal(t, "DEMO", copied.Configuration.Data()["key"])
+
+	draft.Spec.Nodes[0].Configuration["value"] = nil
+	require.NoError(t, stage(draft, revision))
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Clear required value", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	node, err := models.FindCanvasNode(db, canvas.ID, "env")
+	require.NoError(t, err)
+	assert.Nil(t, node.Configuration.Data()["value"])
+	assert.Equal(t, models.CanvasNodeStateError, node.State)
+}
+
+func TestStagingRevertedCanvasCannotBeCommitted(t *testing.T) {
+	r, ctx, _, _ := setupLiveCanvasStaging(t)
+	db := database.DB(ctx)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	stage := func(version *models.CanvasVersion) *pb.StagingSummary {
+		content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+		require.NoError(t, err)
+		summary, err := StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(content)}}, StagingOptions{Registry: r.Registry})
+		require.NoError(t, err)
+		return summary
+	}
+	original := live.Nodes[0].Position
+	live.Nodes[0].Position.X += 100
+	require.True(t, stage(live).GetHasStaging())
+	live.Nodes[0].Position = original
+	assert.False(t, stage(live).GetHasStaging())
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Reverted edit", "", r.AuthService)
+	assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
 
 func Test__PutCanvasStaging__StagesCanvasYAML(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
@@ -159,45 +268,48 @@ func Test__PutCanvasStagingReplacingStale__KeepsCurrentDraft(t *testing.T) {
 	assert.Equal(t, current, rows[0].Content)
 }
 
-func Test__PutCanvasStagingMatchingCanvas__UpdatesWhenContentMatches(t *testing.T) {
+func Test__StageCanvasFiles__UpdatesWhenRevisionMatches(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
 	defer r.Close()
 
-	baseline, err := ReadRepositorySpecFile(ctx, canvas, version, CanvasYAMLRepositoryPath)
+	current, err := yaml.VersionToCanvasYAML(canvas.Name, "Current draft description", version)
 	require.NoError(t, err)
-	current := baseline + "\n# current draft\n"
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
 		{Path: CanvasYAMLRepositoryPath, Content: []byte(current)},
 	})
 	require.NoError(t, err)
 
-	updated := current + "model: opus\n"
-	_, err = PutCanvasStagingMatchingCanvas(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
+	updated, err := yaml.VersionToCanvasYAML(canvas.Name, "Updated draft description", version)
+	require.NoError(t, err)
+	rows, err := models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
 		{Path: CanvasYAMLRepositoryPath, Content: []byte(updated)},
-	}, current)
+	}, StagingOptions{ExpectedRevision: models.CanvasDraftRevision(version.ID, rows)})
 	require.NoError(t, err)
 
-	rows, err := models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
+	rows, err = models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, updated, rows[0].Content)
 }
 
-func Test__PutCanvasStagingMatchingCanvas__RejectsWhenContentChanges(t *testing.T) {
+func Test__StageCanvasFiles__RejectsStaleRevision(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
 	defer r.Close()
 
-	baseline, err := ReadRepositorySpecFile(ctx, canvas, version, CanvasYAMLRepositoryPath)
+	current, err := yaml.VersionToCanvasYAML(canvas.Name, "Current draft description", version)
 	require.NoError(t, err)
-	current := baseline + "\n# current draft\n"
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
 		{Path: CanvasYAMLRepositoryPath, Content: []byte(current)},
 	})
 	require.NoError(t, err)
 
-	_, err = PutCanvasStagingMatchingCanvas(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "model: opus\n")},
-	}, baseline)
+	updated, err := yaml.VersionToCanvasYAML(canvas.Name, "Updated draft description", version)
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(updated)},
+	}, StagingOptions{ExpectedRevision: models.CanvasDraftRevision(version.ID, nil)})
 	code, msg, ok := grpcerrors.HandlerStatus(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.FailedPrecondition, code)
@@ -209,12 +321,12 @@ func Test__PutCanvasStagingMatchingCanvas__RejectsWhenContentChanges(t *testing.
 	assert.Equal(t, current, rows[0].Content)
 
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "model: opus\n")},
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(updated)},
 	})
 	require.NoError(t, err)
 
 	rows, err = models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, current+"model: opus\n", rows[0].Content)
+	assert.Equal(t, updated, rows[0].Content)
 }

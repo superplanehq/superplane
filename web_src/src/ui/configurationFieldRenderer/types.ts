@@ -7,6 +7,7 @@ export interface ValidationError {
 }
 
 export interface FieldRendererProps {
+  persistedValue?: { value: unknown };
   field: ConfigurationField;
   value: unknown;
   onChange: (value: unknown) => void;

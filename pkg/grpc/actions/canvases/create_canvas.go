@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
@@ -91,6 +92,11 @@ func createCanvas(
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, grpcerrors.InvalidArgument(nil, "canvas name is required")
+	}
+	for _, node := range nodes {
+		if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+			return nil, grpcerrors.InvalidArgument(nil, err.Error())
+		}
 	}
 
 	userID, ok := authentication.GetUserIdFromMetadata(ctx)
@@ -218,7 +224,7 @@ func createCanvas(
 		return nil, grpcerrors.Internal(err, "failed to load canvas spec")
 	}
 
-	proto, err := serializePreparedCanvas(readDB, &canvas, liveVersion, user, nil)
+	proto, err := serializePreparedCanvas(readDB, registry, &canvas, liveVersion, user, nil)
 	if err != nil {
 		return nil, classifyCanvasCreateError(err)
 	}

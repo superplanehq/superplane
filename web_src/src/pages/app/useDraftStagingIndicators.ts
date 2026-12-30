@@ -160,7 +160,7 @@ export function useDraftStagingIndicators({
     [committedBaselines.console, effectiveConsole],
   );
 
-  const { serverHasFilesStaging } = getServerStagingFlags(canvasStagingQuery.data?.stagedPaths);
+  const { serverHasCanvasStaging, serverHasFilesStaging } = getServerStagingFlags(canvasStagingQuery.data?.stagedPaths);
   const serverHasStagingChanges = !!canvasStagingQuery.data?.hasStaging;
 
   const { hasCanvasStagingChanges, hasConsoleStagingChanges, hasFilesStagingChanges, hasStagingChanges } =
@@ -168,7 +168,7 @@ export function useDraftStagingIndicators({
       isEditing,
       editBootstrapReady,
       committedBaselinesReady: committedBaselines.ready,
-      localHasCanvasStaging,
+      localHasCanvasStaging: localHasCanvasStaging || serverHasCanvasStaging,
       localHasConsoleStaging,
       filesLocalStagingActive,
       localHasFilesStaging,

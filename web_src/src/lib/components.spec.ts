@@ -112,6 +112,16 @@ describe("components visibility helpers", () => {
     ).toEqual({ model: "claude-sonnet-4-6", thinkingLevel: "high" });
   });
 
+  it("keeps protected legacy Grafana settings when editing a visible field", () => {
+    const bearerToken = { "$superplane.keep": "field:token" };
+    const basicAuth = { "$superplane.keep": "field:auth" };
+    expect(
+      filterVisibleConfiguration({ syntheticCheck: "new-check", bearerToken, basicAuth }, [
+        buildField({ name: "syntheticCheck" }),
+      ]),
+    ).toEqual({ syntheticCheck: "new-check", bearerToken, basicAuth });
+  });
+
   it("evaluates required conditions", () => {
     const alwaysRequired = buildField({ required: true });
     const conditionallyRequired = buildField({

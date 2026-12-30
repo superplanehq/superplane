@@ -54,6 +54,7 @@ async function runDuplicateAutomation(args: {
     return;
   }
   const pending = args.pendingDuplicateCanvases.get(app.id);
+  let omissionNotice: string | undefined;
   const canvasId = await duplicateAutomationCanvas({
     factoryId: args.factoryId,
     app,
@@ -67,6 +68,9 @@ async function runDuplicateAutomation(args: {
     ),
     pendingCanvasId: pending?.canvasId,
     pendingCanvasName: pending?.name,
+    onSettingsOmitted: (notice) => {
+      omissionNotice = notice;
+    },
     onCanvasCreated: (createdCanvasId, createdName) => {
       args.pendingDuplicateCanvases.set(app.id!, {
         canvasId: createdCanvasId,
@@ -78,7 +82,7 @@ async function runDuplicateAutomation(args: {
   args.pendingDuplicateCanvases.delete(app.id);
   args.invalidateFactoryApps();
   args.queryClient.removeQueries({ queryKey: canvasKeys.detail(args.organizationId, canvasId) });
-  showSuccessToast("Automation duplicated.");
+  showSuccessToast(omissionNotice ?? "Automation duplicated.");
   args.navigate(factoryAppConfigurePath(args.organizationId, args.factoryKey, canvasId, { from: "automations" }));
 }
 

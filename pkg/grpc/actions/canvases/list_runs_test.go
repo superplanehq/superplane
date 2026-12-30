@@ -157,6 +157,11 @@ func Test__ListRuns__ReturnsRecordedChannelsAndHistoricalComponents(t *testing.T
 	accepted := createFinishedRun(t, nextRoot, models.CanvasRunResultPassed)
 	acceptedExecution := createRunExecution(t, accepted, nextRoot.ID, "filter", models.CanvasNodeExecutionResultPassed)
 	support.EmitCanvasEventForNode(t, canvas.ID, "filter", "true", &acceptedExecution.ID)
+	require.NoError(t, db.Model(rejectedExecution).Update("result_message", "The filter condition failed.").Error)
+	unknown := createRunExecution(t, accepted, nextRoot.ID, "trigger", models.CanvasNodeExecutionResultFailed)
+	require.NoError(t, db.Model(unknown).Update("result_message", "Private provider details").Error)
+	billingExecution := createRunExecution(t, rejected, root.ID, "trigger", models.CanvasNodeExecutionResultFailed)
+	require.NoError(t, db.Model(billingExecution).Update("result_message", models.SuperPlaneRunnerNoCreditMessage).Error)
 	// Later canvas edits must not change the interpretation of recorded runs.
 	require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, "filter").Update("ref", datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "other"}})).Error)
 	newVersion := models.CanvasVersion{
@@ -171,16 +176,32 @@ func Test__ListRuns__ReturnsRecordedChannelsAndHistoricalComponents(t *testing.T
 	require.Len(t, response.Runs, 2)
 	channels := map[string][]string{}
 	for _, run := range response.Runs {
-		require.Len(t, run.Executions, 1)
-		assert.Equal(t, "if", run.Executions[0].ComponentName)
-		channels[run.Id] = run.Executions[0].OutputChannels
+		for _, execution := range run.Executions {
+			switch execution.Id {
+			case rejectedExecution.ID.String():
+				assert.Equal(t, "The filter condition failed.", execution.ResultMessage)
+			case billingExecution.ID.String():
+				assert.Equal(t, models.SuperPlaneRunnerNoCreditMessage, execution.ResultMessage)
+			case unknown.ID.String():
+				assert.Equal(t, "Check the node execution.", execution.ResultMessage)
+			}
+			if execution.NodeId == "filter" {
+				assert.Equal(t, "if", execution.ComponentName)
+				channels[run.Id] = execution.OutputChannels
+			}
+		}
 	}
 	assert.Equal(t, []string{"false"}, channels[rejected.ID.String()])
 	assert.Equal(t, []string{"true"}, channels[accepted.ID.String()])
 	detail, err := DescribeRun(t.Context(), db, canvas, rejected.ID.String(), false)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"false"}, detail.Run.Executions[0].OutputChannels)
-	assert.Equal(t, "if", detail.Run.Executions[0].ComponentName)
+	for _, execution := range detail.Run.Executions {
+		if execution.Id == rejectedExecution.ID.String() {
+			assert.Equal(t, []string{"false"}, execution.OutputChannels)
+			assert.Equal(t, "if", execution.ComponentName)
+			assert.Equal(t, "The filter condition failed.", execution.ResultMessage)
+		}
+	}
 }
 
 func Test__ListRuns__ReturnsRunsWithQueueItems(t *testing.T) {

@@ -118,7 +118,7 @@ func (s *CanvasService) DescribeCanvas(ctx context.Context, req *pb.DescribeCanv
 	if err != nil {
 		return nil, err
 	}
-	return canvases.DescribeCanvas(ctx, db, canvas)
+	return canvases.DescribeCanvas(ctx, db, canvas, s.registry)
 }
 
 func (s *CanvasService) UpdateCanvas(ctx context.Context, req *pb.UpdateCanvasRequest) (*pb.UpdateCanvasResponse, error) {
@@ -127,7 +127,7 @@ func (s *CanvasService) UpdateCanvas(ctx context.Context, req *pb.UpdateCanvasRe
 	if err != nil {
 		return nil, err
 	}
-	return canvases.UpdateCanvas(ctx, db, canvas, req.Name, req.Description)
+	return canvases.UpdateCanvas(ctx, db, canvas, req.Name, req.Description, s.registry)
 }
 
 func (s *CanvasService) UpdateCanvasPreference(
@@ -162,7 +162,7 @@ func (s *CanvasService) DescribeCanvasVersion(ctx context.Context, req *pb.Descr
 	if err != nil {
 		return nil, err
 	}
-	return canvases.DescribeCanvasVersion(ctx, db, canvas, req.VersionId)
+	return canvases.DescribeCanvasVersion(ctx, db, canvas, req.VersionId, s.registry)
 }
 
 func (s *CanvasService) DeleteCanvas(ctx context.Context, req *pb.DeleteCanvasRequest) (*pb.DeleteCanvasResponse, error) {
@@ -198,7 +198,7 @@ func (s *CanvasService) ListNodeExecutions(ctx context.Context, req *pb.ListNode
 	if err != nil {
 		return nil, err
 	}
-	return canvases.ListNodeExecutions(ctx, db, canvas, req.NodeId, req.States, req.Results, req.Limit, req.Before)
+	return canvases.ListNodeExecutions(ctx, db, canvas, req.NodeId, req.States, req.Results, req.Limit, req.Before, s.registry)
 }
 
 func (s *CanvasService) ListNodeEvents(ctx context.Context, req *pb.ListNodeEventsRequest) (*pb.ListNodeEventsResponse, error) {
@@ -395,7 +395,7 @@ func (s *CanvasService) ListEventExecutions(ctx context.Context, req *pb.ListEve
 	if err != nil {
 		return nil, err
 	}
-	return canvases.ListEventExecutions(ctx, db, canvas, req.EventId)
+	return canvases.ListEventExecutions(ctx, db, canvas, req.EventId, s.registry)
 }
 
 func (s *CanvasService) CancelExecution(ctx context.Context, req *pb.CancelExecutionRequest) (*pb.CancelExecutionResponse, error) {
@@ -439,15 +439,12 @@ func (s *CanvasService) PutCanvasStaging(ctx context.Context, req *pb.PutCanvasS
 		return nil, err
 	}
 
-	var state *pb.StagingSummary
-	switch {
-	case req.GetReplaceIfStale():
-		state, err = canvases.PutCanvasStagingReplacingStale(ctx, db, canvas, req.Operations)
-	case len(req.GetExpectedCanvasYaml()) > 0:
-		state, err = canvases.PutCanvasStagingMatchingCanvas(ctx, db, canvas, req.Operations, string(req.GetExpectedCanvasYaml()))
-	default:
-		state, err = canvases.PutCanvasStaging(ctx, db, canvas, req.Operations)
+	if req.ExpectedCanvasYaml != nil || (req.ExpectedCanvasRevision != nil && (req.GetExpectedCanvasRevision() == "" || req.GetReplaceIfStale())) {
+		return nil, status.Error(codes.FailedPrecondition, "Reload the canvas draft before saving.")
 	}
+	state, err := canvases.StageCanvasFiles(ctx, db, canvas, req.Operations, canvases.StagingOptions{
+		Registry: s.registry, ReplaceIfStale: req.GetReplaceIfStale(), ExpectedRevision: req.GetExpectedCanvasRevision(),
+	})
 	if err != nil {
 		return nil, err
 	}

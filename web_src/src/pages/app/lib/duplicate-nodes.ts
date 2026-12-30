@@ -1,4 +1,5 @@
-import type { ComponentsEdge, SuperplaneComponentsNode as ComponentsNode } from "@/api-client";
+import type { ComponentsEdge, ConfigurationField, SuperplaneComponentsNode as ComponentsNode } from "@/api-client";
+import { omitCopiedNodeSettings } from "@/lib/saved-node-values";
 import { generateNodeId, generateUniqueNodeName } from "../utils";
 
 type DuplicatedNodesResult = {
@@ -13,7 +14,11 @@ function duplicateBaseName(node: ComponentsNode): string {
   return "node";
 }
 
-export function buildDuplicatedNodes(specNodes: ComponentsNode[], nodeIds: string[]): DuplicatedNodesResult {
+export function buildDuplicatedNodes(
+  specNodes: ComponentsNode[],
+  nodeIds: string[],
+  getFields?: (nodeId: string) => ConfigurationField[] | undefined,
+): DuplicatedNodesResult {
   const existingNodeNames = specNodes.map((node) => node.name || "").filter(Boolean);
   const newNodes: ComponentsNode[] = [];
   const nodeIdMap: Record<string, string> = {};
@@ -29,7 +34,7 @@ export function buildDuplicatedNodes(specNodes: ComponentsNode[], nodeIds: strin
 
     nodeIdMap[nodeId] = newNodeId;
     newNodes.push({
-      ...nodeToDuplicate,
+      ...omitCopiedNodeSettings(nodeToDuplicate, getFields?.(nodeId)).node,
       id: newNodeId,
       name: uniqueNodeName,
       position: {

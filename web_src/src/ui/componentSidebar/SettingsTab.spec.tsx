@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "bun:test";
 import { integrationKeys } from "@/hooks/useIntegrations";
 import { SettingsTab } from "./SettingsTab";
+import type { ConfigurationField } from "@/api-client";
 
 vi.mock("./configurationView/ConfigurationView", () => ({
   ConfigurationView: () => <div data-testid="configuration-view" />,
@@ -15,6 +16,37 @@ vi.mock("@/hooks/useFactoryData", () => ({
 }));
 
 describe("SettingsTab", () => {
+  it("keeps a new field edit when the previous save returns a protected value", async () => {
+    const client = new QueryClient();
+    const fields: ConfigurationField[] = [
+      { name: "token", label: "Token", type: "string", sensitive: true },
+      { name: "key", label: "Key", type: "string", typeOptions: { string: { allowExpressions: false } } },
+    ];
+    const marker = { "$superplane.keep": "field:opaque" };
+    const onSave = vi.fn();
+    const view = (configuration: Record<string, unknown>) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <SettingsTab
+            mode="edit"
+            nodeId="node"
+            nodeName="Render"
+            configurationFields={fields}
+            configuration={configuration}
+            onSave={onSave}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view({ key: "initial", token: marker }));
+    fireEvent.change(screen.getByLabelText("Token"), { target: { value: "replacement" } });
+    await waitFor(() => expect(onSave).toHaveBeenCalled(), { timeout: 2000 });
+    rerender(view({ key: "initial", token: "replacement" }));
+    fireEvent.change(screen.getByDisplayValue("initial"), { target: { value: "newer edit" } });
+    rerender(view({ key: "initial", token: marker }));
+    expect(screen.getByDisplayValue("newer edit")).toBeInTheDocument();
+    expect(screen.getByLabelText<HTMLInputElement>("Token").value).toBe("");
+  });
   it("groups Grok Build Cloud Agent models and clears the saved model when the user selects Auto", async () => {
     const user = userEvent.setup();
     const client = new QueryClient();

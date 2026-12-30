@@ -8,9 +8,8 @@ import {
 } from "@/hooks/useCanvasData";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
-import { fetchRepositorySpecFileContent } from "@/pages/app/lib/repository-spec-files";
+import { fetchCanvasDraftSnapshot } from "@/pages/app/lib/repository-spec-files";
 import { dematerializeCanvasSpec } from "@/pages/app/lib/workflow-spec-files";
-import { CANVAS_YAML_PATH } from "@/pages/app/lib/workflow-spec-paths";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -50,18 +49,18 @@ type StageCanvasYaml = (input: {
   versionId: string;
   canvasYaml: string;
   replaceIfStale?: boolean;
-  expectedCanvasYaml?: string;
+  expectedCanvasRevision?: string;
 }) => Promise<unknown>;
 
 type StagedAgentCanvas = {
   canvas: CanvasesCanvas;
-  canvasYaml: string;
+  revision: string;
 };
 
 type AgentCanvasEdit = {
   versionId: string;
   canvasYaml: string;
-  expectedCanvasYaml?: string;
+  expectedCanvasRevision?: string;
 };
 
 interface ColumnCanvasAgentEditorOptions {
@@ -290,6 +289,8 @@ async function persistCanvasChange(args: {
         canvasYaml: stagedEdit.canvasYaml,
         rebuildFromStagedCanvas: editFromStagedCanvas,
       });
+    } else if (summary?.hasStaging) {
+      await stageAgentEditOnCurrentDraft(stageYaml, editFromStagedCanvas);
     } else {
       await stageColumnAgentDiscardingStaleDraft({
         stageYaml,
@@ -352,12 +353,12 @@ async function editFromCurrentDraft(args: {
   change: CanvasChange;
 }): Promise<AgentCanvasEdit> {
   const staged = await args.readStagedCanvas();
-  if (!staged?.canvas || !staged.canvasYaml) {
+  if (!staged?.canvas || !staged.revision) {
     throw new Error(args.change.unloadedMessage);
   }
   return {
     ...editFromCanvas(staged.canvas, args.change),
-    expectedCanvasYaml: staged.canvasYaml,
+    expectedCanvasRevision: staged.revision,
   };
 }
 
@@ -450,7 +451,7 @@ function stageCurrentDraft(stageYaml: StageCanvasYaml, edit: AgentCanvasEdit): P
   return stageYaml({
     versionId: edit.versionId,
     canvasYaml: edit.canvasYaml,
-    expectedCanvasYaml: edit.expectedCanvasYaml,
+    expectedCanvasRevision: edit.expectedCanvasRevision,
   });
 }
 
@@ -467,7 +468,7 @@ async function readStagedAgentCanvas(
   if (!live || !liveVersionId) {
     throw new Error("Agent canvas is not loaded");
   }
-  const canvasYaml = await fetchRepositorySpecFileContent(canvasId, CANVAS_YAML_PATH, undefined, true);
+  const { canvasYaml, revision } = await fetchCanvasDraftSnapshot(canvasId);
   const spec = dematerializeCanvasSpec(canvasYaml);
   if (!spec || !canvasYaml) {
     throw new Error("Agent canvas is not loaded");
@@ -477,6 +478,6 @@ async function readStagedAgentCanvas(
       ...live,
       spec,
     },
-    canvasYaml,
+    revision,
   };
 }

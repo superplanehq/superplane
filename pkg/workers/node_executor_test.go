@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,16 +19,84 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+type credentialTestAction struct{ core.Action }
+
+func (a credentialTestAction) Configuration() []configuration.Field {
+	return []configuration.Field{{Name: "password", Type: configuration.FieldTypeString, Sensitive: true, Required: true}}
+}
+
+func TestNodeExecutorProtectsSavedCredentialBoundary(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	const component, password = "credential-test", "dummy-provider-credential"
+	var received []any
+	r.Registry.Actions[component] = credentialTestAction{impl.NewDummyAction(impl.DummyActionOptions{
+		Name: component, ExecuteFunc: func(ctx core.ExecutionContext) error {
+			received = append(received, ctx.Configuration.(map[string]any)["password"])
+			return ctx.ExecutionState.Pass()
+		},
+	})}
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "start", Name: "Start", Type: models.NodeTypeTrigger,
+		Ref: datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: "start"}}),
+	}}, nil)
+	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	version.Nodes = append(version.Nodes, models.Node{
+		ID: "provider", Name: "Provider", Type: models.NodeTypeComponent,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: component}}, Configuration: map[string]any{"password": password},
+	})
+	version.Edges = append(version.Edges, models.Edge{SourceID: "start", TargetID: "provider", Channel: "default"})
+	content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+	require.NoError(t, err)
+	_, err = canvases.StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: "canvas.yaml", Content: []byte(content)}}, canvases.StagingOptions{Registry: r.Registry})
+	require.NoError(t, err)
+	committed, err := canvases.CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Set provider credential", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	assert.NotContains(t, committed.String(), password)
+
+	root := support.EmitCanvasEventForNode(t, canvas.ID, "start", "default", nil)
+	node, err := models.FindCanvasNode(db, canvas.ID, "provider")
+	require.NoError(t, err)
+	queueItem := models.CanvasNodeQueueItem{WorkflowID: canvas.ID, NodeID: node.NodeID, RunID: root.RunID, RootEventID: root.ID, EventID: root.ID}
+	require.NoError(t, db.Create(&queueItem).Error)
+	queue := NewNodeQueueWorker(r.Registry, "")
+	require.NoError(t, queue.LockAndProcessNode(logrus.NewEntry(logrus.StandardLogger()), *node, time.Now()))
+	executions, err := models.ListNodeExecutions(db, canvas.ID, node.NodeID, nil, nil, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, executions, 1)
+	executor := newTestNodeExecutor(t, r)
+	require.NoError(t, executor.LockAndProcessNodeExecution(executions[0].ID))
+	require.Equal(t, []any{password}, received)
+
+	bad := support.CreateCanvasNodeExecution(t, canvas.ID, node.NodeID, root.ID, root.ID)
+	require.NoError(t, db.Model(bad).Update("configuration", datatypes.NewJSONType(map[string]any{
+		"password": map[string]any{configuration.KeepMarkerKey: "field:corrupt-snapshot"},
+	})).Error)
+	require.NoError(t, executor.LockAndProcessNodeExecution(bad.ID))
+	failed, err := models.FindNodeExecution(canvas.ID, bad.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasNodeExecutionResultFailed, failed.Result)
+	assert.Equal(t, `node "provider": unresolved saved value at configuration.password`, failed.ResultMessage)
+	assert.Equal(t, []any{password}, received)
+}
 
 func newTestNodeExecutor(t *testing.T, r *support.ResourceRegistry) *NodeExecutor {
 	t.Helper()
