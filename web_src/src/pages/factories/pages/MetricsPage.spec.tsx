@@ -40,6 +40,25 @@ describe("Workspace Metrics", () => {
     expect(await screen.findByRole("button", { name: "Last 7 days" })).toBeVisible();
   });
 
+  it("shows the rolling merge time without counting earlier merges as activity in this period", async () => {
+    const date = new Date().toISOString().slice(0, 10);
+    const current = { days: [{ date, createdMedianMergeMinutes: 90, combinedMedianMergeMinutes: 90 }] };
+    render(
+      <FactoriesHarness
+        mode="app"
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
+        experimentalFeatures={["factory_metrics"]}
+        factoriesFixture={{
+          ...defaultFactoriesFixture,
+          metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
+        }}
+      />,
+    );
+    const activity = await screen.findByRole("region", { name: "PR activity" });
+    expect(activity).toHaveTextContent(/0 PRs.*1h 30m/);
+    expect(screen.queryByRole("article")).toBeNull();
+  });
+
   it("shows repository merges before the first workspace task or run", async () => {
     const user = userEvent.setup();
     const date = new Date().toISOString().slice(0, 10);
