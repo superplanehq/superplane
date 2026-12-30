@@ -150,8 +150,8 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
-	// Keep the hosted default stable until the first apply commits.
-	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}), application.target.factory); err != nil {
+	// Keep the saved subscription available until the first apply commits.
+	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), application.target.factory); err != nil {
 		return nil, nil, err
 	}
 	manifest, err := application.validatedManifest(ctx, tx, deps)

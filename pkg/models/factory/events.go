@@ -15,6 +15,8 @@ const (
 	// write a timeline event.
 	EventTypeOrderUpdated       = "order.updated"
 	EventTypeOrderStatusUpdated = "order.status.updated"
+	// Column entries are internal measurements, never task timeline items.
+	EventTypeOrderColumnEntered = "order.column.entered"
 	EventTypeOrderCommentAdded  = "order.comment.added"
 	EventTypeOrderArtifactAdded = "order.artifact.added"
 	// EventTypeOrderArtifactUpdated is a websocket-only notification
@@ -149,6 +151,14 @@ type WorkOrderStatusUpdated struct {
 	// RunAttributed distinguishes an explicit run from a copied creator run
 	// on draft-to-open transitions. Older events do not record this field.
 	RunAttributed *bool `json:"runAttributed,omitempty"`
+}
+
+// Initial marks the start of a dispatch. Older dispatches can have entries
+// for later moves only if tracking started while the task was in progress.
+type WorkOrderColumnEntered struct {
+	DispatchID uuid.UUID `json:"dispatchId"`
+	ColumnKey  string    `json:"columnKey"`
+	Initial    bool      `json:"initial"`
 }
 
 // AutomationRef snapshots the canvas node + app + factory line/step

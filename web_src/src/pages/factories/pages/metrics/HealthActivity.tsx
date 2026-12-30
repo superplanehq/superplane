@@ -35,7 +35,7 @@ function LastSuccessLink({ automation }: { automation: HealthAutomation }) {
   );
 }
 
-function TaskLink({ task }: { task: HealthTask }) {
+export function TaskLink({ task }: { task: HealthTask }) {
   const { organizationId, routeSegment } = useFactoriesLayout();
   const number = task.key.match(/-(\d+)$/)?.[1];
   const meta = (

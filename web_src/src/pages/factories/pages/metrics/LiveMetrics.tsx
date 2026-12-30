@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRef, type RefObject } from "react";
 import {
   factoriesDescribeFactoryHealth,
   factoriesDescribeFactoryMetricVelocity,
@@ -13,7 +14,6 @@ import {
 } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
@@ -22,6 +22,7 @@ import { offsetDay } from "./metricsReport";
 import { HealthPanels } from "./HealthPanels";
 import { SpendPanels } from "./SpendPanels";
 import { VelocityPanels } from "./VelocityPanels";
+import { hasPullRequestHistory } from "./velocityReport";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
@@ -64,18 +65,18 @@ function metricsFilter(
 }
 
 function useWorkspaceMetrics() {
+  const reportRef = useRef<HTMLDivElement>(null);
   const { organizationId, factoryId } = useFactoriesLayout();
-  const labelsEnabled = useTaskLabelsEnabled(organizationId);
   const { params, update } = useMetricsParams();
   const view = liveViews.find((item) => item.id === params.get("view")) ?? defaultLiveView;
   const asOf = new Date().toISOString().slice(0, 10);
   const { from, to } = metricsRange(params, asOf);
   const selected = (key: Filter["key"]) => [...new Set(params.getAll(key).filter(Boolean))];
-  const labels = labelsEnabled ? selected("label") : [];
+  const labels = selected("label");
   const automationIds = selected("automation");
   const ownerIds = selected("owner");
   const query = { from, to, labels, automationIds, ownerIds };
-  const scope = [...factoryQueryKeys.metrics(organizationId, factoryId), view.id, labelsEnabled];
+  const scope = [...factoryQueryKeys.metrics(organizationId, factoryId), view.id];
   const result = useQuery<MetricsReport>({
     queryKey: [...scope, query],
     enabled: Boolean(organizationId && factoryId),
@@ -106,22 +107,20 @@ function useWorkspaceMetrics() {
   });
 
   const filters = [
-    ...(labelsEnabled ? [metricsFilter("label", "Labels", labels, result.data?.labels)] : []),
+    metricsFilter("label", "Labels", labels, result.data?.labels),
     metricsFilter("automation", "Automations", automationIds, result.data?.automations),
     metricsFilter("owner", "People", ownerIds, result.data?.owners),
   ];
   const navigation = { view, views: liveViews, asOf, maxDays, filters, update, report: { start: from, end: to } };
-  return { navigation, labelsEnabled, result, query };
+  return { navigation, result, query, reportRef };
 }
 
 function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFactoryMetricVelocityPeriod) {
   return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
 }
 
-function hasSpendActivity(period: FactoriesFactorySpendPeriod) {
-  return Boolean(
-    period.taskCount || period.automations?.length || Number(period.modelMicros) || Number(period.computeMicros),
-  );
+function hasSpend(period?: FactoriesFactorySpendPeriod) {
+  return Boolean(Number(period?.modelMicros) || Number(period?.computeMicros));
 }
 
 function RunHistoryNotice({ currentIncomplete }: { currentIncomplete?: boolean }) {
@@ -136,41 +135,54 @@ function RunHistoryNotice({ currentIncomplete }: { currentIncomplete?: boolean }
 
 function MetricsPanels({
   report,
-  labelsEnabled,
   query,
+  reportRef,
 }: {
   report: MetricsReport;
-  labelsEnabled: boolean;
   query: ReturnType<typeof useWorkspaceMetrics>["query"];
+  reportRef: RefObject<HTMLElement | null>;
 }) {
   if (!report.current) return null;
   if (report.view === "health") {
     return (
-      <HealthPanels key={JSON.stringify(query)} current={report.current} previous={report.previous} query={query} />
-    );
-  }
-
-  const automationComparisonIncomplete =
-    query.automationIds.length > 0 && (report.current.runHistoryIncomplete || report.previous?.runHistoryIncomplete);
-  if (report.view === "velocity") {
-    return (
-      <VelocityPanels
+      <HealthPanels
+        key={JSON.stringify(query)}
         current={report.current}
-        previous={automationComparisonIncomplete ? undefined : report.previous}
-        labelsEnabled={labelsEnabled}
+        previous={report.previous}
+        query={query}
+        reportRef={reportRef}
       />
     );
   }
+
+  if (report.view === "velocity") {
+    return <VelocityPanels current={report.current} previous={report.previous} />;
+  }
+  return <SpendPanels current={report.current} previous={report.previous} />;
+}
+
+function hasMetrics(report: MetricsReport) {
+  if (!report.current) return false;
+  if (report.view === "spend") {
+    // A drop to zero still has a meaningful comparison.
+    const { current, previous } = report;
+    return Boolean(current.taskCount || current.automations?.length || hasSpend(current) || hasSpend(previous));
+  }
+  if (hasTaskOrRunActivity(report.current)) return true;
   return (
-    <SpendPanels
-      current={report.current}
-      previous={automationComparisonIncomplete ? undefined : report.previous}
-      labelsEnabled={labelsEnabled}
-    />
+    report.view === "velocity" && (hasPullRequestHistory(report.current) || Boolean(report.current.taskColumns?.length))
   );
 }
 
-function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWorkspaceMetrics>) {
+function reportForComparison(report: MetricsReport, automationIds: string[]): MetricsReport {
+  if (report.view === "health" || !automationIds.length) return report;
+  if (report.current?.runHistoryIncomplete || report.previous?.runHistoryIncomplete) {
+    return { ...report, previous: undefined };
+  }
+  return report;
+}
+
+function MetricsResult({ result, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
   const report = result.data;
   if (!report?.current || (result.isError && !waitingForRepositorySync(report))) {
     return (
@@ -183,25 +195,21 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     );
   }
 
-  const hasRepositoryHistory =
-    report.view === "velocity" && (report.current.repositories?.length || report.current.repositoryMergesIncomplete);
-  const active =
-    report.view === "spend"
-      ? hasSpendActivity(report.current)
-      : hasTaskOrRunActivity(report.current) || hasRepositoryHistory;
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
+  const visible = reportForComparison(report, query.automationIds);
   return (
     <>
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
-      {active ? <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} /> : <EmptyMetrics />}
+      {hasMetrics(visible) ? <MetricsPanels report={visible} query={query} reportRef={reportRef} /> : <EmptyMetrics />}
     </>
   );
 }
 
 export function LiveMetrics() {
   const metrics = useWorkspaceMetrics();
+  const isHealth = metrics.navigation.view.id === "health";
   const loading = metrics.result.isPending || metrics.result.isPlaceholderData;
   return (
     <MetricsLayout navigation={metrics.navigation}>
@@ -211,7 +219,14 @@ export function LiveMetrics() {
         </div>
       )}
       {/* Keep chart selections but hide stale totals while filters change. */}
-      <div className="space-y-4" hidden={loading}>
+      <div
+        ref={isHealth ? metrics.reportRef : undefined}
+        tabIndex={isHealth ? -1 : undefined}
+        role={isHealth ? "region" : undefined}
+        aria-label={isHealth ? "Health" : undefined}
+        className="space-y-4"
+        hidden={loading}
+      >
         {!metrics.result.isPending && <MetricsResult {...metrics} />}
       </div>
     </MetricsLayout>

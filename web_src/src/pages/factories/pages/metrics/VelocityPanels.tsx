@@ -4,10 +4,12 @@ import { formatCompactDuration } from "@/lib/duration";
 import { MetricCards } from "./MetricCards";
 import { ActivityChart } from "./MetricsCharts";
 import { formatRate } from "./metricsReport";
+import { TaskFlowPanel } from "./TaskFlowPanel";
 import { VelocityBreakdown } from "./VelocityBreakdown";
 import { VelocityDelivery } from "./VelocityDelivery";
 import {
   completionSummary,
+  hasPullRequestHistory,
   velocityPeriod,
   velocityTotals,
   type TaskOutcomes,
@@ -94,16 +96,13 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
 export function VelocityPanels({
   current,
   previous,
-  labelsEnabled,
 }: {
   current: FactoriesFactoryMetricVelocityPeriod;
   previous?: FactoriesFactoryMetricVelocityPeriod;
-  labelsEnabled: boolean;
 }) {
   const report = velocityPeriod(current);
   const showCards = current.hasTaskActivity || report.runsOnly;
-  const showDelivery =
-    current.hasTaskActivity || Boolean(current.repositories?.length || current.repositoryMergesIncomplete);
+  const showDelivery = current.hasTaskActivity || hasPullRequestHistory(current);
   const runComparisonIncomplete = report.runsOnly && (current.runHistoryIncomplete || previous?.runHistoryIncomplete);
   const cards = velocityCards(
     report,
@@ -114,7 +113,8 @@ export function VelocityPanels({
       {showCards && <MetricCards metrics={cards} days={report.days} runCount={report.runs} />}
       {report.runsOnly && <ActivityChart runs={report.days} />}
       {showDelivery && <VelocityDelivery current={current} />}
-      {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
+      {current.hasTaskActivity && <VelocityBreakdown report={report} />}
+      <TaskFlowPanel period={current} />
     </>
   );
 }

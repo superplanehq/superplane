@@ -14,10 +14,9 @@ import {
   REFUND_LINE_HOTFIX_ID,
 } from "../__fixtures__/factoryPageResponses";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
-import { factorySettingsPath, factoryVelocityPath } from "../lib/factoryPagePaths";
+import { factoryHomePath, factoryMetricsPath, factorySettingsPath } from "../lib/factoryPagePaths";
 import { MobileBottomBar } from "./MobileBottomBar";
 
-let metricsEnabled = false;
 let canReadTasks = true;
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({
@@ -25,10 +24,6 @@ vi.mock("@/contexts/usePermissions", () => ({
     hasPermission: (resource: string, action: string) =>
       resource !== "work_orders" || action !== "read" || canReadTasks,
   }),
-}));
-
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({ has: (id: string) => metricsEnabled && id === "factory_metrics" }),
 }));
 
 vi.mock("@/contexts/useAccount", () => ({
@@ -82,15 +77,13 @@ function renderBar(initialPath: string) {
 
 describe("MobileBottomBar", () => {
   beforeEach(() => {
-    metricsEnabled = false;
     canReadTasks = true;
     window.localStorage.clear();
   });
 
-  it("opens Metrics in the current workspace when enabled", async () => {
-    metricsEnabled = true;
+  it("opens Metrics from the current workspace board", async () => {
     const user = userEvent.setup();
-    renderBar(factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
+    renderBar(factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
     const metrics = screen.getByRole("link", { name: "Metrics" });
     await user.click(metrics);
     expect(screen.getByTestId("mobile-test-location")).toHaveTextContent(
@@ -100,10 +93,9 @@ describe("MobileBottomBar", () => {
   });
 
   it("hides Metrics when the member cannot read tasks", () => {
-    metricsEnabled = true;
     canReadTasks = false;
-    renderBar(factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
-    expect(screen.getByRole("link", { name: "Velocity" })).toBeVisible();
+    renderBar(factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
+    expect(screen.getByRole("link", { name: "Board" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
   });
 
@@ -111,14 +103,14 @@ describe("MobileBottomBar", () => {
     const user = userEvent.setup();
     const hotfixBoard = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`;
     renderBar(hotfixBoard);
-    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Velocity" })).not.toBeInTheDocument();
 
     expect(screen.getByTestId("mobile-tab-board")).toHaveAttribute("href", hotfixBoard);
 
-    await user.click(screen.getByTestId("mobile-tab-velocity"));
+    await user.click(screen.getByTestId("mobile-tab-metrics"));
 
     expect(screen.getByTestId("mobile-test-location")).toHaveTextContent(
-      factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
+      factoryMetricsPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT),
     );
     expect(screen.getByTestId("mobile-tab-board")).toHaveAttribute("href", hotfixBoard);
   });
@@ -133,7 +125,7 @@ describe("MobileBottomBar", () => {
   });
 
   it("opens the first line when no line has been opened yet", () => {
-    renderBar(factoryVelocityPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
+    renderBar(factoryMetricsPath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT));
 
     expect(screen.getByTestId("mobile-tab-board")).toHaveAttribute(
       "href",
@@ -149,6 +141,6 @@ describe("MobileBottomBar", () => {
     expect(settingsTab).toHaveAttribute("href", `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/more`);
     expect(screen.queryByTestId("factories-sidebar-user-menu-trigger")).not.toBeInTheDocument();
     expect(settingsTab).toHaveAttribute("aria-current", "page");
-    expect(screen.getByTestId("mobile-tab-velocity")).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("mobile-tab-metrics")).not.toHaveAttribute("aria-current");
   });
 });

@@ -1,6 +1,7 @@
 import fs from "node:fs";
+import { checkoutPath } from "./github.mjs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 const dir = process.env.SUPERPLANE_TASK_DIR;
@@ -212,6 +213,24 @@ function prepare(work, checkout, route, guidelines) {
   return { agent, model, env, afterReview };
 }
 
+export class ReviewFormatError extends Error {}
+
+function parseReport(text) {
+  const report = text.trim();
+  const fence = report.indexOf("```");
+  // Prose can mention "schema_version". An earlier report must not be skipped.
+  const fenced = fence >= 0 && report.endsWith("```") && !/[{,]\s*"schema_version"\s*:/.test(report.slice(0, fence));
+  // Ignore empty braces in prose, but keep the entire JSON value and any trailing text.
+  const start = report.search(/\{\s*"|\[\s*\{/);
+  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.slice(start < 0 ? 0 : start);
+  try {
+    return JSON.parse(json);
+  } catch {
+    // JSON parser errors can include repository content.
+    throw new ReviewFormatError("RoboRev returned invalid review JSON.");
+  }
+}
+
 function decode(stdout, route, work) {
   let output,
     partial = "";
@@ -261,11 +280,9 @@ function decode(stdout, route, work) {
     account({ usage, total_cost_usd });
   }
   if (!output) throw new Error("RoboRev did not return a structured review.");
-  const decoded =
-    typeof output === "string" ? JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) : output;
+  const decoded = typeof output === "string" ? parseReport(output) : output;
   if (
-    decoded.schema_version !== 4 ||
-    typeof decoded.summary !== "string" ||
+    decoded?.schema_version !== 4 ||
     !["pass", "fail"].includes(decoded.verdict) ||
     !Array.isArray(decoded.findings)
   ) {
@@ -273,11 +290,33 @@ function decode(stdout, route, work) {
   }
   if (decoded.verdict === "fail" && !decoded.findings.length)
     throw new Error("RoboRev returned an incomplete review.");
+  if (typeof decoded.summary !== "string")
+    throw new ReviewFormatError("RoboRev returned an incomplete review without a summary.");
   return decoded;
 }
 
 export function minimumSeverity() {
-  return process.env.REVIEW_MIN_SEVERITY === "low" ? "low" : "medium";
+  const level = process.env.REVIEW_MIN_SEVERITY || "P2";
+  const severity = { P0: "critical", P1: "high", P2: "medium", P3: "low", medium: "medium", low: "low" };
+  if (!Object.hasOwn(severity, level)) throw new Error("RoboRev requires a severity from P0 to P3.");
+  return severity[level];
+}
+
+function runWithTimeout(args, options) {
+  return new Promise((resolve, reject) => {
+    const child = execFile("timeout", args, options, (error, stdout, stderr) => {
+      if (error) return reject(Object.assign(error, { stdout, stderr }));
+      resolve(stdout);
+    });
+    child.stdin?.end();
+    // In foreground mode a model can outlive timeout and hold both pipes.
+    // Release them on failure so the host can reap the entire job group.
+    child.once("exit", (code) => {
+      if (code === 0) return;
+      child.stdout.destroy();
+      child.stderr.destroy();
+    });
+  });
 }
 
 export async function runReview({ base, head, deadline }, guidelines) {
@@ -285,7 +324,8 @@ export async function runReview({ base, head, deadline }, guidelines) {
   if (!route.model || !["integration", "secret", "subscription", "hosted"].includes(route.source)) {
     throw new Error("Configure a Factory model and credentials for RoboRev.");
   }
-  const work = fs.mkdtempSync(path.join(dir, "roborev-"));
+  const job = process.env.SUPERPLANE_REVIEW_JOB_DIR;
+  const work = fs.mkdtempSync(path.join(job || dir, "roborev-"));
   try {
     const checkout = path.join(work, "source");
     const { agent, model, env, afterReview } = prepare(work, checkout, route, guidelines);
@@ -302,7 +342,7 @@ export async function runReview({ base, head, deadline }, guidelines) {
       "-q",
       "--no-tags",
       "--update-shallow",
-      path.resolve("repo"),
+      checkoutPath,
       base,
       head,
     );
@@ -323,9 +363,10 @@ export async function runReview({ base, head, deadline }, guidelines) {
     const limited = remaining < reviewMinutes * 60;
     let stdout;
     try {
-      stdout = execFileSync(
-        "timeout",
+      stdout = await runWithTimeout(
         [
+          // Keep timeout and its descendants in the group the Prompt cancels.
+          ...(job ? ["--foreground"] : []),
           "--kill-after=10s",
           limited ? `${remaining}s` : `${reviewMinutes}m`,
           binary,
@@ -342,7 +383,7 @@ export async function runReview({ base, head, deadline }, guidelines) {
           "--min-severity",
           minimumSeverity(),
         ],
-        { ...options, env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] },
+        { ...options, env, cwd: checkout },
       );
     } catch (error) {
       if (error.stdout) {
@@ -351,7 +392,7 @@ export async function runReview({ base, head, deadline }, guidelines) {
           decode(error.stdout, route, work);
         } catch {}
       }
-      if (error.status === 124) {
+      if (error.code === 124) {
         const duration = limited ? `${remaining} seconds` : `${reviewMinutes} minutes`;
         throw new Error(`RoboRev timed out after ${duration} using ${agent}.`);
       }

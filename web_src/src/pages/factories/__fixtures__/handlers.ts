@@ -11,7 +11,6 @@ import {
 } from "./usageReportFixtures";
 import { THIRTY_DAYS_AGO } from "./factoryPageIds";
 import { DEFAULT_ORG_SPENDING_REPORT } from "./spendingReportFixtures";
-import { EMPTY_FACTORY_VELOCITY, paginateVelocityPeople } from "./velocityReportFixtures";
 import { factoryIntakeRoutes } from "./factoryIntakeHandlers";
 import { factoryPlanningSessionRoutes } from "./factoryPlanningSessionHandlers";
 import { factoryPRFeedbackRoutes } from "./factoryPRFeedbackHandlers";
@@ -65,19 +64,6 @@ import { metricsForLine } from "../pages/lineListMetricsMockData";
 export type { FactoriesFixture };
 
 const re = (pattern: string): RegExp => new RegExp(`^${pattern}$`);
-
-/**
- * When each workspace last had its velocity synced in this session.
- *
- * The real sync runs in a background worker and the page waits for the stored
- * sync time to move, so the fixtures record the time a sync was asked for.
- * Without it the page would wait for a sync that never reports back.
- */
-const velocitySyncedAt = new Map<string, string>();
-
-function velocitySynced(factoryId: string): void {
-  velocitySyncedAt.set(factoryId, new Date().toISOString());
-}
 
 export interface FactoriesRoute {
   pattern: RegExp;
@@ -443,28 +429,6 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     {
       pattern: re("/api/v1/factories/([^/]+)/metrics/spend"),
       resolve: (match) => ({ json: fixture.spendByFactoryId?.[match[1]] ?? { current: {} } }),
-    },
-    {
-      pattern: re("/api/v1/factories/([^/]+)/velocity"),
-      resolve: (match, _method, _body, url) => {
-        const byPeriod = fixture.velocityByFactoryId?.[match[1]];
-        const periodDays = Number(url.searchParams.get("periodDays") ?? 30);
-        const report = byPeriod?.[periodDays] ?? byPeriod?.[30] ?? EMPTY_FACTORY_VELOCITY[30];
-        const paged = paginateVelocityPeople(report, url);
-
-        // The page follows peopleSyncedAt to know a sync finished, so a report
-        // read after a sync must carry the newer time.
-        const syncedAt = velocitySyncedAt.get(match[1]);
-        if (!syncedAt) return { json: paged };
-        return { json: { ...paged, peopleSyncedAt: syncedAt, peopleSyncPending: false } };
-      },
-    },
-    {
-      pattern: re("/api/v1/factories/([^/]+)/velocity/sync"),
-      resolve: (match) => {
-        velocitySynced(match[1]);
-        return { json: { started: true } };
-      },
     },
     {
       pattern: re("/api/v1/factories/([^/]+)/backlog/refresh"),

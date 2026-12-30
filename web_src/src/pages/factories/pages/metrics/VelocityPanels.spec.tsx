@@ -21,7 +21,7 @@ it("compares completion rates for tasks created in each period and counts overla
     ],
   };
   const previous = { totals: { createdTasks: { total: 4, completed: 1 } } };
-  const { rerender } = render(<VelocityPanels current={current} previous={previous} labelsEnabled />);
+  render(<VelocityPanels current={current} previous={previous} />);
   expect(screen.getByRole("article", { name: "Tasks opened" })).toHaveTextContent("6");
   expect(screen.getByRole("article", { name: "Tasks completed" })).toHaveTextContent("4");
   const rate = screen.getByRole("article", { name: "Completion rate" });
@@ -35,15 +35,12 @@ it("compares completion rates for tasks created in each period and counts overla
   expect(table.getByRole("row", { name: /CI/ })).toHaveTextContent("100%");
   expect(table.getByRole("row", { name: /Total/ })).toHaveTextContent("33.3%");
   expect(screen.getByText(/multiple labels/)).toBeVisible();
-  rerender(<VelocityPanels current={current} labelsEnabled={false} />);
-  expect(screen.queryByRole("button", { name: "Labels" })).toBeNull();
-  expect(screen.getByRole("table", { name: "Velocity by source" })).toBeVisible();
 });
 
 it("groups drafts under Open and unmerged PR closures under Rejected in each row and the total", () => {
   const totals = { createdTasks: { total: 10, completed: 2, open: 1, draft: 4, prClosed: 2, rejected: 1 } };
   const current = { hasTaskActivity: true, totals, sources: [{ id: "api", name: "API", totals }] };
-  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  render(<VelocityPanels current={current} />);
   const table = within(screen.getByRole("table", { name: "Velocity by source" }));
   expect(table.getByRole("columnheader", { name: "Open" })).toBeVisible();
   expect(table.getByRole("columnheader", { name: "Rejected" })).toBeVisible();
@@ -66,7 +63,7 @@ it("shows failed tasks and unassigned owners in the people breakdown", async () 
       { id: "unassigned", name: "No Owner", totals: { createdTasks: { total: 1, failed: 1 } } },
     ],
   };
-  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  render(<VelocityPanels current={current} />);
   await user.click(screen.getByRole("button", { name: "People" }));
   const table = within(screen.getByRole("table", { name: "Velocity by person" }));
   expect(table.getByRole("columnheader", { name: "Failed" })).toBeVisible();
@@ -80,15 +77,72 @@ it("handles null creation counts from the gateway when only older tasks complete
     "totals": {"completed": 2, "timedTasks": 2, "medianCycleMinutes": 90, "createdTasks": null},
     "days": [{"totals": {"createdTasks": null}}]
   }`);
-  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  render(<VelocityPanels current={current} />);
   expect(screen.getByRole("article", { name: "Completion rate" })).toHaveTextContent("—");
   expect(screen.getByRole("article", { name: "Median time to complete" })).toHaveTextContent("1h 30m");
   expect(screen.queryByRole("table", { name: "Velocity by source" })).toBeNull();
 });
 
 it("shows run activity for workspaces without tasks", () => {
-  render(<VelocityPanels current={{ totals: { finishedRuns: 1234, failedRuns: 2 } }} labelsEnabled={false} />);
+  render(<VelocityPanels current={{ totals: { finishedRuns: 1234, failedRuns: 2 } }} />);
   expect(screen.getByRole("article", { name: "Finished runs" })).toHaveTextContent("1,234");
   expect(screen.getByRole("heading", { name: "Run activity" })).toBeVisible();
   expect(screen.queryByRole("article", { name: "Tasks completed" })).toBeNull();
+});
+
+it("groups task flow by source or label", async () => {
+  const user = userEvent.setup();
+  const totals = {
+    createdTasks: { total: 1, draft: 1 },
+    taskFlow: {
+      visits: [{ columnKey: "backlog", tasks: 1, draft: 1 }],
+      transitions: [
+        { toColumn: "backlog", tasks: 1 },
+        { fromColumn: "backlog", outcome: "draft", tasks: 1 },
+      ],
+    },
+  };
+  const current = {
+    hasTaskActivity: true,
+    taskColumns: [{ key: "backlog", name: "Backlog" }],
+    totals,
+    sources: [{ name: "Issues", totals }],
+    labels: [{ name: "CI", totals }],
+  };
+  render(<VelocityPanels current={current} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByRole("button", { name: "Total", pressed: true })).toBeVisible();
+  await user.click(panel.getByRole("button", { name: "Sources" }));
+  expect(panel.getByText(/Issues to Backlog/)).toBeInTheDocument();
+  await user.click(panel.getByRole("button", { name: "Labels" }));
+  expect(panel.getByText(/CI to Backlog/)).toBeInTheDocument();
+});
+
+it("shows the configured stages even when no tasks were created", () => {
+  const taskColumns = [
+    { key: "backlog", name: "Backlog" },
+    { key: "test", name: "QA review" },
+    { key: "done", name: "Done" },
+  ];
+  render(<VelocityPanels current={{ taskColumns }} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByText("QA review")).toBeVisible();
+  expect(panel.getByText("Done")).toBeVisible();
+  expect(panel.queryByRole("img")).toBeNull();
+});
+
+it("shows the extent of missing paths and known times when no paths fit the current board", () => {
+  const current = {
+    hasTaskActivity: true,
+    taskColumns: [{ key: "verify", name: "Review" }],
+    totals: {
+      createdTasks: { total: 2, completed: 2 },
+      taskFlow: { visits: [{ columnKey: "verify", tasks: 2, timedTasks: 1, totalSeconds: 300 }] },
+    },
+  };
+  render(<VelocityPanels current={current} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByText(/0 of 2 tasks/)).toBeVisible();
+  expect(panel.getByTitle(/1 task/)).toHaveTextContent("5m");
+  expect(panel.queryByRole("img")).toBeNull();
 });

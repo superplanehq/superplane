@@ -158,7 +158,7 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 	cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", metaPath) // #nosec G204 -- the runner intentionally executes its generated shell metadata script.
 	cmd.Dir = workDir
 	prepareTaskProcessGroup(cmd)
-	defer killTaskProcessGroup(cmd)
+	cmd.Cancel = nil // Handle cancellation through the end of output collection below.
 	applyCmdEnv(cmd, env, resultHostPath)
 	cleanup, err := hostCommand(ctx, cmd, tmpRoot)
 	if err != nil {
@@ -179,7 +179,20 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 		cmd.Stderr = w
 	}
 
-	if runErr := cmd.Run(); runErr != nil {
+	if err := cmd.Start(); err != nil {
+		return 1, "", err
+	}
+	// Cmd.Cancel stops watching when Bash exits. A child can still hold the output pipe.
+	stop := sync.OnceFunc(func() { killTaskProcessGroup(cmd) })
+	defer stop()
+	unwatch := context.AfterFunc(ctx, stop)
+	defer unwatch()
+
+	runErr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return 1, truncateString(buf.String(), max), err
+	}
+	if runErr != nil {
 		outStr := truncateString(buf.String(), max)
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) {

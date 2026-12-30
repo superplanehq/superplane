@@ -938,6 +938,11 @@ function buildOpenCodeConfig({
       },
     };
   }
+  if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
+    // Only RoboRev reads the checkout. Do not load instructions from the PR.
+    config.permission = { "*": "deny", [`${GLOBAL_MCP_SERVER}_*`]: "allow" };
+    return config;
+  }
   const references = workspaceRepositoryReferences(taskDir, env);
   if (Object.keys(references).length > 0) config.references = references;
   applyWorkspaceMCPDenylist(config, workspaceMCPServers(env));
@@ -1136,6 +1141,10 @@ async function runPrompt(promptFile, model, helpers = {}) {
   const sp = env.SUPERPLANE_TASK_DIR;
   if (!sp) {
     throw new Error("SUPERPLANE_TASK_DIR is required");
+  }
+  if (fs.existsSync(path.join(sp, "reviewer.json"))) {
+    const { serve } = await import("./review/host.mjs");
+    await serve(sp, { promptFile });
   }
   const resultFile = env.SUPERPLANE_RESULT_FILE;
   if (!resultFile) {

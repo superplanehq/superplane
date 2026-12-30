@@ -27,7 +27,6 @@ const idleBoardPage = (): {
 } => ({ hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, fetchNextPage: vi.fn() });
 const boardWorkOrders = vi.fn((): FactoriesWorkOrder[] => []);
 vi.mock("@/hooks/useTaskLabels", () => ({ useTaskLabels: () => ({ data: [] }) }));
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
 const backlogPage = vi.fn(idleBoardPage);
 const openPage = vi.fn(idleBoardPage);
 const donePage = vi.fn(idleBoardPage);

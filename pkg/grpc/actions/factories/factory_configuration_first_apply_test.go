@@ -220,7 +220,7 @@ stages:
 	}
 }
 
-func TestFactoryConfigurationFirstApplyRejectsStaleSubscription(t *testing.T) {
+func TestFactoryConfigurationFirstApplyChecksSavedSubscriptionWithHostedDefault(t *testing.T) {
 	const manifest = `apiVersion: v2
 kind: Factory
 name: Subscription workspace
@@ -242,7 +242,7 @@ stages:
 			db := database.DB(ctx)
 			deps := testIntakeDependencies(r)
 			org := r.Organization.ID.String()
-			support.SetHostedDefaultModel(t, "")
+			support.SetHostedDefaultModel(t, "sonnet")
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 			repo, issues, owner := "example/repository", models.FactoryOnboardingIssuesSourceSkip, r.User.String()
 			enabled := true
@@ -254,6 +254,21 @@ stages:
 			bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: []*pb.FactoryConfigurationFile{
 				{Path: factoryConfigurationManifestPath, Content: manifest},
 			}}
+			connect := func() {
+				t.Helper()
+				if tc.provider == models.SubscriptionProviderClaude {
+					connectClaudeForTest(t, db, r.Organization.ID, r.User)
+					return
+				}
+				connection, err := models.FindCodexConnection(db, r.Organization.ID, r.User)
+				if errors.Is(err, models.ErrCodexConnectionNotFound) {
+					connection, err = models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+				}
+				require.NoError(t, err)
+				require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+				require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: "subscription-model"}}, time.Now()))
+			}
+			connect()
 			request := &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle}
 			plan, err := PlanFactoryConfiguration(ctx, deps, org, request)
 			require.NoError(t, err)
@@ -261,13 +276,16 @@ stages:
 			require.NotEmpty(t, plan.BaseStateToken)
 			apply := &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken}
 
-			support.SetHostedDefaultModel(t, "sonnet")
-			backlog := "example/backlog"
-			updated, err := UpdateFactoryOnboarding(ctx, IntakeDependencies{}, org, &pb.UpdateFactoryOnboardingRequest{
-				Id: factory.ID.String(), BacklogRepository: &backlog,
-			})
-			require.NoError(t, err)
-			require.Equal(t, backlog, updated.Factory.Onboarding.BacklogRepository)
+			if tc.provider == models.SubscriptionProviderClaude {
+				connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+				require.NoError(t, err)
+				_, err = connection.Disconnect(db, time.Now())
+				require.NoError(t, err)
+			} else {
+				connection, err := models.FindCodexConnection(db, r.Organization.ID, r.User)
+				require.NoError(t, err)
+				require.NoError(t, connection.Disconnect(db, time.Now()))
+			}
 			_, err = PlanFactoryConfiguration(ctx, deps, org, request)
 			require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 			require.ErrorContains(t, err, "Open Models in workspace settings")
@@ -290,14 +308,13 @@ stages:
 			require.NoError(t, err)
 			require.Empty(t, lines)
 
-			support.SetHostedDefaultModel(t, "")
+			connect()
 			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
 			require.NoError(t, err)
 			apply.BaseStateToken = plan.BaseStateToken
 			_, err = ApplyFactoryConfiguration(ctx, deps, org, apply)
 			require.NoError(t, err)
 
-			support.SetHostedDefaultModel(t, "sonnet")
 			bundle.Files[0].Content = strings.Replace(manifest, "Subscription workspace", "Updated subscription workspace", 1)
 			plan, err = PlanFactoryConfiguration(ctx, deps, org, request)
 			require.NoError(t, err)

@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 )
 
@@ -15,7 +14,6 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	db := database.DB(t.Context())
 	org, user, workspace := setupFactoryWithUser(t, "metric-velocity")
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
 	other, err := CreateFactory(db, org.ID, "Other workspace", "", "")
 	require.NoError(t, err)
 	foreign, err := other.CreateWorkOrder(db, "Unrelated", "", &user, nil, nil)
@@ -53,7 +51,7 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	data, err := workspace.LoadMetricVelocity(db, from, until, true)
+	data, err := workspace.LoadMetricVelocity(db, from, until, from)
 	require.NoError(t, err)
 	require.Len(t, data.Tasks, 1)
 	row := data.Tasks[0]
@@ -78,10 +76,10 @@ func TestFactoryLoadMetricVelocity(t *testing.T) {
 		}
 	}
 
-	before, err := workspace.LoadMetricVelocity(db, from.Add(-2*time.Hour), from, false)
+	before, err := workspace.LoadMetricVelocity(db, from.Add(-2*time.Hour), from, from)
 	require.NoError(t, err)
 	require.Len(t, before.Tasks, 1)
-	require.Empty(t, before.Tasks[0].Labels)
+	require.Equal(t, []string{"Security"}, before.Tasks[0].Labels)
 	require.Len(t, before.PullRequests, 3)
 	for _, pr := range before.PullRequests {
 		require.Nil(t, pr.MergedAt)
@@ -126,13 +124,13 @@ func TestFactoryLoadMetricVelocityKeepsPRReclosures(t *testing.T) {
 		{second, false},
 		{second.Add(time.Second), true},
 	} {
-		data, err := f.LoadMetricVelocity(db, linkedAt, tc.until, false)
+		data, err := f.LoadMetricVelocity(db, linkedAt, tc.until, linkedAt)
 		require.NoError(t, err)
 		require.Len(t, data.PullRequests, 1)
 		require.Equal(t, tc.closed, data.PullRequests[0].ClosedAtEnd, "cutoff %s", tc.until)
 	}
 	for _, closure := range []time.Time{first, second} {
-		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), false)
+		data, err := f.LoadMetricVelocity(db, closure.Add(-time.Second), closure.Add(time.Hour), closure)
 		require.NoError(t, err)
 		require.Len(t, data.PullRequests, 1)
 		row := data.PullRequests[0]
@@ -172,7 +170,7 @@ func TestFactoryLoadMetricVelocityRetainsCycleContext(t *testing.T) {
 
 	// The retry does not reset the cycle. The preceding completion is needed
 	// to count the reopen, and the later close belongs to the next period.
-	data, err := workspace.LoadMetricVelocity(db, from, until, false)
+	data, err := workspace.LoadMetricVelocity(db, from, until, from)
 	require.NoError(t, err)
 	require.Len(t, data.Tasks, 1)
 	// The creation cohort uses the current outcome, even after the event cutoff.

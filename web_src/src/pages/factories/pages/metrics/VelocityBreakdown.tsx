@@ -54,10 +54,8 @@ function OutcomeCells({ counts, columns }: { counts: TaskOutcomes; columns: Outc
   );
 }
 
-export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityReport; labelsEnabled: boolean }) {
-  const [selection, setSelection] = useState<TaskGroup>("Sources");
-  const available = options.filter((option) => option.id !== "Labels" || labelsEnabled);
-  const group = selection === "Labels" && !labelsEnabled ? "Sources" : selection;
+export function VelocityBreakdown({ report }: { report: VelocityReport }) {
+  const [group, setGroup] = useState<TaskGroup>("Sources");
   const { rows, overlap } = report.breakdown(group);
   const columns = outcomes.filter(({ key }) => key !== "failed" || report.outcomes.failed > 0);
   const dimension = dimensions[group];
@@ -70,7 +68,7 @@ export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityR
             <p className="mt-1 text-xs text-muted-foreground">Status as of {dateLabel(report.asOf, true)}</p>
           )}
         </div>
-        <ScopePills value={group} onChange={setSelection} options={available} testIdPrefix="metrics-velocity" />
+        <ScopePills value={group} onChange={setGroup} options={options} testIdPrefix="metrics-velocity" />
       </div>
       {rows.length === 0 ? (
         <p className="border-t py-8 text-center text-sm text-muted-foreground">No tasks created in this period.</p>

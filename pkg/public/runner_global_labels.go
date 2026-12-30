@@ -6,7 +6,6 @@ import (
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/gorm"
@@ -47,21 +46,6 @@ func (s *Server) handleRunnerListTaskLabels(w http.ResponseWriter, r *http.Reque
 
 func runnerLabelActor(scope *runneraction.RunnerScope) models.TaskLabelActor {
 	return models.TaskLabelActor{RunID: scope.CanvasRunID, CanvasID: scope.CanvasID}
-}
-
-// The feature can change after token issuance. Check before looking up the
-// target or reusing a task with an existing origin.
-func runnerTaskLabelsEnabled(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope) bool {
-	enabled, err := models.OrganizationHasExperimentalFeatures(database.DB(r.Context()), scope.OrganizationID, features.FeatureFactoryTaskLabels)
-	if err != nil {
-		writeRunnerTaskError(w, err)
-		return false
-	}
-	if !enabled {
-		writeRunnerTaskError(w, models.ErrTaskLabelsDisabled)
-		return false
-	}
-	return true
 }
 
 func runnerTaskLabels(labels []models.FactoryTaskLabel) []models.FactoryTaskLabel {

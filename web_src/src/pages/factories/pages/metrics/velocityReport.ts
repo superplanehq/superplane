@@ -24,6 +24,15 @@ function taskOutcomes(value?: FactoriesFactoryMetricVelocityOutcomes | null) {
 
 export type TaskOutcomes = ReturnType<typeof taskOutcomes>;
 
+export function hasPullRequestHistory(period: FactoriesFactoryMetricVelocityPeriod) {
+  // The first days can have a rolling merge time even when no PR merged in this period.
+  return Boolean(
+    period.repositories?.length ||
+      period.repositoryMergesIncomplete ||
+      period.days?.some((day) => day.createdMedianMergeMinutes != null || day.importedMedianMergeMinutes != null),
+  );
+}
+
 export function completionSummary({ completed, total }: TaskOutcomes) {
   return `${formatCount(completed)} of ${formatCount(total)} ${total === 1 ? "task" : "tasks"} completed`;
 }

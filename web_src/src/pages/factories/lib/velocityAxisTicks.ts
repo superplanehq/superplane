@@ -3,8 +3,7 @@
  * chart's x-axis, so labels never overlap no matter how narrow the chart
  * is.
  *
- * The label producers (`factoryVelocityFlow.ts` and
- * `describe_factory_velocity.go`) always emit a full label for every day.
+ * The API sends a full label for every day.
  * This helper is the one place that decides how many of those labels
  * actually fit, given the chart's own measured width. That keeps the
  * thinning rule deterministic and unit-testable instead of depending on how

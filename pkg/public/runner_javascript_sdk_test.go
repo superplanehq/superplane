@@ -30,7 +30,6 @@ import (
 
 func TestJavaScriptSDKInDispatchedTask(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
