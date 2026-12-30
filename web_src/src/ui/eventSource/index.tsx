@@ -67,6 +67,8 @@ export const EventSource: React.FC<EventSourceProps> = ({
     return resolveIcon(resource.icon, "book-marked");
   }, [resource.icon]);
 
+  const badgeContentProps = { badgeImageSrc, badgeImageAlt, badgeLabel };
+
   if (collapsed) {
     return (
       <div className={cn("flex w-fit flex-col items-center", className)}>
@@ -77,12 +79,11 @@ export const EventSource: React.FC<EventSourceProps> = ({
             selected ? "border-[3px] border-black" : "border border-border",
           )}
         >
-          {badgeImageSrc ? (
-            <img src={badgeImageSrc} alt={badgeImageAlt ?? ""} className="h-12 w-12 object-contain" draggable={false} />
-          ) : (
-            <ResourceIcon className="size-10" />
-          )}
-          {badgeLabel ? <span className="sr-only">{badgeLabel}</span> : null}
+          <EventSourceBadgeContent
+            {...badgeContentProps}
+            imageSize="h-12 w-12"
+            fallback={<ResourceIcon className="size-10" />}
+          />
         </div>
         <CardTitle className="text-base font-semibold text-neutral-900 pt-1">{title}</CardTitle>
         <Button variant="linkSubdued" className="justify-center text-sm" asChild>
@@ -103,10 +104,7 @@ export const EventSource: React.FC<EventSourceProps> = ({
           badgeTone,
         )}
       >
-        {badgeImageSrc ? (
-          <img src={badgeImageSrc} alt={badgeImageAlt ?? ""} className="h-9 w-9 object-contain" draggable={false} />
-        ) : null}
-        {badgeLabel ? <span className="sr-only">{badgeLabel}</span> : null}
+        <EventSourceBadgeContent {...badgeContentProps} imageSize="h-9 w-9" />
       </div>
       <Card
         className={cn(
@@ -164,6 +162,33 @@ export const EventSource: React.FC<EventSourceProps> = ({
     </div>
   );
 };
+
+function EventSourceBadgeContent({
+  badgeImageSrc,
+  badgeImageAlt,
+  badgeLabel,
+  imageSize,
+  fallback,
+}: Pick<EventSourceProps, "badgeImageSrc" | "badgeImageAlt" | "badgeLabel"> & {
+  imageSize: string;
+  fallback?: React.ReactNode;
+}) {
+  return (
+    <>
+      {badgeImageSrc ? (
+        <img
+          src={badgeImageSrc}
+          alt={badgeImageAlt ?? ""}
+          className={cn(imageSize, "object-contain")}
+          draggable={false}
+        />
+      ) : (
+        fallback
+      )}
+      {badgeLabel ? <span className="sr-only">{badgeLabel}</span> : null}
+    </>
+  );
+}
 
 function EventSourceFilterControls({ eventType, filters }: Pick<EventSourceProps, "eventType" | "filters">) {
   const hasFilters = filters && filters.length > 0;

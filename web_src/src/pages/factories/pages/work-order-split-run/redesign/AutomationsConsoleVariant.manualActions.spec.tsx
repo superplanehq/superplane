@@ -5,7 +5,12 @@ import { describe, expect, it } from "bun:test";
 import { DRAFT_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { CLOSED_FAILED_WORK_ORDER } from "../../../__fixtures__/factoryPageWorkOrders";
 import { BOARD_IMPLEMENT_NOTIFY_ORDER } from "../../../__fixtures__/lineMetricsBoardOrders";
-import { splitRunFixtureForWorkOrder } from "../splitRunMocks";
+import {
+  SPLIT_RUN_RUNNING,
+  splitRunFixtureForWorkOrder,
+  type SplitRunFixture,
+  type SplitRunPhase,
+} from "../splitRunMocks";
 
 const manualCustomAutomations = [
   { id: "backlog-custom", name: "Inspect task", columnKey: "backlog" as const },
@@ -199,6 +204,63 @@ describe("AutomationsConsoleVariant manual actions", () => {
         name: /Run/,
       });
       if (currentStageKey === "custom-qa") expect(action).toBeEnabled();
+      else expect(action).toBeNull();
+    },
+  );
+
+  it.each([
+    { scenario: "no matching run", eligible: true },
+    { scenario: "different current stage", currentStageKey: "implement", eligible: false },
+    { scenario: "app not listed for manual start", manualStageAppIds: [], eligible: false },
+    { scenario: "app queued", queuedStageAppId: "qa-manual", eligible: false },
+    { scenario: "another app queued", queuedStageAppId: "other-app", eligible: true },
+    { scenario: "latest run passed", status: "passed", eligible: false },
+    { scenario: "latest run failed", status: "failed", eligible: true },
+    { scenario: "latest run cancelled", status: "cancelled", eligible: true },
+  ] satisfies Array<
+    { scenario: string; eligible: boolean; status?: SplitRunPhase["status"] } & Partial<SplitRunFixture>
+  >)(
+    "checks fixture-only custom stage eligibility: $scenario",
+    ({ scenario: _, eligible, status, ...stageOverrides }) => {
+      const run: SplitRunPhase = {
+        id: "qa-run",
+        name: "Update Docs",
+        componentName: "Update Docs",
+        appId: "qa-manual",
+        columnKey: "custom-qa",
+        status: "passed",
+        duration: "1s",
+        artifacts: [],
+        stream: [],
+        canvasSteps: [],
+      };
+      renderConsole(
+        {
+          ...SPLIT_RUN_RUNNING,
+          currentStageKey: "custom-qa",
+          stageColumns: [{ id: "custom-qa", title: "QA" }],
+          manualStageAppIds: ["qa-manual"],
+          phases: status
+            ? [
+                { ...run, id: "qa-older", status: status === "passed" ? "failed" : "passed" },
+                { ...run, status },
+                { ...run, id: "qa-history", status: status === "passed" ? "failed" : "passed", historyRun: true },
+              ]
+            : [],
+          ...stageOverrides,
+        },
+        {
+          organizationId: "org-1",
+          factoryId: "factory-1",
+          orderId: "task-1",
+          canStopRun: true,
+          manualCustomAutomations: [{ id: "qa-manual", name: "Update Docs", columnKey: "custom-qa" }],
+        },
+      );
+      const action = within(screen.getByTestId("redesign-console-column-custom-qa")).queryByRole("button", {
+        name: "Run",
+      });
+      if (eligible) expect(action).toBeEnabled();
       else expect(action).toBeNull();
     },
   );

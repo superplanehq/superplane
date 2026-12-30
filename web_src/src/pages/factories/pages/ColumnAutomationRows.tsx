@@ -1,8 +1,9 @@
-import { GripVertical, Loader2, Pencil, Plus } from "lucide-react";
-import { useContext, useRef, type HTMLAttributes, type PointerEvent, type ReactNode } from "react";
+import { GripVertical, Pencil, Plus } from "lucide-react";
+import { useContext, useRef, type ContextType, type HTMLAttributes, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AutomationRowContext } from "./AutomationRowContext";
-import { AutomationPlay, AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
+import { ColumnAutomationRunButton } from "./ColumnAutomationRunButton";
+import { AutomationSettings, StageAutomationGlyph } from "./stageRuns/StageRunSymbols";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -296,6 +297,25 @@ function AutomationDragPreview({
   );
 }
 
+function automationRowClassName(
+  automation: ColumnAutomation,
+  { canvasEditing, move }: ContextType<typeof AutomationRowContext>,
+  canOpenSettings: boolean,
+) {
+  return cn(
+    ROW_CLASSNAME,
+    "stage-automation-row",
+    canvasEditing
+      ? "relative h-auto min-h-9 gap-2.5 py-1 text-muted-foreground hover:text-foreground"
+      : "text-foreground",
+    automation.health === "disabled" && "line-through opacity-60",
+    canOpenSettings && ROW_HOVER_CLASSNAME,
+    move && "cursor-grab select-none transition-colors active:cursor-grabbing",
+    canvasEditing && move && "touch-none",
+    move?.activeCardId === automation.id && "opacity-40",
+  );
+}
+
 function ColumnAutomationRow({
   automation,
   onRowAction,
@@ -309,34 +329,18 @@ function ColumnAutomationRow({
   isRunPending?: (id: string) => boolean;
   testId: string;
 }) {
-  const disabled = automation.health === "disabled";
   const board = useContext(AutomationRowContext);
   const drag = useAutomationRowDrag(automation);
   const events = board.canvasEditing && board.showThirdPartyHooks !== false ? automation.externalEvents : undefined;
   const SettingsIcon = board.canvasEditing ? Pencil : AutomationSettings;
   const actionLabel = board.canvasEditing ? COLUMN_AUTOMATIONS_COPY.editLabel : COLUMN_AUTOMATIONS_COPY.rowMenu;
-  const run = board.onRun ?? onRun;
-  const className = cn(
-    ROW_CLASSNAME,
-    "stage-automation-row",
-    board.canvasEditing
-      ? "relative h-auto min-h-9 gap-2.5 py-1 text-muted-foreground hover:text-foreground"
-      : "text-foreground",
-    disabled && "line-through opacity-60",
-    onRowAction && ROW_HOVER_CLASSNAME,
-    board.move && "cursor-grab select-none transition-colors active:cursor-grabbing",
-    board.canvasEditing && board.move && "touch-none",
-    board.move?.activeCardId === automation.id && "opacity-40",
-  );
   const details = <AutomationRowDetails automation={automation} testId={testId} />;
-  const showRun = Boolean(run && automation.canRunNow);
-  const starting = Boolean(automation.canvasId && (board.isRunPending ?? isRunPending)?.(automation.canvasId));
 
   return (
     <div
       role="listitem"
       title={`${automation.name}: ${automation.trigger} → ${automation.action}`}
-      className={className}
+      className={automationRowClassName(automation, board, Boolean(onRowAction))}
       data-testid={`${testId}-row-${automation.id}`}
       {...drag.handlers}
       onClick={onRowAction ? () => onRowAction(automation, "settings") : undefined}
@@ -363,32 +367,7 @@ function ColumnAutomationRow({
       ) : (
         details
       )}
-      {showRun ? (
-        // Disabled buttons ignore pointer events, so stop clicks on their enclosing area.
-        <span data-automation-action className="flex shrink-0" onClick={(event) => event.stopPropagation()}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            type="button"
-            aria-label={`Run ${automation.name}`}
-            title="Run now"
-            disabled={starting}
-            aria-busy={starting}
-            data-testid={`${testId}-run-${automation.id}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              run?.(automation);
-            }}
-            className="size-4 shrink-0 p-0 text-muted-foreground hover:text-foreground"
-          >
-            {starting ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            ) : (
-              <AutomationPlay className="size-3.5" aria-hidden />
-            )}
-          </Button>
-        </span>
-      ) : null}
+      <ColumnAutomationRunButton automation={automation} testId={testId} onRun={onRun} isRunPending={isRunPending} />
       {onRowAction ? (
         <Button
           variant="ghost"

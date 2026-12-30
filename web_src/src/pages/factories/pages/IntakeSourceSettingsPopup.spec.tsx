@@ -10,7 +10,6 @@ import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as CanvasDataModule from "@/hooks/useCanvasData";
-import { prepareData } from "@/pages/app/workflowPageHelpers";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
 
@@ -25,7 +24,7 @@ import { JIRA_COMPLETION_COLUMN_COPY } from "./jiraCompletionColumnCopy";
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
-import type { IntakeAutomationGraph } from "./useIntakeAutomationCanvas";
+import { githubIntakeGraph } from "../__fixtures__/githubIntakeGraph";
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
 
@@ -86,51 +85,6 @@ useInfiniteCanvasRuns.mockReturnValue({
 
 const githubAutomationGraph = githubIntakeGraph();
 
-/** Same pipeline the canvas editor uses, so the popup renders editor nodes. */
-function githubIntakeGraph(): IntakeAutomationGraph {
-  const { nodes, edges } = prepareData({
-    workflow: {
-      metadata: { id: "app-github-issues-intake", name: "GitHub issues", factoryId: "factory-1" },
-      spec: {
-        nodes: [
-          { id: "trigger", name: "On Issue", type: "TYPE_TRIGGER", component: "github.onIssue" },
-          {
-            id: "filter",
-            name: "Matches filters?",
-            type: "TYPE_ACTION",
-            component: "if",
-            configuration: { expression: "true" },
-          },
-          { id: "create", name: "Create Task", type: "TYPE_ACTION", component: "createWorkOrder" },
-        ],
-        edges: [
-          { channel: "default", sourceId: "trigger", targetId: "filter" },
-          { channel: "true", sourceId: "filter", targetId: "create" },
-        ],
-      },
-    },
-    triggers: [{ name: "github.onIssue", label: "On Issue" }],
-    components: [
-      { name: "if", label: "If" },
-      { name: "createWorkOrder", label: "Create Task" },
-    ],
-    nodeEventsMap: {},
-    nodeExecutionsMap: {},
-    nodeQueueItemsMap: {},
-    workflowId: "app-github-issues-intake",
-    queryClient: new QueryClient(),
-    user: null,
-    canvasMode: "live",
-  });
-
-  return {
-    nodes,
-    edges,
-    factoryId: "factory-1",
-    specNodes: [{ id: "trigger", name: "On Issue", type: "TYPE_TRIGGER", component: "github.onIssue" }],
-  };
-}
-
 function renderPopup(
   props: {
     onSave?: (next: typeof DEFAULT_GITHUB_INTAKE_SETTINGS) => void;
@@ -147,6 +101,7 @@ function renderPopup(
     organizationId?: string;
     integrationId?: string;
     resourceId?: string;
+    deletePending?: boolean;
     deleteError?: string;
     onDelete?: () => void | Promise<void>;
   } = {},
@@ -177,6 +132,7 @@ function renderPopup(
               labelOptionsLoading={props.labelOptionsLoading}
               automationGraph={githubAutomationGraph}
               onSave={props.onSave ?? vi.fn()}
+              deletePending={props.deletePending}
               deleteError={props.deleteError}
               onDelete={props.onDelete}
               canvasId={props.canvasId}
@@ -348,12 +304,60 @@ describe("IntakeSourceSettingsPopup", () => {
     renderPopup({
       canEdit: false,
       initialTab: "agent",
+      onDelete: vi.fn(),
       agent: { draft: PLANNING_REVIEW_DRAFT, organizationId: "org-1", onSave: vi.fn() },
     });
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["General", "Runs"]);
     expect(screen.queryByTestId("planning-review-editor")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute("data-state", "active");
     expect(screen.getByRole("checkbox", { name: "Include reopened issues" })).toBeDisabled();
+    expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+    expect(screen.getByText("Close", { selector: "button" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["agent", true, true, false, true],
+    ["runs", true, true, false, true],
+    ["runs", false, true, false, false],
+    ["runs", true, false, false, false],
+    ["agent", true, false, false, false],
+    ["runs", true, true, true, true],
+  ] as const)(
+    "controls history deletion on %s with canEdit=%s, deletion support=%s, and pending=%s",
+    (initialTab, canEdit, hasDelete, deletePending, visible) => {
+      renderPopup({
+        initialTab,
+        canEdit,
+        deletePending,
+        onDelete: hasDelete ? vi.fn() : undefined,
+        agent: { draft: PLANNING_REVIEW_DRAFT, organizationId: "org-1", onSave: vi.fn() },
+      });
+
+      expect(screen.getByTestId(`intake-settings-tab-${initialTab}`)).toHaveAttribute("data-state", "active");
+      expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+      if (!visible) {
+        expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+        return;
+      }
+      expect(screen.getByTestId("intake-source-settings-delete")).toHaveProperty("disabled", deletePending);
+    },
+  );
+
+  it("requires confirmation before deleting intake from Runs", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    renderPopup({ initialTab: "runs", onDelete });
+
+    await user.click(screen.getByTestId("intake-source-settings-delete"));
+    await user.click(screen.getByTestId("intake-delete-cancel"));
+    expect(screen.queryByTestId("intake-delete-dialog")).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("intake-source-settings-delete"));
+    await user.click(screen.getByTestId("intake-delete-confirm"));
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
   it("saves the edited configuration", async () => {
@@ -414,7 +418,8 @@ describe("IntakeSourceSettingsPopup", () => {
     const user = userEvent.setup();
     renderPopup({ sourceId, onDelete });
 
-    expect(screen.getByTestId("intake-source-settings-delete")).toHaveTextContent(INTAKE_SETTINGS_COPY.delete);
+    expect(screen.getAllByTestId("intake-source-settings-delete")).toHaveLength(1);
+    expect(screen.getByTestId("intake-source-settings-save")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("intake-source-settings-delete"));
     expect(screen.getByTestId("intake-delete-dialog")).toBeInTheDocument();
@@ -428,10 +433,11 @@ describe("IntakeSourceSettingsPopup", () => {
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a delete error in the confirmation dialog", async () => {
+  it.each(["general", "runs"] as const)("shows a delete error in the confirmation dialog on %s", async (initialTab) => {
     const user = userEvent.setup();
     renderPopup({
       sourceId: "sentry-exceptions",
+      initialTab,
       onDelete: vi.fn().mockRejectedValue(new Error("delete failed")),
       deleteError: INTAKE_SETTINGS_COPY.deleteError,
     });

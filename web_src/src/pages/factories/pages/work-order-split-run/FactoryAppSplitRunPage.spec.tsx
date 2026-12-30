@@ -115,6 +115,17 @@ describe("FactoryAppSplitRunPage", () => {
     expect(screen.queryByTestId("factory-app-split-run-page")).not.toBeInTheDocument();
   }, 10000);
 
+  it("renders a selected task when its requested line is unavailable", async () => {
+    render(
+      <FactoriesHarness
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/automations/app-refund-implementer/split-run?lineId=line-missing&orderNumber=103&canvas=implementation`}
+        factoriesFixture={lineMetricsFactoriesFixture}
+      />,
+    );
+
+    expect(await screen.findByTestId("split-run-resize-handle", {}, { timeout: 8000 })).toBeInTheDocument();
+  }, 10000);
+
   it("points Edit at the configure canvas", async () => {
     const line = REFUND_FACTORY_LINES[0];
     const appId = REFUND_IMPLEMENTER_APP.id ?? "app-refund-implementer";
