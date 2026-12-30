@@ -148,8 +148,13 @@ class SettingsServer {
   }
 
   private file(request: Request) {
-    const staged = new URL(request.url).searchParams.get("stage") === "true" && this.stagedYaml;
-    return new Response(staged || materializeCanvasSpec(this.stored));
+    const stage = new URL(request.url).searchParams.get("stage") === "true";
+    const liveYaml = materializeCanvasSpec(this.stored);
+    if (!stage) return new Response(liveYaml);
+
+    return new Response(this.stagedYaml || liveYaml, {
+      headers: { "X-Canvas-Draft-Revision": "draft-revision" },
+    });
   }
 
   private reviewers(request: Request) {

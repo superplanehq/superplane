@@ -15,6 +15,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -480,6 +482,10 @@ func (w *NodeExecutor) executeActionNode(
 		return fmt.Errorf("failed to start execution: %w", err)
 	}
 
+	if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
+		return failNodeExecution(tx, contexts.NewExecutionStateContext(tx, execution, onNewEvents), execution.RunID, err)
+	}
+
 	ref := node.Ref.Data()
 	componentName := ""
 	if ref.Component != nil {
@@ -621,6 +627,11 @@ func (w *NodeExecutor) executeActionNode(
 		executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
 	}
 	if executeErr == nil {
+		if err := configuration.RejectKeepMarkers(execution.NodeID, ctx.Configuration); err != nil {
+			return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, err)
+		}
+	}
+	if executeErr == nil {
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
 		if componentName == models.CursorRunnerComponent || (slices.Contains([]string{"runnerClaudeCode", "runnerCodex"}, componentName) && credentials["source"] == "subscription") {
 			// Roll back the lease and its task together if setup fails before
@@ -638,6 +649,9 @@ func (w *NodeExecutor) executeActionNode(
 		}
 		logger = withFactoryOrder(logger, tx, execution.RunID)
 		logger = withRejectedHostedCredit(logger, workflow.OrganizationID, err)
+		if canvasconfig.HasSensitiveFields(action.Configuration()) {
+			err = errors.New(canvasconfig.SafeDiagnostic(err.Error(), action.Configuration(), true))
+		}
 		logger.Errorf("failed to execute action: %v", err)
 		return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, err)
 	}

@@ -51,6 +51,7 @@ func Test__ListNodeExecutions(t *testing.T) {
 			[]pb.CanvasNodeExecution_Result{},
 			0,
 			nil,
+			r.Registry,
 		)
 
 		//
@@ -105,6 +106,7 @@ func Test__ListNodeExecutions(t *testing.T) {
 			[]pb.CanvasNodeExecution_Result{},
 			0,
 			nil,
+			r.Registry,
 		)
 
 		//
@@ -160,7 +162,7 @@ func SerializeThosandNodeExecutions(b *testing.B) {
 	executions, err := models.ListNodeExecutions(database.Conn(), canvas.ID, "node-1", []string{}, []string{}, 1000, nil)
 	require.NoError(b, err)
 
-	resources, err := LoadNodeExecutionResources(database.Conn(), executions)
+	resources, err := LoadNodeExecutionResources(database.Conn(), executions, r.Registry)
 	require.NoError(b, err)
 
 	b.ResetTimer()

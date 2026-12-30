@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -49,6 +50,9 @@ func (c *IntegrationSubscriptionContext) Configuration() any {
 }
 
 func (c *IntegrationSubscriptionContext) SendMessage(message any) error {
+	if err := configuration.RejectKeepMarkers(c.node.NodeID, c.node.Configuration.Data()); err != nil {
+		return err
+	}
 	switch c.subscription.NodeType {
 	case models.NodeTypeComponent:
 		return c.sendMessageToAction(message)
@@ -209,6 +213,9 @@ func (c *IntegrationSubscriptionContext) findExecutionByKV(key string, value str
 			return nil, nil
 		}
 
+		return nil, err
+	}
+	if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
 		return nil, err
 	}
 

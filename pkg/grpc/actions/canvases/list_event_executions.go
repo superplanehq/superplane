@@ -8,10 +8,11 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"gorm.io/gorm"
 )
 
-func ListEventExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas, eventID string) (*pb.ListEventExecutionsResponse, error) {
+func ListEventExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas, eventID string, reg *registry.Registry) (*pb.ListEventExecutionsResponse, error) {
 	eventUUID, err := uuid.Parse(eventID)
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid event id")
@@ -28,7 +29,7 @@ func ListEventExecutions(ctx context.Context, db *gorm.DB, canvas *models.Canvas
 		return nil, err
 	}
 
-	resources, err := LoadNodeExecutionResources(db, executions)
+	resources, err := LoadNodeExecutionResources(db, executions, reg)
 	if err != nil {
 		return nil, err
 	}

@@ -54,7 +54,7 @@ func SerializeNodeExecutionRef(execution models.CanvasNodeExecution, childRuns [
 		State:          NodeExecutionStateToProto(execution.State),
 		Result:         NodeExecutionResultToProto(execution.Result),
 		ResultReason:   NodeExecutionResultReasonToProto(execution.ResultReason),
-		ResultMessage:  execution.ResultMessage,
+		ResultMessage:  safeExecutionMessage(execution, false),
 		ExistingTaskId: execution.ExistingTaskID(),
 		CreatedAt:      timestamppb.New(*execution.CreatedAt),
 		UpdatedAt:      timestamppb.New(*execution.UpdatedAt),
