@@ -213,6 +213,24 @@ function prepare(work, checkout, route, guidelines) {
   return { agent, model, env, afterReview };
 }
 
+export class ReviewFormatError extends Error {}
+
+function parseReport(text) {
+  const report = text.trim();
+  const fence = report.indexOf("```");
+  // Prose can mention "schema_version". An earlier report must not be skipped.
+  const fenced = fence >= 0 && report.endsWith("```") && !/[{,]\s*"schema_version"\s*:/.test(report.slice(0, fence));
+  // Ignore empty braces in prose, but keep the entire JSON value and any trailing text.
+  const start = report.search(/\{\s*"|\[\s*\{/);
+  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.slice(start < 0 ? 0 : start);
+  try {
+    return JSON.parse(json);
+  } catch {
+    // JSON parser errors can include repository content.
+    throw new ReviewFormatError("RoboRev returned invalid review JSON.");
+  }
+}
+
 function decode(stdout, route, work) {
   let output,
     partial = "";
@@ -262,11 +280,9 @@ function decode(stdout, route, work) {
     account({ usage, total_cost_usd });
   }
   if (!output) throw new Error("RoboRev did not return a structured review.");
-  const decoded =
-    typeof output === "string" ? JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) : output;
+  const decoded = typeof output === "string" ? parseReport(output) : output;
   if (
-    decoded.schema_version !== 4 ||
-    typeof decoded.summary !== "string" ||
+    decoded?.schema_version !== 4 ||
     !["pass", "fail"].includes(decoded.verdict) ||
     !Array.isArray(decoded.findings)
   ) {
@@ -274,6 +290,8 @@ function decode(stdout, route, work) {
   }
   if (decoded.verdict === "fail" && !decoded.findings.length)
     throw new Error("RoboRev returned an incomplete review.");
+  if (typeof decoded.summary !== "string")
+    throw new ReviewFormatError("RoboRev returned an incomplete review without a summary.");
   return decoded;
 }
 
