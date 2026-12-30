@@ -3,6 +3,7 @@ package dockerhub
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -64,9 +65,38 @@ func Test__OnImagePush__Setup(t *testing.T) {
 
 func Test__OnImagePush__HandleWebhook(t *testing.T) {
 	trigger := &OnImagePush{}
+	const secret = "test-delivery-credential"
+	webhook := &contexts.NodeWebhookContext{Secret: secret}
+	query := url.Values{"token": {secret}}
+
+	for _, tc := range []struct {
+		name       string
+		query      url.Values
+		webhook    *contexts.NodeWebhookContext
+		wantStatus int
+	}{
+		{"missing credential", nil, webhook, http.StatusUnauthorized},
+		{"empty credential", url.Values{"token": {""}}, webhook, http.StatusUnauthorized},
+		{"invalid credential", url.Values{"token": {"wrong"}}, webhook, http.StatusUnauthorized},
+		{"duplicate credential", url.Values{"token": {secret, secret}}, webhook, http.StatusUnauthorized},
+		{"empty stored secret", query, &contexts.NodeWebhookContext{}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := &contexts.EventContext{}
+			code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+				Body: []byte(`invalid`), Query: tc.query, Webhook: tc.webhook,
+				Events: events, Metadata: &contexts.MetadataContext{},
+			})
+			require.Error(t, err)
+			assert.Equal(t, tc.wantStatus, code)
+			assert.Zero(t, events.Count())
+		})
+	}
 
 	t.Run("invalid JSON -> 400", func(t *testing.T) {
 		code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+			Query:         query,
+			Webhook:       webhook,
 			Body:          []byte(`invalid`),
 			Events:        &contexts.EventContext{},
 			Configuration: map[string]any{"repository": "superplane/demo"},
@@ -89,6 +119,8 @@ func Test__OnImagePush__HandleWebhook(t *testing.T) {
 		body := []byte(`{"repository":{"name":"other", "namespace":"superplane"},"push_data":{"tag":"latest"}}`)
 		events := &contexts.EventContext{}
 		code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+			Query:         query,
+			Webhook:       webhook,
 			Body:          body,
 			Events:        events,
 			Configuration: map[string]any{"repository": "superplane/demo"},
@@ -112,9 +144,11 @@ func Test__OnImagePush__HandleWebhook(t *testing.T) {
 		body := []byte(`{"repository":{"name":"demo", "namespace":"superplane"},"push_data":{"tag":"latest"}}`)
 		events := &contexts.EventContext{}
 		code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
-			Body:   body,
-			Logger: log.NewEntry(log.New()),
-			Events: events,
+			Query:   query,
+			Webhook: webhook,
+			Body:    body,
+			Logger:  log.NewEntry(log.New()),
+			Events:  events,
 			Metadata: &contexts.MetadataContext{
 				Metadata: OnImagePushMetadata{
 					Repository: &RepositoryMetadata{
@@ -143,9 +177,11 @@ func Test__OnImagePush__HandleWebhook(t *testing.T) {
 		body := []byte(`{"repository":{"name":"demo", "namespace":"superplane"},"push_data":{"tag":"v1.2.3"}}`)
 		events := &contexts.EventContext{}
 		code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
-			Body:   body,
-			Events: events,
-			Logger: log.NewEntry(log.New()),
+			Query:   query,
+			Webhook: webhook,
+			Body:    body,
+			Events:  events,
+			Logger:  log.NewEntry(log.New()),
 			Metadata: &contexts.MetadataContext{
 				Metadata: OnImagePushMetadata{
 					Repository: &RepositoryMetadata{
