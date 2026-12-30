@@ -27,9 +27,11 @@ const hostIsolationStagingDir = "/var/tmp"
 
 // TaskIsolation is configured only on managed EC2 runners, before registration.
 type TaskIsolation struct {
-	policy *egress.Policy
-	binary string
-	images []string
+	policy       *egress.Policy
+	binary       string
+	images       []string
+	memoryParent string
+	memoryLimit  uint64
 }
 
 func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, error) {
@@ -59,6 +61,10 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 			return nil, fmt.Errorf("EC2 task isolation requires executable %s", path)
 		}
 	}
+	isolation.memoryParent, isolation.memoryLimit, err = taskMemoryBudget()
+	if err != nil {
+		return nil, fmt.Errorf("configure EC2 task memory: %w", err)
+	}
 	return isolation, nil
 }
 
@@ -84,6 +90,9 @@ func (i *TaskIsolation) Prepare() error {
 	defer cleanup()
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("verify EC2 host task isolation: %w: %s", err, output)
+	}
+	if err := sandbox.memoryResult("preflight"); err != nil {
+		return fmt.Errorf("verify EC2 task memory: %w", err)
 	}
 	if len(i.images) == 0 {
 		return nil
@@ -191,6 +200,7 @@ type hostIsolationKey struct{}
 
 type hostSandbox struct {
 	isolation   *TaskIsolation
+	memory      *os.File
 	work        string
 	temp        string
 	credentials string
@@ -214,7 +224,15 @@ func (i *TaskIsolation) hostSandbox() (*hostSandbox, func(), error) {
 			return nil, nil, err
 		}
 	}
-	return sandbox, cleanup, nil
+	sandbox.memory, err = i.newTaskMemory()
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("create EC2 task cgroup: %w", err)
+	}
+	return sandbox, func() {
+		removeTaskMemory(sandbox.memory)
+		cleanup()
+	}, nil
 }
 
 func isolatedHost(ctx context.Context) *hostSandbox {
@@ -312,6 +330,7 @@ func hostCommand(ctx context.Context, cmd *exec.Cmd, assets ...string) (func(), 
 		"--", "/usr/bin/setpriv", "--reuid", "65534", "--regid", "65534", "--clear-groups",
 		"--no-new-privs", "--bounding-set=-all", "--", "/superplane-task-runtime", "task-runtime", cmd.Path)
 	cmd.Args = append(args, cmd.Args[1:]...)
+	attachTaskMemory(cmd, sandbox.memory)
 	cmd.Path = "/usr/bin/bwrap"
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
