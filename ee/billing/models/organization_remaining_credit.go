@@ -50,9 +50,7 @@ func loadHostedCreditSpend(tx *gorm.DB, ids []uuid.UUID, withTrialHistory bool) 
 	}
 	now := time.Now()
 	pairs := expiredGrantSpendPairs(grants, now)
-	if withTrialHistory {
-		pairs = append(pairs, trialGrantCreationPairs(grants, pairs)...)
-	}
+	pairs = append(pairs, grantCreationPairs(grants, pairs, withTrialHistory)...)
 	atExpiry, err := billedMicrosAtSpendPairs(tx, pairs)
 	if err != nil {
 		return nil, err
@@ -162,16 +160,15 @@ func expiredGrantSpendPairs(grants []OrganizationLLMCreditGrant, now time.Time) 
 	return pairs
 }
 
-// trialGrantCreationPairs returns the creation time of each grant of an
-// organization that has trial credit, except times that are already in known.
-// Lifetime trial spend splits usage at these times. Usage at the creation time
+// Credit history splits usage at each grant creation time for sponsorships
+// and for reports that include lifetime trial spend. Usage at the creation time
 // itself belongs to the new grant, so the billed amount covers usage strictly
 // before it: the query time is one microsecond (the database precision) earlier.
-func trialGrantCreationPairs(grants []OrganizationLLMCreditGrant, known []hostedCreditExpiry) []hostedCreditExpiry {
-	hasTrial := map[uuid.UUID]bool{}
+func grantCreationPairs(grants []OrganizationLLMCreditGrant, known []hostedCreditExpiry, withTrialHistory bool) []hostedCreditExpiry {
+	needsHistory := map[uuid.UUID]bool{}
 	for _, grant := range grants {
-		if grantCreditBucket(grant.Kind) == creditBucketWelcome {
-			hasTrial[grant.OrganizationID] = true
+		if grant.isSponsorship() || withTrialHistory && grantCreditBucket(grant.Kind) == creditBucketWelcome {
+			needsHistory[grant.OrganizationID] = true
 		}
 	}
 	seen := map[expirySpendKey]struct{}{}
@@ -180,7 +177,7 @@ func trialGrantCreationPairs(grants []OrganizationLLMCreditGrant, known []hosted
 	}
 	pairs := make([]hostedCreditExpiry, 0)
 	for _, grant := range grants {
-		if !hasTrial[grant.OrganizationID] {
+		if !needsHistory[grant.OrganizationID] {
 			continue
 		}
 		at := grant.CreatedAt.UTC()

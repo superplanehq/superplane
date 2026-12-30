@@ -285,6 +285,15 @@ func (s *OrganizationService) CreateBusinessCheckout(
 	return s.billing.CreateBusinessCheckout(ctx, orgID, req, accountID, s.baseURL)
 }
 
+func (s *OrganizationService) PreviewSponsorship(ctx context.Context, req *pb.PreviewSponsorshipRequest) (*pb.PreviewSponsorshipResponse, error) {
+	return s.billing.PreviewSponsorship(ctx, s.authorizationService, req)
+}
+
+func (s *OrganizationService) RedeemSponsorship(ctx context.Context, req *pb.RedeemSponsorshipRequest) (*pb.RedeemSponsorshipResponse, error) {
+	orgID, _ := ctx.Value(authorization.DomainIdContextKey).(string)
+	return s.billing.RedeemSponsorship(ctx, s.authorizationService, orgID, req)
+}
+
 func (s *OrganizationService) SelectBillingPlan(ctx context.Context, req *pb.SelectBillingPlanRequest) (*pb.CreateBusinessCheckoutResponse, error) {
 	orgID := ctx.Value(authorization.DomainIdContextKey).(string)
 	accountID, _ := accountIDFromContext(ctx)
