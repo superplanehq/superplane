@@ -49,8 +49,14 @@ test("a managed review prompt can only call granted review tools", async () => {
     transport.replies[0].result.tools.map((tool) => tool.name),
     ["start_review_collection", "get_review_status"],
   );
+  const [collect, status] = transport.replies[0].result.tools;
+  assert.deepEqual(collect.inputSchema.required, ["instructions"]);
+  assert.equal(status.inputSchema.required, undefined);
   await handle({ id: 2, method: "tools/call", params: { name: "suggest_task_owner" } }, transport);
   assert.equal(transport.replies[1].error.code, -32601);
+  await handle({ id: 3, method: "tools/call", params: { name: collect.name } }, transport);
+  assert.equal(transport.replies[2].result.isError, true);
+  assert.match(transport.replies[2].result.content[0].text, /instructions/);
 });
 
 test("task label inputs follow current read and write grants across discovery refreshes", async () => {

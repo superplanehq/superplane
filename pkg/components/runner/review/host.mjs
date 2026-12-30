@@ -82,6 +82,10 @@ export async function serve(dir, client, env = process.env) {
       return;
     }
     if (response.destroyed || !server.listening) return response.end();
+    if (jobEnv.REVIEW_RUN_ID && !instructions.trim()) {
+      response.writeHead(400).end();
+      return;
+    }
     const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));
     // A job saves its result before its process exits. Release it immediately
     // so the next stage can start as soon as it sees the completed status.

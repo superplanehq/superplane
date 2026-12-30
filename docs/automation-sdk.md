@@ -396,7 +396,9 @@ shows the input defaults and triggers.
 
 Open **Review pull request** and select a Prompt step. Edit the rules
 above the tool instructions. Each step sends its rules as plain text
-in the optional `instructions` argument (up to 8192 characters).
+in the `instructions` argument (up to 8192 characters). This argument
+is required when the reviewer publishes a review check. Other review
+automations can omit it to use their configured defaults.
 
 1. **Collect findings** calls `start_review_collection` to identify possible defects.
 2. **Verify findings** calls `start_review_verification` to check each defect

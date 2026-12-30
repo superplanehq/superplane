@@ -95,6 +95,7 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
   try {
     await assert.rejects(call("collect", {}), /Enable code review/);
     hostClient.request = client.request;
+    await assert.rejects(call("collect", {}), /instructions/);
     const prior = { stage: "collect", operation_id: "bash", state: "completed" };
     fs.writeFileSync(path.join(dir, "review-status.json"), JSON.stringify(prior));
     for (const stage of ["collect", "verify"]) {

@@ -80,6 +80,8 @@ function start(stage, dir, instructions) {
         });
         response.on("error", fail);
         response.on("end", () => {
+          if (response.statusCode === 400)
+            return reject(new SuperPlaneError("invalid_input", "Pass this Prompt step's review instructions."));
           if (response.statusCode === 403)
             return reject(new SuperPlaneError("forbidden", "Enable code review for this automation."));
           if (response.statusCode === 409)
@@ -112,7 +114,7 @@ async function inspect(dir, wait) {
   return status(dir);
 }
 
-function tool(stage, description) {
+function tool(stage, description, requireInstructions = false) {
   const properties =
     stage === "status"
       ? { wait: { type: "boolean", description: "Wait up to 30 seconds for completion." } }
@@ -127,7 +129,12 @@ function tool(stage, description) {
     definition: {
       name: grants[stage],
       description,
-      inputSchema: { type: "object", properties, additionalProperties: false },
+      inputSchema: {
+        type: "object",
+        properties,
+        ...(requireInstructions ? { required: ["instructions"] } : {}),
+        additionalProperties: false,
+      },
     },
     async handler(input, client) {
       if (Object.keys(input).some((key) => !Object.hasOwn(properties, key))) {
@@ -140,7 +147,7 @@ function tool(stage, description) {
       }
       const { instructions } = input;
       if (
-        instructions !== undefined &&
+        (requireInstructions || instructions !== undefined) &&
         (typeof instructions !== "string" ||
           !instructions.trim() ||
           instructions.length > 8192 ||
@@ -153,13 +160,26 @@ function tool(stage, description) {
   };
 }
 
+function reviewTools(requireInstructions) {
+  return [
+    tool(
+      "collect",
+      "Start collecting defects on this pull request. Poll get_review_status until completed.",
+      requireInstructions,
+    ),
+    tool(
+      "verify",
+      "Verify the collected defects and prior fixes. Poll get_review_status until completed.",
+      requireInstructions,
+    ),
+    tool("status", "Get the current task's review operation ID, stage, state, and counts."),
+  ];
+}
+
 module.exports = {
   authorize,
   grants,
   run,
-  tools: [
-    tool("collect", "Start collecting defects on this pull request. Poll get_review_status until completed."),
-    tool("verify", "Verify the collected defects and prior fixes. Poll get_review_status until completed."),
-    tool("status", "Get the current task's review operation ID, stage, state, and counts."),
-  ],
+  tools: reviewTools(false),
+  managedTools: reviewTools(true),
 };
