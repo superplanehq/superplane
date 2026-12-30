@@ -1,4 +1,4 @@
-import type { FactoriesWorkOrder, FactoriesWorkOrderCheck } from "@/api-client";
+import type { FactoriesFactory, FactoriesWorkOrder, FactoriesWorkOrderCheck } from "@/api-client";
 import {
   useFactoryAutomations,
   useFactoryWorkOrders,
@@ -104,7 +104,7 @@ export function useFactoryAppSplitRunPage() {
     columnAppCheckRuns,
   } = useSplitRunWorkOrderExtras(organizationId, factoryId, order, liveWorkOrder.data);
   const { resolveUser } = useOrgUserLookup(organizationId);
-  const lineStages = factory?.lines?.find((line) => line.id === query.lineId)?.stages;
+  const lineStages = findLineStages(factory?.lines, query.lineId);
   const fixture = useMemo(
     () =>
       fixtureForSplitRunPage(order, orderChecks, query.lineId, {
@@ -203,6 +203,10 @@ export function useFactoryAppSplitRunPage() {
     files: liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined,
     columnAppRunQueries: columnAppCheckRuns.queries,
   };
+}
+
+function findLineStages(lines: FactoriesFactory["lines"], lineId: string | null) {
+  return lines?.find((line) => line.id === lineId)?.stages;
 }
 
 function firstWorkOrderChecks(

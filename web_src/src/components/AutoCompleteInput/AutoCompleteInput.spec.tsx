@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "bun:test";
 import { AutoCompleteInput } from "./AutoCompleteInput";
 import { calculateDropdownPosition } from "./dropdownPosition";
@@ -70,6 +70,73 @@ describe("AutoCompleteInput preview toggle", () => {
     );
 
     expect(screen.getByRole("button", { name: "Preview title" })).toBeInTheDocument();
+  });
+});
+
+describe("AutoCompleteInput highlighted rendering", () => {
+  const renderHighlightedInput = (value: string, expressionMode: "raw" | "wrapped" = "raw") => {
+    const { container } = render(
+      <AutoCompleteInput
+        aria-label="Expression"
+        exampleObj={{ name: "DCO", items: ["DCO", "review"] }}
+        value={value}
+        expressionMode={expressionMode}
+        showValuePreview
+      />,
+    );
+    // The backdrop is hidden from assistive technology because the textarea owns the accessible value.
+    const backdrop = container.querySelector<HTMLElement>('[data-slot="control"] [aria-hidden="true"]');
+    if (!backdrop) throw new Error("Highlighted backdrop not found");
+    return backdrop;
+  };
+
+  it("keeps empty raw input blank in syntax and preview modes", () => {
+    const backdrop = renderHighlightedInput("");
+
+    expect(backdrop.textContent).toBe("\u200B");
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(backdrop.textContent).toBe("\u200B");
+    expect(screen.queryByText(/error \(/i)).not.toBeInTheDocument();
+  });
+
+  it("preserves raw syntax text, whitespace, and token colors in both themes", () => {
+    const value = '  $.name + "!" + 2\n';
+    const backdrop = renderHighlightedInput(value);
+
+    expect(backdrop.textContent).toBe(value);
+    expect(within(backdrop).getByText("$")).toHaveClass("text-violet-600", "dark:text-violet-400");
+    expect(within(backdrop).getByText('"!"')).toHaveClass("text-amber-600", "dark:text-amber-400");
+  });
+
+  it("shows the formatted raw preview result with success colors in both themes", () => {
+    const backdrop = renderHighlightedInput("  $.items  ");
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(backdrop.textContent).toBe(" [DCO, review] ");
+    const result = within(backdrop).getByText("[DCO, review]");
+    expect(result).toHaveClass("text-emerald-700", "dark:text-emerald-300");
+    expect(result.parentElement).toHaveClass("bg-emerald-100", "dark:bg-emerald-900/50");
+  });
+
+  it("shows raw preview error details with error colors in both themes", () => {
+    const backdrop = renderHighlightedInput("1 +");
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(backdrop.textContent).toBe(" error (Unexpected token: EOF ()) ");
+    const error = within(backdrop).getByText(/error \(/);
+    expect(error).toHaveClass("text-red-600", "dark:text-red-400");
+    expect(error.parentElement).toHaveClass("bg-red-100", "dark:bg-red-900/50");
+  });
+
+  it("preserves surrounding text and wrapped delimiters in syntax and preview modes", () => {
+    const value = "Before {{ $.name }} between {{ 1 + 2 }} after";
+    const backdrop = renderHighlightedInput(value, "wrapped");
+
+    expect(backdrop.textContent).toBe(value);
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(backdrop.textContent).toBe("Before {{ DCO }} between {{ 3 }} after");
   });
 });
 

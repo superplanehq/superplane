@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, forwardRef, useImperativeHandle, us
 import { createPortal } from "react-dom";
 import { twMerge } from "tailwind-merge";
 import type { Suggestion } from "./core";
-import { getSuggestions } from "./core";
+import { extractTailExpressionWithParens, getSuggestions } from "./core";
 import { Eye, EyeOff } from "lucide-react";
 import { evaluateExpr, formatExprResult } from "@/lib/exprEvaluator";
 import { calculateDropdownPosition } from "./dropdownPosition";
@@ -40,30 +40,6 @@ const suggestionSortPriority = {
   previous: 3,
   memory: 4,
 } as const;
-
-const STOP_CHARS = new Set([
-  "(",
-  ")",
-  ",",
-  ";",
-  ":",
-  "?",
-  "+",
-  "-",
-  "*",
-  "/",
-  "%",
-  "|",
-  "&",
-  "!",
-  "=",
-  "<",
-  ">",
-  "\n",
-  "\r",
-  "\t",
-  " ",
-]);
 
 type IndexableValue = Record<string, unknown> | null | undefined;
 
@@ -453,28 +429,33 @@ export const AutoCompleteInput = forwardRef<HTMLTextAreaElement, AutoCompleteInp
       [exampleObj],
     );
 
+    const renderRawExpression = (text: string) => {
+      if (!text) {
+        return [<span key={0}>{"\u200B"}</span>];
+      }
+      if (!previewMode) {
+        return tokenizeExpression(text);
+      }
+
+      const result = evaluateExpression(text);
+      if (result.error) {
+        return [
+          <span key={0} className="bg-red-100 dark:bg-red-900/50 rounded-sm">
+            <span className="text-red-600 dark:text-red-400 font-medium">{` error (${result.error}) `}</span>
+          </span>,
+        ];
+      }
+      return [
+        <span key={0} className="bg-emerald-100 dark:bg-emerald-900/50 rounded-sm">
+          <span className="text-emerald-700 dark:text-emerald-300 font-medium">{` ${result.value} `}</span>
+        </span>,
+      ];
+    };
+
     // Render content with highlighted expressions
     const renderHighlightedContent = (text: string) => {
       if (isRawExpression) {
-        if (!text) {
-          return [<span key={0}>{"\u200B"}</span>];
-        }
-        if (previewMode) {
-          const result = evaluateExpression(text);
-          if (result.error) {
-            return [
-              <span key={0} className="bg-red-100 dark:bg-red-900/50 rounded-sm">
-                <span className="text-red-600 dark:text-red-400 font-medium">{` error (${result.error}) `}</span>
-              </span>,
-            ];
-          }
-          return [
-            <span key={0} className="bg-emerald-100 dark:bg-emerald-900/50 rounded-sm">
-              <span className="text-emerald-700 dark:text-emerald-300 font-medium">{` ${result.value} `}</span>
-            </span>,
-          ];
-        }
-        return tokenizeExpression(text);
+        return renderRawExpression(text);
       }
 
       const parts: React.ReactNode[] = [];
@@ -709,60 +690,6 @@ export const AutoCompleteInput = forwardRef<HTMLTextAreaElement, AutoCompleteInp
       }
 
       return { start: left.length, end: left.length };
-    };
-
-    const extractTailExpressionWithParens = (expr: string) => {
-      const s = expr.trim();
-      let i = s.length - 1;
-      let bracketDepth = 0;
-      let parenDepth = 0;
-      let inSingle = false;
-      let inDouble = false;
-
-      const isEscaped = (idx: number): boolean => {
-        let bs = 0;
-        for (let j = idx - 1; j >= 0 && s[j] === "\\"; j--) bs++;
-        return bs % 2 === 1;
-      };
-
-      const isStopChar = (ch: string): boolean => STOP_CHARS.has(ch);
-
-      for (; i >= 0; i--) {
-        const ch = s[i];
-
-        if (!inDouble && ch === "'" && !isEscaped(i)) inSingle = !inSingle;
-        else if (!inSingle && ch === '"' && !isEscaped(i)) inDouble = !inDouble;
-
-        if (inSingle || inDouble) continue;
-
-        if (ch === "]") {
-          bracketDepth++;
-          continue;
-        }
-        if (ch === "[") {
-          bracketDepth = Math.max(0, bracketDepth - 1);
-          continue;
-        }
-        if (ch === ")") {
-          parenDepth++;
-          continue;
-        }
-        if (ch === "(") {
-          if (parenDepth === 0) {
-            return s.slice(i + 1).trim();
-          }
-          parenDepth = Math.max(0, parenDepth - 1);
-          continue;
-        }
-
-        if (bracketDepth > 0 || parenDepth > 0) continue;
-
-        if (isStopChar(ch)) {
-          return s.slice(i + 1).trim();
-        }
-      }
-
-      return s;
     };
 
     const normalizeSpecialFunctionExpr = (expr: string): string | null => {
