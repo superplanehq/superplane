@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -16,7 +15,7 @@ import (
 func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, req *pb.DescribeFactoryMetricVelocityRequest) (*pb.DescribeFactoryMetricVelocityResponse, error) {
 	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactoryMetricVelocityData, error) {
 		trendFrom := s.from.AddDate(0, 0, 1-mergeTrendDays)
-		data, err := s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, trendFrom, s.labelsEnabled)
+		data, err := s.factory.LoadMetricVelocity(tx, s.previousFrom(), s.until, trendFrom)
 		if err != nil {
 			return nil, err
 		}
@@ -36,17 +35,12 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 	}
 	report := buildFactoryMetricVelocityReport(window.data, window.from, window.until, window.now, req)
 	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
-	if !window.labelsEnabled {
-		report.Labels = nil
-		report.Current.Labels = nil
-		report.Current.OverlappingLabels = false
-	}
 	return report, nil
 }
 
 func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.DescribeFactoryHealthRequest) (*pb.DescribeFactoryHealthResponse, error) {
 	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactoryHealthData, error) {
-		return s.factory.LoadHealth(tx, s.previousFrom(), s.until, s.labelsEnabled)
+		return s.factory.LoadHealth(tx, s.previousFrom(), s.until)
 	})
 	if err != nil {
 		return nil, err
@@ -58,18 +52,13 @@ func DescribeFactoryHealth(ctx context.Context, organizationID string, req *pb.D
 
 func DescribeFactorySpend(ctx context.Context, organizationID string, req *pb.DescribeFactorySpendRequest) (*pb.DescribeFactorySpendResponse, error) {
 	window, err := loadFactoryMetrics(ctx, organizationID, req, func(s *factoryMetricsScope, tx *gorm.DB) (*models.FactorySpendData, error) {
-		return s.factory.LoadSpend(tx, s.previousFrom(), s.until, s.labelsEnabled)
+		return s.factory.LoadSpend(tx, s.previousFrom(), s.until)
 	})
 	if err != nil {
 		return nil, err
 	}
 	report := buildFactorySpendReport(window.data, window.from, window.until, req)
 	report.Current.RunHistoryIncomplete, report.Previous.RunHistoryIncomplete = window.incompleteRunHistory()
-	if !window.labelsEnabled {
-		report.Labels = nil
-		report.Current.Labels = nil
-		report.Previous.Labels = nil
-	}
 	return report, nil
 }
 
@@ -86,7 +75,6 @@ type factoryMetricsScope struct {
 	factory         *models.Factory
 	from, until     time.Time
 	now             time.Time
-	labelsEnabled   bool
 	runHistorySince time.Time
 }
 
@@ -115,18 +103,11 @@ func resolveFactoryMetrics(ctx context.Context, organizationID string, req facto
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	if !org.HasExperimentalFeature(features.FeatureFactoryMetrics) {
-		return nil, grpcerrors.PermissionDenied(nil, "Workspace metrics are disabled.")
-	}
-	labelsEnabled := org.HasExperimentalFeature(features.FeatureFactoryTaskLabels)
-	if !labelsEnabled && len(req.GetLabels()) > 0 {
-		return nil, factoryErrorToStatus(models.ErrTaskLabelsDisabled, message)
-	}
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, message)
 	}
-	scope := &factoryMetricsScope{factory: factory, from: from, until: until, now: now, labelsEnabled: labelsEnabled}
+	scope := &factoryMetricsScope{factory: factory, from: from, until: until, now: now}
 	if days := org.UsageRetentionWindowDays; days != nil && *days > 0 {
 		scope.runHistorySince = now.AddDate(0, 0, -int(*days))
 	}

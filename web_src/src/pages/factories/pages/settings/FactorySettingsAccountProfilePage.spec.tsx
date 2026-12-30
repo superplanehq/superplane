@@ -68,10 +68,10 @@ describe("FactorySettingsAccountProfilePage associated accounts", () => {
       "Link accounts from other services. Each account has its own use. This does not change how you log in.",
     );
     expect(screen.getByTestId("account-redesign-associated-github")).toHaveTextContent(
-      "Velocity uses your GitHub account to credit your pull requests.",
+      "SuperPlane uses your GitHub account to identify your pull requests.",
     );
     expect(screen.getByTestId("account-redesign-associated-bitbucket")).toHaveTextContent(
-      "Velocity uses your Bitbucket account to credit your pull requests.",
+      "SuperPlane uses your Bitbucket account to identify your pull requests.",
     );
     expect(screen.getByRole("button", { name: "Link GitHub" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Link Bitbucket" })).toBeInTheDocument();

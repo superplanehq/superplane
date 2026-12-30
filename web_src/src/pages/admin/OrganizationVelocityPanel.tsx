@@ -203,7 +203,6 @@ function VelocityCards({ report, periodDays }: { report: VelocityReport; periodD
         caption={summaryCaption(periodLabel, periodDays, Boolean(report.previous))}
         periodDays={periodDays}
         comparison={comparisonFrom(report)}
-        showMedianCycleTime={false}
       />
       <DeliveryCard
         points={report.points}

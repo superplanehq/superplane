@@ -1,18 +1,10 @@
 import { usePermissions } from "@/contexts/usePermissions";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_METRICS } from "@/lib/experimentalFeatures";
 import { cn } from "@/lib/utils";
-import { ChartColumn, Gauge, LayoutGrid, MoreHorizontal } from "lucide-react";
+import { ChartColumn, LayoutGrid, MoreHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 
-import {
-  factoryHomePath,
-  factoryMetricsPath,
-  factorySettingsPath,
-  factoryMorePath,
-  factoryVelocityPath,
-} from "../lib/factoryPagePaths";
+import { factoryHomePath, factoryMetricsPath, factorySettingsPath, factoryMorePath } from "../lib/factoryPagePaths";
 import { isBoardPath } from "../layout/factoriesRail";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { MOBILE_BOTTOM_BAR_COPY } from "./mobileCopy";
@@ -27,13 +19,11 @@ function isActivePath(pathname: string, target: string): boolean {
 /** Phone navigation keeps account and workspace controls in More. */
 export function MobileBottomBar() {
   const { organizationId, routeSegment } = useFactoriesLayout();
-  const { has } = useExperimentalFeature(organizationId);
   const { hasPermission, isLoading: permissionsLoading } = usePermissions();
-  const showMetrics = has(FEATURE_FACTORY_METRICS) && !permissionsLoading && hasPermission("work_orders", "read");
+  const showMetrics = !permissionsLoading && hasPermission("work_orders", "read");
   const { pathname } = useLocation();
 
   const boardHref = factoryHomePath(organizationId, routeSegment);
-  const velocityHref = factoryVelocityPath(organizationId, routeSegment);
   const metricsHref = factoryMetricsPath(organizationId, routeSegment);
   const settingsHref = factorySettingsPath(organizationId, routeSegment);
   const moreHref = factoryMorePath(organizationId, routeSegment);
@@ -47,14 +37,6 @@ export function MobileBottomBar() {
     >
       <BottomTab href={boardHref} label={MOBILE_BOTTOM_BAR_COPY.board} active={boardActive} testId="mobile-tab-board">
         <LayoutGrid className="size-5" aria-hidden />
-      </BottomTab>
-      <BottomTab
-        href={velocityHref}
-        label={MOBILE_BOTTOM_BAR_COPY.velocity}
-        active={isActivePath(pathname, velocityHref)}
-        testId="mobile-tab-velocity"
-      >
-        <Gauge className="size-5" aria-hidden />
       </BottomTab>
       {showMetrics ? (
         <BottomTab

@@ -10,10 +10,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -96,11 +94,8 @@ func catalogActionFields(ctx context.Context, action core.Action) ([]configurati
 		return action.Configuration(), nil
 	}
 	org, scoped := authentication.GetOrganizationIdFromMetadata(ctx)
-	var orgID uuid.UUID
 	if scoped {
-		var err error
-		orgID, err = uuid.Parse(org)
-		if err != nil {
+		if _, err := uuid.Parse(org); err != nil {
 			return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
 		}
 	}
@@ -110,13 +105,7 @@ func catalogActionFields(ctx context.Context, action core.Action) ([]configurati
 
 	fields := action.Configuration()
 	if scoped {
-		enabled, err := models.HasExperimentalFeature(orgID, features.FeatureFactoryTaskLabels)
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "failed to check task labels")
-		}
-		if enabled {
-			return fields, nil
-		}
+		return fields, nil
 	}
 
 	return slices.DeleteFunc(fields, func(field configuration.Field) bool { return field.Name == "labels" }), nil

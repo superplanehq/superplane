@@ -1,5 +1,4 @@
 import type { FactoriesFactoryLine } from "@/api-client";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/date";
 import { Link } from "react-router";
@@ -45,7 +44,6 @@ const TABLE_GRID_COLS =
  * work-order list.
  */
 export function WorkOrdersTableView(props: WorkOrdersTableViewProps) {
-  const showLabels = useTaskLabelsEnabled(props.organizationId);
   return (
     <div className="overflow-hidden rounded-md border border-border bg-card" data-testid="work-orders-table">
       <div
@@ -65,7 +63,7 @@ export function WorkOrdersTableView(props: WorkOrdersTableViewProps) {
       <ul className="divide-y divide-border">
         {props.entries.map((entry) => (
           <li key={entry.id}>
-            <TableRow entry={entry} showLabels={showLabels} {...props} />
+            <TableRow entry={entry} {...props} />
           </li>
         ))}
       </ul>
@@ -74,7 +72,6 @@ export function WorkOrdersTableView(props: WorkOrdersTableViewProps) {
 }
 
 function TableRow({
-  showLabels,
   entry,
   organizationId,
   factoryKey,
@@ -85,11 +82,11 @@ function TableRow({
   isAssigneesSaving,
   onDispatch,
   onAssigneesSave,
-}: WorkOrdersTableViewProps & { entry: WorkOrderListEntry; showLabels: boolean }) {
+}: WorkOrdersTableViewProps & { entry: WorkOrderListEntry }) {
   const meta = getWorkOrderDisplayStatusMeta(entry.displayStatus);
   const href = workOrderOpenPath(organizationId, factoryKey, entry.order.number);
   const timeLabel = entry.updatedAtMs > 0 ? formatTimeAgo(new Date(entry.updatedAtMs)) : "—";
-  const labels = showLabels ? taskLabelNames(entry.order.labels) : [];
+  const labels = organizationId ? taskLabelNames(entry.order.labels) : [];
   return (
     <article
       className={cn(

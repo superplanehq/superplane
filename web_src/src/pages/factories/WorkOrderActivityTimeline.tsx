@@ -8,13 +8,11 @@ import type {
 import { Link } from "@/components/Link/link";
 import { Button } from "@/components/ui/button";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 import { cn } from "@/lib/utils";
 import { useMemo, type ReactNode } from "react";
 import { Clock, FileText, Gauge, GitPullRequest, MessageSquare, Play, Tag, UserRound } from "lucide-react";
 import { buildLatestArtifactDataById } from "./lib/workOrderArtifact";
-import { visibleTaskEvents } from "./lib/taskLabels";
 import { indexPullRequestsById } from "./lib/workOrderPullRequest";
 import {
   buildWorkOrderTimelineView,
@@ -68,7 +66,7 @@ export function WorkOrderActivityTimeline({
   organizationId,
   factoryKey,
   order,
-  events: allEvents,
+  events,
   eventsError = null,
   isLoading = false,
   hasMoreEvents = false,
@@ -80,8 +78,6 @@ export function WorkOrderActivityTimeline({
   footer,
 }: WorkOrderTimelineProps) {
   const { data: users = [] } = useOrganizationUsers(organizationId);
-  const showLabels = useTaskLabelsEnabled(organizationId);
-  const events = allEvents && visibleTaskEvents(allEvents, showLabels);
   const resolveUserName = useMemo(() => buildWorkOrderUserNameLookup(users, order), [users, order]);
   const resolveUserDisplay = useMemo(() => buildWorkOrderUserDisplayLookup(users, order), [users, order]);
   const latestArtifactDataById = useMemo(() => buildLatestArtifactDataById(artifacts), [artifacts]);

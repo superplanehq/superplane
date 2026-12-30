@@ -5,21 +5,16 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { useDismissOnEscape } from "@/hooks/useDismissOnEscape";
 import { TaskLabels } from "./TaskLabels";
 
-const { listLabels, updateLabels, deleteLabel, feature } = vi.hoisted(() => ({
+const { listLabels, updateLabels, deleteLabel, permissions } = vi.hoisted(() => ({
   listLabels: vi.fn(),
   updateLabels: vi.fn(),
   deleteLabel: vi.fn(),
-  feature: { enabled: true, canEditWorkspace: true },
+  permissions: { canEditWorkspace: true },
 }));
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({
     canAct: (resource: string, action: string) =>
-      feature.canEditWorkspace && resource === "factories" && action === "update",
-  }),
-}));
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: (organizationId: string) => ({
-    has: (id: string) => feature.enabled && organizationId === "org-1" && id === "factory_task_labels",
+      permissions.canEditWorkspace && resource === "factories" && action === "update",
   }),
 }));
 vi.mock("@/api-client", () => ({
@@ -47,13 +42,11 @@ describe("task labels", () => {
     updateLabels.mockReset().mockResolvedValue({ data: { order: { id: "order-1", labelsRevision: "2" } } });
     listLabels.mockReset().mockResolvedValue({ data: { labels } });
     deleteLabel.mockReset().mockResolvedValue({ data: {} });
-    feature.enabled = true;
-    feature.canEditWorkspace = true;
+    permissions.canEditWorkspace = true;
   });
 
-  it("hides saved names and edit controls without requesting labels when disabled", () => {
-    feature.enabled = false;
-    renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate labels={labels} />);
+  it("hides labels and skips the catalog request outside an organization", () => {
+    renderLabels(<TaskLabels factoryId="factory-1" orderId="order-1" canUpdate labels={labels} />);
     expect(screen.queryByText("Security review")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(listLabels).not.toHaveBeenCalled();
@@ -124,7 +117,7 @@ describe("task labels", () => {
   });
 
   it("shows the full set without edit controls to readers", () => {
-    feature.canEditWorkspace = false;
+    permissions.canEditWorkspace = false;
     renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate={false} labels={labels} />);
     expect(screen.getByText("Security review")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
@@ -151,7 +144,7 @@ describe("task labels", () => {
   });
 
   it("lets a task editor assign a saved label without workspace deletion rights", async () => {
-    feature.canEditWorkspace = false;
+    permissions.canEditWorkspace = false;
     const user = renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate />);
     await user.click(screen.getByRole("button", { name: "Add label" }));
     const option = await screen.findByRole("option", { name: "Security review" });

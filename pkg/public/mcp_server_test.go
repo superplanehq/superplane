@@ -1382,6 +1382,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.Contains(t, review.Body.String(), "Deny access</button>")
 	assert.Contains(t, review.Body.String(), "Create tasks")
 	assert.Contains(t, review.Body.String(), "Update task assignments")
+	assert.Contains(t, review.Body.String(), "Create workspace labels")
 	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	form.Set("workspaces_for", first.OrganizationID.String())
@@ -1398,6 +1399,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.Empty(t, review.Header().Get("Location"))
 	assert.Contains(t, review.Body.String(), "Read tasks")
 	assert.NotContains(t, review.Body.String(), "Create tasks")
+	assert.NotContains(t, review.Body.String(), "Create workspace labels")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
 

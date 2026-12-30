@@ -36,7 +36,7 @@ declare module "@superplane/sdk" {
     key: string;
     title: string;
     state: TaskState;
-    /** Present when the organization enables task labels. */
+    /** Workspace labels on this task. */
     labels?: TaskLabel[];
     result?: TaskResult;
     url: string;
