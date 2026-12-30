@@ -110,17 +110,18 @@ type RedirectPrompt struct {
 }
 
 type SetupStepContext struct {
-	Step            StepInfo
-	IntegrationID   uuid.UUID
-	OrganizationID  string
-	BaseURL         string
-	WebhooksBaseURL string
-	Logger          *log.Entry
-	HTTP            HTTPContext
-	Secrets         IntegrationSecretStorage
-	Properties      IntegrationPropertyStorage
-	Capabilities    CapabilityContext
-	Configuration   map[string]any
+	Step             StepInfo
+	IntegrationID    uuid.UUID
+	BrowserAccountID uuid.UUID
+	OrganizationID   string
+	BaseURL          string
+	WebhooksBaseURL  string
+	Logger           *log.Entry
+	HTTP             HTTPContext
+	Secrets          IntegrationSecretStorage
+	Properties       IntegrationPropertyStorage
+	Capabilities     CapabilityContext
+	Configuration    map[string]any
 }
 
 type StepInfo struct {

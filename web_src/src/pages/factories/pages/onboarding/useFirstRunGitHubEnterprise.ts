@@ -96,7 +96,7 @@ export function useFirstRunGitHubEnterprise(args: {
       return false;
     }
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    if (currentStepName === "createApp") {
+    if (currentStepName === "createApp" || currentStepName === "installApp") {
       openRedirectPrompt(currentStep ?? null);
       return Boolean(currentStep?.redirectPrompt?.url);
     }

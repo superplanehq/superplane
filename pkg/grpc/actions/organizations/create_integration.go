@@ -213,45 +213,69 @@ func syncIntegration(
 
 	sentry.EnableHostedInstallBind(registry.Encryptor)
 
-	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
-		nil,
-		newIntegration,
-		registry.Encryptor,
-		registry,
-		nil,
-	)
+	db := database.DB(ctx)
+	syncAndSave := func(db *gorm.DB, httpCtx core.HTTPContext) error {
+		integrationCtx := contexts.NewIntegrationContext(
+			db,
+			nil,
+			newIntegration,
+			registry.Encryptor,
+			registry,
+			nil,
+		)
 
-	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
-	network := registry.HTTPContext()
-	syncErr := integrationImpl.Sync(core.SyncContext{
-		Context:         ctx,
-		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            network.ForRequest(ctx),
-		DialTCP:         network.DialTCP,
-		Integration:     integrationCtx,
-		Configuration:   newIntegration.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     actorUserID,
-		OIDC:            oidcProvider,
-	})
-	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
-		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
-	}
-
-	err := database.Conn().Save(newIntegration).Error
-	if err != nil {
-		return nil, grpcerrors.Internal(err, "failed to save integration after sync")
-	}
-
-	if syncErr != nil {
-		newIntegration.SetErrorState(syncErr.Error())
-		err = database.Conn().Save(newIntegration).Error
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "failed to save integration after sync")
+		logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
+		network := registry.HTTPContext()
+		syncErr := integrationImpl.Sync(core.SyncContext{
+			Context:          ctx,
+			Logger:           logging.ForIntegration(*newIntegration),
+			HTTP:             httpCtx,
+			DialTCP:          network.DialTCP,
+			Integration:      integrationCtx,
+			Configuration:    newIntegration.Configuration.Data(),
+			BaseURL:          baseURL,
+			WebhooksBaseURL:  webhooksBaseURL,
+			OrganizationID:   orgID,
+			ActorUserID:      actorUserID,
+			BrowserAccountID: authentication.BrowserAccountID(ctx),
+			OIDC:             oidcProvider,
+		})
+		if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
+			return grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
 		}
+		if newIntegration.AppName != "github" {
+			if err := db.Save(newIntegration).Error; err != nil {
+				return grpcerrors.Internal(err, "failed to save integration after sync")
+			}
+			if syncErr == nil {
+				return nil
+			}
+		}
+
+		if syncErr != nil {
+			newIntegration.SetErrorState(syncErr.Error())
+		}
+		if err := db.Save(newIntegration).Error; err != nil {
+			return grpcerrors.Internal(err, "failed to save integration after sync")
+		}
+		return nil
+	}
+
+	var err error
+	if newIntegration.AppName == "github" {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			fresh, err := models.LockActiveIntegration(tx, newIntegration.OrganizationID, newIntegration.ID)
+			if err != nil {
+				return grpcerrors.Internal(err, "failed to lock integration for setup")
+			}
+			newIntegration = fresh
+			return syncAndSave(tx, registry.HTTPContextInTransaction(tx))
+		})
+	} else {
+		err = syncAndSave(db, registry.HTTPContext().ForRequest(ctx))
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
