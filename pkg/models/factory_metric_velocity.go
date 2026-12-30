@@ -62,8 +62,8 @@ type FactoryMetricVelocityPR struct {
 // LoadMetricVelocity reads activity in [from, until) and the earlier task
 // history needed to measure cycle times and identify reopened tasks.
 // Only PR merges can extend back to trendFrom for short reporting periods.
-func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
-	args := f.metricArgs(from, until, includeLabels)
+func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Time) (*FactoryMetricVelocityData, error) {
+	args := f.metricArgs(from, until)
 	args["mergeFrom"] = from.UTC()
 	if trendFrom.Before(from) {
 		args["mergeFrom"] = trendFrom.UTC()

@@ -96,11 +96,9 @@ function velocityCards(report: VelocityReport, previous?: VelocityTotals) {
 export function VelocityPanels({
   current,
   previous,
-  labelsEnabled,
 }: {
   current: FactoriesFactoryMetricVelocityPeriod;
   previous?: FactoriesFactoryMetricVelocityPeriod;
-  labelsEnabled: boolean;
 }) {
   const report = velocityPeriod(current);
   const showCards = current.hasTaskActivity || report.runsOnly;
@@ -115,8 +113,8 @@ export function VelocityPanels({
       {showCards && <MetricCards metrics={cards} days={report.days} runCount={report.runs} />}
       {report.runsOnly && <ActivityChart runs={report.days} />}
       {showDelivery && <VelocityDelivery current={current} />}
-      {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
-      <TaskFlowPanel period={current} labelsEnabled={labelsEnabled} />
+      {current.hasTaskActivity && <VelocityBreakdown report={report} />}
+      <TaskFlowPanel period={current} />
     </>
   );
 }

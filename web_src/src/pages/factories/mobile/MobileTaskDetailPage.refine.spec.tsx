@@ -131,8 +131,6 @@ vi.mock("@/lib/toast", () => ({
   showErrorToast: vi.fn(),
 }));
 
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
-
 vi.mock("@/hooks/useOrganizationData", () => ({
   useOrganizationUsers: () => ({
     data: [

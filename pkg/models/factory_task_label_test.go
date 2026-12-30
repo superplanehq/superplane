@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/gorm"
 )
@@ -15,7 +14,6 @@ import (
 func TestTaskLabelsDeleteFromWorkspace(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	_, user, f := setupFactoryWithUser(t, "delete-label")
-	require.NoError(t, EnableExperimentalFeature(f.OrganizationID, features.FeatureFactoryTaskLabels))
 	db := database.DB(t.Context())
 	other, err := CreateFactory(db, f.OrganizationID, "Other workspace", "", "")
 	require.NoError(t, err)
@@ -71,7 +69,6 @@ func TestTaskLabelsDeleteFromWorkspace(t *testing.T) {
 func TestTaskLabelsConcurrentDeleteAndAdd(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	_, user, f := setupFactoryWithUser(t, "label-race")
-	require.NoError(t, EnableExperimentalFeature(f.OrganizationID, features.FeatureFactoryTaskLabels))
 	db := database.DB(t.Context())
 	actor := TaskLabelActor{UserID: user}
 	seed, err := f.CreateWorkOrder(db, "Existing", "", &user, nil, nil)
@@ -122,7 +119,6 @@ func TestTaskLabelsConcurrentDeleteAndAdd(t *testing.T) {
 func TestTaskLabelsConcurrentEdits(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	_, user, workspace := setupFactoryWithUser(t, "task-labels")
-	require.NoError(t, EnableExperimentalFeature(workspace.OrganizationID, features.FeatureFactoryTaskLabels))
 	db := database.DB(t.Context())
 	order, err := workspace.CreateWorkOrder(db, "Classify", "", &user, nil, nil)
 	require.NoError(t, err)
@@ -169,9 +165,7 @@ func TestTaskLabelsConcurrentEdits(t *testing.T) {
 func TestTaskLabelsDoneAndWorkspaceIsolation(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	_, user, f := setupFactoryWithUser(t, "task-done")
-	require.NoError(t, EnableExperimentalFeature(f.OrganizationID, features.FeatureFactoryTaskLabels))
 	_, otherUser, other := setupFactoryWithUser(t, "another-workspace")
-	require.NoError(t, EnableExperimentalFeature(other.OrganizationID, features.FeatureFactoryTaskLabels))
 	db := database.DB(t.Context())
 	order, err := f.CreateWorkOrder(db, "Completed", "", &user, nil, nil)
 	require.NoError(t, err)
@@ -207,25 +201,23 @@ func TestTaskLabelsDoneAndWorkspaceIsolation(t *testing.T) {
 	require.Equal(t, task.Labels, otherTask.Labels)
 }
 
-func TestTaskLabelsRespectLatestTaskFieldsAndVisibility(t *testing.T) {
+func TestTaskLabelsRespectLatestTaskFieldsAndRevision(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	_, user, f := setupFactoryWithUser(t, "label-visibility")
-	require.NoError(t, EnableExperimentalFeature(f.OrganizationID, features.FeatureFactoryTaskLabels))
 	db := database.DB(t.Context())
 	order, err := f.CreateWorkOrder(db, "Initial", "", &user, nil, nil)
 	require.NoError(t, err)
-	other := *order
+	other, err := f.FindWorkOrder(db, order.ID)
+	require.NoError(t, err)
 	title := "Edited first"
 	require.NoError(t, other.UpdateContent(db, &title, nil))
 	_, err = order.UpdateLabels(db, []string{"review"}, nil, TaskLabelActor{UserID: user})
 	require.NoError(t, err)
 	require.Equal(t, title, order.Title)
 
-	require.NoError(t, DisableExperimentalFeature(f.OrganizationID, features.FeatureFactoryTaskLabels))
-	require.ErrorIs(t, f.DeleteTaskLabel(db, order.Labels[0].ID, TaskLabelActor{UserID: user}), ErrTaskLabelsDisabled)
-	order, err = f.FindWorkOrder(db, order.ID)
-	require.NoError(t, err)
-	require.NoError(t, order.LockForUpdate(db))
-	require.Nil(t, order.Labels)
-	require.Zero(t, order.LabelsRevision)
+	// The task was read before the label update. Locking it must reload
+	// the current membership and revision together.
+	require.NoError(t, other.LockForUpdate(db))
+	require.Equal(t, order.LabelsRevision, other.LabelsRevision)
+	require.Equal(t, order.Labels, other.Labels)
 }

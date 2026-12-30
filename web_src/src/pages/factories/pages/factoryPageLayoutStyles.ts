@@ -8,7 +8,7 @@ const contentColumn = "mx-auto w-full max-w-[var(--workspace-content-max-width)]
  * when you cannot use the component (very rare — most pages should not).
  *
  * The header paints no background of its own, so it keeps the color of the
- * page behind it. Pages on a gray canvas (Velocity, settings) need this.
+ * page behind it. Settings pages use a gray canvas.
  */
 export const factoryContentHeaderClassName = cn(
   "px-[var(--workspace-page-gutter)] pt-10 pb-6",
@@ -20,7 +20,7 @@ export const factoryContentHeaderClassName = cn(
 const sectionPaneGutter = "px-3";
 
 /**
- * Compact section header (Overview, Tasks, Lines, Automations, Wiki, Velocity).
+ * Compact section header (Overview, Tasks, Lines, Automations, Wiki, Metrics).
  * Title size matches the sidebar workspace name. Top inset matches the
  * workspace switcher (`pt-3`). Full pane width — not the centered column.
  */
@@ -36,23 +36,7 @@ export const factorySectionHeaderClassName = cn(
 /** Section list/body: same gutter as the header, no extra left inset. */
 export const factorySectionBodyClassName = cn("mx-0 max-w-none pt-0 pb-6 text-foreground", sectionPaneGutter);
 
-/**
- * Centered variants for report pages such as Velocity. The section title style
- * stays the same as the other workspace pages, but the header and the body
- * share one centered column so charts keep a readable width on wide screens.
- * The header uses a larger top inset than the full-width page header, because a
- * centered column has no sidebar next to it to set the vertical rhythm.
- */
-export const factoryCenteredSectionHeaderClassName = cn(factorySectionHeaderClassName, contentColumn, "pt-14");
-
-export const factoryCenteredSectionBodyClassName = cn(factorySectionBodyClassName, contentColumn);
-
-/**
- * Settings variants. Same shape as the Velocity report — one centered column
- * of white panels on a gray page — but a shorter column, because settings are
- * forms: a label above a full-width input stays readable only at a short
- * measure, while the report column is sized for charts.
- */
+/** Keep form fields narrow enough to read in a centered column. */
 const settingsColumn = "mx-auto w-full max-w-3xl";
 /** Shorter measure for list-first settings such as Agent MCP servers and skills. */
 const settingsNarrowColumn = "mx-auto w-full max-w-2xl";

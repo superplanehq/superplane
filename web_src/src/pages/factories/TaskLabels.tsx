@@ -7,7 +7,6 @@ import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui
 import { LoadingButton } from "@/components/ui/loading-button";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useDeleteTaskLabel, useTaskLabels, useUpdateTaskLabels, type TaskLabelChange } from "@/hooks/useTaskLabels";
-import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { getApiErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import {
@@ -34,13 +33,12 @@ interface TaskLabelsProps extends Partial<Workspace> {
 }
 
 export function TaskLabels({ organizationId, factoryId, orderId, labels, canUpdate }: TaskLabelsProps) {
-  const enabled = useTaskLabelsEnabled(organizationId);
   const { canAct, isLoading } = usePermissions();
   const canDelete = !isLoading && canAct("factories", "update");
-  if (!enabled) return null;
+  if (!organizationId) return null;
   const names = taskLabelNames(labels);
   const canOpenPicker = canUpdate || canDelete;
-  if (!canOpenPicker || !organizationId || !factoryId || !orderId) {
+  if (!canOpenPicker || !factoryId || !orderId) {
     return names.length ? <LabelField names={names} /> : null;
   }
   if (!canUpdate) {

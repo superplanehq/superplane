@@ -128,16 +128,13 @@ function RankCard({ group, rows, children }: { group: Group; rows: Rank[]; child
   );
 }
 
-export function SpendRanks({ rankings, labelsEnabled }: { rankings: SpendRankings; labelsEnabled: boolean }) {
-  const [selection, setSelection] = useState<"Sources" | "Labels">("Sources");
-  const group = labelsEnabled ? selection : "Sources";
+export function SpendRanks({ rankings }: { rankings: SpendRankings }) {
+  const [group, setGroup] = useState<"Sources" | "Labels">("Sources");
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-3">
       <RankCard group="Models" rows={rankings.Models} />
       <RankCard group={group} rows={rankings[group]}>
-        {labelsEnabled && (
-          <ScopePills options={breakdownOptions} value={group} onChange={setSelection} testIdPrefix="metrics-spend" />
-        )}
+        <ScopePills options={breakdownOptions} value={group} onChange={setGroup} testIdPrefix="metrics-spend" />
       </RankCard>
       <RankCard group="People" rows={rankings.People} />
     </div>

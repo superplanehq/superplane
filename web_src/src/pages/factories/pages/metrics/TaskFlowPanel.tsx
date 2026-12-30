@@ -12,7 +12,6 @@ import { JourneyFlow } from "./TaskJourneyFlow";
 
 type TaskFlowProps = {
   period: FactoriesFactoryMetricVelocityPeriod;
-  labelsEnabled: boolean;
 };
 
 function FlowHint() {
@@ -52,12 +51,11 @@ function taskCountUnit(count: number, assignments: boolean) {
   return count === 1 ? "task created" : "tasks created";
 }
 
-export function TaskFlowPanel({ period, labelsEnabled }: TaskFlowProps) {
+export function TaskFlowPanel({ period }: TaskFlowProps) {
   const [selection, setSelection] = useState<FlowView>("Total");
   const [hovered, setHovered] = useState<Entry>();
-  const available = flowViews.filter(({ id }) => id !== "Labels" || labelsEnabled);
   const hasTasks = Boolean(period.totals?.createdTasks?.total);
-  const group = hasTasks && available.some(({ id }) => id === selection) ? selection : "Total";
+  const group = hasTasks ? selection : "Total";
   const graph = useMemo(() => buildTaskFlow(period, group), [period, group]);
   if (!graph) return null;
 
@@ -81,7 +79,7 @@ export function TaskFlowPanel({ period, labelsEnabled }: TaskFlowProps) {
         </div>
         {hasTasks && (
           <div className="ml-auto max-w-full overflow-x-auto">
-            <ScopePills value={group} options={available} onChange={setSelection} testIdPrefix="sankey-group" />
+            <ScopePills value={group} options={flowViews} onChange={setSelection} testIdPrefix="sankey-group" />
           </div>
         )}
       </FrameHeader>

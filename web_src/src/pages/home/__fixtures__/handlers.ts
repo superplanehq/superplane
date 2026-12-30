@@ -1,10 +1,5 @@
 import type { OrganizationsIntegration } from "@/api-client";
-import {
-  FEATURE_CURSOR,
-  FEATURE_FACTORY_EDITOR,
-  FEATURE_FACTORY_METRICS,
-  FEATURE_FACTORY_TASK_LABELS,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_CURSOR, FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -59,8 +54,6 @@ interface Route {
 
 const STORYBOOK_EXPERIMENTAL_FEATURES = [
   { id: FEATURE_FACTORY_EDITOR, label: "Factory Editor", released: false },
-  { id: FEATURE_FACTORY_METRICS, label: "Workspace metrics", released: false },
-  { id: FEATURE_FACTORY_TASK_LABELS, label: "Task labels", released: false },
   {
     id: "factories",
     label: "Factories",

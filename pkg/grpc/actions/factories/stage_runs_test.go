@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	factorymodel "github.com/superplanehq/superplane/pkg/models/factory"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -97,7 +96,6 @@ func TestStageRuns_SharedCreatorDoesNotLinkUnrelatedDescendants(t *testing.T) {
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
 	canvas.FactoryID = &workspace.ID
 	require.NoError(t, db.Model(canvas).Update("factory_id", workspace.ID).Error)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
 	event := support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	execution := support.CreateCanvasNodeExecution(t, canvas.ID, "trigger", event.ID, event.ID)
 	firstTask, created, err := contexts.NewFactoryContext(db, canvas, execution).CreateWorkOrder(core.WorkOrderParams{

@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/gorm"
 )
 
@@ -35,12 +34,6 @@ func TestFactoryColumnEntries(t *testing.T) {
 		return events
 	}
 
-	disabled := open("Metrics disabled")
-	_, _, err = line.Dispatch(db, disabled)
-	require.NoError(t, err)
-	require.Empty(t, entries(disabled))
-
-	require.NoError(t, EnableExperimentalFeature(org.ID, features.FeatureFactoryMetrics))
 	imported := open("Direct to Verify")
 	before, err := imported.ListEvents(db, 0, nil)
 	require.NoError(t, err)

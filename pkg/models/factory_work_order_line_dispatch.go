@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -704,10 +703,6 @@ func (l *FactoryWorkOrderLineDispatch) EnterStage(tx *gorm.DB, stageKey string) 
 func (l *FactoryWorkOrderLineDispatch) recordColumnEntry(tx *gorm.DB, at time.Time, initial bool) error {
 	if l.CurrentStageKey == "" {
 		return nil
-	}
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Select("enabled_experimental_features"), l.OrganizationID, features.FeatureFactoryMetrics)
-	if err != nil || !enabled {
-		return err
 	}
 	event, err := newWorkOrderEvent(l.WorkOrderID, factory.EventTypeOrderColumnEntered, factory.WorkOrderColumnEntered{
 		DispatchID: l.ID,

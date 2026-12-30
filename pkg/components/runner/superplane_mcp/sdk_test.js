@@ -69,7 +69,7 @@ test("the SDK uses the run identity and returns the task API response", async (t
   );
 });
 
-test("disabling task labels rejects labeled operations without retrying an unfiltered request", async (t) => {
+test("a missing label endpoint does not trigger an unfiltered retry", async (t) => {
   runEnvironment(t);
   const requests = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith("/tasks") && !JSON.parse(init.body || "{}").labels) {

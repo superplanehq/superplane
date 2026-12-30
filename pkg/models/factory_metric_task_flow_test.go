@@ -89,7 +89,7 @@ func TestFactoryLoadMetricTaskFlow(t *testing.T) {
 
 	// Velocity follows a creation cohort to its current state, even when it
 	// finishes after the selected period.
-	data, err := f.LoadMetricVelocity(db, start.Add(-time.Hour), until, start, false)
+	data, err := f.LoadMetricVelocity(db, start.Add(-time.Hour), until, start)
 	require.NoError(t, err)
 	selected := map[uuid.UUID]*FactoryMetricVelocityTask{}
 	for i := range data.Tasks {

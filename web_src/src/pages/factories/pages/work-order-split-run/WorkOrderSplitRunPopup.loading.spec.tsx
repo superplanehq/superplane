@@ -35,8 +35,6 @@ const lookupState = vi.hoisted(() => ({
   claudeThinkingLevels: undefined as string[] | undefined,
 }));
 
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
-
 vi.mock("@/hooks/useFactoryData", () => {
   const actual = unmockedSrc<typeof FactoryData>("hooks/useFactoryData");
   return {
