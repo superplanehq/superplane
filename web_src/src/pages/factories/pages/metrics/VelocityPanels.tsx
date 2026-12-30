@@ -115,8 +115,8 @@ export function VelocityPanels({
       {showCards && <MetricCards metrics={cards} days={report.days} runCount={report.runs} />}
       {report.runsOnly && <ActivityChart runs={report.days} />}
       {showDelivery && <VelocityDelivery current={current} />}
-      <TaskFlowPanel period={current} labelsEnabled={labelsEnabled} />
       {current.hasTaskActivity && <VelocityBreakdown report={report} labelsEnabled={labelsEnabled} />}
+      <TaskFlowPanel period={current} labelsEnabled={labelsEnabled} />
     </>
   );
 }

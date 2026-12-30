@@ -4,14 +4,9 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Calendar } from "@/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import { dateLabel, offsetDay } from "./metricsReport";
+import { dateLabel, offsetDay, rangeLabel } from "./metricsReport";
 
 const presets = [7, 14, 30];
-
-function rangeLabel(start: string, end: string) {
-  if (start === end) return dateLabel(start, true);
-  return `${dateLabel(start, start.slice(0, 4) !== end.slice(0, 4))} – ${dateLabel(end, true)}`;
-}
 
 export function MetricsDateRange({
   asOf,

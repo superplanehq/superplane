@@ -1,4 +1,5 @@
 import type { FactoriesFactorySpendPeriod, FactoriesFactorySpendRow } from "@/api-client";
+import { rangeLabel } from "./metricsReport";
 import { groupedSpend, type SpendGroup, type SpendTotals } from "./spendBreakdown";
 import { modelShares, type SpendRankings } from "./spendRanks";
 
@@ -11,9 +12,13 @@ function taskAverage({ taskCount, taskCostMicros }: Pick<FactoriesFactorySpendPe
   return taskCount ? cents(taskCostMicros) / taskCount : null;
 }
 
+function totalMicros(period: FactoriesFactorySpendPeriod) {
+  return Number(period.modelMicros ?? 0) + Number(period.computeMicros ?? 0);
+}
+
 function spendTotals(period: FactoriesFactorySpendPeriod): SpendTotals {
   return {
-    spend: (Number(period.modelMicros ?? 0) + Number(period.computeMicros ?? 0)) / 10_000,
+    spend: totalMicros(period) / 10_000,
     model: cents(period.modelMicros),
     compute: cents(period.computeMicros),
     averageTaskCost: taskAverage(period),
@@ -46,6 +51,49 @@ function chartRows(period: FactoriesFactorySpendPeriod, group: SpendGroup) {
   return period.sources ?? [];
 }
 
+function periodLabel(period: FactoriesFactorySpendPeriod, fallback: string) {
+  const from = period.days?.[0]?.date;
+  const to = period.days?.at(-1)?.date;
+  return from && to ? rangeLabel(from, to) : fallback;
+}
+
+function hasIncompleteAttribution(period: FactoriesFactorySpendPeriod) {
+  if (!period.runHistoryIncomplete) return false;
+  // The spend report uses the nil UUID for charges it cannot link to an automation.
+  const unknownAutomationId = "00000000-0000-0000-0000-000000000000";
+  return period.automations?.some((row) => row.id === unknownAutomationId && cents(row.spendMicros) !== 0);
+}
+
+function automationChanges(current: FactoriesFactorySpendPeriod, previous: FactoriesFactorySpendPeriod) {
+  if (hasIncompleteAttribution(current) || hasIncompleteAttribution(previous)) return null;
+
+  const earlier = new Map(previous.automations?.map((row) => [row.id, row]));
+  const latest = new Map(current.automations?.map((row) => [row.id, row]));
+  const ids = new Set([...latest.keys(), ...earlier.keys()]);
+  if (!ids.size) return null;
+
+  const rows = Array.from(ids, (id) => {
+    const prior = earlier.get(id);
+    const next = latest.get(id);
+    const before = Number(prior?.spendMicros ?? 0);
+    const after = Number(next?.spendMicros ?? 0);
+    return {
+      id,
+      name: next?.name || prior?.name || "Unknown automation",
+      before: before / 10_000,
+      after: after / 10_000,
+      delta: (after - before) / 10_000,
+    };
+  });
+  rows.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.name.localeCompare(b.name));
+  return {
+    rows,
+    delta: (totalMicros(current) - totalMicros(previous)) / 10_000,
+    before: periodLabel(previous, "Previous period"),
+    after: periodLabel(current, "Selected period"),
+  };
+}
+
 export function spendPeriod(
   current: FactoriesFactorySpendPeriod,
   previous: FactoriesFactorySpendPeriod | undefined,
@@ -72,13 +120,8 @@ export function spendPeriod(
     days,
     breakdown: groupedSpend(group, totals, days, buckets),
     rankings,
-    automations: (current.automations ?? []).map((row) => ({
-      ...spendRow(row),
-      finished: row.finishedRuns ?? 0,
-      failed: row.failedRuns ?? 0,
-      recentFailures: row.recentFailures ?? [],
-    })),
+    changes: previous && automationChanges(current, previous),
   };
 }
 
-export type SpendPeriod = ReturnType<typeof spendPeriod>;
+export type SpendComparison = NonNullable<ReturnType<typeof automationChanges>>;

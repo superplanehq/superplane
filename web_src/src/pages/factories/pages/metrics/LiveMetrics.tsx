@@ -121,10 +121,8 @@ function hasTaskOrRunActivity(period: FactoriesFactoryHealthPeriod | FactoriesFa
   return Boolean(period.hasTaskActivity || period.totals?.finishedRuns);
 }
 
-function hasSpendActivity(period: FactoriesFactorySpendPeriod) {
-  return Boolean(
-    period.taskCount || period.automations?.length || Number(period.modelMicros) || Number(period.computeMicros),
-  );
+function hasSpend(period?: FactoriesFactorySpendPeriod) {
+  return Boolean(Number(period?.modelMicros) || Number(period?.computeMicros));
 }
 
 function RunHistoryNotice({ currentIncomplete }: { currentIncomplete?: boolean }) {
@@ -161,33 +159,31 @@ function MetricsPanels({
     );
   }
 
-  const automationComparisonIncomplete =
-    query.automationIds.length > 0 && (report.current.runHistoryIncomplete || report.previous?.runHistoryIncomplete);
   if (report.view === "velocity") {
-    return (
-      <VelocityPanels
-        current={report.current}
-        previous={automationComparisonIncomplete ? undefined : report.previous}
-        labelsEnabled={labelsEnabled}
-      />
-    );
+    return <VelocityPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
   }
-  return (
-    <SpendPanels
-      current={report.current}
-      previous={automationComparisonIncomplete ? undefined : report.previous}
-      labelsEnabled={labelsEnabled}
-    />
-  );
+  return <SpendPanels current={report.current} previous={report.previous} labelsEnabled={labelsEnabled} />;
 }
 
 function hasMetrics(report: MetricsReport) {
   if (!report.current) return false;
-  if (report.view === "spend") return hasSpendActivity(report.current);
+  if (report.view === "spend") {
+    // A drop to zero still has a meaningful comparison.
+    const { current, previous } = report;
+    return Boolean(current.taskCount || current.automations?.length || hasSpend(current) || hasSpend(previous));
+  }
   if (hasTaskOrRunActivity(report.current)) return true;
   return (
     report.view === "velocity" && (hasPullRequestHistory(report.current) || Boolean(report.current.taskColumns?.length))
   );
+}
+
+function reportForComparison(report: MetricsReport, automationIds: string[]): MetricsReport {
+  if (report.view === "health" || !automationIds.length) return report;
+  if (report.current?.runHistoryIncomplete || report.previous?.runHistoryIncomplete) {
+    return { ...report, previous: undefined };
+  }
+  return report;
 }
 
 function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<typeof useWorkspaceMetrics>) {
@@ -206,11 +202,12 @@ function MetricsResult({ result, labelsEnabled, query, reportRef }: ReturnType<t
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
+  const visible = reportForComparison(report, query.automationIds);
   return (
     <>
       {(currentIncomplete || showPreviousNotice) && <RunHistoryNotice currentIncomplete={currentIncomplete} />}
-      {hasMetrics(report) ? (
-        <MetricsPanels report={report} labelsEnabled={labelsEnabled} query={query} reportRef={reportRef} />
+      {hasMetrics(visible) ? (
+        <MetricsPanels report={visible} labelsEnabled={labelsEnabled} query={query} reportRef={reportRef} />
       ) : (
         <EmptyMetrics />
       )}
