@@ -3,13 +3,18 @@ import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis, useIsTooltipActi
 import type { FactoriesFactoryMetricVelocityDay, FactoriesFactoryMetricVelocityPeriod } from "@/api-client";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
+import type { FactoryVCSProvider } from "@/pages/home/factories";
 import { dateLabel, formatCount, mergeDuration, offsetDay } from "./metricsReport";
 
-export type PRSource = "created" | "imported" | "github";
+export type PRSource = "created" | "imported" | FactoryVCSProvider;
 const statuses = ["open", "merged", "closed"] as const;
-type Segment = (typeof statuses)[number] | "github";
+type Segment = (typeof statuses)[number] | FactoryVCSProvider;
 
-function GitHubIndicator() {
+function isRepositorySegment(segment: Segment) {
+  return segment === "github" || segment === "bitbucket";
+}
+
+function RepositoryIndicator() {
   return (
     <span
       aria-hidden
@@ -20,6 +25,7 @@ function GitHubIndicator() {
 
 const series = {
   github: { label: "GitHub Merged", color: "var(--color-emerald-400)" },
+  bitbucket: { label: "Bitbucket Merged", color: "var(--color-emerald-400)" },
   open: { label: "Open", color: "var(--color-indigo-400)" },
   merged: { label: "Merged", color: "var(--color-emerald-500)" },
   closed: { label: "Closed", color: "var(--color-red-400)" },
@@ -33,6 +39,7 @@ function prCount(count: number) {
 function ActivityBars({ segments }: { segments: Segment[] }) {
   const id = useId();
   const active = useIsTooltipActive();
+  const provider = segments.find(isRepositorySegment);
   const bar = {
     stackId: "prs",
     maxBarSize: 44,
@@ -43,14 +50,16 @@ function ActivityBars({ segments }: { segments: Segment[] }) {
   };
   return (
     <>
-      <defs>
-        <pattern id={id} patternUnits="userSpaceOnUse" width={5} height={5} patternTransform="rotate(45)">
-          <rect width={5} height={5} fill={series.github.color} fillOpacity={0.18} />
-          <line x1={0} x2={0} y1={0} y2={5} stroke={series.github.color} strokeWidth={2} />
-        </pattern>
-      </defs>
-      {segments.includes("github") && (
-        <Bar {...bar} dataKey="github" fill={`url(#${id})`} stroke={series.github.color} />
+      {provider && (
+        <>
+          <defs>
+            <pattern id={id} patternUnits="userSpaceOnUse" width={5} height={5} patternTransform="rotate(45)">
+              <rect width={5} height={5} fill={series[provider].color} fillOpacity={0.18} />
+              <line x1={0} x2={0} y1={0} y2={5} stroke={series[provider].color} strokeWidth={2} />
+            </pattern>
+          </defs>
+          <Bar {...bar} dataKey={provider} fill={`url(#${id})`} stroke={series[provider].color} />
+        </>
       )}
       {statuses.map(
         (status) =>
@@ -67,23 +76,28 @@ function selectedMedian(day: FactoriesFactoryMetricVelocityDay, sources: Record<
   return null;
 }
 
-function prActivity(current: FactoriesFactoryMetricVelocityPeriod, sources: Record<PRSource, boolean>) {
-  const github = sources.github && Boolean(current.repositories?.length);
+interface ActivityProps {
+  current: FactoriesFactoryMetricVelocityPeriod;
+  sources: Record<PRSource, boolean>;
+  provider: FactoryVCSProvider;
+}
+
+function prActivity({ current, sources, provider }: ActivityProps) {
+  const showRepository = sources[provider] && Boolean(current.repositories?.length);
   const tracked = sources.created || sources.imported;
   const segments: Segment[] = tracked && current.hasTaskActivity ? [...statuses] : [];
-  if (github) segments.push("github");
+  if (showRepository) segments.push(provider);
 
-  const totals = { open: 0, merged: 0, closed: 0, github: 0 };
+  const emptyCounts = { open: 0, merged: 0, closed: 0, github: 0, bitbucket: 0 };
+  const totals = { ...emptyCounts };
   const days = (current.days ?? []).map((day) => {
     // The repository sync records merge dates. Task PRs use their first tracking date.
     const point = {
       date: day.date ?? "",
-      open: 0,
-      merged: 0,
-      closed: 0,
-      github: github ? (day.otherMerges ?? 0) : 0,
+      ...emptyCounts,
       mergeTime: selectedMedian(day, sources) ?? null,
     };
+    if (showRepository) point[provider] = day.otherMerges ?? 0;
     for (const status of statuses) {
       if (sources.created) point[status] += day.workspace?.[status] ?? 0;
       if (sources.imported) point[status] += day.imported?.[status] ?? 0;
@@ -93,7 +107,7 @@ function prActivity(current: FactoriesFactoryMetricVelocityPeriod, sources: Reco
   });
   const total = segments.reduce((sum, key) => sum + totals[key], 0);
   const showLine = days.some((day) => day.mergeTime !== null);
-  return { days, totals, total, segments, showLine, hasSource: tracked || github };
+  return { days, totals, total, segments, showLine, hasSource: tracked || showRepository };
 }
 
 type Activity = ReturnType<typeof prActivity>;
@@ -107,8 +121,8 @@ function mergeTimeStep(days: Activity["days"]) {
 function SegmentLabel({ segment }: { segment: Segment }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-      {segment === "github" ? (
-        <GitHubIndicator />
+      {isRepositorySegment(segment) ? (
+        <RepositoryIndicator />
       ) : (
         <span aria-hidden className="size-2.5 rounded-xs" style={{ backgroundColor: series[segment].color }} />
       )}
@@ -174,14 +188,8 @@ function ActivityTooltip({ day, segments }: { day: Activity["days"][number]; seg
   );
 }
 
-export function VelocityActivityChart({
-  current,
-  sources,
-}: {
-  current: FactoriesFactoryMetricVelocityPeriod;
-  sources: Record<PRSource, boolean>;
-}) {
-  const activity = prActivity(current, sources);
+export function VelocityActivityChart(props: ActivityProps) {
+  const activity = prActivity(props);
   const { days, segments, showLine } = activity;
   const step = mergeTimeStep(days);
   if (!activity.total && !showLine) {

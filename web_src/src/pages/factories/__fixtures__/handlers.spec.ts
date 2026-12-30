@@ -423,13 +423,6 @@ describe("matchFactoryPageFixture", () => {
     expect(byOrder["wo-board-done-rejected"]).toMatchObject({ number: "112", state: "STATE_CLOSED" });
   });
 
-  it("returns a 7-day velocity series when periodDays is 7", async () => {
-    const response = await fetchFactoryPageFixture(`/api/v1/factories/${PRIMARY_FACTORY_ID}/velocity?periodDays=7`);
-    const body = (await response.json()) as { points?: unknown[] };
-
-    expect(body.points).toHaveLength(7);
-  });
-
   it("returns no planning session when the fixture does not seed one", async () => {
     const response = await fetchFactoryPageFixture(
       `/api/v1/factories/${PRIMARY_FACTORY_ID}/work-orders/${DRAFT_WORK_ORDER.id}/planning-session`,

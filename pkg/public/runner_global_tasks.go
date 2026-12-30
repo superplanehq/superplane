@@ -578,8 +578,6 @@ func publishRunnerTaskUpdate(factoryModel *models.Factory, order *models.Factory
 
 func writeRunnerTaskError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, models.ErrTaskLabelsDisabled):
-		http.Error(w, "Not found", http.StatusNotFound)
 	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, models.ErrFactoryWorkOrderNotFound):
 		http.Error(w, "Task not found", http.StatusNotFound)
 	case errors.Is(err, errRunnerTaskClosed), errors.Is(err, errRunnerArchiveTaskActive):

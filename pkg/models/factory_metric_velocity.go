@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,8 +63,8 @@ type FactoryMetricVelocityPR struct {
 // LoadMetricVelocity reads activity in [from, until) and the earlier task
 // history needed to measure cycle times and identify reopened tasks.
 // Only PR merges can extend back to trendFrom for short reporting periods.
-func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Time, includeLabels bool) (*FactoryMetricVelocityData, error) {
-	args := f.metricArgs(from, until, includeLabels)
+func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Time) (*FactoryMetricVelocityData, error) {
+	args := f.metricArgs(from, until)
 	args["mergeFrom"] = from.UTC()
 	if trendFrom.Before(from) {
 		args["mergeFrom"] = trendFrom.UTC()
@@ -106,7 +107,8 @@ func (f *Factory) LoadMetricVelocity(tx *gorm.DB, from, until, trendFrom time.Ti
 // sync must not make a new workspace look like it has zero repository activity.
 func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until, now time.Time) (FactoryMetricRepositoryMerges, error) {
 	var result FactoryMetricRepositoryMerges
-	repos, err := f.metricGitHubRepositories(tx)
+	provider := f.OnboardingConfigValue().EffectiveVCSProvider()
+	repos, err := f.metricRepositories(tx, provider, now)
 	if err != nil || len(repos) == 0 {
 		return result, err
 	}
@@ -151,7 +153,7 @@ func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until, now time.Time
 		Merges int32
 	}
 	err = tx.Raw(metricRepositoryMergesSQL, map[string]any{
-		"organization": f.OrganizationID, "workspace": f.ID, "provider": ProviderGitHub,
+		"organization": f.OrganizationID, "workspace": f.ID, "provider": provider,
 		"repositories": pq.Array(result.Repositories), "start": from, "end": until,
 	}).Scan(&counts).Error
 	if err != nil {
@@ -164,10 +166,10 @@ func (f *Factory) MetricRepositoryMerges(tx *gorm.DB, from, until, now time.Time
 	return result, nil
 }
 
-func (f *Factory) metricGitHubRepositories(tx *gorm.DB) ([]string, error) {
+func (f *Factory) metricRepositories(tx *gorm.DB, provider string, now time.Time) ([]string, error) {
 	config := f.OnboardingConfigValue()
 	id, err := uuid.Parse(config.VCSIntegrationID)
-	if err != nil || config.EffectiveVCSProvider() != ProviderGitHub || CanonicalContextRepo(config.AppRepository) == "" {
+	if err != nil || CanonicalContextRepo(config.AppRepository) == "" {
 		return nil, nil
 	}
 	connection, err := FindIntegrationInTransaction(tx, f.OrganizationID, id)
@@ -177,7 +179,8 @@ func (f *Factory) metricGitHubRepositories(tx *gorm.DB) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if connection.AppName != ProviderGitHub || connection.State != IntegrationStateReady {
+	app, supported := VCSProviderForIntegrationApp(connection.AppName)
+	if !supported || app != provider || connection.State != IntegrationStateReady {
 		return nil, nil
 	}
 	repos, err := f.WorkspaceRepositories(tx)
@@ -187,11 +190,15 @@ func (f *Factory) metricGitHubRepositories(tx *gorm.DB) ([]string, error) {
 	for i := range repos {
 		repos[i] = CanonicalContextRepo(repos[i])
 	}
-	if connection.Metadata.Data()["hostedApp"] != true {
+	metadata := connection.Metadata.Data()
+	if provider == ProviderBitbucket && (metadata["hostedApp"] == true || metadata["authType"] == "forgeApp") {
+		return metricForgeRepositories(tx, metadata, repos, now)
+	}
+	if metadata["hostedApp"] != true {
 		return repos, nil
 	}
 
-	// Hosted connections grant the primary repository explicitly. Writable
+	// Hosted GitHub connections grant the primary repository explicitly. Writable
 	// context repositories must still belong to that installation.
 	var grant GrantedVCSProviderRepository
 	err = organizationTaskRepositories(tx, f.OrganizationID, ProviderGitHub).
@@ -211,6 +218,45 @@ func (f *Factory) metricGitHubRepositories(tx *gorm.DB) ([]string, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(repos, func(name string) bool { return slices.Contains(missing, name) }), nil
+}
+
+// A Forge installation covers repositories in one Bitbucket workspace.
+func metricForgeRepositories(tx *gorm.DB, metadata map[string]any, repos []string, now time.Time) ([]string, error) {
+	id, _ := metadata["forgeInstallationId"].(string)
+	if id == "" || metadata["authType"] != "forgeApp" {
+		return nil, nil
+	}
+	installation, err := FindBitbucketForgeInstallation(tx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if installation.Stale(now) {
+		return nil, nil
+	}
+	// Forge deliveries can identify the workspace by UUID alone.
+	slug := installation.WorkspaceSlug
+	if slug == "" {
+		workspace, _ := metadata["workspace"].(map[string]any)
+		slug, _ = workspace["slug"].(string)
+	}
+	workspaceID := strings.Trim(installation.WorkspaceUUID, "{}")
+	outsideWorkspace := func(repo string) bool {
+		owner, _, ok := strings.Cut(repo, "/")
+		if !ok || owner == "" {
+			return true
+		}
+		if strings.EqualFold(owner, slug) {
+			return false
+		}
+		return workspaceID == "" || !strings.EqualFold(strings.Trim(owner, "{}"), workspaceID)
+	}
+	if outsideWorkspace(repos[0]) {
+		return nil, nil
+	}
+	return slices.DeleteFunc(repos, outsideWorkspace), nil
 }
 
 func (f *Factory) metricVelocityTasks(tx *gorm.DB, args map[string]any) ([]FactoryMetricVelocityTask, error) {

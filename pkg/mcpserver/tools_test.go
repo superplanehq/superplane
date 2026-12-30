@@ -188,11 +188,10 @@ func TestTaskLabelTools(t *testing.T) {
 	call := func(tool string, args map[string]any) map[string]any {
 		return decodeToolJSON(t, mustCallTool(t, rt, claims, tool, args))
 	}
-	_, err = rt.CallTool(t.Context(), claims, "list_task_labels", map[string]any{})
-	require.Error(t, err)
+	claims.Scopes = []string{scopeRead}
 	_, err = rt.CallTool(t.Context(), claims, "create_task", map[string]any{"title": "Patch", "labels": []any{"Security"}})
 	require.Error(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
+	claims = toolClaims(r, f.ID)
 	created := call("create_task", map[string]any{"title": "Patch", "labels": []any{"Security"}})
 	key := created["key"]
 	require.Len(t, created["labels"], 1)

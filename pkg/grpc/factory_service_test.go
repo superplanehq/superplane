@@ -14,7 +14,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -27,7 +26,6 @@ func TestFactoryHealthRestrictsRunDetails(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	org := r.Organization.ID.String()
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryMetrics))
 	workspace, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	canvas, node := support.CreateFactoryAppWithOnRunTrigger(t, r, workspace.ID, "Check", "start")

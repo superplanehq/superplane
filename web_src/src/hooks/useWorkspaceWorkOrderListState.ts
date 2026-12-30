@@ -3,20 +3,19 @@ import { factoriesListTaskLabels } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { useWorkOrderListState, type WorkOrderListState } from "@/pages/factories/lib/useWorkOrderListState";
 import { useTaskLabels } from "./useTaskLabels";
-import { useTaskLabelsEnabled } from "./useTaskLabelsEnabled";
 
 export function useWorkspaceWorkOrderListState(organizationId: string, factoryId: string): WorkOrderListState {
-  const enabled = useTaskLabelsEnabled(organizationId);
-  const state = useWorkOrderListState(factoryId, enabled);
+  const inWorkspace = Boolean(organizationId && factoryId);
+  const state = useWorkOrderListState(factoryId, inWorkspace);
   const { taskLabelIds } = state.filters;
   const needsCatalog = state.filterMenuOpen || taskLabelIds.length > 0;
-  const taskLabels = useTaskLabels(organizationId, factoryId, enabled && needsCatalog);
+  const taskLabels = useTaskLabels(organizationId, factoryId, inWorkspace && needsCatalog);
   const { removeFilter } = state;
   const { data: catalog, isSuccess, fetchStatus } = taskLabels;
 
   // A label can move to an earlier page during pagination. Confirm absence by ID.
   useEffect(() => {
-    if (!enabled || !isSuccess || fetchStatus !== "idle" || !taskLabelIds.length) return;
+    if (!inWorkspace || !isSuccess || fetchStatus !== "idle" || !taskLabelIds.length) return;
     const available = new Set(catalog.map(({ id }) => id));
     const missingIds = taskLabelIds.filter((id) => !available.has(id));
     if (!missingIds.length) return;
@@ -37,7 +36,7 @@ export function useWorkspaceWorkOrderListState(organizationId: string, factoryId
       }
     });
     return () => controller.abort();
-  }, [enabled, isSuccess, fetchStatus, catalog, taskLabelIds, organizationId, factoryId, removeFilter]);
+  }, [inWorkspace, isSuccess, fetchStatus, catalog, taskLabelIds, organizationId, factoryId, removeFilter]);
 
-  return enabled ? { ...state, taskLabels } : state;
+  return inWorkspace ? { ...state, taskLabels } : state;
 }

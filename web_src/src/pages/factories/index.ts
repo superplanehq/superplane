@@ -42,7 +42,6 @@ export {
   OrganizationSettingsWorkspacesPage,
   organizationSettingsSectionRoutes,
   OverviewPage,
-  VelocityPage,
   WikiPage,
   WorkOrderDetailPage,
   WorkOrdersPage,

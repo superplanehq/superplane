@@ -29,7 +29,6 @@ import (
 
 func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	t.Setenv("BASE_URL", "http://files.test")
 	store, err := filesystem.New(t.TempDir())
@@ -44,7 +43,7 @@ func TestGlobalRunnerToolsOverStdio(t *testing.T) {
 	env := runner.AttachRunnerEnv(ctx, nil, 60)
 	mcp := startGlobalMCP(t, server, runnerTokenFrom(env), runner.AppendGlobalMCP(env, nil))
 
-	assert.ElementsMatch(t, globalRunnerToolsWith("list_task_labels", "update_task_labels", "open_pull_request", "list_pull_requests", "move_task"), mcp.toolNames())
+	assert.ElementsMatch(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), mcp.toolNames())
 
 	members := mcp.call("list_members", map[string]any{})["members"].([]any)
 	assert.Contains(t, fieldValues(members, "user_id"), member.ID.String())

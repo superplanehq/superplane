@@ -21,7 +21,6 @@ import (
 	factorycomp "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	ghdependabot "github.com/superplanehq/superplane/pkg/integrations/github/dependabot"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
@@ -106,10 +105,6 @@ func TestFactoryContext_CreateWorkOrder(t *testing.T) {
 	t.Run("creates labels before intake returns and rolls back invalid assignments", func(t *testing.T) {
 		workspace, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
 		require.NoError(t, err)
-		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
-		t.Cleanup(func() {
-			require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactoryTaskLabels))
-		})
 		app, execution, source := setupFactoryAppExecution(t, r, workspace.ID)
 		ctx := NewFactoryContext(database.Conn(), app, execution)
 		params := core.WorkOrderParams{Title: "Labeled intake", Labels: []string{"security", " "}}

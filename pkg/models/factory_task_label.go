@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -18,7 +17,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrTaskLabelsDisabled = errors.New("task labels are disabled")
 var ErrInvalidTaskLabel = errors.New("invalid task label")
 var ErrTaskLabelMembersChanged = errors.New("task label assignments changed during deletion")
 
@@ -81,17 +79,6 @@ func taskLabelNames(names []string) (map[string]string, error) {
 	return result, nil
 }
 
-func requireTaskLabels(tx *gorm.DB, orgID uuid.UUID) error {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureFactoryTaskLabels)
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrTaskLabelsDisabled
-	}
-	return nil
-}
-
 func loadWorkOrderPageLabels(tx *gorm.DB, orders []FactoryWorkOrder) error {
 	page := make([]*FactoryWorkOrder, len(orders))
 	for i := range orders {
@@ -100,29 +87,9 @@ func loadWorkOrderPageLabels(tx *gorm.DB, orders []FactoryWorkOrder) error {
 	return loadTaskLabels(tx, page...)
 }
 
-// All orders on a page belong to one organization. A nil slice means labels
-// are unavailable. An enabled workspace returns an empty slice for an unlabeled task.
+// A nil slice means that the task's labels have not been loaded.
+// Unlabeled tasks use an empty slice.
 func loadTaskLabels(tx *gorm.DB, orders ...*FactoryWorkOrder) error {
-	if len(orders) == 0 {
-		return nil
-	}
-	// Keep the transaction without inheriting clauses from the task query.
-	tx = tx.Session(&gorm.Session{NewDB: true})
-	err := requireTaskLabels(tx, orders[0].OrganizationID)
-	if errors.Is(err, ErrTaskLabelsDisabled) {
-		for _, o := range orders {
-			o.Labels = nil
-			o.LabelsRevision = 0
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return loadTaskLabelMemberships(tx, orders...)
-}
-
-func loadTaskLabelMemberships(tx *gorm.DB, orders ...*FactoryWorkOrder) error {
 	byID := make(map[uuid.UUID]*FactoryWorkOrder)
 	for _, o := range orders {
 		o.Labels = []FactoryTaskLabel{}
@@ -140,7 +107,8 @@ func loadTaskLabelMemberships(tx *gorm.DB, orders ...*FactoryWorkOrder) error {
 		WorkOrderID      uuid.UUID
 		LabelsRevision   int64
 	}
-	err := tx.Table("factory_work_orders AS task").
+	// Keep the transaction without inheriting clauses from the task query.
+	err := tx.Session(&gorm.Session{NewDB: true}).Table("factory_work_orders AS task").
 		Select("task.id AS work_order_id, task.labels_revision, label.*").
 		Joins("LEFT JOIN factory_work_order_labels AS link ON link.work_order_id = task.id").
 		Joins("LEFT JOIN factory_task_labels AS label ON label.id = link.label_id").
@@ -160,9 +128,6 @@ func loadTaskLabelMemberships(tx *gorm.DB, orders ...*FactoryWorkOrder) error {
 }
 
 func (f *Factory) ListTaskLabels(tx *gorm.DB, search string, limit, offset int) ([]FactoryTaskLabel, int64, error) {
-	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
-		return nil, 0, err
-	}
 	query := tx.Model(&FactoryTaskLabel{}).Where("factory_id = ?", f.ID)
 	if key := taskLabelKey(search); key != "" {
 		query = query.Where("strpos(normalized_name, ?) > 0", key)
@@ -180,9 +145,6 @@ func (f *Factory) ListTaskLabels(tx *gorm.DB, search string, limit, offset int) 
 }
 
 func (f *Factory) ListTaskLabelsByID(tx *gorm.DB, labelID uuid.UUID) ([]FactoryTaskLabel, error) {
-	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
-		return nil, err
-	}
 	var labels []FactoryTaskLabel
 	err := tx.Where("factory_id = ? AND id = ?", f.ID, labelID).Find(&labels).Error
 	return labels, err
@@ -204,9 +166,6 @@ func (f *Factory) DeleteTaskLabel(db *gorm.DB, labelID uuid.UUID, actor TaskLabe
 }
 
 func (f *Factory) deleteTaskLabel(tx *gorm.DB, labelID uuid.UUID, actor TaskLabelActor) error {
-	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
-		return err
-	}
 	// Match UpdateLabels' task-before-catalog lock order. Two deletions with
 	// overlapping tasks must also lock those tasks in the same order.
 	members := tx.Model(&factoryWorkOrderLabel{}).Select("work_order_id").
@@ -258,12 +217,8 @@ func (f *Factory) deleteTaskLabel(tx *gorm.DB, labelID uuid.UUID, actor TaskLabe
 	return tx.Where("factory_id = ?", f.ID).Delete(&label).Error
 }
 
-func (f *Factory) applyWorkOrderLabelFilter(tx, query *gorm.DB, filters ListFactoryWorkOrdersFilters) *gorm.DB {
+func applyWorkOrderLabelFilter(query *gorm.DB, filters ListFactoryWorkOrdersFilters) *gorm.DB {
 	if len(filters.LabelNames)+len(filters.LabelIDs) == 0 {
-		return query
-	}
-	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
-		query.AddError(err)
 		return query
 	}
 	matches := query.Session(&gorm.Session{NewDB: true}).Table("factory_work_order_labels AS link").
@@ -310,10 +265,7 @@ func (o *FactoryWorkOrder) UpdateLabels(db *gorm.DB, add, remove []string, actor
 		if locked.IsArchived() {
 			return ErrFactoryWorkOrderNotFound
 		}
-		if err := requireTaskLabels(tx, locked.OrganizationID); err != nil {
-			return err
-		}
-		if err := loadTaskLabelMemberships(tx, &locked); err != nil {
+		if err := loadTaskLabels(tx, &locked); err != nil {
 			return err
 		}
 		for _, label := range locked.Labels {
@@ -350,7 +302,7 @@ func (o *FactoryWorkOrder) UpdateLabels(db *gorm.DB, add, remove []string, actor
 		if err := locked.recordEvent(tx, factory.EventTypeOrderLabelsUpdated, change.payload(locked.Ref(), actor)); err != nil {
 			return err
 		}
-		return loadTaskLabelMemberships(tx, &locked)
+		return loadTaskLabels(tx, &locked)
 	})
 	if err != nil {
 		return TaskLabelChange{}, err
@@ -404,7 +356,7 @@ func (c TaskLabelChange) payload(order *factory.WorkOrderRef, actor TaskLabelAct
 	return data
 }
 
-// AddLabelsToPayload exposes only public label fields when the organization enables labels.
+// AddLabelsToPayload exposes only the ID and name of each loaded label.
 func (o *FactoryWorkOrder) AddLabelsToPayload(payload map[string]any) {
 	if o.Labels == nil {
 		return

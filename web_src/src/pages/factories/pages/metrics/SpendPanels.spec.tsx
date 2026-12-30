@@ -14,7 +14,7 @@ it("includes standalone runs in the chart but keeps task rankings and averages l
     people: [standalone],
     automations: [{ ...standalone, id: "scan", name: "Scan" }],
   };
-  const { rerender } = render(<SpendPanels current={period} labelsEnabled={false} />);
+  const { rerender } = render(<SpendPanels current={period} />);
 
   expect(screen.getByRole("article", { name: "Average per task" })).toHaveTextContent("—");
   await user.click(screen.getByRole("button", { name: "Group spend by automation" }));
@@ -23,7 +23,7 @@ it("includes standalone runs in the chart but keeps task rankings and averages l
   expect(screen.queryByRole("list", { name: "People ranked by spend" })).toBeNull();
 
   const owner = { id: "alex", name: "Alex", taskCount: 1 };
-  rerender(<SpendPanels current={{ ...period, people: [standalone, owner], taskCount: 1 }} labelsEnabled={false} />);
+  rerender(<SpendPanels current={{ ...period, people: [standalone, owner], taskCount: 1 }} />);
   expect(screen.getByRole("article", { name: "Average per task" })).toHaveTextContent("$0.00");
   const people = screen.getByRole("list", { name: "People ranked by spend" });
   expect(people).toHaveTextContent(owner.name);
@@ -72,10 +72,8 @@ it("keeps the spend chart grouped by source while viewing the complete label ran
     sources: [{ id: "sentry", name: "Sentry", spendMicros: "1542500000" }],
     automations: [{ id: "scan", name: "Scan", spendMicros: "1542500000" }],
   };
-  const { rerender } = render(<SpendPanels current={current} labelsEnabled={false} />);
-  expect(screen.queryByRole("button", { name: "Labels" })).toBeNull();
+  render(<SpendPanels current={current} />);
   expect(screen.queryByRole("region", { name: "Spend changes by automation" })).toBeNull();
-  rerender(<SpendPanels current={current} labelsEnabled />);
   await user.click(screen.getByRole("button", { name: "Group spend by automation" }));
   await user.click(await screen.findByRole("menuitemradio", { name: "Source" }));
   expect(await screen.findByRole("list", { name: "Spend by source" })).toHaveTextContent(/Sentry\s*\$1,542\.50/);
@@ -105,7 +103,7 @@ it("ranks changes by magnitude across both periods and compares renamed automati
       { id: "review", name: "Review", spendMicros: "8000000" },
     ],
   };
-  render(<SpendPanels current={current} previous={previous} labelsEnabled={false} />);
+  render(<SpendPanels current={current} previous={previous} />);
   const panel = screen.getByRole("region", { name: "Spend changes by automation" });
   expect(panel).toHaveTextContent(/Jan 1.*Jan 2, 2027/);
   expect(panel).toHaveTextContent(/Dec 30.*Dec 31, 2026/);
@@ -130,14 +128,14 @@ it("hides only the automation comparison when expired runs leave charges unattri
     automations: [{ id: "00000000-0000-0000-0000-000000000000", name: "Unknown automation", spendMicros }],
   };
   const changeSummary = () => screen.queryByRole("region", { name: "Spend changes by automation" })?.textContent;
-  const { rerender } = render(<SpendPanels current={known} previous={expired} labelsEnabled={false} />);
+  const { rerender } = render(<SpendPanels current={known} previous={expired} />);
   expect(screen.getByRole("article", { name: "Total spend" })).toHaveTextContent("No change");
   expect(changeSummary()).toBeUndefined();
 
-  rerender(<SpendPanels current={expired} previous={known} labelsEnabled={false} />);
+  rerender(<SpendPanels current={expired} previous={known} />);
   expect(changeSummary()).toBeUndefined();
 
-  rerender(<SpendPanels current={known} previous={{ ...known, runHistoryIncomplete: true }} labelsEnabled={false} />);
+  rerender(<SpendPanels current={known} previous={{ ...known, runHistoryIncomplete: true }} />);
   expect(changeSummary()).toContain("Scan");
 });
 
@@ -148,7 +146,7 @@ it("shows all automation changes on request when the comparison period has no sp
     name: `Job ${i}`,
     spendMicros: String((i + 1) * 100_000),
   }));
-  render(<SpendPanels current={{ automations, modelMicros: "4500000" }} previous={{}} labelsEnabled={false} />);
+  render(<SpendPanels current={{ automations, modelMicros: "4500000" }} previous={{}} />);
   const panel = within(screen.getByRole("region", { name: "Spend changes by automation" }));
   expect(panel.queryByText("Job 0")).toBeNull();
   await user.click(panel.getByRole("button", { name: /View all 9/ }));

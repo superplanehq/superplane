@@ -125,7 +125,7 @@ describe("PublicFactoryBoardPage", () => {
     expect(screen.getByTestId("work-orders-filter-trigger")).toBeInTheDocument();
     expect(screen.getByTestId("factories-sidebar")).toBeInTheDocument();
     expect(screen.getByTestId("factories-nav-board")).toBeInTheDocument();
-    expect(screen.queryByTestId("factories-nav-velocity")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("factories-nav-metrics")).not.toBeInTheDocument();
     expect(screen.queryByTestId("factories-sidebar-user-menu")).not.toBeInTheDocument();
     expect(screen.getByTestId("factories-workspace-switch")).toHaveAccessibleName("Instabot");
     const intake = screen.getByText("Listens to GitHub issues");

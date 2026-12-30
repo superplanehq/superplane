@@ -239,7 +239,7 @@ function usePersistedScopeAndFilters(
   return { scope, setScope, filters, setFilters };
 }
 
-export function useWorkOrderListState(factoryId: string, taskLabelsEnabled = false): WorkOrderListState {
+export function useWorkOrderListState(factoryId: string, supportsTaskLabels = false): WorkOrderListState {
   const [layout, setLayoutState] = useState<WorkOrderLayoutId>(() =>
     readPersisted(LAYOUT_STORAGE_KEY, VALID_LAYOUTS, DEFAULT_LAYOUT),
   );
@@ -264,8 +264,8 @@ export function useWorkOrderListState(factoryId: string, taskLabelsEnabled = fal
   // Keep the selection in storage while the feature is off or its status is loading.
   const filters = useMemo(
     () =>
-      taskLabelsEnabled || !savedFilters.taskLabelIds.length ? savedFilters : { ...savedFilters, taskLabelIds: [] },
-    [savedFilters, taskLabelsEnabled],
+      supportsTaskLabels || !savedFilters.taskLabelIds.length ? savedFilters : { ...savedFilters, taskLabelIds: [] },
+    [savedFilters, supportsTaskLabels],
   );
 
   useEffect(() => {
@@ -317,11 +317,11 @@ export function useWorkOrderListState(factoryId: string, taskLabelsEnabled = fal
 
   const clearFilters = useCallback(() => {
     setFilters((current) =>
-      taskLabelsEnabled
+      supportsTaskLabels
         ? EMPTY_WORK_ORDER_FILTERS
         : { ...EMPTY_WORK_ORDER_FILTERS, taskLabelIds: current.taskLabelIds },
     );
-  }, [setFilters, taskLabelsEnabled]);
+  }, [setFilters, supportsTaskLabels]);
 
   const clearSearch = useCallback(() => {
     setSearch("");

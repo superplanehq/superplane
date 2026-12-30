@@ -15,10 +15,6 @@ export function isBoardPath(pathname: string): boolean {
   return pageSegments.length === 0 || pageSegments[0] === "line";
 }
 
-export function isVelocityPath(pathname: string): boolean {
-  return pathname.includes("/velocity");
-}
-
 export function isMetricsPath(pathname: string): boolean {
   return workspacePageSegment(pathname) === "metrics";
 }
