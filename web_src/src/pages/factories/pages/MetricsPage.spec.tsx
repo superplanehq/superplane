@@ -5,7 +5,12 @@ import { MemoryRouter } from "react-router";
 import type { MeMeResponse } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
-import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY, defaultFactoriesFixture } from "../__fixtures__/factoryPageResponses";
+import {
+  PRIMARY_FACTORY_ID,
+  PRIMARY_FACTORY_KEY,
+  REFUND_FACTORY,
+  defaultFactoriesFixture,
+} from "../__fixtures__/factoryPageResponses";
 import { useMetricsParams } from "./metrics/useMetricsNavigation";
 
 describe("Workspace Metrics", () => {
@@ -51,21 +56,29 @@ describe("Workspace Metrics", () => {
     expect(screen.queryByRole("article")).toBeNull();
   });
 
-  it("shows repository merges before the first workspace task or run", async () => {
+  it("shows Bitbucket merges before the first workspace task or run", async () => {
     const user = userEvent.setup();
     const date = new Date().toISOString().slice(0, 10);
-    const current = { repositories: ["acme/app", "acme/docs"], days: [{ date, otherMerges: 3 }] };
+    const current = {
+      repositories: ["acme/app", "acme/docs"],
+      repositoryMergesIncomplete: true,
+      days: [{ date, otherMerges: 3 }],
+    };
     render(
       <FactoriesHarness
         mode="app"
         pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics`}
         factoriesFixture={{
           ...defaultFactoriesFixture,
+          factories: [{ ...REFUND_FACTORY, onboarding: { ...REFUND_FACTORY.onboarding, vcsProvider: "bitbucket" } }],
           metricVelocityByFactoryId: { [PRIMARY_FACTORY_ID]: { current } },
         }}
       />,
     );
-    expect(await screen.findByRole("region", { name: "PR activity" })).toHaveTextContent(/GitHub Merged\s*3/);
+    const activity = await screen.findByRole("region", { name: "PR activity" });
+    expect(within(activity).getByRole("checkbox", { name: "Bitbucket only" })).toBeChecked();
+    expect(activity).toHaveTextContent(/Bitbucket Merged\s*3/);
+    expect(within(activity).getByRole("status")).toHaveTextContent(/Bitbucket/);
     expect(screen.queryByRole("table", { name: "PR delivery" })).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
     await user.hover(screen.getByRole("button", { name: "2 repos" }));

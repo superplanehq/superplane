@@ -394,6 +394,67 @@ func TestFactoryMetricVelocityRepositoryAccess(t *testing.T) {
 	require.Empty(t, read().Repositories)
 }
 
+func TestFactoryMetricVelocityBitbucketMerges(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	workspace := bitbucketFactory(t, r)
+	repo := "acme/app"
+	connect := func(id string) {
+		t.Helper()
+		require.NoError(t, workspace.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+			VCSIntegrationID: &id, AppRepository: &repo,
+		}))
+	}
+	connect(createReadyOnboardingIntegration(t, org, models.ProviderBitbucket))
+
+	now := time.Now().UTC()
+	yesterday := now.Truncate(24 * time.Hour).Add(-time.Hour)
+	sync, err := models.ClaimFactoryVelocitySync(db, workspace.ID, now, repo)
+	require.NoError(t, err)
+	require.NotNil(t, sync)
+	require.NoError(t, sync.RecordSuccess(db, repo, now, now.AddDate(0, 0, -7)))
+	// The same repository name and PR number can exist on both hosts.
+	merge := models.NewFactoryVelocityRepositoryMerge(org, workspace.ID, repo, 42, models.FactoryVelocityMergeSourcePeople, yesterday)
+	merge.Provider = models.ProviderBitbucket
+	require.NoError(t, db.Create(&merge).Error)
+	github := models.NewFactoryVelocityRepositoryMerge(org, workspace.ID, repo, 42, models.FactoryVelocityMergeSourcePeople, now)
+	require.NoError(t, db.Create(&github).Error)
+
+	read := func() *pb.FactoryMetricVelocityPeriod {
+		t.Helper()
+		report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), &pb.DescribeFactoryMetricVelocityRequest{
+			FactoryId: workspace.ID.String(), From: yesterday.Format(time.DateOnly), To: now.Format(time.DateOnly),
+		})
+		require.NoError(t, err)
+		return report.Current
+	}
+	current := read()
+	require.Equal(t, []string{repo}, current.Repositories)
+	require.EqualValues(t, 1, current.Days[0].OtherMerges)
+	require.Zero(t, current.Days[1].OtherMerges)
+
+	// Forge can send only the workspace UUID. The integration stores the slug.
+	installation := uuid.NewString()
+	_, err = models.SaveBitbucketForgeDelivery(db, models.BitbucketForgeDelivery{
+		InstallationID: installation, WorkspaceUUID: uuid.NewString(),
+		SystemToken: []byte("encrypted"), TokenExpiresAt: now.Add(time.Hour), DeliveredAt: now,
+	})
+	require.NoError(t, err)
+	connection, err := models.FindOrCreateBitbucketForgeIntegration(db, org, installation, "acme")
+	require.NoError(t, err)
+	connect(connection.ID.String())
+	_, err = workspace.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true,
+		models.FactoryAgentResourceConfig{Repository: "other/docs", VCSProvider: models.ProviderBitbucket, Access: models.FactoryContextRepoAccessWrite})
+	require.NoError(t, err)
+	hosted := read()
+	require.EqualValues(t, 1, hosted.Days[0].OtherMerges)
+	require.False(t, hosted.RepositoryMergesPending, "a repository outside the installation must not trigger a sync wait")
+	_, err = models.SaveBitbucketForgeDelivery(db, models.BitbucketForgeDelivery{InstallationID: installation, Uninstall: true})
+	require.NoError(t, err)
+	require.Empty(t, read().Repositories)
+}
+
 func TestFactoryMetricVelocityRepositoryCoverage(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
