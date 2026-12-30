@@ -194,7 +194,8 @@ function agent(options, resumed) {
             for (const text of ["Using ", credential.slice(0, 8), credential.slice(8)]) {
               yield { type: "assistant", message: {content: [{type: "text", text}]} };
             }
-            throw new Error(credential);
+            yield {type: "status", status: "ERROR"};
+            return;
           }
           if (scenario === "provider-error") throw new Error(credential);
           if (scenario !== "no-usage") yield { type: "usage", usage: { inputTokens: 3, outputTokens: 7, reasoningTokens: 2 } };
@@ -218,6 +219,7 @@ function agent(options, resumed) {
           stop();
         },
         async wait() {
+          if (scenario === "stream-failed") return {status: "error", error: {message: "Stream failed for " + credential + "\\n    at omit-this-stack"}};
           if (scenario === "plan-handle") return {status: "error", error: {message: "Provider lost the stream"}};
           if (scenario === "no-usage") return { status: "finished", model: expected };
           if (scenario === "zero-usage") return { status: "finished", model: expected,
@@ -424,6 +426,9 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   assert.equal(failed.result.usage_partial, true);
   reset();
   const interrupted = await prompt("first", "stream-failed");
+  assert.equal(interrupted.result.error, "Stream failed for [REDACTED]");
+  assert.equal(interrupted.result.terminal_failure, true);
+  assert.match(interrupted.stderr, /Stream failed for \[REDACTED\]/);
   assert.equal(interrupted.stdout, "Checking the repository.\nReading files\nUsing [REDACTED]\n");
   assert.deepEqual(interrupted.result.usage, {input_tokens: 8});
   assert.equal(interrupted.result.usage_partial, true);
