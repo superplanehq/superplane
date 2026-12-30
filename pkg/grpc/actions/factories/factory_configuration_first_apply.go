@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,17 +15,54 @@ import (
 )
 
 func validateFirstApplyModelSource(tx *gorm.DB, factory *models.Factory) error {
-	if !factory.IsAwaitingFirstApply() {
+	provider := factory.SubscriptionProvider()
+	if !factory.IsAwaitingFirstApply() || provider == "" {
 		return nil
 	}
-	blocked, err := onboardingSubscriptionBlockedByHostedDefault(tx, factory, factory.SubscriptionProvider())
+	owner, _ := uuid.Parse(factory.OnboardingConfigValue().CodexDefaultOwnerID)
+	ready, err := firstApplySubscriptionReady(tx, factory, provider, owner)
 	if err != nil {
 		return err
 	}
-	if blocked {
-		return unsupportedConfigurationTarget("The saved subscription is no longer available for workspace setup. Open Models in workspace settings. Under Model source, select hosted models or an API key. Run plan again before apply.")
+	if !ready {
+		return unsupportedConfigurationTarget("The saved subscription is no longer available. Reconnect it or choose another source. Open Models in workspace settings to change the source. Run plan again before apply.")
 	}
 	return nil
+}
+
+func firstApplySubscriptionReady(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider, owner uuid.UUID) (bool, error) {
+	if owner == uuid.Nil {
+		return false, nil
+	}
+	org := factory.OrganizationID
+	if provider == models.SubscriptionProviderCursor {
+		return workspaceCursorSubscriptionReady(tx, org, owner, factory.ID)
+	}
+	member, err := models.FindActiveUserByIDInTransaction(tx, org.String(), owner.String())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || !member.IsHuman() {
+		return false, err
+	}
+	if provider == models.SubscriptionProviderCodex {
+		connection, err := models.FindCodexConnection(tx, org, owner)
+		if errors.Is(err, models.ErrCodexConnectionNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return workspaceCodexSubscriptionReady(tx, connection, factory.ID)
+	}
+	connection, err := models.FindClaudeConnection(tx, org, owner)
+	if errors.Is(err, models.ErrClaudeConnectionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return workspaceClaudeSubscriptionReady(tx, connection, factory.ID)
 }
 
 func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lines []models.FactoryLine, lineRef string) (*factoryConfigurationTarget, error) {

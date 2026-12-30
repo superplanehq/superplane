@@ -38,8 +38,8 @@ func TestInitExplainsBillingWhenRepositoryAccessIsReady(t *testing.T) {
 
 func TestInitWizardModelSourceSelection(t *testing.T) {
 	for _, test := range []struct {
-		name, sources, selected, label, host string
-		browser, picker                      bool
+		name, sources, selected, label, host, first string
+		browser, picker                             bool
 	}{
 		{name: "hidden step", sources: singleSetupSource, selected: "only"},
 		{
@@ -47,11 +47,11 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 			sources: `{"ready":[{"id":"first","displayName":"Personal subscription"}],"showConnectAgent":true}`,
 		},
 		{
-			name: "choose another ready source", selected: "second", label: "Another provider", picker: true,
+			name: "choose Grok Build over the hosted default", selected: "cursor-subscription", label: "Grok Build subscription", first: "SuperPlane-hosted models", picker: true,
 			sources: `{
-				"ready":[{"id":"first","displayName":"First provider"},{"id":"second","displayName":"Another provider"}],
+				"ready":[{"id":"cursor-subscription","displayName":"Grok Build subscription"},{"id":"hosted","displayName":"SuperPlane-hosted models"}],
 				"connectable":[{"id":"third","displayName":"Disconnected provider"}],
-				"defaultSource":"first","showConnectAgent":true
+				"defaultSource":"hosted","showConnectAgent":true
 			}`,
 		},
 		{
@@ -59,7 +59,7 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 			sources: `{"ready":[{"id":"new","displayName":"New connection"}],"showConnectAgent":true}`,
 		},
 		{
-			name: "choice required without a connect step", selected: "second", label: "Another provider", picker: true,
+			name: "choice required without a connect step", selected: "second", label: "Another provider", first: "First provider", picker: true,
 			sources: `{"ready":[{"id":"first","displayName":"First provider"},{"id":"second","displayName":"Another provider"}]}`,
 		},
 	} {
@@ -78,7 +78,7 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 				case "/api/v1/workspace-templates":
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = w.Write([]byte(`{"templates":[{"name":"Audit","handle":"@acme/audit"}]}`))
-				case "/api/v1/workspace-setups:preview":
+				case "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups":
 					var body map[string]string
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 					assert.Equal(t, test.selected, body["modelSource"])
@@ -86,7 +86,7 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 					if test.host == "bitbucket.org" {
 						identity = map[string]string{"bitbucketRepositoryId": "9813fa53-d314-4ef8-a3d0-822e84e113da"}
 					}
-					writeInitFixture(t, w, false, test.selected, identity)
+					writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups", test.selected, identity)
 				default:
 					http.NotFound(w, r)
 				}
@@ -123,10 +123,16 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 			enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 			back := tea.KeyPressMsg{Code: tea.KeyEsc}
 			if test.picker {
-				require.Contains(t, wizard.View().Content, "First provider")
+				require.Contains(t, wizard.View().Content, test.first)
 				require.Contains(t, wizard.View().Content, test.label)
 				require.NotContains(t, wizard.View().Content, "Disconnected provider")
-				run(tea.KeyPressMsg{Code: tea.KeyDown})
+				arrow := tea.KeyPressMsg{Code: tea.KeyDown}
+				if test.selected == "cursor-subscription" {
+					picker := &wizard.pickers[chooseModelSource]
+					require.Equal(t, "hosted", picker.highlight)
+					arrow = tea.KeyPressMsg{Code: tea.KeyUp}
+				}
+				run(arrow)
 				run(enter)
 				run(back)
 				require.Contains(t, wizard.View().Content, test.label)
@@ -145,6 +151,11 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 				return
 			}
 			require.Contains(t, review, test.label)
+			if test.selected == "cursor-subscription" {
+				run(enter)
+				require.True(t, wizard.confirmed)
+				require.NoError(t, finishWorkspaceSetup(ctx, &wizard.request, wizard.preview))
+			}
 		})
 	}
 }

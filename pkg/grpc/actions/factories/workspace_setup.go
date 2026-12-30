@@ -107,6 +107,7 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 				return err
 			}
 		}
+		// Recheck the selected source under lock, even when planning used the default.
 		sources, err := caller.modelSourcesFor(ctx, locked, deps, workspaceModelOptions{draft: draft, requested: plan.ModelSource, checked: &plan.source})
 		if err != nil {
 			return err
