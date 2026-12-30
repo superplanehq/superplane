@@ -441,9 +441,9 @@ try {
   assert.deepEqual(slowPasses, ["40m", "360s", "120s"], "Verification and retry share the remaining time.");
   slowPasses.length = 0;
   elapsedMinutes = [39, 6];
-  summary = ["C1|KEEP|No problem", "C1|DROP"];
+  summary = [undefined, "C1|DROP"];
   await assert.rejects(review(), /ran out of review time/);
-  assert.deepEqual(slowPasses, ["40m", "360s"], "An expired budget cannot launch an unlimited retry.");
+  assert.deepEqual(slowPasses, ["40m", "360s"], "A missing summary cannot extend the review deadline.");
 } finally {
   Date.now = now;
 }
