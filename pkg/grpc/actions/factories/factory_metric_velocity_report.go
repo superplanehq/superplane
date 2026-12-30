@@ -11,6 +11,8 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
+const mergeTrendDays = 7
+
 func buildFactoryMetricVelocityReport(data *models.FactoryMetricVelocityData, from, until, now time.Time, req *pb.DescribeFactoryMetricVelocityRequest) *pb.DescribeFactoryMetricVelocityResponse {
 	choices := newMetricChoices(data.Automations)
 	for _, run := range data.Runs {
@@ -99,6 +101,10 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 		if details {
 			day.Workspace, day.Imported = &p.workspace.days[i], &p.imported.days[i]
 			day.CreatedMerges, day.ImportedMerges = p.workspace.merges[i], p.imported.merges[i]
+			created, imported := p.workspace.rollingMinutes[i], p.imported.rollingMinutes[i]
+			day.CreatedMedianMergeMinutes = mergeMedian(created)
+			day.ImportedMedianMergeMinutes = mergeMedian(imported)
+			day.CombinedMedianMergeMinutes = mergeMedian(slices.Concat(created, imported))
 			day.OtherMerges = scope.data.RepositoryMerges.ByDay[date]
 		}
 		report.Days = append(report.Days, day)
@@ -189,6 +195,18 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 }
 
 func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
+	group := p.workspace
+	if pr.Imported {
+		group = p.imported
+	}
+	// Earlier merges can affect the line without counting as activity in this period.
+	if group != nil && pr.MergedAt != nil && pr.MergedAt.Before(p.end) && !pr.MergedAt.Before(pr.CreatedAt) {
+		index := p.dayIndex(pr.MergedAt.UTC().Truncate(24 * time.Hour))
+		minutes := pr.MergedAt.Sub(pr.CreatedAt).Minutes()
+		for i := max(0, index); i < min(index+mergeTrendDays, len(p.daily)); i++ {
+			group.rollingMinutes[i] = append(group.rollingMinutes[i], minutes)
+		}
+	}
 	linked := p.contains(pr.CreatedAt)
 	merged := pr.MergedAt != nil && p.contains(*pr.MergedAt)
 	closed := (pr.MergedAt == nil || !pr.MergedAt.Before(p.end)) && slices.ContainsFunc(pr.Closures, p.contains)
@@ -196,10 +214,6 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 		return
 	}
 	p.report.HasTaskActivity = true
-	group := p.workspace
-	if pr.Imported {
-		group = p.imported
-	}
 	if group == nil {
 		return
 	}
@@ -216,18 +230,27 @@ func (p *velocityPeriod) addPullRequest(pr *models.FactoryMetricVelocityPR) {
 }
 
 type velocityPRGroup struct {
-	totals  pb.FactoryMetricVelocityPRs
-	days    []pb.FactoryMetricVelocityPRStatus
-	merges  []int32
-	minutes []float64
+	totals         pb.FactoryMetricVelocityPRs
+	days           []pb.FactoryMetricVelocityPRStatus
+	merges         []int32
+	minutes        []float64
+	rollingMinutes [][]float64
 }
 
 func newVelocityPRGroup(days int) *velocityPRGroup {
 	return &velocityPRGroup{
-		totals: pb.FactoryMetricVelocityPRs{Status: &pb.FactoryMetricVelocityPRStatus{}},
-		days:   make([]pb.FactoryMetricVelocityPRStatus, days),
-		merges: make([]int32, days),
+		totals:         pb.FactoryMetricVelocityPRs{Status: &pb.FactoryMetricVelocityPRStatus{}},
+		days:           make([]pb.FactoryMetricVelocityPRStatus, days),
+		merges:         make([]int32, days),
+		rollingMinutes: make([][]float64, days),
 	}
+}
+
+func mergeMedian(minutes []float64) *float64 {
+	if len(minutes) == 0 {
+		return nil
+	}
+	return new(medianFloats(minutes))
 }
 
 // A PR contributes to exactly one status on the day it entered the workspace.

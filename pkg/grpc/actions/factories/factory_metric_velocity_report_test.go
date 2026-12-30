@@ -167,6 +167,7 @@ func TestFactoryMetricVelocityPRStatus(t *testing.T) {
 	assert.EqualValues(t, 2, current.Days[1].CreatedMerges)
 	assert.EqualValues(t, 1, current.Days[0].ImportedMerges)
 	assert.Zero(t, current.Days[1].ImportedMerges)
+	assert.Equal(t, new(60.0), current.Days[1].ImportedMedianMergeMinutes) // Skip PRs imported after merge.
 	assert.EqualValues(t, 2, current.Workspace.TimedMerges)
 	assert.Equal(t, 750.0, current.Workspace.MedianMergeMinutes)
 	assert.EqualValues(t, 1, current.Imported.GetStatus().GetClosed())
@@ -216,6 +217,8 @@ func TestFactoryMetricVelocityFilters(t *testing.T) {
 	assert.EqualValues(t, 1, current.Workspace.Merged)
 	assert.Zero(t, current.Workspace.Linked)
 	assert.EqualValues(t, 1, current.Days[0].CreatedMerges)
+	assert.Equal(t, new(60.0), current.Days[0].CombinedMedianMergeMinutes)
+	assert.Nil(t, current.Days[0].ImportedMedianMergeMinutes)
 	assert.Zero(t, current.Workspace.ClosedUnmerged)
 	assert.EqualValues(t, 2, current.Imported.Linked)
 	assert.EqualValues(t, 1, current.Imported.ClosedUnmerged)
