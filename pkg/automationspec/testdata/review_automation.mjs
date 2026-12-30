@@ -409,7 +409,7 @@ findings = [];
 await assert.rejects(review(), /incomplete/);
 route.harness = "openrouter";
 mode = "preamble";
-findings = [{ ...issues[2], start_line: 20 }];
+findings = [{ ...issues[2], start_line: 20, problem: "The ``` block hides the removed route." }];
 summary = "C1|KEEP|Removed route|The caller still uses the route.";
 assert.equal((await review()).unplaced, 1);
 invalidStages = ["collect", "decide"];

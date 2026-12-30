@@ -218,9 +218,10 @@ export class ReviewFormatError extends Error {}
 function parseReport(text) {
   // OpenCode can mention code with braces before a fenced report.
   // Never skip an earlier report or discard text after the JSON.
-  const blocks = text.trim().split("```", 4);
-  const fenced = blocks.length === 3 && !blocks[2] && !blocks[0].includes('"schema_version"');
-  const json = fenced ? blocks[1].replace(/^json\b/i, "") : text.replace(/^[^{}[\]]+/, "");
+  const report = text.trim();
+  const fence = report.indexOf("```");
+  const fenced = fence >= 0 && report.endsWith("```") && !report.slice(0, fence).includes('"schema_version"');
+  const json = fenced ? report.slice(fence + 3, -3).replace(/^json\b/i, "") : report.replace(/^[^{}[\]]+/, "");
   try {
     return JSON.parse(json);
   } catch {
