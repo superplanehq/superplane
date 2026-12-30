@@ -92,7 +92,7 @@ it("offers eligible plans and shows the secret link only after creation", async 
   expect(screen.getAllByRole("option")).toHaveLength(1);
   await user.keyboard("{Enter}");
   await user.click(form.getByRole("button", { name: "Create link" }));
-  const link = `${window.location.origin}/sponsorships/redeem#secret-key`;
+  const link = `${window.location.origin}/invitations/sponsorship/redeem#secret-key`;
   expect(await screen.findByText(link)).toBeVisible();
   expect(writes).toEqual([{ path: endpoint, body: { project: "Graphs", planId: plan.id, months: 6 } }]);
   await user.click(screen.getByRole("button", { name: "Copy link" }));

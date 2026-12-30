@@ -28,7 +28,7 @@ it("keeps auth credentials out of serialized Sentry request context and breadcru
     Sentry.withScope((scope) => {
       Sentry.addBreadcrumb({ category: "navigation", data: { from: `/login?magic_link_token=${token}`, to: "/help" } });
       Sentry.addBreadcrumb({ category: "fetch", data: { url: callback } });
-      Sentry.addBreadcrumb({ category: "navigation", data: { to: `/sponsorships/redeem#${sponsorship}` } });
+      Sentry.addBreadcrumb({ category: "navigation", data: { to: `/invitations/sponsorship/redeem#${sponsorship}` } });
       // Scope breadcrumbs are included in the event without going through beforeBreadcrumb.
       scope.addBreadcrumb({
         category: "navigation",

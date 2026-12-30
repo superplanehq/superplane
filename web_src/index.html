@@ -6,7 +6,7 @@
       // Remove secrets before the app and telemetry modules load.
       (function () {
         var url = new URL(window.location.href);
-        if (/^\/sponsorships\/redeem\/?$/i.test(url.pathname)) {
+        if (/^\/invitations\/sponsorship\/redeem\/?$/i.test(url.pathname)) {
           // Pasting another link on this page changes only the fragment.
           window.addEventListener("hashchange", function () {
             if (location.pathname === url.pathname && location.hash) location.reload();

@@ -238,7 +238,7 @@ function SponsorshipDialog({
         const project = String(fields.get("project") ?? "").trim();
         const { data } = await adminOrganizationsCreateSponsorship({ body: { project, planId, months } });
         if (!data?.token) throw new Error("The link is unavailable. Check the sponsorship list before you try again.");
-        setLink(`${window.location.origin}/sponsorships/redeem#${data.token}`);
+        setLink(`${window.location.origin}/invitations/sponsorship/redeem#${data.token}`);
       } else {
         if (!action.sponsorship.id) throw new Error("Reload the sponsorship list and try again.");
         const path = { id: action.sponsorship.id };

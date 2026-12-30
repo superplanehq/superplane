@@ -35,7 +35,6 @@ var reservedOrganizationSlugs = []string{
 	"setup",
 	"invite",
 	"invitations",
-	"sponsorships",
 	"install",
 	"github",
 	// Infrastructure roots served outside the SPA.

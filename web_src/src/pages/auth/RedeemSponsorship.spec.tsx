@@ -30,7 +30,7 @@ afterEach(() => {
 function renderOffer() {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/sponsorships/redeem"]}>
+      <MemoryRouter initialEntries={["/invitations/sponsorship/redeem"]}>
         <RedeemSponsorship />
       </MemoryRouter>
     </QueryClientProvider>,
