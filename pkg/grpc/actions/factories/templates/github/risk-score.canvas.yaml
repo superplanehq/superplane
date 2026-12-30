@@ -132,15 +132,21 @@ spec:
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then history=(--unshallow); fi
               git fetch --no-tags "${history[@]}" origin "$base" "$head" || fail 'could not fetch the pinned base and head.'
               git merge-base "$base" "$head" >/dev/null || fail 'the pinned revisions have no available merge base.'
-              if tree=$(git merge-tree --write-tree "$base" "$head"); then
-                merged=$(git -c user.name=SuperPlane -c user.email=merge-confidence@superplane.com \
-                  commit-tree "$tree" -p "$base" -p "$head" --no-gpg-sign -m 'Local Merge Confidence snapshot') || fail 'could not record the local merge tree.'
-              else
-                status=$?
-                printf '%s\n' "$tree" >&2
-                if [ "$status" = 1 ]; then fail 'the pinned revisions have merge conflicts.'; fi
+              # Git 2.34 does not support merge-tree --write-tree.
+              git switch --detach "$base" || fail 'could not check out the pinned base.'
+              if ! git -c user.name=SuperPlane -c user.email=merge-confidence@superplane.com \
+                -c rerere.enabled=false \
+                merge --no-commit --no-ff --no-autostash "$head"; then
+                if [ -n "$(git ls-files --unmerged)" ]; then
+                  git merge --abort || fail 'could not clear the conflicted merge.'
+                  fail 'the pinned revisions have merge conflicts.'
+                fi
                 fail 'Git could not compute the merge tree.'
               fi
+              tree=$(git write-tree) || fail 'could not write the local merge tree.'
+              git merge --quit || fail 'could not clear the local merge state.'
+              merged=$(git -c user.name=SuperPlane -c user.email=merge-confidence@superplane.com \
+                commit-tree "$tree" -p "$base" -p "$head" --no-gpg-sign -m 'Local Merge Confidence snapshot') || fail 'could not record the local merge tree.'
               git switch --detach "$merged" || fail 'could not check out the proposed merge.'
               git diff --no-ext-diff --no-textconv "$base" "$merged" -- > "$diff" || fail 'could not write the proposed merge diff.'
               printf 'Base SHA: %s\nHead SHA: %s\nLocal merge SHA: %s\n' "$base" "$head" "$merged" > "$snapshot" || fail 'could not write the snapshot revisions.'
