@@ -5,7 +5,7 @@
     "check": {
       "id": 101,
       "job": "API health check",
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "frequency": 60000,
       "timeout": 3000,
       "enabled": true,
@@ -23,21 +23,9 @@
       "settings": {
         "http": {
           "method": "GET",
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
-          "noFollowRedirects": false,
-          "failIfSSL": false,
           "failIfNotSSL": true,
-          "validStatusCodes": [200],
-          "failIfHeaderMatchesRegexp": [
-            {
-              "header": "X-Canary",
-              "regexp": "failed",
-              "allowMissing": true
-            }
-          ]
+          "validStatusCodes": [200]
         }
       },
       "alerts": [

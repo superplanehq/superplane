@@ -351,7 +351,10 @@ Fields are grouped like other synthetic check components:
 
 ### Output
 
-Returns the created Grafana synthetic check, including its ID and HTTP configuration.
+Returns the created check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -393,27 +396,15 @@ Returns the created Grafana synthetic check, including its ID and HTTP configura
       ],
       "settings": {
         "http": {
-          "failIfHeaderMatchesRegexp": [
-            {
-              "allowMissing": true,
-              "header": "X-Canary",
-              "regexp": "failed"
-            }
-          ],
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 3000
     },
     "checkUrl": "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101"
@@ -655,7 +646,7 @@ The Delete HTTP Synthetic Check component deletes an existing Grafana synthetic 
 
 ### Output
 
-Returns a compact confirmation payload for the deleted check.
+Returns a confirmation for the deleted check. The target includes only the URL scheme and host, with the port if present.
 
 ### Example Output
 
@@ -665,7 +656,7 @@ Returns a compact confirmation payload for the deleted check.
     "deleted": true,
     "job": "API health check",
     "syntheticCheck": "101",
-    "target": "https://api.example.com/health"
+    "target": "https://api.example.com"
   },
   "timestamp": "2026-04-15T10:35:30Z",
   "type": "grafana.syntheticCheck.deleted"
@@ -921,9 +912,13 @@ The Get HTTP Synthetic Check component fetches a Grafana synthetic check and enr
 
 Returns a combined payload containing:
 
-- **configuration**: the Grafana synthetic check definition
+- **configuration**: the check ID, status, and safe settings
 - **alerts**: the configured per-check synthetic alerts when available
-- **metrics**: best-effort operational metrics derived from Grafana synthetic monitoring metrics; when present, **lastOutcome** is one of **Up**, **Partial**, or **Down**, matching the output channels
+- **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
+
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -967,19 +962,14 @@ Returns a combined payload containing:
       "settings": {
         "http": {
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 3000
     },
     "metrics": {
@@ -1740,7 +1730,10 @@ The Update HTTP Synthetic Check component updates an existing Grafana Synthetic 
 
 ### Output
 
-Returns the updated Grafana synthetic check.
+Returns the updated check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.
 
 ### Example Output
 
@@ -1788,19 +1781,14 @@ Returns the updated Grafana synthetic check.
       "settings": {
         "http": {
           "failIfNotSSL": true,
-          "failIfSSL": false,
-          "headers": [
-            "Accept:application/json"
-          ],
           "ipVersion": "V4",
           "method": "GET",
-          "noFollowRedirects": false,
           "validStatusCodes": [
             200
           ]
         }
       },
-      "target": "https://api.example.com/health",
+      "target": "https://api.example.com",
       "timeout": 5000
     },
     "checkUrl": "https://grafana.example.com/a/grafana-synthetic-monitoring-app/checks/101"
