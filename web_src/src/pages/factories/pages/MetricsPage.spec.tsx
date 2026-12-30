@@ -232,6 +232,26 @@ describe("Workspace Metrics", () => {
     }
   });
 
+  it("shows the drop in automation spend when the selected period has no activity", async () => {
+    const previous = {
+      modelMicros: "1250000",
+      automations: [{ id: "scan", name: "Scan", spendMicros: "1250000" }],
+    };
+    render(
+      <FactoriesHarness
+        mode="app"
+        pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/metrics?view=spend`}
+        experimentalFeatures={["factory_metrics"]}
+        factoriesFixture={{
+          ...defaultFactoriesFixture,
+          spendByFactoryId: { [PRIMARY_FACTORY_ID]: { current: {}, previous } },
+        }}
+      />,
+    );
+    const changes = await screen.findByRole("region", { name: "Spend changes by automation" });
+    expect(within(changes).getByRole("listitem")).toHaveTextContent(/Scan.*-\$1.25/);
+  });
+
   it("compares Spend across incomplete run history only without an automation filter", async () => {
     const user = userEvent.setup();
     const report = {
