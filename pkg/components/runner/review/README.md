@@ -31,7 +31,8 @@ only the review MCP tools. The runner keeps the GitHub App token out
 of the Prompt agent environment. Use `{{ inputs.name }}` to include a
 declared input. Other double braces in review rules remain literal.
 
-Each Prompt step sends its rules to a separate RoboRev pass.
+Use a separate Prompt step for each RoboRev pass. Each step can start
+only one type of pass.
 Verification skips the RoboRev call when there is nothing to check.
 Both passes run RoboRev without GitHub credentials. Claude receives only the supplied diff and evidence.
 The wrapper disables file tools and starts in an empty directory.

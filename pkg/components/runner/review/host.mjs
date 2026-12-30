@@ -92,6 +92,11 @@ export async function serve(dir, client, env = process.env) {
       response.writeHead(400).end();
       return;
     }
+    // The next Prompt supplies its own rules. Do not consume its input in this step.
+    if (jobEnv.REVIEW_RUN_ID && previous && previous.stage !== stage) {
+      response.writeHead(422).end();
+      return;
+    }
     const last = fs.existsSync(status) && JSON.parse(fs.readFileSync(status, "utf8"));
     // A job saves its result before its process exits. Release it immediately
     // so the next stage can start as soon as it sees the completed status.
@@ -124,7 +129,7 @@ export async function serve(dir, client, env = process.env) {
       detached: true,
       stdio: "ignore",
     });
-    previous = { id: job.operation_id, instructions };
+    previous = { stage, id: job.operation_id, instructions };
     active = { job, child, work };
     child.once("error", stop);
     child.once("close", () => {

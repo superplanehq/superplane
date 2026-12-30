@@ -87,25 +87,27 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
   );
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hostClient = { request: async () => ({ tools: [] }) };
-  const env = {
-    ...process.env,
-    REVIEW_RUN_ID: "test",
-    GH_TOKEN: "mock",
-    GITHUB_TOKEN: "mock",
-    SUPERPLANE_GITHUB_CONTEXT_TOKEN: "mock",
-  };
-  const host = await serve(dir, hostClient, env);
-  assert.equal(env.SUPERPLANE_REVIEW_PROMPT, "1");
-  assert.equal(env.GITHUB_TOKEN, undefined);
-  assert.equal(env.SUPERPLANE_GITHUB_CONTEXT_TOKEN, undefined);
-  assert.equal(env.GH_TOKEN, undefined);
-  try {
-    await assert.rejects(call("collect", {}), /Enable code review/);
-    hostClient.request = client.request;
-    await assert.rejects(call("collect", {}), /instructions/);
-    const prior = { stage: "collect", operation_id: "bash", state: "completed" };
-    fs.writeFileSync(path.join(dir, "review-status.json"), JSON.stringify(prior));
-    for (const stage of ["collect", "verify"]) {
+  const prior = { stage: "collect", operation_id: "bash", state: "completed" };
+  fs.writeFileSync(path.join(dir, "review-status.json"), JSON.stringify(prior));
+  for (const stage of ["collect", "verify"]) {
+    const env = {
+      ...process.env,
+      REVIEW_RUN_ID: "test",
+      GH_TOKEN: "mock",
+      GITHUB_TOKEN: "mock",
+      SUPERPLANE_GITHUB_CONTEXT_TOKEN: "mock",
+    };
+    const host = await serve(dir, hostClient, env);
+    try {
+      assert.equal(env.SUPERPLANE_REVIEW_PROMPT, "1");
+      assert.equal(env.GITHUB_TOKEN, undefined);
+      assert.equal(env.SUPERPLANE_GITHUB_CONTEXT_TOKEN, undefined);
+      assert.equal(env.GH_TOKEN, undefined);
+      if (stage === "collect") {
+        await assert.rejects(call(stage, {}), /Enable code review/);
+        hostClient.request = client.request;
+        await assert.rejects(call(stage, {}), /instructions/);
+      }
       const instructions = stage + " $HOME, {{ braces }}, 'quotes'\nDo not suggest new features.";
       await assert.rejects(call(stage, { instructions: 42 }), /instructions/);
       const job = await call(stage, { instructions });
@@ -115,11 +117,16 @@ test("Prompt tools pass each step's plain text to its review job", async (t) => 
       assert.equal(result.operation_id, job.operation_id);
       assert.equal((await call(stage, { instructions })).operation_id, job.operation_id);
       assert.equal(fs.readFileSync(path.join(dir, stage), "utf8"), instructions);
+      if (stage === "collect") {
+        // A model can try to verify with collection rules before the Verify prompt runs.
+        await assert.rejects(call("verify", { instructions }), /separate Prompt/);
+        assert.deepEqual(await call("status", {}), result);
+      }
+    } finally {
+      const closed = once(host, "close");
+      host.close();
+      await closed;
     }
-  } finally {
-    const closed = once(host, "close");
-    host.close();
-    await closed;
   }
 });
 

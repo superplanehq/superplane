@@ -90,6 +90,8 @@ function start(stage, dir, instructions) {
             return reject(new SuperPlaneError("forbidden", "Enable code review for this automation."));
           if (response.statusCode === 409)
             return reject(new SuperPlaneError("conflict", "Another review stage is running."));
+          if (response.statusCode === 422)
+            return reject(new SuperPlaneError("invalid_input", "Run each review stage in a separate Prompt step."));
           if (response.statusCode !== 200) return fail();
           try {
             resolve(JSON.parse(body));
@@ -99,7 +101,8 @@ function start(stage, dir, instructions) {
         });
       },
     );
-    request.setTimeout(5000, () => request.destroy());
+    // Allow the host to finish its 60-second grant lookup and send the response.
+    request.setTimeout(65_000, () => request.destroy());
     request.on("error", fail);
     request.end(instructions);
   });
