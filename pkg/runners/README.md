@@ -35,9 +35,11 @@ delegation error and confirm that the service uses the bundled installer.
 
 If the kernel kills a task process because of an out-of-memory condition,
 the runner reports exit code 137 and the peak and limit in MiB. The runner
-reports that the task exceeded its own limit only if task-local events
-indicate this. A command that returns 137 on its own does not trigger this
-message. Find the task ID in the runner log and check `peak_bytes`,
+sets `memory.oom.group=1`, so a memory kill ends every process in the task.
+A script cannot continue after the kernel kills one child process.
+The runner reports that the task exceeded its own limit only if task-local
+events indicate this. A command that returns 137 on its own does not trigger
+this message. Find the task ID in the runner log and check `peak_bytes`,
 `limit_bytes`, and `oom_kill` in `task memory usage`. The runner sends
 retained logs before it reports the failure.
 

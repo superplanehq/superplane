@@ -389,7 +389,12 @@ func (a *Agent) execute(
 	}
 	result, resultTooLarge := readTaskResultFile(resultPath, resultLimit, a.Config.Log)
 	if _, ok := errors.AsType[*taskMemoryError](runErr); ok {
-		return taskExecutionResult{ExitCode: exitCode, RunErr: runErr, Result: result}
+		return taskExecutionResult{
+			ExitCode:     exitCode,
+			RunErr:       runErr,
+			UserCanceled: canceled.Load(),
+			Result:       result,
+		}
 	}
 	if resultTooLarge {
 		return taskExecutionResult{
