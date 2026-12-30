@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -120,7 +122,7 @@ func CreateIntegration(
 	}
 
 	newIntegration := models.NewIntegration(integrationID, org, integrationName, name, configuration)
-	if !requiresVerifiedAPIKey(integrationName) {
+	if !requiresVerifiedAPIKey(integrationName) && integrationName != openrouter.Name {
 		newIntegration, err = models.CreateIntegration(integrationID, org, integrationName, name, configuration)
 		if err != nil {
 			integrationLogger.WithError(err).Error("failed to create integration")
@@ -213,30 +215,30 @@ func syncIntegration(
 
 	sentry.EnableHostedInstallBind(registry.Encryptor)
 
-	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
-		nil,
-		newIntegration,
-		registry.Encryptor,
-		registry,
-		nil,
-	)
-
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
 	network := registry.HTTPContext()
-	syncErr := integrationImpl.Sync(core.SyncContext{
+	syncCtx := core.SyncContext{
 		Context:         ctx,
 		Logger:          logging.ForIntegration(*newIntegration),
 		HTTP:            network.ForRequest(ctx),
 		DialTCP:         network.DialTCP,
-		Integration:     integrationCtx,
 		Configuration:   newIntegration.Configuration.Data(),
 		BaseURL:         baseURL,
 		WebhooksBaseURL: webhooksBaseURL,
 		OrganizationID:  orgID,
 		ActorUserID:     actorUserID,
 		OIDC:            oidcProvider,
-	})
+	}
+	if newIntegration.AppName == openrouter.Name {
+		err := createOpenRouterConsent(database.DB(ctx), registry, newIntegration, integrationImpl, syncCtx)
+		if err != nil {
+			return nil, err
+		}
+		return serializeCreatedIntegration(registry, newIntegration)
+	}
+
+	syncCtx.Integration = contexts.NewIntegrationContext(database.Conn(), nil, newIntegration, registry.Encryptor, registry, nil)
+	syncErr := integrationImpl.Sync(syncCtx)
 	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
 		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
 	}
@@ -255,7 +257,66 @@ func syncIntegration(
 		}
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	return serializeCreatedIntegration(registry, newIntegration)
+}
+
+func createOpenRouterConsent(db *gorm.DB, registry *registry.Registry, integration *models.Integration, provider core.Integration, syncCtx core.SyncContext) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		actor, err := openRouterSyncActor(tx, integration.OrganizationID, syncCtx.ActorUserID)
+		if err != nil {
+			return err
+		}
+		if actor == "" {
+			return grpcerrors.PermissionDenied(nil, "A human user must connect OpenRouter")
+		}
+		if err := tx.Create(integration).Error; err != nil {
+			return err
+		}
+		syncCtx.ActorUserID = actor
+		syncCtx.Integration = contexts.NewIntegrationContext(tx, nil, integration, registry.Encryptor, registry, nil)
+		if err := provider.Sync(syncCtx); err != nil {
+			return err
+		}
+		return integration.PersistCallbackBeforeRedirect(tx, nil)
+	})
+	if err != nil {
+		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+			return err
+		}
+		return grpcerrors.Internal(err, "Could not start the OpenRouter connection")
+	}
+	return nil
+}
+
+func openRouterSyncActor(db *gorm.DB, orgID uuid.UUID, actorID string) (string, error) {
+	if _, err := uuid.Parse(actorID); err != nil {
+		return "", nil
+	}
+	actor, err := models.FindActiveUserByIDInTransaction(db, orgID.String(), actorID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !actor.IsHuman() || actor.AccountID == nil {
+		return "", nil
+	}
+	account, err := models.FindActiveAccount(db, *actor.AccountID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if account.IsBlocked() {
+		return "", nil
+	}
+	return actor.ID.String(), nil
+}
+
+func serializeCreatedIntegration(registry *registry.Registry, integration *models.Integration) (*pb.CreateIntegrationResponse, error) {
+	proto, err := serializeIntegration(registry, integration, nil)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -280,7 +341,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	}
 
 	metadataMap := instance.Metadata.Data()
-	if metadataMap == nil {
+	if metadataMap == nil || instance.AppName == openrouter.Name {
 		metadataMap = map[string]any{}
 	}
 
@@ -308,7 +369,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		},
 	}
 
-	if instance.BrowserAction != nil {
+	if instance.BrowserAction != nil && exposesBrowserAction(instance) {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
 			OpenInNewTab: browserAction.OpenInNewTab,
@@ -371,6 +432,14 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	appendHostedGitHubInstallationURL(instance, proto)
 
 	return proto, nil
+}
+
+func exposesBrowserAction(integration *models.Integration) bool {
+	if integration.AppName != openrouter.Name {
+		return true
+	}
+	consent, err := openrouter.ReadConsent(integration.Metadata.Data())
+	return err == nil && consent.Pending()
 }
 
 func integrationParameterValueToString(value any) string {

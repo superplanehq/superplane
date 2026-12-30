@@ -767,7 +767,7 @@ func Start() {
 		panic("BASE_URL must be set")
 	}
 
-	basePath := os.Getenv("PUBLIC_API_BASE_PATH")
+	basePath := config.PublicAPIBasePath()
 	if basePath == "" {
 		panic("PUBLIC_API_BASE_PATH must be set")
 	}
