@@ -125,5 +125,8 @@ func finishCodeReviewCheck(state *reviewCheckState, report map[string]any) (bool
 	if counts["p3"] > 0 {
 		summary += fmt.Sprintf(" · P3: %d", counts["p3"])
 	}
-	return finishFeedbackCheck(state, "failure", summary)
+	if report["newFindings"] == false {
+		return finishFeedbackCheck(state, "success", "No new findings · "+summary)
+	}
+	return finishFeedbackCheck(state, "neutral", "🟠 "+summary)
 }

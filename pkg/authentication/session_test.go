@@ -8,10 +8,11 @@ import (
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/jwt"
-	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 func TestAccountSessionTTL(t *testing.T) {
@@ -48,15 +49,16 @@ func TestAccountSessionMaxAge(t *testing.T) {
 	})
 }
 
-func mintAccountToken(t *testing.T, signer *jwt.Signer, accountID string, issuedAt time.Time, sessionStart time.Time, ttl time.Duration) string {
+func mintAccountToken(t *testing.T, signer *jwt.Signer, account *models.Account, issuedAt time.Time, sessionStart time.Time, ttl time.Duration) string {
 	t.Helper()
 
 	token := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, jwtLib.MapClaims{
-		"sub":             accountID,
-		"iat":             issuedAt.Unix(),
-		"nbf":             issuedAt.Unix(),
-		"exp":             issuedAt.Add(ttl).Unix(),
-		sessionStartClaim: fmt.Sprintf("%d", sessionStart.Unix()),
+		"sub":                account.ID.String(),
+		passwordVersionClaim: account.PasswordVersion(),
+		"iat":                issuedAt.Unix(),
+		"nbf":                issuedAt.Unix(),
+		"exp":                issuedAt.Add(ttl).Unix(),
+		sessionStartClaim:    fmt.Sprintf("%d", sessionStart.Unix()),
 	})
 
 	tokenString, err := token.SignedString([]byte(signer.Secret))
@@ -66,7 +68,8 @@ func mintAccountToken(t *testing.T, signer *jwt.Signer, accountID string, issued
 }
 
 func TestMaybeRefreshAccountSession(t *testing.T) {
-	r := support.Setup(t)
+	changed := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Microsecond)
+	account := &models.Account{ID: uuid.New(), PasswordChangedAt: &changed}
 	signer := jwt.NewSigner("test-secret")
 
 	t.Run("refreshes on activity when token is older than one minute", func(t *testing.T) {
@@ -74,13 +77,13 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 		t.Cleanup(ResetAccountSessionTTLForTests)
 
 		issuedAt := time.Now().Add(-2 * time.Minute)
-		oldToken := mintAccountToken(t, signer, r.Account.ID.String(), issuedAt, issuedAt, 20*time.Hour)
+		oldToken := mintAccountToken(t, signer, account, issuedAt, issuedAt, 20*time.Hour)
 
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: oldToken})
 		res := httptest.NewRecorder()
 
-		MaybeRefreshAccountSession(res, req, signer, r.Account)
+		MaybeRefreshAccountSession(res, req, signer)
 
 		cookies := res.Result().Cookies()
 		require.Len(t, cookies, 1)
@@ -90,23 +93,21 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 		newClaims, err := signer.ValidateAndGetClaims(cookies[0].Value)
 		require.NoError(t, err)
 		assert.Equal(t, fmt.Sprintf("%d", issuedAt.Unix()), newClaims[sessionStartClaim])
+		assert.Greater(t, newClaims["exp"].(float64), mustClaims(t, signer, oldToken)["exp"].(float64))
 	})
 
 	t.Run("does not refresh a token that was just issued", func(t *testing.T) {
 		ResetAccountSessionTTLForTests()
 		t.Cleanup(ResetAccountSessionTTLForTests)
 
-		token, err := signer.GenerateWithClaims(24*time.Hour, map[string]string{
-			"sub":             r.Account.ID.String(),
-			sessionStartClaim: fmt.Sprintf("%d", time.Now().Unix()),
-		})
+		token, err := GenerateAccountToken(signer, account, time.Now(), 24*time.Hour)
 		require.NoError(t, err)
 
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 		res := httptest.NewRecorder()
 
-		MaybeRefreshAccountSession(res, req, signer, r.Account)
+		MaybeRefreshAccountSession(res, req, signer)
 
 		assert.Empty(t, res.Result().Cookies())
 	})
@@ -117,13 +118,13 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 
 		sessionStart := time.Now().Add(-24*time.Hour + time.Minute)
 		issuedAt := sessionStart
-		oldToken := mintAccountToken(t, signer, r.Account.ID.String(), issuedAt, sessionStart, 24*time.Hour)
+		oldToken := mintAccountToken(t, signer, account, issuedAt, sessionStart, 24*time.Hour)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/canvases", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: oldToken})
 		res := httptest.NewRecorder()
 
-		MaybeRefreshAccountSession(res, req, signer, r.Account)
+		MaybeRefreshAccountSession(res, req, signer)
 
 		cookies := res.Result().Cookies()
 		require.Len(t, cookies, 1)
@@ -136,19 +137,22 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 		assert.Greater(t, int64(exp)-time.Now().Unix(), int64(23*time.Hour.Seconds()))
 	})
 
-	t.Run("keeps the sso claim when the session refreshes", func(t *testing.T) {
+	t.Run("keeps SSO proof, session ID, and password version on refresh", func(t *testing.T) {
 		ResetAccountSessionTTLForTests()
 		t.Cleanup(ResetAccountSessionTTLForTests)
 
 		issuedAt := time.Now().Add(-2 * time.Minute)
 		ssoClaim := "11111111-1111-4111-8111-111111111111:" + fmt.Sprintf("%d", issuedAt.Unix())
+		sid := uuid.NewString()
 		token := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, jwtLib.MapClaims{
-			"sub":             r.Account.ID.String(),
-			"iat":             issuedAt.Unix(),
-			"nbf":             issuedAt.Unix(),
-			"exp":             issuedAt.Add(20 * time.Hour).Unix(),
-			sessionStartClaim: fmt.Sprintf("%d", issuedAt.Unix()),
-			SSOSessionClaim:   ssoClaim,
+			"sub":                account.ID.String(),
+			passwordVersionClaim: account.PasswordVersion(),
+			"iat":                issuedAt.Unix(),
+			"nbf":                issuedAt.Unix(),
+			"exp":                issuedAt.Add(20 * time.Hour).Unix(),
+			sessionStartClaim:    fmt.Sprintf("%d", issuedAt.Unix()),
+			SSOSessionClaim:      ssoClaim,
+			sessionIDClaim:       sid,
 		})
 		signed, err := token.SignedString([]byte(signer.Secret))
 		require.NoError(t, err)
@@ -156,18 +160,22 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: signed})
 		res := httptest.NewRecorder()
-		MaybeRefreshAccountSession(res, req, signer, r.Account)
+		MaybeRefreshAccountSession(res, req, signer)
 
 		cookies := res.Result().Cookies()
 		require.Len(t, cookies, 1)
 		claims, err := signer.ValidateAndGetClaims(cookies[0].Value)
 		require.NoError(t, err)
 		assert.Equal(t, ssoClaim, claims[SSOSessionClaim])
+		assert.Equal(t, sid, claims[sessionIDClaim])
+		assert.Equal(t, account.PasswordVersion(), claims[passwordVersionClaim])
 		assert.Equal(t, fmt.Sprintf("%d", issuedAt.Unix()), claims[sessionStartClaim])
 	})
 
 	t.Run("rejects tokens without ses claim", func(t *testing.T) {
-		token, err := signer.Generate(r.Account.ID.String(), time.Hour)
+		token, err := signer.GenerateWithClaims(time.Hour, map[string]string{
+			"sub": account.ID.String(), passwordVersionClaim: account.PasswordVersion(),
+		})
 		require.NoError(t, err)
 
 		assert.False(t, IsAccountSessionWithinMaxAge(mustClaims(t, signer, token)))
@@ -180,13 +188,13 @@ func TestMaybeRefreshAccountSession(t *testing.T) {
 
 		sessionStart := time.Now().Add(-49 * time.Hour)
 		issuedAt := time.Now().Add(-2 * time.Minute)
-		oldToken := mintAccountToken(t, signer, r.Account.ID.String(), issuedAt, sessionStart, 24*time.Hour)
+		oldToken := mintAccountToken(t, signer, account, issuedAt, sessionStart, 24*time.Hour)
 
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: oldToken})
 		res := httptest.NewRecorder()
 
-		MaybeRefreshAccountSession(res, req, signer, r.Account)
+		MaybeRefreshAccountSession(res, req, signer)
 
 		assert.Empty(t, res.Result().Cookies())
 		assert.False(t, IsAccountSessionWithinMaxAge(mustClaims(t, signer, oldToken)))

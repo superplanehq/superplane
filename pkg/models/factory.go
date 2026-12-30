@@ -713,11 +713,13 @@ func newPublicBadgeToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-func (f *Factory) HasOtherVerifyNode(tx *gorm.DB, except uuid.UUID, nodeID string) (bool, error) {
+func (f *Factory) HasOtherVerifyCheck(tx *gorm.DB, except uuid.UUID, component, checkContext string) (bool, error) {
 	canvases := tx.Model(&Canvas{}).Select("id").
 		Where("factory_id = ? AND column_key = ? AND id <> ?", f.ID, CanvasColumnKeyVerify, except)
 	var count int64
-	err := tx.Model(&CanvasNode{}).Where("workflow_id IN (?) AND node_id = ?", canvases, nodeID).Count(&count).Error
+	err := tx.Model(&CanvasNode{}).Where("workflow_id IN (?)", canvases).
+		Where("ref #>> '{component,name}' = ? AND configuration->>'context' = ?", component, checkContext).
+		Count(&count).Error
 	return count > 0, err
 }
 

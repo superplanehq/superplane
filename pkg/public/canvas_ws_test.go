@@ -59,7 +59,7 @@ func TestCanvasWebSocketCanvasScopes(t *testing.T) {
 		})
 	}
 	t.Run("cookie reader", func(t *testing.T) {
-		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 		require.NoError(t, err)
 		header := http.Header{}
 		header.Set("Origin", "http://localhost")

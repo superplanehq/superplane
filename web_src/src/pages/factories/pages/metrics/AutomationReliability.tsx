@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import { Badge } from "@/components/reui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChevronRight } from "lucide-react";
@@ -20,24 +20,46 @@ const status = {
   none: { label: "No runs", color: "bg-muted-foreground/15" },
 };
 
-function DailyResults({ days }: { days: HealthReport["automations"][number]["daily"] }) {
+export type FailureScope = "all" | { automationId: string; name: string; date: string };
+type FailureAction = { onViewFailures?: (scope: FailureScope, trigger: HTMLButtonElement) => void };
+
+function DailyResults({ automation, onViewFailures }: { automation: HealthAutomation } & FailureAction) {
+  const { id, name, daily } = automation;
+  const bar = "flex flex-1 flex-col overflow-hidden rounded-[2px] hover:ring-1 hover:ring-foreground";
   return (
     <div className="flex h-8 items-stretch gap-0.5">
-      {days.map(({ date, count, failed }) => {
+      {daily.map(({ date, count, failed }) => {
         const label =
           dateLabel(date) + " · " + (count ? `${formatCount(failed)} of ${formatCount(count)} failed` : "No runs");
-        return (
-          <span
-            key={date}
-            title={label}
-            className={cn(
-              "flex flex-1 flex-col overflow-hidden rounded-[2px] hover:ring-1 hover:ring-foreground",
-              !count && status.none.color,
-            )}
-          >
-            <span className="sr-only">{label}</span>
+        const result = (
+          <>
             {failed > 0 && <span className={cn("min-h-px", status.failed.color)} style={{ flex: failed }} />}
             {count > failed && <span className={status.passed.color} style={{ flex: count - failed }} />}
+          </>
+        );
+        if (failed > 0 && id && date && onViewFailures) {
+          return (
+            <Button
+              key={date}
+              type="button"
+              variant="ghost"
+              title={label}
+              aria-label={name + " · " + label}
+              aria-haspopup="dialog"
+              className={cn(
+                bar,
+                "h-full min-w-0 cursor-pointer items-stretch gap-0 p-0 hover:bg-transparent dark:hover:bg-transparent",
+              )}
+              onClick={(event) => onViewFailures({ automationId: id, name, date }, event.currentTarget)}
+            >
+              {result}
+            </Button>
+          );
+        }
+        return (
+          <span key={date} title={label} className={cn(bar, !count && status.none.color)}>
+            <span className="sr-only">{label}</span>
+            {result}
           </span>
         );
       })}
@@ -72,7 +94,11 @@ function FailureStreaks({ automation }: { automation: HealthAutomation }) {
   );
 }
 
-export function AutomationReliability({ report, onViewAll }: { report: HealthReport; onViewAll?: () => void }) {
+export function AutomationReliability({
+  report,
+  headingRef,
+  onViewFailures,
+}: { report: HealthReport; headingRef: Ref<HTMLHeadingElement> } & FailureAction) {
   const [scope, setScope] = useState<(typeof scopes)[number]["id"]>("failed");
   const { automations, failed, days } = report;
   const filtered = failed > 0 && scope === "failed";
@@ -83,7 +109,9 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
     <section className={cn(factoryCardClassName, "min-w-0")}>
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-3">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h2 className="text-sm font-semibold">Automation reliability</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold">
+            Automation reliability
+          </h2>
           <span className="text-xs text-muted-foreground">
             {formatCount(failed)} of {formatCount(report.runs)} runs failed
           </span>
@@ -118,7 +146,7 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
           </thead>
           <tbody className="divide-y divide-border/60">
             {rows.map((automation) => {
-              const { id, name, runs, failed, latestFailure, spend, daily } = automation;
+              const { id, name, runs, failed, latestFailure, spend } = automation;
               return (
                 <tr key={id} className="[&>td]:px-3 [&>td]:py-3">
                   <th scope="row" className="sticky left-0 w-1/4 bg-card py-2.5 pr-2 pl-5 text-left font-medium">
@@ -134,7 +162,7 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
                     )}
                   </th>
                   <td style={{ minWidth: Math.max(128, days.length * 8 + 24) }}>
-                    <DailyResults days={daily} />
+                    <DailyResults automation={automation} onViewFailures={onViewFailures} />
                     <FailureStreaks automation={automation} />
                   </td>
                   <td>{formatCount(runs)}</td>
@@ -158,8 +186,13 @@ export function AutomationReliability({ report, onViewAll }: { report: HealthRep
             </span>
           ))}
         </div>
-        {failed > 0 && onViewAll && (
-          <Button variant="link" size="xs" className="h-5 px-0 text-muted-foreground" onClick={onViewAll}>
+        {failed > 0 && onViewFailures && (
+          <Button
+            variant="link"
+            size="xs"
+            className="h-5 px-0 text-muted-foreground"
+            onClick={(event) => onViewFailures("all", event.currentTarget)}
+          >
             View all failed runs <ChevronRight className="size-3" />
           </Button>
         )}

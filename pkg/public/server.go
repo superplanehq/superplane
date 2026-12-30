@@ -975,12 +975,15 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	accountRoute.HandleFunc("/account/linked-accounts/{provider}/{providerID}", s.disconnectLinkedAccount).Methods("DELETE")
 	accountRoute.HandleFunc("/account/limits", s.getOrganizationCreationStatus).Methods("GET")
 	accountRoute.HandleFunc("/account/onboarding", s.createInitialWorkspace).Methods("POST")
-	accountRoute.HandleFunc("/account/password", s.changePassword).Methods("POST")
 	accountRoute.HandleFunc("/organizations", s.listAccountOrganizations).Methods("GET")
 	accountRoute.HandleFunc("/organizations", s.createOrganization).Methods("POST")
 	accountRoute.HandleFunc("/account/experimental-features", s.listExperimentalFeatures).Methods("GET")
 	accountRoute.HandleFunc("/api/v1/setup-owner/progress", s.updateSetupOwnerProgress).Methods("PATCH")
 	accountRoute.HandleFunc(mcpserver.PathAuthorize, s.handleMCPAuthorize).Methods("GET", "POST")
+
+	passwordRoute := r.NewRoute().Subrouter()
+	passwordRoute.Use(protectOrigin, middleware.AccountAuthWithoutRefreshMiddleware(s.jwt))
+	passwordRoute.HandleFunc("/account/password", s.changePassword).Methods(http.MethodPost)
 
 	// Admin API routes — requires account auth + installation admin
 	adminRoute := r.PathPrefix("/admin/api").Subrouter()

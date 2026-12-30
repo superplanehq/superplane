@@ -26,9 +26,9 @@ func TestOAuthLinkingSessionAge(t *testing.T) {
 				if session == "over age" {
 					start = now.Add(-AccountSessionMaxAge() - time.Hour)
 				}
-				token := mintAccountToken(t, handler.jwtSigner, account.ID.String(), now, start, time.Hour)
+				token := mintAccountToken(t, handler.jwtSigner, account, now, start, time.Hour)
 				if session == "missing ses" || session == "malformed ses" {
-					claims := map[string]string{"sub": account.ID.String()}
+					claims := map[string]string{"sub": account.ID.String(), passwordVersionClaim: account.PasswordVersion()}
 					if session == "malformed ses" {
 						claims[sessionStartClaim] = "not-a-timestamp"
 					}
@@ -79,7 +79,7 @@ func TestOAuthLinkingCompletedProviderSessionRejectsOverAge(t *testing.T) {
 		t.Run(intent, func(t *testing.T) {
 			handler, account, user := setupOAuthLinking(t, intent)
 			now := time.Now()
-			token := mintAccountToken(t, handler.jwtSigner, account.ID.String(), now, now.Add(-AccountSessionMaxAge()-time.Hour), time.Hour)
+			token := mintAccountToken(t, handler.jwtSigner, account, now, now.Add(-AccountSessionMaxAge()-time.Hour), time.Hour)
 			mustClaims(t, handler.jwtSigner, token)
 			recorder := httptest.NewRecorder()
 
@@ -99,7 +99,7 @@ func TestOAuthLinkingSessionCrossesMaxAge(t *testing.T) {
 			ResetAccountSessionTTLForTests()
 			t.Cleanup(ResetAccountSessionTTLForTests)
 			now := time.Now()
-			token := mintAccountToken(t, handler.jwtSigner, account.ID.String(), now, now, time.Hour)
+			token := mintAccountToken(t, handler.jwtSigner, account, now, now, time.Hour)
 			request := oauthLinkingRequest(user.Provider, intent, token)
 			recorder := httptest.NewRecorder()
 			handler.handleAuth(recorder, request)

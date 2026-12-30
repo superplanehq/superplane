@@ -1,9 +1,10 @@
 import {
   matches,
   safe,
-  additions,
+  reviewDiff,
   includedInBase,
   sameTree,
+  reviewAnchors,
   evidence,
   identity,
   updateThread,
@@ -61,7 +62,9 @@ function parseDecisions(summary, keys) {
     const fields = first === undefined ? [] : [first.trim()];
     if (rest.length) fields.push(rest.join("|").trim());
     const kind = action?.trim();
-    const expected = key.startsWith("C") ? { KEEP: 2, SAME: 1, DROP: 0 } : { OPEN: 0, FIXED: 2 };
+    const expected = key.startsWith("C")
+      ? { KEEP: 2, SAME: 1, DROP: 0 }
+      : { OPEN: 0, FIXED: 2, CLEAR: 0, RETURNED: 2 };
     if (expected[kind] !== fields.length || fields.some((field) => !field))
       throw new Error("RoboRev returned an incomplete decision.");
     result.set(key, { action: kind, fields });
@@ -87,8 +90,8 @@ async function classify(revision, prompt, keys) {
 export async function decide({ revision, candidates }, policy) {
   const prior = threads().map((t, i) => ({ ...t, key: "R" + (i + 1) }));
   const active = new Map();
-  function confirm(id, { file, line, priority }) {
-    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority });
+  function confirm(id, { file, line, priority, change }) {
+    if (!active.has(id) || priority < active.get(id).priority) active.set(id, { file, line, priority, change });
   }
   // Preserve the current severity even when the exact thread needs no second pass.
   candidates = candidates.filter((candidate) => {
@@ -99,7 +102,23 @@ export async function decide({ revision, candidates }, policy) {
   });
   // A retrigger on the same head cannot supply evidence of a fix.
   const open = prior.filter((p) => !p.resolved && !p.fixed && p.head !== revision.head);
-  const refs = evidence(open, revision.head);
+  // A later push can undo a fix alongside unrelated edits. Ask about the
+  // previous failure explicitly, with evidence from the current PR diff.
+  const diff = reviewDiff(revision);
+  const introduced = ({ file, line }) => diff(file).added.has(line);
+  const restored = new Set();
+  const sameTrees = new Map();
+  const recheck = prior.filter((p) => {
+    if (!p.fixed || p.verification.includes(revision.head)) return false;
+    if (!sameTrees.has(p.head)) sameTrees.set(p.head, sameTree(p.head, revision.head));
+    if (!sameTrees.get(p.head) || !introduced(p)) return true;
+    restored.add(p);
+    return false;
+  });
+  const refs = evidence(
+    [...open, ...recheck.map((p) => ({ file: p.file, head: revision.base }))],
+    revision.head,
+  );
   const history = prior.map(({ key, head, file, line, body, resolved, fixed }) => ({
     key,
     head,
@@ -113,7 +132,11 @@ export async function decide({ revision, candidates }, policy) {
       .trim(),
     status: fixed ? "fixed" : resolved ? "dismissed" : head === revision.head ? "unchanged" : "verify",
   }));
-  const keys = new Set([...candidates.map((f) => f.key), ...open.map((r) => r.key)]);
+  const keys = new Set([
+    ...candidates.map((f) => f.key),
+    ...open.map((r) => r.key),
+    ...recheck.map((r) => r.key),
+  ]);
   const prompt = [
     isolation,
     policy,
@@ -126,7 +149,11 @@ export async function decide({ revision, candidates }, policy) {
       prior.length &&
       "Compare every candidate to all earlier threads by cause, even across files. Use KEY|SAME|R-key for the same failure, including reworded, moved or dismissed issues. KEEP only independent defects.",
     open.length &&
-      "For each requested R key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
+      "For each verify key use KEY|OPEN unless a cited addition or removal prevents the original failure. Then use KEY|FIXED|L-key|reason. The reference parent must equal that issue's head.",
+    recheck.length &&
+      "For each requested fixed key use KEY|CLEAR unless this PR reintroduces the original failure. For a proven regression use KEY|RETURNED|L-key|reason citing an addition or removal with parent " +
+        revision.base +
+        ".",
     JSON.stringify({ candidates, history, refs }),
   ]
     .filter(Boolean)
@@ -135,11 +162,6 @@ export async function decide({ revision, candidates }, policy) {
   const publish = [],
     fixed = [],
     unplaced = [];
-  const diff = new Map();
-  function introduced({ file, line }) {
-    if (!diff.has(file)) diff.set(file, additions(revision.base, revision.head, file));
-    return diff.get(file).has(line);
-  }
   for (const candidate of candidates) {
     const { action, fields } = decisions.get(candidate.key);
     if (action === "DROP" && !fields.length) continue;
@@ -177,6 +199,19 @@ export async function decide({ revision, candidates }, policy) {
     )
       publish.push(finding);
   }
+  for (const item of recheck) {
+    const { action, fields } = decisions.get(item.key);
+    if (action === "CLEAR") continue;
+    const ref = refs.find((r) => r.ref === fields[0] && r.parent === revision.base);
+    if (action !== "RETURNED" || !ref) throw new Error("RoboRev could not verify a regression.");
+    const match = active.get(item.id);
+    active.set(item.id, {
+      file: ref.file,
+      line: ref.line,
+      priority: match?.priority ?? item.priority,
+      change: ref.change,
+    });
+  }
   for (const item of open) {
     const { action, fields } = decisions.get(item.key);
     if (action === "OPEN" && !fields.length) continue;
@@ -191,12 +226,22 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
+  // Older reviews left verified discussions open if they had replies.
+  // Reuse the evidence only on the exact commit that passed verification.
+  for (const item of prior) {
+    if (!item.resolved && !item.reopened && item.verification.includes(revision.head) && !active.has(item.id))
+      fixed.push(item);
+  }
   // Returning to the original defective tree undoes a verified fix,
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {
     const match = active.get(p.id);
-    if (p.fixed) return match || (introduced(p) && sameTree(p.head, revision.head));
-    return !p.resolved && match && match.priority !== p.priority;
+    const moved = match && (p.anchored || match.file !== p.file || match.line !== p.line);
+    if (moved && !match.change && introduced(match)) {
+      match.change = "added";
+    }
+    if (p.fixed) return match || restored.has(p);
+    return !p.resolved && match && (match.change || match.priority !== p.priority);
   });
   return { publish, fixed, updates, active: Object.fromEntries(active), unplaced };
 }
@@ -206,7 +251,7 @@ export function publish(revision, plan) {
   if (!current(revision)) throw new Error("Review revision changed.");
   const fresh = plan.publish.filter((f) => !latest.some((t) => matches(t, f)));
   const unplaced = [...plan.unplaced, ...submit(revision, fresh)];
-  for (const item of plan.updates) updateThread(revision, item, false, plan.active[item.id]?.priority);
+  for (const item of plan.updates) updateThread(revision, item, false, plan.active[item.id]);
   for (const item of plan.fixed) updateThread(revision, item, true);
   for (const f of unplaced)
     console.log(
@@ -225,23 +270,31 @@ export function publish(revision, plan) {
     p2: 0,
     p3: 0,
     unplaced: unplaced.length,
+    newFindings: false,
   };
-  const final = threads();
+  const final = fresh.length || plan.updates.length || plan.fixed.length ? threads() : latest;
   if (fresh.some((f) => !unplaced.includes(f) && !final.some((t) => t.id === f.id))) {
     throw new Error("Review revision could not be confirmed after publication.");
   }
-  const changed = new Map();
+  const diff = reviewDiff(revision);
+  const anchorStillApplies = reviewAnchors(revision, diff);
   const counted = new Set();
   for (const item of final) {
     if (item.verification || item.resolved || counted.has(item.id)) continue;
     if (plan.fixed.some((t) => t.thread === item.thread && t.body === item.body)) continue;
-    // The defect can move while the original discussion stays in place.
+    // A verified move replaces the original location. The old line can
+    // remain in the PR after the base picks up the new location.
     const { file, line, priority } = plan.active[item.id] ?? item;
-    if (!changed.has(file)) changed.set(file, additions(revision.base, revision.head, file));
-    // A move can leave an open thread without a current anchor. A missing
-    // line alone is not evidence of a fix on a later commit.
-    if (!changed.get(file).has(line) && (item.head === revision.head || includedInBase(item, revision.base)))
-      continue;
+    const anchored = anchorStillApplies(item);
+    if (anchored === false) continue;
+    if (anchored === undefined) {
+      if (!diff(file).added.has(line) && (item.head === revision.head || includedInBase(item, revision.base))) {
+        continue;
+      }
+    }
+    if (fresh.some((f) => f.id === item.id) || plan.updates.some((t) => t.id === item.id && t.fixed)) {
+      totals.newFindings = true;
+    }
     counted.add(item.id);
     totals[priority.toLowerCase()]++;
   }

@@ -162,8 +162,14 @@ function prepare(work, checkout, route, guidelines) {
       "claude",
       `
       const { spawnSync } = require("node:child_process");
-      const args = ["--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence"];
-      const result = spawnSync(command, [...args, ...process.argv.slice(2)], { stdio: "inherit" });
+      // Use only the supplied diff and evidence. Claude's file tools can read outside the checkout.
+      const args = process.argv.slice(2);
+      for (const flag of ["--allowedTools", "--tools"]) {
+        const index = args.indexOf(flag);
+        if (index >= 0) args.splice(index, 2);
+      }
+      args.unshift("--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence", "--tools", "");
+      const result = spawnSync(command, args, { stdio: "inherit", cwd: process.env.HOME });
       process.exit(result.status ?? 1);
     `,
     );
@@ -274,7 +280,7 @@ export function minimumSeverity() {
   return process.env.REVIEW_MIN_SEVERITY === "low" ? "low" : "medium";
 }
 
-export async function runReview({ base, head }, guidelines) {
+export async function runReview({ base, head, deadline }, guidelines) {
   const route = JSON.parse(fs.readFileSync(path.join(dir, "reviewer.json"), "utf8"));
   if (!route.model || !["integration", "secret", "subscription", "hosted"].includes(route.source)) {
     throw new Error("Configure a Factory model and credentials for RoboRev.");
@@ -309,15 +315,19 @@ export async function runReview({ base, head }, guidelines) {
       }
     }
 
-    // Leave time for checkout, setup, and publication.
     const reviewMinutes = agent === "opencode" ? 40 : 10;
+    const remaining = Math.floor((deadline - Date.now()) / 1000);
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      throw new Error("RoboRev ran out of review time before publication.");
+    }
+    const limited = remaining < reviewMinutes * 60;
     let stdout;
     try {
       stdout = execFileSync(
         "timeout",
         [
           "--kill-after=10s",
-          `${reviewMinutes}m`,
+          limited ? `${remaining}s` : `${reviewMinutes}m`,
           binary,
           "review",
           "--local",
@@ -341,8 +351,10 @@ export async function runReview({ base, head }, guidelines) {
           decode(error.stdout, route, work);
         } catch {}
       }
-      if (error.status === 124)
-        throw new Error(`RoboRev timed out after ${reviewMinutes} minutes using ${agent}.`);
+      if (error.status === 124) {
+        const duration = limited ? `${remaining} seconds` : `${reviewMinutes} minutes`;
+        throw new Error(`RoboRev timed out after ${duration} using ${agent}.`);
+      }
       if (agent === "codex" && error.stderr?.includes("fs sandbox helper failed")) {
         throw new Error("RoboRev could not start the Codex filesystem sandbox on this runner.");
       }

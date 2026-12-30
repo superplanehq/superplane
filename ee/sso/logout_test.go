@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/sso/core"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -21,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"github.com/superplanehq/superplane/pkg/supportsession"
 )
 
 func TestLogoutRedirectAndBackchannel(t *testing.T) {
@@ -42,7 +45,7 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	require.NoError(t, err)
 
 	response := f.callback(t, conn, fake, callbackOptions{})
-	require.Equal(t, http.StatusFound, response.Code)
+	browserCookie := oidcAccountCookie(t, response)
 
 	session := enterprise.SSOAccessSession{
 		AccountID: f.r.Account.ID,
@@ -65,15 +68,33 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	f.service.Now = current
 	f.service.adapter.Now = adapterClock
 
-	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
-	require.True(t, ok)
+	handler := authentication.NewHandler(f.service.Signer, f.service.Auth, "test", "", false, false, false)
+	handler.SetSSO(logoutHooks{f.service})
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+	logout := func() string {
+		request := httptest.NewRequest(http.MethodPost, "/logout", nil)
+		request.AddCookie(browserCookie)
+		request.AddCookie(&http.Cookie{Name: supportsession.CookieName, Value: "old-support-session"})
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusSeeOther, recorder.Code)
+		cleared := map[string]bool{}
+		for _, cookie := range recorder.Result().Cookies() {
+			cleared[cookie.Name] = cookie.MaxAge < 0 && cookie.Value == ""
+		}
+		require.True(t, cleared["account_token"])
+		require.True(t, cleared[supportsession.CookieName])
+		return recorder.Header().Get("Location")
+	}
+	target := logout()
 	require.Contains(t, target, fake.issuer+"/logout")
 	require.Contains(t, target, "id_token_hint=")
 	require.Contains(t, target, url.QueryEscape(f.service.BaseURL+"/login"))
 
 	conn.IDPLogoutEnabled = false
 	require.NoError(t, conn.Save(database.Conn()))
-	_, ok = f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
+	_, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
 	require.False(t, ok)
 
 	conn.IDPLogoutEnabled = true
@@ -92,6 +113,23 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logoutToken).Code)
 
 	require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, "not-a-token").Code)
+
+	require.Contains(t, logout(), fake.issuer+"/logout")
+	claims, err := f.service.Signer.ValidateAndGetClaims(browserCookie.Value)
+	require.NoError(t, err)
+	issuedAt := time.Unix(int64(claims["iat"].(float64)), 0)
+	require.NoError(t, f.r.Account.MarkPasswordChangedInTransaction(database.DB(t.Context()), issuedAt.Add(time.Microsecond)))
+	require.Equal(t, "/login", logout())
+}
+
+type logoutHooks struct{ *Service }
+
+func (h logoutHooks) EndSession(ctx context.Context, accountID, sso string) (string, bool) {
+	id, err := uuid.Parse(accountID)
+	if err != nil {
+		return "", false
+	}
+	return h.LogoutRedirect(ctx, id, enterprise.SSOAccessSession{AccountID: id, SSO: sso})
 }
 
 func TestDuplicateBackchannelLogoutKeepsNewerSignIn(t *testing.T) {

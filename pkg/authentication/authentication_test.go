@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,10 +115,7 @@ func TestHandler_handleAuth_AccountPicker(t *testing.T) {
 			map[string]string{"provider": provider},
 		)
 		if withSession {
-			token, err := handler.jwtSigner.GenerateWithClaims(time.Hour, map[string]string{
-				"sub":             r.Account.ID.String(),
-				sessionStartClaim: strconv.FormatInt(time.Now().Unix(), 10),
-			})
+			token, err := GenerateAccountToken(handler.jwtSigner, r.Account, time.Now(), time.Hour)
 			require.NoError(t, err)
 			request.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 		}
@@ -181,10 +177,7 @@ func TestHandler_handleAuth_UsesEnvironmentGitHubClient(t *testing.T) {
 		},
 	})
 
-	token, err := handler.jwtSigner.GenerateWithClaims(time.Hour, map[string]string{
-		"sub":             r.Account.ID.String(),
-		sessionStartClaim: strconv.FormatInt(time.Now().Unix(), 10),
-	})
+	token, err := GenerateAccountToken(handler.jwtSigner, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	request := mux.SetURLVars(
 		httptest.NewRequest(http.MethodGet, "/auth/github?intent=connect&redirect=/demo/workspaces/new/setup", nil),
@@ -208,10 +201,7 @@ func TestHandler_handleAuth_NamesMissingGitHubClient(t *testing.T) {
 	goth.ClearProviders()
 	t.Cleanup(func() { goth.ClearProviders() })
 
-	token, err := handler.jwtSigner.GenerateWithClaims(time.Hour, map[string]string{
-		"sub":             r.Account.ID.String(),
-		sessionStartClaim: strconv.FormatInt(time.Now().Unix(), 10),
-	})
+	token, err := GenerateAccountToken(handler.jwtSigner, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	request := mux.SetURLVars(
 		httptest.NewRequest(http.MethodGet, "/auth/github?intent=connect&redirect=/settings", nil),
