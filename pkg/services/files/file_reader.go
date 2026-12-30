@@ -188,7 +188,7 @@ func (r *AppFileReader) readStagedFile(file models.WorkflowStagedFile) (io.ReadC
 
 	content := file.Content
 	if file.Path == CanvasYAMLPath {
-		draft, err := yaml.CanvasFromYAML([]byte(content))
+		draft, err := yaml.CanvasDraftFromYAML([]byte(content))
 		if err != nil {
 			return nil, errors.New("cannot safely read staged canvas YAML")
 		}

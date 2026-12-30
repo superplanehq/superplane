@@ -102,6 +102,28 @@ func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
 	assert.Equal(t, models.CanvasNodeStateError, node.State)
 }
 
+func TestStagingRevertedCanvasCannotBeCommitted(t *testing.T) {
+	r, ctx, _, _ := setupLiveCanvasStaging(t)
+	db := database.DB(ctx)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "trigger", Type: models.NodeTypeTrigger}}, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	stage := func(version *models.CanvasVersion) *pb.StagingSummary {
+		content, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+		require.NoError(t, err)
+		summary, err := StageCanvasFiles(ctx, db, canvas, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(content)}}, StagingOptions{Registry: r.Registry})
+		require.NoError(t, err)
+		return summary
+	}
+	original := live.Nodes[0].Position
+	live.Nodes[0].Position.X += 100
+	require.True(t, stage(live).GetHasStaging())
+	live.Nodes[0].Position = original
+	assert.False(t, stage(live).GetHasStaging())
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Reverted edit", "", r.AuthService)
+	assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
+
 func Test__PutCanvasStaging__StagesCanvasYAML(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
 	defer r.Close()

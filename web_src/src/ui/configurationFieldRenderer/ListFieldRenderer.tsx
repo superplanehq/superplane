@@ -36,6 +36,7 @@ function getApproverKey(item: Record<string, unknown>) {
 export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
   field,
   value,
+  persistedValue,
   onChange,
   integrationId,
   organizationId,
@@ -47,6 +48,7 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
   readOnly = false,
 }) => {
   const listOptions = field.typeOptions?.list;
+  const persistedItems: Record<string, unknown>[] = Array.isArray(persistedValue?.value) ? persistedValue.value : [];
   const itemDefinition = listOptions?.itemDefinition;
   const maxItems = listOptions?.maxItems;
   const useAccordion = listOptions?.accordion === true;
@@ -176,6 +178,7 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
           key={schemaField.name ?? `field-${schemaIndex}`}
           field={schemaField}
           value={itemValues[schemaField.name!]}
+          persistedValue={persistedValue && { value: persistedItems[index]?.[schemaField.name!] }}
           onChange={(val) => {
             const newItem = { ...itemValues, [schemaField.name!]: val };
             updateItem(index, newItem);

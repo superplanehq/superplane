@@ -47,14 +47,13 @@ func SerializeCanvasEvent(event models.CanvasEvent) (*pb.CanvasEvent, error) {
 	}, nil
 }
 
-func SerializeNodeExecutionRef(execution models.CanvasNodeExecution, childRuns []models.CanvasRun) *pb.CanvasNodeExecutionRef {
+func serializeNodeExecutionRef(execution models.CanvasNodeExecution, childRuns []models.CanvasRun) *pb.CanvasNodeExecutionRef {
 	return &pb.CanvasNodeExecutionRef{
 		Id:             execution.ID.String(),
 		NodeId:         execution.NodeID,
 		State:          NodeExecutionStateToProto(execution.State),
 		Result:         NodeExecutionResultToProto(execution.Result),
 		ResultReason:   NodeExecutionResultReasonToProto(execution.ResultReason),
-		ResultMessage:  safeExecutionMessage(execution, false),
 		ExistingTaskId: execution.ExistingTaskID(),
 		CreatedAt:      timestamppb.New(*execution.CreatedAt),
 		UpdatedAt:      timestamppb.New(*execution.UpdatedAt),

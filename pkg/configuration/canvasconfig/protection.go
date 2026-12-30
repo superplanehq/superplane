@@ -45,7 +45,15 @@ func Schema(reg *registry.Registry, kind, name string) ([]configuration.Field, b
 	if err != nil || component == nil {
 		return nil, false
 	}
-	return component.Configuration(), true
+	fields := component.Configuration()
+	if kind == models.NodeTypeComponent && name == "grafana.updateHttpSyntheticCheck" {
+		// Older updates accept these credentials outside the request section.
+		fields = append(slices.Clone(fields),
+			configuration.Field{Name: "bearerToken", Sensitive: true},
+			configuration.Field{Name: "basicAuth", Sensitive: true},
+		)
+	}
+	return fields, true
 }
 
 func ProtectNode(reg *registry.Registry, scope Scope, node models.Node) models.Node {

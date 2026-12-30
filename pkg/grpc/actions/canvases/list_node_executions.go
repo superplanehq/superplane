@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -197,7 +198,10 @@ func executionRunKey(execution models.CanvasNodeExecution) models.CanvasRunKey {
 }
 
 func (r *NodeExecutionResources) executionSchema(execution models.CanvasNodeExecution) ([]configuration.Field, bool) {
-	version := r.versionsByRun[executionRunKey(execution)]
+	return executionSchema(r.registry, r.versionsByRun[executionRunKey(execution)], execution)
+}
+
+func executionSchema(reg *registry.Registry, version *models.CanvasVersion, execution models.CanvasNodeExecution) ([]configuration.Field, bool) {
 	if version != nil {
 		for _, node := range version.Nodes {
 			if node.ID != execution.NodeID {
@@ -205,18 +209,18 @@ func (r *NodeExecutionResources) executionSchema(execution models.CanvasNodeExec
 			}
 			name := node.ComponentName()
 			if frozen := execution.FrozenComponentName(); frozen != "" {
-				frozenFields, known := canvasconfig.Schema(r.registry, node.Type, frozen)
+				frozenFields, known := canvasconfig.Schema(reg, node.Type, frozen)
 				if !known || frozen == name {
 					return frozenFields, known
 				}
-				originalFields, originalKnown := canvasconfig.Schema(r.registry, node.Type, name)
+				originalFields, originalKnown := canvasconfig.Schema(reg, node.Type, name)
 				return append(slices.Clone(frozenFields), originalFields...), originalKnown
 			}
-			return canvasconfig.Schema(r.registry, node.Type, name)
+			return canvasconfig.Schema(reg, node.Type, name)
 		}
 	}
 	if frozen := execution.FrozenComponentName(); frozen != "" {
-		return canvasconfig.Schema(r.registry, models.NodeTypeComponent, frozen)
+		return canvasconfig.Schema(reg, models.NodeTypeComponent, frozen)
 	}
 	return nil, false
 }
@@ -232,6 +236,14 @@ func safeExecutionMessage(execution models.CanvasNodeExecution, canShowDetails b
 		return configuration.UnresolvedKeepMarker(execution.NodeID, path).Error()
 	}
 	if canShowDetails {
+		return execution.ResultMessage
+	}
+	// Only exact, fixed billing messages can bypass configuration-based redaction.
+	switch execution.ResultMessage {
+	case models.SuperPlaneRunnerNoCreditMessage, models.SuperPlaneRunnerSubscribeMessage,
+		models.SuperPlaneRunnerPaymentPastDueMessage, models.SuperPlaneRunnerSubscriptionPausedMessage,
+		models.SuperPlaneRunnerNoFactoryBudgetMessage, billing.ErrPaymentMethodRequired.Error(),
+		"Contact an installation admin to keep SuperPlane-hosted runs.", "Subscribe to Business to keep SuperPlane-hosted runs.":
 		return execution.ResultMessage
 	}
 	return "Check the node execution."

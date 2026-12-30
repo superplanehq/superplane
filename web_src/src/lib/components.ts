@@ -138,6 +138,11 @@ export function filterVisibleConfiguration(
     filtered[THINKING_LEVEL_KEY] = configuration[THINKING_LEVEL_KEY];
   }
 
+  // Older settings can be protected by the server without a corresponding form field.
+  for (const [name, value] of Object.entries(configuration)) {
+    if (isSavedNodeValue(value)) filtered[name] = value;
+  }
+
   return filtered;
 }
 

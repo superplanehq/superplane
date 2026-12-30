@@ -23,11 +23,12 @@ export function SavedValueField({
 }) {
   const inputId = useId();
   const keep = isSavedNodeValue(value);
+  const hasSavedValue = isSavedNodeValue(savedValue);
   return (
     <div className="space-y-2">
       <Label htmlFor={readOnly ? undefined : inputId}>{label}</Label>
       {readOnly ? (
-        <p className="text-sm text-muted-foreground">Saved value</p>
+        <p className="text-sm text-muted-foreground">{keep ? "Saved value" : "No saved value"}</p>
       ) : (
         <>
           <Input
@@ -40,7 +41,7 @@ export function SavedValueField({
             onChange={(event) => onChange(event.target.value || null)}
           />
           <div className="flex gap-2">
-            {!keep && (
+            {!keep && hasSavedValue && (
               <Button type="button" variant="outline" size="sm" onClick={() => onChange(savedValue)}>
                 Keep saved value
               </Button>

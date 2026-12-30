@@ -12,9 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	_ "github.com/superplanehq/superplane/pkg/integrations/grafana"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	canvaspb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -166,6 +168,65 @@ func Test__RepositoryFileDownload(t *testing.T) {
 		assert.Contains(t, staged.Body.String(), "visible-user")
 		_, err = yaml.CanvasFromYAML(staged.Body.Bytes())
 		require.NoError(t, err)
+	})
+
+	t.Run("flat Grafana credentials stay protected in an incomplete draft and history", func(t *testing.T) {
+		const token = "dummy-flat-token"
+		const password = "dummy-flat-password"
+		config := map[string]any{"syntheticCheck": "test-check", "bearerToken": token,
+			"basicAuth": map[string]any{"username": "dummy-user", "password": password}}
+		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+			NodeID: "grafana", Name: "Synthetic check", Type: models.NodeTypeComponent,
+			Ref:           datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "grafana.updateHttpSyntheticCheck"}}),
+			Configuration: datatypes.NewJSONType(config),
+		}}, nil)
+		readToken, err := signer.GenerateScopedToken(jwt.ScopedTokenClaims{
+			Subject: r.User.String(), OrgID: r.Organization.ID.String(), Purpose: "canvas-read-test",
+			Scopes: []string{"canvases:read:" + canvas.ID.String()},
+		}, time.Hour)
+		require.NoError(t, err)
+		event := support.EmitCanvasEventForNode(t, canvas.ID, "grafana", "default", nil)
+		execution := support.CreateCanvasNodeExecution(t, canvas.ID, "grafana", event.ID, event.ID)
+		db := database.DB(t.Context())
+		require.NoError(t, db.Model(execution).Update("configuration", datatypes.NewJSONType(config)).Error)
+		base := "/api/v1/canvases/" + canvas.ID.String()
+		for _, suffix := range []string{"", "/file?path=canvas.yaml", "/nodes/grafana/executions"} {
+			response := canvasReadGET(server, readToken, base+suffix)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.NotContains(t, response.Body.String(), token)
+			assert.NotContains(t, response.Body.String(), password)
+			assert.Contains(t, response.Body.String(), "test-check")
+		}
+		draft := yaml.Canvas{APIVersion: yaml.APIVersion, Kind: yaml.KindCanvas, Spec: &yaml.CanvasSpec{Nodes: []yaml.Node{{
+			ID: "grafana", Name: "Synthetic check", Type: yaml.NodeTypeAction, Component: "grafana.updateHttpSyntheticCheck", Configuration: config,
+		}}}}
+		raw, err := draft.ToYAML()
+		require.NoError(t, err)
+		ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+		_, err = canvases.StageCanvasFiles(ctx, db, canvas, []*canvaspb.CanvasRepositoryFileOperation{{Path: "canvas.yaml", Content: []byte(raw)}}, canvases.StagingOptions{Registry: r.Registry})
+		require.NoError(t, err)
+		staged := downloadFile(t, server, signer, r.Organization.ID, authenticated, canvas.ID.String(), "canvas.yaml&stage=true")
+		require.Equal(t, http.StatusOK, staged.Code, staged.Body.String())
+		assert.NotContains(t, staged.Body.String(), token)
+		assert.NotContains(t, staged.Body.String(), password)
+		protected, err := yaml.CanvasDraftFromYAML(staged.Body.Bytes())
+		require.NoError(t, err)
+		protected.Spec.Nodes[0].Name = "Renamed"
+		edit, err := protected.ToYAML()
+		require.NoError(t, err)
+		_, err = canvases.StageCanvasFiles(ctx, db, canvas, []*canvaspb.CanvasRepositoryFileOperation{{Path: "canvas.yaml", Content: []byte(edit)}}, canvases.StagingOptions{Registry: r.Registry})
+		require.NoError(t, err)
+		stored, err := models.FindStagedFileForUser(db, canvas.ID, r.User, "canvas.yaml")
+		require.NoError(t, err)
+		assert.Contains(t, stored.Content, token)
+		assert.Contains(t, stored.Content, password)
+		assert.Contains(t, stored.Content, "Renamed")
+
+		_, err = models.UpsertStagedFile(db, canvas.ID, r.User, stored.BaseVersionID, canvas.OrganizationID, "canvas.yaml", "spec: ["+token)
+		require.NoError(t, err)
+		invalid := downloadFile(t, server, signer, r.Organization.ID, authenticated, canvas.ID.String(), "canvas.yaml&stage=true")
+		assert.Equal(t, http.StatusInternalServerError, invalid.Code)
+		assert.NotContains(t, invalid.Body.String(), token)
 	})
 }
 

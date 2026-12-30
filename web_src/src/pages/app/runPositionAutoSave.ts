@@ -1,8 +1,8 @@
-import type { CanvasesCanvas, CanvasesCanvasVersion, SuperplaneComponentsNode as ComponentsNode } from "@/api-client";
+import type { CanvasesCanvas, SuperplaneComponentsNode as ComponentsNode } from "@/api-client";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { getActiveNoteId, restoreActiveNoteFocus } from "@/ui/annotationComponent/noteFocus";
 import type { QueryClient } from "@tanstack/react-query";
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { MutableRefObject } from "react";
 import type { CanvasSaveResult } from "./canvasSaveTypes";
 import { resolveEditableWorkflowSnapshot } from "./lib/editable-workflow-snapshot";
 
@@ -54,57 +54,8 @@ export type RunPositionAutoSaveOptions = {
   activeCanvasVersionId: string;
   canvasContentVersionIdRef: MutableRefObject<string>;
   enqueueCanvasSave: (workflow: CanvasesCanvas, savingVersionId?: string) => Promise<CanvasSaveResult>;
-  setActiveCanvasVersion: Dispatch<SetStateAction<CanvasesCanvasVersion | null>>;
   applyLocalWorkflowUpdate: (workflow: CanvasesCanvas) => void;
-  setLastSavedWorkflowSnapshot: (workflow: CanvasesCanvas | null) => void;
 };
-
-type ReconcileSavedPositionsOptions = Pick<
-  RunPositionAutoSaveOptions,
-  | "pendingPositionUpdatesRef"
-  | "isEditing"
-  | "canvasRef"
-  | "queryClient"
-  | "applyLocalWorkflowUpdate"
-  | "setLastSavedWorkflowSnapshot"
-> & {
-  organizationId: string;
-  canvasId: string;
-  updatedWorkflow: CanvasesCanvas;
-  positionUpdates: Map<string, { x: number; y: number }>;
-};
-
-function reconcileSavedPositions({
-  organizationId,
-  canvasId,
-  updatedWorkflow,
-  positionUpdates,
-  pendingPositionUpdatesRef,
-  isEditing,
-  canvasRef,
-  queryClient,
-  applyLocalWorkflowUpdate,
-  setLastSavedWorkflowSnapshot,
-}: ReconcileSavedPositionsOptions): void {
-  applyLocalWorkflowUpdate(updatedWorkflow);
-  setLastSavedWorkflowSnapshot(updatedWorkflow);
-
-  positionUpdates.forEach((savedPosition, nodeId) => {
-    if (pendingPositionUpdatesRef.current.get(nodeId) === savedPosition) {
-      pendingPositionUpdatesRef.current.delete(nodeId);
-    }
-  });
-
-  const currentWorkflow = resolveEditableWorkflowSnapshot({
-    isEditing,
-    renderedWorkflow: canvasRef.current,
-    detailWorkflow: queryClient.getQueryData<CanvasesCanvas>(canvasKeys.detail(organizationId, canvasId)),
-  });
-
-  if (currentWorkflow?.spec?.nodes && pendingPositionUpdatesRef.current.size > 0) {
-    applyLocalWorkflowUpdate(mergePendingPositionUpdates(currentWorkflow, pendingPositionUpdatesRef.current));
-  }
-}
 
 export async function runPositionAutoSave({
   setIsPositionAutoSaveQueued,
@@ -119,9 +70,7 @@ export async function runPositionAutoSave({
   activeCanvasVersionId,
   canvasContentVersionIdRef,
   enqueueCanvasSave,
-  setActiveCanvasVersion,
   applyLocalWorkflowUpdate,
-  setLastSavedWorkflowSnapshot,
 }: RunPositionAutoSaveOptions): Promise<void> {
   setIsPositionAutoSaveQueued(false);
   if (!organizationId || !canvasId) return;
@@ -150,28 +99,16 @@ export async function runPositionAutoSave({
       return;
     }
 
+    applyLocalWorkflowUpdate(updatedWorkflow);
     const saveResult = await enqueueCanvasSave(updatedWorkflow, savingVersionID);
-    if (saveResult.status !== "saved") {
-      return;
-    }
-    if (saveResult.response?.data?.version && savingVersionID && activeCanvasVersionIdRef.current === savingVersionID) {
-      setActiveCanvasVersion(saveResult.response.data.version);
-    }
-    if (activeCanvasVersionIdRef.current !== (savingVersionID || "")) {
+    if (saveResult.status !== "saved" || activeCanvasVersionIdRef.current !== savingVersionID) {
       return;
     }
 
-    reconcileSavedPositions({
-      organizationId,
-      canvasId,
-      updatedWorkflow,
-      positionUpdates,
-      pendingPositionUpdatesRef,
-      isEditing,
-      canvasRef,
-      queryClient,
-      applyLocalWorkflowUpdate,
-      setLastSavedWorkflowSnapshot,
+    positionUpdates.forEach((savedPosition, nodeId) => {
+      if (pendingPositionUpdatesRef.current.get(nodeId) === savedPosition) {
+        pendingPositionUpdatesRef.current.delete(nodeId);
+      }
     });
   } catch (error) {
     console.error("Failed to auto-save", error);

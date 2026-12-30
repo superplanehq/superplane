@@ -2,6 +2,7 @@ package canvases
 
 import (
 	"context"
+	"maps"
 
 	log "github.com/sirupsen/logrus"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -33,6 +34,9 @@ func DescribeCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas, reg
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to load canvas spec")
 	}
+	if err := loadIncidentSigningSecretStatus(db, canvas, liveVersion); err != nil {
+		return nil, grpcerrors.Internal(err, "failed to load signing secret status")
+	}
 
 	canvasStatus, err := loadCanvasStatus(ctx, db, canvas.ID, reg)
 	if err != nil {
@@ -48,4 +52,35 @@ func DescribeCanvas(ctx context.Context, db *gorm.DB, canvas *models.Canvas, reg
 	return &pb.DescribeCanvasResponse{
 		Canvas: proto,
 	}, nil
+}
+
+func loadIncidentSigningSecretStatus(db *gorm.DB, canvas *models.Canvas, version *models.CanvasVersion) error {
+	const statusField = "signingSecretConfigured"
+	var ids []string
+	for _, node := range version.Nodes {
+		if node.Type == models.NodeTypeTrigger && node.ComponentName() == "incident.onIncident" {
+			ids = append(ids, node.ID)
+		}
+	}
+	nodes, err := models.FindCanvasNodesByIDs(db, canvas.ID, ids)
+	if err != nil {
+		return err
+	}
+	configured := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		if status, ok := node.Metadata.Data()[statusField].(bool); ok && node.ComponentName() == "incident.onIncident" {
+			configured[node.NodeID] = status
+		}
+	}
+	for i := range version.Nodes {
+		node := &version.Nodes[i]
+		if status, ok := configured[node.ID]; ok {
+			node.Metadata = maps.Clone(node.Metadata)
+			if node.Metadata == nil {
+				node.Metadata = map[string]any{}
+			}
+			node.Metadata[statusField] = status
+		}
+	}
+	return nil
 }

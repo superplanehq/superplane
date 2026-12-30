@@ -3,6 +3,8 @@ package canvases
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -93,6 +95,13 @@ func StageCanvasFiles(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 				if err != nil {
 					return grpcerrors.InvalidArgument(nil, err.Error())
 				}
+				if slices.ContainsFunc(rows, func(row models.WorkflowStagedFile) bool { return row.Path == operation.path }) &&
+					matchesLiveCanvas(canvas, liveVersion, operation.content) {
+					if err := models.DiscardStagedFilesForUser(tx, canvas.ID, userID, []string{operation.path}); err != nil {
+						return grpcerrors.Internal(err, "failed to discard reverted canvas changes")
+					}
+					continue
+				}
 			}
 			if _, err := models.UpsertStagedFile(
 				tx,
@@ -125,6 +134,36 @@ func StageCanvasFiles(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 	return buildStagingSummary(canvas, rows), nil
 }
 
+func matchesLiveCanvas(canvas *models.Canvas, version *models.CanvasVersion, content string) bool {
+	draft, err := yaml.CanvasFromYAML([]byte(content))
+	if err != nil {
+		return false
+	}
+	liveYAML, err := yaml.VersionToCanvasYAML(canvas.Name, canvas.Description, version)
+	if err != nil {
+		return false
+	}
+	live, err := yaml.CanvasFromYAML([]byte(liveYAML))
+	if err != nil || draft.Metadata.Name != live.Metadata.Name || draft.Metadata.Description != live.Metadata.Description {
+		return false
+	}
+	// Compare the restored settings. Redacted YAML cannot distinguish credential replacements.
+	return slices.EqualFunc(draft.Spec.Nodes, live.Spec.Nodes, func(a, b yaml.Node) bool {
+		a.ErrorMessage, a.WarningMessage, a.Metadata = nil, nil, nil
+		b.ErrorMessage, b.WarningMessage, b.Metadata = nil, nil, nil
+		if len(a.Configuration) == 0 {
+			a.Configuration = nil
+		}
+		if len(b.Configuration) == 0 {
+			b.Configuration = nil
+		}
+		if a.Integration != nil && b.Integration != nil && a.Integration.ID != "" && a.Integration.ID == b.Integration.ID {
+			a.Integration, b.Integration = nil, nil
+		}
+		return reflect.DeepEqual(a, b)
+	}) && slices.Equal(draft.Spec.Edges, live.Spec.Edges)
+}
+
 func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion, rows []models.WorkflowStagedFile, content string) (string, error) {
 	var raw any
 	if err := yamlv3.Unmarshal([]byte(content), &raw); err != nil {
@@ -134,7 +173,7 @@ func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, ver
 		// Marker-free drafts can be incomplete. Commit performs normal YAML validation.
 		return content, nil
 	}
-	draft, err := yaml.CanvasFromYAML([]byte(content))
+	draft, err := yaml.CanvasDraftFromYAML([]byte(content))
 	if err != nil {
 		return "", fmt.Errorf("invalid canvas YAML with saved value markers")
 	}
@@ -142,7 +181,7 @@ func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, ver
 	if err != nil {
 		return "", fmt.Errorf("cannot load draft base")
 	}
-	stored, err := yaml.CanvasFromYAML([]byte(baseline))
+	stored, err := yaml.CanvasDraftFromYAML([]byte(baseline))
 	if err != nil {
 		return "", fmt.Errorf("cannot load draft base")
 	}

@@ -109,6 +109,7 @@ function getInitialTogglableValue(field: ConfigurationField, parsedDefaultValue:
 export const ConfigurationFieldRenderer = ({
   field,
   value,
+  persistedValue,
   onChange,
   onValuesChange,
   allValues = {},
@@ -138,6 +139,7 @@ export const ConfigurationFieldRenderer = ({
   React.useEffect(() => {
     if (hasSavedValue) initialSavedValue.current = value;
   }, [hasSavedValue, value]);
+  const savedValue = persistedValue ? persistedValue.value : initialSavedValue.current;
   const isEnabled = isTogglable ? value !== null && value !== undefined : true;
   const labelRightRef = React.useRef<HTMLDivElement | null>(null);
   const [labelRightReady, setLabelRightReady] = React.useState(false);
@@ -295,7 +297,7 @@ export const ConfigurationFieldRenderer = ({
       <SavedValueField
         label={fieldLabel}
         value={value}
-        savedValue={initialSavedValue.current}
+        savedValue={hasSavedValue ? value : savedValue}
         placeholder={field.placeholder}
         readOnly={readOnly}
         error={hasFieldError ? allFieldErrors[0]?.message || "Enter a value." : undefined}
@@ -307,6 +309,7 @@ export const ConfigurationFieldRenderer = ({
   const commonProps = {
     field,
     value,
+    persistedValue,
     onChange,
     onValuesChange,
     allValues,

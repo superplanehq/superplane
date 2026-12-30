@@ -210,6 +210,15 @@ type Position struct {
 }
 
 func CanvasFromYAML(raw []byte) (*Canvas, error) {
+	return parseCanvasYAML(raw, true)
+}
+
+// CanvasDraftFromYAML parses drafts before they meet all publication requirements.
+func CanvasDraftFromYAML(raw []byte) (*Canvas, error) {
+	return parseCanvasYAML(raw, false)
+}
+
+func parseCanvasYAML(raw []byte, requireMetadata bool) (*Canvas, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, errors.New("canvas yaml is empty")
 	}
@@ -258,7 +267,7 @@ func CanvasFromYAML(raw []byte) (*Canvas, error) {
 		return nil, errors.New("canvas yaml must include a spec block")
 	}
 
-	if resource.Metadata == nil {
+	if requireMetadata && resource.Metadata == nil {
 		return nil, errors.New("canvas yaml must include a metadata block")
 	}
 
