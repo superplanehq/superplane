@@ -33,18 +33,18 @@ it("filters PR statuses and the seven-day median while keeping both groups in PR
   try {
     expect(chart()).toHaveTextContent(/7 PRs/);
     expect(chart()).toHaveTextContent(/Open\s*1.*Merged\s*2.*Closed\s*1/);
-    expect(chart()).toHaveTextContent(/7-day median time to merge\s*2h/);
+    expect(chart()).toHaveTextContent(/Time to merge\s*2h/);
     expect(screen.getByRole("status")).toHaveTextContent(/GitHub/);
     await user.click(checkbox("Imported"));
     expect(chart()).toHaveTextContent(/9 PRs/);
     expect(chart()).toHaveTextContent(/Open\s*2.*Merged\s*3.*Closed\s*1/);
-    expect(chart()).toHaveTextContent(/7-day median time to merge\s*45m/);
+    expect(chart()).toHaveTextContent(/Time to merge\s*45m/);
     await user.click(checkbox("GitHub only"));
     expect(chart()).toHaveTextContent(/6 PRs/);
     expect(screen.queryByRole("status")).toBeNull();
     await user.click(checkbox("Created"));
     expect(chart()).toHaveTextContent(/2 PRs/);
-    expect(chart()).toHaveTextContent(/7-day median time to merge\s*15m/);
+    expect(chart()).toHaveTextContent(/Time to merge\s*15m/);
     await user.click(checkbox("GitHub only"));
     await user.click(checkbox("Imported"));
     expect(chart()).toHaveTextContent(/3 PRs/);
