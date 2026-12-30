@@ -15,6 +15,12 @@ func TestAllowedRunnerTools(t *testing.T) {
 	assert.Empty(t, AllowedRunnerTools(RunnerFlowTask, nil))
 }
 
+func TestReviewToolsRequireReviewerTask(t *testing.T) {
+	scopes := []RunnerToolScope{"pull_requests:review"}
+	assert.Equal(t, []string{"start_review_collection", "start_review_verification", "get_review_status"}, AllowedRunnerTools(RunnerFlowTask, scopes))
+	assert.Empty(t, AllowedRunnerTools(RunnerFlowPlanning, scopes))
+}
+
 func TestFlowTools(t *testing.T) {
 	// The agent tools docs page lists these tools for every run.
 	shared := []string{
