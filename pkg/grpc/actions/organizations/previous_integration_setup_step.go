@@ -102,7 +102,7 @@ func PreviousIntegrationSetupStep(ctx context.Context, registry *registry.Regist
 		return nil, grpcerrors.Internal(err, "failed to submit integration setup step")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, registry, integration, []models.CanvasNodeReference{})
 	if err != nil {
 		logrus.WithError(err).Error("failed to serialize integration")
 		return nil, err

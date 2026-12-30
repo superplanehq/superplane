@@ -10,7 +10,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
-	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -32,8 +31,6 @@ func (s *secretFieldIntegration) Configuration() []configuration.Field {
 
 func Test__encryptConfigurationIfNeeded(t *testing.T) {
 	encryptor := crypto.NewNoOpEncryptor()
-	reg, err := registry.NewRegistry(encryptor, registry.HTTPOptions{})
-	require.NoError(t, err)
 
 	integration := &secretFieldIntegration{DummyIntegration: impl.NewDummyIntegration(impl.DummyIntegrationOptions{})}
 	installationID := uuid.New()
@@ -42,7 +39,7 @@ func Test__encryptConfigurationIfNeeded(t *testing.T) {
 		existing := map[string]any{"adminKey": "encrypted-old", "apiKey": "keep"}
 		result, err := encryptConfigurationIfNeeded(
 			context.Background(),
-			reg,
+			encryptor,
 			integration,
 			map[string]any{"adminKey": ""},
 			installationID,
@@ -60,7 +57,7 @@ func Test__encryptConfigurationIfNeeded(t *testing.T) {
 		existing := map[string]any{"adminKey": "encrypted-old"}
 		result, err := encryptConfigurationIfNeeded(
 			context.Background(),
-			reg,
+			encryptor,
 			integration,
 			map[string]any{"adminKey": nil},
 			installationID,
@@ -77,7 +74,7 @@ func Test__encryptConfigurationIfNeeded(t *testing.T) {
 		existing := map[string]any{"adminKey": "encrypted-old"}
 		result, err := encryptConfigurationIfNeeded(
 			context.Background(),
-			reg,
+			encryptor,
 			integration,
 			map[string]any{"adminKey": "new-secret"},
 			installationID,
