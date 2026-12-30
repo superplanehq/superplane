@@ -107,9 +107,8 @@ func taskMemoryLimit(parent, root string, hostTotal, available uint64) (uint64, 
 	if err != nil {
 		return 0, err
 	}
-	total := hostTotal
+	available = min(available, hostTotal)
 	for _, ancestor := range ancestors {
-		total = min(total, ancestor.limit)
 		used, err := memoryCounter(ancestor.dir, "memory.current", "")
 		if err != nil {
 			return 0, err
@@ -119,7 +118,7 @@ func taskMemoryLimit(parent, root string, hostTotal, available uint64) (uint64, 
 	if available <= taskMemoryReserve {
 		return 0, errors.New("insufficient available memory for EC2 task and runner")
 	}
-	return min(total*95/100, available-taskMemoryReserve), nil
+	return min(available*95/100, available-taskMemoryReserve), nil
 }
 
 func writeControl(dir, name, value string) error {

@@ -36,23 +36,25 @@ func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(strconv.FormatUint(value*mib, 10)+"\n"), 0o600))
 	}
-	writeCounter(ancestor, "memory.max", 1536)
-	writeCounter(parent, "memory.max", 1024)
-	writeCounter(parent, "memory.current", 256)
+	writeCounter(ancestor, "memory.max", 32768)
+	writeCounter(parent, "memory.max", 24576)
+	writeCounter(parent, "memory.current", 4096)
 	for _, tc := range []struct {
 		name                 string
 		available, sliceUsed uint64
 		want                 uint64
 	}{
-		{name: "ceiling on idle host", available: 2048, sliceUsed: 256, want: 608},
-		{name: "host under pressure", available: 384, sliceUsed: 256, want: 256},
-		{name: "shared ancestor under pressure", available: 2048, sliceUsed: 1152, want: 256},
-		{name: "ancestor at its limit", available: 2048, sliceUsed: 1536},
-		{name: "ancestor above its limit", available: 2048, sliceUsed: 1600},
+		{name: "available host memory", available: 10000, sliceUsed: 4096, want: 9500},
+		{name: "remaining parent memory", available: 24576, sliceUsed: 4096, want: 19456},
+		{name: "remaining shared ancestor memory", available: 24576, sliceUsed: 20768, want: 11400},
+		{name: "minimum reserve", available: 384, sliceUsed: 4096, want: 256},
+		{name: "only reserve remains", available: 128, sliceUsed: 4096},
+		{name: "ancestor at its limit", available: 2048, sliceUsed: 32768},
+		{name: "ancestor above its limit", available: 2048, sliceUsed: 32769},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeCounter(ancestor, "memory.current", tc.sliceUsed)
-			limit, err := taskMemoryLimit(parent, root, 640*mib, tc.available*mib)
+			limit, err := taskMemoryLimit(parent, root, 32<<30, tc.available*mib)
 			if tc.want == 0 {
 				require.ErrorContains(t, err, "insufficient available memory")
 				return
@@ -126,7 +128,7 @@ func TestEC2HostMemoryLimit(t *testing.T) {
 	}
 	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
 	require.NoError(t, err)
-	isolation.hostMemoryTotal = (64<<20)*100/95 + 1 // Set a 64 MiB task ceiling.
+	isolation.hostMemoryTotal = (64 << 20) + taskMemoryReserve
 	agent := Agent{Config: Config{TaskIsolation: isolation}}
 	var uploaded atomic.Bool
 	cancellations := make(chan string, 1)
