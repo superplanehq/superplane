@@ -188,8 +188,12 @@ function codexExecArgs(
   if (sessionID) {
     args.push("resume", sessionID);
   }
-  args.push("--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox");
-  args.push(...workspaceMCPConfigOverrides(env));
+  args.push("--json", "--skip-git-repo-check");
+  if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
+    args.push("-c", 'sandbox_mode="read-only"', "-c", "features.shell_tool=false", "-c", 'web_search="disabled"');
+  } else {
+    args.push("--dangerously-bypass-approvals-and-sandbox", ...workspaceMCPConfigOverrides(env));
+  }
   if (planningEnabled(env)) {
     args.push(
       "-c",
@@ -539,6 +543,10 @@ async function runPrompt(promptFile, model, thinking) {
   const sp = process.env.SUPERPLANE_TASK_DIR;
   if (!sp) {
     throw new Error("SUPERPLANE_TASK_DIR is required");
+  }
+  if (fs.existsSync(path.join(sp, "reviewer.json"))) {
+    const { serve } = await import("./review/host.mjs");
+    await serve(sp, { promptFile });
   }
   const resultFile = process.env.SUPERPLANE_RESULT_FILE;
   if (!resultFile) {

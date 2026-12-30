@@ -10,38 +10,22 @@ const dir = process.argv[2];
 
 const reviews = [],
   threads = [];
-const commands = JSON.parse(fs.readFileSync(path.join(dir, "commands.json"), "utf8"));
-const shell = `
-node() { echo "$1"; echo "$2"; cat; }
-superplane() {
-  [[ "$1 $2 $3" == "task check remove" ]]
-  shift 3
-  while (( $# )); do
-    [[ "$1" == --key ]]
-    echo "$2" >> "$SUPERPLANE_TASK_DIR/removed"
-    shift 2
-  done
+const steps = JSON.parse(fs.readFileSync(path.join(dir, "steps.json"), "utf8"));
+const tools = ["start_review_collection", "start_review_verification", "get_review_status"];
+let cleanups = 0;
+let onCleanup;
+async function runnerAPI(url, init) {
+  if (url.endsWith("/api/v1/runner/tools")) return Response.json({ tools });
+  assert.ok(url.endsWith("/api/v1/runner/task/checks"));
+  assert.equal(init.method, "DELETE");
+  assert.deepEqual(JSON.parse(init.body).keys.sort(), [
+    "code-review-confidence", "code-review-correctness", "code-review-performance", "code-review-security",
+  ]);
+  if (mode === "cleanup-failed") return Response.json({ message: "denied" }, { status: 403 });
+  await onCleanup?.();
+  cleanups++;
+  return Response.json({ removed: [] });
 }
-`;
-// The runner can execute a script without errexit.
-assert.throws(() =>
-  child.execFileSync("bash", ["-c", "superplane() { return 42; }\nnode() { return 0; }\n" + commands.at(-1)]),
-);
-const steps = commands.map((script) => {
-  const output = child.execFileSync("bash", ["-ec", shell + script], {
-    encoding: "utf8",
-    env: { ...process.env, SUPERPLANE_TASK_DIR: dir },
-    input: "",
-  });
-  const [file, stage, ...policy] = output.split("\n");
-  return { file, stage, policy: policy.join("\n") };
-});
-assert.deepEqual(fs.readFileSync(path.join(dir, "removed"), "utf8").trim().split("\n").sort(), [
-  "code-review-confidence",
-  "code-review-correctness",
-  "code-review-performance",
-  "code-review-security",
-]);
 const repo = { id: 7, full_name: "example/test" };
 const base = "b".repeat(40);
 const head = "a".repeat(40);
@@ -60,23 +44,23 @@ const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
 let route = { harness: "codex", source: "integration", model: "custom-test-model" };
 let findings = [...issues, issues[0]],
   invocations = 0,
-  run = 0,
   usage = [];
 
 let mode,
   rejectLine,
   summary,
-  policy,
   patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 let downloads = 0;
 const slowPasses = [];
 let clock = Date.now();
 let elapsedMinutes = [];
-let publicationReads = 0;
+let publicationReads = 0, lostRead = false;
 let publicationDiffs = 0;
 const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
 function execute(bin, args, opts) {
   if (bin === "git") {
+    if (args[0] === "-C") assert.equal(args[1], checkout);
+    if (args.includes("--update-shallow")) assert.equal(args.at(-3), checkout);
     if (process.argv[2] === "publish" && args.includes("--unified=0")) publicationDiffs++;
     if (args.includes("--unified=0") && args.at(-4) === base && args.at(-3) === "7".repeat(40))
       return "@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d";
@@ -128,7 +112,17 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
+    if (process.env.SUPERPLANE_REVIEW_JOB_DIR) assert.equal(args.shift(), "--foreground");
     assert.equal(args[0], "--kill-after=10s");
+    if (mode === "edited-policy") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      const rule = process.argv[2] === "collect" ? "Check retry limits." : "Verify the retry count.";
+      assert.ok(config.includes(rule), "Each RoboRev pass must use its edited prompt.");
+    }
+    if (mode === "empty-policy") {
+      const config = fs.readFileSync(path.join(opts.env.ROBOREV_DATA_DIR, "config.toml"), "utf8");
+      assert.doesNotMatch(config, /Report only proven defects|Keep only proven regressions/);
+    }
     if (mode === "slow") {
       slowPasses.push(args[1]);
       clock += elapsedMinutes.shift() * 60_000;
@@ -142,7 +136,8 @@ function execute(bin, args, opts) {
     );
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
     assert.equal(flag("--reasoning"), "high");
-    assert.equal(flag("--min-severity"), process.env.REVIEW_MIN_SEVERITY ?? "medium");
+    const levels = { P0: "critical", P1: "high", P2: "medium", P3: "low", medium: "medium", low: "low" };
+    assert.equal(flag("--min-severity"), levels[process.env.REVIEW_MIN_SEVERITY ?? "P2"]);
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"])
       assert.equal(opts.env[key], undefined);
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
@@ -171,7 +166,7 @@ function execute(bin, args, opts) {
     if (mode === "malformed") return "No result";
     if (mode === "timeout") {
       const stdout = JSON.stringify({ type: "step_finish", part: { type: "step-finish" } });
-      throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
+      throw Object.assign(new Error("provider diagnostic"), { code: 124, stdout });
     }
     let response = summary;
     if (process.argv[2] === "collect") response = "Checked";
@@ -223,7 +218,7 @@ function execute(bin, args, opts) {
     if (mode === "revoked") throw new Error("Forbidden");
     thread.isResolved = true;
     thread.resolvedBy = { login: "bot[bot]" };
-    thread.viewerCanUnresolve = true;
+    thread.viewerCanUnresolve = false;
     return JSON.stringify({ data: { resolveReviewThread: { thread } } });
   }
   if (args.some((arg) => arg.includes("/check-runs"))) {
@@ -243,6 +238,10 @@ function execute(bin, args, opts) {
   }
   if (args.includes("graphql")) {
     if (process.argv[2] === "publish") publicationReads++;
+    if (mode === "lost" && reviews.length && !lostRead) {
+      lostRead = true;
+      throw new Error("GitHub could not confirm the accepted comments");
+    }
     return JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } }]);
   }
   if (!body) return JSON.stringify(pr);
@@ -279,13 +278,32 @@ function execute(bin, args, opts) {
   return "{}";
 }
 const read = fs.readFileSync;
-fs.readFileSync = (file, ...args) => (file === 0 ? policy : read(file, ...args));
+
+const execFile = child.execFile;
+child.execFile = (bin, args, opts, callback) => {
+  if (mode === "held-pipes") {
+    // Simulate timeout exiting while a descendant holds both output pipes.
+    return execFile("sh", ["-c", "sleep 5 & exit 124"], { ...opts, cwd: dir }, callback);
+  }
+  try {
+    callback(null, execute(bin, args, opts), "");
+  } catch (error) {
+    callback(error, error.stdout, error.stderr);
+  }
+  return new child.ChildProcess();
+};
 child.execFileSync = execute;
 syncBuiltinESMExports();
 const work = dir;
+const workspace = fs.mkdtempSync(path.join(dir, "workspace-"));
+const checkout = path.join(fs.realpathSync(workspace), "repo");
+fs.mkdirSync(checkout);
+fs.writeFileSync(path.join(dir, "task_cwd"), workspace + "\n");
 const result = path.join(dir, "result.json");
 process.env.SUPERPLANE_RESULT_FILE = result;
 Object.assign(process.env, {
+  SUPERPLANE_BASE_URL: "https://example.test",
+  SUPERPLANE_RUNNER_TOKEN: "fixture-token",
   REPO: repo.full_name,
   REVIEW_RUN_ID: runID,
   PR_NUMBER: number,
@@ -321,19 +339,43 @@ fs.writeFileSync(
   "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');",
 );
 
+const { main } = await import(pathToFileURL(path.join(dir, "task_cli.js")));
+async function command(args) {
+  let error = "", output = "";
+  // Capture the actual stream, including diagnostics printed by nested tools.
+  const write = process.stdout.write;
+  let code;
+  try {
+    process.stdout.write = (chunk) => { output += chunk; return true; };
+    code = await main(args, process.env, runnerAPI, process.stdout, { write: s => error += s });
+  } finally {
+    process.stdout.write = write;
+  }
+  if (code !== 0) throw new Error(error);
+  return JSON.parse(output);
+}
 async function review() {
   fs.writeFileSync(path.join(dir, "reviewer.json"), JSON.stringify(route));
   fs.writeFileSync(result, '{"usage":1}');
-  for (const step of steps) {
-    process.argv[2] = step.stage;
-    policy = step.policy;
-    await import(pathToFileURL(step.file).href + "?" + ++run);
-  }
+  // Simulate the Prompt host's environment. Use the CLI to run the same
+  // stages in-process with the GitHub and RoboRev fixtures.
+  process.env.REVIEW_INSTRUCTIONS = steps[0].prompt.split("\n\n")[0];
+  process.env.REVIEW_VERIFICATION_INSTRUCTIONS = steps[1].prompt.split("\n\n")[0];
+  process.argv[2] = "collect";
+  await command(["task", "review", "collect"]);
+  process.argv[2] = "decide";
+  await command(["task", "review", "verify"]);
+  process.argv[2] = "publish";
+  const [bin, ...args] = steps[2].bash.split(/\s+/);
+  assert.equal(bin, "superplane");
+  await command(args);
   const report = JSON.parse(read(result, "utf8"));
   assert.equal(report.usage, 1);
   return report.codeReview;
 }
 
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+assert.equal(cleanups, 0);
 pr.draft = true;
 await assert.rejects(review(), /revision changed/);
 pr.draft = false;
@@ -350,6 +392,7 @@ findings = [
 ];
 assert.deepEqual(await review(), { head, target: base, p0: 0, p1: 0, p2: 0, p3: 0, unplaced: 0, newFindings: false });
 assert.equal(reviews.length, 0);
+assert.equal(cleanups, 1);
 assert.equal(publicationReads, 1, "A clean publication reads the latest threads once.");
 mode = "no-summary";
 findings = [];
@@ -394,14 +437,17 @@ summary = [
 mode = "lost";
 downloads = 0;
 fs.rmSync(path.join(dir, "roborev.tar.gz"), { force: true });
-assert.deepEqual(await review(), { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0, newFindings: true });
+await assert.rejects(review(), /incomplete/);
+assert.equal(lostRead, true);
+const recovered = await command(["task", "review", "publish"]);
+assert.deepEqual(recovered.codeReview, { head, target: base, p0: 1, p1: 1, p2: 0, p3: 0, unplaced: 0, newFindings: true });
 assert.equal(reviews.length, 1);
 assert.equal(downloads, 1, "collection, verification and retry share one verified download");
 assert.deepEqual(
   reviews[0].comments.map((c) => c.line),
   [2, 3],
 );
-assert.match(reviews[0].comments[1].body, /P1\.svg" alt="P1" .*align="absmiddle"> \*\*High\*\*/);
+assert.match(reviews[0].comments[1].body, /P1\.svg" alt="P1" .*align="absmiddle">&nbsp; \*\*High\*\*/);
 assert.doesNotMatch(reviews[0].comments[1].body, /@someone|forged -->|sk-fixture|LOCAL:|batch=/);
 mode = undefined;
 findings = [issues[1], issues[2]];
@@ -504,12 +550,21 @@ firstRoot.body = original;
 threads[0].viewerCanResolve = false;
 patch = "@@ -1 +0,0 @@\n-" + "x".repeat(600);
 assert.equal((await review()).p0, 0);
-assert.equal(threads[0].isResolved, false);
-// Older runs also left a verification marker on discussions with replies.
-assert.equal(firstRoot.body, original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->");
-threads[0].viewerCanResolve = true;
+assert.equal(threads[0].isResolved, true, "An app can resolve its own finding on a human PR despite viewerCanResolve.");
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+// Older runs only recorded verification when viewerCanResolve was false.
+firstRoot.body = original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->";
 await review();
 assert.equal(threads[0].isResolved, true, "Resolve a previous verification on retry of the same commit.");
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+firstRoot.body = original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->";
+pr.head.sha = "d".repeat(40);
+summary = "R1|CLEAR";
+await review();
+assert.equal(threads[0].isResolved, true, "Resolve an older verification after confirming the fix on a new head.");
+summary = "R1|FIXED|L1|Restores the guard.";
 firstRoot.body = original;
 threads[0].isResolved = false;
 threads[0].resolvedBy = null;
@@ -666,8 +721,10 @@ findings = [
   { ...issues[1], problem: "Fails on foo" },
 ];
 summary = "C1|KEEP|One|First trigger.\nC2|KEEP|Two|Second trigger.";
+mode = "lost";
 assert.equal((await review()).p0, 2);
 assert.equal(reviews[2].comments.length, 2);
+mode = undefined;
 
 findings = [{ ...issues[0], kind: "defcet" }];
 await assert.rejects(review(), /invalid finding kind/);
@@ -679,7 +736,7 @@ rejectLine = undefined;
 findings = [{ ...issues[3], start_line: 3 }];
 assert.equal((await review()).p3, 0);
 assert.equal(reviews.length, 3);
-process.env.REVIEW_MIN_SEVERITY = "low";
+process.env.REVIEW_MIN_SEVERITY = "P3";
 summary = "C1|KEEP|Low impact|A small but reproducible regression.";
 delete process.env.REVIEW_RUN_ID;
 process.env.REVIEW_HEAD = pr.head.sha;
@@ -691,3 +748,92 @@ assert.match(reviews[3].comments[0].body, /P3\.svg" alt="P3" .*align="absmiddle"
 delete process.env.REVIEW_MIN_SEVERITY;
 assert.equal((await review()).p3, 1);
 assert.equal(reviews.length, 4);
+
+// SDK stages and the final Bash step use the same task state.
+threads.length = 0;
+globalThis.fetch = runnerAPI;
+const { superplane } = await import(pathToFileURL(path.join(dir, "superplane_mcp/sdk.js")));
+process.env.REVIEW_MIN_SEVERITY = "P1";
+findings = [issues[0]];
+process.argv[2] = "collect";
+const cwd = process.cwd();
+process.chdir(checkout);
+const collected = await superplane.review.collect();
+assert.equal(process.cwd(), checkout);
+process.chdir(cwd);
+assert.equal(collected.candidates, 0);
+assert.deepEqual(await superplane.review.status(), collected);
+process.argv[2] = "decide";
+assert.equal((await superplane.review.verify()).new_findings, 0);
+assert.equal(superplane.review.publish, undefined);
+mode = "cleanup-failed";
+await assert.rejects(command(["task", "review", "publish"]), /incomplete/);
+assert.equal((await superplane.review.status()).state, "failed");
+mode = undefined;
+onCleanup = async () => {
+  onCleanup = undefined;
+  await assert.rejects(command(["task", "review", "publish"]), /already running/);
+};
+assert.equal((await command(["task", "review", "publish"])).codeReview.newFindings, false);
+assert.equal(onCleanup, undefined);
+
+// A failed second verification must invalidate the earlier plan, even on retry.
+await assert.rejects(superplane.review.verify(), /collect/);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+
+// Do not publish a previous plan after a failed recollection.
+mode = "timeout";
+await assert.rejects(superplane.review.collect(), /timed out/);
+await assert.rejects(command(["task", "review", "publish"]), /verify/i);
+mode = undefined;
+
+// A legacy task can have a checkout without a runner token or MCP files.
+const legacy = fs.mkdtempSync(path.join(dir, "legacy-"));
+for (const file of ["review", "activity_stream.js", "run.js", "llm_usage.js", "reviewer.json"]) {
+  fs.cpSync(path.join(dir, file), path.join(legacy, file), { recursive: true });
+}
+// The launch directory differs from the working directory that holds repo/.
+fs.writeFileSync(path.join(legacy, "task_cwd"), dir + "\n");
+process.env.SUPERPLANE_TASK_DIR = legacy;
+process.chdir(workspace);
+process.env.REVIEW_MIN_SEVERITY = "low";
+findings = [];
+fs.writeFileSync(result, "{}");
+fs.readFileSync = (file, ...args) => file === 0 ? "Check contracts" : read(file, ...args);
+try {
+  for (const stage of ["collect", "decide", "publish"]) {
+    process.argv[2] = stage;
+    await import(pathToFileURL(path.join(legacy, "review/review.mjs")).href + "?" + stage);
+  }
+} finally {
+  fs.readFileSync = read;
+  process.env.SUPERPLANE_TASK_DIR = dir;
+  process.chdir(cwd);
+}
+assert.equal(JSON.parse(read(result, "utf8")).codeReview.newFindings, false);
+assert.equal(reviews.length, 4);
+
+mode = "edited-policy";
+process.env.REVIEW_MIN_SEVERITY = "medium";
+steps[0].prompt = "Check retry limits.";
+steps[1].prompt = "Verify the retry count.";
+findings = [issues[0]];
+summary = "C1|DROP";
+const beforeEdits = invocations;
+await review();
+assert.equal(invocations - beforeEdits, 2);
+
+mode = "empty-policy";
+process.env.REVIEW_INSTRUCTIONS = "";
+process.env.REVIEW_VERIFICATION_INSTRUCTIONS = "";
+process.env.SUPERPLANE_REVIEW_JOB_DIR = dir;
+findings = [issues[0]];
+summary = "C1|DROP";
+await superplane.review.collect();
+await superplane.review.verify();
+
+mode = "held-pipes";
+const started = Date.now();
+await assert.rejects(superplane.review.collect(), /timed out/);
+assert.ok(Date.now() - started < 3000, "A timed out review must not wait for a descendant to close its pipes.");
