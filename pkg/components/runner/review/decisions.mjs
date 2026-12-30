@@ -226,6 +226,12 @@ export async function decide({ revision, candidates }, policy) {
     }
     fixed.push(item);
   }
+  // Older reviews left verified discussions open if they had replies.
+  // Reuse the evidence only on the exact commit that passed verification.
+  for (const item of prior) {
+    if (!item.resolved && !item.reopened && item.verification.includes(revision.head) && !active.has(item.id))
+      fixed.push(item);
+  }
   // Returning to the original defective tree undoes a verified fix,
   // unless the new base already contains the line.
   const updates = prior.filter((p) => {

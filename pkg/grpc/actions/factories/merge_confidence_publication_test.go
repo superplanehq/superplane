@@ -71,11 +71,13 @@ func TestMergeConfidenceDestinationsDeliverCompletionAndStartReviewRequest(t *te
 }
 
 func TestMergeConfidenceCommentRetryKeepsAssessmentAndManagedComment(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for _, mode := range []string{"retry", "disabled", "enabled again"} {
 		t.Run(mode, func(t *testing.T) {
 			host := &reviewRequestHTTP{}
 			f, _ := reviewRequestCompletedProducer(t, host, 2, map[string]any{"publishResults": true, "resultsBody": false, "resultsComment": true})
 			_, original := onlyComment(t, host)
+			require.Contains(t, original, f.expectedViewTaskLink())
 			host.commentFails, host.commentStatus, host.commentApplied = 1, 502, true
 			f, body := startMergeConfidencePublication(t, f, host, 3)
 			var events []models.CanvasEvent

@@ -57,7 +57,6 @@ let elapsedMinutes = [];
 let publicationReads = 0, lostRead = false;
 let publicationDiffs = 0;
 const runID = "938ff8bc-a094-4e76-a349-69d710ea526c";
-const resolutions = [];
 function execute(bin, args, opts) {
   if (bin === "git") {
     if (args[0] === "-C") assert.equal(args[1], checkout);
@@ -163,7 +162,6 @@ function execute(bin, args, opts) {
       assert.equal(argv[argv.indexOf("--tools") + 1], "");
       assert.ok(!argv.includes("Read,Glob,Grep"));
     }
-    if (mode === "reply" && process.argv[2] === "decide") threads[0].comments.totalCount++;
     if (mode === "advance") pr.head.sha = "d".repeat(40);
     if (mode === "malformed") return "No result";
     if (mode === "timeout") {
@@ -218,8 +216,9 @@ function execute(bin, args, opts) {
     const thread = threads.find((t) => t.id === body.variables.id);
     assert.ok(thread && !thread.isResolved);
     if (mode === "revoked") throw new Error("Forbidden");
-    resolutions.push(thread.id);
     thread.isResolved = true;
+    thread.resolvedBy = { login: "bot[bot]" };
+    thread.viewerCanUnresolve = true;
     return JSON.stringify({ data: { resolveReviewThread: { thread } } });
   }
   if (args.some((arg) => arg.includes("/check-runs"))) {
@@ -525,11 +524,14 @@ summary = "R1|FIXED|L1|Restores the guard.";
 patch = "";
 await assert.rejects(review(), /could not verify/);
 patch = "@@ -1 +1 @@\n-old()\n+guard()";
-mode = "reply";
-assert.equal((await review()).p0, 0, "A verified fix must not count a preserved discussion as a defect.");
-assert.deepEqual(resolutions, []);
-const original = threads[0].comments.nodes[0].body.split("\n<!-- superplane-reviewer:v1 verified=")[0];
-mode = undefined;
+const original = firstRoot.body;
+threads[0].comments.totalCount = 3; // Finding, fix request, and agent reply.
+assert.equal((await review()).p0, 0);
+assert.equal(threads[0].isResolved, true, "Replies must not block a verified fix.");
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+assert.equal((await review()).p0, 0, "A manual reopen does not invalidate the fix.");
+assert.equal(threads[0].isResolved, false, "Respect a manual reopen on retry.");
 patch = "";
 assert.equal((await review()).p0, 0, "A verified fix stays cleared without the old diff.");
 pr.head.sha = "d".repeat(40);
@@ -538,25 +540,32 @@ findings = [issues[1]];
 summary = "C1|KEEP|Critical|Fails for a || b.\nR1|RETURNED|L2|Restored.";
 assert.equal((await review()).p0, 1, "A revert makes the existing discussion active again.");
 assert.equal(reviews.length, 1);
-assert.equal(threads[0].comments.nodes[0].body.replace(/\n<!-- superplane-reviewer:v1 anchor=.* -->/, ""), original);
-pr.head.sha = "c".repeat(40);
+assert.equal(firstRoot.body.replace(/\n<!-- superplane-reviewer:v1 .*? -->/g, ""), original);
+pr.head.sha = "e".repeat(40);
 findings = [];
 summary = "R1|FIXED|L1|Restores the guard.";
-threads[0].comments.totalCount = 1;
+assert.equal((await review()).p0, 0);
+assert.equal(threads[0].isResolved, false, "A later fix must respect the manual reopen.");
+firstRoot.body = original;
 threads[0].viewerCanResolve = false;
 patch = "@@ -1 +0,0 @@\n-" + "x".repeat(600);
 assert.equal((await review()).p0, 0);
-assert.deepEqual(resolutions, []);
-threads[0].comments.nodes[0].body = original;
+assert.equal(threads[0].isResolved, false);
+// Older runs also left a verification marker on discussions with replies.
+assert.equal(firstRoot.body, original + "\n<!-- superplane-reviewer:v1 verified=" + pr.head.sha + " -->");
 threads[0].viewerCanResolve = true;
+await review();
+assert.equal(threads[0].isResolved, true, "Resolve a previous verification on retry of the same commit.");
+firstRoot.body = original;
+threads[0].isResolved = false;
+threads[0].resolvedBy = null;
+pr.head.sha = "c".repeat(40);
 mode = "revoked";
 await assert.rejects(review(), /incomplete/);
 mode = "shallow";
 assert.equal((await review()).p0, 0);
 assert.equal(mode, undefined);
-assert.deepEqual(resolutions, ["thread-0"]);
-threads[0].resolvedBy = { login: "bot[bot]" };
-threads[0].viewerCanUnresolve = true;
+assert.equal(threads[0].isResolved, true);
 pr.head.sha = head;
 patch = "@@ -0,0 +1,3 @@\n+first\n+second\n+third";
 assert.equal(
@@ -566,7 +575,9 @@ assert.equal(
 );
 assert.equal(threads[0].isResolved, false);
 assert.equal(threads[1].isResolved, true);
-threads[0].isResolved = true;
+pr.head.sha = "c".repeat(40);
+assert.equal((await review()).p0, 0);
+assert.equal(threads[0].isResolved, true, "A reviewer reopen allows the next verified fix to resolve.");
 pr.head.sha = "d".repeat(40);
 mode = "revert";
 assert.equal((await review()).p0, 1, "Reverting the fix can restore the same tree under a new commit.");
