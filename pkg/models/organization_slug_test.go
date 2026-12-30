@@ -105,6 +105,7 @@ func Test__GenerateUniqueOrganizationSlug(t *testing.T) {
 		for _, tc := range []struct{ name, expected string }{
 			{name: "Admin", expected: "admin-org"},
 			{name: "Invitations", expected: "invitations-org"},
+			{name: "Sponsorships", expected: "sponsorships-org"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				slug, err := GenerateUniqueOrganizationSlug(database.Conn(), tc.name, uuid.Nil)

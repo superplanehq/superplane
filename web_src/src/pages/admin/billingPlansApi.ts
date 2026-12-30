@@ -26,6 +26,27 @@ export type BillingPlan = {
 // metadata only and never belong in the editable plan or in POST and PUT payloads.
 export type BillingPlanListItem = BillingPlan & { delete_disabled_reason: string | null; assigned: boolean };
 
+export function supportsSponsorshipCredits(plan: BillingPlan) {
+  return (
+    plan.category === "paid" &&
+    plan.visibility === "private" &&
+    plan.price_cents === 0 &&
+    !plan.require_payment_method &&
+    !plan.per_seat &&
+    !plan.polar_product_id &&
+    !["none", "trial", "business_manual", "business_legacy"].includes(plan.key)
+  );
+}
+
+export function hasMonthlySponsorshipCredits(plan: BillingPlan) {
+  return (
+    supportsSponsorshipCredits(plan) &&
+    plan.credit_amount_cents > 0 &&
+    plan.credit_frequency === "billing_period" &&
+    plan.credit_expiration === "period_end"
+  );
+}
+
 export function toEditableBillingPlan({
   delete_disabled_reason: _reason,
   assigned: _assigned,

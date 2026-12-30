@@ -4,17 +4,18 @@ import (
 	"context"
 
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	organizationactions "github.com/superplanehq/superplane/pkg/grpc/actions/admin/organizations"
 	pb "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 )
 
 type AdminOrganizationsService struct {
-	pb.UnimplementedAdminOrganizationsServer
+	enterprise.AdminSponsorships
 	authService authorization.Authorization
 }
 
-func NewAdminOrganizationsService(authService authorization.Authorization) *AdminOrganizationsService {
-	return &AdminOrganizationsService{authService: authService}
+func NewAdminOrganizationsService(authService authorization.Authorization, sponsorships enterprise.AdminSponsorships) *AdminOrganizationsService {
+	return &AdminOrganizationsService{authService: authService, AdminSponsorships: sponsorships}
 }
 
 func (s *AdminOrganizationsService) DeleteOrganization(ctx context.Context, req *pb.DeleteOrganizationRequest) (*pb.DeleteOrganizationResponse, error) {

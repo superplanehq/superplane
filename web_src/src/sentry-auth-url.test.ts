@@ -21,12 +21,14 @@ it("keeps auth credentials out of serialized Sentry request context and breadcru
   try {
     const token = "synthetic-magic-secret";
     const invite = "synthetic-invitation-secret";
+    const sponsorship = "synthetic-sponsorship-secret";
     const redirect = encodeURIComponent(`/invitations/${invite}`);
     const callback = `/auth/magic-code/verify?token=${token}&redirect=${redirect}&source=email`;
 
     Sentry.withScope((scope) => {
       Sentry.addBreadcrumb({ category: "navigation", data: { from: `/login?magic_link_token=${token}`, to: "/help" } });
       Sentry.addBreadcrumb({ category: "fetch", data: { url: callback } });
+      Sentry.addBreadcrumb({ category: "navigation", data: { to: `/sponsorships/redeem#${sponsorship}` } });
       // Scope breadcrumbs are included in the event without going through beforeBreadcrumb.
       scope.addBreadcrumb({
         category: "navigation",
@@ -60,6 +62,7 @@ it("keeps auth credentials out of serialized Sentry request context and breadcru
     const serialized = captured.join("\n");
     expect(serialized).not.toContain(token);
     expect(serialized).not.toContain(invite);
+    expect(serialized).not.toContain(sponsorship);
     expect(serialized).toContain("Ordinary authentication diagnostic");
     expect(serialized).toContain('"to":"/help"');
     expect(serialized).toContain('"to":"/invite/[redacted]"');

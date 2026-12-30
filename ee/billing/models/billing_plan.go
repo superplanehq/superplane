@@ -183,6 +183,15 @@ func SaveBillingPlan(tx *gorm.DB, plan *BillingPlan) error {
 		if current.IsSystem() && current.Category != plan.Category {
 			return fmt.Errorf("%w: system plan categories cannot change", ErrCatalogPlan)
 		}
+		if current.allowsSponsorship() && !plan.allowsSponsorship() {
+			var active int64
+			if err := inner.Model(&Sponsorship{}).Where("plan_id = ? AND ended_at IS NULL AND ends_at > ?", plan.ID, time.Now()).Count(&active).Error; err != nil {
+				return err
+			}
+			if active > 0 {
+				return fmt.Errorf("%w: keep this plan eligible until its active sponsorships end", ErrCatalogPlan)
+			}
+		}
 		plan.CreatedAt = current.CreatedAt
 		return inner.Save(plan).Error
 	})

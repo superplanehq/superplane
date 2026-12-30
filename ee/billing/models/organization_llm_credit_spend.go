@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -85,16 +86,20 @@ func allocateHostedCreditSpend(
 		}
 	}
 
-	expired, live := splitCreditGrantsForSpend(grants, now)
-	consumedExpired := consumedExpiredGrantSpend(expired, billedAtOrBefore)
-
-	spend := billedMicros - consumedExpired.TotalMicros
-	if spend < 0 {
-		spend = 0
+	trialSpent, live := replayCreditSpend(grants, billedMicros, billedAtOrBefore, now)
+	// Sponsored credits must never pay for usage before redemption or a later monthly refresh.
+	var spend int64
+	if !slices.ContainsFunc(grants, OrganizationLLMCreditGrant.isSponsorship) {
+		var expired []OrganizationLLMCreditGrant
+		expired, live = splitCreditGrantsForSpend(grants, now)
+		spend = max(0, billedMicros-consumedExpiredGrantSpend(expired, billedAtOrBefore).TotalMicros)
 	}
 
 	var includedRemaining, purchasedRemaining, adminRemaining, welcomeRemaining int64
 	for _, grant := range live {
+		if grant.IsExpired(now) {
+			continue
+		}
 		left := grant.AmountMicros
 		if left > 0 {
 			take := left
@@ -130,7 +135,7 @@ func allocateHostedCreditSpend(
 
 	return hostedCreditSpend{
 		TrialGrantedMicros:       trialGranted,
-		TrialSpentMicros:         lifetimeTrialSpentMicros(grants, billedMicros, billedAtOrBefore, now),
+		TrialSpentMicros:         trialSpent,
 		RemainingMicros:          welcomeRemaining + includedRemaining + purchasedRemaining + adminRemaining,
 		IncludedRemainingMicros:  includedRemaining,
 		PurchasedRemainingMicros: purchasedRemaining,
@@ -157,14 +162,14 @@ func splitCreditGrantsForSpend(grants []OrganizationLLMCreditGrant, now time.Tim
 	return expired, live
 }
 
-// lifetimeTrialSpentMicros returns how much usage the trial (welcome) grants
-// paid for. It replays usage in the periods between grant creation and expiry
+// replayCreditSpend returns lifetime trial spend and remaining grant capacities.
+// It replays usage in the periods between grant creation and expiry
 // times. Each period is spent, in spend order, by the grants that existed and
 // were live during it. Usage that a trial grant paid for therefore stays trial
 // spend after other grants expire, and a later grant does not take over past
 // usage. A grant whose creation time has no billed amount in billedAtOrBefore
 // counts as existing from the start.
-func lifetimeTrialSpentMicros(grants []OrganizationLLMCreditGrant, billedMicros int64, billedAtOrBefore map[int64]int64, now time.Time) int64 {
+func replayCreditSpend(grants []OrganizationLLMCreditGrant, billedMicros int64, billedAtOrBefore map[int64]int64, now time.Time) (int64, []OrganizationLLMCreditGrant) {
 	capacity := applyNegativeCreditAdjustments(grants)
 	sortGrantsBySpendOrder(capacity)
 	boundaries := trialSpendBoundaries(capacity, billedAtOrBefore, now)
@@ -205,7 +210,7 @@ func lifetimeTrialSpentMicros(grants []OrganizationLLMCreditGrant, billedMicros 
 	spendPeriod(billedMicros, func(grant OrganizationLLMCreditGrant) bool {
 		return !grant.IsExpired(now)
 	})
-	return trialSpent
+	return trialSpent, capacity
 }
 
 // trialSpendBoundaries returns the sorted, unique expiry times of expired
