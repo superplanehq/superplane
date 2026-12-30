@@ -242,10 +242,18 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			prod := uuid.New()
 			opened := recordBrowserLaunch(t)
 			checks, requests, creates := 0, 0, 0
+			selectedSource := "cursor-subscription"
+			if field == "modelSources" {
+				selectedSource = "hosted"
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case cliauth.SessionPath:
+					if r.Header.Get(organizationHeader) == prod.String() {
+						_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &prod, OrganizationSlug: "production", Email: "user@example.com"})
+						return
+					}
 					assert.Contains(t, []string{"staging", org.String()}, r.Header.Get(organizationHeader))
 					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, OrganizationSlug: "staging", Email: "user@example.com"})
 				case "/api/v1/workspace-setups/check":
@@ -253,7 +261,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 					checks++
 					assert.Equal(t, "acme/project", r.URL.Query().Get("repository"))
 					if checks > 2 {
-						_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
+						_, _ = w.Write([]byte(`{"modelSources":{"defaultSource":"hosted","ready":[{"id":"hosted"},{"id":"cursor-subscription"}]}}`))
 						return
 					}
 					if field == "modelSources" {
@@ -274,27 +282,46 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 				case "/api/v1/workspace-templates":
 					_, _ = w.Write([]byte(`{"templates":[{"handle":"@acme/audit"}]}`))
 				case "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups":
+					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
+					var body map[string]string
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					assert.Equal(t, selectedSource, body["modelSource"])
 					if r.URL.Path == "/api/v1/workspace-setups" {
 						creates++
 					}
-					_, _ = w.Write([]byte(`{"modelSource":"only","sourceSha":"revision","repository":"acme/project","workspaceName":"Audit","manifestPath":".superplane/main.yml","files":[{"path":".superplane/main.yml","content":"apiVersion: v2\nkind: Factory\nname: Audit\nstages:\n  - id: audit\n    name: Audit\n    run: audit\n    automations:\n      - id: audit\n        uses: \"@superplane/implement\"\n"}],"workspaceKey":"AUDIT","factoryId":"factory","workspaceUrl":"https://example.com/workspaces/factory"}`))
+					_, _ = w.Write([]byte(`{"modelSource":"` + selectedSource + `","sourceSha":"revision","repository":"acme/project","workspaceName":"Audit","manifestPath":".superplane/main.yml","files":[{"path":".superplane/main.yml","content":"apiVersion: v2\nkind: Factory\nname: Audit\nstages:\n  - id: audit\n    name: Audit\n    run: audit\n    automations:\n      - id: audit\n        uses: \"@superplane/implement\"\n"}],"workspaceKey":"AUDIT","factoryId":"factory","workspaceUrl":"https://example.com/workspaces/factory"}`))
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
 				}
 			}))
 			defer server.Close()
-			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod.String()})
+			activeWorkspace := "PROD"
+			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: prod.String(), Workspace: &activeWorkspace})
+			t.Setenv(envHost, "https://ignored.example.com")
+			t.Setenv(envOrg, prod.String())
+			t.Setenv(envWorkspace, "ignored.example.com/production/PROD")
 			var output strings.Builder
-			run := func(template string) error {
+			run := func(template string, selectors ...string) error {
 				options := identityBindOptions()
 				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession}, nil)
 				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
 				cmd.PersistentFlags().String("org", "", "Organization")
+				cmd.PersistentFlags().String("hostname", "", "Installation")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
-				cmd.SetArgs([]string{"init", "--org", "staging", "--repo", "acme/project", "--template", template, "-o", "json"})
+				args := []string{"init", "-W", server.URL + "/staging/workspaces/OLD", "--repo", "acme/project", "--template", template, "-o", "json"}
+				if field != "modelSources" {
+					args = append(args, "--model-source", selectedSource)
+				}
+				cmd.SetArgs(append(args, selectors...))
 				return cmd.ExecuteContext(t.Context())
+			}
+			if field == "repositoryAccessRequired" {
+				require.ErrorContains(t, run("@acme/audit", "--hostname", "https://other.example.com"), "--hostname conflicts with the workspace host")
+				require.ErrorContains(t, run("@acme/audit", "--org", prod.String()), "--org conflicts with the workspace organization")
+				require.Zero(t, checks)
+				output.Reset()
 			}
 			require.ErrorContains(t, run("@acme/missing"), "not registered")
 			var failure map[string]string
@@ -320,6 +347,8 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			}, created.NextCommands)
 			saved, _ := GetCurrentContext()
 			require.Equal(t, prod.String(), saved.OrganizationID)
+			require.Equal(t, &activeWorkspace, saved.Workspace)
+			require.Nil(t, saved.pendingSetup(org.String()))
 			require.Equal(t, 3, checks)
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, creates)
