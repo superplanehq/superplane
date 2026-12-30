@@ -12,6 +12,7 @@ const MODULES = [
   require("./modules/members"),
   require("./modules/tasks"),
   require("./modules/checks"),
+  require("./modules/review"),
   require("./modules/artifacts"),
   require("./modules/plan"),
   require("./modules/evidence"),
