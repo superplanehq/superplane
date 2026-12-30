@@ -22,9 +22,9 @@ the remaining time. An incomplete batch fails before publication.
 Open **Review pull request**. Select **Collect findings** to edit which
 bugs to find. Select **Verify findings** to edit what evidence to require,
 how to describe each bug, and when to mark an earlier finding as fixed.
-Edit the rules at the top of each Prompt step. Keep the tool instructions
+Edit the bullets under **Review rules** in each Prompt step. Keep the tool instructions
 at the end. If you manage the workspace in Git, edit the two `prompt`
-fields in the [shared automation](../../../../.superplane/automations/review-pull-request.yaml).
+fields in the [example automation](../../../../pkg/automationspec/testdata/review-pull-request.yaml).
 
 When the reviewer publishes a review check, its Prompt steps can use
 only the review MCP tools. The runner keeps the GitHub App token out
