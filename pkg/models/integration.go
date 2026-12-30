@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -20,6 +21,9 @@ const (
 	IntegrationStatePending = "pending"
 	IntegrationStateReady   = "ready"
 	IntegrationStateError   = "error"
+
+	// Matches the PostgreSQL limit for app_installations.state_description.
+	integrationStateDescriptionMaxRunes = 1024
 )
 
 type Integration struct {
@@ -80,6 +84,15 @@ func NewIntegration(id, orgID uuid.UUID, appName string, installationName string
 
 func (a *Integration) TableName() string {
 	return "app_installations"
+}
+
+func (a *Integration) SetErrorState(description string) {
+	const suffix = "..."
+	if utf8.RuneCountInString(description) > integrationStateDescriptionMaxRunes {
+		description = string([]rune(description)[:integrationStateDescriptionMaxRunes-len(suffix)]) + suffix
+	}
+	a.State = IntegrationStateError
+	a.StateDescription = description
 }
 
 type IntegrationSecret struct {
