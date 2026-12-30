@@ -68,7 +68,7 @@ variable "claude_code_version" {
 variable "opencode_version" {
   type        = string
   description = "OpenCode version installed in the AMIs."
-  default     = "1.18.31"
+  default     = "2.7.0"
 }
 
 variable "codex_version" {
