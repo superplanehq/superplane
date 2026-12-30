@@ -137,7 +137,7 @@ function execute(bin, args, opts) {
     );
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
     assert.equal(flag("--reasoning"), "high");
-    const levels = { P0: "critical", P1: "high", P2: "medium", P3: "low", low: "low" };
+    const levels = { P0: "critical", P1: "high", P2: "medium", P3: "low", medium: "medium", low: "low" };
     assert.equal(flag("--min-severity"), levels[process.env.REVIEW_MIN_SEVERITY ?? "P2"]);
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"])
       assert.equal(opts.env[key], undefined);
@@ -786,6 +786,7 @@ assert.equal(JSON.parse(read(result, "utf8")).codeReview.newFindings, false);
 assert.equal(reviews.length, 4);
 
 mode = "edited-policy";
+process.env.REVIEW_MIN_SEVERITY = "medium";
 steps[0].prompt = "Check retry limits.";
 steps[1].prompt = "Verify the retry count.";
 findings = [issues[0]];

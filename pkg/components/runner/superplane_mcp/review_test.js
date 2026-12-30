@@ -132,3 +132,41 @@ test("a canvas Prompt without runner tools does not load the MCP bundle", async 
   await serve(dir, undefined, {});
   assert.equal(fs.existsSync(path.join(dir, "review.sock")), false);
 });
+
+test("an interrupted CLI publication releases its lock for a retry", { timeout: 10000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publish-retry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync(__dirname, path.join(dir, "superplane_mcp"), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, "../runner_credentials.js"), path.join(dir, "runner_credentials.js"));
+  fs.mkdirSync(path.join(dir, "review"));
+  fs.writeFileSync(
+    path.join(dir, "review/workflow.mjs"),
+    `
+    export async function runStage() {
+      if (process.argv[1] === "retry") return;
+      process.kill(process.pid, "SIGTERM");
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+  `,
+  );
+  function publish(mode) {
+    return require("node:child_process").spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `
+      const { run, grants } = require("./superplane_mcp/modules/review");
+      require("./superplane_mcp/registry").stopOnExit();
+      run("publish", {
+        env: { SUPERPLANE_TASK_DIR: process.cwd() },
+        request: async () => ({ tools: Object.values(grants) })
+      }).catch(() => process.exit(2));
+    `,
+        mode,
+      ],
+      { cwd: dir, timeout: 4000 },
+    ).status;
+  }
+  assert.equal(publish("interrupt"), 1);
+  assert.equal(publish("retry"), 0);
+});

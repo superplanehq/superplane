@@ -279,7 +279,7 @@ function decode(stdout, route, work) {
 
 export function minimumSeverity() {
   const level = process.env.REVIEW_MIN_SEVERITY || "P2";
-  const severity = { P0: "critical", P1: "high", P2: "medium", P3: "low", low: "low" };
+  const severity = { P0: "critical", P1: "high", P2: "medium", P3: "low", medium: "medium", low: "low" };
   if (!Object.hasOwn(severity, level)) throw new Error("RoboRev requires a severity from P0 to P3.");
   return severity[level];
 }

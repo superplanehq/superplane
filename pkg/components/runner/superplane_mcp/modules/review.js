@@ -41,13 +41,17 @@ async function run(stage, client) {
     if (error.code === "EEXIST") throw new SuperPlaneError("conflict", "A review stage is already running.");
     throw new SuperPlaneError("unavailable", "Cannot start the review.", { cause: error });
   }
+  // The CLI signal handler exits immediately, bypassing async finally blocks.
+  const release = () => fs.rmdirSync(lock);
+  process.once("exit", release);
   try {
     const { runStage } = await import("../../review/workflow.mjs");
     return await runStage(stage, { cleanup: () => removeLegacyScores(client) });
   } catch (error) {
     throw new SuperPlaneError("provider_error", error.message, { cause: error });
   } finally {
-    fs.rmdirSync(lock);
+    process.off("exit", release);
+    release();
   }
 }
 
