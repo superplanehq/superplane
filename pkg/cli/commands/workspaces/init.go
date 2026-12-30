@@ -56,7 +56,7 @@ Review the template in the terminal before you create the workspace.
 Use superplane organizations list to find an organization to select.
 Use superplane workspace repositories list and superplane workspace templates list
 to find values for --repo and --template. Supply both flags to skip the wizard.
-Use superplane model-sources list to discover source IDs and check their eligibility.
+Use superplane model-sources list to discover usable source IDs.
 Use --model-source with a ready source ID to override the default for the new workspace.
 The organization default stays the same.
 If multiple sources are ready without a default, supply --model-source.
