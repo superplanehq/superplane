@@ -27,9 +27,9 @@ steps:
       - Show how a user can trigger the bug and what goes wrong.
       - Skip feature requests, intentional changes, style, and speculation.
 
-      Send the rules above verbatim to start_review_collection as instructions.
+      Call start_review_collection with the rules above verbatim as instructions.
       Call get_review_status with wait=true until completed or failed.
-      Stop on failure. Do not post on GitHub.
+      Stop when collection ends. A separate step verifies findings. Do not post on GitHub.
   - name: Verify findings
     prompt: |-
       Review rules
@@ -40,7 +40,8 @@ steps:
       - Use a short title and at most two sentences about the trigger and impact.
       - Do not suggest a solution.
 
-      Send the rules above verbatim to start_review_verification as instructions.
+      Always call start_review_verification, even with zero findings, to check earlier threads.
+      Pass the rules above verbatim as instructions.
       Call get_review_status with wait=true until completed or failed.
       Stop on failure. Do not post on GitHub.
   - name: Publish review
