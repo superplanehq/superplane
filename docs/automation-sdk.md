@@ -387,6 +387,41 @@ state remain outside the catalog. This includes workflow dispatch,
 waiting for checks, and managed PR review/check publications. The SDK does not
 expose flow-specific planning, merge-confidence, or evidence-reporting methods.
 
+### Pull request reviews
+
+Set `agent.enable_reviewer: true` in a task automation with a linked
+GitHub pull request. Use a supported workspace model and a repository
+checkout. The [review automation](../.superplane/automations/review-pull-request.yaml)
+shows the input defaults and triggers.
+
+Open **Review pull request** and select a Prompt step. Edit the rules
+above the tool instructions. Each step sends its rules as plain text
+in the `instructions` argument (up to 8192 characters). This argument
+is required when the reviewer publishes a review check. Other review
+automations can omit it to use their configured defaults.
+
+1. **Collect findings** calls `start_review_collection` to identify possible defects.
+2. **Verify findings** calls `start_review_verification` to check each defect
+   and recheck previous findings against the current commit.
+3. **Publish review** runs `superplane task review publish` in Bash.
+   A change to the pull request invalidates the saved plan.
+
+In each Prompt step, call `get_review_status` with `wait: true` until the
+state is `completed` or `failed`. Each call waits up to 30 seconds. Stop
+on failure. The SDK and MCP review tools cannot publish reviews.
+
+In **Review settings**, set **Minimum severity** to P0, P1, P2 (default),
+or P3. P0 is the most severe. The reviewer checks existing threads even
+if you change the threshold.
+
+Custom Bash steps can run `superplane task review collect` and
+`superplane task review verify`. JavaScript steps can use
+`await superplane.review.collect()` and `await superplane.review.verify()`.
+These calls wait for completion. Set the `review_instructions` and
+`verification_instructions` automation inputs to customize their rules.
+Use `superplane task review status` or `await superplane.review.status()`
+to read the latest stage and counts.
+
 ### Slack notifications and handoffs
 
 Select a ready Slack connection under `integrations.slack`. Use Slack channel IDs
