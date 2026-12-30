@@ -8,6 +8,15 @@ import (
 )
 
 func (a *GatewayAuthorizer) RouteFromRequest(r *http.Request) (HTTPRoute, bool) {
+	if r.Method == http.MethodDelete {
+		// The gateway can capture an empty final segment that the URL matcher trims.
+		if pattern, ok := runtime.HTTPPattern(r.Context()); ok && pattern.String() == "/api/v1/secrets/{id_or_name=*}" {
+			route := HTTPRoute{Method: r.Method, Pattern: deleteSecretPath}
+			_, ok := a.Rule(route)
+			return route, ok
+		}
+	}
+
 	if pattern, ok := runtime.HTTPPathPattern(r.Context()); ok {
 		route := HTTPRoute{Method: r.Method, Pattern: pattern}
 		_, ok := a.rules[route]

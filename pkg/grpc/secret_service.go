@@ -3,10 +3,14 @@ package grpc
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/secrets"
+	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/secrets"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type SecretService struct {
@@ -46,9 +50,19 @@ func (s *SecretService) ListSecrets(ctx context.Context, req *pb.ListSecretsRequ
 }
 
 func (s *SecretService) DeleteSecret(ctx context.Context, req *pb.DeleteSecretRequest) (*pb.DeleteSecretResponse, error) {
-	domainType := ctx.Value(authorization.DomainTypeContextKey).(string)
-	domainId := ctx.Value(authorization.DomainIdContextKey).(string)
-	return secrets.DeleteSecret(ctx, domainType, domainId, req.IdOrName)
+	domainType, _ := ctx.Value(authorization.DomainTypeContextKey).(string)
+	domainID, _ := ctx.Value(authorization.DomainIdContextKey).(string)
+	orgID, err := uuid.Parse(domainID)
+	if domainType != models.DomainTypeOrganization || err != nil || orgID == uuid.Nil {
+		return nil, status.Error(codes.NotFound, "Not found")
+	}
+
+	idOrName := req.GetIdOrName()
+	if idOrName == "" {
+		return nil, status.Error(codes.InvalidArgument, "secret ID or name is required")
+	}
+
+	return secrets.DeleteSecret(ctx, domainType, domainID, idOrName)
 }
 
 func (s *SecretService) SetSecretKey(ctx context.Context, req *pb.SetSecretKeyRequest) (*pb.SetSecretKeyResponse, error) {
