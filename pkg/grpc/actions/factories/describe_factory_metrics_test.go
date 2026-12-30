@@ -176,6 +176,61 @@ func TestListFactoryHealthFailures(t *testing.T) {
 	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
 }
 
+func TestListFactoryHealthFailuresByFinishDay(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	factory, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	task, err := factory.CreateWorkOrder(db, "Check dependencies", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -4)
+	require.NoError(t, db.Model(task).UpdateColumn("created_at", start).Error)
+	canvas, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Check", "start")
+
+	// Only the usage event on the first day links each run to the assigned task.
+	failAfter := func(duration time.Duration) uuid.UUID {
+		t.Helper()
+		run := seedAutomationRun(t, canvas, entrypoint, models.CanvasRunResultFailed, start, duration)
+		require.NoError(t, db.Create(&models.WorkspaceUsageEvent{
+			ID: uuid.New(), OrganizationID: org, FactoryID: &factory.ID, WorkOrderID: &task.ID,
+			CanvasRunID: run.ID, NodeExecutionID: uuid.New(), IdempotencyKey: uuid.NewString(),
+			UsageKind: models.UsageKindModel, CostMicros: 100, OccurredAt: start.Add(time.Hour), Model: "gpt-5",
+		}).Error)
+		return run.ID
+	}
+	failAfter(48*time.Hour - time.Second)
+	selected := failAfter(48 * time.Hour)
+	failAfter(72 * time.Hour)
+
+	day := func(offset int) string { return start.AddDate(0, 0, offset).Format(time.DateOnly) }
+	req := &pb.DescribeFactoryHealthRequest{
+		FactoryId: factory.ID.String(), From: day(0), To: day(3), OwnerIds: []string{r.User.String()},
+	}
+	report, err := DescribeFactoryHealth(ctx, org.String(), req)
+	require.NoError(t, err)
+	require.Len(t, report.Current.Automations, 1)
+	require.Equal(t, []int32{0, 1, 1, 1}, report.Current.Automations[0].DailyFailed)
+
+	filter := &pb.ListFactoryHealthFailuresRequest{
+		FactoryId: req.FactoryId, From: req.From, To: req.To, OwnerIds: req.OwnerIds,
+		AutomationIds: []string{canvas.ID.String()}, FinishedOn: day(2),
+	}
+	page, err := ListFactoryHealthFailures(ctx, org.String(), filter)
+	require.NoError(t, err)
+	require.Len(t, page.Failures, 1)
+	require.Equal(t, selected.String(), page.Failures[0].Id)
+	require.Equal(t, factory.WorkOrderKey(task.Number), page.Failures[0].TaskKey)
+
+	for _, invalid := range []string{"invalid", day(-1), day(4)} {
+		filter.FinishedOn = invalid
+		_, err = ListFactoryHealthFailures(ctx, org.String(), filter)
+		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	}
+}
+
 func TestDescribeMetricsMarksPeriodsOutsideRunRetention(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -245,6 +300,44 @@ func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	require.EqualValues(t, 1, report.Current.Totals.Archived)
 	require.Empty(t, report.Labels)
 	require.Empty(t, report.Current.Labels)
+}
+
+func TestFactoryMetricVelocityMergeTrend(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryMetrics))
+	workspace, err := models.CreateFactory(db, org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	from := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	origin := models.OriginFromImportedIntakeItem("https://github.com/acme/app/pull/1", "Review")
+	task, err := workspace.CreateWorkOrderWithOrigin(db, "Review", "", &r.User, nil, nil, origin)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(task).UpdateColumn("created_at", from.AddDate(0, 0, -8)).Error)
+	merge := func(url string, at time.Time, duration time.Duration) {
+		t.Helper()
+		pr, err := task.CreatePullRequest(db, models.FactoryPullRequestParams{
+			URL: url, State: models.FactoryPullRequestStateMerged, MergedAt: &at,
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Model(pr).UpdateColumn("created_at", at.Add(-duration)).Error)
+	}
+	// A merge six days earlier contributes to the first day only, even for a two-day report.
+	merge("https://github.com/acme/app/pull/2", from.AddDate(0, 0, -6), 15*time.Minute)
+	merge("https://github.com/acme/app/pull/3", from, 45*time.Minute)
+	merge(origin.URL, from, 0)
+
+	report, err := DescribeFactoryMetricVelocity(t.Context(), org.String(), &pb.DescribeFactoryMetricVelocityRequest{
+		FactoryId: workspace.ID.String(), From: from.Format(time.DateOnly), To: from.AddDate(0, 0, 1).Format(time.DateOnly),
+	})
+	require.NoError(t, err)
+	days := report.Current.Days
+	require.Len(t, days, 2)
+	require.Equal(t, new(30.0), days[0].CreatedMedianMergeMinutes)
+	require.Equal(t, new(0.0), days[0].ImportedMedianMergeMinutes)
+	require.Equal(t, new(15.0), days[0].CombinedMedianMergeMinutes)
+	require.Equal(t, new(22.5), days[1].CombinedMedianMergeMinutes)
+	require.Zero(t, report.Current.Workspace.Linked)
 }
 
 func TestFactoryMetricVelocityRepositoryAccess(t *testing.T) {

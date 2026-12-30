@@ -1,3 +1,5 @@
+import { formatCompactDuration } from "@/lib/duration";
+
 const dayMs = 86_400_000;
 export function offsetDay(day: string, shift: number) {
   return new Date(Date.parse(day) + shift * dayMs).toISOString().slice(0, 10);
@@ -9,6 +11,10 @@ const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "U
 
 export function formatSpend(cents: number) {
   return dollars.format(cents / 100);
+}
+
+export function mergeDuration(minutes: number) {
+  return formatCompactDuration(minutes * 60_000) || "<1m";
 }
 
 export function dateLabel(day: string, year = false) {

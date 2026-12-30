@@ -35,10 +35,18 @@ func ListFactoryHealthFailures(ctx context.Context, organizationID string, req *
 	if limit <= 0 {
 		limit = 50
 	}
-	runs, err := scope.factory.ListHealthFailures(database.DB(ctx), scope.from, scope.until, models.FactoryHealthFailureFilter{
+	filters := models.FactoryHealthFailureFilter{
 		Labels: req.Labels, OwnerIDs: req.OwnerIds, AutomationIDs: req.AutomationIds,
 		Now: scope.now, BeforeTime: cursor.FinishedAt, BeforeID: cursor.ID, Limit: limit + 1,
-	})
+	}
+	if req.FinishedOn != "" {
+		day, err := time.Parse(time.DateOnly, req.FinishedOn)
+		if err != nil || day.Before(scope.from) || !day.Before(scope.until) {
+			return nil, grpcerrors.InvalidArgument(nil, "Specify a finish date within the report period in YYYY-MM-DD format.")
+		}
+		filters.FinishedOn = &day
+	}
+	runs, err := scope.factory.ListHealthFailures(database.DB(ctx), scope.from, scope.until, filters)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list workspace failures")
 	}

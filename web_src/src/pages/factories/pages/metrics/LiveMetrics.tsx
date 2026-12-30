@@ -22,6 +22,7 @@ import { offsetDay } from "./metricsReport";
 import { HealthPanels } from "./HealthPanels";
 import { SpendPanels } from "./SpendPanels";
 import { VelocityPanels } from "./VelocityPanels";
+import { hasPullRequestHistory } from "./velocityReport";
 import { defaultLiveView, liveViews, useMetricsParams, type Filter } from "./useMetricsNavigation";
 
 const maxDays = 90;
@@ -183,12 +184,9 @@ function MetricsResult({ result, labelsEnabled, query }: ReturnType<typeof useWo
     );
   }
 
-  const hasRepositoryHistory =
-    report.view === "velocity" && (report.current.repositories?.length || report.current.repositoryMergesIncomplete);
+  const hasPRHistory = report.view === "velocity" && hasPullRequestHistory(report.current);
   const active =
-    report.view === "spend"
-      ? hasSpendActivity(report.current)
-      : hasTaskOrRunActivity(report.current) || hasRepositoryHistory;
+    report.view === "spend" ? hasSpendActivity(report.current) : hasTaskOrRunActivity(report.current) || hasPRHistory;
   const currentIncomplete = report.current.runHistoryIncomplete;
   const showPreviousNotice =
     report.previous?.runHistoryIncomplete && (report.view !== "spend" || query.automationIds.length > 0);
