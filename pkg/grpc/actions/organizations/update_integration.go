@@ -49,19 +49,45 @@ func UpdateIntegration(
 	if err != nil {
 		return nil, grpcerrors.NotFound(err, "integration not found")
 	}
+	db := database.DB(ctx)
+	if instance.AppName == "github" {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			fresh, err := models.LockActiveIntegration(tx, org, ID)
+			if err != nil {
+				return grpcerrors.NotFound(err, "integration not found")
+			}
+			instance = fresh
+			return updateIntegration(ctx, tx, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, registry.HTTPContextInTransaction(tx))
+		})
+	} else {
+		err = updateIntegration(ctx, db, registry, oidcProvider, baseURL, webhooksBaseURL, instance, configuration, name, registry.HTTPContext().ForRequest(ctx))
+	}
+	if err != nil {
+		return nil, err
+	}
+	proto, err := serializeIntegration(registry, instance, []models.CanvasNodeReference{})
+	if err != nil {
+		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
+		return nil, grpcerrors.Internal(err, "failed to serialize integration")
+	}
+	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
+}
+
+func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, oidcProvider oidc.Provider, baseURL, webhooksBaseURL string, instance *models.Integration, configuration map[string]any, name string, httpCtx core.HTTPContext) error {
+	org := instance.OrganizationID
 
 	if !instance.IsLegacy() {
-		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
+		return grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
 
 	if name != "" && name != instance.InstallationName {
-		existing, err := models.FindIntegrationByName(database.Conn(), org, name)
+		existing, err := models.FindIntegrationByName(db, org, name)
 		if err == nil && existing.ID != instance.ID {
-			return nil, grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
+			return grpcerrors.AlreadyExists(nil, fmt.Sprintf("an integration with the name %s already exists in this organization", name))
 		}
 
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, grpcerrors.Internal(err, "failed to verify integration name uniqueness")
+			return grpcerrors.Internal(err, "failed to verify integration name uniqueness")
 		}
 
 		instance.InstallationName = name
@@ -69,7 +95,7 @@ func UpdateIntegration(
 
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
-		return nil, grpcerrors.Internal(err, "integration not found")
+		return grpcerrors.Internal(err, "integration not found")
 	}
 
 	if configuration == nil {
@@ -79,20 +105,20 @@ func UpdateIntegration(
 	existingConfig := instance.Configuration.Data()
 	if instance.AppName == "jira" {
 		if err := validateJiraOAuthAppUpdate(instance, configuration); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	configuration, err = encryptConfigurationIfNeeded(ctx, registry, integration, configuration, instance.ID, existingConfig)
 	if err != nil {
 		log.Errorf("failed to encrypt sensitive configuration for integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
+		return grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
 	}
 
 	maps.Copy(existingConfig, configuration)
 	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
 	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
+		db,
 		nil,
 		instance,
 		registry.Encryptor,
@@ -107,17 +133,18 @@ func UpdateIntegration(
 	instance.StateDescription = ""
 	network := registry.HTTPContext()
 	syncErr := integration.Sync(core.SyncContext{
-		Context:         ctx,
-		Logger:          logging.ForIntegration(*instance),
-		HTTP:            network.ForRequest(ctx),
-		DialTCP:         network.DialTCP,
-		Configuration:   instance.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     userID,
-		Integration:     integrationCtx,
-		OIDC:            oidcProvider,
+		Context:          ctx,
+		Logger:           logging.ForIntegration(*instance),
+		HTTP:             httpCtx,
+		DialTCP:          network.DialTCP,
+		Configuration:    instance.Configuration.Data(),
+		BaseURL:          baseURL,
+		WebhooksBaseURL:  webhooksBaseURL,
+		OrganizationID:   org.String(),
+		ActorUserID:      userID,
+		BrowserAccountID: authentication.BrowserAccountID(ctx),
+		Integration:      integrationCtx,
+		OIDC:             oidcProvider,
 	})
 
 	if syncErr != nil {
@@ -131,21 +158,13 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	err = db.Save(instance).Error
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to save integration")
+		return grpcerrors.Internal(err, "failed to save integration")
 	}
 
-	proto, err := serializeIntegration(registry, instance, []models.CanvasNodeReference{})
-	if err != nil {
-		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
-		return nil, grpcerrors.Internal(err, "failed to serialize integration")
-	}
-
-	return &pb.UpdateIntegrationResponse{
-		Integration: proto,
-	}, nil
+	return nil
 }
 
 func validateJiraOAuthAppUpdate(instance *models.Integration, configuration map[string]any) error {

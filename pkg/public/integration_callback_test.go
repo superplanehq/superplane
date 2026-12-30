@@ -1,20 +1,383 @@
 package public
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
+	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+type allowManifestEnterpriseHost struct{}
+
+func (allowManifestEnterpriseHost) AuthorizeHost(context.Context, uuid.UUID, string) error {
+	return nil
+}
+
+func TestPrivateGitHubManifestCallback(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	signer := jwt.NewSigner("private-manifest-test")
+	oidc := support.NewOIDCProvider()
+	server, err := NewServer(r.Encryptor, r.Registry, signer, oidc, "/api/v1", "http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false, nil)
+	require.NoError(t, err)
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, oidc)
+	org := r.Organization.ID
+	orgPath := "/api/v1/organizations/" + org.String() + "/integrations"
+	other, err := models.CreateAccountInTransaction(db, "manifest-other@example.com", "Other member")
+	require.NoError(t, err)
+	member, err := models.CreateUserInTransaction(db, org, other.ID, other.Email, other.Name)
+	require.NoError(t, err)
+	assignUpdate := func() {
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, org.String(), models.DomainTypeOrganization))
+	}
+	assignUpdate()
+	require.NoError(t, models.PromoteToInstallationAdmin(r.Account.ID.String()))
+	cookie := func(account *models.Account) string {
+		token, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
+		require.NoError(t, err)
+		return token
+	}
+	initiator, newSession, otherMember := cookie(r.Account), cookie(r.Account), cookie(other)
+	supportToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), other.ID.String())
+	require.NoError(t, err)
+	const personalToken = "private-manifest-test-personal-token"
+	require.NoError(t, models.CreateUserAPIToken(db, models.NewUserAPIToken(r.User, "Manifest test", crypto.HashToken(personalToken))))
+	request := func(method, path, body, session string, headers map[string]string, useSupport bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Organization-ID", org.String())
+		if session != "" {
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: session})
+		}
+		if useSupport {
+			req.AddCookie(&http.Cookie{Name: supportsession.CookieName, Value: supportToken})
+		}
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		res := httptest.NewRecorder()
+		server.Router.ServeHTTP(res, req)
+		return res
+	}
+	const code = "test-manifest-conversion-code"
+	callback := func(id uuid.UUID, path, state, session string, useSupport bool) *httptest.ResponseRecorder {
+		return request(http.MethodGet, "/api/v1/integrations/"+id.String()+path+"?code="+code+"&state="+url.QueryEscape(state), "", session, nil, useSupport)
+	}
+	load := func(id uuid.UUID) *models.Integration {
+		stored, err := models.FindIntegrationInTransaction(db, org, id)
+		require.NoError(t, err)
+		return stored
+	}
+	attempt := func(id uuid.UUID) *models.GitHubAppManifestAttempt {
+		stored, err := models.FindGitHubAppManifestAttempt(db, id)
+		require.NoError(t, err)
+		return stored
+	}
+	secrets := func(id uuid.UUID) []models.IntegrationSecret {
+		rows, err := models.ListIntegrationSecrets(id)
+		require.NoError(t, err)
+		return rows
+	}
+	const recovery = "This GitHub App setup is no longer valid. Start again from the integration page. If you created a GitHub App during this setup, delete it in GitHub.\n"
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	key := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
+	convertedApp := `{"id":99,"slug":"private-example","client_id":"example-client","client_secret":"example-client-secret","webhook_secret":"example-hook","pem":` + strconv.Quote(string(key)) + `}`
+	var exchanges atomic.Int32
+	stubConversion := func(convert func(*http.Request) (int, string)) {
+		server.githubAppManifestHTTP = &http.Client{Transport: githubAppManifestTransport(func(req *http.Request) (*http.Response, error) {
+			exchanges.Add(1)
+			status, body := convert(req)
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+	}
+	stubConversion(func(*http.Request) (int, string) { return http.StatusCreated, convertedApp })
+	var logs bytes.Buffer
+	logger := log.StandardLogger()
+	previous := logger.Out
+	logger.SetOutput(&logs)
+	t.Cleanup(func() { logger.SetOutput(previous) })
+
+	const createLegacy = `{"integrationName":"github","name":"legacy","configuration":{"privateApp":true,"organization":"testhq"}}`
+	spoof := map[string]string{"Authorization": "Bearer " + personalToken, "X-Browser-Account-ID": r.Account.ID.String(), "Grpc-Metadata-X-Browser-Account-ID": r.Account.ID.String()}
+	res := request(http.MethodPost, orgPath, createLegacy, initiator, spoof, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	legacy, err := models.FindIntegrationByName(db, org, "legacy")
+	require.NoError(t, err)
+	legacyPath := orgPath + "/" + legacy.ID.String()
+	_, err = models.FindGitHubAppManifestAttempt(db, legacy.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Equal(t, recovery, callback(legacy.ID, "/redirect", "unissued-state", initiator, false).Body.String())
+	require.Zero(t, exchanges.Load())
+
+	res = request(http.MethodPatch, legacyPath, `{"name":"legacy"}`, initiator, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	first := attempt(legacy.ID)
+	require.Equal(t, r.Account.ID, first.AccountID)
+	legacy = load(legacy.ID)
+	require.Equal(t, first.CreationState, legacy.BrowserAction.Data().FormFields["state"])
+	require.Contains(t, legacy.BrowserAction.Data().FormFields["manifest"], `"checks":"write"`)
+	res = request(http.MethodPatch, legacyPath, `{"name":"legacy-renamed"}`, initiator, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
+
+	for _, path := range []string{"/redirect", "/nested/redirect"} {
+		require.Equal(t, http.StatusUnauthorized, callback(legacy.ID, path, first.CreationState, "", false).Code)
+	}
+	require.Equal(t, http.StatusUnauthorized, callback(legacy.ID, "/redirect", first.CreationState, initiator, true).Code)
+	res = callback(legacy.ID, "/redirect", first.CreationState, otherMember, false)
+	require.Equal(t, http.StatusBadRequest, res.Code)
+	require.NotEqual(t, recovery, res.Body.String())
+	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgAdmin, org.String(), models.DomainTypeOrganization))
+	res = callback(legacy.ID, "/redirect", "different-state", otherMember, false)
+	require.Equal(t, http.StatusForbidden, res.Code)
+	require.NotEqual(t, recovery, res.Body.String())
+	assignUpdate()
+	require.NoError(t, db.Model(member).Update("deleted_at", time.Now()).Error)
+	require.Equal(t, http.StatusForbidden, callback(legacy.ID, "/redirect", first.CreationState, otherMember, false).Code)
+	require.NoError(t, db.Unscoped().Model(member).Update("deleted_at", nil).Error)
+
+	for _, state := range []string{"", "different-state"} {
+		require.Equal(t, recovery, callback(legacy.ID, "/redirect", state, initiator, false).Body.String())
+	}
+	require.NoError(t, db.Model(first).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	require.Equal(t, recovery, callback(legacy.ID, "/redirect", first.CreationState, initiator, false).Body.String())
+	res = request(http.MethodPatch, legacyPath, `{}`, initiator, spoof, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
+	res = request(http.MethodPatch, legacyPath, `{}`, otherMember, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	live := attempt(legacy.ID)
+	require.NotEqual(t, first.CreationState, live.CreationState)
+	require.Equal(t, other.ID, live.AccountID)
+	require.Equal(t, recovery, callback(legacy.ID, "/redirect", first.CreationState, initiator, false).Body.String())
+	otherIntegration, err := models.CreateIntegration(uuid.New(), org, "github", "other integration", nil)
+	require.NoError(t, err)
+	require.Equal(t, recovery, callback(otherIntegration.ID, "/redirect", live.CreationState, otherMember, false).Body.String())
+	require.Zero(t, exchanges.Load())
+	require.Equal(t, legacy.Metadata.Data(), load(legacy.ID).Metadata.Data())
+	require.Equal(t, legacy.Properties, load(legacy.ID).Properties)
+	require.Empty(t, secrets(legacy.ID))
+
+	for _, result := range []struct {
+		status int
+		body   string
+	}{{http.StatusBadRequest, convertedApp}, {http.StatusCreated, `{"id":99}`}} {
+		stubConversion(func(*http.Request) (int, string) { return result.status, result.body })
+		res := callback(legacy.ID, "/redirect", live.CreationState, otherMember, false)
+		require.Equal(t, http.StatusBadGateway, res.Code, res.Body.String())
+		require.NotContains(t, res.Body.String(), code)
+		require.NotContains(t, res.Body.String(), live.CreationState)
+		require.Nil(t, attempt(legacy.ID).ClaimToken)
+		require.Equal(t, legacy.Metadata.Data(), load(legacy.ID).Metadata.Data())
+		require.Equal(t, legacy.Properties, load(legacy.ID).Properties)
+		require.Empty(t, secrets(legacy.ID))
+	}
+
+	entered, resume := make(chan struct{}, 1), make(chan struct{})
+	loaded, releaseSnapshot := make(chan struct{}), make(chan struct{})
+	provider := r.Registry.Integrations["github"]
+	r.Registry.Integrations["github"] = callbackIntegrationStub{Integration: provider, handle: func(ctx core.HTTPRequestContext) {
+		if strings.HasSuffix(ctx.Request.URL.Path, "/setup") {
+			close(loaded)
+			select {
+			case <-releaseSnapshot:
+			case <-ctx.Request.Context().Done():
+			}
+		}
+		provider.HandleRequest(ctx)
+	}}
+	snapshotResponse := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		snapshotResponse <- request(http.MethodGet, "/api/v1/integrations/"+legacy.ID.String()+"/setup", "", "", nil, false)
+	}()
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("installation callback did not load its snapshot")
+	}
+	stubConversion(func(req *http.Request) (int, string) {
+		if req.URL.Host != "api.github.com" {
+			return http.StatusBadRequest, ""
+		}
+		entered <- struct{}{}
+		select {
+		case <-resume:
+		case <-req.Context().Done():
+		}
+		return http.StatusCreated, convertedApp
+	})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	otherSession := cookie(other)
+	go func() { done <- callback(legacy.ID, "/nested/redirect", live.CreationState, otherSession, false) }()
+	select {
+	case <-entered:
+	case response := <-done:
+		t.Fatalf("conversion did not start: %d %s", response.Code, response.Body.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("conversion did not start")
+	}
+	require.Equal(t, http.StatusBadRequest, callback(legacy.ID, "/redirect", live.CreationState, otherMember, false).Code)
+	close(resume)
+	res = <-done
+	require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
+	close(releaseSnapshot)
+	require.Equal(t, http.StatusBadRequest, (<-snapshotResponse).Code)
+	r.Registry.Integrations["github"] = provider
+	require.EqualValues(t, 3, exchanges.Load())
+	installURL, err := url.Parse(res.Header().Get("Location"))
+	require.NoError(t, err)
+	require.NotEmpty(t, installURL.Query().Get("state"))
+	require.NotEqual(t, live.CreationState, installURL.Query().Get("state"))
+	_, err = models.FindGitHubAppManifestAttempt(db, legacy.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	saved := load(legacy.ID)
+	savedSecrets := secrets(legacy.ID)
+	require.Len(t, savedSecrets, 3)
+	require.Equal(t, installURL.String(), saved.BrowserAction.Data().URL)
+	require.Equal(t, "GET", saved.BrowserAction.Data().Method)
+	require.NotEqual(t, recovery, callback(legacy.ID, "/redirect", live.CreationState, otherMember, false).Body.String())
+	res = request(http.MethodPatch, legacyPath, `{"name":"legacy-installed-app"}`, newSession, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	require.Equal(t, saved.Metadata.Data(), load(legacy.ID).Metadata.Data())
+	require.Equal(t, saved.BrowserAction.Data(), load(legacy.ID).BrowserAction.Data())
+	require.ElementsMatch(t, savedSecrets, secrets(legacy.ID))
+	require.NotContains(t, logs.String(), code)
+	require.NotContains(t, logs.String(), first.CreationState)
+	require.NotContains(t, logs.String(), live.CreationState)
+
+	t.Run("wizard restart supersedes an in-flight callback and preserves the installed app prompt", func(t *testing.T) {
+		wizard, err := models.CreateIntegration(uuid.New(), org, "github", "wizard", nil)
+		require.NoError(t, err)
+		wizardPath := orgPath + "/" + wizard.ID.String()
+		wizard.SetupState = new(datatypes.NewJSONType(models.SetupState{
+			CurrentStep: &core.SetupStep{Name: github.SetupStepSelectAuthMethod, Type: core.SetupStepTypeInputs},
+		}))
+		wizard.Properties = datatypes.NewJSONSlice([]core.IntegrationPropertyDefinition{
+			{Name: common.PropertyOwner, Type: core.IntegrationPropertyTypeString, Value: "acme"},
+			{Name: common.PropertyOwnerType, Type: core.IntegrationPropertyTypeString, Value: common.OwnerTypeOrganization},
+			{Name: common.PropertyHost, Type: core.IntegrationPropertyTypeString, Value: "acme.ghe.com"},
+		})
+		require.NoError(t, db.Save(wizard).Error)
+		const chooseApp = `{"inputs":{"authMethod":"app"}}`
+		res := request(http.MethodPatch, wizardPath+"/next", chooseApp, initiator, spoof, false)
+		require.NotEqual(t, http.StatusOK, res.Code, res.Body.String())
+		_, err = models.FindGitHubAppManifestAttempt(db, wizard.ID)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		res = request(http.MethodPatch, wizardPath+"/next", chooseApp, initiator, nil, false)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		old := attempt(wizard.ID)
+		before := load(wizard.ID)
+		exchanges.Store(0)
+		restoreLicense := github.WithGitHubEnterpriseForTest(nil)
+		res = callback(wizard.ID, "/redirect", old.CreationState, initiator, false)
+		restoreLicense()
+		require.Equal(t, http.StatusForbidden, res.Code)
+		require.Equal(t, recovery, callback(wizard.ID, "/redirect", "different-state", otherMember, false).Body.String())
+		require.Equal(t, before.Properties, load(wizard.ID).Properties)
+		require.Empty(t, secrets(wizard.ID))
+		require.Zero(t, exchanges.Load())
+
+		t.Cleanup(github.WithGitHubEnterpriseForTest(allowManifestEnterpriseHost{}))
+		oldEntered, newEntered := make(chan struct{}), make(chan struct{})
+		finishOld, finishNew := make(chan struct{}), make(chan struct{})
+		var calls atomic.Int32
+		stubConversion(func(req *http.Request) (int, string) {
+			if req.URL.Host != "api.acme.ghe.com" {
+				return http.StatusBadRequest, ""
+			}
+			if calls.Add(1) == 1 {
+				close(oldEntered)
+				select {
+				case <-finishOld:
+				case <-req.Context().Done():
+				}
+			} else {
+				close(newEntered)
+				select {
+				case <-finishNew:
+				case <-req.Context().Done():
+				}
+			}
+			return http.StatusCreated, convertedApp
+		})
+		oldResponse, newResponse := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+		waitForExchange := func(started <-chan struct{}, response <-chan *httptest.ResponseRecorder) {
+			t.Helper()
+			select {
+			case <-started:
+			case result := <-response:
+				t.Fatalf("conversion did not start: %d %s", result.Code, result.Body.String())
+			case <-time.After(5 * time.Second):
+				t.Fatal("conversion did not start")
+			}
+		}
+		go func() { oldResponse <- callback(wizard.ID, "/redirect", old.CreationState, initiator, false) }()
+		waitForExchange(oldEntered, oldResponse)
+		res = request(http.MethodPatch, wizardPath+"/previous", `{}`, otherMember, nil, false)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		res = request(http.MethodPatch, wizardPath+"/next", chooseApp, otherMember, nil, false)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		current := attempt(wizard.ID)
+		go func() { newResponse <- callback(wizard.ID, "/redirect", current.CreationState, otherSession, false) }()
+		waitForExchange(newEntered, newResponse)
+		claim := attempt(wizard.ID).ClaimToken
+		close(finishOld)
+		require.Equal(t, recovery, (<-oldResponse).Body.String())
+		require.NotNil(t, claim)
+		require.Equal(t, claim, attempt(wizard.ID).ClaimToken)
+		require.Empty(t, secrets(wizard.ID))
+		close(finishNew)
+		res = <-newResponse
+		require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
+		location := res.Header().Get("Location")
+		require.Contains(t, location, "https://acme.ghe.com/")
+		require.NotContains(t, location, url.QueryEscape(current.CreationState))
+		committed := load(wizard.ID)
+		committedSecrets := secrets(wizard.ID)
+		require.Len(t, committedSecrets, 3)
+		require.Equal(t, github.SetupStepInstallApp, committed.SetupState.Data().CurrentStep.Name)
+		require.Equal(t, location, committed.SetupState.Data().CurrentStep.RedirectPrompt.URL)
+		for _, change := range []struct{ path, body string }{{"/previous", `{}`}, {"/next", chooseApp}} {
+			res = request(http.MethodPatch, wizardPath+change.path, change.body, initiator, nil, false)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		}
+		require.Equal(t, committed.Properties, load(wizard.ID).Properties)
+		require.Equal(t, committed.SetupState.Data(), load(wizard.ID).SetupState.Data())
+		require.ElementsMatch(t, committedSecrets, secrets(wizard.ID))
+		_, err = models.FindGitHubAppManifestAttempt(db, wizard.ID)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		require.EqualValues(t, 2, exchanges.Load())
+	})
+}
 
 type callbackIntegrationStub struct {
 	core.Integration

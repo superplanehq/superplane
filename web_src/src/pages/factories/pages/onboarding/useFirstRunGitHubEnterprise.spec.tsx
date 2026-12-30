@@ -130,14 +130,17 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
 
-  it("reopens GitHub from a pending App create step", async () => {
+  it.each([
+    CREATE_APP_STEP,
+    { name: "installApp", redirectPrompt: { url: "https://acme.ghe.com/apps/superplane/installations/new" } },
+  ])("reopens GitHub from the $name step", async (step) => {
     const user = userEvent.setup();
-    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    described.data = { status: { setupState: { currentStep: step } } };
     renderEnterprise("int-ghe");
 
     await user.click(screen.getByRole("button", { name: "resume" }));
 
-    expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(step);
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
