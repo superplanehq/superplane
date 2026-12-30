@@ -484,7 +484,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
-			prompt := automationspec.BindInputText(step.Prompt, inputs, automationInputLiteral)
+			prompt := automationPrompt(source, step.Prompt, inputs)
 			translated.Prompt = &prompt
 		}
 		steps = append(steps, translated)
@@ -556,6 +556,19 @@ func storedAutomationInputs(owner models.FactoryConfigurationAutomation) map[str
 		inputs[name] = value
 	}
 	return inputs
+}
+
+func automationPrompt(source *automationspec.Document, prompt string, inputs map[string]string) string {
+	if !source.PublishReviewCheck || source.Agent == nil || !source.Agent.EnableReviewer {
+		return automationspec.BindInputText(prompt, inputs, automationInputLiteral)
+	}
+	// Bind declared inputs once. Code examples in review rules can contain
+	// literal braces that look like canvas expressions.
+	text := automationspec.BindInputText(prompt, inputs, func(s string) string { return s })
+	if !strings.Contains(text, "{{") {
+		return text
+	}
+	return automationInputLiteral(text)
 }
 
 func automationInputLiteral(value string) string {

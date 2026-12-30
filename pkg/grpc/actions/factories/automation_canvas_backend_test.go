@@ -1652,6 +1652,7 @@ func TestVerifyReviewCheckInputDefaults(t *testing.T) {
   verification_instructions: {type: string, default: 'Check callers'}
   minimum_severity: {type: string, default: P2, enum: [P0, P1, P2, P3]}
 agent:`, 1)
+	definition = strings.Replace(definition, "bash: git status --short", "prompt: 'Check {{ 1 + 1 }} at {{ inputs.minimum_severity }}.'", 1)
 	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
 	_, err = service.Update(onboardingContext(r), r.Organization.ID, id, r.User, definition, nil)
 	require.NoError(t, err)
@@ -1665,8 +1666,10 @@ agent:`, 1)
 	for _, name := range []string{"REVIEW_INSTRUCTIONS", "REVIEW_VERIFICATION_INSTRUCTIONS", "REVIEW_MIN_SEVERITY"} {
 		fields = append(fields, checkoutEnvironmentVar(name, checkoutEnvironmentValue(t, *node, name)))
 	}
-	resolved, err := contexts.NewNodeConfigurationBuilder(db, id).WithConfigurationFields(action.Configuration()).WithRootPayload(map[string]any{"suffix": "runtime"}).Build(map[string]any{"environment": fields})
+	resolved, err := contexts.NewNodeConfigurationBuilder(db, id).WithConfigurationFields(action.Configuration()).WithRootPayload(map[string]any{"suffix": "runtime"}).Build(map[string]any{"environment": fields, "steps": node.Configuration["steps"]})
 	require.NoError(t, err)
+	steps := resolved["steps"].([]any)
+	require.Equal(t, "Check {{ 1 + 1 }} at P2.", steps[0].(map[string]any)["prompt"])
 	node.Configuration = resolved
 	require.Equal(t, `Check "$HOME" and {{ root().suffix }}`, checkoutEnvironmentValue(t, *node, "REVIEW_INSTRUCTIONS"))
 	require.Equal(t, "Check callers", checkoutEnvironmentValue(t, *node, "REVIEW_VERIFICATION_INSTRUCTIONS"))
