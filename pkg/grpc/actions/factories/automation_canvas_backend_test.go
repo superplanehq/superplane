@@ -1596,3 +1596,79 @@ steps:
 	_, err = service.Create(ctx, placement, r.User, source)
 	require.ErrorContains(t, err, "agent.model")
 }
+
+func TestVerifyReviewerSurvivesFormEdit(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcs := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	agent := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcs, AgentIntegrationID: &agent}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
+	require.NoError(t, err)
+	ctx, deps := onboardingContext(r), onboardingDeps(r)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	const source = `apiVersion: v2
+kind: Automation
+name: Review changes
+agent: {enable_reviewer: true}
+triggers: [{uses: manual, run_context: [task]}]
+steps: [{name: Inspect, bash: superplane task review collect}]
+`
+	created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyVerify}, r.User, source)
+	require.NoError(t, err)
+	request := &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: created.ID.String()}
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	_, err = UpdateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: created.ID.String(), Name: "Rename reviewer", Settings: form.GetCustomAutomation().GetSettings(),
+	})
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, true, selectCustomAutomationAgent(live.Nodes).Configuration[models.EnableReviewerField])
+	saved, err := service.Read(ctx, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	doc, err := automationspec.Parse(saved.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.True(t, doc.Agent.EnableReviewer)
+}
+
+func TestVerifyReviewCheckInputDefaults(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	id := createReviewCheckAutomation(t, r, db, factory)
+	source, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, id.String())
+	require.NoError(t, err)
+	definition := strings.Replace(source.Source, "agent:", `inputs:
+  review_instructions: {type: string, default: 'Check "$HOME" and {{ root().suffix }}'}
+  verification_instructions: {type: string, default: 'Check callers'}
+  minimum_severity: {type: string, default: P2, enum: [P0, P1, P2, P3]}
+agent:`, 1)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	_, err = service.Update(onboardingContext(r), r.Organization.ID, id, r.User, definition, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	node := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, node)
+	action, err := r.Registry.GetAction(node.ComponentName())
+	require.NoError(t, err)
+	var fields []any
+	for _, name := range []string{"REVIEW_INSTRUCTIONS", "REVIEW_VERIFICATION_INSTRUCTIONS", "REVIEW_MIN_SEVERITY"} {
+		fields = append(fields, checkoutEnvironmentVar(name, checkoutEnvironmentValue(t, *node, name)))
+	}
+	resolved, err := contexts.NewNodeConfigurationBuilder(db, id).WithConfigurationFields(action.Configuration()).WithRootPayload(map[string]any{"suffix": "runtime"}).Build(map[string]any{"environment": fields})
+	require.NoError(t, err)
+	node.Configuration = resolved
+	require.Equal(t, `Check "$HOME" and {{ root().suffix }}`, checkoutEnvironmentValue(t, *node, "REVIEW_INSTRUCTIONS"))
+	require.Equal(t, "Check callers", checkoutEnvironmentValue(t, *node, "REVIEW_VERIFICATION_INSTRUCTIONS"))
+	require.Equal(t, "P2", checkoutEnvironmentValue(t, *node, "REVIEW_MIN_SEVERITY"))
+}
