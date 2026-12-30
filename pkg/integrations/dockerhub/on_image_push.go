@@ -1,14 +1,22 @@
 package dockerhub
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+)
+
+const (
+	copyWebhookURLHook     = "copyWebhookUrl"
+	webhookTokenQueryParam = "token"
+	maxWebhookURLLength    = 255
 )
 
 type OnImagePush struct{}
@@ -29,9 +37,8 @@ type RepositoryMetadata struct {
 }
 
 type ImagePushPayload struct {
-	CallbackURL string              `json:"callback_url"`
-	PushData    ImagePushData       `json:"push_data"`
-	Repository  ImagePushRepository `json:"repository"`
+	PushData   ImagePushData       `json:"push_data"`
+	Repository ImagePushRepository `json:"repository"`
 }
 
 type ImagePushData struct {
@@ -79,9 +86,24 @@ func (p *OnImagePush) Documentation() string {
 - **Repository**: DockerHub repository name, in the format of ` + "`namespace/name`" + `
 - **Tags**: Optional filters for image tags (for example: ` + "`latest`" + ` or ` + "`^v[0-9]+`" + `)
 
-## Webhook Setup
+## Set up the webhook
 
-This trigger generates a webhook URL in SuperPlane. Add that URL as a DockerHub webhook for the selected repository so DockerHub can deliver push events.`
+1. Publish the canvas. Open **Docker Hub webhook setup** on the trigger.
+2. As a canvas maintainer, select **Copy authenticated webhook URL**.
+3. As a Docker Hub repository administrator, open **Webhooks** in the selected repository.
+4. Create a webhook with the full copied URL, including the query. Docker Hub limits the destination to 255 characters.
+
+Keep the URL private. It contains the delivery credential.
+
+## Update an existing webhook
+
+After the upgrade, delivery stops until you update the destination in Docker Hub. Copy the authenticated URL from the same trigger. If Docker Hub does not let you edit the destination, replace the subscription. You do not need to recreate the SuperPlane trigger.
+
+## Verify ingress before upgrading
+
+Deployment owners must omit URL queries from all logs for the ` + "`/api/v1/webhooks/`" + ` route. Check every ingress, proxy, and load balancer. If an ingress cannot omit queries, disable access logging for the callback route. For GCE ingress, configure a separate backend with logging disabled, or disable request logging on the API backend.
+
+Before the production upgrade, use a test deployment with the intended ingress settings and an authorized disposable Docker Hub repository. Push a test tag. Confirm that SuperPlane receives the event and that the credential does not appear in ingress logs. Then coordinate the subscription update with repository administrators.`
 }
 
 func (p *OnImagePush) Icon() string {
@@ -191,14 +213,49 @@ func (p *OnImagePush) Setup(ctx core.TriggerContext) error {
 }
 
 func (p *OnImagePush) Hooks() []core.Hook {
-	return []core.Hook{}
+	return []core.Hook{{Name: copyWebhookURLHook, Type: core.HookTypeUser}}
 }
 
 func (p *OnImagePush) HandleHook(ctx core.TriggerHookContext) (map[string]any, error) {
-	return nil, nil
+	if ctx.Name != copyWebhookURLHook {
+		return nil, fmt.Errorf("unsupported Docker Hub trigger action")
+	}
+
+	// Read the secret first so copying can only reuse an existing webhook.
+	secret, err := ctx.Webhook.GetSecret()
+	if err != nil || len(secret) == 0 {
+		return nil, fmt.Errorf("Docker Hub webhook credential is unavailable")
+	}
+	callback, err := ctx.Webhook.Setup()
+	if err != nil {
+		return nil, fmt.Errorf("Docker Hub webhook URL is unavailable")
+	}
+	destination, err := url.Parse(callback)
+	if err != nil || destination.Scheme != "https" || destination.Hostname() == "" ||
+		destination.User != nil || destination.Fragment != "" || destination.RawQuery != "" {
+		return nil, fmt.Errorf("Docker Hub requires a valid HTTPS webhook URL")
+	}
+	destination.RawQuery = url.Values{webhookTokenQueryParam: {string(secret)}}.Encode()
+	webhookURL := destination.String()
+	if len(webhookURL) > maxWebhookURLLength {
+		return nil, fmt.Errorf("Docker Hub webhook URL exceeds 255 characters")
+	}
+	return map[string]any{"webhookUrl": webhookURL}, nil
 }
 
 func (p *OnImagePush) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+	tokens := ctx.Query[webhookTokenQueryParam]
+	if ctx.MalformedQuery || len(tokens) != 1 || tokens[0] == "" {
+		return http.StatusUnauthorized, nil, fmt.Errorf("invalid webhook credential")
+	}
+	secret, err := ctx.Webhook.GetSecret()
+	if err != nil || len(secret) == 0 {
+		return http.StatusInternalServerError, nil, fmt.Errorf("webhook credential is unavailable")
+	}
+	if subtle.ConstantTimeCompare([]byte(tokens[0]), secret) != 1 {
+		return http.StatusUnauthorized, nil, fmt.Errorf("invalid webhook credential")
+	}
+
 	config := OnImagePushConfiguration{}
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to decode configuration: %w", err)
@@ -211,7 +268,7 @@ func (p *OnImagePush) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.
 
 	payload := ImagePushPayload{}
 	if err := json.Unmarshal(ctx.Body, &payload); err != nil {
-		return http.StatusBadRequest, nil, fmt.Errorf("error parsing request body: %w", err)
+		return http.StatusBadRequest, nil, fmt.Errorf("error parsing request body")
 	}
 
 	if metadata.Repository == nil {
@@ -219,12 +276,12 @@ func (p *OnImagePush) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.
 	}
 
 	if metadata.Repository.Namespace != payload.Repository.Namespace {
-		ctx.Logger.Infof("Ignoring event for namespace %s", payload.Repository.Namespace)
+		ctx.Logger.Info("Ignoring event for non-matching namespace")
 		return http.StatusOK, nil, nil
 	}
 
 	if metadata.Repository.Name != payload.Repository.Name {
-		ctx.Logger.Infof("Ignoring event for repository %s", payload.Repository.Name)
+		ctx.Logger.Info("Ignoring event for non-matching repository")
 		return http.StatusOK, nil, nil
 	}
 
@@ -235,7 +292,7 @@ func (p *OnImagePush) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.
 		}
 
 		if !configuration.MatchesAnyPredicate(config.Tags, tag) {
-			ctx.Logger.Infof("Ignoring event with non-matching tag %s", tag)
+			ctx.Logger.Info("Ignoring event with non-matching tag")
 			return http.StatusOK, nil, nil
 		}
 	}

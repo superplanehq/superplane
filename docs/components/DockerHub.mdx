@@ -44,16 +44,30 @@ The On Image Push trigger starts a workflow execution when an image tag is pushe
 - **Repository**: DockerHub repository name, in the format of `namespace/name`
 - **Tags**: Optional filters for image tags (for example: `latest` or `^v[0-9]+`)
 
-### Webhook Setup
+### Set up the webhook
 
-This trigger generates a webhook URL in SuperPlane. Add that URL as a DockerHub webhook for the selected repository so DockerHub can deliver push events.
+1. Publish the canvas. Open **Docker Hub webhook setup** on the trigger.
+2. As a canvas maintainer, select **Copy authenticated webhook URL**.
+3. As a Docker Hub repository administrator, open **Webhooks** in the selected repository.
+4. Create a webhook with the full copied URL, including the query. Docker Hub limits the destination to 255 characters.
+
+Keep the URL private. It contains the delivery credential.
+
+### Update an existing webhook
+
+After the upgrade, delivery stops until you update the destination in Docker Hub. Copy the authenticated URL from the same trigger. If Docker Hub does not let you edit the destination, replace the subscription. You do not need to recreate the SuperPlane trigger.
+
+### Verify ingress before upgrading
+
+Deployment owners must omit URL queries from all logs for the `/api/v1/webhooks/` route. Check every ingress, proxy, and load balancer. If an ingress cannot omit queries, disable access logging for the callback route. For GCE ingress, configure a separate backend with logging disabled, or disable request logging on the API backend.
+
+Before the production upgrade, use a test deployment with the intended ingress settings and an authorized disposable Docker Hub repository. Push a test tag. Confirm that SuperPlane receives the event and that the credential does not appear in ingress logs. Then coordinate the subscription update with repository administrators.
 
 ### Example Data
 
 ```json
 {
   "data": {
-    "callback_url": "https://hub.docker.com/u/superplane/demo/hook/abcd/",
     "push_data": {
       "pushed_at": 1736400000,
       "pusher": "superplane-bot",

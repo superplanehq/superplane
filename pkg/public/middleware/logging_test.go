@@ -261,6 +261,7 @@ func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
 		{"badge", http.MethodGet, "/api/v1/public/badges/" + pathCredential + ".svg", "/api/v1/public/badges/[redacted]", "", badgeQuery, ""},
 		{"artifact GET", http.MethodGet, "/api/v1/public/artifacts/" + pathCredential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", "", artifactQuery, ""},
 		{"artifact HEAD", http.MethodHead, "/api/v1/public/artifacts/" + pathCredential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", "", artifactQuery, ""},
+		{"node webhook", http.MethodPost, "/api/v1/webhooks/dummy-id", "/api/v1/webhooks/dummy-id", "", verifyQuery, ""},
 		{"magic link GET", http.MethodGet, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
 		{"magic code POST", http.MethodPost, "/auth/magic-code/verify", "/auth/magic-code/verify", "", verifyQuery, ""},
 		{"OAuth sign-in callback", http.MethodGet, "/auth/github/callback", "/auth/github/callback", "", callbackQuery, ""},
@@ -274,7 +275,7 @@ func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
 		for _, failure := range []string{"500", "panic"} {
 			t.Run(route.name+"/"+failure, func(t *testing.T) {
 				transport := bindMiddlewareSentryHub(t)
-				logger, _ := newJSONLogger()
+				logger, buffer := newJSONLogger()
 				target := route.path
 				if route.query != "" {
 					target += "?" + route.query
@@ -308,6 +309,7 @@ func TestLoggingMiddleware_RedactsLinkCredentialsInSentry(t *testing.T) {
 				require.NotNil(t, handledRequest)
 				assertOriginal(handledRequest)
 				assertOriginal(request)
+				assert.NotContains(t, buffer.String(), queryCredential)
 
 				events := transport.Events()
 				require.Len(t, events, 1)
