@@ -1,4 +1,5 @@
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
+import { useDuplicateCanvasNode } from "./useDuplicateCanvasNode";
 import { useNodeExecutionStore } from "@/stores/nodeExecutionStore";
 import { useQueryClient } from "@tanstack/react-query";
 import debounce from "lodash.debounce";
@@ -218,18 +219,6 @@ function getCanvasVersionEditPermissionState({
 
 function whenAllowed<T>(allowed: boolean, value: T): T | undefined {
   return allowed ? value : undefined;
-}
-
-function duplicateNodeBaseName(node: ComponentsNode): string {
-  const trimmedName = node.name?.trim();
-  if (trimmedName) return trimmedName;
-  if ((node.type === "TYPE_TRIGGER" || node.type === "TYPE_ACTION") && node.component) return node.component;
-  return "node";
-}
-
-function offsetDuplicateNodePosition(position: ComponentsNode["position"]) {
-  const offset = 50;
-  return { x: (position?.x || 0) + offset, y: (position?.y || 0) + offset };
 }
 
 /** Factory apps keep nodes always expanded — omit collapse toggle. */
@@ -1885,7 +1874,10 @@ export function AppPage({
         if (options?.showToast !== false) {
           showSuccessToast("Canvas changes saved");
         }
-        setLastSavedWorkflowSnapshot(targetWorkflow);
+        setLastSavedWorkflowSnapshot({
+          ...targetWorkflow,
+          spec: result.response?.data?.version?.spec ?? targetWorkflow.spec,
+        });
 
         return result;
       } catch (error: unknown) {
@@ -2812,34 +2804,7 @@ export function AppPage({
     [canvasId],
   );
 
-  const handleNodeDuplicate = useCallback(
-    async (nodeId: string) => {
-      if (!canvas || !organizationId || !canvasId) return;
-
-      await commitTopologyMutation((workflow) => {
-        const nodeToDuplicate = workflow.spec?.nodes?.find((node) => node.id === nodeId);
-        if (!nodeToDuplicate) return { workflow, changed: false };
-
-        const existingNodeNames = (workflow.spec?.nodes || []).map((node) => node.name || "").filter(Boolean);
-        const baseName = duplicateNodeBaseName(nodeToDuplicate);
-        const uniqueNodeName = generateUniqueNodeName(baseName, existingNodeNames);
-        const newNodeId = generateNodeId(baseName, uniqueNodeName);
-        const duplicateNode: ComponentsNode = {
-          ...nodeToDuplicate,
-          id: newNodeId,
-          name: uniqueNodeName,
-          position: offsetDuplicateNodePosition(nodeToDuplicate.position),
-          isCollapsed: false,
-        };
-
-        return {
-          workflow: appendWorkflowFragment(workflow, [duplicateNode]),
-          options: { addedNodeId: newNodeId },
-        };
-      });
-    },
-    [canvas, organizationId, canvasId, commitTopologyMutation],
-  );
+  const handleNodeDuplicate = useDuplicateCanvasNode(commitTopologyMutation, getNodeEditData);
 
   const cancelPendingCanvasSaves = useCallback(() => {
     canvasSaveSessionRef.current += 1;

@@ -1,6 +1,7 @@
 import React from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { isSavedNodeValue } from "@/lib/saved-node-values";
 import { cn } from "@/lib/utils";
 import { Switch } from "@/ui/switch";
 import type { FieldRendererProps, ValidationError } from "./types";
@@ -11,6 +12,7 @@ import { getRunTitlePresentation, RUN_TITLE_EXCLUDED_SUGGESTIONS } from "./runTi
 import { ReadonlyConfigurationField } from "./ReadonlyFieldRenderer";
 import { ConfigurationFieldInput } from "./ConfigurationFieldInput";
 import { buildReadonlyExpressionPreview } from "./expressionPreview";
+import { SavedValueField } from "./SavedValueField";
 
 const REQUIRED_FIELD_BADGE_CLASS =
   "ml-2 inline-flex items-center rounded border border-orange-300 px-1 py-0.5 text-[10px] uppercase tracking-wide leading-none text-orange-500 bg-orange-50 dark:border-orange-400/50 dark:bg-orange-950/30 dark:text-orange-300";
@@ -131,6 +133,11 @@ export const ConfigurationFieldRenderer = ({
   modelOnly,
 }: ConfigurationFieldRendererProps) => {
   const isTogglable = field.togglable === true;
+  const hasSavedValue = isSavedNodeValue(value);
+  const initialSavedValue = React.useRef<unknown>(undefined);
+  React.useEffect(() => {
+    if (hasSavedValue) initialSavedValue.current = value;
+  }, [hasSavedValue, value]);
   const isEnabled = isTogglable ? value !== null && value !== undefined : true;
   const labelRightRef = React.useRef<HTMLDivElement | null>(null);
   const [labelRightReady, setLabelRightReady] = React.useState(false);
@@ -282,6 +289,20 @@ export const ConfigurationFieldRenderer = ({
   // so fall back to the field name whenever the label is blank.
   const fieldLabel = runTitlePresentation?.label || field.label || field.name;
   const fieldDescription = runTitlePresentation?.description ?? field.description;
+
+  if (hasSavedValue || (field.sensitive && initialSavedValue.current !== undefined)) {
+    return (
+      <SavedValueField
+        label={fieldLabel}
+        value={value}
+        savedValue={initialSavedValue.current}
+        placeholder={field.placeholder}
+        readOnly={readOnly}
+        error={hasFieldError ? allFieldErrors[0]?.message || "Enter a value." : undefined}
+        onChange={onChange}
+      />
+    );
+  }
 
   const commonProps = {
     field,
