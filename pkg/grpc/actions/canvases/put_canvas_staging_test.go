@@ -272,15 +272,15 @@ func Test__StageCanvasFiles__UpdatesWhenRevisionMatches(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
 	defer r.Close()
 
-	baseline, err := ReadRepositorySpecFile(ctx, canvas, version, CanvasYAMLRepositoryPath)
+	current, err := yaml.VersionToCanvasYAML(canvas.Name, "Current draft description", version)
 	require.NoError(t, err)
-	current := baseline + "\n# current draft\n"
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
 		{Path: CanvasYAMLRepositoryPath, Content: []byte(current)},
 	})
 	require.NoError(t, err)
 
-	updated := current + "# next edit\n"
+	updated, err := yaml.VersionToCanvasYAML(canvas.Name, "Updated draft description", version)
+	require.NoError(t, err)
 	rows, err := models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
@@ -298,16 +298,17 @@ func Test__StageCanvasFiles__RejectsStaleRevision(t *testing.T) {
 	r, ctx, canvas, version := setupLiveCanvasStaging(t)
 	defer r.Close()
 
-	baseline, err := ReadRepositorySpecFile(ctx, canvas, version, CanvasYAMLRepositoryPath)
+	current, err := yaml.VersionToCanvasYAML(canvas.Name, "Current draft description", version)
 	require.NoError(t, err)
-	current := baseline + "\n# current draft\n"
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
 		{Path: CanvasYAMLRepositoryPath, Content: []byte(current)},
 	})
 	require.NoError(t, err)
 
+	updated, err := yaml.VersionToCanvasYAML(canvas.Name, "Updated draft description", version)
+	require.NoError(t, err)
 	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "# next edit\n")},
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(updated)},
 	}, StagingOptions{ExpectedRevision: models.CanvasDraftRevision(version.ID, nil)})
 	code, msg, ok := grpcerrors.HandlerStatus(err)
 	require.True(t, ok)
@@ -320,12 +321,12 @@ func Test__StageCanvasFiles__RejectsStaleRevision(t *testing.T) {
 	assert.Equal(t, current, rows[0].Content)
 
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "# next edit\n")},
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(updated)},
 	})
 	require.NoError(t, err)
 
 	rows, err = models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, current+"# next edit\n", rows[0].Content)
+	assert.Equal(t, updated, rows[0].Content)
 }
