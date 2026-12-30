@@ -57,16 +57,22 @@ var (
 
 // OrganizationLLMCreditGrant is one append-only credit addition.
 type OrganizationLLMCreditGrant struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	Kind           string
-	AmountMicros   int64
-	Note           string
-	ActorAccountID *uuid.UUID
-	PolarOrderID   *string
-	PolarRefundID  *string
-	CreatedAt      time.Time
-	ExpiresAt      *time.Time
+	ID                uuid.UUID
+	OrganizationID    uuid.UUID
+	Kind              string
+	AmountMicros      int64
+	Note              string
+	ActorAccountID    *uuid.UUID
+	PolarOrderID      *string
+	PolarRefundID     *string
+	CreatedAt         time.Time
+	ExpiresAt         *time.Time
+	WelcomeCreditGaps []welcomeCreditGap `gorm:"serializer:json;type:jsonb" json:"-"`
+}
+
+type welcomeCreditGap struct {
+	ExpiredAt  time.Time `json:"expired_at"`
+	ReopenedAt time.Time `json:"reopened_at"`
 }
 
 func (g OrganizationLLMCreditGrant) IsExpired(now time.Time) bool {
@@ -132,9 +138,20 @@ func GrantWelcomeCredit(tx *gorm.DB, orgID, accountID uuid.UUID) error {
 }
 
 func SetWelcomeGrantExpiresAt(tx *gorm.DB, orgID uuid.UUID, endsAt time.Time) error {
-	return tx.Model(&OrganizationLLMCreditGrant{}).
-		Where("organization_id = ? AND kind = ?", orgID, LLMCreditGrantKindWelcome).
-		Update("expires_at", endsAt.UTC()).Error
+	welcome, err := findWelcomeGrant(tx, orgID)
+	if err != nil || welcome == nil {
+		return err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	endsAt = endsAt.UTC()
+	if welcome.IsExpired(now) && endsAt.After(now) {
+		// Reopening the grant must not change which credit paid for usage in the gap.
+		welcome.WelcomeCreditGaps = append(welcome.WelcomeCreditGaps, welcomeCreditGap{
+			ExpiredAt: *welcome.ExpiresAt, ReopenedAt: now,
+		})
+	}
+	welcome.ExpiresAt = &endsAt
+	return tx.Model(welcome).Select("expires_at", "welcome_credit_gaps").Updates(welcome).Error
 }
 
 func AddAdminLLMCreditGrant(tx *gorm.DB, orgID uuid.UUID, amountMicros int64, note string, actorAccountID *uuid.UUID) (*OrganizationLLMCreditGrant, error) {
@@ -718,9 +735,7 @@ func DescribeOrganizationLLMCredit(tx *gorm.DB, orgID uuid.UUID) (OrganizationLL
 		return OrganizationLLMCreditSummary{}, err
 	}
 
-	pairs := expiredGrantSpendPairs(grants, now)
-	pairs = append(pairs, grantCreationPairs(grants, pairs, false)...)
-	history, err := billedMicrosAtSpendPairs(tx, pairs)
+	history, err := billedMicrosAtSpendPairs(tx, grantSpendPairs(grants, now, false))
 	if err != nil {
 		return OrganizationLLMCreditSummary{}, err
 	}

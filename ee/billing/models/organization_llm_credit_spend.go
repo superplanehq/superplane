@@ -3,6 +3,8 @@ package models
 import (
 	"sort"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type hostedCreditSpend struct {
@@ -155,43 +157,75 @@ func remainingGrantBalances(grants []OrganizationLLMCreditGrant, billed int64, h
 		}
 	}
 	if first.IsZero() {
-		return balancesBeforeSponsorship(grants, billed, history, now)
+		spent := replayCreditSpend(applyNegativeCreditAdjustments(grants), billed, history, time.Time{}, now)
+		return spent.total, legacyGrantBalances(grants, billed, history, now)
 	}
 
 	var prior, later []OrganizationLLMCreditGrant
+	reopened := map[uuid.UUID]OrganizationLLMCreditGrant{}
 	for _, grant := range grants {
 		if grant.CreatedAt.Before(first) {
+			// Reconstruct the welcome grant as it was at redemption if an
+			// admin only reopened it later.
+			for i, gap := range grant.WelcomeCreditGaps {
+				if gap.ReopenedAt.Before(first) {
+					continue
+				}
+				reopened[grant.ID] = grant
+				grant.ExpiresAt = new(gap.ExpiredAt)
+				grant.WelcomeCreditGaps = grant.WelcomeCreditGaps[:i]
+				break
+			}
 			prior = append(prior, grant)
 			continue
 		}
 		later = append(later, grant)
 	}
-	trialSpent, live := balancesBeforeSponsorship(prior, history[first.UnixNano()], history, first)
-	capacity := append(live, later...)
-	trialSpent += replayCreditSpend(capacity, billed, history, first, now)
+	billedBefore := history[first.UnixNano()]
+	before := replayCreditSpend(applyNegativeCreditAdjustments(prior), billedBefore, history, time.Time{}, first)
+	capacity := legacyGrantBalances(prior, billedBefore, history, first)
+	for i := range capacity {
+		if original, ok := reopened[capacity[i].ID]; ok {
+			original.AmountMicros = capacity[i].AmountMicros
+			capacity[i] = original
+		}
+	}
+	capacity = append(capacity, later...)
+	after := replayCreditSpend(capacity, billed, history, first, now)
+	trialSpent := before.total + after.total
+	// Legacy balances can carry forward credit already counted in trial spend.
+	// Count each welcome or trial adjustment grant only up to its own amount.
+	for _, grant := range prior {
+		if grantCreditBucket(grant.Kind) == creditBucketWelcome && grant.AmountMicros > 0 {
+			trialSpent -= max(0, after.byGrant[grant.ID]-(grant.AmountMicros-before.byGrant[grant.ID]))
+		}
+	}
 	return trialSpent, capacity
 }
 
-func balancesBeforeSponsorship(grants []OrganizationLLMCreditGrant, billed int64, history map[int64]int64, now time.Time) (int64, []OrganizationLLMCreditGrant) {
-	// Lifetime trial spend tracks usage by date. The remaining balance uses
-	// all live grants together, including adjustments that cover past usage.
-	trialSpent := replayCreditSpend(applyNegativeCreditAdjustments(grants), billed, history, time.Time{}, now)
+func legacyGrantBalances(grants []OrganizationLLMCreditGrant, billed int64, history map[int64]int64, now time.Time) []OrganizationLLMCreditGrant {
 	expired, live := splitCreditGrantsForSpend(grants, now)
-	spend := max(0, billed-consumedExpiredGrantSpend(expired, history).TotalMicros)
+	spend := max(0, billed-consumeExpiredGrantSpend(expired, history))
 	for i := range live {
 		take := min(max(0, live[i].AmountMicros), spend)
 		live[i].AmountMicros -= take
 		spend -= take
 	}
-	return trialSpent, live
+	return append(live, expired...)
+}
+
+type trialCreditSpend struct {
+	total   int64
+	byGrant map[uuid.UUID]int64
 }
 
 // replayCreditSpend updates grant capacities in place and returns trial spend.
 // Apply reductions after preceding usage so they only remove unspent credit.
-func replayCreditSpend(capacity []OrganizationLLMCreditGrant, billedMicros int64, billedAtOrBefore map[int64]int64, periodStart, now time.Time) int64 {
+func replayCreditSpend(capacity []OrganizationLLMCreditGrant, billedMicros int64, billedAtOrBefore map[int64]int64, periodStart, now time.Time) trialCreditSpend {
 	sortGrantsBySpendOrder(capacity)
 	boundaries := trialSpendBoundaries(capacity, billedAtOrBefore, now)
-	var trialSpent, billedBefore int64
+	trialSpent := trialCreditSpend{byGrant: make(map[uuid.UUID]int64)}
+	var billedBefore int64
 	if !periodStart.IsZero() {
 		billedBefore = billedAtOrBefore[periodStart.UnixNano()]
 	}
@@ -215,14 +249,15 @@ func replayCreditSpend(capacity []OrganizationLLMCreditGrant, billedMicros int64
 			if grant.AmountMicros <= 0 {
 				continue
 			}
-			if !existedAt(*grant, periodStart, billedAtOrBefore) || !live(*grant) {
+			if !existedAt(*grant, periodStart, billedAtOrBefore) || !live(*grant) || grant.inWelcomeCreditGap(periodStart) {
 				continue
 			}
 			take := min(grant.AmountMicros, spend)
 			grant.AmountMicros -= take
 			spend -= take
 			if grantCreditBucket(grant.Kind) == creditBucketWelcome {
-				trialSpent += take
+				trialSpent.total += take
+				trialSpent.byGrant[grant.ID] += take
 			}
 			if spend == 0 {
 				return
@@ -264,12 +299,28 @@ func trialSpendBoundaries(grants []OrganizationLLMCreditGrant, billedAtOrBefore 
 		if grant.ExpiresAt != nil && grant.IsExpired(now) {
 			add(*grant.ExpiresAt)
 		}
+		for _, gap := range grant.WelcomeCreditGaps {
+			for _, at := range []time.Time{gap.ExpiredAt, gap.ReopenedAt} {
+				if _, ok := billedAtOrBefore[at.UnixNano()]; ok && !at.After(now) {
+					add(at)
+				}
+			}
+		}
 		if _, ok := billedAtOrBefore[grant.CreatedAt.UTC().UnixNano()]; ok {
 			add(grant.CreatedAt)
 		}
 	}
 	sort.Slice(boundaries, func(i, j int) bool { return boundaries[i].Before(boundaries[j]) })
 	return boundaries
+}
+
+func (g OrganizationLLMCreditGrant) inWelcomeCreditGap(at time.Time) bool {
+	for _, gap := range g.WelcomeCreditGaps {
+		if !at.Before(gap.ExpiredAt) && at.Before(gap.ReopenedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // existedAt reports whether the grant existed when a period starting at
@@ -281,31 +332,24 @@ func existedAt(grant OrganizationLLMCreditGrant, periodStart time.Time, billedAt
 	return !grant.CreatedAt.After(periodStart)
 }
 
-type expiredCreditSpend struct{ TotalMicros int64 }
-
-func consumedExpiredGrantSpend(expired []OrganizationLLMCreditGrant, billedAtOrBefore map[int64]int64) expiredCreditSpend {
-	consumed := expiredCreditSpend{}
-	for _, grant := range expired {
+func consumeExpiredGrantSpend(expired []OrganizationLLMCreditGrant, billedAtOrBefore map[int64]int64) int64 {
+	var consumed int64
+	for i := range expired {
+		grant := &expired[i]
 		if grant.AmountMicros <= 0 || grant.ExpiresAt == nil {
 			continue
 		}
 		billed := billedAtOrBefore[grant.ExpiresAt.UTC().UnixNano()]
-		available := billed - consumed.TotalMicros
-		if available < 0 {
-			available = 0
-		}
-		take := grant.AmountMicros
-		if take > available {
-			take = available
-		}
-		consumed.TotalMicros += take
+		take := min(grant.AmountMicros, max(0, billed-consumed))
+		grant.AmountMicros -= take
+		consumed += take
 	}
 	return consumed
 }
 
 func liveHostedSpendMicros(grants []OrganizationLLMCreditGrant, billedMicros int64, billedAtOrBefore map[int64]int64, now time.Time) int64 {
 	expired, _ := splitCreditGrantsForSpend(grants, now)
-	spend := billedMicros - consumedExpiredGrantSpend(expired, billedAtOrBefore).TotalMicros
+	spend := billedMicros - consumeExpiredGrantSpend(expired, billedAtOrBefore)
 	if spend < 0 {
 		return 0
 	}

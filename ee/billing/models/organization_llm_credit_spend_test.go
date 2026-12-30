@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -246,4 +247,34 @@ func Test__AllocateHostedCreditSpendLaterTrialGrantDoesNotTakePastSpend(t *testi
 
 	spend := allocateHostedCreditSpend(grants, CentsToMicros(700), billedBefore, now)
 	assert.Equal(t, CentsToMicros(200), spend.TrialSpentMicros)
+}
+
+func Test__AllocateHostedCreditSpendCountsWelcomeGrantOnceAcrossRedemption(t *testing.T) {
+	now := time.Now()
+	created := now.Add(-4 * time.Hour)
+	adjusted := now.Add(-3 * time.Hour)
+	expired := now.Add(-2 * time.Hour)
+	redeemed := now.Add(-time.Hour)
+	laterTrial := now.Add(-time.Minute)
+	grantAmount := CentsToMicros(1000)
+	newTrialAmount := CentsToMicros(5000)
+	grants := []OrganizationLLMCreditGrant{
+		{ID: uuid.New(), Kind: LLMCreditGrantKindWelcome, AmountMicros: grantAmount, CreatedAt: created},
+		{ID: uuid.New(), Kind: LLMCreditGrantKindIncludedAdjustment, AmountMicros: grantAmount, CreatedAt: adjusted, ExpiresAt: &expired},
+		{ID: uuid.New(), Kind: LLMCreditGrantKindIncluded, AmountMicros: CentsToMicros(5000), CreatedAt: redeemed, PolarOrderID: new(sponsorshipGrantPrefix + "test")},
+		{ID: uuid.New(), Kind: LLMCreditGrantKindTrialAdjustment, AmountMicros: newTrialAmount, CreatedAt: laterTrial},
+	}
+	history := map[int64]int64{
+		created.UnixNano():    0,
+		adjusted.UnixNano():   grantAmount,
+		expired.UnixNano():    grantAmount,
+		redeemed.UnixNano():   grantAmount,
+		laterTrial.UnixNano(): 2 * grantAmount,
+	}
+
+	spend := allocateHostedCreditSpend(grants, grantAmount*2, history, now)
+	assert.Equal(t, grantAmount+newTrialAmount, spend.TrialGrantedMicros)
+	assert.Equal(t, grantAmount, spend.TrialSpentMicros)
+	assert.Equal(t, newTrialAmount, spend.WelcomeRemainingMicros)
+	assert.Equal(t, CentsToMicros(5000), spend.IncludedRemainingMicros)
 }

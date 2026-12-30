@@ -298,3 +298,51 @@ func TestSponsorshipCreditAdjustments(t *testing.T) {
 		})
 	}
 }
+
+func TestSponsorshipPreservesSpendWhenTrialReopens(t *testing.T) {
+	restoreInstallationLLMSettings(t)
+	r := support.Setup(t)
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	welcome := requireWelcomeGrant(t, db, orgID)
+	expireWelcomeGrant(t, db, orgID)
+	plan := sponsorshipPlan(t, db)
+	_, token, err := billingmodels.CreateSponsorship(db, "", plan.ID, 6, r.Account.ID)
+	require.NoError(t, err)
+	_, err = billingmodels.RedeemSponsorship(db, token, orgID, r.Account.ID)
+	require.NoError(t, err)
+
+	execution := dispatchWorkOrderExecution(t, r)
+	recordHostedPromptUsage(t, db, orgID, requireExecutionRunID(t, execution))
+	before := describeCredit(t, db, orgID)
+	require.Positive(t, before.BilledMicros)
+	require.Equal(t, billingmodels.CentsToMicros(plan.CreditAmountCents)-before.BilledMicros, before.IncludedRemainingMicros)
+
+	trialEnd := time.Now().AddDate(0, 0, 14)
+	_, err = billingmodels.SetAdminOrganizationPlan(db, orgID, billingmodels.BillingPlanTrial, &trialEnd)
+	require.NoError(t, err)
+	after := describeCredit(t, db, orgID)
+	require.Equal(t, before.IncludedRemainingMicros, after.IncludedRemainingMicros)
+	require.Equal(t, welcome.AmountMicros, after.WelcomeRemainingMicros)
+
+	trialTarget := billingmodels.CentsToMicros(1500)
+	_, err = billingmodels.AdjustOrganizationLLMCreditBalance(db, billingmodels.CreditBalanceAdjustment{
+		OrganizationID: orgID, Bucket: billingmodels.CreditBalanceBucketTrial,
+		ExpectedMicros: after.WelcomeRemainingMicros, TargetMicros: trialTarget,
+	})
+	require.NoError(t, err)
+	after = describeCredit(t, db, orgID)
+	require.Equal(t, before.IncludedRemainingMicros, after.IncludedRemainingMicros)
+	require.Equal(t, trialTarget, after.WelcomeRemainingMicros)
+
+	recordHostedPromptUsage(t, db, orgID, requireExecutionRunID(t, execution))
+	final := describeCredit(t, db, orgID)
+	newSpend := final.BilledMicros - before.BilledMicros
+	require.Positive(t, newSpend)
+	require.Equal(t, trialTarget-newSpend, final.WelcomeRemainingMicros)
+	require.Equal(t, before.IncludedRemainingMicros, final.IncludedRemainingMicros)
+	balances, err := billingmodels.RemainingHostedCreditMicros(db, []uuid.UUID{orgID})
+	require.NoError(t, err)
+	require.Equal(t, final.RemainingMicros, balances[orgID])
+}
