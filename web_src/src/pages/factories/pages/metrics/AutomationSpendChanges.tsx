@@ -127,12 +127,6 @@ function ChangeBars({ comparison }: { comparison: SpendComparison }) {
 }
 
 function ChangeSummary({ comparison }: { comparison: SpendComparison }) {
-  if (comparison.incomplete)
-    return (
-      <FrameFooter className="text-xs text-muted-foreground">
-        Some charges may lack an automation because run history is incomplete.
-      </FrameFooter>
-    );
   const { rows, delta } = comparison;
   const [first, second] = rows;
   const sameDirection = (change: number) => Math.sign(change) === Math.sign(delta);

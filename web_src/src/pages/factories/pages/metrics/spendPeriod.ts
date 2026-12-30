@@ -57,7 +57,16 @@ function periodLabel(period: FactoriesFactorySpendPeriod, fallback: string) {
   return from && to ? rangeLabel(from, to) : fallback;
 }
 
+function hasIncompleteAttribution(period: FactoriesFactorySpendPeriod) {
+  if (!period.runHistoryIncomplete) return false;
+  // The spend report uses the nil UUID for charges it cannot link to an automation.
+  const unknownAutomationId = "00000000-0000-0000-0000-000000000000";
+  return period.automations?.some((row) => row.id === unknownAutomationId && cents(row.spendMicros) !== 0);
+}
+
 function automationChanges(current: FactoriesFactorySpendPeriod, previous: FactoriesFactorySpendPeriod) {
+  if (hasIncompleteAttribution(current) || hasIncompleteAttribution(previous)) return null;
+
   const earlier = new Map(previous.automations?.map((row) => [row.id, row]));
   const latest = new Map(current.automations?.map((row) => [row.id, row]));
   const ids = new Set([...latest.keys(), ...earlier.keys()]);
@@ -82,7 +91,6 @@ function automationChanges(current: FactoriesFactorySpendPeriod, previous: Facto
     delta: (totalMicros(current) - totalMicros(previous)) / 10_000,
     before: periodLabel(previous, "Previous period"),
     after: periodLabel(current, "Selected period"),
-    incomplete: current.runHistoryIncomplete || previous.runHistoryIncomplete,
   };
 }
 

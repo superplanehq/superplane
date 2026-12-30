@@ -121,6 +121,26 @@ it("ranks changes by magnitude across both periods and compares renamed automati
   expect(tooltip).toHaveTextContent(/Jan 1.*\$8.00/);
 });
 
+it("hides only the automation comparison when expired runs leave charges unattributed", () => {
+  const spendMicros = "10000000";
+  const known = { modelMicros: spendMicros, automations: [{ id: "scan", name: "Scan", spendMicros }] };
+  const expired = {
+    runHistoryIncomplete: true,
+    modelMicros: spendMicros,
+    automations: [{ id: "00000000-0000-0000-0000-000000000000", name: "Unknown automation", spendMicros }],
+  };
+  const changeSummary = () => screen.queryByRole("region", { name: "Spend changes by automation" })?.textContent;
+  const { rerender } = render(<SpendPanels current={known} previous={expired} labelsEnabled={false} />);
+  expect(screen.getByRole("article", { name: "Total spend" })).toHaveTextContent("No change");
+  expect(changeSummary()).toBeUndefined();
+
+  rerender(<SpendPanels current={expired} previous={known} labelsEnabled={false} />);
+  expect(changeSummary()).toBeUndefined();
+
+  rerender(<SpendPanels current={known} previous={{ ...known, runHistoryIncomplete: true }} labelsEnabled={false} />);
+  expect(changeSummary()).toContain("Scan");
+});
+
 it("shows all automation changes on request when the comparison period has no spend", async () => {
   const user = userEvent.setup();
   const automations = Array.from({ length: 9 }, (_, i) => ({
