@@ -21,7 +21,7 @@ type workspaceSetupCaller struct {
 	user         *models.User
 }
 
-// CheckWorkspaceSetup uses the same catalog and policy as preview and creation.
+// CheckWorkspaceSetup uses the CLI model catalog, including during browser handoffs.
 func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependencies, organizationID, repository, host string) (*pb.CheckWorkspaceSetupResponse, error) {
 	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
 	if err != nil {
