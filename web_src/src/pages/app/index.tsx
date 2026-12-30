@@ -1874,7 +1874,10 @@ export function AppPage({
         if (options?.showToast !== false) {
           showSuccessToast("Canvas changes saved");
         }
-        setLastSavedWorkflowSnapshot(targetWorkflow);
+        setLastSavedWorkflowSnapshot({
+          ...targetWorkflow,
+          spec: result.response?.data?.version?.spec ?? targetWorkflow.spec,
+        });
 
         return result;
       } catch (error: unknown) {

@@ -79,6 +79,19 @@ func TestStagingKeepsTheLatestSavedValueAndRejectsMovedMarkers(t *testing.T) {
 	assert.Equal(t, "second-dummy-value", live.Nodes[0].Configuration["value"])
 
 	draft, revision = readDraft()
+	copy, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	delete(draft.Spec.Nodes[0].Configuration, "value")
+	copyContent, err := draft.ToYAML()
+	require.NoError(t, err)
+	_, err = StageCanvasFiles(ctx, db, copy, []*pb.CanvasRepositoryFileOperation{{Path: CanvasYAMLRepositoryPath, Content: []byte(copyContent)}}, StagingOptions{Registry: r.Registry})
+	require.NoError(t, err)
+	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, copy, "Copy without credential", "https://example.test", r.AuthService)
+	require.NoError(t, err)
+	copied, err := models.FindCanvasNode(db, copy.ID, "env")
+	require.NoError(t, err)
+	assert.Equal(t, models.CanvasNodeStateError, copied.State)
+	assert.Equal(t, "DEMO", copied.Configuration.Data()["key"])
+
 	draft.Spec.Nodes[0].Configuration["value"] = nil
 	require.NoError(t, stage(draft, revision))
 	_, err = CommitCanvasStaging(ctx, db, r.Encryptor, r.Registry, canvas, "Clear required value", "https://example.test", r.AuthService)
@@ -245,7 +258,7 @@ func Test__StageCanvasFiles__UpdatesWhenRevisionMatches(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	updated := current + "model: opus\n"
+	updated := current + "# next edit\n"
 	rows, err := models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
@@ -272,7 +285,7 @@ func Test__StageCanvasFiles__RejectsStaleRevision(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = StageCanvasFiles(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "model: opus\n")},
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "# next edit\n")},
 	}, StagingOptions{ExpectedRevision: models.CanvasDraftRevision(version.ID, nil)})
 	code, msg, ok := grpcerrors.HandlerStatus(err)
 	require.True(t, ok)
@@ -285,12 +298,12 @@ func Test__StageCanvasFiles__RejectsStaleRevision(t *testing.T) {
 	assert.Equal(t, current, rows[0].Content)
 
 	_, err = PutCanvasStaging(ctx, database.DB(t.Context()), canvas, []*pb.CanvasRepositoryFileOperation{
-		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "model: opus\n")},
+		{Path: CanvasYAMLRepositoryPath, Content: []byte(current + "# next edit\n")},
 	})
 	require.NoError(t, err)
 
 	rows, err = models.ListStagedFilesForUser(database.DB(t.Context()), canvas.ID, r.User)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, current+"model: opus\n", rows[0].Content)
+	assert.Equal(t, current+"# next edit\n", rows[0].Content)
 }

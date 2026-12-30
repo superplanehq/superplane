@@ -3,7 +3,6 @@ package canvases
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -129,10 +128,7 @@ func StageCanvasFiles(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion, rows []models.WorkflowStagedFile, content string) (string, error) {
 	var raw any
 	if err := yamlv3.Unmarshal([]byte(content), &raw); err != nil {
-		if strings.Contains(content, configuration.KeepMarkerKey) {
-			return "", fmt.Errorf("invalid canvas YAML with saved value markers")
-		}
-		return content, nil
+		return "", fmt.Errorf("invalid canvas YAML")
 	}
 	if configuration.RejectKeepMarkers("", raw) == nil {
 		// Marker-free drafts can be incomplete. Commit performs normal YAML validation.
