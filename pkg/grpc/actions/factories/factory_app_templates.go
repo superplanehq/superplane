@@ -283,16 +283,13 @@ func materializeFactoryTemplate(templateID, provider string, input factoryTempla
 			if prbody.IsComponent(node.Component) {
 				maps.Copy(node.Configuration, input.bodySectionSettings[node.ID])
 			}
-		}
-		filterDisabledMergeChecks(canvas, params["enabledChecks"])
-		if input.mergeCheckSteps != nil {
-			for i := range canvas.Spec.Nodes {
-				node := &canvas.Spec.Nodes[i]
-				if isFactoryAgentHarness(node.Component) {
-					if err := configureMergeConfidenceChecks(node, input.mergeCheckSteps); err != nil {
-						return nil, &BuiltInAutomationSettingsError{cause: err}
-					}
-				}
+			if node.ID != "assess-risk" {
+				continue
+			}
+			if input.mergeCheckSteps == nil {
+				filterDisabledMergeChecks(node, params["enabledChecks"], template.provider)
+			} else if err := configureMergeConfidenceChecks(node, input.mergeCheckSteps); err != nil {
+				return nil, &BuiltInAutomationSettingsError{cause: err}
 			}
 		}
 	}
@@ -347,7 +344,7 @@ func materializeFactoryTemplate(templateID, provider string, input factoryTempla
 }
 
 // A check step stays only when setup turned that check on.
-func filterDisabledMergeChecks(canvas *yaml.Canvas, enabled string) {
+func filterDisabledMergeChecks(node *yaml.Node, enabled, provider string) {
 	allowed := map[string]bool{}
 	if strings.TrimSpace(enabled) != "none" {
 		for _, name := range strings.Split(enabled, ",") {
@@ -359,30 +356,22 @@ func filterDisabledMergeChecks(canvas *yaml.Canvas, enabled string) {
 	}
 	// Older setup clients select Correctness with the drift install parameter.
 	allowed["correctness"] = allowed["correctness"] || allowed["drift"]
-	for i := range canvas.Spec.Nodes {
-		node := &canvas.Spec.Nodes[i]
-		if node.ID != "assess-risk" {
-			continue
-		}
-		steps, ok := node.Configuration["steps"].([]any)
-		if !ok {
-			return
-		}
-		kept := make([]any, 0, len(steps))
-		for _, step := range steps {
-			item, isMap := step.(map[string]any)
-			if !isMap {
-				kept = append(kept, step)
-				continue
-			}
-			prompt, _ := item["prompt"].(string)
-			id := mergeconfidence.MergeCheckID(prompt)
-			if id == "" || allowed[id] {
-				kept = append(kept, step)
-			}
-		}
-		node.Configuration["steps"] = kept
+	steps, ok := node.Configuration["steps"].([]any)
+	if !ok {
+		return
 	}
+	var selected []any
+	for _, step := range steps {
+		item, _ := step.(map[string]any)
+		prompt, _ := item["prompt"].(string)
+		if allowed[mergeconfidence.MergeCheckID(prompt)] {
+			selected = append(selected, step)
+		}
+	}
+	if len(selected) == 0 && provider == models.ProviderGitHub {
+		selected = []any{noMergeChecksStep()}
+	}
+	node.Configuration["steps"] = replaceMergeCheckSteps(steps, selected)
 }
 
 func normalizeFactoryInstallParams(params map[string]string) map[string]string {

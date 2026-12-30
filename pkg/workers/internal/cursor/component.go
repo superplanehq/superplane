@@ -174,6 +174,9 @@ func prepareCursorFiles(files []runner.TaskFile) {
 		case file.Path == runner.WorkspaceCheckoutScriptPath:
 			file.Content = strings.ReplaceAll(file.Content, "> /tmp/pr.diff", `> "$SUPERPLANE_TASK_DIR/cursor-pr.diff"`)
 		case strings.HasPrefix(file.Path, "steps/") && strings.HasSuffix(file.Path, ".sh"):
+			// Keep merge evidence in the same private directory as the checkout diff.
+			file.Content = strings.ReplaceAll(file.Content, "diff=/tmp/pr.diff", `diff="$SUPERPLANE_TASK_DIR/cursor-pr.diff"`)
+			file.Content = strings.ReplaceAll(file.Content, "snapshot=/tmp/merge-confidence.snapshot", `snapshot="$SUPERPLANE_TASK_DIR/cursor-merge-confidence.snapshot"`)
 			for _, name := range []string{"proposal.json", "review-request.json"} {
 				file.Content = strings.ReplaceAll(file.Content, "rm -f /tmp/"+name, `rm -f "$SUPERPLANE_TASK_DIR/cursor-`+name+`"`)
 				file.Content = strings.ReplaceAll(file.Content, "fs.readFileSync('/tmp/"+name+"'", "fs.readFileSync(process.env.SUPERPLANE_TASK_DIR + '/cursor-"+name+"'")

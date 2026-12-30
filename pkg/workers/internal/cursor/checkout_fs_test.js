@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-test("restricted prompts read the task diff outside the SDK's temporary overlay", async (t) => {
+test("restricted prompts read merge evidence outside the SDK's temporary overlay", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-task-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, "repo");
@@ -19,6 +19,11 @@ test("restricted prompts read the task diff outside the SDK's temporary overlay"
   assert.equal(String(await view.read("/superplane-input/pr.diff")), "change");
   await assert.rejects(view.write("/superplane-input/pr.diff", "forged"));
   await assert.rejects(view.delete("/superplane-input/pr.diff"));
+
+  fs.writeFileSync(path.join(root, "cursor-merge-confidence.snapshot"), "Base SHA: pinned");
+  assert.equal(String(await view.read("/superplane-input/merge-confidence.snapshot")), "Base SHA: pinned");
+  await assert.rejects(view.write("/superplane-input/merge-confidence.snapshot", "forged"));
+  await assert.rejects(view.delete("/superplane-input/merge-confidence.snapshot"));
 
   const privateFile = path.join(root, "private");
   fs.writeFileSync(privateFile, "untouched");

@@ -23,6 +23,10 @@ function isPlaceholder(step: PlanningReviewStep): boolean {
   );
 }
 
+function isMergePreparation(step: PlanningReviewStep): boolean {
+  return step.type === "bash" && step.name === "Prepare proposed merge";
+}
+
 export function enabledMergeChecks(steps: readonly PlanningReviewStep[]): MergeConfidenceCheck[] {
   const ids = new Set(steps.map(builtInCheckId));
   return MERGE_CONFIDENCE_CHECKS.filter((id) => ids.has(id));
@@ -54,6 +58,14 @@ export function stepsWithMergeChecks(
     if (index === lastCheckSlot) result.push(...selected.slice(nextCheck));
   });
   if (lastCheckSlot < 0) result.push(...selected);
-  if (!result.some((step) => mergeCheckId(step.prompt) !== null)) result.push({ ...NO_CHECKS_STEP });
+  const firstCheck = result.findIndex((step) => mergeCheckId(step.prompt) !== null);
+  if (firstCheck < 0) {
+    result.push({ ...NO_CHECKS_STEP });
+    return result;
+  }
+
+  // GitHub defaults require a merge snapshot that older installations do not prepare.
+  const preparation = defaults.find(isMergePreparation);
+  if (preparation && !result.some(isMergePreparation)) result.splice(firstCheck, 0, preparation);
   return result;
 }
