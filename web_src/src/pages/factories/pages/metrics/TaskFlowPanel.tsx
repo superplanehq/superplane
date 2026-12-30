@@ -24,8 +24,8 @@ function FlowHint() {
         </button>
       </TooltipTrigger>
       <TooltipContent className="max-w-64">
-        Open tasks and drafts stop in their current column. Average times are estimates for tasks that left each column.
-        Done includes completed, rejected and failed tasks.
+        Open tasks and drafts stop in their current column. Averages include visits with known start and end times. Done
+        includes completed, rejected and failed tasks.
       </TooltipContent>
     </Tooltip>
   );
@@ -64,6 +64,7 @@ export function TaskFlowPanel({ period, labelsEnabled }: TaskFlowProps) {
   const entry = graph.nodes.some((node) => node.entry === hovered) ? hovered : undefined;
   const totals = entry?.summary ?? graph.summary;
   const showAssignments = graph.overlappingLabels && !entry;
+  const unit = showAssignments ? "label assignment" : "task";
   const visibleStatuses = statuses.filter(({ id }) => id !== "failed" || graph.summary.failed > 0);
   return (
     <Frame dense spacing="default" role="region" aria-label="Task flow" className="@container w-full min-w-0">
@@ -98,6 +99,12 @@ export function TaskFlowPanel({ period, labelsEnabled }: TaskFlowProps) {
               {formatRate(totals[id] / totals.total)})
             </span>
           ))}
+          {totals.paths < totals.total && (
+            <p className="w-full text-muted-foreground">
+              Paths shown for {formatCount(totals.paths)} of {formatCount(totals.total)} {unit}
+              {totals.total === 1 ? "" : "s"}.
+            </p>
+          )}
           {graph.overlappingLabels && (
             <p className="w-full text-muted-foreground">Tasks with multiple labels appear once for each label.</p>
           )}

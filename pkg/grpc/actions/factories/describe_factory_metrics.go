@@ -20,7 +20,9 @@ func DescribeFactoryMetricVelocity(ctx context.Context, organizationID string, r
 		if err != nil {
 			return nil, err
 		}
-		if err := s.factory.LoadMetricTaskFlow(tx, data, s.from, s.until); err != nil {
+		current := metricVelocityWindow(s.from, s.until, s.now)
+		data.TaskColumns, err = s.factory.LoadMetricTaskFlow(tx, current.createdTasks(data, req))
+		if err != nil {
 			return nil, err
 		}
 		// Repository merges outside tasks cannot match a task filter.

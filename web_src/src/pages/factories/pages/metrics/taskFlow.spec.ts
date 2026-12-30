@@ -13,6 +13,11 @@ it("counts arrivals but averages only departures, including tasks that skip colu
     taskFlow: {
       timedClosures: 2,
       totalCloseSeconds: 600,
+      visits: [
+        { columnKey: "backlog", tasks: 4, draft: 1, timedTasks: 3, totalSeconds: 360 },
+        { columnKey: "custom", tasks: 2 },
+        { columnKey: "verify", tasks: 3, open: 1, timedTasks: 2, totalSeconds: 360 },
+      ],
       transitions: [
         { toColumn: "verify", tasks: 1 },
         { toColumn: "backlog", tasks: 4 },
@@ -46,6 +51,10 @@ it("traces only the selected source through shared columns and skipped stages", 
       totals: {
         createdTasks: { total: 4, archived: 1, open: 1, completed: 2 },
         taskFlow: {
+          visits: [
+            { columnKey: "backlog", tasks: 4 },
+            { columnKey: "verify", tasks: 3, open: 1 },
+          ],
           transitions: [
             { toColumn: "backlog", tasks: 4 },
             { fromColumn: "backlog", outcome: "archived", tasks: 1 },
@@ -61,6 +70,10 @@ it("traces only the selected source through shared columns and skipped stages", 
       totals: {
         createdTasks: { total: 1, prClosed: 1 },
         taskFlow: {
+          visits: [
+            { columnKey: "custom", tasks: 1 },
+            { columnKey: "verify", tasks: 1 },
+          ],
           transitions: [
             { toColumn: "custom", tasks: 1 },
             { fromColumn: "custom", toColumn: "verify", tasks: 1 },
@@ -93,6 +106,7 @@ it("keeps a draft in its column and traces each label separately when a task has
   const totals = {
     createdTasks: { total: 1, draft: 1, overlappingLabels: true },
     taskFlow: {
+      visits: [{ columnKey: "backlog", tasks: 1, draft: 1 }],
       transitions: [
         { toColumn: "backlog", tasks: 1 },
         { fromColumn: "backlog", outcome: "draft", tasks: 1 },
@@ -124,6 +138,7 @@ it("keeps direct arrivals from other sources out of a highlighted path", () => {
       totals: {
         createdTasks: { total: tasks, open: tasks },
         taskFlow: {
+          visits: [{ columnKey: key, tasks, open: tasks }],
           transitions: [
             { toColumn: key, tasks },
             { fromColumn: key, outcome: "open", tasks },
@@ -147,6 +162,7 @@ it("keeps the board order and zero counts when all five tasks stop in Backlog", 
   const totals = {
     createdTasks: { total: 5, draft: 5 },
     taskFlow: {
+      visits: [{ columnKey: "backlog", tasks: 5, draft: 5 }],
       transitions: [
         { toColumn: "backlog", tasks: 5 },
         { fromColumn: "backlog", outcome: "draft", tasks: 5 },
@@ -166,4 +182,45 @@ it("keeps the board order and zero counts when all five tasks stop in Backlog", 
     ["Delivered", 0, "—"],
   ]);
   expect(graph.links.map((link) => [link.to, link.value])).toEqual([["Backlog", 5]]);
+});
+
+it("keeps visits and timing samples when a return or a board reorder hides a path", () => {
+  const sources = [
+    {
+      name: "Issues",
+      totals: {
+        createdTasks: { total: 1, draft: 1 },
+        taskFlow: {
+          visits: [
+            { columnKey: "backlog", tasks: 1, draft: 1, timedTasks: 1, totalSeconds: 60 },
+            { columnKey: "custom", tasks: 1, timedTasks: 1, totalSeconds: 600 },
+          ],
+          transitions: [
+            { toColumn: "backlog", tasks: 1 },
+            { fromColumn: "backlog", outcome: "draft", tasks: 1 },
+          ],
+        },
+      },
+    },
+    {
+      name: "Alerts",
+      totals: {
+        createdTasks: { total: 2, completed: 2 },
+        taskFlow: {
+          visits: [
+            { columnKey: "verify", tasks: 2 },
+            { columnKey: "custom", tasks: 2, timedTasks: 1, totalSeconds: 120 },
+          ],
+        },
+      },
+    },
+  ];
+  const graph = buildTaskFlow({ taskColumns, sources }, "Sources")!;
+  const issues = graph.nodes.find((node) => node.name === "Issues")!.entry!;
+  const custom = graph.headers.find((node) => node.id === "custom")!;
+  expect(headingFor(custom)).toMatchObject({ count: 3, timedTasks: 2, value: "6m" });
+  expect(headingFor(custom, issues)).toMatchObject({ count: 1, timedTasks: 1, value: "10m" });
+  expect(headingFor(graph.headers[1])).toMatchObject({ count: 1, draft: 1, value: "1m" });
+  expect(graph.summary).toMatchObject({ total: 3, completed: 2, paths: 1 });
+  expect(graph.nodes.map((node) => node.name)).toEqual(["Issues", "Backlog"]);
 });

@@ -107,7 +107,11 @@ function Readout({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Header({ header, end }: { header: ColumnHeader; end: boolean }) {
+function Header({ header, end, assignments }: { header: ColumnHeader; end: boolean; assignments: boolean }) {
+  const unit = assignments ? "assignment" : "task";
+  const sample = header.timedTasks
+    ? `Average based on ${formatCount(header.timedTasks)} ${unit}${header.timedTasks === 1 ? "" : "s"}`
+    : undefined;
   return (
     <div
       className={cn("text-xs tabular-nums", end && "text-right")}
@@ -119,7 +123,7 @@ function Header({ header, end }: { header: ColumnHeader; end: boolean }) {
         </span>
         {header.count !== undefined && <span className="shrink-0">· {formatCount(header.count)}</span>}
       </div>
-      <div className="mt-1">
+      <div className="mt-1" title={sample}>
         <span className={cn("font-semibold", header.focal ? "text-base text-success" : "text-sm text-foreground")}>
           {header.value}
         </span>
@@ -165,12 +169,18 @@ function FlowReadout({ hover, graph }: { hover: NonNullable<Hover>; graph: Graph
         )}
         {to}
       </span>
-      <Readout label={graph.overlappingLabels ? "Label assignments" : "Tasks"} value={formatCount(stats[0])} />
-      {stats[0] < origin && (
-        <Readout label={from ? "Share of " + from : "Share of all " + unit} value={formatRate(stats[0] / origin)} />
+      <Readout label={graph.overlappingLabels ? "Label assignments" : "Tasks"} value={formatCount(stats.tasks)} />
+      {stats.tasks < origin && (
+        <Readout label={from ? "Share of " + from : "Share of all " + unit} value={formatRate(stats.tasks / origin)} />
       )}
-      {location && stats[1] !== null && (
-        <Readout label={"Average time in " + location} value={averageDuration(stats)} />
+      {location && (
+        <>
+          <Readout label={"Average time in " + location} value={averageDuration(stats)} />
+          <Readout
+            label={graph.overlappingLabels ? "Assignments in the average" : "Tasks in the average"}
+            value={formatCount(stats.timed)}
+          />
+        </>
       )}
       {!!visit?.open && <Readout label="Still open here" value={formatCount(visit.open)} />}
       {!!visit?.draft && <Readout label="Drafts here" value={formatCount(visit.draft)} />}
@@ -186,7 +196,11 @@ function nodeLabel(
 ) {
   const node = payload as LaidOutNode;
   if (!node.entry && node.kind !== "outcome") return null;
-  const amount = node.entry ? node.stats[0] : (focus?.nodes[index] ?? node.stats[0]);
+  let amount = node.stats.tasks;
+  if (focus && node.stage !== "journey") {
+    // Archive nodes count exits from a specific column. Other outcomes cover the entire group.
+    amount = node.stage === "archived" ? focus.nodes[index] : focus.entry.summary[node.stage];
+  }
   const labelX = node.entry ? x - MARGIN.left : x + width + LABEL_GAP;
   const labelWidth = (node.entry ? MARGIN.left : MARGIN.right) - LABEL_GAP;
   return (
@@ -226,7 +240,11 @@ function BoardHeaders({ graph, entry }: { graph: Graph; entry?: Entry }) {
     >
       {graph.headers.map((node, i) => (
         <div key={node.kind + node.id} className="absolute" style={{ left: `${(100 * i) / steps}%` }}>
-          <Header header={headingFor(node, entry)!} end={Boolean(node.entry)} />
+          <Header
+            header={headingFor(node, entry)!}
+            end={Boolean(node.entry)}
+            assignments={graph.overlappingLabels && !entry}
+          />
         </div>
       ))}
     </div>
@@ -254,9 +272,11 @@ function nodeRenderer(total: number, emphasis: ReturnType<typeof emphasisOf>, fo
     const { x, y, width, height, index, payload } = props;
     const node = payload as LaidOutNode;
     const first = node.depth === 0;
-    const amount = focus?.nodes[index] ?? node.stats[0];
+    const visible = Number(node.value);
+    const amount = focus?.nodes[index] ?? visible;
     const lit = focus ? amount > 0 : emphasis?.node(index);
-    const scaledHeight = first || !node.stats[0] ? height : (height * amount) / node.stats[0];
+    // Recharts sizes the node by its visible paths. Visit counts may be higher.
+    const scaledHeight = first || !visible ? height : (height * amount) / visible;
     const top = y + (height - scaledHeight) / 2;
     if (node.kind === "bridge") {
       const opacity = ribbonOpacity(lit);

@@ -3239,9 +3239,21 @@ message FactoryMetricTaskColumn {
 
 message FactoryMetricTaskFlow {
   repeated FactoryMetricTaskTransition transitions = 1;
-  // Creation to closure for completed, rejected and failed tasks with known times.
+  // Time from creation to closure, excluding intervals when the task was closed.
   int32 timed_closures = 2;
   double total_close_seconds = 3;
+  // Includes visits that cannot appear on a forward-only path.
+  repeated FactoryMetricTaskVisit visits = 4;
+}
+
+message FactoryMetricTaskVisit {
+  string column_key = 1;
+  int32 tasks = 2;
+  // Sum measured visits per task before calculating the column average.
+  int32 timed_tasks = 3;
+  double total_seconds = 4;
+  int32 open = 5;
+  int32 draft = 6;
 }
 
 message FactoryMetricTaskTransition {
@@ -3252,7 +3264,7 @@ message FactoryMetricTaskTransition {
   string outcome = 3;
   int32 tasks = 4;
   // Time in the source column, or the first column for an entry.
-  // Tasks still in that column do not contribute to the duration.
+  // Only visits with a known duration contribute.
   int32 timed_tasks = 5;
   double total_seconds = 6;
 }

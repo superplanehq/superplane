@@ -98,6 +98,7 @@ it("shows the task flow on Velocity and keeps label grouping behind the label fl
   const totals = {
     createdTasks: { total: 1, draft: 1 },
     taskFlow: {
+      visits: [{ columnKey: "backlog", tasks: 1, draft: 1 }],
       transitions: [
         { toColumn: "backlog", tasks: 1 },
         { fromColumn: "backlog", outcome: "draft", tasks: 1 },
@@ -132,5 +133,21 @@ it("shows the configured stages even when no tasks were created", () => {
   const panel = within(screen.getByRole("region", { name: "Task flow" }));
   expect(panel.getByText("QA review")).toBeVisible();
   expect(panel.getByText("Done")).toBeVisible();
+  expect(panel.queryByRole("img")).toBeNull();
+});
+
+it("shows the extent of missing paths and known times when no paths fit the current board", () => {
+  const current = {
+    hasTaskActivity: true,
+    taskColumns: [{ key: "verify", name: "Review" }],
+    totals: {
+      createdTasks: { total: 2, completed: 2 },
+      taskFlow: { visits: [{ columnKey: "verify", tasks: 2, timedTasks: 1, totalSeconds: 300 }] },
+    },
+  };
+  render(<VelocityPanels current={current} labelsEnabled={false} />);
+  const panel = within(screen.getByRole("region", { name: "Task flow" }));
+  expect(panel.getByText(/0 of 2 tasks/)).toBeVisible();
+  expect(panel.getByTitle(/1 task/)).toHaveTextContent("5m");
   expect(panel.queryByRole("img")).toBeNull();
 });

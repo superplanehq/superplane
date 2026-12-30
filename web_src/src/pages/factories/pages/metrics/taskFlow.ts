@@ -1,5 +1,6 @@
 import type {
   FactoriesFactoryMetricTaskTransition as Transition,
+  FactoriesFactoryMetricTaskVisit as ColumnVisit,
   FactoriesFactoryMetricVelocityPeriod as Period,
   FactoriesFactoryMetricVelocityTotals as Totals,
 } from "@/api-client";
@@ -28,8 +29,7 @@ export const statuses = [
 
 type Outcome = (typeof exits)[number]["id"];
 type Status = (typeof statuses)[number]["id"];
-type Summary = Record<Status | "total", number>;
-type Stats = [tasks: number, averageSeconds: number | null];
+type Summary = Record<Status | "total" | "paths", number>;
 type Measure = { tasks: number; timed: number; seconds: number };
 type Visit = Measure & { open: number; draft: number };
 type Move = Measure & { from: string; to: string; outcome: string };
@@ -38,21 +38,21 @@ export type Entry = {
   summary: Summary;
   visits: Map<string, Visit>;
   moves: Map<string, Move>;
-  done: Stats;
+  done: Measure;
 };
 
 export type FlowNode = {
   id: string;
   name: string;
   stage: "journey" | Outcome;
-  stats: Stats;
+  stats: Measure;
   kind: "entry" | "column" | "outcome" | "bridge";
   heading?: string;
   entry?: Entry;
   archivedFrom?: string;
   draft?: number;
   open?: number;
-  done?: Stats;
+  done?: Measure;
   originCount?: number;
   assignments?: boolean;
 };
@@ -62,7 +62,7 @@ export type FlowLink = {
   value: number;
   from: string;
   to: string;
-  stats: Stats;
+  stats: Measure;
   timedIn: string;
   originCount: number;
   countFor: (entry: Entry) => number;
@@ -77,40 +77,40 @@ export type Graph = {
   overlappingLabels: boolean;
 };
 
-export function averageDuration([, seconds]: Stats) {
-  return seconds === null ? "—" : formatCompactDuration(1000 * seconds) || "< 1s";
+export function averageDuration({ timed, seconds }: Measure) {
+  return timed ? formatCompactDuration((1000 * seconds) / timed) || "< 1s" : "—";
 }
 
-function stats({ tasks, timed, seconds }: Measure): Stats {
-  return [tasks, timed ? seconds / timed : null];
+function countOnly(tasks: number): Measure {
+  return { tasks, timed: 0, seconds: 0 };
 }
 
-function accumulate(measure: Measure, transition: Transition) {
-  measure.tasks += transition.tasks ?? 0;
-  measure.timed += transition.timedTasks ?? 0;
-  measure.seconds += transition.totalSeconds ?? 0;
+function accumulate(measure: Measure, sample: Transition | ColumnVisit) {
+  measure.tasks += sample.tasks ?? 0;
+  measure.timed += sample.timedTasks ?? 0;
+  measure.seconds += sample.totalSeconds ?? 0;
 }
 
 function moveKey(from: string, to: string, outcome: string) {
   return JSON.stringify([from, to, outcome]);
 }
 
-// The first edge counts arrivals. Each later edge accounts for a visit,
-// including tasks still in the column, which have no exit time or ribbon.
+// A return or a board reorder can hide a visit from the forward-only paths.
+function addVisit(entry: Entry, sample: ColumnVisit) {
+  if (!sample.columnKey) return;
+  const visit = entry.visits.get(sample.columnKey) ?? { ...countOnly(0), draft: 0, open: 0 };
+  accumulate(visit, sample);
+  visit.open += sample.open ?? 0;
+  visit.draft += sample.draft ?? 0;
+  entry.visits.set(sample.columnKey, visit);
+}
+
 function addTransition(entry: Entry, transition: Transition) {
   const { fromColumn: from = "", toColumn: to = "", outcome = "" } = transition;
-  if (!transition.tasks) return;
-  if (from) {
-    const visit = entry.visits.get(from) ?? { tasks: 0, timed: 0, seconds: 0, draft: 0, open: 0 };
-    accumulate(visit, transition);
-    entry.visits.set(from, visit);
-    if (outcome === "draft" || outcome === "open") {
-      visit[outcome] += transition.tasks;
-      return;
-    }
-  }
+  if (!transition.tasks || outcome === "draft" || outcome === "open") return;
+  if (!from) entry.summary.paths += transition.tasks;
   const key = moveKey(from, to, outcome);
-  const move = entry.moves.get(key) ?? { from, to, outcome, tasks: 0, timed: 0, seconds: 0 };
+  const move = entry.moves.get(key) ?? { from, to, outcome, ...countOnly(0) };
   accumulate(move, transition);
   entry.moves.set(key, move);
 }
@@ -118,27 +118,27 @@ function addTransition(entry: Entry, transition: Transition) {
 // Keep the timed denominators when combining small groups. Averaging the
 // row averages would bias the column time towards low-volume sources.
 function aggregate(name: string, rows: Totals[]): Entry {
-  const summary: Summary = { total: 0, completed: 0, rejected: 0, failed: 0, archived: 0, open: 0, draft: 0 };
-  const entry: Entry = { name, summary, visits: new Map(), moves: new Map(), done: [0, null] };
-  const closed = { tasks: 0, timed: 0, seconds: 0 };
+  const summary: Summary = { total: 0, paths: 0, completed: 0, rejected: 0, failed: 0, archived: 0, open: 0, draft: 0 };
+  const entry: Entry = { name, summary, visits: new Map(), moves: new Map(), done: countOnly(0) };
   for (const { taskFlow, createdTasks } of rows) {
-    if (!taskFlow || !createdTasks) continue;
+    if (!createdTasks) continue;
     summary.total += createdTasks.total ?? 0;
     for (const { id } of statuses) summary[id] += createdTasks[id] ?? 0;
     summary.rejected += createdTasks.prClosed ?? 0;
-    closed.timed += taskFlow.timedClosures ?? 0;
-    closed.seconds += taskFlow.totalCloseSeconds ?? 0;
+    if (!taskFlow) continue;
+    entry.done.timed += taskFlow.timedClosures ?? 0;
+    entry.done.seconds += taskFlow.totalCloseSeconds ?? 0;
+    for (const visit of taskFlow.visits ?? []) addVisit(entry, visit);
     for (const transition of taskFlow.transitions ?? []) addTransition(entry, transition);
   }
-  closed.tasks = summary.completed + summary.rejected + summary.failed;
-  entry.done = stats(closed);
+  entry.done.tasks = summary.completed + summary.rejected + summary.failed;
   return entry;
 }
 
 function groupedEntries(period: Period, view: Exclude<FlowView, "Total">) {
   const byView = { Sources: period.sources, Labels: period.labels, People: period.people };
   const rows = (byView[view] ?? [])
-    .filter((row) => row.totals?.taskFlow?.transitions?.length)
+    .filter((row) => row.totals?.createdTasks?.total)
     .sort((a, b) => (b.totals?.createdTasks?.total ?? 0) - (a.totals?.createdTasks?.total ?? 0));
   const totals = rows.map((row) => row.totals!);
   const top = rows.length > 8 ? 7 : rows.length;
@@ -161,7 +161,7 @@ function stageNodes(columns: Column[], all: Entry): FlowNode[] {
       name,
       kind: "column",
       stage: "journey",
-      stats: visit ? stats(visit) : [0, null],
+      stats: visit ?? countOnly(0),
       heading: name,
       open: visit?.open,
       draft: visit?.draft,
@@ -179,7 +179,7 @@ function outcomeNodes(all: Entry, doneName: string): FlowNode[] {
       name,
       kind: "outcome",
       stage: id,
-      stats: [all.summary[id], null],
+      stats: countOnly(all.summary[id]),
       heading: first ? doneName : undefined,
       done: first ? all.done : undefined,
     });
@@ -202,8 +202,8 @@ function indexGraph(lanes: FlowNode[][], segments: Segment[]) {
     from: from.name,
     to: to.name,
     timedIn: move.from ? from.name : to.name,
-    originCount: from.stats[0],
-    stats: stats(move),
+    originCount: from.stats.tasks,
+    stats: move,
     countFor,
   }));
   const lastActiveDepth = lanes.reduce((last, lane, depth) => (lane.length ? depth : last), 0);
@@ -213,7 +213,7 @@ function indexGraph(lanes: FlowNode[][], segments: Segment[]) {
 function combinedEntryPath(all: Entry, { from, to }: Path): Path {
   const key = moveKey("", to.id, "");
   return {
-    from: { ...from, name: all.name, stats: [all.summary.total, null] },
+    from: { ...from, name: all.name, stats: countOnly(all.summary.total) },
     to,
     move: all.moves.get(key)!,
     countFor: (entry) => entry.moves.get(key)?.tasks ?? 0,
@@ -223,9 +223,10 @@ function combinedEntryPath(all: Entry, { from, to }: Path): Path {
 // Recharts assigns depth by the longest path. Route skips through invisible
 // waypoints so each board column keeps its place, even with direct imports.
 function layoutPaths(starts: FlowNode[], columns: FlowNode[], ends: FlowNode[], paths: Path[], all: Entry) {
-  // Keep empty positions for paths crossing a skipped column. An isolated
-  // zero-value node would be placed among the sources by Recharts.
-  const lanes: FlowNode[][] = [starts, ...columns.map((node) => (node.stats[0] ? [node] : [])), [...ends]];
+  // Keep the headings for all columns. Recharts places isolated nodes among
+  // the sources, so only include nodes connected by a visible path.
+  const connected = new Set(paths.flatMap(({ from, to }) => [from, to]));
+  const lanes = [starts, ...columns.map((node) => [node]), ends].map((lane) => lane.filter((n) => connected.has(n)));
   const direct = new Map<FlowNode, FlowNode>();
   const segments: Segment[] = [];
   for (const path of paths) {
@@ -249,7 +250,7 @@ function layoutPaths(starts: FlowNode[], columns: FlowNode[], ends: FlowNode[], 
         name: to.name,
         kind: "bridge",
         stage: to.stage,
-        stats: stats(segment.move),
+        stats: segment.move,
       };
       if (start) lanes[depth].push(bridge);
       else lanes[depth].unshift(bridge);
@@ -276,7 +277,7 @@ function departurePaths(all: Entry, columns: FlowNode[], ends: FlowNode[]) {
         archivedFrom: from.name,
         stage: "archived",
         kind: "outcome",
-        stats: stats(move),
+        stats: move,
       };
     }
     if (to) paths.push({ from, to, move, countFor: (entry) => entry.moves.get(key)?.tasks ?? 0 });
@@ -317,7 +318,7 @@ export function buildTaskFlow(period: Period, view: FlowView): Graph | null {
       entry: view === "Total" ? undefined : entry,
       stage: "journey",
       kind: "entry",
-      stats: [entry.summary.total, null],
+      stats: countOnly(entry.summary.total),
       originCount: all.summary.total,
       assignments: overlappingLabels,
       heading: i === 0 ? view : undefined,
@@ -351,6 +352,7 @@ export type Focus = ReturnType<typeof focusFor>;
 export type ColumnHeader = {
   title: string;
   count?: number;
+  timedTasks?: number;
   value: string;
   focal: boolean;
   note: string;
@@ -358,7 +360,7 @@ export type ColumnHeader = {
   open?: number;
 };
 function groupSize(node: FlowNode, entry?: Entry) {
-  const count = entry?.summary.total ?? node.originCount ?? node.stats[0];
+  const count = entry?.summary.total ?? node.originCount ?? node.stats.tasks;
   const unit = !entry && node.assignments ? "assignment" : "task";
   return formatCount(count) + " " + unit + (count === 1 ? "" : "s");
 }
@@ -370,14 +372,22 @@ export function headingFor(node: FlowNode, entry?: Entry): ColumnHeader | undefi
   }
   if (node.kind === "outcome") {
     const done = entry?.done ?? node.done!;
-    return { title: node.heading, count: done[0], value: averageDuration(done), focal: true, note: "to close" };
+    return {
+      title: node.heading,
+      count: done.tasks,
+      timedTasks: done.timed,
+      value: averageDuration(done),
+      focal: true,
+      note: "to close",
+    };
   }
   const visit = entry?.visits.get(node.id);
-  const measure: Stats = entry ? (visit ? stats(visit) : [0, null]) : node.stats;
+  const measure = entry ? (visit ?? countOnly(0)) : node.stats;
   const selected = entry ? visit : node;
   return {
     title: node.heading,
-    count: measure[0],
+    count: measure.tasks,
+    timedTasks: measure.timed,
     value: averageDuration(measure),
     focal: false,
     note: "",

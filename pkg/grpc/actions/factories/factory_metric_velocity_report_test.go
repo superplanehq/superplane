@@ -208,6 +208,41 @@ func TestFactoryMetricVelocityTaskFlow(t *testing.T) {
 	assert.Nil(t, empty.Totals.TaskFlow)
 }
 
+func TestFactoryMetricVelocityTaskFlowRevisits(t *testing.T) {
+	from := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -2)
+	until := from.AddDate(0, 0, 1)
+	a := models.FactoryMetricTaskVisit{Key: "a", Duration: new(10 * time.Minute)}
+	b := models.FactoryMetricTaskVisit{Key: "b", Position: 1, Duration: new(time.Minute)}
+	stillInA := models.FactoryMetricTaskVisit{Key: "a"}
+	data := &models.FactoryMetricVelocityData{
+		TaskColumns: []models.FactoryLineStage{{Key: "a"}, {Key: "b"}},
+		Tasks: []models.FactoryMetricVelocityTask{
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateOpen,
+				Visits: []models.FactoryMetricTaskVisit{a, b, stillInA}},
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultCompleted,
+				Visits: []models.FactoryMetricTaskVisit{a, b, a, b}},
+			// The board now has A before B. The original B → A path cannot be drawn.
+			{ID: uuid.New(), CreatedAt: from, State: models.FactoryWorkOrderStateClosed, Result: models.FactoryWorkOrderResultArchived,
+				Visits: []models.FactoryMetricTaskVisit{
+					{Key: "b", Position: 0, Duration: b.Duration}, {Key: "a", Position: 1, Duration: a.Duration},
+				}},
+		},
+	}
+	report := buildFactoryMetricVelocityReport(data, from, until, until, &pb.DescribeFactoryMetricVelocityRequest{})
+	flow := report.Current.Totals.TaskFlow
+	require.NotNil(t, flow)
+	assert.ElementsMatch(t, []*pb.FactoryMetricTaskTransition{
+		{ToColumn: "a", Tasks: 2, TimedTasks: 2, TotalSeconds: 1800},
+		{FromColumn: "a", Outcome: "open", Tasks: 1, TimedTasks: 1, TotalSeconds: 600},
+		{FromColumn: "a", ToColumn: "b", Tasks: 1, TimedTasks: 1, TotalSeconds: 1200},
+		{FromColumn: "b", Outcome: "completed", Tasks: 1, TimedTasks: 1, TotalSeconds: 120},
+	}, flow.Transitions)
+	assert.ElementsMatch(t, []*pb.FactoryMetricTaskVisit{
+		{ColumnKey: "a", Tasks: 3, TimedTasks: 3, TotalSeconds: 2400, Open: 1},
+		{ColumnKey: "b", Tasks: 3, TimedTasks: 3, TotalSeconds: 240},
+	}, flow.Visits)
+}
+
 func TestFactoryMetricVelocityPRStatus(t *testing.T) {
 	from := time.Now().UTC().Truncate(24 * time.Hour)
 	next := from.AddDate(0, 0, 1)
