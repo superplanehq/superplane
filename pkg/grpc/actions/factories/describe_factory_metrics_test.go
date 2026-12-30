@@ -286,6 +286,8 @@ func TestDescribeFactoryMetricVelocity(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Labels, 2)
 	require.Len(t, report.Current.Labels, 1)
+	require.Len(t, report.Current.TaskColumns, 1)
+	require.Len(t, report.Current.Totals.GetTaskFlow().GetTransitions(), 2)
 	require.EqualValues(t, 1, report.Current.Totals.Rejected)
 	require.Zero(t, report.Current.Totals.Archived)
 	require.Zero(t, report.Current.Totals.Started)

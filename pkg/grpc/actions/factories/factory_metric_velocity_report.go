@@ -52,6 +52,7 @@ type velocityPeriod struct {
 	daily                   []velocityBucket
 	sources, people, labels velocityRows
 	workspace, imported     *velocityPRGroup
+	columns                 velocityColumns
 }
 
 func (scope velocityScope) period(from, until time.Time, details bool) *pb.FactoryMetricVelocityPeriod {
@@ -67,6 +68,7 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 	if details {
 		p.sources, p.people, p.labels = make(velocityRows), make(velocityRows), make(velocityRows)
 		p.workspace, p.imported = newVelocityPRGroup(len(p.daily)), newVelocityPRGroup(len(p.daily))
+		p.columns = make(velocityColumns)
 	}
 
 	// Automation selection applies to tasks linked to matching runs in this
@@ -90,6 +92,7 @@ func (scope velocityScope) period(from, until time.Time, details bool) *pb.Facto
 
 	report.Totals = p.total.finish()
 	if details {
+		report.TaskColumns = p.columns.sorted(scope.data.TaskColumns)
 		report.Workspace, report.Imported = p.workspace.finish(), p.imported.finish()
 		report.Repositories = scope.data.RepositoryMerges.Repositories
 		report.RepositoryMergesIncomplete = scope.data.RepositoryMerges.Incomplete
@@ -173,8 +176,17 @@ func (p *velocityPeriod) addTask(task *models.FactoryMetricVelocityTask) {
 	}
 	buckets := p.taskBuckets(task)
 	if created {
-		for _, bucket := range append(buckets, p.day(task.CreatedAt)) {
-			bucket.addCreatedTask(task)
+		p.day(task.CreatedAt).addCreatedTask(task)
+		if p.columns != nil {
+			for _, visit := range task.Visits {
+				p.columns[visit.Key] = visit
+			}
+		}
+		for _, bucket := range buckets {
+			outcome := bucket.addCreatedTask(task)
+			if p.columns != nil {
+				bucket.addTaskFlow(task, outcome)
+			}
 		}
 	}
 	if p.contains(started) {
@@ -281,13 +293,14 @@ func (g *velocityPRGroup) finish() *pb.FactoryMetricVelocityPRs {
 }
 
 type velocityBucket struct {
-	totals pb.FactoryMetricVelocityTotals
-	cycles []float64
+	totals      pb.FactoryMetricVelocityTotals
+	cycles      []float64
+	transitions velocityTransitions
 }
 
 // Completion rate follows the current outcome of each task created in the
 // period. A later completion changes this rate, but not the completion date.
-func (b *velocityBucket) addCreatedTask(task *models.FactoryMetricVelocityTask) {
+func (b *velocityBucket) addCreatedTask(task *models.FactoryMetricVelocityTask) string {
 	if b.totals.CreatedTasks == nil {
 		b.totals.CreatedTasks = &pb.FactoryMetricVelocityOutcomes{}
 	}
@@ -305,16 +318,22 @@ func (b *velocityBucket) addCreatedTask(task *models.FactoryMetricVelocityTask) 
 		switch task.Result {
 		case models.FactoryWorkOrderResultCompleted:
 			counts.Completed++
+			return "completed"
 		case models.FactoryWorkOrderResultPRClosed:
 			counts.PrClosed++
+			return "rejected"
 		case models.FactoryWorkOrderResultManualRejected:
 			counts.Rejected++
+			return "rejected"
 		case models.FactoryWorkOrderResultArchived, models.FactoryWorkOrderResultRejected:
 			counts.Archived++
+			return "archived"
 		case models.FactoryWorkOrderResultFailed:
 			counts.Failed++
+			return "failed"
 		}
 	}
+	return task.State
 }
 
 func (b *velocityBucket) closeTask(event models.FactoryMetricVelocityEvent, started time.Time) {
@@ -340,6 +359,9 @@ func (b *velocityBucket) closeTask(event models.FactoryMetricVelocityEvent, star
 func (b *velocityBucket) finish() *pb.FactoryMetricVelocityTotals {
 	b.totals.TimedTasks = int32(len(b.cycles))
 	b.totals.MedianCycleMinutes = medianFloats(b.cycles)
+	if b.totals.TaskFlow != nil {
+		b.totals.TaskFlow.Transitions = b.transitions.sorted()
+	}
 	return &b.totals
 }
 
