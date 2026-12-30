@@ -85,6 +85,7 @@ import {
 import type { EventState, EventStateMap } from "@/ui/componentBase";
 import type { TabData } from "@/ui/componentSidebar/SidebarEventItem/SidebarEventItem";
 import type { SidebarEvent } from "@/ui/componentSidebar/types";
+import { SettingsSaveContext, type NodeSettingsSave } from "@/ui/componentSidebar/SettingsSaveContext";
 import { IntegrationCreateDialog } from "@/ui/IntegrationCreateDialog";
 import { ACTIVE_RUN_API_STATES } from "@/ui/Runs/runPresentation";
 import type { CanvasEchoRelease, CanvasSaveResult, QueuedCanvasSaveRequest } from "./canvasSaveTypes";
@@ -361,6 +362,19 @@ export function AppPage({
   const [isCanvasSaveInFlight, setIsCanvasSaveInFlight] = useState(false);
   const [isCanvasSaveQueued, setIsCanvasSaveQueued] = useState(false);
   const [_isPreparingVersionAction, setIsPreparingVersionAction] = useState(false);
+  const nodeSettingsSaveRef = useRef<NodeSettingsSave>(null);
+  const [hasPendingNodeSettings, setHasPendingNodeSettings] = useState(false);
+  const settingsSave = useMemo(
+    () => ({
+      saveRef: nodeSettingsSaveRef,
+      hasPendingSettings: hasPendingNodeSettings,
+      setHasPendingSettings: setHasPendingNodeSettings,
+    }),
+    [hasPendingNodeSettings],
+  );
+  const flushNodeSettings = useCallback(async () => {
+    await nodeSettingsSaveRef.current?.flush();
+  }, []);
   const [stagingResetNonce, setStagingResetNonce] = useState(0);
   const flushRepositoryFileStagingRef = useRef<(() => Promise<void>) | null>(null);
   const flushRepositoryFileStaging = useCallback(async () => {
@@ -2749,6 +2763,7 @@ export function AppPage({
   const handleNodeDuplicate = useDuplicateCanvasNode(commitTopologyMutation, getNodeEditData);
 
   const cancelPendingCanvasSaves = useCallback(() => {
+    nodeSettingsSaveRef.current?.discard();
     canvasSaveSessionRef.current += 1;
     clearQueuedCanvasSave();
   }, [clearQueuedCanvasSave]);
@@ -2801,6 +2816,7 @@ export function AppPage({
       setStagingResetNonce,
       consoleMutationGenerationRef,
       setIsPreparingVersionAction,
+      flushNodeSettings,
       flushRepositoryFileStaging,
       cancelPendingCanvasSaves,
       onCanvasDraftRestoredToCommitted: handleCanvasDraftRestoredToCommitted,
@@ -3193,6 +3209,11 @@ export function AppPage({
     activeCanvasVersionId,
     getCurrentWorkflowSnapshot,
     updateCanvasVersionMutation,
+    flushNodeSettings: async () => {
+      await flushNodeSettings();
+      await waitForLocalCanvasChangesToSettle();
+    },
+    discardNodeSettings: () => nodeSettingsSaveRef.current?.discard(),
     handleCommitStaging,
     handleResetStaging,
     handleExitEditSession,
@@ -3514,7 +3535,7 @@ export function AppPage({
   });
 
   return (
-    <>
+    <SettingsSaveContext.Provider value={settingsSave}>
       <div className="relative h-full w-full">
         <WorkflowPageModeOverlays
           key={`overlays:${stableCanvasViewKey}:reset-${stagingResetNonce}`}
@@ -3743,6 +3764,6 @@ export function AppPage({
         organizationId={organizationId ?? ""}
         onClose={canvasIntegrationRequest.closeIntegration}
       />
-    </>
+    </SettingsSaveContext.Provider>
   );
 }

@@ -507,7 +507,7 @@ export const ConfigurationFieldRenderer = ({
 
   // For all other field types, render label above field
   return (
-    <div className={hideLabel ? undefined : "space-y-2"}>
+    <div className={hideLabel ? undefined : "space-y-2"} data-sensitive-field={field.sensitive || undefined}>
       {hideLabel ? null : (
         <div className="flex items-center gap-3">
           {isTogglable && <Switch checked={isEnabled} onCheckedChange={handleToggleChange} />}

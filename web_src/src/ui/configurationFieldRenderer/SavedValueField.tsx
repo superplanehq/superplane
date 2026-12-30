@@ -34,6 +34,7 @@ export function SavedValueField({
           <Input
             id={inputId}
             type="password"
+            data-sensitive-field
             autoComplete="new-password"
             className="ph-no-capture"
             value={typeof value === "string" ? value : ""}
