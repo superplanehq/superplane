@@ -21,6 +21,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReviewPromptUsesReadOnlyCodex(t *testing.T) {
+	args := codexExecArgsFromScript(t, map[string]string{"SUPERPLANE_REVIEW_PROMPT": "1"}, "gpt-5", "/task")
+	require.NotContains(t, args, "--dangerously-bypass-approvals-and-sandbox")
+	require.Contains(t, args, `sandbox_mode="read-only"`)
+}
+
 func TestThinkingArgsMapsReasoningEffort(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))

@@ -377,6 +377,15 @@ func TestRunPromptStopsOnManagedConfigurationError(t *testing.T) {
 	}
 }
 
+func TestReviewPromptLimitsOpenCodeToReviewTools(t *testing.T) {
+	config := jsBuildConfig(t, "/task", map[string]string{
+		"SUPERPLANE_REVIEW_PROMPT": "example",
+		"SUPERPLANE_RUNNER_TOKEN":  "runner-token",
+	})
+	require.Equal(t, map[string]any{"*": "deny", "superplane_global_*": "allow"}, config["permission"])
+	require.Empty(t, config["instructions"])
+}
+
 func TestBuildOpenCodeConfigAllowsEditsOutsidePlanning(t *testing.T) {
 	config := jsBuildConfig(t, "/task", map[string]string{})
 	permission, _ := config["permission"].(map[string]any)

@@ -158,6 +158,11 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 	cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", metaPath) // #nosec G204 -- the runner intentionally executes its generated shell metadata script.
 	cmd.Dir = workDir
 	prepareTaskProcessGroup(cmd)
+	// Killing Bash alone leaves child output pipes open and blocks Cmd.Wait.
+	cmd.Cancel = func() error {
+		killTaskProcessGroup(cmd)
+		return nil
+	}
 	defer killTaskProcessGroup(cmd)
 	applyCmdEnv(cmd, env, resultHostPath)
 	cleanup, err := hostCommand(ctx, cmd, tmpRoot)
