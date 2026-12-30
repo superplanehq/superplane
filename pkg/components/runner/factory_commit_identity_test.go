@@ -107,6 +107,8 @@ func TestFactoryCommitHookDropsOtherAgentTrailers(t *testing.T) {
 	require.NoError(t, os.WriteFile(messagePath, []byte(message), 0o644))
 
 	coauthors := strings.Join([]string{
+		"Co-authored-by:   <blank@example.com>",
+		"Co-authored-by: Missing Mail <>",
 		"Co-authored-by: André Calil <andre@superplane.com>",
 		"Co-authored-by: Pat Example <pat@example.com>",
 		"Co-authored-by: SuperPlane Agent <agent@superplane.com>",
@@ -123,6 +125,8 @@ func TestFactoryCommitHookDropsOtherAgentTrailers(t *testing.T) {
 	second := readText(t, messagePath)
 
 	assert.Equal(t, first, second)
+	assert.NotContains(t, second, "blank@example.com")
+	assert.NotContains(t, second, "Missing Mail")
 	assert.Contains(t, second, "Signed-off-by: SuperPlane Agent <superplaneagent@superplane.com>")
 	assert.Equal(t, 1, strings.Count(second, "Signed-off-by: SuperPlane Agent <superplaneagent@superplane.com>"))
 	assert.Contains(t, second, "Signed-off-by: Jane Doe <jane@example.com>")

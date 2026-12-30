@@ -61,6 +61,28 @@ describe("AccountProfileRedesignPlayground", () => {
     expect(screen.queryByText(/User ID/)).not.toBeInTheDocument();
   });
 
+  it("validates an empty profile name after editing and keeps blank saves disabled", async () => {
+    const user = userEvent.setup();
+    render(
+      <ThemeProvider>
+        <TooltipProvider>
+          <AccountProfileRedesignPlayground initialProfile={{ ...ACCOUNT_REDESIGN_SECURE_PROFILE, name: "" }} />
+        </TooltipProvider>
+      </ThemeProvider>,
+    );
+
+    const input = screen.getByLabelText("Name");
+    const save = screen.getByTestId("account-redesign-save");
+    expect(screen.queryAllByText("Name is required.").length).toBe(0);
+    expect(save).toBeDisabled();
+    await user.type(input, " ");
+    expect(screen.getByText("Name is required.")).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.type(input, "Ada");
+    expect(screen.queryAllByText("Name is required.").length).toBe(0);
+    expect(save).toBeEnabled();
+  });
+
   it("keeps Save disabled until the name changes, then saves", async () => {
     const user = userEvent.setup();
     renderPlayground();

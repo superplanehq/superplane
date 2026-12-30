@@ -34,13 +34,15 @@ export function AccountProfileRedesignPage({
   security?: ReactNode;
   dangerZone?: ReactNode;
 }) {
-  const [savedName, setSavedName] = useState(name);
+  const [savedName, setSavedName] = useState(name.trim());
+  const [nameEdited, setNameEdited] = useState(false);
 
   const isDirty = name.trim() !== savedName;
-  const nameError = name.trim() ? "" : "Name is required.";
+  const isNameBlank = name.trim() === "";
+  const nameError = nameEdited && isNameBlank ? "Name is required." : "";
 
   const handleSave = async () => {
-    if (nameError) {
+    if (isNameBlank) {
       return;
     }
     await onSave();
@@ -72,13 +74,16 @@ export function AccountProfileRedesignPage({
             maxLength={MAX_NAME_LENGTH}
             helperText="This name appears on tasks, comments, and mentions."
             error={nameError}
-            onNameChange={onNameChange}
+            onNameChange={(next) => {
+              setNameEdited(true);
+              onNameChange(next);
+            }}
           />
 
           <ProfileEmailField email={email} options={emailOptions} onEmailChange={onEmailChange} />
 
           <LoadingButton
-            disabled={!isDirty || Boolean(nameError)}
+            disabled={!isDirty || isNameBlank}
             onClick={() => void handleSave()}
             data-testid="account-redesign-save"
           >

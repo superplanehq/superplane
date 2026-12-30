@@ -271,6 +271,17 @@ describe("VelocityPage shell", () => {
     expect(summary).not.toHaveTextContent("No change");
   });
 
+  it("shows the email once for a person without a name", () => {
+    resetState();
+    velocityHookState.data = populatedResponse({
+      people: [{ id: "user-1", name: "", email: "ada@example.com" }],
+    });
+    renderShell();
+
+    const people = within(screen.getByTestId("velocity-people"));
+    expect(people.getAllByText("ada@example.com", { selector: "p" })).toHaveLength(1);
+  });
+
   it("lists people with their authored and SuperPlane merges", () => {
     resetState();
     velocityHookState.data = populatedResponse({
@@ -292,6 +303,7 @@ describe("VelocityPage shell", () => {
 
     const people = screen.getByTestId("velocity-people");
     expect(people).toHaveTextContent("Ada Lovelace");
+    expect(people).toHaveTextContent("ada@example.com");
     expect(people).toHaveTextContent("1 person with activity in this period");
     expect(within(people).getByRole("button", { name: "Task waste" })).toHaveAttribute(
       "title",

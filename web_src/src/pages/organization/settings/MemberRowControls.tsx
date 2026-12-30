@@ -51,6 +51,17 @@ export function MemberRoleSelect({
     ? "You can't change your own role."
     : "You don't have permission to update member roles.";
 
+  if (member.isOwner && !roleChangeAllowed) {
+    return (
+      <PermissionTooltip allowed={tooltipAllowed} message={tooltipMessage}>
+        <span className="text-xs @min-[44rem]/members:text-sm">
+          Assigned role: {member.role}
+          {!tooltipAllowed && <span className="sr-only"> {tooltipMessage}</span>}
+        </span>
+      </PermissionTooltip>
+    );
+  }
+
   return (
     <PermissionTooltip allowed={tooltipAllowed} message={tooltipMessage}>
       <DropdownMenu>
