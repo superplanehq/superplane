@@ -1,6 +1,7 @@
 package dash0
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,7 +37,7 @@ func (c *GetHTTPSyntheticCheck) Description() string {
 }
 
 func (c *GetHTTPSyntheticCheck) Documentation() string {
-	return `The Get HTTP Synthetic Check component retrieves the full configuration and operational metrics of an existing HTTP synthetic check from Dash0.
+	return `The Get HTTP Synthetic Check component retrieves configuration and operational metrics for an existing HTTP synthetic check from Dash0.
 
 ## Use Cases
 
@@ -60,11 +61,14 @@ func (c *GetHTTPSyntheticCheck) Documentation() string {
 Returns a combined payload with:
 
 ### Configuration
-The full synthetic check configuration from the Dash0 API, including:
-- Name, URL, HTTP method
+The configuration includes:
+- Check ID, enabled status, and display name
+- HTTP method, target URL, redirect mode, TLS validation setting, and tracing setting
 - Schedule (interval, locations, strategy)
-- Assertions (critical and degraded thresholds)
-- Retry settings
+- Critical and degraded assertions (kind and operator only)
+- Retry and notification settings
+
+The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.
 
 ### Metrics
 Operational metrics from the Dash0 Prometheus API:
@@ -192,6 +196,17 @@ func (c *GetHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to get synthetic check: %v", err)
 	}
 
+	// Use the same JSON field names and request projection as Create and Update.
+	encoded, err := json.Marshal(checkConfig)
+	if err != nil {
+		return fmt.Errorf("failed to encode synthetic check configuration: %w", err)
+	}
+	var checkOutput map[string]any
+	if err := json.Unmarshal(encoded, &checkOutput); err != nil {
+		return fmt.Errorf("failed to decode synthetic check configuration: %w", err)
+	}
+	sanitizeSyntheticCheckOutput(checkOutput)
+
 	// Fetch operational metrics from Prometheus (best-effort).
 	metrics := FetchSyntheticCheckMetrics(ctx, client, dataset, spec.SyntheticCheck)
 
@@ -199,7 +214,7 @@ func (c *GetHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	channel := outcomeToChannel(metrics.LastOutcome)
 
 	output := map[string]any{
-		"configuration": checkConfig,
+		"configuration": checkOutput,
 		"metrics":       metrics,
 	}
 
