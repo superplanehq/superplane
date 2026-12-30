@@ -1,4 +1,5 @@
 import { ACCOUNT_BLOCKED_MESSAGE } from "@/lib/account-blocked";
+import { getHtmlErrorMessage } from "@/lib/errors";
 import { isPublicFactoryLinePath } from "@/lib/publicFactoryLinePath";
 import { client } from "@/api-client/client.gen";
 import {
@@ -23,8 +24,10 @@ export const setupApiInterceptor = (): void => {
       }
 
       const fields = typeof error === "object" && error !== null ? error : {};
-      const message = "message" in fields && typeof fields.message === "string" ? fields.message : String(error);
-      return Object.assign(new Error(message), fields, { status: response?.status });
+      const rawMessage = "message" in fields && typeof fields.message === "string" ? fields.message : String(error);
+      const status = response?.status;
+      const message = getHtmlErrorMessage(rawMessage, status) ?? rawMessage;
+      return Object.assign(new Error(message), fields, { message, status });
     });
     clientErrorInterceptorInstalled = true;
   }
