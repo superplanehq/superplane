@@ -38,15 +38,7 @@ func taskMemoryBudget() (string, uint64, error) {
 	if err := syscall.Sysinfo(&info); err != nil {
 		return "", 0, err
 	}
-	total := uint64(info.Totalram) * uint64(info.Unit)
-	ancestors, err := limitedMemoryAncestors(parent, cgroupRoot)
-	if err != nil {
-		return "", 0, err
-	}
-	for _, ancestor := range ancestors {
-		total = min(total, ancestor.limit)
-	}
-	return parent, total * 95 / 100, nil
+	return parent, uint64(info.Totalram) * uint64(info.Unit), nil
 }
 
 type memoryAncestor struct {
@@ -110,12 +102,14 @@ func hostMemoryAvailable() (uint64, error) {
 	return 0, errors.New("missing MemAvailable in /proc/meminfo")
 }
 
-func taskMemoryLimit(parent, root string, ceiling, available uint64) (uint64, error) {
+func taskMemoryLimit(parent, root string, hostTotal, available uint64) (uint64, error) {
 	ancestors, err := limitedMemoryAncestors(parent, root)
 	if err != nil {
 		return 0, err
 	}
+	total := hostTotal
 	for _, ancestor := range ancestors {
+		total = min(total, ancestor.limit)
 		used, err := memoryCounter(ancestor.dir, "memory.current", "")
 		if err != nil {
 			return 0, err
@@ -125,7 +119,7 @@ func taskMemoryLimit(parent, root string, ceiling, available uint64) (uint64, er
 	if available <= taskMemoryReserve {
 		return 0, errors.New("insufficient available memory for EC2 task and runner")
 	}
-	return min(ceiling, available-taskMemoryReserve), nil
+	return min(total*95/100, available-taskMemoryReserve), nil
 }
 
 func writeControl(dir, name, value string) error {
@@ -133,14 +127,14 @@ func writeControl(dir, name, value string) error {
 }
 
 func (i *TaskIsolation) newTaskMemory() (*os.File, error) {
-	if i.memoryParent == "" || i.memoryLimit == 0 {
+	if i.memoryParent == "" || i.hostMemoryTotal == 0 {
 		return nil, errors.New("missing EC2 task memory budget")
 	}
 	available, err := hostMemoryAvailable()
 	if err != nil {
 		return nil, err
 	}
-	limit, err := taskMemoryLimit(i.memoryParent, cgroupRoot, i.memoryLimit, available)
+	limit, err := taskMemoryLimit(i.memoryParent, cgroupRoot, i.hostMemoryTotal, available)
 	if err != nil {
 		return nil, err
 	}

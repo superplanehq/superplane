@@ -27,11 +27,11 @@ const hostIsolationStagingDir = "/var/tmp"
 
 // TaskIsolation is configured only on managed EC2 runners, before registration.
 type TaskIsolation struct {
-	policy       *egress.Policy
-	binary       string
-	images       []string
-	memoryParent string
-	memoryLimit  uint64
+	policy          *egress.Policy
+	binary          string
+	images          []string
+	memoryParent    string
+	hostMemoryTotal uint64
 }
 
 func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, error) {
@@ -61,7 +61,7 @@ func NewTaskIsolation(config egress.Config, binary string) (*TaskIsolation, erro
 			return nil, fmt.Errorf("EC2 task isolation requires executable %s", path)
 		}
 	}
-	isolation.memoryParent, isolation.memoryLimit, err = taskMemoryBudget()
+	isolation.memoryParent, isolation.hostMemoryTotal, err = taskMemoryBudget()
 	if err != nil {
 		return nil, fmt.Errorf("configure EC2 task memory: %w", err)
 	}

@@ -44,7 +44,7 @@ func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
 		available, sliceUsed uint64
 		want                 uint64
 	}{
-		{name: "ceiling on idle host", available: 2048, sliceUsed: 256, want: 512},
+		{name: "ceiling on idle host", available: 2048, sliceUsed: 256, want: 608},
 		{name: "host under pressure", available: 384, sliceUsed: 256, want: 256},
 		{name: "shared ancestor under pressure", available: 2048, sliceUsed: 1152, want: 256},
 		{name: "ancestor at its limit", available: 2048, sliceUsed: 1536},
@@ -52,7 +52,7 @@ func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeCounter(ancestor, "memory.current", tc.sliceUsed)
-			limit, err := taskMemoryLimit(parent, root, 512*mib, tc.available*mib)
+			limit, err := taskMemoryLimit(parent, root, 640*mib, tc.available*mib)
 			if tc.want == 0 {
 				require.ErrorContains(t, err, "insufficient available memory")
 				return
@@ -60,6 +60,23 @@ func TestTaskMemoryLimitUsesAvailableCapacity(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want*mib, limit)
 		})
+	}
+}
+
+func TestTaskMemoryLimitFollowsAncestorIncrease(t *testing.T) {
+	const gib = 1 << 30
+	root := t.TempDir()
+	ancestor := filepath.Join(root, "slice")
+	parent := filepath.Join(ancestor, "runner")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "memory.max"), []byte("max\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(ancestor, "memory.current"), []byte("0\n"), 0o600))
+
+	for _, capacity := range []uint64{4 * gib, 8 * gib} {
+		require.NoError(t, os.WriteFile(filepath.Join(ancestor, "memory.max"), []byte(strconv.FormatUint(capacity, 10)), 0o600))
+		limit, err := taskMemoryLimit(parent, root, 16*gib, 16*gib)
+		require.NoError(t, err)
+		require.Equal(t, capacity*95/100, limit)
 	}
 }
 
@@ -95,7 +112,7 @@ func TestTaskMemoryResultAttributesOOMKill(t *testing.T) {
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.peak"), []byte("33554432\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.max"), []byte("67108864\n"), 0o600))
-			sandbox := hostSandbox{memory: group, isolation: &TaskIsolation{memoryLimit: 128 << 20}}
+			sandbox := hostSandbox{memory: group}
 			err = sandbox.memoryResult("fixture")
 			require.ErrorAs(t, err, new(*taskMemoryError))
 			require.EqualError(t, err, tc.message+" (peak 32 MiB, limit 64 MiB)")
@@ -109,7 +126,7 @@ func TestEC2HostMemoryLimit(t *testing.T) {
 	}
 	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
 	require.NoError(t, err)
-	isolation.memoryLimit = 64 << 20
+	isolation.hostMemoryTotal = (64<<20)*100/95 + 1 // Set a 64 MiB task ceiling.
 	agent := Agent{Config: Config{TaskIsolation: isolation}}
 	var uploaded atomic.Bool
 	cancellations := make(chan string, 1)
