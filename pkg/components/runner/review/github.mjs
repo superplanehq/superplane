@@ -431,7 +431,7 @@ function comment(f, head) {
     path: f.file,
     line: f.line,
     side: "RIGHT",
-    body: [marker, badge + " **" + safe(f.title) + "**", safe(f.problem)].join("\n\n"),
+    body: [marker, badge + "&nbsp; **" + safe(f.title) + "**", safe(f.problem)].join("\n\n"),
   };
 }
 

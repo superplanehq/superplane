@@ -447,7 +447,7 @@ assert.deepEqual(
   reviews[0].comments.map((c) => c.line),
   [2, 3],
 );
-assert.match(reviews[0].comments[1].body, /P1\.svg" alt="P1" .*align="absmiddle"> \*\*High\*\*/);
+assert.match(reviews[0].comments[1].body, /P1\.svg" alt="P1" .*align="absmiddle">&nbsp; \*\*High\*\*/);
 assert.doesNotMatch(reviews[0].comments[1].body, /@someone|forged -->|sk-fixture|LOCAL:|batch=/);
 mode = undefined;
 findings = [issues[1], issues[2]];
