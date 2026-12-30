@@ -244,7 +244,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			checks, requests, creates := 0, 0, 0
 			selectedSource := "cursor-subscription"
 			if field == "modelSources" {
-				selectedSource = "hosted"
+				selectedSource = "claude-subscription"
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -260,12 +260,16 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					checks++
 					assert.Equal(t, "acme/project", r.URL.Query().Get("repository"))
-					if checks > 2 {
-						_, _ = w.Write([]byte(`{"modelSources":{"defaultSource":"hosted","ready":[{"id":"hosted"},{"id":"cursor-subscription"}]}}`))
+					if field == "modelSources" {
+						if checks > 2 {
+							_, _ = w.Write([]byte(`{"modelSources":{"defaultSource":"claude-subscription","ready":[{"id":"claude-subscription"}]}}`))
+							return
+						}
+						_, _ = w.Write([]byte(`{"modelSources":{"browserSetupRequired":true,"connectable":[{"id":"claude-subscription"}]}}`))
 						return
 					}
-					if field == "modelSources" {
-						_, _ = w.Write([]byte(`{"modelSources":{"browserSetupRequired":true}}`))
+					if checks > 2 {
+						_, _ = w.Write([]byte(`{"modelSources":{"defaultSource":"hosted","ready":[{"id":"hosted"},{"id":"cursor-subscription"}]}}`))
 						return
 					}
 					_ = json.NewEncoder(w).Encode(map[string]bool{field: true})
@@ -310,10 +314,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 				cmd.PersistentFlags().String("hostname", "", "Installation")
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
-				args := []string{"init", "-W", server.URL + "/staging/workspaces/OLD", "--repo", "acme/project", "--template", template, "-o", "json"}
-				if field != "modelSources" {
-					args = append(args, "--model-source", selectedSource)
-				}
+				args := []string{"init", "-W", server.URL + "/staging/workspaces/OLD", "--repo", "acme/project", "--template", template, "--model-source", selectedSource, "-o", "json"}
 				cmd.SetArgs(append(args, selectors...))
 				return cmd.ExecuteContext(t.Context())
 			}

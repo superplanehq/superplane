@@ -287,14 +287,23 @@ func checkWorkspaceSetup(ctx core.CommandContext, repository, host, requestedSou
 		result.browser = grantRepositoryAccess
 	case repository != "" && check.GetBillingRequired():
 		result.browser = completeBilling
+	case repository != "" && needsModelSourceHandoff(result.sources, requestedSource):
+		result.browser = connectAgent
 	case repository != "" && requestedSource != "":
-		if _, err := readyModelSource(check.ModelSources, requestedSource); err != nil {
+		if _, err := readyModelSource(result.sources, requestedSource); err != nil {
 			return workspaceSetupRequirements{}, fmt.Errorf("%w. Run %s to check model sources for this organization", err, modelSourceListCommand(ctx))
 		}
-	case repository != "" && check.ModelSources.GetBrowserSetupRequired():
-		result.browser = connectAgent
 	}
 	return result, nil
+}
+
+func needsModelSourceHandoff(sources *openapi_client.FactoriesWorkspaceModelSources, requested string) bool {
+	if !sources.GetBrowserSetupRequired() {
+		return false
+	}
+	return requested == "" || slices.ContainsFunc(sources.GetConnectable(), func(source openapi_client.FactoriesWorkspaceModelSource) bool {
+		return source.GetId() == requested
+	})
 }
 
 func readyModelSource(sources *openapi_client.FactoriesWorkspaceModelSources, requested string) (*openapi_client.FactoriesWorkspaceModelSource, error) {

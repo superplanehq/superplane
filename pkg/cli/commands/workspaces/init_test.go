@@ -268,7 +268,7 @@ func TestUnattendedInitRequiresAReadyModelSourceWithoutADefault(t *testing.T) {
 func TestUnattendedInitRejectsExplicitSourceBeforeAgentHandoff(t *testing.T) {
 	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/workspace-setups/check", r.URL.Path)
-		writeSetupSources(w, `{"browserSetupRequired":true}`)
+		writeSetupSources(w, `{"browserSetupRequired":true,"connectable":[{"id":"claude-subscription"}]}`)
 	})
 	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "--model-source", "cursor-subscription"})
 	err := root.Execute()
