@@ -15,11 +15,11 @@ const PLACEHOLDER_LABELS = ["Merged PRs", "Waste", "Cost", "SuperPlane share"];
 
 /**
  * Workspace health section at the top of the page body: a labeled header
- * row (title, period, and Velocity link) above a horizontal row of metric
+ * row (title, period, and Metrics link) above a horizontal row of metric
  * scorecards. Without metrics (fresh workspace), the cards show
  * placeholders so the page keeps its structure.
  */
-export function HealthScorecards({ metrics, velocityHref }: { metrics?: HealthMetric[]; velocityHref: string }) {
+export function HealthScorecards({ metrics, metricsHref }: { metrics?: HealthMetric[]; metricsHref: string }) {
   return (
     <section data-testid="overview-health-scorecards">
       <div className="mb-2 flex items-baseline justify-between gap-3">
@@ -29,8 +29,8 @@ export function HealthScorecards({ metrics, velocityHref }: { metrics?: HealthMe
           <span aria-hidden className="text-border">
             ·
           </span>
-          <Link to={velocityHref} className="font-medium hover:text-foreground" data-testid="overview-velocity-link">
-            View velocity
+          <Link to={metricsHref} className="font-medium hover:text-foreground" data-testid="overview-metrics-link">
+            View metrics
           </Link>
         </div>
       </div>

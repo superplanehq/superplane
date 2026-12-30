@@ -1347,7 +1347,7 @@ func (f *Factory) workOrdersQuery(tx *gorm.DB, filters ListFactoryWorkOrdersFilt
 	if filters.PublicBoard {
 		query = applyPublicBoardFilter(query, filters.LineID)
 	} else {
-		query = f.applyWorkOrderLabelFilter(tx, query, filters)
+		query = applyWorkOrderLabelFilter(query, filters)
 		query = applyWorkOrderLineFilter(query, filters.LineID)
 	}
 

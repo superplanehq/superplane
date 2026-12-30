@@ -6,12 +6,14 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { factoryVCSProvider } from "@/pages/home/factories";
+import { useOptionalFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { VelocityActivityChart, type PRSource } from "./VelocityActivityChart";
 import { formatCount, formatRate, mergeDuration } from "./metricsReport";
 
 const origins = ["workspace", "imported"] as const;
-const sourceNames = { created: "Created", imported: "Imported", github: "GitHub only" };
+const sourceNames = { created: "Created", imported: "Imported", github: "GitHub only", bitbucket: "Bitbucket only" };
 
 const deliveryRows = [
   { key: "total", label: "Total PRs", icon: Layers, format: formatCount },
@@ -44,7 +46,7 @@ function deliveryTotals(group?: FactoriesFactoryMetricVelocityPrs) {
 }
 
 const storageKey = "sp:metrics:velocity:pr-sources";
-const defaultSources = { created: true, imported: false, github: true };
+const defaultSources = { created: true, imported: false, github: true, bitbucket: true };
 
 function readSources(): Record<PRSource, boolean> {
   try {
@@ -117,11 +119,13 @@ function RepositoryCount({ repositories }: { repositories: string[] }) {
 }
 
 function PullRequestTrend({ current }: DeliveryProps) {
+  const provider = factoryVCSProvider(useOptionalFactoriesLayout()?.factory?.onboarding?.vcsProvider);
+  const host = provider === "bitbucket" ? "Bitbucket" : "GitHub";
   const { sources, change } = usePRSources();
   const repositories = current.repositories ?? [];
   const available: PRSource[] = ["created", "imported"];
-  if (repositories.length) available.push("github");
-  const incomplete = sources.github && current.repositoryMergesIncomplete;
+  if (repositories.length) available.push(provider);
+  const incomplete = sources[provider] && current.repositoryMergesIncomplete;
   return (
     <section className={panel} aria-label="PR activity">
       <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
@@ -135,7 +139,7 @@ function PullRequestTrend({ current }: DeliveryProps) {
             </TooltipTrigger>
             <TooltipContent className="max-w-64 space-y-1.5">
               <p>Each PR shows its status at the end of the period, grouped by the day SuperPlane first tracked it.</p>
-              {repositories.length > 0 && <p>GitHub-only PRs appear on their merge date.</p>}
+              {repositories.length > 0 && <p>{host}-only PRs appear on their merge date.</p>}
               <p>The median includes only PRs that SuperPlane tracked before they merged.</p>
             </TooltipContent>
           </Tooltip>
@@ -157,10 +161,10 @@ function PullRequestTrend({ current }: DeliveryProps) {
       </div>
       {incomplete && (
         <p role="status" className="mt-3 text-xs text-muted-foreground">
-          GitHub merge history is incomplete for this period.
+          {host} merge history is incomplete for this period.
         </p>
       )}
-      <VelocityActivityChart current={current} sources={sources} />
+      <VelocityActivityChart current={current} sources={sources} provider={provider} />
     </section>
   );
 }

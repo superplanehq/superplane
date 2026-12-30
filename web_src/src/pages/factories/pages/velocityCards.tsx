@@ -6,7 +6,6 @@ import { cn } from "@/lib/utils";
 import { SegmentedNav } from "@/ui/SegmentedNav";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 
-import { formatDurationHours, type FactoryVelocityFlow } from "../lib/factoryVelocityFlow";
 import {
   VELOCITY_BREAKDOWN_COPY,
   VELOCITY_BREAKDOWN_OPTIONS,
@@ -19,8 +18,8 @@ import {
   type VelocityPoint,
   type VelocityTotals,
 } from "../lib/factoryVelocityReport";
-import { VELOCITY_COST_COLORS, VELOCITY_TIME_COLORS } from "../lib/velocitySeriesColors";
-import { CostChart, DeliveryChart, FlowChart, TaskCostChart } from "./VelocityCharts";
+import { VELOCITY_COST_COLORS } from "../lib/velocitySeriesColors";
+import { CostChart, DeliveryChart, TaskCostChart } from "./VelocityCharts";
 
 export const velocityCardClassName = "rounded-xl border border-border bg-card px-4 py-4 sm:px-5 sm:py-5";
 const cardTitleClassName = "text-[14px] font-medium tracking-[-0.01em] text-foreground";
@@ -135,7 +134,6 @@ function ChartEmptyNote({ children }: { children: ReactNode }) {
 export interface VelocityComparison {
   tasksClosed?: number;
   taskWasteRate?: number;
-  cycleHours?: number;
   costPerTask?: number;
 }
 
@@ -143,28 +141,17 @@ export function SummaryCard({
   totals,
   caption,
   periodDays,
-  medianCycleHours,
   comparison,
-  showMedianCycleTime = true,
 }: {
   totals: VelocityTotals;
   caption: string;
   periodDays: VelocityPeriodDays;
-  /** Median cycle time of the tasks that closed in this window. */
-  medianCycleHours?: number;
   comparison?: VelocityComparison;
-  /** Installation Admin hides cycle time because the admin API does not return it. */
-  showMedianCycleTime?: boolean;
 }) {
   return (
     <section className={velocityCardClassName} data-testid="velocity-summary">
       <p className="text-[12px] text-muted-foreground">{caption}</p>
-      <div
-        className={cn(
-          "mt-4 grid grid-cols-2 gap-x-8 gap-y-6",
-          showMedianCycleTime ? "lg:grid-cols-4" : "lg:grid-cols-3",
-        )}
-      >
+      <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-6 lg:grid-cols-3">
         <Metric
           label="Tasks closed"
           value={String(totals.tasksClosed)}
@@ -185,18 +172,6 @@ export function SummaryCard({
               : buildChange(comparison.taskWasteRate, "down", (magnitude) => `${magnitude} pp`)
           }
         />
-        {showMedianCycleTime ? (
-          <Metric
-            label="Median cycle time"
-            value={medianCycleHours === undefined ? "—" : formatDurationHours(medianCycleHours)}
-            tooltip="From task start to close"
-            change={
-              comparison?.cycleHours === undefined
-                ? undefined
-                : buildChange(comparison.cycleHours, "down", (magnitude) => formatDurationHours(magnitude))
-            }
-          />
-        ) : null}
         <Metric
           label="Cost per task"
           value={formatUsd(totals.costPerTask)}
@@ -271,56 +246,6 @@ function deliveryCopy(breakdown: VelocityBreakdown, includePeople: boolean) {
     title: "Merged pull requests SuperPlane created",
     description: "Merged pull requests SuperPlane created in this period.",
   };
-}
-
-export function TaskTimeCard({
-  flow,
-  emptyLabel,
-}: {
-  flow: FactoryVelocityFlow | null;
-  /** Shown instead of the numbers when no task closed, or when loading failed. */
-  emptyLabel?: string;
-}) {
-  const hasSample = flow !== null && flow.sampleSize > 0;
-
-  return (
-    <section className={velocityCardClassName} data-testid="velocity-task-time">
-      <h2 className={cardTitleClassName}>Task time</h2>
-      <p className={cardSubtitleClassName}>Median time for SuperPlane tasks that closed in this period.</p>
-
-      {hasSample ? (
-        <>
-          <div className="mt-5 grid grid-cols-2 gap-x-8 gap-y-6 lg:grid-cols-3">
-            <Metric
-              label="Cycle time"
-              value={formatDurationHours(flow.medianCycleHours)}
-              hint={`From ${flow.sampleSize} ${flow.sampleSize === 1 ? "task" : "tasks"} closed in this period`}
-            />
-            <Metric
-              label="Time running"
-              color={VELOCITY_TIME_COLORS.running}
-              value={formatDurationHours(flow.medianRunningHours)}
-            />
-            <Metric
-              label="Time in Waiting"
-              color={VELOCITY_TIME_COLORS.waiting}
-              value={formatDurationHours(flow.medianWaitingHours)}
-            />
-          </div>
-
-          <p className="mt-5 text-[12px] text-muted-foreground">
-            Time in Waiting is review or a pause before the next dispatch, not time an agent runs.
-          </p>
-
-          <div className="mt-5 border-t border-border pt-4">
-            <FlowChart trend={flow.timeTrend} />
-          </div>
-        </>
-      ) : (
-        <ChartEmptyNote>{emptyLabel ?? "No tasks closed in this period."}</ChartEmptyNote>
-      )}
-    </section>
-  );
 }
 
 export function CostCard({ totals, points }: { totals: VelocityTotals; points: VelocityPoint[] }) {

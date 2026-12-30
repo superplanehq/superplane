@@ -13,7 +13,7 @@ import {
   factoryHomePath,
   factoryRouteSegment,
   factorySettingsWorkspaceGeneralPath,
-  factoryVelocityPath,
+  factoryMetricsPath,
 } from "../lib/factoryPagePaths";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
@@ -135,15 +135,15 @@ describe("WorkspaceSwitcher", () => {
     );
   });
 
-  it("keeps Velocity in the other workspace", async () => {
+  it("keeps Metrics in the other workspace", async () => {
     const user = userEvent.setup();
-    renderSwitcher(factoryVelocityPath(FACTORIES_ORGANIZATION_ID, factoryRouteSegment(REFUND_FACTORY)));
+    renderSwitcher(factoryMetricsPath(FACTORIES_ORGANIZATION_ID, factoryRouteSegment(REFUND_FACTORY)));
 
     await user.click(screen.getByTestId("factories-workspace-switch"));
     await user.click(screen.getByTestId(`factories-workspace-option-${ACME_ONBOARDING_FACTORY.id}`));
 
     expect(screen.getByTestId("location-path")).toHaveTextContent(
-      factoryVelocityPath(FACTORIES_ORGANIZATION_ID, factoryRouteSegment(ACME_ONBOARDING_FACTORY)),
+      factoryMetricsPath(FACTORIES_ORGANIZATION_ID, factoryRouteSegment(ACME_ONBOARDING_FACTORY)),
     );
   });
 });

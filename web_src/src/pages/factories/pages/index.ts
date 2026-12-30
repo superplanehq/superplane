@@ -24,7 +24,6 @@ export { LinearIntakeSetupPage } from "./LinearIntakeSetupPage";
 export { PlanningSetupPage } from "./PlanningSetupPage";
 export { RiskScoreSetupPage } from "./RiskScoreSetupPage";
 export { SentryIntakeSetupPage } from "./SentryIntakeSetupPage";
-export { VelocityPage } from "./VelocityPage";
 export { WikiPage } from "./WikiPage";
 export { LegacyWorkOrderDetailRedirect, WorkOrderDetailPage } from "./WorkOrderDetailPage";
 export { LegacyWorkOrderPermalinkRedirect, LegacyWorkOrdersRedirect } from "./LegacyWorkOrderRouteRedirects";

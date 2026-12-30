@@ -18,11 +18,9 @@ const cards = [
 export function SpendPanels({
   current,
   previous: previousPeriod,
-  labelsEnabled,
 }: {
   current: FactoriesFactorySpendPeriod;
   previous?: FactoriesFactorySpendPeriod;
-  labelsEnabled: boolean;
 }) {
   const [group, setGroup] = useState<SpendGroup>("Automation");
   const { totals, previous, days, breakdown, rankings, changes } = spendPeriod(current, previousPeriod, group);
@@ -42,7 +40,7 @@ export function SpendPanels({
         <ActivityChart breakdown={breakdown} />
         <SpendChart totals={totals} breakdown={breakdown} onGroupChange={setGroup} />
       </div>
-      <SpendRanks rankings={rankings} labelsEnabled={labelsEnabled} />
+      <SpendRanks rankings={rankings} />
       {changes && <AutomationSpendChanges comparison={changes} />}
     </>
   );

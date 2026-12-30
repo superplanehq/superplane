@@ -63,8 +63,8 @@ type FactorySpendRun struct {
 
 // LoadSpend reads [from, until) in UTC. Task balances before from let the
 // report calculate lifetime cost without reading every historical charge.
-func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time, includeLabels bool) (*FactorySpendData, error) {
-	args := f.metricArgs(from, until, includeLabels)
+func (f *Factory) LoadSpend(tx *gorm.DB, from, until time.Time) (*FactorySpendData, error) {
+	args := f.metricArgs(from, until)
 
 	data := &FactorySpendData{}
 	if err := tx.Raw(factorySpendUsageSQL, args).Scan(&data.Usage).Error; err != nil {
@@ -109,10 +109,10 @@ func (data *FactorySpendData) linkedTaskIDs() []uuid.UUID {
 	return slices.Collect(maps.Keys(linked))
 }
 
-func (f *Factory) metricArgs(from, until time.Time, includeLabels bool) map[string]any {
+func (f *Factory) metricArgs(from, until time.Time) map[string]any {
 	return map[string]any{
 		"organization": f.OrganizationID, "workspace": f.ID,
-		"start": from.UTC(), "end": until.UTC(), "labels": includeLabels,
+		"start": from.UTC(), "end": until.UTC(),
 		"status": factory.EventTypeOrderStatusUpdated, "closed": FactoryWorkOrderStateClosed,
 		"model": UsageKindModel, "compute": UsageKindCompute,
 		"finished": CanvasRunStateFinished, "passed": CanvasRunResultPassed, "failed": CanvasRunResultFailed,
@@ -355,7 +355,7 @@ func (f *Factory) spendTasks(tx *gorm.DB, args map[string]any) ([]FactorySpendTa
 }
 
 const metricTaskLabelsSQL = `
-	CASE WHEN @labels AND t.labels_revision > 0 THEN (
+	CASE WHEN t.labels_revision > 0 THEN (
 		SELECT json_agg(l.name ORDER BY l.normalized_name)
 		FROM factory_work_order_labels m
 		JOIN factory_task_labels l ON l.id = m.label_id AND l.factory_id = m.factory_id

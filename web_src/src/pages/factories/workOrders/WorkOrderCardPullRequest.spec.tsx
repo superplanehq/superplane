@@ -81,7 +81,8 @@ function entryWithScores(checkScores: FactoriesWorkOrderCheckScore[]) {
 }
 
 describe("WorkOrderCard pull request pill", () => {
-  it("shows labels on workspace cards when enabled", () => {
+  it("shows labels on workspace cards without experimental features", () => {
+    experimentalFeatureHas.current = () => false;
     const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
     renderCard({ entry });
     expect(screen.getByRole("group", { name: "Task labels" })).toHaveTextContent("Security");
@@ -91,15 +92,6 @@ describe("WorkOrderCard pull request pill", () => {
     const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
     renderCard({ entry, interactive: false });
     expect(screen.queryByRole("group", { name: "Task labels" })).not.toBeInTheDocument();
-  });
-
-  it("omits task labels when the feature is disabled", () => {
-    experimentalFeatureHas.current = () => false;
-    const entry = buildWorkOrderListEntry({ ...waitingOrder, labels: [{ name: "Security" }] }, factory);
-    renderCard({ entry });
-    expect(screen.getByText(waitingOrder.title!)).toBeInTheDocument();
-    expect(screen.queryByText("Security")).not.toBeInTheDocument();
-    expect(screen.queryByTitle("Security")).not.toBeInTheDocument();
   });
 
   it("shows Review plus the number and hides Waiting for user review", () => {

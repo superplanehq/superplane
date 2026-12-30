@@ -98,7 +98,6 @@ func TestRunnerListsSavedTaskOrigins(t *testing.T) {
 
 func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -288,7 +287,6 @@ func TestRunnerCreatesADraftTaskWithoutAnOwner(t *testing.T) {
 
 func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, _ := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
@@ -339,7 +337,6 @@ func TestRunnerFindsAndReusesATaskByOrigin(t *testing.T) {
 
 func TestRunnerClosesThisTaskOnce(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
@@ -400,7 +397,6 @@ func TestRunnerRemovesOneArtifactByKeyOrTitle(t *testing.T) {
 
 func TestPlanningRunnerEditsTheSessionDraft(t *testing.T) {
 	r := support.Setup(t)
-	enableRunnerTaskLabels(t, r.Organization.ID)
 	t.Setenv("JWT_SECRET", "test")
 	server, session, factory, planningToken := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())

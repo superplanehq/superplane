@@ -9,12 +9,7 @@ import { cn } from "@/lib/utils";
 
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { WorkspacePageHeader } from "../../layout/WorkspacePageHeader";
-import {
-  createWorkOrderPath,
-  factoryVelocityPath,
-  workOrderOpenPath,
-  workOrdersPath,
-} from "../../lib/factoryPagePaths";
+import { createWorkOrderPath, factoryMetricsPath, workOrderOpenPath, workOrdersPath } from "../../lib/factoryPagePaths";
 import {
   WORK_ORDER_ATTENTION_CHIP_CLASSNAME,
   WORK_ORDER_ATTENTION_ICON,
@@ -78,7 +73,7 @@ export function OverviewRedesignPage({ data }: { data: OverviewRedesignData }) {
       />
 
       <div className={factorySectionBodyClassName}>
-        <HealthScorecards metrics={data.health} velocityHref={factoryVelocityPath(organizationId, routeSegment)} />
+        <HealthScorecards metrics={data.health} metricsHref={factoryMetricsPath(organizationId, routeSegment)} />
 
         <div className="mt-6 flex min-w-0 flex-col gap-6">
           <WaitingCard
