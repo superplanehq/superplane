@@ -3,9 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      // Remove the magic-link handoff before the app and telemetry modules load.
+      // Remove secrets before the app and telemetry modules load.
       (function () {
         var url = new URL(window.location.href);
+        if (/^\/sponsorships\/redeem\/?$/i.test(url.pathname)) {
+          // Pasting another link on this page changes only the fragment.
+          window.addEventListener("hashchange", function () {
+            if (location.pathname === url.pathname && location.hash) location.reload();
+          });
+          if (!url.hash) return;
+          history.replaceState(history.state, "", url.pathname + url.search);
+          try {
+            // Only this tab needs the token after the sign-in redirect.
+            sessionStorage.removeItem("superplaneSponsorshipToken");
+            sessionStorage.setItem("superplaneSponsorshipToken", url.hash.slice(1));
+          } catch {
+            // The redemption page explains how to enable storage.
+          }
+          return;
+        }
         if (!/^\/(login|signup)\/?$/i.test(url.pathname)) return;
 
         var key = "magic_link_token";

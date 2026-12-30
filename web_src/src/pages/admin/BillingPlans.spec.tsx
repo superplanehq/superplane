@@ -83,6 +83,32 @@ function deleteRequests(requests: { method: string }[]) {
   return requests.filter((request) => request.method === "DELETE");
 }
 
+it("saves monthly sponsorship credits on private plans with no subscription fee", async () => {
+  const { requests } = stubBillingCatalog([listedPlan({ price_cents: 0, assigned: true })]);
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <BillingPlans />
+    </MemoryRouter>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Edit Custom" }));
+  const label = "Monthly sponsorship credits (USD)";
+  const card = screen.getByRole("checkbox", { name: "Require payment method" });
+  await user.click(card);
+  expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+  await user.click(card);
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "42.15" } });
+  fireEvent.submit(screen.getByRole("button", { name: "Save plan" }).closest("form")!);
+  await waitFor(() =>
+    expect(requests.find((request) => request.method === "PUT")?.body).toMatchObject({
+      credit_amount_cents: 4215,
+      credit_frequency: "billing_period",
+      credit_expiration: "period_end",
+      credit_validity_days: null,
+    }),
+  );
+});
+
 it("creates a per-seat paid plan with dollar amounts and a markup percentage", async () => {
   const requests: unknown[] = [];
   vi.stubGlobal(

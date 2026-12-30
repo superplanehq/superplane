@@ -2337,6 +2337,33 @@ CREATE TABLE public.sentry_webhook_receipts (
 
 
 --
+-- Name: sponsorships; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sponsorships (
+    id uuid NOT NULL,
+    project text NOT NULL,
+    plan_id uuid NOT NULL,
+    months integer NOT NULL,
+    token_hash text NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    organization_id uuid,
+    redeemed_by uuid,
+    redeemed_at timestamp with time zone,
+    ends_at timestamp with time zone,
+    ended_at timestamp with time zone,
+    next_grant_at timestamp with time zone,
+    CONSTRAINT sponsorships_check CHECK ((num_nonnulls(organization_id, redeemed_by, redeemed_at, ends_at, next_grant_at) = ANY (ARRAY[0, 5]))),
+    CONSTRAINT sponsorships_check1 CHECK (((revoked_at IS NULL) OR (redeemed_at IS NULL))),
+    CONSTRAINT sponsorships_check2 CHECK (((ended_at IS NULL) OR (redeemed_at IS NOT NULL))),
+    CONSTRAINT sponsorships_check3 CHECK ((ends_at > redeemed_at)),
+    CONSTRAINT sponsorships_months_check CHECK ((months > 0))
+);
+
+
+--
 -- Name: sso_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4277,6 +4304,22 @@ ALTER TABLE ONLY public.sentry_app_install_grants
 
 ALTER TABLE ONLY public.sentry_webhook_receipts
     ADD CONSTRAINT sentry_webhook_receipts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sponsorships sponsorships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sponsorships
+    ADD CONSTRAINT sponsorships_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sponsorships sponsorships_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sponsorships
+    ADD CONSTRAINT sponsorships_token_hash_key UNIQUE (token_hash);
 
 
 --
@@ -6314,6 +6357,20 @@ CREATE INDEX runners_last_seen_idx ON public.runners USING btree (last_seen_at) 
 --
 
 CREATE INDEX scim_tokens_connection_active ON public.scim_tokens USING btree (connection_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: sponsorships_by_organization; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sponsorships_by_organization ON public.sponsorships USING btree (organization_id, ends_at) WHERE (ended_at IS NULL);
+
+
+--
+-- Name: sponsorships_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sponsorships_due ON public.sponsorships USING btree (next_grant_at) WHERE ((ended_at IS NULL) AND (next_grant_at < ends_at));
 
 
 --
@@ -8446,7 +8503,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261228164135	f
+20261230100616	f
 \.
 
 
