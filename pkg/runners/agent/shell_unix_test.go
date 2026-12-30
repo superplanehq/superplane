@@ -469,6 +469,39 @@ func TestHostShellPipeBundleEcho(t *testing.T) {
 	}
 }
 
+func TestHostShellPipeCancellationStopsChildHoldingOutput(t *testing.T) {
+	t.Run("while Bash runs", func(t *testing.T) {
+		checkPipeCancellation(t, `bash -c 'touch started; sleep 10'`)
+	})
+	t.Run("after Bash exits", func(t *testing.T) {
+		checkPipeCancellation(t, `(while kill -0 "$$" 2>/dev/null; do sleep 0.02; done; touch started; sleep 10) &`)
+	})
+}
+
+func checkPipeCancellation(t *testing.T, script string) {
+	t.Helper()
+	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runHostShellDirectives(ctx, 1024, dir, []string{script}, nil, nil, "")
+		done <- err
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	}, 5*time.Second, 20*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled runner still waits for the child output pipe")
+	}
+}
+
 func TestHostShellPipeBundleEmitsCommandMarkers(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Fatalf("bash required: %v", err)
