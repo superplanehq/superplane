@@ -59,7 +59,8 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	current := *config.saved
 	selected := config.context
 	commandOrganization := config.organizationSelected
-	keepSavedTargets := commandOrganization || commandHost(*ctx) != "" || flagTarget(*ctx, "credential-id") != ""
+	explicitTarget := commandOrganization || flagTarget(*ctx, "hostname") != "" || flagTarget(*ctx, "credential-id") != ""
+	hostSelected := commandHost(*ctx) != ""
 	client, err := newDeviceAuthClient(current)
 	if err != nil {
 		return nil, err
@@ -91,12 +92,14 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			target.OrganizationID, target.Organization, target.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
 			target.Email = identity.Email
 		}
-		if setupCompleted || !keepSavedTargets {
+		// SUPERPLANE_HOST can fill an empty organization after setup without replacing a saved one.
+		saveOrganization := !explicitTarget && (!hostSelected || (setupCompleted && current.OrganizationID == ""))
+		if setupCompleted || saveOrganization {
 			err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
 				if setupCompleted {
 					saved.setPendingSetup(pendingOrg, nil)
 				}
-				if !keepSavedTargets {
+				if saveOrganization {
 					setOrganization(saved)
 				}
 			}, pendingOrg)

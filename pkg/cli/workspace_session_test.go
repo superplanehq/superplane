@@ -358,7 +358,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 }
 
 func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
-	for _, scenario := range []string{"text", "json", "cancelled", "expired", "rate limited", "different repository", "different host", "concurrent organization"} {
+	for _, scenario := range []string{"text", "json", "host from environment", "cancelled", "expired", "rate limited", "different repository", "different host", "concurrent organization"} {
 		t.Run(scenario, func(t *testing.T) {
 			setupOrganizationCLI(t)
 			t.Chdir(t.TempDir())
@@ -426,6 +426,9 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 			}))
 			defer server.Close()
 			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com"})
+			if scenario == "host from environment" {
+				t.Setenv(envHost, server.URL)
+			}
 			opened := recordBrowserLaunch(t)
 			run := func() (string, error) {
 				var output strings.Builder
@@ -495,6 +498,7 @@ func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
 				return
 			}
 			require.Equal(t, org.String(), current.OrganizationID)
+			require.Nil(t, current.PendingWorkspaceSetup)
 			require.Equal(t, 1, requests)
 		})
 	}
