@@ -149,6 +149,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		Name:         canvas.Name, Icon: settings.GetIcon(), TimeoutSeconds: int(settings.GetExecutionTimeoutSeconds()),
 		Fleet: settings.GetFleetId(), MaxSimultaneousRuns: int(settings.GetMaxSimultaneousRuns()),
 	}
+	definition.PublishReviewCheck = findReviewPublisher(version.Nodes) != nil
 	definition.Triggers, err = legacyAutomationTriggers(*canvas.ColumnKey, version.Nodes, version.Edges)
 	if err != nil {
 		return "", unrepresentableAutomationCanvas()

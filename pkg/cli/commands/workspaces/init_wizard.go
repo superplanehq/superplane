@@ -9,12 +9,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/pkg/browser"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cli/display"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -135,12 +135,13 @@ type initPreviewMsg struct {
 }
 
 type initSetupMsg struct {
-	ctx        core.CommandContext
-	session    *SetupSession
-	repository string
-	host       string
-	sources    *openapi_client.FactoriesWorkspaceModelSources
-	err        error
+	ctx             core.CommandContext
+	session         *SetupSession
+	repository      string
+	host            string
+	requestedSource string
+	sources         *openapi_client.FactoriesWorkspaceModelSources
+	err             error
 }
 
 type initBrowserMsg struct {
@@ -213,7 +214,10 @@ func (m *workspaceInitWizard) startSetup(organization string, grantAccess bool) 
 	m.generation++
 	m.searchTicket++
 	m.refreshing, m.loadingMore = false, false
-	result := initSetupMsg{ctx: m.ctx, session: m.session, repository: m.request.GetRepository(), host: m.request.GetRepositoryHost()}
+	result := initSetupMsg{
+		ctx: m.ctx, session: m.session, repository: m.request.GetRepository(), host: m.request.GetRepositoryHost(),
+		requestedSource: m.requestedSource,
+	}
 	m.setup.Go(func() {
 		result.err = result.prepare(organization, grantAccess, m.send)
 		m.send(result)
@@ -230,7 +234,7 @@ func (r *initSetupMsg) prepare(organization string, grantAccess bool, send func(
 	}
 	step := grantRepositoryAccess
 	if !grantAccess && (session == nil || session.OrganizationID != "") {
-		check, err := checkWorkspaceSetup(r.ctx, r.repository, r.host)
+		check, err := checkWorkspaceSetup(r.ctx, r.repository, r.host, r.requestedSource)
 		if err != nil {
 			return err
 		}
@@ -266,7 +270,7 @@ func (r *initSetupMsg) prepare(organization string, grantAccess bool, send func(
 		return nil
 	}
 	r.repository = result.Repository
-	check, err := checkWorkspaceSetup(r.ctx, r.repository, r.host)
+	check, err := checkWorkspaceSetup(r.ctx, r.repository, r.host, r.requestedSource)
 	if err != nil {
 		return err
 	}
@@ -492,8 +496,7 @@ func setWorkspaceInitChoices(picker *workspaceInitPicker, choices []workspaceIni
 
 func (m *workspaceInitWizard) showModelSources(sources *openapi_client.FactoriesWorkspaceModelSources) tea.Cmd {
 	ready := sources.GetReady()
-	source, err := readyModelSource(sources, m.requestedSource)
-	if len(ready) > 1 && m.requestedSource == "" && (sources.GetShowConnectAgent() || err != nil) {
+	if len(ready) > 1 && m.requestedSource == "" {
 		choices := make([]workspaceInitChoice, 0, len(ready))
 		for _, source := range ready {
 			choices = append(choices, workspaceInitChoice{value: source.GetId(), title: source.GetDisplayName()})
@@ -504,6 +507,7 @@ func (m *workspaceInitWizard) showModelSources(sources *openapi_client.Factories
 		m.step = chooseModelSource
 		return nil
 	}
+	source, err := readyModelSource(sources, m.requestedSource)
 	if err != nil {
 		return m.fail(err)
 	}
@@ -775,12 +779,7 @@ func localWorkspaceRepositories(ctx context.Context, host string) []string {
 }
 
 func terminalText(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Cf) {
-			return ' '
-		}
-		return r
-	}, text)
+	return display.TerminalText(text)
 }
 
 func (m *workspaceInitWizard) View() tea.View {

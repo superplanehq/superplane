@@ -17,6 +17,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
@@ -209,7 +210,7 @@ func TestBrowserLoginCopiesCodeAndOpensBrowserOnO(t *testing.T) {
 	cmd.SetErr(terminal)
 	cmd.SetOut(terminal)
 	done := make(chan error, 1)
-	go func() { done <- loginWithBrowser(cmd, client, false) }()
+	go func() { done <- loginWithBrowser(cmd, client) }()
 	select {
 	case <-polling:
 	case err := <-done:
@@ -265,60 +266,118 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
+	cmd.SetIn(strings.NewReader(""))
+	cmd.Flags().String("config", "", "")
+	require.NoError(t, cmd.Flags().Set("config", "stage 'account'.yaml"))
+	t.Setenv(envHost, "production.example.test")
+	t.Setenv(EnvURL, server.URL)
+	t.Setenv(EnvToken, "environment-test-token")
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 
-	require.NoError(t, loginWithBrowser(cmd, client, true))
+	require.NoError(t, loginWithBrowser(cmd, client))
 	require.False(t, cancelled.Load())
+	require.Contains(t, output.String(), "Open the link above to approve sign-in.")
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
-	require.Contains(t, output.String(), "superplane organizations list")
+	unsetInstructions := strings.Index(output.String(), "Unset "+EnvURL+" and "+EnvToken)
+	require.NotEqual(t, -1, unsetInstructions)
+	for _, command := range []string{"list", "init"} {
+		nextCommand := "superplane workspace " + command + " --hostname '" + server.URL + `' --config 'stage '"'"'account'"'"'.yaml'`
+		require.Greater(t, strings.Index(output.String(), nextCommand), unsetInstructions)
+	}
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
 	require.Empty(t, contexts[0].OrganizationID)
 	require.Equal(t, "user@example.com", contexts[0].Email)
+}
 
-	// Commands that need an organization explain how to choose one.
-	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
-	require.Empty(t, deviceOrganizationID())
+func TestLoginRequiresUnambiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		_, err := UpsertContext(ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"})
+		require.NoError(t, err)
+	}
+	RootCmd.SetIn(strings.NewReader(""))
+	t.Cleanup(func() { RootCmd.SetIn(nil) })
+
+	_, err := executeOrganizationCLI(t, "auth", "login", "--with-token", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	t.Setenv(envHost, host)
+	_, err = executeOrganizationCLI(t, "auth", "login", "--with-token")
+	require.ErrorContains(t, err, "pass a full installation URL")
+	for _, selector := range [][]string{{"--hostname", stage}, {"--hostname", host, "--url", stage}} {
+		_, err := executeOrganizationCLI(t, append([]string{"auth", "login", "--with-token"}, selector...)...)
+		require.ErrorContains(t, err, "provide one existing API token on standard input")
+	}
+}
+
+func TestLogoutRejectsAmbiguousInstallation(t *testing.T) {
+	setupOrganizationCLI(t)
+	const host = "example.test"
+	stage, prod := "https://"+host+"/stage", "https://"+host+"/prod"
+	for _, installation := range []string{stage, prod} {
+		saved := ConfigContext{URL: installation, OrganizationID: uuid.NewString(), APIToken: "test-token"}
+		_, err := UpsertContext(saved)
+		require.NoError(t, err)
+	}
+
+	_, err := executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.ErrorContains(t, err, "pass a full installation URL")
+	require.Len(t, GetContexts(), 2)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", stage)
+	require.NoError(t, err)
+	accounts := GetContexts()
+	require.Len(t, accounts, 1)
+	require.Equal(t, prod, accounts[0].URL)
+	_, err = executeOrganizationCLI(t, "auth", "logout", "--hostname", host)
+	require.NoError(t, err)
+	require.Empty(t, GetContexts())
 }
 
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
-	setupViper(t)
-	t.Setenv(EnvURL, "")
-	t.Setenv(EnvToken, "")
+	setupOrganizationCLI(t)
+	customConfig := cfgFile + " with 'quotes'.yaml"
+	require.NoError(t, os.Rename(cfgFile, customConfig))
+	viper.SetConfigFile(customConfig)
 
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+	selected := ConfigContext{URL: server.URL + "/stage", CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+	bob := ConfigContext{URL: selected.URL, Email: "bob@example.com", CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
 	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
-	require.NoError(t, SaveContexts([]ConfigContext{selected}))
-	_, err := saveCurrent(selected)
+	require.NoError(t, writeCredentialFile(bob.CredentialID, cliauth.CredentialPrefix+strings.Repeat("y", 43)))
+	require.NoError(t, SaveContexts([]ConfigContext{bob, selected}))
+	production, err := UpsertContext(ConfigContext{URL: "https://production.example.test", APIToken: "test-token", OrganizationID: uuid.NewString()})
 	require.NoError(t, err)
 
 	logout, _, err := RootCmd.Find([]string{"auth", "logout"})
 	require.NoError(t, err)
-	var output, warnings bytes.Buffer
-	logout.SetContext(t.Context())
-	logout.SetOut(&output)
+	var warnings bytes.Buffer
 	logout.SetErr(&warnings)
-	t.Cleanup(func() {
-		logout.SetContext(context.Background())
-		logout.SetOut(nil)
-		logout.SetErr(nil)
-	})
-	require.ErrorContains(t, logout.RunE(logout, nil), "--local")
-	require.Len(t, GetContexts(), 1)
+	t.Cleanup(func() { logout.SetErr(nil) })
+	args := []string{"auth", "logout", "--hostname", strings.TrimPrefix(server.URL, "http://"), "--config", customConfig}
+	_, err = executeOrganizationCLI(t, args...)
+	require.ErrorContains(t, err, "superplane auth logout --local --hostname '"+selected.URL+"' --credential-id '"+selected.CredentialID+"' --config '"+cfgFile+` with '"'"'quotes'"'"'.yaml'`)
+	require.Len(t, GetContexts(), 3)
 	_, err = selected.loadCredential()
 	require.NoError(t, err)
 
-	require.NoError(t, logout.Flags().Set("local", "true"))
-	t.Cleanup(func() { _ = logout.Flags().Set("local", "false") })
-	require.NoError(t, logout.RunE(logout, nil))
+	_, err = executeOrganizationCLI(t, "auth", "switch", "--hostname", selected.URL, "--user", "bob", "--config", customConfig)
+	require.NoError(t, err)
+	retry := []string{"auth", "logout", "--local", "--hostname", selected.URL, "--credential-id", selected.CredentialID, "--config", customConfig}
+	_, err = executeOrganizationCLI(t, retry...)
+	require.NoError(t, err)
 	require.Contains(t, warnings.String(), "may still be active")
-	require.Empty(t, GetContexts())
 	_, err = selected.loadCredential()
 	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = executeOrganizationCLI(t, retry...)
+	require.ErrorContains(t, err, "no saved sign-in matches")
+	require.Equal(t, []ConfigContext{bob, production}, GetContexts())
+	_, err = bob.loadCredential()
+	require.NoError(t, err)
 }
 
 func cliSessionServer(t *testing.T, accountID, memberID, orgID string, headers chan<- string) *httptest.Server {
@@ -368,7 +427,8 @@ func TestWhoamiShowsAccountWithoutOrganization(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, accountID, identity["id"])
@@ -391,13 +451,33 @@ func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
 	require.NoError(t, err)
-	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	selected, _ := GetCurrentContext()
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer, Config: NewCurrentContext(selected)}))
 	var identity map[string]string
 	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
 	require.Equal(t, memberID, identity["id"])
 	require.Equal(t, "Example Team", identity["organizationName"])
 	require.Equal(t, "example", identity["organizationSlug"])
 	require.Equal(t, orgID, <-headers)
+}
+
+func TestWhoamiFallsBackOnlyForSavedOrganization(t *testing.T) {
+	setupOrganizationCLI(t)
+	accountID, formerOrgID := uuid.NewString(), uuid.NewString()
+	server := cliSessionServer(t, accountID, uuid.NewString(), uuid.NewString(), nil)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: formerOrgID})
+
+	output, err := executeOrganizationCLI(t, "whoami", "--org", formerOrgID, "-o", "json")
+	require.ErrorContains(t, err, "not a member")
+	require.Empty(t, output)
+
+	output, err = executeOrganizationCLI(t, "whoami", "-o", "json")
+	require.NoError(t, err)
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal([]byte(output), &identity))
+	require.Equal(t, accountID, identity["id"])
+	require.NotContains(t, identity, "organizationId")
 }
 
 func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) {
@@ -424,8 +504,8 @@ func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) 
 	require.Equal(t, "Example Team", selected.Organization)
 	require.Equal(t, before.CredentialID, selected.CredentialID)
 	require.Nil(t, selected.App)
-	require.NoError(t, requireOrganizationTarget())
-	require.Equal(t, orgID, deviceOrganizationID())
+	current, _ := GetCurrentContext()
+	require.Equal(t, orgID, current.OrganizationID)
 	require.Len(t, GetContexts(), 1)
 }
 

@@ -10,6 +10,26 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
+func TestContextRejectsIgnoredHostnameSelector(t *testing.T) {
+	setupOrganizationCLI(t)
+	prod := ConfigContext{URL: "https://prod.example.test", Organization: "Team", OrganizationID: "prod-org", APIToken: "test-token"}
+	stage := ConfigContext{URL: "https://stage.example.test", Organization: "Other Team", OrganizationID: "stage-org", APIToken: "test-token"}
+	for _, account := range []ConfigContext{prod, stage} {
+		_, err := UpsertContext(account)
+		require.NoError(t, err)
+	}
+
+	_, err := executeOrganizationCLI(t, "context", "Team", "--hostname", stage.URL)
+	require.ErrorContains(t, err, "--url")
+	current, _ := GetCurrentContext()
+	require.Equal(t, stage.URL, current.URL)
+
+	_, err = executeOrganizationCLI(t, "context", "Team")
+	require.NoError(t, err)
+	current, _ = GetCurrentContext()
+	require.Equal(t, prod.URL, current.URL)
+}
+
 func TestContextSelectsExactInteractiveCredential(t *testing.T) {
 	setupViper(t)
 

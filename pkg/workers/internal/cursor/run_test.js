@@ -194,7 +194,8 @@ function agent(options, resumed) {
             for (const text of ["Using ", credential.slice(0, 8), credential.slice(8)]) {
               yield { type: "assistant", message: {content: [{type: "text", text}]} };
             }
-            throw new Error(credential);
+            yield {type: "status", status: "ERROR"};
+            return;
           }
           if (scenario === "provider-error") throw new Error(credential);
           if (scenario !== "no-usage") yield { type: "usage", usage: { inputTokens: 3, outputTokens: 7, reasoningTokens: 2 } };
@@ -218,6 +219,7 @@ function agent(options, resumed) {
           stop();
         },
         async wait() {
+          if (scenario === "stream-failed") return {status: "error", error: {message: "Stream failed for " + credential + "\\n    at omit-this-stack"}};
           if (scenario === "plan-handle") return {status: "error", error: {message: "Provider lost the stream"}};
           if (scenario === "no-usage") return { status: "finished", model: expected };
           if (scenario === "zero-usage") return { status: "finished", model: expected,
@@ -424,6 +426,9 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   assert.equal(failed.result.usage_partial, true);
   reset();
   const interrupted = await prompt("first", "stream-failed");
+  assert.equal(interrupted.result.error, "Stream failed for [REDACTED]");
+  assert.equal(interrupted.result.terminal_failure, true);
+  assert.match(interrupted.stderr, /Stream failed for \[REDACTED\]/);
   assert.equal(interrupted.stdout, "Checking the repository.\nReading files\nUsing [REDACTED]\n");
   assert.deepEqual(interrupted.result.usage, {input_tokens: 8});
   assert.equal(interrupted.result.usage_partial, true);
@@ -491,47 +496,4 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     const records = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.ok(records.some((event) => event.id === "unknown" && event.status === tools.unknown.status && event.provider_status === "future_status"));
   }
-});
-
-test("review isolates the selected Grok Build variant and accounts for each turn", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sp-cursor-review-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, file), path.join(dir, file));
-  for (const file of ["activity_stream.js", "runner_credentials.js"]) {
-    fs.copyFileSync(path.join(__dirname, "../../../components/runner", file), path.join(dir, file));
-  }
-  const script = `
-    const assert = require("node:assert/strict");
-    const { review } = require("../run");
-    const model = { id: "model", params: [{id:"effort", value:"high"}], maxMode: false };
-    const sdk = {
-      Cursor: { configure() {}, models: {list: async () => [{id:model.id, variants:[model]}]} },
-      JsonlLocalAgentStore: class {},
-      createAgentPlatform: async () => ({ createAgent: async options => {
-        assert.deepEqual(options.model, model);
-        assert.deepEqual(options.tools, []);
-        assert.deepEqual(options.mcpServers, {});
-        assert.equal(options.mode, "plan");
-        return {
-          model, [Symbol.asyncDispose]: async () => {},
-          send: async () => ({
-            async *stream() {},
-            wait: async () => ({status:"finished", result:"{}", model, usage:{inputTokens:10, cacheReadTokens:3, outputTokens:5}}),
-          }),
-        };
-      }}),
-    };
-    review(() => sdk, "evidence", {model:"model",cursor_variant:"effort=high"})
-      .then(result => assert.equal(result.text,"{}"));
-  `;
-  for (const stage of ["candidates", "verdicts"]) {
-    const cwd = path.join(dir, stage);
-    fs.mkdirSync(cwd);
-    const child = spawn(process.execPath, ["-e", script], {
-      cwd, stdio: "inherit", env: {SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY: JSON.stringify({url:"http://localhost",credential:"fixture"})},
-    });
-    assert.equal((await once(child, "close"))[0], 0);
-  }
-  const state = JSON.parse(fs.readFileSync(path.join(dir, "cursor_usage.json")));
-  assert.deepEqual(state.usage, {input_tokens:14, cache_read_input_tokens:6, output_tokens:10});
 });

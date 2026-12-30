@@ -31,7 +31,7 @@ import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
 import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { CardTaskLabels } from "./CardTaskLabels";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_FACTORY_TASK_LABELS } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 
 const EMPTY_ADDRESSING_FEEDBACK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ADDRESSING_FEEDBACK_LABELS: ReadonlyMap<string, string> = new Map();
@@ -256,7 +256,7 @@ function useCardFeatures(organizationId: string, interactive: boolean, order: Wo
   const { has } = useExperimentalFeature(organizationId || null);
   return {
     showPullRequestMerge: has(FEATURE_FACTORY_PULL_REQUEST_MERGE),
-    labels: interactive && organizationId && has(FEATURE_FACTORY_TASK_LABELS) ? order.labels : undefined,
+    labels: interactive && organizationId ? order.labels : undefined,
   };
 }
 

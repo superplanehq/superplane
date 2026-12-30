@@ -108,8 +108,11 @@ func (a *Account) suspend(tx *gorm.DB, now time.Time, until *time.Time) error {
 	if until == nil {
 		blocked = &now
 	}
-	// Session tokens only store whole seconds. Reject tokens from the second of suspension too.
+	// Keep the next-second cutoff for credentials that use whole seconds.
 	cutoff := now.Truncate(time.Second).Add(time.Second)
+	if a.PasswordChangedAt != nil && !cutoff.After(*a.PasswordChangedAt) {
+		cutoff = a.PasswordChangedAt.Add(time.Microsecond)
+	}
 	if err := tx.Model(a).Updates(map[string]any{"blocked_at": blocked, "suspended_until": until, "password_changed_at": cutoff}).Error; err != nil {
 		return err
 	}
@@ -250,11 +253,10 @@ func LockAccountByEmail(tx *gorm.DB, email string) (*Account, error) {
 	return &account, nil
 }
 
-func FindAccountByEmail(email string) (*Account, error) {
+func FindAccountByEmail(db *gorm.DB, email string) (*Account, error) {
 	var account Account
 
-	err := database.Conn().
-		Where("email = ?", utils.NormalizeEmail(email)).
+	err := db.Where("email = ?", utils.NormalizeEmail(email)).
 		First(&account).
 		Error
 

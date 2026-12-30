@@ -19,6 +19,8 @@ func TestToolsListSerializesAnnotations(t *testing.T) {
 		openWorld   bool
 	}{
 		"list_workspaces":      {"List workspaces", true, false, false},
+		"list_task_labels":     {"List task labels", true, false, false},
+		"update_task_labels":   {"Update task labels", false, true, false},
 		"list_tasks":           {"List tasks", true, false, false},
 		"get_task":             {"Get task", true, false, false},
 		"get_task_report":      {"Get task report", true, false, false},
@@ -41,6 +43,9 @@ func TestToolsListSerializesAnnotations(t *testing.T) {
 				Name        string         `json:"name"`
 				Title       string         `json:"title"`
 				Annotations map[string]any `json:"annotations"`
+				InputSchema struct {
+					Properties map[string]any `json:"properties"`
+				} `json:"inputSchema"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
@@ -50,6 +55,10 @@ func TestToolsListSerializesAnnotations(t *testing.T) {
 		want, ok := expected[tool.Name]
 		require.True(t, ok, "unexpected or duplicate tool %q", tool.Name)
 		delete(expected, tool.Name)
+		switch tool.Name {
+		case "list_tasks", "create_task", "hand_off_task":
+			require.Contains(t, tool.InputSchema.Properties, "labels", tool.Name)
+		}
 		assert.Equal(t, want.title, tool.Title, tool.Name)
 		// Map values distinguish explicit booleans from missing, null, or string values.
 		assert.Equal(t, map[string]any{
@@ -152,25 +161,4 @@ func TestInitializeIncludesServerIcons(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, strings.HasPrefix(src, "data:image/png;base64,"))
 	assert.Greater(t, len(src), 64)
-}
-
-func TestTaskLabelsToolDiscovery(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		index := map[string]Tool{}
-		for _, tool := range Tools(enabled) {
-			index[tool.Name] = tool
-		}
-		for _, name := range []string{"list_task_labels", "update_task_labels"} {
-			tool, exists := index[name]
-			require.Equal(t, enabled, exists, name)
-			if exists {
-				require.Equal(t, name == "list_task_labels", tool.Annotations.ReadOnlyHint)
-				require.Equal(t, name == "update_task_labels", tool.Annotations.DestructiveHint)
-			}
-		}
-		for _, name := range []string{"list_tasks", "create_task", "hand_off_task"} {
-			_, exposed := index[name].InputSchema["properties"].(map[string]any)["labels"]
-			require.Equal(t, enabled, exposed, name)
-		}
-	}
 }

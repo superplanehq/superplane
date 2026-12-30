@@ -137,7 +137,7 @@ func (s *cliSetupSteps) signInWithoutMemberships(cliURL string) {
 	build := exec.CommandContext(s.t.Context(), "go", "build", "-buildvcs=false", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
 	out, err := build.CombinedOutput()
 	require.NoError(s.t, err, string(out))
-	s.start("auth", "login", "--url", cliURL, "--no-browser")
+	s.start("auth", "login", "--url", cliURL)
 	s.session.Visit(s.wait("/cli/authorize/[a-f0-9-]{36}"))
 	// The URL and code can arrive in a single terminal write.
 	require.NoError(s.t, s.session.Page().Locator("#cli-terminal-code").Fill(s.wait("[A-Z0-9]{4}-[A-Z0-9]{4}")))

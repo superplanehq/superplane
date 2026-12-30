@@ -2,13 +2,13 @@ import { useLayoutEffect, useRef } from "react";
 import { useSearchParams } from "react-router";
 import type { WorkOrderFilterOption } from "../../lib/workOrderFilterOptions";
 
-export const defaultLiveView = { id: "spend", label: "Spend", tooltip: "See where the workspace spent money" } as const;
-
 export const liveViews = [
   { id: "velocity", label: "Velocity", tooltip: "See what the workspace produced" },
   { id: "health", label: "Health", tooltip: "Find delays and failed runs" },
-  defaultLiveView,
+  { id: "spend", label: "Spend", tooltip: "See where the workspace spent money" },
 ] as const;
+
+export const defaultLiveView = liveViews[0];
 
 type Dimension = "label" | "automation" | "owner";
 export type Filter = { key: Dimension; title: string; options: WorkOrderFilterOption[]; selected: string[] };

@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
@@ -70,6 +71,30 @@ func (b CanvasAutomationBackend) Apply(
 	return b.apply(ctx, tx, placement, actor, id, previous, source, nil)
 }
 
+// Workspace sync and the YAML editor can both enable a publisher.
+// A source installed by workspace sync has a different ID from its canvas.
+func checkReviewPublisher(tx *gorm.DB, source *automationspec.Document, organizationID, factoryID uuid.UUID, live *models.CanvasVersion) error {
+	if !source.PublishReviewCheck {
+		return nil
+	}
+	factory, err := models.LockAutomationFactory(tx, organizationID, factoryID)
+	if err != nil {
+		return err
+	}
+	var current uuid.UUID
+	if live != nil {
+		current = live.WorkflowID
+	}
+	exists, err := factory.HasOtherVerifyCheck(tx, current, prFeedbackCheckComponent, pulls.CodeReviewCheckName)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return source.Diagnostic("publish_review_check", "Another automation already publishes the code review check in this workspace.")
+	}
+	return nil
+}
+
 func (b CanvasAutomationBackend) apply(
 	ctx context.Context, tx *gorm.DB, placement automations.Placement, actor, id uuid.UUID,
 	previous automations.Artifact, source *automationspec.Document, resolvedInputs map[string]string,
@@ -84,6 +109,9 @@ func (b CanvasAutomationBackend) apply(
 		}
 	}
 
+	if err := checkReviewPublisher(tx, source, placement.OrganizationID, placement.FactoryID, live); err != nil {
+		return automations.Artifact{}, nil, err
+	}
 	nodes, edges, err := b.compile(tx, placement, source, live, actor, resolvedInputs)
 	if err != nil {
 		return automations.Artifact{}, nil, err
@@ -209,9 +237,9 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
-	if live != nil && source.MaxSimultaneousRuns == 0 {
-		settings.keepExistingRunLimits, err = customRunLimitWasOmitted(tx, factory, live.WorkflowID)
-		if err != nil {
+	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
+	if live != nil && (source.MaxSimultaneousRuns == 0 || legacy) {
+		if err := loadPreviousAutomationSettings(tx, factory, live.WorkflowID, settings); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -223,9 +251,8 @@ func (b CanvasAutomationBackend) compile(
 			return nil, nil, source.Diagnostic("triggers", grpcerrors.StatusMessage(err))
 		}
 	}
-	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
 	_, boardManual := settings.boardManualTrigger()
-	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
+	if !settings.PublishReviewCheck && legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
@@ -275,9 +302,10 @@ func (b CanvasAutomationBackend) compile(
 	return nodes, edges, nil
 }
 
-// Manifests written before the field existed inherit their installed limits.
-// Removing an explicit limit from authored YAML restores the runner default.
-func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID) (bool, error) {
+// Check the previous source before discarding canvas settings. Only a
+// previously declared limit or reviewer input can be removed by omission.
+func loadPreviousAutomationSettings(tx *gorm.DB, factory *models.Factory, canvasID uuid.UUID, settings *customAutomationSettings) error {
+	settings.keepExistingRunLimits = settings.MaxSimultaneousRuns == 0
 	var stored *models.AutomationSource
 	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.configurationMetadata != nil {
 		stored = reads.configurationMetadata[canvasID].source
@@ -285,19 +313,29 @@ func customRunLimitWasOmitted(tx *gorm.DB, factory *models.Factory, canvasID uui
 		var err error
 		stored, err = models.FindAutomationSourceByArtifact(tx, factory.OrganizationID, canvasID.String())
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, err
+			return err
 		}
 	}
 	if stored == nil || stored.FactoryID != factory.ID {
-		return true, nil
+		return nil
 	}
 	var previous struct {
 		MaxSimultaneousRuns int `yaml:"max_simultaneous_runs"`
+		Agent               struct {
+			EnableReviewer bool `yaml:"enable_reviewer"`
+		} `yaml:"agent"`
+		Inputs map[string]yamlv3.Node `yaml:"inputs"`
 	}
 	if err := yamlv3.Unmarshal([]byte(stored.Source), &previous); err != nil {
-		return false, err
+		return err
 	}
-	return previous.MaxSimultaneousRuns == 0, nil
+	settings.keepExistingRunLimits = settings.keepExistingRunLimits && previous.MaxSimultaneousRuns == 0
+	if previous.Agent.EnableReviewer {
+		for name := range previous.Inputs {
+			settings.previousReviewInputs = append(settings.previousReviewInputs, name)
+		}
+	}
+	return nil
 }
 
 func validateAutomationCanvasPlacement(source *automationspec.Document, stage string) error {
@@ -446,7 +484,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 			translated.Command = &command
 		} else {
 			translated.Type = runner.AgentStepPrompt
-			prompt := automationspec.BindInputText(step.Prompt, inputs, automationInputLiteral)
+			prompt := automationPrompt(source, step.Prompt, inputs)
 			translated.Prompt = &prompt
 		}
 		steps = append(steps, translated)
@@ -477,8 +515,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
-		EnableReviewer:    source.Agent != nil && source.Agent.EnableReviewer,
-		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
+		PublishReviewCheck: source.PublishReviewCheck,
+		reviewInputs:       inputs,
+		EnableReviewer:     source.Agent != nil && source.Agent.EnableReviewer,
+		SkipSetupCommands:  skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }
 
@@ -516,6 +556,23 @@ func storedAutomationInputs(owner models.FactoryConfigurationAutomation) map[str
 		inputs[name] = value
 	}
 	return inputs
+}
+
+func automationPrompt(source *automationspec.Document, prompt string, inputs map[string]string) string {
+	if !source.PublishReviewCheck || source.Agent == nil || !source.Agent.EnableReviewer {
+		return automationspec.BindInputText(prompt, inputs, automationInputLiteral)
+	}
+	// Bind declared inputs once. Code examples in review rules can contain
+	// literal braces that look like canvas expressions.
+	parts := source.PromptParts(prompt)
+	for i, part := range parts {
+		parts[i] = automationspec.BindInputText(part, inputs, func(s string) string { return s })
+	}
+	text := strings.Join(parts, "")
+	if !strings.Contains(text, "{{") {
+		return text
+	}
+	return automationInputLiteral(text)
 }
 
 func automationInputLiteral(value string) string {

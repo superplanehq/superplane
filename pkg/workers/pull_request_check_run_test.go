@@ -195,6 +195,19 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	for _, scenario := range []struct {
 		name, summary, conclusion string
 	}{
+		{"clean review", "No verified defects", "success"},
+		{"review permission outage", "No verified defects", "success"},
+		{"review findings", "🟠", "neutral"},
+		{"review repeat", "No new findings", "success"},
+		{"review low", "P3: 1", "neutral"},
+		{"review invalid low", "incomplete", "failure"},
+		{"review missing", "incomplete", "failure"},
+		{"review missing low", "incomplete", "failure"},
+		{"review base changed", "base changed", "neutral"},
+		{"review unplaced", "inline", "neutral"},
+		{"review superseded", "head changed", "neutral"},
+		{"review cancelled", "cancelled", "neutral"},
+		{"review failed", "incomplete", "failure"},
 		{"push", "pushed changes", "success"},
 		{"no changes", "No code changes were needed", "success"},
 		{"GitHub lookup outage", "No code changes were needed", "success"},
@@ -207,19 +220,32 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newPullRequestCheckFixture(t, "github.setPullRequestCheckRun")
-			f.checkContext = strings.ToLower(pulls.FeedbackCheckName)
+			context := pulls.FeedbackCheckName
+			if strings.Contains(scenario.name, "review") {
+				context = pulls.CodeReviewCheckName
+			}
+			f.checkContext = strings.ToLower(context)
 			f.http.checkPermission = "write"
 			if scenario.name == "missing permission" {
 				f.http.checkPermission = "read"
 			}
 			f.integration.IntegrationContext = mocks.IntegrationContextForLegacySetupFlow(privateKey)
 			f.ctx.Integration = f.integration
-			const runURL = "https://superplane.example/run"
+			const automationURL = "https://superplane.example/org/workspaces/team/automations/app"
+			const runID = "938ff8bc-a094-4e76-a349-69d710ea526c"
+			const runURL = automationURL + "?run=" + runID
 			f.ctx.Configuration = map[string]any{
-				"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+				"repository": "hello", "pullNumber": 42, "context": context,
 				"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
 			}
+			if scenario.name == "review permission outage" {
+				f.http.checkPermission = "unavailable"
+				f.ctx.Configuration.(map[string]any)["assessedSha"] = "abc"
+			}
 			require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+			if scenario.name == "review permission outage" {
+				f.http.checkPermission = "write"
+			}
 			var start models.CanvasEvent
 			require.NoError(t, f.db.First(&start, "execution_id = ? AND channel = ?", f.ctx.ID, "default").Error)
 			if scenario.name == "missing permission" {
@@ -232,7 +258,7 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 				require.Error(t, f.processDue())
 				f.attempt(f.root)
 				f.ctx.Configuration = map[string]any{
-					"repository": "hello", "pullNumber": 42, "context": pulls.FeedbackCheckName,
+					"repository": "hello", "pullNumber": 42, "context": context,
 					"state": "pending", "reason": "Addressing comments", "followStep": "ensure", "resultUrl": runURL,
 				}
 				require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
@@ -246,12 +272,36 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			step := support.CreateCanvasNodeExecution(t, f.canvas.ID, "ensure", f.root.ID, start.ID)
 			stepCtx := f.executionContext(step, &f.nodes[1])
 			switch scenario.name {
+			case "clean review", "review repeat", "review permission outage", "review low", "review invalid low", "review findings", "review missing", "review missing low", "review superseded", "review base changed", "review unplaced":
+				outcome := map[string]any{"head": "abc", "target": "main-tip", "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unplaced": 0}
+				switch scenario.name {
+				case "review low":
+					outcome["p3"] = 1
+				case "review invalid low":
+					outcome["p3"] = -1
+				case "review findings", "review repeat":
+					outcome["p1"] = 1
+					outcome["newFindings"] = scenario.name == "review findings"
+				case "review base changed":
+					outcome["target"] = "old-tip"
+				case "review unplaced":
+					outcome["unplaced"] = 1
+				case "review missing low":
+					delete(outcome, "p3")
+				case "review missing":
+					delete(outcome, "p0")
+				case "review superseded":
+					f.http.head = "def"
+				}
+				require.NoError(t, stepCtx.ExecutionState.Emit("passed", "runnerClaudeCode.finished", []any{map[string]any{
+					"result": map[string]any{"codeReview": outcome},
+				}}))
 			case "removed while running":
 				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
 				require.NoError(t, err)
-			case "cancelled":
+			case "cancelled", "review cancelled":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
-			case "checkout failed", "time limit":
+			case "checkout failed", "time limit", "review failed":
 				message := "checkout failed"
 				if scenario.name == "time limit" {
 					message = "execution timed out"
@@ -290,9 +340,44 @@ func TestFeedbackCheckTracksPersistedRunnerOutcome(t *testing.T) {
 			require.Equal(t, "completed", finished.GetStatus())
 			require.Equal(t, "abc", finished.GetHeadSHA())
 			require.Equal(t, scenario.conclusion, finished.GetConclusion())
-			require.Equal(t, runURL, finished.GetDetailsURL())
+			summary := finished.GetOutput().GetSummary()
+			if context == pulls.CodeReviewCheckName {
+				const details = automationURL + "/runs/" + runID
+				require.Equal(t, details, finished.GetDetailsURL())
+				require.Contains(t, summary, "view.svg)]("+details+"?view=task)")
+				require.Contains(t, summary, "retrigger.svg)]("+details+"?retrigger=review)")
+				require.Equal(t, 1, strings.Count(summary, "![Retrigger]"))
+			} else {
+				require.Equal(t, runURL, finished.GetDetailsURL())
+				require.NotContains(t, summary, "retrigger")
+			}
 			require.Contains(t, finished.GetOutput().GetSummary(), scenario.summary)
 			require.Nil(t, f.record().WakeAt)
+			if scenario.name == "clean review" || scenario.name == "review missing" {
+				configuration := f.ctx.Configuration
+				reviewHead := func(sha string) {
+					f.http.head = sha
+					f.attempt(support.EmitCanvasEventForNode(t, f.canvas.ID, "trigger", "default", nil))
+					f.ctx.Configuration = configuration
+					require.NoError(t, (&pulls.SetPullRequestCheckRun{}).Execute(f.ctx))
+					require.NoError(t, f.processDue())
+				}
+				reviewHead("abc")
+				require.Len(t, f.http.checkRuns, 2)
+				retry := f.http.checkRuns[1]
+				require.NotEqual(t, finished.GetExternalID(), retry.GetExternalID())
+				require.Equal(t, scenario.conclusion, f.http.checkRuns[0].GetConclusion())
+				require.Equal(t, "in_progress", retry.GetStatus())
+				require.Empty(t, retry.GetConclusion())
+				reviewHead("def")
+				require.NoError(t, f.processDue()) // After the previous spinner retires.
+				require.Len(t, f.http.checkRuns, 3)
+				require.Equal(t, "neutral", f.http.checkRuns[1].GetConclusion())
+				reviewHead("abc")
+				require.NoError(t, f.processDue())
+				require.Len(t, f.http.checkRuns, 4, "a reset starts a fresh check on the original commit")
+				require.Equal(t, "in_progress", f.http.checkRuns[3].GetStatus())
+			}
 			if scenario.name == "push" || scenario.name == "checkout failed" {
 				_, err := models.DeleteCanvasNodeWithResult(f.db, f.nodes[2])
 				require.NoError(t, err)
@@ -371,7 +456,7 @@ func TestPullRequestCheckRunEndsWithoutFinalResult(t *testing.T) {
 			require.NoError(t, f.applyCheckRun("pending", "abc"))
 			require.NoError(t, f.processDue())
 			switch scenario {
-			case "cancelled":
+			case "cancelled", "review cancelled":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateCancelling).Error)
 			case "finished":
 				require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.ctx.RunID).Update("state", models.CanvasRunStateFinished).Error)

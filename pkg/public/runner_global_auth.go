@@ -27,9 +27,6 @@ func (s *Server) authenticateRunner(w http.ResponseWriter, r *http.Request, requ
 }
 
 func authorizeRunnerTool(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope, required runneraction.RunnerToolScope) bool {
-	if required == runneraction.ScopeTaskLabelsWrite && !runnerTaskLabelsEnabled(w, r, scope) {
-		return false
-	}
 	if required != "" && !scope.HasScope(required) {
 		http.Error(w, "This run cannot use this tool", http.StatusForbidden)
 		return false

@@ -598,7 +598,9 @@ func TestMCPMembershipRevocation(t *testing.T) {
 				return factory
 			}
 			factory := makeWorkspace(orgID)
-			cookie, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour, nil)
+			account, err := models.FindActiveAccount(db, *member.AccountID)
+			require.NoError(t, err)
+			cookie, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
 			require.NoError(t, err)
 			otherOrg, err := models.CreateOrganization(support.RandomName("org"), "Other")
 			require.NoError(t, err)
@@ -757,7 +759,9 @@ func TestMCPAuthorizeRequiresNewConsentForReplacementMembership(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
 	factory, err := models.CreateFactory(db, orgID, "Consent workspace", "", "CNS")
 	require.NoError(t, err)
-	session, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour)
+	account, err := models.FindActiveAccount(db, *member.AccountID)
+	require.NoError(t, err)
+	session, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	review := submitMCPAuthorization(server, session, http.MethodGet, mcpAuthorizationQuery())
 	require.Equal(t, http.StatusOK, review.Code)
@@ -766,7 +770,7 @@ func TestMCPAuthorizeRequiresNewConsentForReplacementMembership(t *testing.T) {
 		"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
 	}
 
-	account, err := models.FindAccountByID(member.AccountID.String())
+	account, err = models.FindAccountByID(member.AccountID.String())
 	require.NoError(t, err)
 	newEmail := uuid.NewString() + "@example.com"
 	require.NoError(t, db.Create(&models.AccountProvider{
@@ -827,7 +831,7 @@ func restoreMCPMemberWithSSO(t *testing.T, r *support.ResourceRegistry, member *
 	pipeline := core.Pipeline{Auth: r.AuthService, Entitlements: licensingtest.OrganizationEntitlements{member.OrganizationID: {licensing.FeatureSSO}}}
 	result, err := pipeline.SignIn(t.Context(), conn, core.ExternalIdentity{Subject: subject, Email: member.GetEmail(), EmailVerified: true}, "/", nil)
 	require.NoError(t, err)
-	require.Equal(t, member.AccountID.String(), result.AccountID)
+	require.Equal(t, member.AccountID.String(), result.Account.ID.String())
 }
 
 func TestMCPMembershipRemovalRace(t *testing.T) {
@@ -846,7 +850,9 @@ func TestMCPMembershipRemovalRace(t *testing.T) {
 				require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
 				factory, err := models.CreateFactory(db, orgID, "Race workspace", "", "RAC")
 				require.NoError(t, err)
-				session, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour)
+				account, err := models.FindActiveAccount(db, *member.AccountID)
+				require.NoError(t, err)
+				session, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
 				require.NoError(t, err)
 				cookie := &http.Cookie{Name: "account_token", Value: session}
 				client, redirect := mcpserver.LocalClientID, mcpserver.CursorRedirectURIs[0]
@@ -1376,6 +1382,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.Contains(t, review.Body.String(), "Deny access</button>")
 	assert.Contains(t, review.Body.String(), "Create tasks")
 	assert.Contains(t, review.Body.String(), "Update task assignments")
+	assert.Contains(t, review.Body.String(), "Create workspace labels")
 	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	form.Set("workspaces_for", first.OrganizationID.String())
@@ -1392,6 +1399,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.Empty(t, review.Header().Get("Location"))
 	assert.Contains(t, review.Body.String(), "Read tasks")
 	assert.NotContains(t, review.Body.String(), "Create tasks")
+	assert.NotContains(t, review.Body.String(), "Create workspace labels")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
 
@@ -1672,7 +1680,9 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 			if tc.connectionID != uuid.Nil {
 				claims[authentication.SSOSessionClaim] = authentication.MergeSSOSession("", authentication.SSOSession{ConnectionID: tc.connectionID, AuthUnix: now.Unix()})
 			}
-			token, err := authentication.GenerateAccountToken(server.jwt, member.AccountID.String(), now, time.Hour, claims)
+			account, err := models.FindActiveAccount(db, *member.AccountID)
+			require.NoError(t, err)
+			token, err := authentication.GenerateAccountToken(server.jwt, account, now, time.Hour, claims)
 			require.NoError(t, err)
 			req := mcpRequest(http.MethodPost, "/oauth/authorize", form.Encode())
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

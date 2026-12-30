@@ -167,6 +167,9 @@ func applyPRFeedbackSettings(
 					configuration["ignoreBots"] = updated.IgnoreBots
 					configuration["allowedBots"] = allowedBotsNodeValue(updated.AllowedBots)
 					configuration["addressAllBots"] = updated.AddressAllBots
+					if nodes[i].ID == graph.ReviewTriggerNodeID && graph.ReplyTriggerNodeID != "" {
+						configuration["commentScope"] = prFeedbackCommentScopeTopLevel
+					}
 				}
 				nodes[i].Configuration = configuration
 				continue
@@ -194,6 +197,7 @@ func applyPRFeedbackSettings(
 				configuration["environmentFrom"] = runnerEnvironmentFrom
 				if !graph.isChecks() {
 					refreshDiscussionRunnerPrompt(configuration, prFeedbackBuildRequest{
+						PublishCheck:         updated.PublishCheck,
 						Mention:              updated.Mention,
 						AddressAllBots:       updated.AddressAllBots,
 						FixSuperPlaneReviews: updated.FixSuperPlaneReviews && nodes[i].ID == reviewFlow.RunnerNodeID,

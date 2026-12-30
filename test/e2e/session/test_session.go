@@ -184,7 +184,7 @@ func assignOpenTrial(organizationID uuid.UUID) error {
 func (s *TestSession) Login() {
 	secret := os.Getenv("JWT_SECRET")
 	signer := spjwt.NewSigner(secret)
-	token, err := authentication.GenerateAccountToken(signer, s.Account.ID.String(), time.Now(), 24*time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, s.Account, time.Now(), 24*time.Hour)
 	if err != nil {
 		s.t.Fatalf("jwt: %v", err)
 	}
@@ -202,7 +202,7 @@ func (s *TestSession) Login() {
 func (s *TestSession) setupUserAndOrganization() {
 	email := "e2e@superplane.local"
 	name := "E2E User"
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), email)
 	if err != nil {
 		account, err = models.CreateAccount(name, email)
 		if err != nil {

@@ -150,8 +150,8 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
-	// Keep the hosted default stable until the first apply commits.
-	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}), application.target.factory); err != nil {
+	// Keep the saved subscription available until the first apply commits.
+	if err := validateFirstApplyModelSource(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), application.target.factory); err != nil {
 		return nil, nil, err
 	}
 	manifest, err := application.validatedManifest(ctx, tx, deps)
@@ -182,6 +182,21 @@ func (application factoryConfigurationApplication) validatedManifest(ctx context
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
 	}
 	return manifest, nil
+}
+
+// Release the old check before enabling its replacement in the same sync.
+// Keep the manifest order for display and for all unrelated automations.
+func configurationPublishOrder(automations []factoryConfigurationAutomation) []factoryConfigurationAutomation {
+	i := slices.IndexFunc(automations, func(a factoryConfigurationAutomation) bool {
+		return a.document != nil && a.document.PublishReviewCheck
+	})
+	if i < 0 || i == len(automations)-1 {
+		return automations
+	}
+	ordered := slices.Clone(automations)
+	copy(ordered[i:], automations[i+1:])
+	ordered[len(ordered)-1] = automations[i]
+	return ordered
 }
 
 func (application factoryConfigurationApplication) applyManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
@@ -297,7 +312,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	var reviews []pendingReview
 	for _, stage := range manifest.Stages {
 		live := byKey[stage.Key]
-		for _, automation := range stage.Automations {
+		for _, automation := range configurationPublishOrder(stage.Automations) {
 			current := automation.current
 			if current != nil && automation.displayKey != nil && current.canvas.DisplayColumnKey != *automation.displayKey {
 				if err := current.canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {
@@ -316,8 +331,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding &&
-					!factoryConfigurationReviewSourceChanged(current, automation) && !factoryConfigurationFeedbackCheckAvailabilityChanged(current, automation) {
+				if current != nil && !factoryConfigurationBuiltInChanged(current, automation) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err

@@ -37,6 +37,7 @@ export function AgentRunsPage({
   factoryKey,
   orderNumber,
   usagePhaseId,
+  linkedPhaseId,
 }: {
   runs: AutomationStage[];
   phases: SplitRunPhase[];
@@ -46,6 +47,7 @@ export function AgentRunsPage({
   orderNumber?: string;
   /** Only this run reports into the card usage chart. */
   usagePhaseId?: string;
+  linkedPhaseId?: string;
 }) {
   const single = runs.length === 1 ? runs[0] : undefined;
   if (single) {
@@ -73,7 +75,7 @@ export function AgentRunsPage({
           organizationId={organizationId}
           factoryKey={factoryKey}
           orderNumber={orderNumber}
-          defaultOpen={index === runs.length - 1}
+          defaultOpen={linkedPhaseId ? run.id === linkedPhaseId : index === runs.length - 1}
           reportUsage={!usagePhaseId || run.id === usagePhaseId}
         />
       ))}

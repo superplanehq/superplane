@@ -11,7 +11,7 @@ import (
 
 const (
 	APIVersion                = "v1"
-	OrganizationSelectionHint = "Run superplane organizations list to see your organizations, then superplane context <organization>."
+	OrganizationSelectionHint = "Run superplane organizations list to see your organizations. Pass --org or run superplane organizations set <organization>."
 )
 
 // OrganizationDomainType returns the authorization domain type used for all
@@ -68,6 +68,9 @@ func FindIntegrationDefinition(ctx CommandContext, name string) (openapi_client.
 }
 
 func ResolveOrganizationID(ctx CommandContext) (string, error) {
+	if ctx.VerifiedOrganizationID != "" {
+		return ctx.VerifiedOrganizationID, nil
+	}
 	me, _, err := ctx.API.MeAPI.MeMe(ctx.Context).Execute()
 	if err != nil {
 		return "", err
@@ -97,4 +100,21 @@ func ResolveAppID(ctx CommandContext, appID string) (string, error) {
 // BindAutomationFlag registers --automation.
 func BindAutomationFlag(cmd *cobra.Command, dest *string, usage string) {
 	cmd.Flags().StringVar(dest, "automation", "", usage)
+}
+
+func BindWorkspaceFlag(cmd *cobra.Command, dest *string) {
+	cmd.Flags().StringVarP(dest, "workspace", "W", "", "workspace key, ID, [HOST/]ORG/WORKSPACE, or workspace URL")
+}
+
+const IgnoreWorkspaceDefaults = "ignore-workspace-defaults"
+
+// BindOrganizationWorkspaceFlag uses a workspace reference to select its organization.
+func BindOrganizationWorkspaceFlag(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = make(map[string]string)
+	}
+	cmd.Annotations[IgnoreWorkspaceDefaults] = "true"
+	var workspace string
+	BindWorkspaceFlag(cmd, &workspace)
+	cmd.Flags().Lookup("workspace").Usage = "[HOST/]ORG/WORKSPACE or workspace URL (selects the organization only)"
 }

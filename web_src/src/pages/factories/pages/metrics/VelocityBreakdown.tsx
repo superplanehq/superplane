@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { formatCompactDuration } from "@/lib/duration";
 import { cn } from "@/lib/utils";
 import { ScopePills } from "../../workOrders/header/ScopePills";
 import { factoryCardClassName } from "../factoryPageLayoutStyles";
 import { MetricsOwnerAvatar } from "./MetricsOwnerAvatar";
-import { formatCount, formatRate } from "./metricsReport";
+import { dateLabel, formatCount, formatRate } from "./metricsReport";
 import type { TaskGroup } from "./spendRanks";
-import { deliveryCount, type VelocityReport, type VelocityRow } from "./velocityReport";
+import { completionSummary, type TaskOutcomes, type VelocityReport } from "./velocityReport";
 
 const options = [
   { id: "Sources", label: "Sources", tooltip: "Group tasks by source" },
@@ -15,98 +14,119 @@ const options = [
 ] as const;
 
 const dimensions = { Sources: "Source", Labels: "Label", People: "Person" };
+const outcomes = [
+  { key: "completed", label: "Completed", color: "bg-emerald-500" },
+  { key: "open", label: "Open", color: "bg-indigo-400" },
+  { key: "rejected", label: "Rejected", color: "bg-red-400" },
+  { key: "failed", label: "Failed", color: "bg-red-600" },
+  { key: "archived", label: "Archived", color: "bg-slate-400" },
+] as const;
 
-function cycleTime(minutes: number | null) {
-  if (minutes === null) return "—";
-  return formatCompactDuration(minutes * 60_000) || "<1m";
-}
+type OutcomeColumn = (typeof outcomes)[number];
 
-function CompletionRate({ row }: { row: VelocityRow }) {
-  const closed = deliveryCount(row);
-  if (!closed) return "—";
+function OutcomeCells({ counts, columns }: { counts: TaskOutcomes; columns: OutcomeColumn[] }) {
   return (
-    <span className="flex items-center justify-end gap-2">
-      <span aria-hidden className="hidden h-1.5 w-20 overflow-hidden rounded-full lg:flex">
-        <span className="bg-emerald-500" style={{ flexGrow: row.completed }} />
-        <span className="bg-amber-500" style={{ flexGrow: row.rejected }} />
-        <span className="bg-rose-400" style={{ flexGrow: row.failedTasks }} />
-      </span>
-      <span className="lg:w-14">{formatRate(row.completed / closed)}</span>
-    </span>
+    <>
+      <td className="px-3 font-semibold">{formatCount(counts.total)}</td>
+      {columns.map(({ key }) => (
+        <td key={key} className={cn("px-3", !counts[key] && "text-muted-foreground/60")}>
+          {formatCount(counts[key])}
+        </td>
+      ))}
+      <td className="w-[18%] pr-5 pl-3 text-right">
+        <div className="flex items-center justify-end gap-2">
+          <div className="flex h-2 min-w-20 flex-1 overflow-hidden rounded-full" aria-hidden>
+            {columns.map(({ key, color, label }) => (
+              <div
+                key={key}
+                title={`${label} · ${formatCount(counts[key])}`}
+                className={color}
+                style={{ flexGrow: counts[key] }}
+              />
+            ))}
+          </div>
+          <span className="w-14 font-medium" title={completionSummary(counts)}>
+            {counts.completionRate === null ? "—" : formatRate(counts.completionRate)}
+          </span>
+        </div>
+      </td>
+    </>
   );
 }
 
-export function VelocityBreakdown({ report, labelsEnabled }: { report: VelocityReport; labelsEnabled: boolean }) {
-  const [selection, setSelection] = useState<TaskGroup>("Sources");
-  const available = options.filter((option) => option.id !== "Labels" || labelsEnabled);
-  const group = selection === "Labels" && !labelsEnabled ? "Sources" : selection;
+export function VelocityBreakdown({ report }: { report: VelocityReport }) {
+  const [group, setGroup] = useState<TaskGroup>("Sources");
   const { rows, overlap } = report.breakdown(group);
-  const showArchived = report.archived > 0;
+  const columns = outcomes.filter(({ key }) => key !== "failed" || report.outcomes.failed > 0);
   const dimension = dimensions[group];
   return (
-    <section className={cn(factoryCardClassName, "min-w-0 pb-2")}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-2">
-        <h2 className="text-sm font-semibold">Velocity breakdown</h2>
-        <ScopePills value={group} onChange={setSelection} options={available} testIdPrefix="metrics-velocity" />
+    <section className={cn(factoryCardClassName, "min-w-0 overflow-hidden")}>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
+        <div>
+          <h2 className="text-sm font-semibold">Tasks created in this period</h2>
+          {report.asOf && (
+            <p className="mt-1 text-xs text-muted-foreground">Status as of {dateLabel(report.asOf, true)}</p>
+          )}
+        </div>
+        <ScopePills value={group} onChange={setGroup} options={options} testIdPrefix="metrics-velocity" />
       </div>
       {rows.length === 0 ? (
-        <p className="px-5 py-6 text-sm text-muted-foreground">No tasks started or closed in this period.</p>
+        <p className="border-t py-8 text-center text-sm text-muted-foreground">No tasks created in this period.</p>
       ) : (
         <div className="overflow-x-auto">
           <table
-            className="w-full text-right text-[13px] tabular-nums"
+            className="w-full min-w-[920px] text-center text-[13px] whitespace-nowrap tabular-nums"
             aria-label={`Velocity by ${dimension.toLowerCase()}`}
           >
-            <thead className="border-b border-border text-xs whitespace-nowrap text-muted-foreground">
-              <tr className="[&>th]:px-3 [&>th]:py-2 [&>th]:font-medium">
+            <thead className="text-xs text-muted-foreground">
+              <tr className="[&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
                 <th scope="col" className="sticky left-0 bg-card text-left first:pl-5">
                   {dimension}
                 </th>
-                <th scope="col">Started</th>
                 <th scope="col" aria-sort="descending">
-                  Completed
+                  Created
                 </th>
-                <th scope="col">Rejected</th>
-                <th scope="col">Failed</th>
-                {showArchived && <th scope="col">Archived</th>}
-                <th scope="col">Completion rate</th>
-                <th scope="col" className="last:pr-5">
-                  Median cycle time
+                {columns.map(({ key, color, label }) => (
+                  <th scope="col" key={key}>
+                    <span className={cn("mr-1.5 inline-block size-2 rounded-xs", color)} />
+                    {label}
+                  </th>
+                ))}
+                <th
+                  scope="col"
+                  className="text-right last:pr-5"
+                  title="Completed tasks divided by all tasks created in this period"
+                >
+                  Completion rate
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/70">
+            <tbody className="[&_tr]:border-t [&_tr]:border-border">
               {rows.map((row) => (
-                <tr key={row.id} className="[&>td]:px-3 [&>td]:py-3">
-                  <th
-                    scope="row"
-                    className="sticky left-0 min-w-32 bg-card py-3 pr-3 pl-5 text-left font-medium md:w-1/3"
-                  >
-                    <span className="flex max-w-32 items-center gap-2 wrap-anywhere md:max-w-none">
+                <tr key={row.id} className="hover:bg-muted/30">
+                  <th scope="row" className="sticky left-0 bg-card py-2.5 pr-3 pl-5 text-left font-medium">
+                    <span className="flex max-w-32 items-center gap-2 wrap-anywhere whitespace-normal md:max-w-60">
                       {group === "People" && <MetricsOwnerAvatar owner={row.id === "unassigned" ? undefined : row} />}
                       {row.name}
                     </span>
                   </th>
-                  <td>{formatCount(row.started)}</td>
-                  <td className="font-medium">{formatCount(row.completed)}</td>
-                  <td>{formatCount(row.rejected)}</td>
-                  <td>{formatCount(row.failedTasks)}</td>
-                  {showArchived && <td>{formatCount(row.archived)}</td>}
-                  <td>
-                    <CompletionRate row={row} />
-                  </td>
-                  <td className="whitespace-nowrap last:pr-5">{cycleTime(row.elapsed)}</td>
+                  <OutcomeCells counts={row.outcomes} columns={columns} />
                 </tr>
               ))}
             </tbody>
+            <tfoot className="border-t bg-muted/25 font-semibold">
+              <tr>
+                <th scope="row" className="sticky left-0 bg-card py-3 pl-5 text-left">
+                  Total
+                </th>
+                <OutcomeCells counts={report.outcomes} columns={columns} />
+              </tr>
+            </tfoot>
           </table>
         </div>
       )}
-      {showArchived && (
-        <p className="px-5 pt-1 pb-2 text-xs text-muted-foreground">Completion rate excludes archived tasks.</p>
-      )}
       {overlap && (
-        <p className="px-5 pt-1 pb-2 text-xs text-muted-foreground">
+        <p className="px-5 py-2 text-xs text-muted-foreground">
           A task with multiple labels counts once under each label.
         </p>
       )}

@@ -21,6 +21,7 @@
       ]
     },
     "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
+    "publish_review_check": { "type": "boolean", "description": "Track a GitHub Verify review with a check on the assessed commit." },
     "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
     "inputs": {
@@ -173,7 +174,7 @@
         "cursor_variant": { "$ref": "#/$defs/nonblank" },
         "thinking_level": { "$ref": "#/$defs/nonblank" },
         "timeout": { "$ref": "#/$defs/nonblank" },
-        "enable_reviewer": { "type": "boolean", "description": "Allow scripts to use runner review with the selected model. The workspace supplies credentials." },
+        "enable_reviewer": { "type": "boolean", "description": "Provide the selected review model and workspace credentials to review scripts." },
         "skip_repository_checkout": { "type": "boolean" },
         "skip_setup_commands": { "type": "boolean" }
       },

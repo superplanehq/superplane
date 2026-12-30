@@ -421,8 +421,7 @@ func (c *IntegrationContext) Ready() {
 }
 
 func (c *IntegrationContext) Error(message string) {
-	c.integration.State = models.IntegrationStateError
-	c.integration.StateDescription = message
+	c.integration.SetErrorState(message)
 }
 
 func (c *IntegrationContext) SetSecret(name string, value []byte) error {
@@ -494,11 +493,7 @@ func (c *IntegrationContext) recordSecretWrite(name, operation string) {
 }
 
 func (c *IntegrationContext) GetSecrets() ([]core.IntegrationSecret, error) {
-	var fromDB []models.IntegrationSecret
-	err := c.tx.
-		Where("installation_id = ?", c.integration.ID).
-		Find(&fromDB).
-		Error
+	fromDB, err := models.ListIntegrationSecretsInTransaction(c.tx, c.integration.ID)
 
 	if err != nil {
 		return nil, err

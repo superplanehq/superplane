@@ -36,9 +36,8 @@ stages:
         uses: '@superplane/pr-discussion'
         with:
           pr_feedback:
-            fix_superplane_reviews: true
-            allowed_bots:
-              - greptile-apps
+            mention: '@superplaneagent'
+            fix_superplane_reviews: false
       - id: fix-pull-request-checks
         name: Fix pull request checks
         uses: '@superplane/pr-checks'

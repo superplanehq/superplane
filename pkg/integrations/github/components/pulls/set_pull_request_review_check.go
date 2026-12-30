@@ -309,10 +309,14 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 		}
 		// A replacement waits for a claimed write and retires its attempt's spinner.
 		retired := previous.Retired
-		sameAttempt := comparison == 0 && previous.Configuration.AssessedSHA == config.AssessedSHA && previous.Configuration.CheckRun == config.CheckRun
+		// GitHub retains a completed check's conclusion when it is set back to pending.
+		// Reuse the check only for another delivery of the same attempt.
+		sameCommit := previous.Configuration.AssessedSHA == config.AssessedSHA && previous.Configuration.CheckRun == config.CheckRun
+		sameAttempt := sameCommit && comparison == 0
 		checkRun := previous.CheckRun
 		if config.CheckRun && (!sameAttempt || checkRun == nil) {
-			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration))).String()
+			identity := fmt.Sprintf("%s/%s/%s/%s/%d", ctx.Integration.ID(), key, order.SourceRunID, order.AttemptRootEventID, config.ActivationGeneration)
+			externalID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(identity)).String()
 			checkRun = &pullRequestCheckRun{ExternalID: externalID}
 		}
 		if !config.CheckRun {
@@ -339,7 +343,7 @@ func executePullRequestCheck(ctx core.ExecutionContext, config reviewCheckConfig
 	if status == "superseded" {
 		return emitReviewCheck(ctx.ExecutionState, status, nil, &reviewCheckState{Configuration: config})
 	}
-	if config.followsFeedbackStep() {
+	if config.followsRunnerStep() {
 		return emitReviewCheck(ctx.ExecutionState, "registered", nil, &reviewCheckState{Configuration: config})
 	}
 	if config.Phase == "pending_selection" {
@@ -435,7 +439,7 @@ func decodeReviewCheck(raw any) (reviewCheckConfiguration, error) {
 	if err != nil {
 		return c, err
 	}
-	if c.State != "" || c.followsFeedbackStep() || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
+	if c.State != "" || c.followsRunnerStep() || !slices.Contains([]string{"pending_selection", "required_reviewers", "no_review", "selection_error", "disabled"}, c.Phase) {
 		return c, fmt.Errorf("invalid review check phase")
 	}
 	if c.Phase == "required_reviewers" {
@@ -455,7 +459,7 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 		return c, err
 	}
 	c.Repository, c.Context, c.AssessedSHA = strings.TrimSpace(c.Repository), strings.TrimSpace(c.Context), strings.TrimSpace(c.AssessedSHA)
-	if !c.followsFeedbackStep() {
+	if !c.followsRunnerStep() {
 		c.Context = strings.ToLower(c.Context)
 	}
 	number, err := parsePullNumber(c.PullNumber)
@@ -469,7 +473,7 @@ func decodePullRequestCheck(raw any) (reviewCheckConfiguration, error) {
 	if c.ActivationGeneration < 1 {
 		return c, fmt.Errorf("activation generation must be positive")
 	}
-	if c.Repository == "" || c.Context == "" || (c.AssessedSHA == "" && !c.followsFeedbackStep()) || strings.TrimSpace(c.Reason) == "" {
+	if c.Repository == "" || c.Context == "" || (c.AssessedSHA == "" && !c.followsRunnerStep()) || strings.TrimSpace(c.Reason) == "" {
 		return c, fmt.Errorf("repository, assessed SHA, context, and reason are required")
 	}
 	return c, nil

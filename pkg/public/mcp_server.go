@@ -225,7 +225,7 @@ func redirectMCPAuthorization(w http.ResponseWriter, r *http.Request, redirectUR
 
 func (s *Server) checkAccountOrganizationSSO(w http.ResponseWriter, r *http.Request, account *models.Account, member *models.User) bool {
 	session, err := authentication.AccountSessionFromRequest(r, s.jwt)
-	if err != nil || session.AccountID != account.ID.String() {
+	if err != nil || !session.MatchesAccount(account) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return false
 	}
@@ -285,7 +285,7 @@ func (s *Server) writeConsentPage(
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
-		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes, mcpserver.TaskLabelsEnabled(member.OrganizationID))
+		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes)
 	}
 	token, err := mcpserver.MintConsentToken(s.jwt, consent)
 	if err != nil {

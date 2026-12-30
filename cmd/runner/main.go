@@ -16,7 +16,6 @@ import (
 	"time"
 
 	flag "github.com/spf13/pflag"
-	"github.com/superplanehq/superplane/pkg/reviewer"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
@@ -42,16 +41,6 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "task-relay-ready" {
 		if err := waitForTaskRelay(); err != nil {
 			slog.Error("task relay unavailable", slog.Any("error", err))
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "review" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := reviewer.Run(ctx, os.Args[2:], os.Stdout, os.Stderr, nil)
-		stop()
-		if err != nil {
-			slog.Error("review failed", slog.Any("error", err))
 			os.Exit(1)
 		}
 		return

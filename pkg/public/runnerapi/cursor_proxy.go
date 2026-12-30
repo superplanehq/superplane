@@ -17,6 +17,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const cursorStreamCleanupTimeout = 5 * time.Second
+
 // Send only the status. Provider response details may contain account data.
 func cursorProviderStatus(err error) int {
 	switch {
@@ -61,7 +63,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		var streamID uuid.UUID
 		switch path {
 		case cursor.Bidi:
-			msg, err = cursor.ParseAppend(body)
+			msg, err = cursor.ParseAppend(body, r.Header.Get(cursor.OriginalRequestIDHeader))
 		case cursor.Stream:
 			streamID, err = cursor.ParseStream(body)
 		}
@@ -138,14 +140,19 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				return nil
 			})
 			if err != nil {
+				if errors.Is(err, models.ErrCursorStreamBusy) {
+					log.WithField("task_id", grant.task).Warn("Grok Build stream remained open after waiting for cleanup")
+				}
 				w.WriteHeader(cursorGrantStatus(err))
 				return
 			}
 			defer func() {
 				cancel()
-				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), cursorStreamCleanupTimeout)
 				defer stop()
-				_ = models.CloseCursorStream(database.DB(cleanup), grant.task, upstream)
+				if err := models.CloseCursorStream(database.DB(cleanup), grant.task, upstream); err != nil {
+					log.WithError(err).WithField("task_id", grant.task).Warn("Could not close Grok Build stream lease")
+				}
 			}()
 			go grant.watchStream(ctx, cancel, upstream, deadline)
 			body = cursor.StreamBody(upstream)
@@ -174,6 +181,9 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				log.WithFields(log.Fields{
 					"task_id": grant.task, "sequence": msg.Sequence, "status": status,
 				}).Warn("Grok Build upstream append failed")
+			}
+			if path == cursor.Stream && ctx.Err() == nil {
+				log.WithFields(log.Fields{"task_id": grant.task, "status": status}).Warn("Grok Build upstream stream failed")
 			}
 			w.WriteHeader(status)
 			return
@@ -277,6 +287,7 @@ func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 // first. Wait outside the transaction and never retry a forwarded request.
 var errCursorOutOfOrder = errors.New("waiting for an earlier Cursor message")
 var errCursorAwaitingInitialAppend = errors.New("waiting for Cursor model validation")
+var errCursorAwaitingStream = errors.New("waiting for the Cursor stream to open")
 
 func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]byte, *models.CursorConnection, error) {
 	deadline := time.Now().Add(cursor.RequestTimeout + time.Second)
@@ -289,16 +300,17 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 	var connection *models.CursorConnection
 	var upstream, waitingOn uuid.UUID
 	var expectedSequence int64
-	var sequenceKnown bool
+	var sequenceKnown, streamMatches bool
 	advance := func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
 		expectedSequence, sequenceKnown = a.NextSequence, true
+		streamMatches = a.StreamID != nil && *a.StreamID == msg.ID
 		if waitingOn != uuid.Nil && (a.UpstreamID == nil || *a.UpstreamID != waitingOn) {
 			return models.ErrCursorRunIneligible
 		}
-		if a.StreamID == nil && msg.Sequence == 0 {
-			return errCursorOutOfOrder
+		if msg.Sequence == 0 && !streamMatches {
+			return errCursorAwaitingStream
 		}
-		if a.StreamID != nil && *a.StreamID == msg.ID && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
+		if streamMatches && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
 			if a.NextSequence == 0 && a.UpstreamID != nil {
 				waitingOn = *a.UpstreamID
 				return errCursorAwaitingInitialAppend
@@ -312,8 +324,7 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 		connection = c
 		return nil
 	}
-	// Only model validation gets the longer wait. Database contention keeps
-	// the short transaction retry limit.
+	// The catalog request can take longer than the transaction retry limits.
 	for {
 		err := g.authorize(db, advance)
 		if err == nil {
@@ -327,20 +338,33 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 				err = ctx.Err()
 			}
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			if !g.expires.After(time.Now()) {
-				return nil, nil, models.ErrCursorRunIneligible
-			}
-			fields := log.Fields{
-				"task_id": g.task, "sequence": msg.Sequence,
-				"waited_for_initial_append": waitingOn != uuid.Nil,
-			}
-			if sequenceKnown {
-				fields["expected_sequence"] = expectedSequence
-			}
+		fields := log.Fields{
+			"task_id": g.task, "sequence": msg.Sequence,
+			"waited_for_initial_append": waitingOn != uuid.Nil,
+		}
+		if sequenceKnown {
+			fields["expected_sequence"] = expectedSequence
+		}
+		switch {
+		case !g.expires.After(time.Now()):
+			err = models.ErrCursorRunIneligible
+			fields["reason"] = "grant_expired"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			log.WithFields(fields).Warn("Grok Build append timed out before forwarding")
 			return nil, nil, context.DeadlineExceeded
+		case errors.Is(err, context.Canceled):
+			fields["reason"] = "request_canceled"
+		case !sequenceKnown:
+			fields["reason"] = "authorization_failed"
+		case !streamMatches:
+			fields["reason"] = "stream_mismatch"
+		case msg.Sequence != expectedSequence:
+			fields["reason"] = "sequence_mismatch"
+		default:
+			fields["reason"] = "lease_update_failed"
 		}
+		fields["status"] = cursorGrantStatus(err)
+		log.WithFields(fields).Warn("Grok Build append rejected before forwarding")
 		return nil, nil, err
 	}
 }

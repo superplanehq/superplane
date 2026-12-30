@@ -129,12 +129,12 @@ describe("AccountProfileRedesignPlayground", () => {
       "Link accounts from other services. Each account has its own use. This does not change how you log in.",
     );
     expect(screen.getByTestId("account-redesign-associated-github")).toHaveTextContent(
-      "Velocity uses your GitHub account to credit your pull requests.",
+      "SuperPlane uses your GitHub account to identify your pull requests.",
     );
 
     await user.click(screen.getByRole("button", { name: "Link GitHub" }));
     expect(screen.getByTestId("account-redesign-associated-github")).toHaveTextContent(
-      "Linked as ada-lovelace. Velocity uses this account to credit your pull requests.",
+      "Linked as ada-lovelace. SuperPlane uses this account to identify your pull requests.",
     );
     expect(screen.queryByRole("button", { name: "Link another GitHub account" })).not.toBeInTheDocument();
 
@@ -143,7 +143,7 @@ describe("AccountProfileRedesignPlayground", () => {
     );
     expect(
       screen.getByText(
-        "Velocity reports will no longer credit pull requests from this GitHub account. Your login methods do not change.",
+        "SuperPlane will no longer credit you for pull requests from this GitHub account. Your login methods do not change.",
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove account" }));
@@ -203,7 +203,7 @@ describe("AccountProfileRedesignPlayground", () => {
     );
 
     expect(screen.getByTestId("account-redesign-associated-bitbucket")).toHaveTextContent(
-      "Linked as ada-bitbucket. Velocity uses this account to credit your pull requests.",
+      "Linked as ada-bitbucket. SuperPlane uses this account to identify your pull requests.",
     );
     expect(screen.queryByRole("button", { name: "Link another Bitbucket account" })).not.toBeInTheDocument();
 
@@ -212,7 +212,7 @@ describe("AccountProfileRedesignPlayground", () => {
     );
     expect(
       screen.getByText(
-        "Velocity reports will no longer credit pull requests from this Bitbucket account. Your login methods do not change.",
+        "SuperPlane will no longer credit you for pull requests from this Bitbucket account. Your login methods do not change.",
       ),
     ).toBeInTheDocument();
   });

@@ -40,7 +40,7 @@ vi.mock("./MobileBottomBar", () => ({
 function renderLayout() {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={[`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/velocity`]}>
+      <MemoryRouter initialEntries={[`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/metrics`]}>
         <Routes>
           <Route path="/:organizationId/workspaces/:factoryKey/*" element={<MobileFactoriesLayout />} />
         </Routes>

@@ -8,9 +8,6 @@ import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
 import { buildWorkOrderListEntry } from "../lib/workOrderListModel";
 import { WorkOrdersTableView } from "./WorkOrdersTableView";
 
-const { labels } = vi.hoisted(() => ({ labels: { enabled: false } }));
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => labels.enabled }));
-
 const organizationId = "org-1";
 const factoryKey = "RF";
 const factory: FactoriesFactory = { id: "factory-1", name: "Refunds", key: factoryKey };
@@ -94,15 +91,7 @@ function gridTemplateTokens(className: string): string[] {
 }
 
 describe("WorkOrdersTableView", () => {
-  it("hides label badges and hover text when the experiment is off", () => {
-    labels.enabled = false;
-    renderTable();
-    expect(screen.queryByText("Security")).not.toBeInTheDocument();
-    expect(screen.queryByTitle(/Security/)).not.toBeInTheDocument();
-  });
-
   it("keeps all label names accessible when a row collapses extra badges", () => {
-    labels.enabled = true;
     renderTable();
     expect(screen.getByText("+1")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Security, Dependency update, Hotfix" })).toBeInTheDocument();

@@ -20,8 +20,6 @@ const { createMutate, dispatchMutate, meUser, showErrorToast } = vi.hoisted(() =
   showErrorToast: vi.fn(),
 }));
 
-vi.mock("@/hooks/useTaskLabelsEnabled", () => ({ useTaskLabelsEnabled: () => true }));
-
 vi.mock("@/hooks/useFactoryData", () => ({
   useCreateWorkOrder: () => ({ mutateAsync: createMutate, isPending: false }),
   useDispatchWorkOrder: () => ({ mutateAsync: dispatchMutate, isPending: false }),

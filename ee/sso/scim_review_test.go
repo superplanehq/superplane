@@ -27,7 +27,7 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 	response := f.scim(http.MethodPost, conn, created.Secret, "/Users", `{"userName":"alice@example.com","active":true,"emails":[{"value":"alice@example.com","primary":true}]}`)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	userID := jsonString(t, response.Body.String(), "id")
-	alice, err := models.FindAccountByEmail("alice@example.com")
+	alice, err := models.FindAccountByEmail(database.DB(t.Context()), "alice@example.com")
 	require.NoError(t, err)
 	_, err = models.CreateAccount("Bob", "bob@example.com")
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 		Subject: "bob-subject", Email: "bob@example.com", EmailVerified: true, Name: "Bob",
 	}, "/", nil)
 	require.Equal(t, core.CodeAccountConflict, core.CodeOf(err))
-	require.Empty(t, result.AccountID)
+	require.Nil(t, result.Account)
 	identity, err := models.FindSSOIdentityByID(database.Conn(), conn.ID, uuid.MustParse(userID))
 	require.NoError(t, err)
 	require.Nil(t, identity.Subject)
@@ -50,7 +50,8 @@ func TestSignInRejectsAPendingSCIMIdentityWithAnotherAccountsEmail(t *testing.T)
 		Subject: "alice-subject", Email: "ALICE@example.com", EmailVerified: true, Name: "Alice",
 	}, "/", nil)
 	require.NoError(t, err)
-	require.Equal(t, alice.ID.String(), result.AccountID)
+	require.NotNil(t, result.Account)
+	require.Equal(t, alice.ID, result.Account.ID)
 }
 
 func TestSCIMAdoptsAJITIdentity(t *testing.T) {

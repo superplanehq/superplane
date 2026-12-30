@@ -78,7 +78,7 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 			return stopPullRequestCheck(store, snapshot, "The organization or integration is unavailable.")
 		}
 		// Removing the optional feedback node must not rewrite a completed result.
-		if owner.Removed && !(state.Configuration.followsFeedbackStep() && state.Configuration.State != "pending" && state.terminalResultDelivered()) {
+		if owner.Removed && !(state.Configuration.followsRunnerStep() && state.Configuration.State != "pending" && state.terminalResultDelivered()) {
 			state.markOwnerRemoved()
 		}
 		if state.Configuration.State != "pending" && state.State == state.Configuration.State && state.Delivered != "" && state.Delivered == state.fingerprint() && len(state.Retired) == 0 {
@@ -123,9 +123,9 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 	state.SetupFailures = 0
 	monitor, lookupErr := evaluateReviewCheck(client, store, snapshot, &state)
 	if lookupErr != nil {
-		if state.Configuration.followsFeedbackStep() && !permanentCheckError(lookupErr) {
+		if state.Configuration.followsRunnerStep() && !permanentCheckError(lookupErr) {
 			if ctx.Logger != nil {
-				ctx.Logger.WithError(lookupErr).Warn("Could not refresh the feedback check. SuperPlane will retry.")
+				ctx.Logger.WithError(lookupErr).Warn("Could not refresh the pull request check. SuperPlane will retry.")
 			}
 			// Replace the hook request so a long outage cannot exhaust worker retries.
 			return store.Update(snapshot.Key, func(current *core.OrderedPublication) error {
@@ -191,7 +191,7 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		current.WakeAt = nil
 		if monitor || activityPending {
 			current.WakeAt = reviewCheckWake(5 * time.Minute)
-			if state.Configuration.followsFeedbackStep() {
+			if state.Configuration.followsRunnerStep() {
 				current.WakeAt = reviewCheckWake(10 * time.Second)
 			}
 		}
@@ -230,7 +230,7 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 			latest.Delivery = nil
 		}
 		current.WakeAt = reviewCheckWake(5 * time.Minute)
-		if state.Configuration.followsFeedbackStep() && monitor {
+		if state.Configuration.followsRunnerStep() && monitor {
 			current.WakeAt = reviewCheckWake(10 * time.Second)
 		}
 		if ownsDelivery && writeErr == nil && current.Generation == snapshot.Generation && latest.fingerprint() == state.fingerprint() {
@@ -246,8 +246,8 @@ func RefreshReviewCheck(ctx core.IntegrationHookContext) error {
 		}
 		if ownsDelivery && current.Generation == snapshot.Generation && state.Configuration.State != "" && permanentCheckError(writeErr) {
 			latest.Error = "Could not publish the check. Check the integration permissions and retry this step."
-			if state.Configuration.followsFeedbackStep() {
-				latest.Error = "Could not publish the feedback check. Check the GitHub App's Checks write permission and repository access."
+			if state.Configuration.followsRunnerStep() {
+				latest.Error = "Could not publish the pull request check. Check the GitHub App's Checks write permission and repository access."
 				if ctx.Logger != nil {
 					ctx.Logger.WithError(writeErr).Warn(latest.Error)
 				}
@@ -401,12 +401,15 @@ func evaluateReviewCheck(client *common.Client, store core.PublicationStore, rec
 	if config.State != "" && len(state.Retired) > 0 {
 		retired := state.Retired[0]
 		state.SHA, state.State, state.Description = retired.SHA, "error", "A newer attempt superseded this check."
+		if config.Context == CodeReviewCheckName {
+			state.State = "neutral"
+		}
 		if retired.State != "" {
 			state.State, state.Description = retired.State, retired.Description
 		}
 		return true, nil
 	}
-	if config.followsFeedbackStep() {
+	if config.followsRunnerStep() {
 		return evaluateFeedbackCheck(client, store, record, state)
 	}
 	number, err := parsePullNumber(config.PullNumber)

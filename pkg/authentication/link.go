@@ -34,25 +34,15 @@ func isLinkIntent(r *http.Request) bool {
 }
 
 func (a *Handler) sessionAccountFromCookie(r *http.Request) (*models.Account, error) {
-	cookie, err := r.Cookie("account_token")
+	session, err := AccountSessionFromRequest(r, a.jwtSigner)
 	if err != nil {
 		return nil, err
 	}
+	return accountForBrowserSession(r, session)
+}
 
-	claims, err := a.jwtSigner.ValidateAndGetClaims(cookie.Value)
-	if err != nil {
-		return nil, err
-	}
-	if !IsAccountSessionWithinMaxAge(claims) {
-		return nil, errors.New("session exceeded maximum age")
-	}
-
-	accountID, _ := claims["sub"].(string)
-	if accountID == "" {
-		return nil, errors.New("account ID missing from token")
-	}
-
-	account, err := models.FindAccountByID(accountID)
+func accountForBrowserSession(r *http.Request, session AccountSession) (*models.Account, error) {
+	account, err := models.FindAccountByID(session.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +54,7 @@ func (a *Handler) sessionAccountFromCookie(r *http.Request) (*models.Account, er
 		return nil, models.ErrAccountBlocked
 	}
 
-	iat, _ := claims["iat"].(float64)
-	if !account.IsSessionFresh(int64(iat)) {
+	if !session.MatchesAccount(account) {
 		return nil, errors.New("session invalidated by password change")
 	}
 

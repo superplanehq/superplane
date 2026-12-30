@@ -10,7 +10,16 @@ const integrations = require("./superplane_mcp/modules/integrations");
 const labelFlags = ["name", "title", "key"];
 const labelAlias = { name: "title" };
 
+const review = require("./superplane_mcp/modules/review");
 const COMMANDS = [
+  ...Object.entries(review.grants).map(([stage, tool]) => ({
+    words: ["task", "review", stage],
+    usage: 'superplane task review ' + stage,
+    flags: [],
+    tool,
+    reviewStage: stage,
+    requiresGrant: true,
+  })),
   {
     words: ["task", "members"],
     usage: "superplane task members",
@@ -435,7 +444,9 @@ async function main(argv, env = process.env, fetchImpl = fetch, stdout = process
       throw new Error(`superplane ${command.words.join(" ")} is not available yet`);
     }
     const toolInput = command.prepare ? command.prepare(input) : input;
-    const result = await callTool(command.tool, toolInput, env, fetchImpl);
+    const result = command.reviewStage
+      ? await review.run(command.reviewStage, createClient(env, fetchImpl))
+      : await callTool(command.tool, toolInput, env, fetchImpl);
     const shown = command.line ? command.line(result) : JSON.stringify(render(result));
     stdout.write(`${String(shown ?? "").trim()}\n`);
   } catch (error) {

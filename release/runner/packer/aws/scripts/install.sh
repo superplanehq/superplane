@@ -19,6 +19,8 @@ esac
 
 apt-get update -qy
 apt-get install -qy --no-install-recommends \
+  apparmor \
+  apparmor-profiles \
   bash \
   bubblewrap \
   build-essential \
@@ -43,6 +45,19 @@ apt-get install -qy --no-install-recommends \
   unzip \
   wget \
   zip
+
+# Keep the runner's outer sandbox on the system Bubblewrap profile.
+codex_sandbox_dir=/usr/local/libexec/superplane-codex
+install -D -m 0755 /usr/bin/bwrap "$codex_sandbox_dir/bwrap"
+codex_apparmor_profile=/etc/apparmor.d/superplane-codex-bwrap
+sed \
+  -e "s@/usr/bin/bwrap@$codex_sandbox_dir/bwrap@g" \
+  -e 's/^profile bwrap /profile superplane-codex-bwrap /' \
+  -e 's@\( -> &\?\)bwrap//@\1superplane-codex-bwrap//@' \
+  -e 's/\<unpriv_bwrap\>/superplane-codex-unpriv-bwrap/g' \
+  -e 's@local/bwrap-userns-restrict@local/superplane-codex-bwrap@g' \
+  /usr/share/apparmor/extra-profiles/bwrap-userns-restrict > "$codex_apparmor_profile"
+apparmor_parser -r "$codex_apparmor_profile"
 
 # Ubuntu installs fd as fdfind. Runner tasks expect fd to be on PATH.
 apt-get install -qy --no-install-recommends fd-find
@@ -145,6 +160,40 @@ opencode --version
 codex --version
 playwright --version
 aws --version
+
+(
+  review_fixture=$(mktemp -d /var/tmp/superplane-codex-review.XXXXXX)
+  trap 'rm -rf "$review_fixture"' EXIT
+  install -d -m 0755 "$review_fixture/checkout"
+  install -d -m 0700 -o 65534 -g 65534 "$review_fixture/home"
+  chmod 0755 "$review_fixture"
+  printf 'review fixture\n' > "$review_fixture/checkout/readable"
+  printf 'outside checkout\n' > "$review_fixture/private"
+  chmod 0666 "$review_fixture/checkout/readable"
+  chmod 0644 "$review_fixture/private"
+
+  # Match the host task namespace and privilege drop before starting Codex.
+  /usr/bin/bwrap --ro-bind / / --proc /proc --dev /dev \
+    --unshare-net --unshare-pid --unshare-ipc --unshare-uts \
+    --perms 1777 --tmpfs /tmp \
+    --bind "$review_fixture/checkout" "$review_fixture/checkout" \
+    --bind "$review_fixture/home" "$review_fixture/home" \
+    --chdir "$review_fixture/checkout" \
+    --setenv HOME "$review_fixture/home" \
+    --setenv CODEX_HOME "$review_fixture/home" \
+    --setenv PATH "$codex_sandbox_dir:/usr/local/bin:/usr/bin:/bin" \
+    -- /usr/bin/setpriv --reuid 65534 --regid 65534 --clear-groups \
+    --no-new-privs --bounding-set=-all -- \
+    codex sandbox -c 'default_permissions="review"' \
+      -c 'permissions.review.filesystem={":minimal"="read",":workspace_roots"="read"}' \
+      -c 'permissions.review.network.enabled=false' -- sh -eu -c '
+        test "$(cat readable)" = "review fixture"
+        if test -r "$1" || (printf altered > readable) 2>/dev/null; then
+          echo "Codex review sandbox did not enforce filesystem restrictions" >&2
+          exit 1
+        fi
+      ' sh "$review_fixture/private"
+)
 
 ffmpeg -version >/dev/null
 ffprobe -version >/dev/null

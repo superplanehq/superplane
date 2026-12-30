@@ -116,7 +116,7 @@ Each assertion has a kind, severity (critical or degraded), and kind-specific pa
 
 ## Output
 
-Returns the created synthetic check details from the Dash0 API, including the check ID and full configuration.`
+Returns the created check details, including the check ID at metadata.labels["dash0.com/id"]. The output omits request headers, query parameters, and the request body. For valid HTTP or HTTPS URLs, the output includes only the scheme and host, including the port if present. The output includes only recognized assertion kinds and operators.`
 }
 
 func (c *CreateHTTPSyntheticCheck) Icon() string {
@@ -267,6 +267,7 @@ func (c *CreateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return fmt.Errorf("failed to create synthetic check: %v", err)
 	}
+	sanitizeSyntheticCheckOutput(data)
 
 	return ctx.ExecutionState.Emit(
 		core.DefaultOutputChannel.Name,

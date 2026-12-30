@@ -355,6 +355,7 @@ func Test__BuildPRFeedbackCanvas(t *testing.T) {
 			prFeedbackAcknowledgeReviewReplyNodeID,
 		}, reactionIDs)
 
+		assert.Equal(t, prFeedbackCommentScopeTopLevel, findSpecNode(t, canvas, prFeedbackReviewTriggerNodeID).Configuration["commentScope"])
 		reply := findSpecNode(t, canvas, prFeedbackReplyTriggerNodeID)
 		assert.Equal(t, false, reply.Configuration["includeReviewSubmissions"])
 		assert.Equal(t, prFeedbackCommentScopeReplies, reply.Configuration["commentScope"])
@@ -413,6 +414,7 @@ func Test__BuildPRFeedbackCanvas(t *testing.T) {
 						assert.Contains(t, prompt, prFeedbackCompletionInstructions)
 						if provider == models.ProviderGitHub {
 							assert.Contains(t, prompt, "Do not resolve GitHub review threads. The reviewer controls resolution.")
+							assert.Contains(t, prompt, "Only if a person mentioned the configured agent in this request")
 						}
 					})
 				}

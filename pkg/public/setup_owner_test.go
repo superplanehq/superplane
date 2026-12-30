@@ -84,7 +84,7 @@ func TestSetupOwnerIgnoresInstallationSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, credit.GrantMicros)
 
-	owner, err := models.FindAccountByEmail("owner@example.com")
+	owner, err := models.FindAccountByEmail(database.DB(t.Context()), "owner@example.com")
 	require.NoError(t, err)
 	assert.False(t, owner.HasReceivedWelcomeCredit())
 
@@ -339,7 +339,7 @@ func TestSetupOwnerProgressRejectsNonAdmin(t *testing.T) {
 	require.NoError(t, err)
 
 	signer := jwt.NewSigner("test-client-secret")
-	token, err := authentication.GenerateAccountToken(signer, account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	response := patchSetupOwnerProgress(t, server, token, models.OwnerSetupStepSMTP)
@@ -361,7 +361,7 @@ func TestSetupOwnerSkipsWelcomeCreditWhenBillingDisabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, plan)
 
-	owner, err := models.FindAccountByEmail("owner@example.com")
+	owner, err := models.FindAccountByEmail(database.DB(t.Context()), "owner@example.com")
 	require.NoError(t, err)
 	assert.False(t, owner.HasReceivedWelcomeCredit())
 

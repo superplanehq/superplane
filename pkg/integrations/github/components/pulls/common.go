@@ -263,32 +263,13 @@ func contentFilterMatches(filter, body string) (bool, error) {
 }
 
 func mentionMatches(mention, body string) bool {
-	mention = strings.ToLower(strings.TrimPrefix(mention, "@"))
+	mention = strings.TrimPrefix(mention, "@")
 	if mention == "" {
 		return false
 	}
-
-	lower := strings.ToLower(body)
-	needle := "@" + mention
-	start := 0
-	for {
-		index := strings.Index(lower[start:], needle)
-		if index < 0 {
-			return false
-		}
-
-		index += start
-		after := index + len(needle)
-		if after == len(lower) || !isGitHubUsernameChar(lower[after]) {
-			return true
-		}
-
-		start = after
-	}
-}
-
-func isGitHubUsernameChar(char byte) bool {
-	return (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-'
+	// Keep the same mention boundaries as the feedback reply publisher.
+	pattern := `(?i)(^|[^a-z0-9_@-])@` + regexp.QuoteMeta(mention) + `([^a-z0-9_/-]|$)`
+	return regexp.MustCompile(pattern).MatchString(body)
 }
 
 func isBotAuthor(eventType string, data map[string]any) bool {

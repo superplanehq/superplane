@@ -1,10 +1,6 @@
-import type { FactoriesTaskLabel, FactoriesWorkOrderEvent } from "@/api-client";
+import type { FactoriesTaskLabel } from "@/api-client";
 
 export const MAX_TASK_LABELS = 20;
-
-export function visibleTaskEvents(events: FactoriesWorkOrderEvent[], showLabels: boolean) {
-  return showLabels ? events : events.filter((event) => event.type !== "order.labels.updated");
-}
 
 export function taskLabelNames(labels: FactoriesTaskLabel[] = []) {
   return labels.flatMap(({ name }) => (name ? [name] : []));

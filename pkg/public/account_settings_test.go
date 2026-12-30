@@ -352,7 +352,7 @@ func TestDeleteAccount_SoftDeletesCreatedOrgAndFreesEmail(t *testing.T) {
 	assert.Equal(t, "account_deletion", events[1].Properties["deletion_source"])
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
-	_, err = models.FindAccountByEmail(originalEmail)
+	_, err = models.FindAccountByEmail(database.DB(t.Context()), originalEmail)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 	_, err = models.FindOrganizationByID(r.Organization.ID.String())
@@ -739,7 +739,7 @@ func TestDeleteAccount_RefusesLastLivingOwnerAfterDeletedOwner(t *testing.T) {
 	_, err = models.FindOrganizationByID(r.Organization.ID.String())
 	require.NoError(t, err)
 
-	otherToken, err := authentication.GenerateAccountToken(jwt.NewSigner("test-client-secret"), otherAccount.ID.String(), time.Now(), time.Hour)
+	otherToken, err := authentication.GenerateAccountToken(jwt.NewSigner("test-client-secret"), otherAccount, time.Now(), time.Hour)
 	require.NoError(t, err)
 	body, err = json.Marshal(map[string]string{"email": otherAccount.Email})
 	require.NoError(t, err)

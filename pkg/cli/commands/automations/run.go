@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
@@ -60,7 +61,7 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 			return err
 		}
 	}
-	workspaceLink := workspaces.WorkspaceLink(ctx, workspace)
+	workspaceLink, followupArgs := workspaces.WorkspaceLinkAndFollowupArgs(ctx, workspace)
 	started, err := startAutomationRun(ctx, workspaceID, automation.GetId(), task)
 	if err != nil {
 		return err
@@ -84,11 +85,7 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	if err := results.writeReceipts(progress); err != nil {
 		return errors.Join(results.render(ctx), err)
 	}
-	workspaceKey := workspace.GetKey()
-	if workspaceKey == "" {
-		workspaceKey = workspaceID
-	}
-	watchErr := results.watch(ctx, workspaceID, workspaceKey, automation.GetId(), workspaceLink, progress)
+	watchErr := results.watch(ctx, workspaceID, automation.GetId(), workspaceLink, followupArgs, progress)
 	return errors.Join(results.render(ctx), watchErr)
 }
 
@@ -186,9 +183,9 @@ func (rs runResults) writeReceipts(w io.Writer) error {
 	return nil
 }
 
-func (rs runResults) watch(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, workspaceLink string, progress io.Writer) error {
+func (rs runResults) watch(ctx core.CommandContext, workspaceID, canvasID, workspaceLink, followupArgs string, progress io.Writer) error {
 	if len(rs) == 1 {
-		return rs[0].watch(ctx, workspaceID, workspaceKey, canvasID, workspaceLink, progress)
+		return rs[0].watch(ctx, workspaceID, canvasID, workspaceLink, followupArgs, progress)
 	}
 	var watches sync.WaitGroup
 	var progressMu sync.Mutex
@@ -197,7 +194,7 @@ func (rs runResults) watch(ctx core.CommandContext, workspaceID, workspaceKey, c
 		watches.Go(func() {
 			r := &rs[i]
 			output := runOutput{Writer: progress, id: r.RunID, mu: &progressMu}
-			if err := r.watch(ctx, workspaceID, workspaceKey, canvasID, workspaceLink, output); err != nil {
+			if err := r.watch(ctx, workspaceID, canvasID, workspaceLink, followupArgs, output); err != nil {
 				watchErrors[i] = fmt.Errorf("%s: %w", r.RunID, err)
 			}
 		})
@@ -223,7 +220,7 @@ func (w runOutput) Write(p []byte) (int, error) {
 	return w.Writer.Write(p)
 }
 
-func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, workspaceLink string, progress io.Writer) error {
+func (r *runResult) watch(ctx core.CommandContext, workspaceID, canvasID, workspaceLink, followupArgs string, progress io.Writer) error {
 	err := r.follow(ctx, workspaceID, canvasID, workspaceLink, progress)
 	if err == nil {
 		return nil
@@ -233,8 +230,8 @@ func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, ca
 		_, _ = fmt.Fprintln(progress, "Detached. The automation was not canceled.")
 		return nil
 	}
-	if r.RunID != "" {
-		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
+	if runID, err := uuid.Parse(r.RunID); err == nil && followupArgs != "" {
+		r.LogsCommand = fmt.Sprintf("superplane runs logs %s%s", runID, followupArgs)
 	}
 	r.Error = err.Error()
 	return err

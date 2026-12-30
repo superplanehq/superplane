@@ -313,53 +313,49 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	}
 }
 
-func TestFactoryMetricsRequireFeatureAndTaskRead(t *testing.T) {
-	for _, report := range []string{"spend", "health", "health/failures", "velocity"} {
-		t.Run(report, func(t *testing.T) {
-			checkFactoryMetricsAccess(t, report)
+func TestWorkspaceMetricsAndLabelsAccess(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("workspace-auth-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	const prefix = "/api/v1/factories/{factory_id}/"
+	routes := []struct {
+		method, path, permission, other string
+	}{
+		{"GET", "metrics/spend", "work_orders:read", "factories:read"},
+		{"GET", "metrics/health", "work_orders:read", "factories:read"},
+		{"GET", "metrics/health/failures", "work_orders:read", "factories:read"},
+		{"GET", "metrics/velocity", "work_orders:read", "factories:read"},
+		{"GET", "labels", "work_orders:read", "factories:read"},
+		{"PATCH", "orders/{order_id}/labels", "work_orders:update", "work_orders:read"},
+		{"DELETE", "labels/{label_id}", "factories:update", "work_orders:update"},
+	}
+	for _, route := range routes {
+		t.Run(route.path, func(t *testing.T) {
+			authorize := func(permission, scope string) codes.Code {
+				request := httptestRequest(t, map[string]string{
+					"x-user-id":         uuid.NewString(),
+					"x-organization-id": org.ID.String(),
+					"x-token-scopes":    marshalScopes(t, []string{scope}),
+				})
+				_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request,
+					HTTPRoute{Method: route.method, Pattern: prefix + route.path}, nil)
+				return status.Code(err)
+			}
+			require.Equal(t, codes.OK, authorize(route.permission, route.permission))
+			require.Equal(t, codes.NotFound, authorize(route.other, route.permission))
+			require.Equal(t, codes.NotFound, authorize(route.permission, route.other))
 		})
 	}
-}
 
-func checkFactoryMetricsAccess(t *testing.T, report string) {
-	t.Helper()
-	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
-	org, err := models.CreateOrganization("metrics-auth-"+uuid.NewString()[:8], "")
-	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/metrics/" + report}
-	authorize := func(permission string) codes.Code {
-		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
-		_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request, route, nil)
-		return status.Code(err)
-	}
-
-	require.Equal(t, codes.PermissionDenied, authorize("work_orders:read"))
-	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryMetrics))
+	require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories))
 	clearOrgExperimentalFeatureCacheForTest()
-	require.Equal(t, codes.NotFound, authorize("factories:read"))
-	require.Equal(t, codes.OK, authorize("work_orders:read"))
-}
-
-func TestDeleteTaskLabelRequiresWorkspaceUpdate(t *testing.T) {
-	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
-	t.Cleanup(clearOrganizationPermissionCacheForTest)
-	org, err := models.CreateOrganization("label-auth-"+uuid.NewString()[:8], "")
-	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-	route := HTTPRoute{Method: "DELETE", Pattern: "/api/v1/factories/{factory_id}/labels/{label_id}"}
-	authorize := func(permission string) codes.Code {
+	for _, route := range routes {
 		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
-		_, err := NewGatewayAuthorizer(actionPermissionChecker{permission: true}).AuthorizeHTTP(t.Context(), request, route, nil)
-		return status.Code(err)
+		_, err := NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request,
+			HTTPRoute{Method: route.method, Pattern: prefix + route.path}, nil)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), route.path)
 	}
-
-	require.Equal(t, codes.PermissionDenied, authorize("factories:update"))
-	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryTaskLabels))
-	clearOrgExperimentalFeatureCacheForTest()
-	require.Equal(t, codes.NotFound, authorize("work_orders:update"))
-	require.Equal(t, codes.OK, authorize("factories:update"))
 }
 
 func TestConfigurationSourceRecoveryKeepsPermissionsWithoutFactoryAsCode(t *testing.T) {

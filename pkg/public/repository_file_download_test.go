@@ -21,7 +21,7 @@ func downloadFile(
 	server *Server,
 	signer *jwt.Signer,
 	organizationID uuid.UUID,
-	accountID *uuid.UUID,
+	account *models.Account,
 	canvasID string,
 	path string,
 ) *httptest.ResponseRecorder {
@@ -33,9 +33,9 @@ func downloadFile(
 	}
 
 	req := httptest.NewRequest(http.MethodGet, url, nil)
-	if accountID != nil {
+	if account != nil {
 		req.Header.Set("x-organization-id", organizationID.String())
-		token, err := authentication.GenerateAccountToken(signer, accountID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(signer, account, time.Now(), time.Hour)
 		require.NoError(t, err)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	}
@@ -65,7 +65,7 @@ func Test__RepositoryFileDownload(t *testing.T) {
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
 
-	authenticated := &r.Account.ID
+	authenticated := r.Account
 
 	t.Run("missing path -> bad request", func(t *testing.T) {
 		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{}, []models.Edge{})
@@ -94,7 +94,7 @@ func Test__RepositoryFileDownload(t *testing.T) {
 		_, err = models.CreateUser(r.Organization.ID, restrictedAccount.ID, restrictedAccount.Email, restrictedAccount.Name)
 		require.NoError(t, err)
 
-		response := downloadFile(t, server, signer, r.Organization.ID, &restrictedAccount.ID, canvas.ID.String(), "canvas.yaml")
+		response := downloadFile(t, server, signer, r.Organization.ID, restrictedAccount, canvas.ID.String(), "canvas.yaml")
 		assert.Equal(t, http.StatusForbidden, response.Code)
 		assert.Contains(t, response.Body.String(), "Unauthorized")
 	})

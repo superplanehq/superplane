@@ -63,6 +63,7 @@ type CustomRoleManager interface {
 
 // Authorization interface
 type Authorization interface {
+	WithOrganizationPermissionSnapshot(ctx context.Context, userID, orgID string) context.Context
 	PermissionChecker
 	GroupManager
 	RoleManager

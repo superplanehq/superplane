@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -28,6 +30,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
 
 const setupTestManifest = `apiVersion: v2
@@ -78,6 +81,50 @@ func sourceIDs(sources []*pb.WorkspaceModelSource) []string {
 		ids[i] = source.Id
 	}
 	return ids
+}
+
+type workspaceProviderQueryCountKey struct{}
+
+func TestListWorkspaceModelSourcesBatchesReadyProviderKeys(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	support.SetHostedDefaultModel(t, "")
+	createReadyOnboardingIntegration(t, org, "claude")
+	createReadyOnboardingIntegration(t, org, "openai")
+	oldestOpenAI := createReadyOnboardingIntegration(t, org, "openai")
+	createReadyOnboardingIntegration(t, org, "openrouter")
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenRouter, []string{})
+	require.NoError(t, err)
+	integration := &models.Integration{}
+	require.NoError(t, db.Model(integration).Where("id = ?", oldestOpenAI).Update("created_at", time.Now().Add(-time.Minute)).Error)
+
+	stubProviderModels(r.Registry, "claude", []string{"claude-sonnet-4-6"})
+	var catalogKeys []string
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			catalogKeys = append(catalogKeys, ctx.Integration.ID().String())
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+		},
+	})
+
+	var reads atomic.Int32
+	const callback = "test:workspace_provider_key_reads"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(workspaceProviderQueryCountKey{}) == true && tx.Statement.Table == integration.TableName() {
+			reads.Add(1)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	sources, err := ListWorkspaceModelSources(context.WithValue(ctx, workspaceProviderQueryCountKey{}, true), onboardingDeps(r), org.String())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, reads.Load(), "integration reads")
+	require.Equal(t, []string{modelSourceAnthropic, modelSourceOpenAI}, sourceIDs(sources.GetReady()))
+	require.NotContains(t, sourceIDs(sources.GetConnectable()), modelSourceOpenRouter)
+	require.Empty(t, sources.GetUnavailable())
+	require.Equal(t, []string{oldestOpenAI}, catalogKeys)
 }
 
 func TestPreviewWorkspaceSetupCancelsTheProviderRequest(t *testing.T) {
@@ -308,6 +355,94 @@ func TestWorkspaceSetupUsesTheMembersSubscription(t *testing.T) {
 	require.Equal(t, models.SubscriptionProviderClaude, factory.SubscriptionProvider())
 	require.Equal(t, r.User.String(), factory.OnboardingConfigValue().CodexDefaultOwnerID)
 	require.Equal(t, models.FactoryOnboardingAgentHarnessClaudeCode, factory.OnboardingConfigValue().AgentHarness)
+}
+
+func TestWorkspaceSetupSelectsGrokBuildWithHostedDefault(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	template := seedWorkspaceSetupCatalog(t, r)
+	upsertHostedOnboardingProvider(t, db)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
+	deps := testIntakeDependencies(r)
+	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
+	check := func() *pb.WorkspaceModelSources {
+		t.Helper()
+		result, err := CheckWorkspaceSetup(ctx, db, deps, org.String(), request.Repository, "")
+		require.NoError(t, err)
+		return result.GetModelSources()
+	}
+	reject := func(source string) {
+		t.Helper()
+		request.ModelSource = source
+		_, err := CreateWorkspaceSetup(ctx, deps, org.String(), request)
+		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+		require.ErrorContains(t, err, source)
+		workspaces, err := models.ListFactories(db, org)
+		require.NoError(t, err)
+		require.Empty(t, workspaces)
+	}
+	reject("unknown-source")
+	reject(modelSourceCursorSubscription)
+	connectCursorForTest(t, db, org, r.User, cursor.Model{ID: "grok"})
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
+	reject(modelSourceCursorSubscription)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureCursor))
+
+	require.NoError(t, models.SetOrganizationCreatedByAccount(db, org, r.Account.ID))
+	draft, err := models.CreateFactory(db, org, "New workspace", "", "")
+	require.NoError(t, err)
+	require.NoError(t, draft.SetInitialOnboardingAttempt(db, uuid.New()))
+	inherit := false
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, org, draft.ID, models.UsageProviderCursor, models.UsageFundingSourceSubscription, []string{"other-model"}, &inherit)
+	require.NoError(t, err)
+	require.Equal(t, []string{modelSourceHosted}, sourceIDs(check().Ready))
+	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, org, draft.ID, models.UsageProviderCursor, models.UsageFundingSourceSubscription, []string{"grok"}, &inherit)
+	require.NoError(t, err)
+	choices := check()
+	require.Equal(t, []string{modelSourceHosted, modelSourceCursorSubscription}, sourceIDs(choices.Ready))
+	require.Equal(t, modelSourceHosted, choices.DefaultSource)
+	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
+	require.NoError(t, err)
+	require.Equal(t, []string{modelSourceHosted}, sourceIDs(web.Ready))
+
+	preview, err := PreviewWorkspaceSetup(ctx, deps, org.String(), request)
+	require.NoError(t, err)
+	require.Equal(t, modelSourceCursorSubscription, preview.ModelSource)
+	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+	connection, err := models.FindCursorConnection(db, org, r.User)
+	require.NoError(t, err)
+	require.NotNil(t, connection)
+	require.NoError(t, connection.Disconnect(db, time.Now()))
+	_, err = CreateWorkspaceSetup(ctx, deps, org.String(), request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	unchanged, err := models.FindFactory(db, org, draft.ID)
+	require.NoError(t, err)
+	require.False(t, unchanged.IsAwaitingFirstApply())
+	connectCursorForTest(t, db, org, r.User, cursor.Model{ID: "grok"})
+	created, err := CreateWorkspaceSetup(ctx, deps, org.String(), request)
+	require.NoError(t, err)
+	require.Equal(t, preview.ModelSource, created.ModelSource)
+	workspace, err := models.FindFactory(db, org, uuid.MustParse(created.FactoryId))
+	require.NoError(t, err)
+	require.Equal(t, draft.ID, workspace.ID)
+	require.Equal(t, models.SubscriptionProviderCursor, workspace.SubscriptionProvider())
+	require.Equal(t, models.FactoryOnboardingAgentHarnessCursor, workspace.OnboardingConfigValue().AgentHarness)
+	require.Equal(t, r.User.String(), workspace.OnboardingConfigValue().CodexDefaultOwnerID)
+
+	require.Equal(t, modelSourceHosted, check().DefaultSource)
+	request.ModelSource, request.SourceSha, request.WorkspaceName = "", "", ""
+	created, err = CreateWorkspaceSetup(ctx, deps, org.String(), request)
+	require.NoError(t, err)
+	require.Equal(t, modelSourceHosted, created.ModelSource)
+	workspace, err = models.FindFactory(db, org, uuid.MustParse(created.FactoryId))
+	require.NoError(t, err)
+	require.Equal(t, models.FactoryOnboardingAgentHarnessSuperPlane, workspace.OnboardingConfigValue().AgentHarness)
+	require.Empty(t, workspace.SubscriptionProvider())
 }
 
 func TestWorkspaceSetupRequiresRepositoryAccessAtConfirmation(t *testing.T) {

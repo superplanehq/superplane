@@ -15,12 +15,14 @@ import (
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 )
 
 type fakeOIDC struct {
@@ -157,6 +159,45 @@ func TestOIDCSignIn(t *testing.T) {
 		require.Equal(t, http.StatusFound, response.Code)
 		require.Contains(t, response.Header().Get("Location"), f.r.Organization.Slug)
 		require.NotEmpty(t, response.Result().Cookies())
+	})
+
+	t.Run("a stale cookie cannot carry its session start or proof into a new sign-in", func(t *testing.T) {
+		db := database.DB(t.Context())
+		account, err := models.FindActiveAccount(db, f.r.Account.ID)
+		require.NoError(t, err)
+		now := time.Now().Truncate(time.Second)
+		earlier := now.Add(-time.Hour)
+		proof := authentication.SSOSession{ConnectionID: uuid.New(), AuthUnix: earlier.Unix()}
+		token, err := authentication.GenerateAccountToken(f.service.Signer, account, earlier, time.Hour, map[string]string{
+			authentication.SSOSessionClaim: authentication.FormatSSOSessions([]authentication.SSOSession{proof}),
+		})
+		require.NoError(t, err)
+		cookie := &http.Cookie{Name: "account_token", Value: token}
+		readSession := func(cookie *http.Cookie) authentication.AccountSession {
+			t.Helper()
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.AddCookie(cookie)
+			_, valid := middleware.AccountFromRequest(request, f.service.Signer)
+			require.True(t, valid)
+			session, err := authentication.AccountSessionFromRequest(request, f.service.Signer)
+			require.NoError(t, err)
+			return session
+		}
+		before := f.callback(t, conn, fake, callbackOptions{session: cookie})
+		kept := readSession(oidcAccountCookie(t, before))
+		require.Equal(t, earlier.Unix(), kept.SessionStart.Unix())
+		require.Contains(t, kept.SSO, proof.ConnectionID.String())
+
+		require.NoError(t, account.MarkPasswordChangedInTransaction(db, now.Add(time.Microsecond)))
+		current := f.service.Now
+		t.Cleanup(func() { f.service.Now = current })
+		f.service.Now = func() time.Time { return now }
+		after := f.callback(t, conn, fake, callbackOptions{session: cookie})
+		fresh := readSession(oidcAccountCookie(t, after))
+		require.Equal(t, now.Unix(), fresh.SessionStart.Unix())
+		require.NotContains(t, fresh.SSO, proof.ConnectionID.String())
+		require.Contains(t, fresh.SSO, conn.ID.String())
+		require.Equal(t, account.PasswordVersion(), fresh.PasswordVersion)
 	})
 
 	t.Run("attributes blocked sign-ins only after verification", func(t *testing.T) {
@@ -307,7 +348,7 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 						require.Nil(t, pending.Subject)
 					}
 					if accountState == "new account" {
-						_, err = models.FindAccountByEmail(fake.email)
+						_, err = models.FindAccountByEmail(database.DB(t.Context()), fake.email)
 						require.Error(t, err)
 					}
 
@@ -316,7 +357,7 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 					require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
 					identity, err := models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
 					require.NoError(t, err)
-					account, err := models.FindAccountByEmail(fake.email)
+					account, err := models.FindAccountByEmail(database.DB(t.Context()), fake.email)
 					require.NoError(t, err)
 					require.Equal(t, account.ID, identity.AccountID)
 
@@ -780,7 +821,7 @@ func (f *flow) testAccountCookie(t *testing.T, account *models.Account) *http.Co
 	if account == nil {
 		return nil
 	}
-	token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(f.service.Signer, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	return &http.Cookie{Name: "account_token", Value: token}
 }
@@ -823,11 +864,24 @@ func (f *flow) completeTest(t *testing.T, callback *http.Request) *httptest.Resp
 }
 
 type callbackOptions struct {
+	session         *http.Cookie
 	state           string
 	keepNonce       bool
 	dropCookie      bool
 	otherConnection bool
 	fields          log.Fields
+}
+
+func oidcAccountCookie(t *testing.T, response *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	require.Equal(t, http.StatusFound, response.Code)
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "account_token" {
+			return cookie
+		}
+	}
+	t.Fatalf("no account cookie from %s", response.Header().Get("Location"))
+	return nil
 }
 
 func (f *flow) callback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC, options callbackOptions) *httptest.ResponseRecorder {
@@ -846,6 +900,9 @@ func (f *flow) callback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC
 		state = options.state
 	}
 	callback := httptest.NewRequest(http.MethodGet, "/auth/sso/"+conn.ID.String()+"/callback?code=code-1&state="+url.QueryEscape(state), nil)
+	if options.session != nil {
+		callback.AddCookie(options.session)
+	}
 	if !options.dropCookie {
 		for _, cookie := range started.Result().Cookies() {
 			if options.otherConnection && cookie.Name == loginStateCookie {

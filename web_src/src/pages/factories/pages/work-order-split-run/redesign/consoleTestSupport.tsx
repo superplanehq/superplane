@@ -14,11 +14,12 @@ export function renderConsole(
   fixture: typeof SPLIT_RUN_RUNNING,
   extra: Partial<ConsoleProps> = {},
   liveSpend?: [string, number, number],
+  entry = "/org-1/workspaces/sp/tasks/1?lineId=line-1",
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (next: typeof fixture) => (
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/org-1/workspaces/sp/tasks/1?lineId=line-1"]}>
+      <MemoryRouter initialEntries={[entry]}>
         <ThemeProvider>
           <TooltipProvider>
             <LiveHeaderSpendProvider>

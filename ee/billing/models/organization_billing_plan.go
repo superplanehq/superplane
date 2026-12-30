@@ -480,12 +480,15 @@ func ResolveOrganizationBillingPlan(tx *gorm.DB, orgID uuid.UUID) (*Organization
 		return nil, fmt.Errorf("organization is required")
 	}
 
-	plan, err := FindOrganizationBillingPlan(tx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	resolver := organizationBillingPlanResolver{tx: tx, now: time.Now()}
-	return resolver.resolve(orgID, plan)
+	type planKey uuid.UUID
+	return billing.ReadBillingSnapshot(tx.Statement.Context, planKey(orgID), func() (*OrganizationBillingPlan, error) {
+		plan, err := FindOrganizationBillingPlan(tx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		resolver := organizationBillingPlanResolver{tx: tx, now: time.Now()}
+		return resolver.resolve(orgID, plan)
+	})
 }
 
 // ResolveOrganizationBillingPlans batch-loads billing rows and their catalogs.
@@ -532,32 +535,50 @@ type organizationBillingPlanResolver struct {
 }
 
 func (r *organizationBillingPlanResolver) resolve(orgID uuid.UUID, plan *OrganizationBillingPlan) (*OrganizationBillingPlan, error) {
-	if plan == nil {
-		return persistNoneBillingPlan(r.tx, orgID)
+	var nextPlan string
+	var reconcile func() (*OrganizationBillingPlan, error)
+	switch {
+	case plan == nil:
+		nextPlan = BillingPlanNone
+		reconcile = func() (*OrganizationBillingPlan, error) { return persistNoneBillingPlan(r.tx, orgID) }
+	case plan.Catalog.Category == "trial" && !plan.IsOpenTrial(r.now):
+		nextPlan = BillingPlanNone
+		reconcile = func() (*OrganizationBillingPlan, error) { return lapseExpiredTrial(r.tx, plan) }
+	case plan.shouldLapseEndedPolarBusiness(r.now):
+		nextPlan = planAfterPaidSubscriptionEnds(plan, r.now)
+		reconcile = func() (*OrganizationBillingPlan, error) { return lapseEndedPolarBusiness(r.tx, plan) }
+	case plan.shouldLapsePaymentBlockedCatalog():
+		nextPlan = planAfterPaidSubscriptionEnds(plan, r.now)
+		reconcile = func() (*OrganizationBillingPlan, error) { return lapsePaymentBlockedCatalog(r.tx, plan) }
+	case plan.holdsPastDueGraceRow():
+		if r.graceDays == nil {
+			graceDays, err := installationPastDueGraceDays(r.tx)
+			if err != nil {
+				return nil, err
+			}
+			r.graceDays = &graceDays
+		}
+		if plan.pastDueGraceEnded(r.now, *r.graceDays) {
+			nextPlan = planAfterPaidSubscriptionEnds(plan, r.now)
+			reconcile = func() (*OrganizationBillingPlan, error) { return lapseEndedPastDueGrace(r.tx, plan, *r.graceDays) }
+		}
 	}
-	if plan.Catalog.Category == "trial" && !plan.IsOpenTrial(r.now) {
-		return lapseExpiredTrial(r.tx, plan)
-	}
-	if plan.shouldLapseEndedPolarBusiness(r.now) {
-		return lapseEndedPolarBusiness(r.tx, plan)
-	}
-	if plan.shouldLapsePaymentBlockedCatalog() {
-		return lapsePaymentBlockedCatalog(r.tx, plan)
-	}
-	if !plan.holdsPastDueGraceRow() {
+	if reconcile == nil {
 		return plan, nil
 	}
-	if r.graceDays == nil {
-		graceDays, err := installationPastDueGraceDays(r.tx)
-		if err != nil {
-			return nil, err
-		}
-		r.graceDays = &graceDays
+	if !billing.PlanReconciliationDisabled(r.tx.Statement.Context) {
+		return reconcile()
 	}
-	if plan.pastDueGraceEnded(r.now, *r.graceDays) {
-		return lapseEndedPastDueGrace(r.tx, plan, *r.graceDays)
+	catalog, err := FindBillingPlan(r.tx, nextPlan)
+	if err != nil {
+		return nil, err
 	}
-	return plan, nil
+	effective := OrganizationBillingPlan{OrganizationID: orgID, PlanSource: BillingPlanSourceSystem}
+	if plan != nil {
+		effective = *plan
+	}
+	effective.Plan, effective.PlanID, effective.Catalog = nextPlan, catalog.ID, *catalog
+	return &effective, nil
 }
 
 // AssertOrganizationPlanAllowsRuns rejects an agent run when the organization

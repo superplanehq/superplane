@@ -25,7 +25,7 @@ func TestOrganizationAuthMiddleware_CookieAuthErrors(t *testing.T) {
 	r := support.Setup(t)
 	signer := jwt.NewSigner("test-secret")
 
-	token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	handler := OrganizationAuthMiddleware(signer)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -463,7 +463,7 @@ func TestOrganizationAuthMiddleware_BlockedSupportSessionTargetFallsBackToAdmin(
 	_, err = models.CreateUser(r.Organization.ID, targetAccount.ID, targetAccount.Email, targetAccount.Name)
 	require.NoError(t, err)
 
-	accountToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	accountToken, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	supportSessionToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), targetAccount.ID.String())
 	require.NoError(t, err)
@@ -496,7 +496,7 @@ func TestAccountAuthMiddleware_BlockedSupportSessionTargetClearsCookie(t *testin
 	targetAccount, err := models.CreateAccount("Blocked Target", "blocked-account-target@example.com")
 	require.NoError(t, err)
 
-	accountToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	accountToken, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	supportSessionToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), targetAccount.ID.String())
 	require.NoError(t, err)
@@ -530,7 +530,7 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 
 	t.Run("valid JWT beyond absolute session age is rejected", func(t *testing.T) {
 		now := time.Now()
-		token := mintTestAccountToken(t, signer, r.Account.ID.String(), now,
+		token := mintTestAccountToken(t, signer, r.Account, now,
 			now.Add(-authentication.AccountSessionMaxAge()-time.Hour), time.Hour)
 		_, err := signer.ValidateAndGetClaims(token)
 		require.NoError(t, err)
@@ -544,7 +544,9 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 	})
 
 	t.Run("token without ses claim is rejected", func(t *testing.T) {
-		legacyToken, err := signer.Generate(r.Account.ID.String(), time.Hour)
+		legacyToken, err := signer.GenerateWithClaims(time.Hour, map[string]string{
+			"sub": r.Account.ID.String(), "password_version": r.Account.PasswordVersion(),
+		})
 		require.NoError(t, err)
 
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
@@ -556,42 +558,56 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, res.Code)
 	})
 
-	t.Run("valid JWT with expired session start is rejected", func(t *testing.T) {
-		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now().Add(-authentication.AccountSessionMaxAge()-time.Hour), time.Hour)
-		require.NoError(t, err)
-		claims, err := signer.ValidateAndGetClaims(token)
-		require.NoError(t, err)
-		require.True(t, r.Account.IsSessionFresh(int64(claims["iat"].(float64))))
+	for _, test := range []struct {
+		name    string
+		version any
+	}{
+		{name: "missing"},
+		{name: "wrong type", version: 1},
+		{name: "malformed", version: "not-a-version"},
+	} {
+		t.Run("rejects a "+test.name+" password version", func(t *testing.T) {
+			require.Nil(t, r.Account.PasswordChangedAt)
+			now := time.Now()
+			claims := testAccountClaims(r.Account, now, now, time.Hour)
+			delete(claims, "password_version")
+			if test.version != nil {
+				claims["password_version"] = test.version
+			}
+			token, err := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, claims).SignedString([]byte(signer.Secret))
+			require.NoError(t, err)
+			_, err = signer.ValidateAndGetClaims(token)
+			require.NoError(t, err)
 
-		req := httptest.NewRequest(http.MethodGet, "/account", nil)
-		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, req)
-		assert.Equal(t, http.StatusUnauthorized, res.Code)
-	})
+			req := httptest.NewRequest(http.MethodGet, "/account", nil)
+			req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			require.Equal(t, http.StatusUnauthorized, res.Code)
+		})
+	}
 
-	t.Run("cookie issued before password change is rejected", func(t *testing.T) {
-		oldToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
-		require.NoError(t, err)
-
-		// Bump password_changed_at so the cookie's iat is now stale.
-		require.NoError(t, r.Account.MarkPasswordChangedInTransaction(database.Conn(), time.Now().Add(time.Minute)))
-
+	t.Run("rotation invalidates a cookie issued in the same second", func(t *testing.T) {
+		issued := time.Now().UTC().Truncate(time.Second).Add(-time.Second + 100*time.Microsecond)
+		oldToken := mintTestAccountToken(t, signer, r.Account, issued, issued, time.Hour)
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
 		req.AddCookie(&http.Cookie{Name: "account_token", Value: oldToken})
 
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
+		require.Equal(t, http.StatusNoContent, res.Code)
+
+		require.NoError(t, r.Account.MarkPasswordChangedInTransaction(database.Conn(), issued.Add(time.Microsecond)))
+		res = httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
 
 		assert.Equal(t, http.StatusUnauthorized, res.Code)
 	})
 
-	t.Run("cookie issued after password change is accepted", func(t *testing.T) {
-		// Roll password_changed_at into the past so a freshly-issued
-		// cookie's iat is newer than it.
-		require.NoError(t, r.Account.MarkPasswordChangedInTransaction(database.Conn(), time.Now().Add(-time.Hour)))
-
-		freshToken, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+	t.Run("extra claims cannot override the version on a fresh cookie", func(t *testing.T) {
+		freshToken, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour, map[string]string{
+			"password_version": "never",
+		})
 		require.NoError(t, err)
 
 		req := httptest.NewRequest(http.MethodGet, "/account", nil)
@@ -604,7 +620,7 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 	})
 
 	t.Run("blocked account cookie is rejected with contact-support message", func(t *testing.T) {
-		token, err := authentication.GenerateAccountToken(signer, r.Account.ID.String(), time.Now(), time.Hour)
+		token, err := authentication.GenerateAccountToken(signer, r.Account, time.Now(), time.Hour)
 		require.NoError(t, err)
 		require.NoError(t, r.Account.Block(database.Conn(), time.Now()))
 
@@ -621,13 +637,75 @@ func TestAccountAuthMiddleware_FreshnessCheck(t *testing.T) {
 	})
 }
 
+func TestBrowserSessionRevocationSurvivesSuspensionExpiry(t *testing.T) {
+	r := support.Setup(t)
+	signer := jwt.NewSigner("test-secret")
+	db := database.DB(t.Context())
+	now := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Minute)
+	rules, err := models.ParseAccountAbuseRules(`{"internalAttempts":1,"suspendSeconds":5}`)
+	require.NoError(t, err)
+	suspend := func() {
+		_, err := rules.Record(db, r.Account.ID, models.AbuseObservation{Internal: true}, now)
+		require.NoError(t, err)
+	}
+	valid := func(token string) bool {
+		req := httptest.NewRequest(http.MethodGet, "/account", nil)
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+		_, ok := AccountFromRequest(req, signer)
+		return ok
+	}
+	first := mintTestAccountToken(t, signer, r.Account, now, now, time.Hour)
+	require.True(t, valid(first))
+	suspend()
+	unblocked, err := models.FindActiveAccount(db, r.Account.ID)
+	require.NoError(t, err)
+	require.NotNil(t, unblocked.SuspendedUntil)
+	require.False(t, unblocked.IsBlocked())
+	require.False(t, valid(first))
+
+	second := mintTestAccountToken(t, signer, unblocked, now, now, time.Hour)
+	require.True(t, valid(second))
+	firstCutoff := *unblocked.PasswordChangedAt
+	require.Equal(t, now.Add(time.Second), firstCutoff.UTC())
+	suspend()
+	stored, err := models.FindActiveAccount(db, r.Account.ID)
+	require.NoError(t, err)
+	require.True(t, stored.PasswordChangedAt.After(firstCutoff))
+	require.False(t, valid(second))
+}
+
+func TestBrowserSessionRefreshCannotCrossPasswordRotation(t *testing.T) {
+	r := support.Setup(t)
+	signer := jwt.NewSigner("test-secret")
+	issued := time.Now().Add(-2 * time.Minute)
+	oldToken := mintTestAccountToken(t, signer, r.Account, issued, issued, time.Hour)
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	req.AddCookie(&http.Cookie{Name: "account_token", Value: oldToken})
+	account, err := getValidatedAccountFromCookie(req, signer)
+	require.NoError(t, err)
+	priorVersion := account.PasswordVersion()
+
+	require.NoError(t, account.MarkPasswordChangedInTransaction(database.DB(t.Context()), time.Now().UTC().Truncate(time.Microsecond)))
+	res := httptest.NewRecorder()
+	authentication.MaybeRefreshAccountSession(res, req, signer)
+	cookies := res.Result().Cookies()
+	require.Len(t, cookies, 1)
+	refreshed := httptest.NewRequest(http.MethodGet, "/account", nil)
+	refreshed.AddCookie(cookies[0])
+	session, err := authentication.AccountSessionFromRequest(refreshed, signer)
+	require.NoError(t, err)
+	require.Equal(t, priorVersion, session.PasswordVersion)
+	_, err = getValidatedAccountFromCookie(refreshed, signer)
+	require.Error(t, err)
+}
+
 func TestOrganizationAuthMiddleware_RefreshesSessionOnActivity(t *testing.T) {
 	r := support.Setup(t)
 	signer := jwt.NewSigner("test-secret")
 
 	issuedAt := time.Now().Add(-2 * time.Hour)
 	sessionStart := issuedAt
-	oldToken := mintTestAccountToken(t, signer, r.Account.ID.String(), issuedAt, sessionStart, 24*time.Hour)
+	oldToken := mintTestAccountToken(t, signer, r.Account, issuedAt, sessionStart, 24*time.Hour)
 
 	handler := OrganizationAuthMiddleware(signer)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -648,21 +726,26 @@ func TestOrganizationAuthMiddleware_RefreshesSessionOnActivity(t *testing.T) {
 	assert.NotEqual(t, oldToken, cookies[0].Value)
 }
 
-func mintTestAccountToken(t *testing.T, signer *jwt.Signer, accountID string, issuedAt, sessionStart time.Time, ttl time.Duration) string {
+func mintTestAccountToken(t *testing.T, signer *jwt.Signer, account *models.Account, issuedAt, sessionStart time.Time, ttl time.Duration) string {
 	t.Helper()
 
-	token := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, jwtLib.MapClaims{
-		"sub": accountID,
-		"iat": issuedAt.Unix(),
-		"nbf": issuedAt.Unix(),
-		"exp": issuedAt.Add(ttl).Unix(),
-		"ses": fmt.Sprintf("%d", sessionStart.Unix()),
-	})
+	token := jwtLib.NewWithClaims(jwtLib.SigningMethodHS256, testAccountClaims(account, issuedAt, sessionStart, ttl))
 
 	tokenString, err := token.SignedString([]byte(signer.Secret))
 	require.NoError(t, err)
 
 	return tokenString
+}
+
+func testAccountClaims(account *models.Account, issuedAt, sessionStart time.Time, ttl time.Duration) jwtLib.MapClaims {
+	return jwtLib.MapClaims{
+		"sub":              account.ID.String(),
+		"iat":              issuedAt.Unix(),
+		"nbf":              issuedAt.Unix(),
+		"exp":              issuedAt.Add(ttl).Unix(),
+		"ses":              fmt.Sprintf("%d", sessionStart.Unix()),
+		"password_version": account.PasswordVersion(),
+	}
 }
 
 func assertSupportSessionCookieCleared(t *testing.T, recorder *httptest.ResponseRecorder) {

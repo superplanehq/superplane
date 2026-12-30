@@ -98,7 +98,7 @@ func TestCLIDeviceApprovalRequiresTheAccountShownToTheUser(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.CreateUser(resources.Organization.ID, other.ID, other.Email, other.Name)
 	require.NoError(t, err)
-	otherCookie, err := authentication.GenerateAccountToken(server.jwt, other.ID.String(), time.Now(), time.Hour)
+	otherCookie, err := authentication.GenerateAccountToken(server.jwt, other, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	for _, decision := range []string{"approve", "deny"} {
@@ -123,7 +123,7 @@ func TestCLIDeviceApprovalClosesAfterFiveIncorrectCodes(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.CreateUser(resources.Organization.ID, other.ID, other.Email, other.Name)
 	require.NoError(t, err)
-	otherCookie, err := authentication.GenerateAccountToken(secondAPI.jwt, other.ID.String(), time.Now(), time.Hour)
+	otherCookie, err := authentication.GenerateAccountToken(secondAPI.jwt, other, time.Now(), time.Hour)
 	require.NoError(t, err)
 	grant := startCLIDeviceForTest(t, server)
 	path := cliauth.ApprovalAPIPath + grant.RequestID.String()
@@ -165,7 +165,7 @@ func TestCLISessionWorksWithoutOrganizationThenAfterJoiningAndLeaving(t *testing
 	t.Setenv(billingmodels.BillingEnabledEnv, "no")
 	account, err := models.CreateAccount("No Organizations", support.RandomName("no-org")+"@test.com")
 	require.NoError(t, err)
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 
 	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
@@ -267,7 +267,7 @@ func TestCLISessionProtectionsAreNotReactivatedByMembership(t *testing.T) {
 	db := database.DB(t.Context())
 	account, err := models.CreateAccount("Later Member", support.RandomName("later")+"@test.com")
 	require.NoError(t, err)
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	organization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
 
@@ -293,7 +293,7 @@ func TestCLIDeviceSessionKeepsBrowserAbsoluteDeadline(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	browserStart := now.Add(4 * time.Minute).Add(-authentication.AccountSessionMaxAge())
 	deadline := browserStart.Add(authentication.AccountSessionMaxAge())
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), browserStart, time.Hour)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, browserStart, time.Hour)
 	require.NoError(t, err)
 
 	grant := approveCLIDeviceForTest(t, server, account.ID, cookie)
@@ -460,7 +460,7 @@ func TestBrowserOnboardingResumesOrganizationCreatedByCLI(t *testing.T) {
 	server, _, _ := setupTestServer(r, t)
 	account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
 	require.NoError(t, err)
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
 	start := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingPath, "", token, []byte(`{}`))
@@ -526,7 +526,7 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	t.Setenv(billingmodels.BillingEnabledEnv, "no")
 	account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
 	require.NoError(t, err)
-	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 	require.NoError(t, err)
 	login := func() string {
 		return redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
@@ -698,7 +698,7 @@ func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 	now := time.Now()
 	connectionID := uuid.New()
 	ssoCookie := func(claim string) string {
-		token, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), now, time.Hour, map[string]string{authentication.SSOSessionClaim: claim})
+		token, err := authentication.GenerateAccountToken(server.jwt, account, now, time.Hour, map[string]string{authentication.SSOSessionClaim: claim})
 		require.NoError(t, err)
 		return token
 	}
@@ -742,7 +742,7 @@ func TestCLIWorkspaceSetupRejectsStaleBrowserAccount(t *testing.T) {
 			server, _, _ := setupTestServer(r, t)
 			account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
 			require.NoError(t, err)
-			cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+			cookie, err := authentication.GenerateAccountToken(server.jwt, account, time.Now(), time.Hour)
 			require.NoError(t, err)
 			token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
 			id := startWorkspaceSetupForTest(t, server, token, "")

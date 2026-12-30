@@ -479,7 +479,7 @@ func (a *Handler) handleSuccessfulAuth(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 
-	if err := IssueAccountSession(w, r, a.jwtSigner, account.ID.String()); err != nil {
+	if err := IssueAccountSession(w, r, a.jwtSigner, account); err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
@@ -512,8 +512,10 @@ func (a *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	var endSessionURL string
 	if a.sso != nil {
 		if session, err := AccountSessionFromRequest(r, a.jwtSigner); err == nil {
-			if target, ok := a.sso.EndSession(r.Context(), session.AccountID, session.SSO); ok {
-				endSessionURL = target
+			if _, err := accountForBrowserSession(r, session); err == nil {
+				if target, ok := a.sso.EndSession(r.Context(), session.AccountID, session.SSO); ok {
+					endSessionURL = target
+				}
 			}
 		}
 	}
@@ -592,7 +594,7 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := r.FormValue("email")
+	email := utils.NormalizeEmail(r.FormValue("email"))
 	password := r.FormValue("password")
 
 	if email == "" || password == "" {
@@ -600,31 +602,34 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find account by email
-	account, err := models.FindAccountByEmail(email)
+	const unavailable = "Password login is temporarily unavailable. Try again later."
+	db := database.DB(r.Context())
+	attempt, retryAfter, err := models.ReservePasswordLoginAttempt(db, passwordLoginAttemptID(email))
 	if err != nil {
-		log.Warnf("Login attempt with invalid email: %s", email)
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+		log.Errorf("Failed to reserve password login attempt: %v", err)
+		http.Error(w, unavailable, http.StatusServiceUnavailable)
+		return
+	}
+	if err := models.DeleteExpiredPasswordLoginAttempts(db); err != nil {
+		log.Warnf("Failed to delete expired password login attempts: %v", err)
+	}
+	if attempt == nil {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		http.Error(w, "Too many login attempts. Try again later.", http.StatusTooManyRequests)
 		return
 	}
 
-	logging.AddRequestLogFields(r.Context(), log.Fields{
-		"attempted_account_id": account.ID.String(),
-		"object_id":            account.ID.String(),
-	})
-
-	// Find password auth for this account
-	passwordAuth, err := models.FindAccountPasswordAuthByAccountID(account.ID)
-	if err != nil {
-		log.Warnf("Login attempt for account without password auth: %s", email)
+	account, verifyErr := verifyPasswordLogin(db, email, password)
+	if account == nil && verifyErr == nil {
 		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-
-	// Verify password
-	if !crypto.VerifyPassword(passwordAuth.PasswordHash, password) {
-		log.Warnf("Invalid password attempt for account: %s", email)
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+	if err := attempt.Release(db); err != nil {
+		log.Warnf("Failed to release password login attempt: %v", err)
+	}
+	if verifyErr != nil {
+		log.Errorf("Failed to verify password login: %v", verifyErr)
+		http.Error(w, unavailable, http.StatusServiceUnavailable)
 		return
 	}
 
@@ -633,7 +638,7 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := IssueAccountSession(w, r, a.jwtSigner, account.ID.String()); err != nil {
+	if err := IssueAccountSession(w, r, a.jwtSigner, account); err != nil {
 		log.Errorf("Failed to generate token for password login: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
@@ -644,6 +649,37 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	// Use StatusSeeOther (303) instead of StatusTemporaryRedirect (307) for POST requests
 	// This ensures the browser uses GET for the redirect, not POST
 	http.Redirect(w, r, redirectURL, http.StatusSeeOther) // #nosec G710 -- getRedirectURL returns a validated internal path.
+}
+
+func passwordLoginAttemptID(email string) string {
+	return crypto.HashToken("password-login\x00" + email)
+}
+
+// Invalid credentials return no account and no error so all such attempts count.
+func verifyPasswordLogin(db *gorm.DB, email, password string) (*models.Account, error) {
+	account, err := models.FindAccountByEmail(db, email)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	logging.AddRequestLogFields(db.Statement.Context, log.Fields{
+		"attempted_account_id": account.ID.String(),
+		"object_id":            account.ID.String(),
+	})
+
+	passwordAuth, err := models.FindAccountPasswordAuthByAccountIDInTransaction(db, account.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !crypto.VerifyPassword(passwordAuth.PasswordHash, password) {
+		return nil, nil
+	}
+	return account, nil
 }
 
 func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
@@ -682,7 +718,7 @@ func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := models.FindAccountByEmail(email); err == nil {
+	if _, err := models.FindAccountByEmail(database.DB(r.Context()), email); err == nil {
 		http.Error(w, "Account already exists", http.StatusConflict)
 		return
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -735,7 +771,7 @@ func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := IssueAccountSession(w, r, a.jwtSigner, account.ID.String()); err != nil {
+	if err := IssueAccountSession(w, r, a.jwtSigner, account); err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
@@ -770,7 +806,7 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(r.Context()), email)
 	if err == nil && account.IsBlocked() {
 		successResponse()
 		return
@@ -982,7 +1018,7 @@ var errAccountError = fmt.Errorf("Internal server error")
 // checkSignupPolicy verifies account access and whether a new-user signup
 // would be allowed without creating records or consuming a magic code.
 func (a *Handler) checkSignupPolicy(email string, r *http.Request) error {
-	account, err := models.FindAccountByEmail(email)
+	account, err := models.FindAccountByEmail(database.DB(r.Context()), email)
 	if err == nil {
 		logging.AddRequestLogFields(r.Context(), log.Fields{
 			"attempted_account_id": account.ID.String(),
@@ -1012,7 +1048,8 @@ func (a *Handler) checkSignupPolicy(email string, r *http.Request) error {
 // findOrCreateAccountForMagicCode returns the existing account or creates a
 // new one. Signup policy must already be verified by checkSignupPolicy.
 func (a *Handler) findOrCreateAccountForMagicCode(email string, r *http.Request) (*models.Account, bool, error) {
-	account, err := models.FindAccountByEmail(email)
+	db := database.DB(r.Context())
+	account, err := models.FindAccountByEmail(db, email)
 	if err == nil {
 		return account, false, nil
 	}
@@ -1028,7 +1065,7 @@ func (a *Handler) findOrCreateAccountForMagicCode(email string, r *http.Request)
 
 	account, err = models.CreateAccount(name, email)
 	if err != nil {
-		account, err = models.FindAccountByEmail(email)
+		account, err = models.FindAccountByEmail(db, email)
 		if err != nil {
 			log.Errorf("Failed to create or find account for %s: %v", email, err)
 			return nil, false, errAccountError
@@ -1068,7 +1105,7 @@ func (a *Handler) issueSessionAndRedirect(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := IssueAccountSession(w, r, a.jwtSigner, account.ID.String()); err != nil {
+	if err := IssueAccountSession(w, r, a.jwtSigner, account); err != nil {
 		log.Errorf("Failed to generate token for magic code login: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
@@ -1171,29 +1208,28 @@ func generateMagicCode() (string, error) {
 }
 
 func (a *Handler) handleMagicLinkRedirect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		http.Error(w, "Missing token", http.StatusBadRequest)
 		return
 	}
 
-	authPath := "/login"
+	destination := url.URL{Path: "/login"}
+	query := url.Values{}
 	if isSignupIntentFromRequest(r) {
-		authPath = "/signup"
+		destination.Path = "/signup"
+		query.Set("signup", "true")
 	}
 
-	redirectURL := fmt.Sprintf("%s?magic_link_token=%s", authPath, url.QueryEscape(token))
-
-	// Preserve the redirect parameter so invite context survives the
-	// magic-link round-trip through email.
 	if redirect := r.URL.Query().Get("redirect"); redirect != "" {
-		redirectURL += "&redirect=" + url.QueryEscape(redirect)
+		query.Set("redirect", redirect)
 	}
-	if isSignupIntentFromRequest(r) {
-		redirectURL += "&signup=true"
-	}
+	destination.RawQuery = query.Encode()
+	fragment := url.Values{"magic_link_token": {token}}
 
-	http.Redirect(w, r, redirectURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, destination.String()+"#"+fragment.Encode(), http.StatusTemporaryRedirect)
 }
 
 func stripNonDigits(s string) string {
@@ -1271,7 +1307,7 @@ func (a *Handler) findOrCreateAccountForProvider(ctx context.Context, gothUser g
 		return nil, false, err
 	}
 
-	account, err = models.FindAccountByEmail(gothUser.Email)
+	account, err = models.FindAccountByEmail(database.DB(ctx), gothUser.Email)
 	if err == nil {
 		logging.AddRequestLogFields(ctx, log.Fields{
 			"attempted_account_id": account.ID.String(),

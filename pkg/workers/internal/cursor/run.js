@@ -263,7 +263,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   }
 
   function captureFailure(error) {
-    if (sdkSummary || !planning || !error) return;
+    if (sdkSummary || !error) return;
     const raw = typeof error === "string" ? error : error.message || error.code;
     if (typeof raw !== "string") return;
     const safe = sanitizeDiagnostic(raw, redactionEnv).trim();
@@ -280,7 +280,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     if (run.error?.status) failureReason ??= cursorFailure(run.error);
     captureFailure(event.message);
     captureFailure(run.error);
-    if (sdkSummary || canceled || !planning) return;
+    if (sdkSummary || canceled) return;
 
     // A status can arrive before the SDK makes its error details available.
     // Give wait() or the next stream error a brief chance to supply the cause.
@@ -492,48 +492,4 @@ if (require.main === module) {
     .then(exitPrompt, () => exitPrompt(1));
 }
 
-// Review turns have no checkout, tools, inherited session or live prompt log.
-async function review(loadSDK, prompt, route) {
-  const { url, credential: apiKey } = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY);
-  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
-  if (!url || !apiKey) throw new Error();
-  process.env.CURSOR_BACKEND_URL = url;
-  const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = loadSDK();
-  Cursor.configure({ local: { useHttp1ForAgent: true } });
-  const model = selectModel(await Cursor.models.list({ apiKey }), route.model, route.cursor_variant);
-  if (!model) throw new Error();
-  const cwd = process.cwd();
-  const store = path.join(cwd, "store");
-  fs.mkdirSync(store, { mode: 0o700 });
-  const platform = await createAgentPlatform({ workspaceRef: cwd, stateRoot: store, localStore: new JsonlLocalAgentStore(store) });
-  const options = { model, mode: "plan", mcpServers: {} };
-  const agent = await platform.createAgent({ ...options, apiKey, local: { cwd, settingSources: [] }, tools: [] });
-  const streamed = {};
-  let run, result, succeeded = false;
-  try {
-    if (!matchesModel(agent.model, model)) throw new Error();
-    run = await agent.send(prompt, options);
-    for await (const event of run.stream()) {
-      if (event.type === "usage") addUsage(streamed, availableUsage(event.usage));
-      if (event.type === "tool_call") {
-        await run.cancel();
-        throw new Error();
-      }
-    }
-    result = await run.wait();
-    if (result.status !== "finished" || (run.model && !matchesModel(run.model, model)) ||
-        (result.model && !matchesModel(result.model, model))) throw new Error();
-    succeeded = true;
-    return { text: result.result, usage: result.usage || run.usage ? availableUsage(result.usage ?? run.usage) : streamed };
-  } finally {
-    try {
-      const state = readMeasurements();
-      turnMeasurements(state, run, result, streamed, succeeded);
-      fs.writeFileSync(usageFile, JSON.stringify(state), { mode: 0o600 });
-    } finally {
-      await agent[Symbol.asyncDispose]();
-    }
-  }
-}
-
-module.exports = { runPrompt, mergeUsage, review };
+module.exports = { runPrompt, mergeUsage };
