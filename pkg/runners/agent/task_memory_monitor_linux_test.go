@@ -27,7 +27,6 @@ func TestTaskMemorySampleIncludesTaskUsageAndProcesses(t *testing.T) {
 	require.Zero(t, sample.Kills)
 	require.Len(t, sample.Processes, 1)
 	require.Equal(t, os.Getpid(), sample.Processes[0].PID)
-	require.NotEmpty(t, sample.Processes[0].Name)
 	require.Positive(t, sample.Processes[0].RSSBytes)
 	require.NoError(t, os.Remove(filepath.Join(dir, "memory.current")))
 	_, err = readTaskMemorySample(dir)

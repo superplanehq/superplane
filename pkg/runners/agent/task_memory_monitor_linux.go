@@ -15,7 +15,6 @@ import (
 
 type taskProcessMemory struct {
 	PID      int    `json:"pid"`
-	Name     string `json:"name"`
 	RSSBytes uint64 `json:"rss_bytes"`
 }
 
@@ -72,9 +71,6 @@ func readProcessMemory(pid int) (taskProcessMemory, error) {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if name, ok := strings.CutPrefix(line, "Name:"); ok {
-			process.Name = strings.TrimSpace(name)
-		}
 		if value, ok := strings.CutPrefix(line, "VmRSS:"); ok {
 			fields := strings.Fields(value)
 			if len(fields) == 2 && fields[1] == "kB" {

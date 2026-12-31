@@ -454,6 +454,14 @@ case "$1" in
         }
       '
     fi
+    if [ -n "$LARGE_TELEMETRY" ]; then
+      node -e '
+        for (let i=0; i<3000; i++) {
+          console.log(JSON.stringify({type: "step_start"}));
+          console.log(JSON.stringify({type: "step_finish", part: {tokens: {input: 1, output: 1}, reason: "stop"}}));
+        }
+      '
+    fi
     if [ -n "$SPLIT_REPLY" ]; then
       node -e '
         const credential = process.env.FIXTURE_TOKEN;
@@ -504,10 +512,11 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		return result, output, err
 	}
 	t.Run("missing permissions without diagnostics", func(t *testing.T) {
-		result, output, err := runPrompt("DROP_PERMISSIONS")
+		result, output, err := runPrompt("DROP_PERMISSIONS", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture")
 		require.Error(t, err)
 		require.Contains(t, string(output), "OpenCode configuration")
 		require.NoFileExists(t, result)
+		require.Contains(t, string(output), "\"type\":\"activity_end\",\"status\":\"failed\"")
 	})
 	t.Run("repeated fragments", func(t *testing.T) {
 		result, output, err := runPrompt("")
@@ -529,6 +538,14 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.LessOrEqual(t, len(data), 512*1024)
 		require.Empty(t, resultPayload(t, result)["result"])
 	})
+	t.Run("oversized telemetry preserves usage", func(t *testing.T) {
+		result, output, _ := runPrompt("LARGE_TELEMETRY")
+		data, err := os.ReadFile(result)
+		require.NoError(t, err, "%s", output)
+		require.LessOrEqual(t, len(data), 512*1024)
+		require.Greater(t, resultPayload(t, result)["usage"].(map[string]any)["input_tokens"].(float64), float64(0))
+	})
+
 	for _, mode := range []string{"stdout", "activity"} {
 		t.Run("redacts split text in "+mode, func(t *testing.T) {
 			var env []string
@@ -570,6 +587,58 @@ proxy.listen(0, "127.0.0.1", async () => {
     proxy.close();
   }
 });`, t.TempDir())
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+}
+
+func TestOpenCodeV2HTTPSCatalogUsesHTTPProxy(t *testing.T) {
+	dir := t.TempDir()
+	command := exec.Command("node", "-e", `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const net = require("node:net");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const { ensureOpenCodeModelCatalog } = require("./run.js");
+const root = process.argv[1];
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+  "-keyout", root+"/key.pem", "-out", root+"/cert.pem", "-days", "1",
+  "-subj", "/CN=catalog.invalid", "-addext", "subjectAltName=DNS:catalog.invalid"], {stdio:"ignore"});
+const catalog = https.createServer({
+  key: fs.readFileSync(root+"/key.pem"), cert: fs.readFileSync(root+"/cert.pem"),
+}, (req,res) => res.end(JSON.stringify({openrouter:{models:{fixture:{id:"fixture"}}}})));
+let connections = 0;
+const proxy = http.createServer();
+proxy.on("connect", (req, client, head) => {
+  connections++;
+  const upstream = net.connect(catalog.address().port, "127.0.0.1", () => {
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    upstream.write(head);
+    client.pipe(upstream).pipe(client);
+  });
+  upstream.on("error", () => client.destroy());
+  client.on("error", () => upstream.destroy());
+});
+(async () => {
+  await new Promise(r=>catalog.listen(0,"127.0.0.1",r));
+  await new Promise(r=>proxy.listen(0,"127.0.0.1",r));
+  try {
+    for (const name of ["HTTP_PROXY", "http_proxy"]) {
+      const env = {PATH: process.env.PATH,
+        CURL_CA_BUNDLE: root+"/cert.pem",
+        OPENCODE_MODELS_URL: "https://catalog.invalid:"+catalog.address().port,
+        [name]: "http://127.0.0.1:"+proxy.address().port};
+      assert.equal(await ensureOpenCodeModelCatalog(path.join(root,name),"fixture",env,()=>({}),2), "cache");
+    }
+    assert.equal(connections,2);
+  } finally {
+    proxy.closeAllConnections(); proxy.close();
+    catalog.closeAllConnections(); catalog.close();
+  }
+})().catch(e=>{console.error(e);process.exitCode=1});
+`, dir)
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 }

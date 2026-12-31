@@ -1249,248 +1249,263 @@ async function runPrompt(promptFile, model, helpers = {}) {
     turn: promptCount + 1,
   });
   activity.start();
-  if (planning) {
-    printLiveLogLine("Planning session tools enabled");
-  }
-
-  ensureXdgDirs(sp);
-
-  const currentModel = catalogModelId(model);
-  const version = helpers.openCodeVersion
-    ? helpers.openCodeVersion()
-    : openCodeVersion(env);
-  printLiveLogLine("OpenCode runtime major " + version);
-  const childEnv = openCodeProcessEnv(sp, env, version);
-  const ensureModelCatalog =
-    helpers.ensureOpenCodeModelCatalog || ensureOpenCodeModelCatalog;
-  const catalogSource = await ensureModelCatalog(
-    sp,
-    currentModel,
-    childEnv,
-    spawnSync,
-    version,
-  );
-  if (catalogSource === "bundled") {
-    printLiveLogLine(
-      `Model catalog refresh unavailable. Using bundled metadata for ${currentModel}.`,
-    );
-  }
-  let providerOrder = [];
-  if (!customLLMFromEnv(env) && currentModel) {
-    const endpoints = await listModelEndpoints(
-      currentModel,
-      env,
-      helpers.fetch,
-    );
-    providerOrder = orderProviderTags(endpoints);
-    printLiveLogLine(providerOrderLogLine(providerOrder));
-  }
-  writeOpenCodeConfig(
-    sp,
-    env,
-    currentModel ? [currentModel] : [],
-    cwd,
-    providerOrder,
-    version,
-  );
-  if (version === 2) validateOpenCodeConfig(sp, childEnv);
-
-  const deadline = waitDeadlineMs(env, now);
-  let lastResult = {};
-  let lastUsage = emptyUsage();
-  let lastCost = 0;
-  let sessionID = rewindPlanning ? "" : readSessionID(sp);
-  const continuing = promptCount > 0 && Boolean(sessionID);
-  if (continuing) {
-    printLiveLogLine(
-      `Continuing OpenCode session on ${agentModelId(currentModel, env) || currentModel}`,
-    );
-  } else {
-    const startModel = agentModelId(currentModel, env) || model;
-    if (startModel) {
-      printLiveLogLine(`Starting OpenCode · ${startModel}`);
-    } else {
-      printLiveLogLine("Starting OpenCode");
+  try {
+    if (planning) {
+      printLiveLogLine("Planning session tools enabled");
     }
-  }
 
-  const telemetry = loadTurnTelemetry();
-  const formatter = createOpenCodeFormatter(
-    telemetry,
-    (id) => {
-      sessionID = id || sessionID;
-      writeSessionID(sp, sessionID);
-    },
-    activity,
-    version,
-  );
-  const loadSessionUsage = helpers.readSessionUsage || readSessionUsage;
-  const sessionUsageBefore = loadSessionUsage(sp);
-  const sessionStepsBefore = readSessionStepUsages(sp);
-  const firstPromptTurn = telemetry.currentTurn() + 1;
+    ensureXdgDirs(sp);
 
-  let failed = false;
-  let exitCode = 0;
-  let lastErrorText = "";
-  let attempt = 1;
-  let pendingSuccessfulRoundtrips = 0;
-  const modelCallOutcomes = [];
-  const reportedConfigDiagnostics = new Set();
-
-  while (true) {
-    printLiveLogLine(callingOpenCodeLine(currentModel, attempt, env));
-    const sessionBeforeAttempt = sessionID;
-    const args = opencodeRunArgs({
-      model: currentModel,
-      sessionID: sessionID || undefined,
-      prompt,
-      cwd,
-      thinking,
-      env,
-      version,
-    });
-    const spawnResult = applyConfigDiagnostics(
-      await spawnOpenCodeTurn(args, childEnv, cwd, formatter, helpers),
+    const currentModel = catalogModelId(model);
+    const version = helpers.openCodeVersion
+      ? helpers.openCodeVersion()
+      : openCodeVersion(env);
+    printLiveLogLine("OpenCode runtime major " + version);
+    const childEnv = openCodeProcessEnv(sp, env, version);
+    const ensureModelCatalog =
+      helpers.ensureOpenCodeModelCatalog || ensureOpenCodeModelCatalog;
+    const catalogSource = await ensureModelCatalog(
       sp,
-      reportedConfigDiagnostics,
-    );
-    if (spawnResult.sessionID) {
-      sessionID = spawnResult.sessionID;
-      writeSessionID(sp, sessionID);
-    }
-    if (spawnResult.lastEvent) {
-      lastResult = spawnResult.lastEvent;
-    }
-    if (tokenTotal(spawnResult.usage) > 0) {
-      lastUsage = mergeUsage(lastUsage, spawnResult.usage);
-    }
-    const spawnCost = Number(spawnResult.cost);
-    if (Number.isFinite(spawnCost) && spawnCost > 0) {
-      lastCost += spawnCost;
-    }
-    lastErrorText = spawnResult.errorText || "";
-    const spawnFailed = spawnTurnFailed(spawnResult, formatter, planning);
-    const successfulRoundtrips = Number(spawnResult.successfulRoundtrips) || 0;
-    appendSpawnRoundtripOutcomes(
-      modelCallOutcomes,
       currentModel,
-      attempt,
-      successfulRoundtrips,
-      spawnResult.successfulRoundtripTimes,
+      childEnv,
+      spawnSync,
+      version,
     );
-    pendingSuccessfulRoundtrips += successfulRoundtrips;
-    const resetHappened =
-      pendingSuccessfulRoundtrips >= SUCCESSFUL_ROUNDTRIPS_TO_RESET;
-    if (resetHappened) {
-      attempt = 1;
-      pendingSuccessfulRoundtrips %= SUCCESSFUL_ROUNDTRIPS_TO_RESET;
-    }
-    if (!spawnFailed) {
-      failed = false;
-      exitCode = 0;
-      break;
-    }
-    const classKind = classifyOpenRouterError(lastErrorText);
-    const failedExit = spawnResult.exitCode !== 0 ? spawnResult.exitCode : 1;
-    if (!spawnResult.sessionID) {
-      sessionID = sessionBeforeAttempt;
-      restoreSession(sp, sessionID);
-    }
-    if (!isRetryableKind(classKind)) {
-      failed = true;
-      exitCode = failedExit;
-      printRetryOutcome(lastErrorText);
-      break;
-    }
-    if (attempt >= MAX_ATTEMPTS) {
-      failed = true;
-      exitCode = failedExit;
-      appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
-      printRetryOutcome(
-        lastErrorText,
-        stoppedAfterAttemptsLine(classKind, currentModel),
+    if (catalogSource === "bundled") {
+      printLiveLogLine(
+        `Model catalog refresh unavailable. Using bundled metadata for ${currentModel}.`,
       );
-      break;
     }
-    const waitMs = retryWaitMs(lastErrorText, attempt);
-    const remaining = deadline == null ? waitMs : deadline - now();
-    if (remaining < waitMs || remaining <= 0) {
+    let providerOrder = [];
+    if (!customLLMFromEnv(env) && currentModel) {
+      const endpoints = await listModelEndpoints(
+        currentModel,
+        env,
+        helpers.fetch,
+      );
+      providerOrder = orderProviderTags(endpoints);
+      printLiveLogLine(providerOrderLogLine(providerOrder));
+    }
+    writeOpenCodeConfig(
+      sp,
+      env,
+      currentModel ? [currentModel] : [],
+      cwd,
+      providerOrder,
+      version,
+    );
+    if (version === 2) validateOpenCodeConfig(sp, childEnv);
+
+    const deadline = waitDeadlineMs(env, now);
+    let lastResult = {};
+    let lastUsage = emptyUsage();
+    let lastCost = 0;
+    let sessionID = rewindPlanning ? "" : readSessionID(sp);
+    const continuing = promptCount > 0 && Boolean(sessionID);
+    if (continuing) {
+      printLiveLogLine(
+        `Continuing OpenCode session on ${agentModelId(currentModel, env) || currentModel}`,
+      );
+    } else {
+      const startModel = agentModelId(currentModel, env) || model;
+      if (startModel) {
+        printLiveLogLine(`Starting OpenCode · ${startModel}`);
+      } else {
+        printLiveLogLine("Starting OpenCode");
+      }
+    }
+
+    const telemetry = loadTurnTelemetry();
+    const formatter = createOpenCodeFormatter(
+      telemetry,
+      (id) => {
+        sessionID = id || sessionID;
+        writeSessionID(sp, sessionID);
+      },
+      activity,
+      version,
+    );
+    const loadSessionUsage = helpers.readSessionUsage || readSessionUsage;
+    const sessionStepsBefore = readSessionStepUsages(sp);
+    const sessionUsageBefore = helpers.readSessionUsage
+      ? loadSessionUsage(sp)
+      : sumStepUsages(sessionStepsBefore);
+    const firstPromptTurn = telemetry.currentTurn() + 1;
+
+    let failed = false;
+    let exitCode = 0;
+    let lastErrorText = "";
+    let attempt = 1;
+    let pendingSuccessfulRoundtrips = 0;
+    const modelCallOutcomes = [];
+    const reportedConfigDiagnostics = new Set();
+
+    while (true) {
+      printLiveLogLine(callingOpenCodeLine(currentModel, attempt, env));
+      const sessionBeforeAttempt = sessionID;
+      const args = opencodeRunArgs({
+        model: currentModel,
+        sessionID: sessionID || undefined,
+        prompt,
+        cwd,
+        thinking,
+        env,
+        version,
+      });
+      const spawnResult = applyConfigDiagnostics(
+        await spawnOpenCodeTurn(args, childEnv, cwd, formatter, helpers),
+        sp,
+        reportedConfigDiagnostics,
+      );
+      if (spawnResult.sessionID) {
+        sessionID = spawnResult.sessionID;
+        writeSessionID(sp, sessionID);
+      }
+      if (spawnResult.lastEvent) {
+        lastResult = spawnResult.lastEvent;
+      }
+      if (tokenTotal(spawnResult.usage) > 0) {
+        lastUsage = mergeUsage(lastUsage, spawnResult.usage);
+      }
+      const spawnCost = Number(spawnResult.cost);
+      if (Number.isFinite(spawnCost) && spawnCost > 0) {
+        lastCost += spawnCost;
+      }
+      lastErrorText = spawnResult.errorText || "";
+      const spawnFailed = spawnTurnFailed(spawnResult, formatter, planning);
+      const successfulRoundtrips = Number(spawnResult.successfulRoundtrips) || 0;
+      appendSpawnRoundtripOutcomes(
+        modelCallOutcomes,
+        currentModel,
+        attempt,
+        successfulRoundtrips,
+        spawnResult.successfulRoundtripTimes,
+      );
+      pendingSuccessfulRoundtrips += successfulRoundtrips;
+      const resetHappened =
+        pendingSuccessfulRoundtrips >= SUCCESSFUL_ROUNDTRIPS_TO_RESET;
+      if (resetHappened) {
+        attempt = 1;
+        pendingSuccessfulRoundtrips %= SUCCESSFUL_ROUNDTRIPS_TO_RESET;
+      }
+      if (!spawnFailed) {
+        failed = false;
+        exitCode = 0;
+        break;
+      }
+      const classKind = classifyOpenRouterError(lastErrorText);
+      const failedExit = spawnResult.exitCode !== 0 ? spawnResult.exitCode : 1;
+      if (!spawnResult.sessionID) {
+        sessionID = sessionBeforeAttempt;
+        restoreSession(sp, sessionID);
+      }
+      if (!isRetryableKind(classKind)) {
+        failed = true;
+        exitCode = failedExit;
+        printRetryOutcome(lastErrorText);
+        break;
+      }
+      if (attempt >= MAX_ATTEMPTS) {
+        failed = true;
+        exitCode = failedExit;
+        appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
+        printRetryOutcome(
+          lastErrorText,
+          stoppedAfterAttemptsLine(classKind, currentModel),
+        );
+        break;
+      }
+      const waitMs = retryWaitMs(lastErrorText, attempt);
+      const remaining = deadline == null ? waitMs : deadline - now();
+      if (remaining < waitMs || remaining <= 0) {
+        failed = true;
+        exitCode = 1;
+        appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
+        printRetryOutcome(lastErrorText, waitExceededTimeoutLine(classKind));
+        break;
+      }
+      const nextAttempt = resetHappened ? attempt : attempt + 1;
+      printRetryOutcome(lastErrorText);
+      if (resetHappened) {
+        printLiveLogLine(retryResetLine());
+      }
+      printLiveLogLine(
+        retryWaitLine(classKind, currentModel, waitMs, nextAttempt),
+      );
+      activity.notice("retry", `OpenRouter request retry ${nextAttempt}`);
+      await sleep(waitMs);
+      if (!resetHappened) {
+        attempt += 1;
+      }
+    }
+
+    formatter.flush(failed);
+    const sessionStepsAfter = readSessionStepUsages(sp);
+    const sessionSteps = newSessionStepUsages(
+      sessionStepsAfter,
+      sessionStepsBefore,
+    );
+    const recorded = preferRecordedUsage(
+      usageWithCost(lastUsage, lastCost),
+      subtractUsage(
+        helpers.readSessionUsage ? loadSessionUsage(sp) : sumStepUsages(sessionStepsAfter),
+        sessionUsageBefore,
+      ),
+    );
+    const usage = recorded;
+    lastCost = Number(recorded.total_cost_usd) || lastCost;
+    if (sessionSteps.length > 0) {
+      applyRecordedStepsToTelemetry(telemetry, sessionSteps, firstPromptTurn);
+    } else {
+      applyRecordedUsageToTelemetry(telemetry, usage);
+    }
+    const payload = {
+      type: "result",
+      result: resultTextFrom(lastResult, formatter),
+      model: catalogModelId(currentModel) || catalogModelId(model),
+      usage,
+    };
+    if (modelCallOutcomes.length > 0) {
+      payload.modelCallOutcomes = modelCallOutcomes;
+    }
+    if (lastCost) {
+      payload.total_cost_usd = lastCost;
+    }
+    telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
+    const activityModule = loadActivityStreamModule();
+    const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
+    if (Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_REPLY_BYTES) {
       failed = true;
       exitCode = 1;
-      appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
-      printRetryOutcome(lastErrorText, waitExceededTimeoutLine(classKind));
-      break;
+      safePayload.result = "";
+      // Keep aggregate usage when detailed turn history exceeds the transport.
+      if (safePayload.telemetry) safePayload.telemetry.turns = [];
+      delete safePayload.modelCallOutcomes;
+      printLiveLogLine("OpenCode result payload exceeds 512 KiB");
     }
-    const nextAttempt = resetHappened ? attempt : attempt + 1;
-    printRetryOutcome(lastErrorText);
-    if (resetHappened) {
-      printLiveLogLine(retryResetLine());
+    activity.end(failed ? "failed" : "passed");
+    await activity.flush();
+    fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
+    accumulateLLMUsage(safePayload);
+    fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
+    if (planning) {
+      await recordAgentMessage(safePayload.result);
     }
-    printLiveLogLine(
-      retryWaitLine(classKind, currentModel, waitMs, nextAttempt),
-    );
-    activity.notice("retry", `OpenRouter request retry ${nextAttempt}`);
-    await sleep(waitMs);
-    if (!resetHappened) {
-      attempt += 1;
-    }
+    formatTurnResult({
+      is_error: failed,
+      num_turns:
+        safePayload.telemetry && safePayload.telemetry.num_turns
+          ? safePayload.telemetry.num_turns
+          : 1,
+      duration_ms: Date.now() - startedAt,
+      total_cost_usd: safePayload.total_cost_usd,
+    });
+    return failed ? exitCode || 1 : 0;
+  } catch (error) {
+    activity.end("failed");
+    await activity.flush();
+    throw error;
   }
-
-  formatter.flush(failed);
-  const sessionSteps = newSessionStepUsages(
-    readSessionStepUsages(sp),
-    sessionStepsBefore,
-  );
-  const recorded = preferRecordedUsage(
-    usageWithCost(lastUsage, lastCost),
-    subtractUsage(loadSessionUsage(sp), sessionUsageBefore),
-  );
-  const usage = recorded;
-  lastCost = Number(recorded.total_cost_usd) || lastCost;
-  if (sessionSteps.length > 0) {
-    applyRecordedStepsToTelemetry(telemetry, sessionSteps, firstPromptTurn);
-  } else {
-    applyRecordedUsageToTelemetry(telemetry, usage);
-  }
-  const payload = {
-    type: "result",
-    result: resultTextFrom(lastResult, formatter),
-    model: catalogModelId(currentModel) || catalogModelId(model),
-    usage,
-  };
-  if (modelCallOutcomes.length > 0) {
-    payload.modelCallOutcomes = modelCallOutcomes;
-  }
-  if (lastCost) {
-    payload.total_cost_usd = lastCost;
-  }
-  telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
-  const activityModule = loadActivityStreamModule();
-  const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
-  if (Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_REPLY_BYTES) {
-    failed = true;
-    exitCode = 1;
-    safePayload.result = "";
-    printLiveLogLine("OpenCode result payload exceeds 512 KiB");
-  }
-  activity.end(failed ? "failed" : "passed");
-  await activity.flush();
-  fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
-  accumulateLLMUsage(safePayload);
-  fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planning) {
-    await recordAgentMessage(safePayload.result);
-  }
-  formatTurnResult({
-    is_error: failed,
-    num_turns:
-      safePayload.telemetry && safePayload.telemetry.num_turns
-        ? safePayload.telemetry.num_turns
-        : 1,
-    duration_ms: Date.now() - startedAt,
-    total_cost_usd: safePayload.total_cost_usd,
-  });
-  return failed ? exitCode || 1 : 0;
 }
 
 function waitDeadlineMs(env, now) {
@@ -3090,7 +3105,11 @@ async function downloadModelCatalog(url, env) {
         "--proto", "=http,https", "--proto-redir", "=https", "--url", url,
       ],
       {
-        env: { ...env, http_proxy: env.http_proxy || env.HTTP_PROXY },
+        env: {
+          ...env,
+          http_proxy: env.http_proxy || env.HTTP_PROXY,
+          https_proxy: env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY,
+        },
         timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
         maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
       },

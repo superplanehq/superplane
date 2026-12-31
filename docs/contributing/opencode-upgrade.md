@@ -49,7 +49,7 @@ routes separately. Keep heap captures in the controlled test environment.
 
 The runner logs task memory samples every ten seconds. Each sample includes
 task ID, current bytes, peak bytes, limit, OOM kills, and up to three processes
-ordered by RSS. Process records contain PID, process name, and RSS bytes.
+ordered by RSS. Process records contain PID and RSS bytes.
 They contain no command arguments or environment values. The task completion
 log retains the final memory measurement. OpenCode logs its installed version
 and emits a progress heartbeat with its last event and tool name. Managed
