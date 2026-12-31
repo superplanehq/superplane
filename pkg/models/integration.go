@@ -463,6 +463,11 @@ func (a *Integration) UpdateCallbackState(tx *gorm.DB) (bool, error) {
 	return result.RowsAffected > 0, result.Error
 }
 
+func WithoutGitHubAppIdentity(db *gorm.DB, appIDProperty string) *gorm.DB {
+	return db.Where(`COALESCE(metadata #>> '{githubApp,id}', '0') = '0'
+		AND NOT COALESCE(properties @> jsonb_build_array(jsonb_build_object('name', CAST(? AS text))), false)`, appIDProperty)
+}
+
 func (a *Integration) PersistCallbackBeforeRedirect(tx *gorm.DB, assignedName *string) error {
 	fields := a.callbackFields()
 	if assignedName != nil {

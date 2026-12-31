@@ -3,6 +3,7 @@ import {
   useCreateIntegration,
   useIntegration,
   useNextIntegrationSetupStep,
+  usePreviousIntegrationSetupStep,
 } from "@/hooks/useIntegrations";
 import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 import { openRedirectPrompt } from "@/lib/integrations";
@@ -31,6 +32,7 @@ export function useFirstRunGitHubEnterprise(args: {
   const navigate = useNavigate();
   const createIntegration = useCreateIntegration(args.organizationId, "install_wizard");
   const nextSetupStep = useNextIntegrationSetupStep(args.organizationId);
+  const previousSetupStep = usePreviousIntegrationSetupStep(args.organizationId);
   const connectedQuery = useConnectedIntegrations(args.organizationId, { enabled: Boolean(args.organizationId) });
   const connected = useMemo(() => connectedQuery.data ?? [], [connectedQuery.data]);
   const existingNames = useMemo(
@@ -96,7 +98,7 @@ export function useFirstRunGitHubEnterprise(args: {
       return false;
     }
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    if (currentStepName === "createApp") {
+    if (currentStepName === "createApp" || currentStepName === "installApp") {
       openRedirectPrompt(currentStep ?? null);
       return Boolean(currentStep?.redirectPrompt?.url);
     }
@@ -107,5 +109,11 @@ export function useFirstRunGitHubEnterprise(args: {
     return true;
   };
 
-  return { connect, submitOwner, resume, ready, currentStepName };
+  const restart = async () => {
+    if (!integrationId || currentStepName !== "createApp") return;
+    const response = await previousSetupStep.mutateAsync({ integrationId });
+    if (response.error) throw response.error;
+  };
+
+  return { connect, submitOwner, resume, restart, ready, currentStepName };
 }

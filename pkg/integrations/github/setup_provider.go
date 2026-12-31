@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/crypto"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 )
 
@@ -344,7 +344,7 @@ func (g *SetupProvider) OnStepSubmit(ctx core.SetupStepContext) (*core.SetupStep
 	// The GitHub App creation flow will clear the setup state, if successful.
 	//
 	case SetupStepCreateApp:
-		return nil, nil
+		return nil, grpcerrors.FailedPrecondition(nil, "Go back and start GitHub App setup again.")
 	}
 
 	return nil, errors.New("unknown step")
@@ -586,21 +586,16 @@ func (g *SetupProvider) onSelectAuthMethodSubmit(input any, ctx core.SetupStepCo
 		}, nil
 
 	case common.AuthMethodApp:
-		state, err := crypto.Base64String(32)
-		if err != nil {
-			return nil, fmt.Errorf("Failed to generate GitHub App state: %v", err)
+		if err := requireManifestBrowser(ctx.BrowserAccountID); err != nil {
+			return nil, err
 		}
-
-		err = ctx.Properties.Create(core.IntegrationPropertyDefinition{
-			Name:     common.PropertyAppState,
-			Label:    "GitHub App State",
-			Type:     configuration.FieldTypeString,
-			Value:    state,
-			Editable: false,
-		})
-
+		tx, err := manifestSetupTransaction(ctx.HTTP)
 		if err != nil {
-			return nil, fmt.Errorf("error creating property: %v", err)
+			return nil, err
+		}
+		state, err := startManifestAttempt(tx, ctx.IntegrationID, ctx.BrowserAccountID)
+		if err != nil {
+			return nil, err
 		}
 
 		return g.generateNextStepForApp(ctx, state)

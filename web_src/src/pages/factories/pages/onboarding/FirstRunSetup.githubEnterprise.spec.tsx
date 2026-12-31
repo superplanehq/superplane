@@ -24,6 +24,7 @@ const gheApp = vi.hoisted(() => ({
   connect: vi.fn().mockResolvedValue(true),
   submitOwner: vi.fn().mockResolvedValue(true),
   resume: vi.fn().mockReturnValue(true),
+  restart: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("./useFirstRunGitHubEnterprise", () => ({
@@ -31,6 +32,7 @@ vi.mock("./useFirstRunGitHubEnterprise", () => ({
     connect: gheApp.connect,
     submitOwner: gheApp.submitOwner,
     resume: gheApp.resume,
+    restart: gheApp.restart,
     ready: gheApp.ready,
     currentStepName: gheApp.currentStepName,
   }),
@@ -442,7 +444,8 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
     expect(screen.getByText("acme/api")).toBeInTheDocument();
   });
 
-  it("keeps a pending GitHub App on the finish-setup screen", () => {
+  it("offers to restart a pending GitHub App from the finish-setup screen", async () => {
+    const user = userEvent.setup();
     gheApp.currentStepName = "createApp";
     writeOnboardingGithubEnterprise("factory-1", true, "acme.ghe.com", "int-ghe");
     const hook = renderHook(() => useOnboardingSetupState("Payments", { simulateDiscovery: false }));
@@ -460,6 +463,8 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
     expect(screen.queryByTestId("first-run-github-enterprise-choose")).not.toBeInTheDocument();
     expect(screen.queryByText("SuperPlane cannot see repositories for this GitHub App.")).not.toBeInTheDocument();
     expect(screen.getByTestId("first-run-github-enterprise-finish")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /restart github app setup/i }));
+    expect(gheApp.restart).toHaveBeenCalledTimes(1);
   });
 
   it("resumes Enterprise from the saved integration host after the tab is closed", () => {

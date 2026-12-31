@@ -386,7 +386,7 @@ func (h Host) InstallAppURLForOwner(owner, slug, state string) string {
 }
 
 func (h Host) ManifestConversionURL(code string) string {
-	return h.APIURL() + "app-manifests/" + strings.TrimSpace(code) + "/conversions"
+	return h.APIURL() + "app-manifests/" + url.PathEscape(strings.TrimSpace(code)) + "/conversions"
 }
 
 func (h Host) AppPermissionsURL(ownerType, owner, appSlug string) string {

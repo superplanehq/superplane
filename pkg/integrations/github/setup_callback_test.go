@@ -17,28 +17,6 @@ import (
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
-func TestSetupCallbackStateAccepted(t *testing.T) {
-	t.Run("matching state", func(t *testing.T) {
-		assert.True(t, setupCallbackStateAccepted("abc", "abc", false, 0, 0))
-	})
-
-	t.Run("wrong state", func(t *testing.T) {
-		assert.False(t, setupCallbackStateAccepted("other", "abc", false, 99, 99))
-	})
-
-	t.Run("missing state hosted app", func(t *testing.T) {
-		assert.False(t, setupCallbackStateAccepted("", "abc", true, 99, 99))
-	})
-
-	t.Run("missing state matching app id", func(t *testing.T) {
-		assert.True(t, setupCallbackStateAccepted("", "abc", false, 99, 99))
-	})
-
-	t.Run("missing state mismatched app id", func(t *testing.T) {
-		assert.False(t, setupCallbackStateAccepted("", "abc", false, 99, 100))
-	})
-}
-
 func TestSetupCallbackAccepted(t *testing.T) {
 	t.Run("matching state", func(t *testing.T) {
 		ctx := core.HTTPRequestContext{Integration: &contexts.IntegrationContext{}}
@@ -77,6 +55,8 @@ func TestSetupCallbackAccepted(t *testing.T) {
 			},
 		}
 		assert.True(t, setupCallbackAccepted(ctx, "", "abc", "139366"))
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/setup?state=", nil)
+		assert.False(t, setupCallbackAccepted(ctx, "", "", "139366"))
 	})
 
 	t.Run("missing state mismatched app id", func(t *testing.T) {
@@ -144,40 +124,22 @@ func TestAfterAppInstallationHonorsSetupReturnPath(t *testing.T) {
 	assert.NotContains(t, response.Header().Get("Location"), "/settings/integrations/")
 }
 
-func TestAfterAppCreationGitHubEnterpriseRequiresLicense(t *testing.T) {
-	t.Cleanup(withGitHubEnterpriseForTest(communityGitHubEnterprise()))
-	request := httptest.NewRequest(http.MethodGet, "/redirect?code=abc&state=s", nil)
-	response := httptest.NewRecorder()
-
-	(&GitHub{}).afterAppCreation(core.HTTPRequestContext{
-		Logger:         log.New().WithField("test", t.Name()),
-		Request:        request,
-		Response:       response,
-		OrganizationID: "11111111-1111-1111-1111-111111111111",
-		Integration: &contexts.IntegrationContext{
-			CurrentProperties: map[string]any{common.PropertyHost: "acme.ghe.com"},
-		},
-	})
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), licensing.ErrNotLicensed.Error())
-}
-
-func TestAfterAppCreationGitHubDotComDoesNotRequireLicense(t *testing.T) {
-	t.Cleanup(withGitHubEnterpriseForTest(communityGitHubEnterprise()))
-	request := httptest.NewRequest(http.MethodGet, "/redirect", nil)
-	response := httptest.NewRecorder()
-
-	(&GitHub{}).afterAppCreation(core.HTTPRequestContext{
-		Logger:   log.New().WithField("test", t.Name()),
-		Request:  request,
-		Response: response,
-		Integration: &contexts.IntegrationContext{
-			NewSetupFlow: true,
-		},
-	})
-
-	assert.NotEqual(t, http.StatusForbidden, response.Code)
+func TestPrivateInstallationRequestRequiresState(t *testing.T) {
+	for _, wizard := range []bool{false, true} {
+		response := httptest.NewRecorder()
+		(&GitHub{}).HandleRequest(core.HTTPRequestContext{
+			Logger:   log.New().WithField("test", t.Name()),
+			Request:  httptest.NewRequest(http.MethodGet, "/setup?setup_action=request", nil),
+			Response: response,
+			Integration: &contexts.IntegrationContext{
+				NewSetupFlow:      wizard,
+				Metadata:          common.Metadata{GitHubApp: common.GitHubAppMetadata{ID: 99}},
+				CurrentProperties: map[string]any{common.PropertyAppState: ""},
+			},
+		})
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Empty(t, response.Header().Get("Location"))
+	}
 }
 
 func TestAfterAppInstallationExistingGitHubEnterpriseAppWithoutLicense(t *testing.T) {

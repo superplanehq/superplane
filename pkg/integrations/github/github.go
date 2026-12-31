@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/google/go-github/v84/github"
+	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -34,6 +34,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/statuses"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"gorm.io/gorm"
 )
 
 const (
@@ -195,7 +196,7 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		if !common.HostFromIntegration(ctx.Integration).IsDotCom() {
 			return fmt.Errorf("GitHub Enterprise cannot use SuperPlane's public GitHub App")
 		}
-		if _, err := models.FindVCSProviderIntegrationBinding(database.Conn(), ctx.Integration.ID()); err != nil {
+		if _, err := models.FindVCSProviderIntegrationBinding(common.SetupDB(ctx.HTTP), ctx.Integration.ID()); err != nil {
 			return fmt.Errorf("failed to resolve hosted GitHub App binding: %w", err)
 		}
 		return nil
@@ -216,13 +217,31 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		return nil
 	}
 
-	if UseHostedApp(ctx.OrganizationID) && !config.PrivateApp {
+	if metadata.GitHubApp.ID != 0 {
+		_, err := setLegacyInstallAction(ctx.Integration, metadata)
+		return err
+	}
+	if UseHostedApp(ctx.HTTP, ctx.OrganizationID) && !config.PrivateApp {
 		return fmt.Errorf("select a repository from the global GitHub App catalog")
 	}
 
-	state, err := crypto.Base64String(32)
+	if ctx.BrowserAccountID == uuid.Nil {
+		return nil
+	}
+	tx, err := manifestSetupTransaction(ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("Failed to generate GitHub App state: %v", err)
+		return err
+	}
+	attempt, err := models.FindGitHubAppManifestAttempt(tx, ctx.Integration.ID())
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err == nil && attempt.ExpiresAt.After(time.Now()) && metadata.Owner == config.Organization {
+		return nil
+	}
+	state, err := startManifestAttempt(tx, ctx.Integration.ID(), ctx.BrowserAccountID)
+	if err != nil {
+		return err
 	}
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
@@ -237,11 +256,14 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 
 	ctx.Integration.SetMetadata(common.Metadata{
 		Owner:           config.Organization,
-		State:           state,
 		SetupReturnPath: config.SetupReturnPath,
 	})
 
 	return nil
+}
+
+func IsManifestCallbackPath(path string) bool {
+	return strings.HasSuffix(path, "/redirect")
 }
 
 func hostedGitHubApp(integration core.IntegrationContext) bool {
@@ -259,7 +281,7 @@ func (g *GitHub) HandleRequest(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	if strings.HasSuffix(ctx.Request.URL.Path, "/redirect") {
+	if IsManifestCallbackPath(ctx.Request.URL.Path) {
 		g.afterAppCreation(ctx)
 		return
 	}
@@ -602,178 +624,6 @@ func (g *GitHub) handleInstallationRepositoriesEvent(ctx core.HTTPRequestContext
 	ctx.Integration.SetMetadata(metadata)
 }
 
-func (g *GitHub) afterAppCreation(ctx core.HTTPRequestContext) {
-	if err := authorizeGitHubEnterpriseOrg(ctx.Request.Context(), setupDB(ctx.HTTP), ctx.OrganizationID, common.HostFromIntegration(ctx.Integration)); err != nil {
-		writeGitHubEnterpriseAuthorizationError(ctx.Response, err)
-		return
-	}
-
-	code := ctx.Request.URL.Query().Get("code")
-	state := ctx.Request.URL.Query().Get("state")
-
-	if code == "" || state == "" {
-		ctx.Logger.Errorf("missing code or state")
-		http.Error(ctx.Response, "missing code or state", http.StatusBadRequest)
-		return
-	}
-
-	appData, err := g.createAppFromManifest(ctx.HTTP, common.HostFromIntegration(ctx.Integration), code)
-	if err != nil {
-		ctx.Logger.Errorf("failed to create app from manifest: %v", err)
-		http.Error(ctx.Response, "failed to create app from manifest", http.StatusInternalServerError)
-		return
-	}
-
-	if ctx.Integration.LegacySetup() {
-		g.afterAppCreationLegacy(ctx, appData, state)
-		return
-	}
-
-	//
-	// Save app properties
-	//
-	appURL, err := common.AppURL(ctx.Integration.Properties(), appData.Slug)
-	if err != nil {
-		ctx.Logger.Errorf("failed to get app URL: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	err = ctx.Integration.Properties().CreateMany([]core.IntegrationPropertyDefinition{
-		{
-			Type:     core.IntegrationPropertyTypeString,
-			Name:     common.PropertyAppID,
-			Label:    "GitHub App ID",
-			Value:    fmt.Sprintf("%d", appData.ID),
-			Editable: false,
-		},
-		{
-			Type:     core.IntegrationPropertyTypeString,
-			Name:     common.PropertyAppSlug,
-			Label:    "GitHub App Slug",
-			Value:    appData.Slug,
-			Editable: false,
-		},
-		{
-			Type:     core.IntegrationPropertyTypeString,
-			Name:     common.PropertyAppURL,
-			Label:    "GitHub App URL",
-			Value:    appURL,
-			Editable: false,
-		},
-		{
-			Type:     core.IntegrationPropertyTypeString,
-			Name:     common.PropertyAppClientID,
-			Label:    "GitHub App Client ID",
-			Value:    appData.ClientID,
-			Editable: false,
-		},
-	})
-
-	if err != nil {
-		ctx.Logger.Errorf("failed to save GitHub App properties: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	//
-	// Save app secrets
-	//
-	err = ctx.Integration.Secrets().CreateMany([]core.IntegrationSecretDefinition{
-		{
-			Name:     common.SecretAppClientSecret,
-			Label:    "GitHub App Client Secret",
-			Value:    appData.ClientSecret,
-			Editable: false,
-		},
-		{
-			Name:     common.SecretAppWebhookSecret,
-			Label:    "GitHub App Webhook Secret",
-			Value:    appData.WebhookSecret,
-			Editable: false,
-		},
-		{
-			Name:     common.SecretAppPEM,
-			Label:    "GitHub App Private Key (PEM)",
-			Value:    appData.PEM,
-			Editable: false,
-		},
-	})
-
-	if err != nil {
-		ctx.Logger.Errorf("failed to save GitHub App secrets: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	ctx.Logger.Infof("Successfully created GitHub App %s - %d", appData.Slug, appData.ID)
-
-	//
-	// Redirect to app installation page
-	//
-	http.Redirect(
-		ctx.Response,
-		ctx.Request,
-		privateAppInstallURL(ctx, appData.Slug, state),
-		http.StatusSeeOther,
-	)
-}
-
-func (g *GitHub) afterAppCreationLegacy(ctx core.HTTPRequestContext, appData *GitHubAppData, state string) {
-	metadata := common.Metadata{}
-	err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata)
-	if err != nil {
-		return
-	}
-
-	//
-	// Save installation metadata
-	//
-	metadata.GitHubApp = common.GitHubAppMetadata{
-		ID:       appData.ID,
-		Slug:     appData.Slug,
-		ClientID: appData.ClientID,
-	}
-
-	ctx.Integration.SetMetadata(metadata)
-
-	//
-	// Save installation secrets
-	//
-	err = ctx.Integration.SetSecret(common.GitHubAppClientSecret, []byte(appData.ClientSecret))
-	if err != nil {
-		ctx.Logger.Errorf("failed to save client secret: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	err = ctx.Integration.SetSecret(common.GitHubAppWebhookSecret, []byte(appData.WebhookSecret))
-	if err != nil {
-		ctx.Logger.Errorf("failed to save webhook secret: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	err = ctx.Integration.SetSecret(common.GitHubAppPEM, []byte(appData.PEM))
-	if err != nil {
-		ctx.Logger.Errorf("failed to save PEM: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	ctx.Logger.Infof("Successfully created GitHub App %s - %d", metadata.GitHubApp.Slug, metadata.GitHubApp.ID)
-
-	//
-	// Redirect to app installation page
-	//
-	http.Redirect(
-		ctx.Response,
-		ctx.Request,
-		privateAppInstallURL(ctx, metadata.GitHubApp.Slug, state),
-		http.StatusSeeOther,
-	)
-}
-
 func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 	if !gitHubAppAlreadyCreated(ctx) {
 		if err := authorizeGitHubEnterpriseOrg(ctx.Request.Context(), setupDB(ctx.HTTP), ctx.OrganizationID, common.HostFromIntegration(ctx.Integration)); err != nil {
@@ -800,19 +650,18 @@ func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {
 		redirectToIntegrationSettings(ctx)
 		return
 	}
-
-	state, err := ctx.Integration.Properties().GetString(common.PropertyAppState)
-	if err != nil {
-		ctx.Logger.Errorf("failed to get app state: %v", err)
-		http.Error(ctx.Response, "internal server error", http.StatusInternalServerError)
+	if !gitHubAppAlreadyCreated(ctx) {
+		http.Error(ctx.Response, "invalid installation ID or state", http.StatusBadRequest)
 		return
 	}
+
+	state, _ := ctx.Integration.Properties().GetString(common.PropertyAppState)
 
 	installationID = ctx.Request.URL.Query().Get("installation_id")
 	setupAction := ctx.Request.URL.Query().Get("setup_action")
 	requestState := ctx.Request.URL.Query().Get("state")
 	if isInstallationRequestSetupAction(setupAction) {
-		if requestState != state {
+		if !matchesInstallationState(requestState, state) {
 			ctx.Logger.Errorf("invalid installation ID or state")
 			http.Error(ctx.Response, "invalid installation ID or state", http.StatusBadRequest)
 			return
@@ -932,8 +781,12 @@ func (g *GitHub) afterAppInstallationLegacy(ctx core.HTTPRequestContext) {
 		redirectToIntegrationSettings(ctx)
 		return
 	}
+	if metadata.GitHubApp.ID == 0 {
+		http.Error(ctx.Response, "invalid installation ID or state", http.StatusBadRequest)
+		return
+	}
 	if isInstallationRequestSetupAction(setupAction) {
-		if state != metadata.State {
+		if !matchesInstallationState(state, metadata.State) {
 			ctx.Logger.Errorf("invalid installation ID or state")
 			http.Error(ctx.Response, "invalid installation ID or state", http.StatusBadRequest)
 			return
@@ -1020,34 +873,6 @@ type GitHubAppData struct {
 	PEM           string `mapstructure:"pem" json:"pem"`
 }
 
-func (g *GitHub) createAppFromManifest(httpCtx core.HTTPContext, host common.Host, code string) (*GitHubAppData, error) {
-	URL := host.ManifestConversionURL(code)
-	req, err := http.NewRequest(http.MethodPost, URL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	response, err := httpCtx.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	defer response.Body.Close()
-
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var appData GitHubAppData
-	err = json.Unmarshal(body, &appData)
-	if err != nil {
-		return nil, err
-	}
-
-	return &appData, nil
-}
-
 func privateAppInstallURL(ctx core.HTTPRequestContext, slug, state string) string {
 	host := common.HostFromIntegration(ctx.Integration)
 	return host.InstallAppURLForOwner(propertyOrMetadataOwner(ctx), slug, state)
@@ -1087,8 +912,8 @@ func setupCallbackAccepted(ctx core.HTTPRequestContext, requestState, expectedSt
 	if err != nil || id <= 0 {
 		return false
 	}
-	if strings.TrimSpace(requestState) != "" {
-		return requestState == expectedState
+	if requestState != "" || ctx.Request != nil && ctx.Request.URL.Query().Has("state") {
+		return matchesInstallationState(requestState, expectedState)
 	}
 	if hostedGitHubApp(ctx.Integration) {
 		return false
@@ -1096,14 +921,8 @@ func setupCallbackAccepted(ctx core.HTTPRequestContext, requestState, expectedSt
 	return privateAppOwnsInstallation(ctx, installationID)
 }
 
-func setupCallbackStateAccepted(requestState, expectedState string, hosted bool, integrationAppID, installationAppID int64) bool {
-	if strings.TrimSpace(requestState) != "" {
-		return requestState == expectedState
-	}
-	if hosted {
-		return false
-	}
-	return integrationAppID != 0 && integrationAppID == installationAppID
+func matchesInstallationState(submitted, stored string) bool {
+	return strings.TrimSpace(stored) != "" && submitted == stored
 }
 
 func privateAppOwnsInstallation(ctx core.HTTPRequestContext, installationID string) bool {
@@ -1115,7 +934,7 @@ func privateAppOwnsInstallation(ctx core.HTTPRequestContext, installationID stri
 	if err != nil {
 		return false
 	}
-	return setupCallbackStateAccepted("", "", false, appID, got)
+	return appID == got
 }
 
 var lookupInstallationAppID = lookupInstallationAppIDFromGitHub
@@ -1268,7 +1087,7 @@ func integrationCallbackReturnPath(ctx core.HTTPRequestContext) string {
 	if path := integrationSetupReturnPath(ctx.Request); path != "" {
 		return path
 	}
-	if factoriesEnabled(ctx.OrganizationID) {
+	if factoriesEnabled(ctx.HTTP, ctx.OrganizationID) {
 		return "/onboarding"
 	}
 

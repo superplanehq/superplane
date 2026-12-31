@@ -7,9 +7,12 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/gorm"
 )
 
 func DescribeIntegration(ctx context.Context, registry *registry.Registry, orgID, integrationID string) (*pb.DescribeIntegrationResponse, error) {
@@ -26,6 +29,24 @@ func DescribeIntegration(ctx context.Context, registry *registry.Registry, orgID
 	instance, err := models.FindIntegration(org, integration)
 	if err != nil {
 		return nil, err
+	}
+	db := database.DB(ctx)
+	if instance.AppName == "github" && github.NeedsManifestInstallPrompt(instance, contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil)) {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			fresh, err := models.LockActiveIntegration(tx, org, integration)
+			if err != nil {
+				return err
+			}
+			instance = fresh
+			resumed, err := github.ResumeManifestInstallation(instance, contexts.NewIntegrationContext(tx, nil, instance, registry.Encryptor, registry, nil))
+			if err != nil || !resumed {
+				return err
+			}
+			return tx.Save(instance).Error
+		})
+		if err != nil {
+			return nil, grpcerrors.Internal(err, "failed to restore the GitHub App installation prompt")
+		}
 	}
 
 	nodeRefs, err := models.ListIntegrationNodeReferences(instance.ID)
