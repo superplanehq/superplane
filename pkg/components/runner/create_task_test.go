@@ -26,7 +26,7 @@ func TestCreateTaskStoresAuthorizationWithoutBearerCredentials(t *testing.T) {
 	require.NoError(t, err)
 	var payload runnerapi.TaskPayload
 	require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
-	require.Empty(t, payload.Environment)
+	require.Equal(t, []runnerapi.EnvironmentVariable{{Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: "523264"}}, payload.Environment)
 	var saved RunnerScope
 	require.NoError(t, json.Unmarshal(payload.Authorization, &saved))
 	scope.RunnerTaskID = uuid.MustParse(id)
@@ -170,4 +170,15 @@ func TestCreateTaskRejectsInvalidReservedTaskID(t *testing.T) {
 	if tasks.CreatedID != "" {
 		t.Fatal("must not create task with invalid reserved ID")
 	}
+}
+
+func TestCreateTaskPropagatesWorkerPayloadLimit(t *testing.T) {
+	t.Setenv("SUPERPLANE_MAX_PAYLOAD_SIZE", "65536")
+	tasks := &contexts.RunnerTaskContext{}
+	_, err := CreateTask(tasks, CreateTaskParams{MachineType: "e1-large-amd64", Script: "echo hello"})
+	require.NoError(t, err)
+	var payload runnerapi.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
+	require.Equal(t, 65536, payload.WebhookPayloadSizeLimit)
+	require.Contains(t, payload.Environment, runnerapi.EnvironmentVariable{Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: "64512"})
 }
