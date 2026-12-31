@@ -24,6 +24,7 @@ const (
 	JiraOAuthCallbackRoute   = "jira-oauth-callback"
 	LinearOAuthCallbackRoute = "linear-oauth-callback"
 	IntegrationRequestRoute  = "integration-request"
+	NodeWebhookRoute         = "node-webhook"
 
 	publicBadgePathPrefix    = "/api/v1/public/badges/"
 	publicArtifactPathPrefix = "/api/v1/public/artifacts/"
@@ -263,7 +264,7 @@ func captureHTTPError(r *http.Request, status int) {
 
 func setSentryRequest(scope *sentry.Scope, r *http.Request, omitRequestBody bool) *http.Request {
 	request := requestForSentry(r)
-	if omitRequestBody || isPasswordLogin(r) {
+	if omitRequestBody || isPasswordLogin(r) || isNodeWebhookCallback(r) {
 		request = requestWithoutBody(request)
 		scope.SetRequestBody(nil)
 	}
@@ -299,7 +300,7 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
 	// Sentry records the query separately from the redacted path.
-	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r) ||
+	redactQuery := isPasswordLogin(r) || isMCPCallback || hasIntegrationOAuthQuery(r) || isNodeWebhookCallback(r) ||
 		strings.HasPrefix(path, publicBadgePathPrefix) ||
 		strings.HasPrefix(path, publicArtifactPathPrefix) ||
 		path == "/auth/magic-code/verify" ||
@@ -337,6 +338,11 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone
+}
+
+func isNodeWebhookCallback(r *http.Request) bool {
+	route := mux.CurrentRoute(r)
+	return (route != nil && route.GetName() == NodeWebhookRoute) || strings.HasPrefix(r.URL.Path, "/api/v1/webhooks/")
 }
 
 func hasIntegrationOAuthQuery(r *http.Request) bool {

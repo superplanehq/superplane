@@ -163,6 +163,7 @@
       "fflate": "0.4.9",
     },
     "source-map-js": "^1.2.2",
+    "ws": "^8.23.2",
   },
   "packages": {
     "@adobe/css-tools": ["@adobe/css-tools@4.4.4", "", {}, "sha512-Elp+iwUx5rN5+Y8xLt5/GRoG20WGoDCQ/1Fb+1LiGtvwbDavuSk0jhD/eZdckHAuzcDzccnkv+rEjyWfRx18gg=="],
