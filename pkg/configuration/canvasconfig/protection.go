@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/expr-lang/expr/parser"
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 type Scope struct {
@@ -46,14 +48,39 @@ func Schema(reg *registry.Registry, kind, name string) ([]configuration.Field, b
 		return nil, false
 	}
 	fields := component.Configuration()
-	if kind == models.NodeTypeComponent && name == "grafana.updateHttpSyntheticCheck" {
-		// Older updates accept these credentials outside the request section.
-		fields = append(slices.Clone(fields),
-			configuration.Field{Name: "bearerToken", Sensitive: true},
-			configuration.Field{Name: "basicAuth", Sensitive: true},
-		)
+	if kind == models.NodeTypeComponent && isGrafanaSyntheticCheck(name) {
+		fields = grafanaCredentialAliases(fields, name == "grafana.createHttpSyntheticCheck")
 	}
 	return fields, true
+}
+
+func isGrafanaSyntheticCheck(name string) bool {
+	return name == "grafana.createHttpSyntheticCheck" || name == "grafana.updateHttpSyntheticCheck"
+}
+
+func grafanaCredentialAliases(fields []configuration.Field, create bool) []configuration.Field {
+	var credentials []configuration.Field
+	for _, field := range fields {
+		if field.Name == "request" {
+			for _, child := range objectFields(field) {
+				if child.Name == "basicAuth" || child.Name == "bearerToken" {
+					credentials = append(credentials, child)
+				}
+			}
+		}
+	}
+	fields = slices.Clone(fields)
+	if create {
+		// Create flattens all three sections before decoding the provider settings.
+		for i, field := range fields {
+			if field.Name == "schedule" || field.Name == "validation" {
+				fields[i].TypeOptions = &configuration.TypeOptions{Object: &configuration.ObjectTypeOptions{
+					Schema: append(slices.Clone(objectFields(field)), credentials...),
+				}}
+			}
+		}
+	}
+	return append(fields, credentials...)
 }
 
 func ProtectNode(reg *registry.Registry, scope Scope, node models.Node) models.Node {
@@ -73,8 +100,12 @@ func ProtectNode(reg *registry.Registry, scope Scope, node models.Node) models.N
 		node.Configuration = marker(scope, node, "configuration", "node")
 		return node
 	}
-	node.Configuration, _ = transformObject("configuration", node.Configuration, nil, fields, func(path string, _ configuration.Field, _, _ any) (any, error) {
-		return marker(scope, node, path, "field"), nil
+	node.Configuration, _ = transformObject("configuration", node.Configuration, nil, fields, func(path string, _ configuration.Field, value, _ any) (any, error) {
+		kind := "field"
+		if isWholeCredentialExpression(value) {
+			kind = "expression"
+		}
+		return marker(scope, node, path, kind), nil
 	})
 	return node
 }
@@ -108,8 +139,7 @@ func RestoreNode(reg *registry.Registry, scope Scope, incoming, stored models.No
 	if configuration.RejectKeepMarkers(incoming.ID, values) == nil {
 		return values, nil
 	}
-	if incoming.ID != stored.ID || incoming.Type != stored.Type || incoming.ComponentName() != stored.ComponentName() ||
-		!reflect.DeepEqual(incoming.IntegrationID, stored.IntegrationID) || configuration.RejectKeepMarkers(stored.ID, stored.Configuration) != nil {
+	if !sameNodeScope(incoming, stored) || configuration.RejectKeepMarkers(stored.ID, stored.Configuration) != nil {
 		return nil, configuration.RejectKeepMarkers(incoming.ID, values)
 	}
 	fields, known := Schema(reg, incoming.Type, incoming.ComponentName())
@@ -123,7 +153,9 @@ func RestoreNode(reg *registry.Registry, scope Scope, incoming, stored models.No
 		if configuration.RejectKeepMarkers(incoming.ID, value) == nil {
 			return value, nil
 		}
-		if saved == nil || safeReference(field, saved) || !reflect.DeepEqual(value, marker(scope, incoming, path, "field")) {
+		matches := reflect.DeepEqual(value, marker(scope, incoming, path, "field")) ||
+			(isWholeCredentialExpression(saved) && reflect.DeepEqual(value, marker(scope, incoming, path, "expression")))
+		if saved == nil || safeReference(field, saved) || !matches {
 			return nil, configuration.UnresolvedKeepMarker(incoming.ID, path)
 		}
 		return saved, nil
@@ -132,6 +164,70 @@ func RestoreNode(reg *registry.Registry, scope Scope, incoming, stored models.No
 		return nil, err
 	}
 	return restored, configuration.RejectKeepMarkers(incoming.ID, restored)
+}
+
+// ValidateCredentials admits new references and whole expressions. Only the
+// same field of an installed node or authorized draft can retain a legacy value.
+func ValidateCredentials(reg *registry.Registry, incoming, baseline []models.Node) error {
+	if reg == nil {
+		reg = registry.RegisteredComponents()
+	}
+	seen := make(map[string]bool, len(incoming))
+	byID := make(map[string]models.Node, len(baseline))
+	for _, node := range baseline {
+		if _, exists := byID[node.ID]; exists {
+			byID[node.ID] = models.Node{}
+			continue
+		}
+		byID[node.ID] = node
+	}
+	for _, node := range incoming {
+		if node.ID != "" && seen[node.ID] {
+			return fmt.Errorf("ambiguous node %q", node.ID)
+		}
+		seen[node.ID] = true
+		if err := configuration.RejectKeepMarkers(node.ID, node.Configuration); err != nil {
+			return err
+		}
+		stored := byID[node.ID]
+		if !sameNodeScope(node, stored) {
+			stored = models.Node{}
+		}
+		fields, known := Schema(reg, node.Type, node.ComponentName())
+		if !known && node.Ref.Component != nil {
+			// The direct-create patcher infers the node type from the component ref.
+			fields, _ = Schema(reg, models.NodeTypeComponent, node.Ref.Component.Name)
+		}
+		_, err := transformObject("configuration", node.Configuration, stored.Configuration, fields, func(path string, field configuration.Field, value, saved any) (any, error) {
+			if reflect.DeepEqual(value, saved) || isWholeCredentialExpression(value) || (field.Sensitive && !field.Required && value == "") {
+				return value, nil
+			}
+			//revive:disable-next-line:error-strings The second sentence is a user-facing instruction.
+			return nil, fmt.Errorf("node %q, field %s: Select an organization secret.", node.ID, path)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameNodeScope(incoming, stored models.Node) bool {
+	return incoming.ID == stored.ID && incoming.Type == stored.Type && incoming.ComponentName() == stored.ComponentName() &&
+		reflect.DeepEqual(incoming.IntegrationID, stored.IntegrationID)
+}
+
+func isWholeCredentialExpression(value any) bool {
+	text, ok := value.(string)
+	if !ok {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "{{") || configuration.ExpressionPlaceholderRegex.FindString(text) != text {
+		return false
+	}
+	_, err := parser.Parse(strings.TrimSpace(text[2 : len(text)-2]))
+	return err == nil
 }
 
 func marker(scope Scope, node models.Node, path, kind string) map[string]any {
@@ -146,32 +242,48 @@ type transformSensitive func(path string, field configuration.Field, value, stor
 func transformObject(path string, values, stored map[string]any, fields []configuration.Field, transform transformSensitive) (map[string]any, error) {
 	result := maps.Clone(values)
 	for _, field := range fields {
-		value, exists := values[field.Name]
-		if !exists || value == nil {
+		if !field.Sensitive && !HasSensitiveFields(objectFields(field)) && !HasSensitiveFields(listFields(field)) {
 			continue
 		}
-		fieldPath := configuration.ConfigFieldPath(path, field.Name)
-		var err error
-		switch {
-		case field.Sensitive && !safeReference(field, value):
-			result[field.Name], err = transform(fieldPath, field, value, stored[field.Name])
-		case len(objectFields(field)) != 0:
-			object, ok := asObject(value)
-			if ok {
-				saved, _ := asObject(stored[field.Name])
-				result[field.Name], err = transformObject(fieldPath, object, saved, objectFields(field), transform)
+		// Component decoders can match configuration keys without regard to case.
+		for key, value := range values {
+			if value == nil || !strings.EqualFold(key, field.Name) {
+				continue
 			}
-		case len(listFields(field)) != 0:
-			if list, ok := asList(value); ok {
-				saved, _ := asList(stored[field.Name])
-				result[field.Name], err = transformList(fieldPath, list, saved, listFields(field), transform)
+			fieldPath := configuration.ConfigFieldPath(path, key)
+			next, err := transformField(fieldPath, field, value, stored[key], transform)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if err != nil {
-			return nil, err
+			result[key] = next
 		}
 	}
 	return result, nil
+}
+
+func transformField(path string, field configuration.Field, value, stored any, transform transformSensitive) (any, error) {
+	if field.Sensitive {
+		if safeReference(field, value) {
+			return value, nil
+		}
+		return transform(path, field, value, stored)
+	}
+	if fields := objectFields(field); len(fields) != 0 {
+		if object, ok := asObject(value); ok {
+			if _, isMarker := object[configuration.KeepMarkerKey]; !isMarker {
+				saved, _ := asObject(stored)
+				return transformObject(path, object, saved, fields, transform)
+			}
+		}
+	}
+	if fields := listFields(field); len(fields) != 0 {
+		if list, ok := asList(value); ok {
+			saved, _ := asList(stored)
+			return transformList(path, list, saved, fields, transform)
+		}
+	}
+	// Opaque encodings can hide a nested credential. Protect the entire value.
+	return transform(path, field, value, stored)
 }
 
 func transformList(path string, list, stored []any, fields []configuration.Field, transform transformSensitive) ([]any, error) {
@@ -245,9 +357,31 @@ func asObject(value any) (map[string]any, bool) {
 			out[key] = val
 		}
 		return out, true
+	case string:
+		var out map[string]any
+		if json.Unmarshal([]byte(v), &out) != nil || out == nil || hasExpressionKeys(out) {
+			return nil, false
+		}
+		// Do not admit a raw object with duplicate keys hidden by the JSON decoder.
+		var strict map[string]any
+		return out, yamlv3.Unmarshal([]byte(v), &strict) == nil
 	default:
 		return nil, false
 	}
+}
+
+func hasExpressionKeys(value any) bool {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, child := range item {
+			if configuration.ExpressionPlaceholderRegex.MatchString(key) || hasExpressionKeys(child) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(item, hasExpressionKeys)
+	}
+	return false
 }
 
 func asList(value any) ([]any, bool) {
@@ -269,17 +403,14 @@ func safeReference(field configuration.Field, value any) bool {
 	if field.Type != configuration.FieldTypeSecret && field.Type != configuration.FieldTypeSecretKey {
 		return false
 	}
-	object, ok := asObject(value)
-	if !ok || !identifier(object["secret"]) {
+	if field.Type == configuration.FieldTypeSecretKey {
+		_, err := configuration.DecodeSecretKeyRef(value)
+		return err == nil
+	}
+	if _, text := value.(string); text {
 		return false
 	}
-	if field.Type == configuration.FieldTypeSecretKey {
-		return len(object) == 2 && identifier(object["key"])
-	}
-	return len(object) == 1
-}
-
-func identifier(value any) bool {
-	s, ok := value.(string)
-	return ok && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "{}\r\n")
+	object, _ := asObject(value)
+	secret, _ := object["secret"].(string)
+	return len(object) == 1 && configuration.IsReferenceIdentifier(secret)
 }

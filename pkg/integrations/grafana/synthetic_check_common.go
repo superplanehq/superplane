@@ -41,7 +41,7 @@ type SyntheticCheckLabelInput struct {
 
 type SyntheticCheckBasicAuthInput struct {
 	Username string `json:"username,omitempty" mapstructure:"username"`
-	Password string `json:"password,omitempty" mapstructure:"password"`
+	Password any    `json:"password,omitempty" mapstructure:"password"`
 }
 
 type SyntheticCheckHeaderMatchInput struct {
@@ -82,7 +82,7 @@ type SyntheticCheckSpecBase struct {
 	FailIfHeaderMatchesRegexp    []SyntheticCheckHeaderMatchInput `json:"failIfHeaderMatchesRegexp,omitempty" mapstructure:"failIfHeaderMatchesRegexp"`
 	FailIfHeaderNotMatchesRegexp []SyntheticCheckHeaderMatchInput `json:"failIfHeaderNotMatchesRegexp,omitempty" mapstructure:"failIfHeaderNotMatchesRegexp"`
 	BasicAuth                    *SyntheticCheckBasicAuthInput    `json:"basicAuth,omitempty" mapstructure:"basicAuth"`
-	BearerToken                  *string                          `json:"bearerToken,omitempty" mapstructure:"bearerToken"`
+	BearerToken                  any                              `json:"bearerToken,omitempty" mapstructure:"bearerToken"`
 	Alerts                       []SyntheticCheckAlertInput       `json:"alerts,omitempty" mapstructure:"alerts"`
 }
 
@@ -118,6 +118,9 @@ func decodeSyntheticCheckSpec(input any, target any) error {
 }
 
 func validateSyntheticCheckBase(spec SyntheticCheckSpecBase) error {
+	if err := validateSyntheticCredentials(spec.BasicAuth, spec.BearerToken); err != nil {
+		return err
+	}
 	if strings.TrimSpace(spec.Job) == "" {
 		return errors.New("job is required")
 	}
@@ -145,11 +148,6 @@ func validateSyntheticCheckBase(spec SyntheticCheckSpecBase) error {
 	if len(spec.Probes) == 0 {
 		return errors.New("at least one probe is required")
 	}
-	if spec.BasicAuth != nil {
-		if strings.TrimSpace(spec.BasicAuth.Username) == "" || strings.TrimSpace(spec.BasicAuth.Password) == "" {
-			return errors.New("basicAuth.username and basicAuth.password are required when basicAuth is set")
-		}
-	}
 	for _, code := range spec.ValidStatusCodes {
 		if code < 100 || code > 599 {
 			return errors.New("validStatusCodes must contain valid HTTP status codes")
@@ -174,6 +172,23 @@ func validateSyntheticCheckBase(spec SyntheticCheckSpecBase) error {
 	return validateSyntheticCheckAlerts(spec.Alerts)
 }
 
+func validateSyntheticCredentials(auth *SyntheticCheckBasicAuthInput, token any) error {
+	if err := core.ValidateCredential(token); err != nil {
+		return fmt.Errorf("request.bearerToken: %w", err)
+	}
+	if auth == nil {
+		return nil
+	}
+	password, isText := auth.Password.(string)
+	if strings.TrimSpace(auth.Username) == "" || auth.Password == nil || (isText && strings.TrimSpace(password) == "") {
+		return errors.New("basicAuth.username and basicAuth.password are required when basicAuth is set")
+	}
+	if err := core.ValidateCredential(auth.Password); err != nil {
+		return fmt.Errorf("request.basicAuth.password: %w", err)
+	}
+	return nil
+}
+
 func validateSyntheticCheckSelection(spec SyntheticCheckSelectionSpec) error {
 	if strings.TrimSpace(spec.SyntheticCheck) == "" {
 		return errors.New("syntheticCheck is required")
@@ -181,7 +196,7 @@ func validateSyntheticCheckSelection(spec SyntheticCheckSelectionSpec) error {
 	return nil
 }
 
-func buildSyntheticCheckPayload(spec SyntheticCheckSpecBase) (SyntheticCheck, error) {
+func buildSyntheticCheckPayload(spec SyntheticCheckSpecBase, secrets core.SecretsContext) (SyntheticCheck, error) {
 	probes, err := parseSyntheticProbeIDs(spec.Probes)
 	if err != nil {
 		return SyntheticCheck{}, err
@@ -238,13 +253,22 @@ func buildSyntheticCheckPayload(spec SyntheticCheckSpecBase) (SyntheticCheck, er
 	if spec.Body != nil {
 		check.Settings.HTTP.Body = *spec.Body
 	}
-	if spec.BearerToken != nil && strings.TrimSpace(*spec.BearerToken) != "" {
-		check.Settings.HTTP.BearerToken = strings.TrimSpace(*spec.BearerToken)
+	token, err := core.ResolveCredential(spec.BearerToken, secrets)
+	if err != nil {
+		return SyntheticCheck{}, fmt.Errorf("request.bearerToken: %w", err)
 	}
+	check.Settings.HTTP.BearerToken = strings.TrimSpace(token)
 	if spec.BasicAuth != nil {
+		password, err := core.ResolveCredential(spec.BasicAuth.Password, secrets)
+		if err != nil {
+			return SyntheticCheck{}, fmt.Errorf("request.basicAuth.password: %w", err)
+		}
+		if strings.TrimSpace(password) == "" {
+			return SyntheticCheck{}, errors.New("request.basicAuth.password is required")
+		}
 		check.Settings.HTTP.BasicAuth = &SyntheticCheckBasicAuth{
 			Username: strings.TrimSpace(spec.BasicAuth.Username),
-			Password: strings.TrimSpace(spec.BasicAuth.Password),
+			Password: strings.TrimSpace(password),
 		}
 	}
 	for _, label := range spec.Labels {

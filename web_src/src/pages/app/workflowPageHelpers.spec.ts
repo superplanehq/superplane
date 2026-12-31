@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import {
   NO_INCOMING_CONNECTIONS_WARNING,
+  SAVED_CREDENTIAL_WARNING,
   clearRunDetailNodeSearchParams,
   isValidRunId,
   isNotFoundError,
@@ -22,6 +23,33 @@ import type {
 import { mapCanvasNodesToLogEntries } from "./utils";
 
 const validRunId = "550e8400-e29b-41d4-a716-446655440000";
+
+it("warns about a flat saved Grafana token without replacing existing diagnostics", () => {
+  const component: ActionsAction = {
+    name: "grafana.updateHttpSyntheticCheck",
+    configuration: [
+      {
+        name: "request",
+        type: "object",
+        typeOptions: { object: { schema: [{ name: "bearerToken", type: "secret-key", sensitive: true }] } },
+      },
+    ],
+  };
+  const node = makeComponentsNode({
+    component: component.name,
+    type: "TYPE_ACTION",
+    warningMessage: "Existing warning",
+  });
+  for (const [bearerToken, warns] of [
+    [{ "$superplane.keep": "field:legacy" }, true],
+    [{ "$superplane.keep": "expression:protected" }, false],
+    [{ secret: "probe", key: "token" }, false],
+  ] as const) {
+    const [result] = withDerivedNodeWarnings([{ ...node, configuration: { bearerToken } }], [], [component]);
+    expect(result.warningMessage).toContain("Existing warning");
+    expect(result.warningMessage?.includes(SAVED_CREDENTIAL_WARNING)).toBe(warns);
+  }
+});
 
 describe("prepareSidebarData", () => {
   for (const type of ["TYPE_ACTION", "TYPE_TRIGGER"] as const) {

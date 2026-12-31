@@ -10,9 +10,11 @@ import { isFieldVisible, isFieldRequired, parseDefaultValues, validateFieldForSu
 import { buildTemplateParametersAutocompleteObject } from "./templateParametersAutocomplete";
 import { getRunTitlePresentation, RUN_TITLE_EXCLUDED_SUGGESTIONS } from "./runTitlePresentation";
 import { ReadonlyConfigurationField } from "./ReadonlyFieldRenderer";
+import { shouldRenderFieldForReadOnly } from "./readOnlyFields";
 import { ConfigurationFieldInput } from "./ConfigurationFieldInput";
 import { buildReadonlyExpressionPreview } from "./expressionPreview";
 import { SavedValueField } from "./SavedValueField";
+import { SensitiveSecretKeyField } from "./SensitiveSecretKeyField";
 
 const REQUIRED_FIELD_BADGE_CLASS =
   "ml-2 inline-flex items-center rounded border border-orange-300 px-1 py-0.5 text-[10px] uppercase tracking-wide leading-none text-orange-500 bg-orange-50 dark:border-orange-400/50 dark:bg-orange-950/30 dark:text-orange-300";
@@ -292,6 +294,22 @@ export const ConfigurationFieldRenderer = ({
   const fieldLabel = runTitlePresentation?.label || field.label || field.name;
   const fieldDescription = runTitlePresentation?.description ?? field.description;
 
+  if (field.type === "secret-key" && field.sensitive) {
+    return (
+      <SensitiveSecretKeyField
+        field={field}
+        value={value}
+        savedValue={savedValue}
+        onChange={onChange}
+        organizationId={organizationId}
+        isRequired={isRequired}
+        readOnly={readOnly}
+        allowExpressions={fieldAllowsExpressions}
+        error={hasFieldError ? allFieldErrors[0]?.message || "Select an organization secret." : undefined}
+      />
+    );
+  }
+
   if (hasSavedValue || (field.sensitive && initialSavedValue.current !== undefined)) {
     return (
       <SavedValueField
@@ -299,6 +317,7 @@ export const ConfigurationFieldRenderer = ({
         value={value}
         savedValue={hasSavedValue ? value : savedValue}
         placeholder={field.placeholder}
+        replaceWithObject={field.type === "object"}
         readOnly={readOnly}
         error={hasFieldError ? allFieldErrors[0]?.message || "Enter a value." : undefined}
         onChange={onChange}
@@ -553,25 +572,3 @@ export const ConfigurationFieldRenderer = ({
     </div>
   );
 };
-
-function shouldRenderFieldForReadOnly(field: ConfigurationField): boolean {
-  const types = [
-    "list",
-    "select",
-    "multi-select",
-    "user",
-    "role",
-    "group",
-    "app",
-    "app-canvas-node",
-    "integration",
-    "secret",
-    "run-parameters",
-    "hosted-model",
-    "runner-fleet",
-  ];
-
-  return (
-    types.includes(field.type ?? "") || (field.type === "object" && Boolean(field.typeOptions?.object?.schema?.length))
-  );
-}

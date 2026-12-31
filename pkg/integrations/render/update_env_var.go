@@ -20,11 +20,11 @@ const (
 type UpdateEnvVar struct{}
 
 type UpdateEnvVarConfiguration struct {
-	Service       string  `json:"service" mapstructure:"service"`
-	Key           string  `json:"key" mapstructure:"key"`
-	ValueStrategy string  `json:"valueStrategy" mapstructure:"valueStrategy"`
-	Value         *string `json:"value" mapstructure:"value"`
-	EmitValue     bool    `json:"emitValue" mapstructure:"emitValue"`
+	Service       string `json:"service" mapstructure:"service"`
+	Key           string `json:"key" mapstructure:"key"`
+	ValueStrategy string `json:"valueStrategy" mapstructure:"valueStrategy"`
+	Value         any    `json:"value" mapstructure:"value"`
+	EmitValue     bool   `json:"emitValue" mapstructure:"emitValue"`
 }
 
 func (c *UpdateEnvVar) Name() string {
@@ -54,8 +54,14 @@ func (c *UpdateEnvVar) Documentation() string {
 - **Value Strategy**:
   - ` + "`Set value`" + `: provide the ` + "`Value`" + ` field
   - ` + "`Generate value`" + `: request Render to generate a new value
-- **Value**: New env var value (sensitive). Required when using ` + "`Set value`" + `
-- **Emit Value**: When enabled, include the env var ` + "`value`" + ` in output. Disabled by default to avoid leaking secrets.
+- **Value**: Organization secret key or expression. Required when you select **Set value**.
+- **Emit Value**: Include the environment variable value in run output. Leave this option off for credentials unless downstream steps need the value.
+
+## Replace a saved value
+
+Issue a new credential at the provider that validates it. Store it as an organization secret, select its key in **Value**, and publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs and consumers no longer need it.
 
 ## Output
 
@@ -115,7 +121,7 @@ func (c *UpdateEnvVar) Configuration() []configuration.Field {
 		{
 			Name:        "value",
 			Label:       "Value",
-			Type:        configuration.FieldTypeString,
+			Type:        configuration.FieldTypeSecretKey,
 			Required:    false,
 			Sensitive:   true,
 			Description: "New env var value (only used when value strategy is set)",
@@ -164,6 +170,9 @@ func decodeUpdateEnvVarConfiguration(configuration any) (UpdateEnvVarConfigurati
 		if spec.Value == nil {
 			return UpdateEnvVarConfiguration{}, fmt.Errorf("value is required")
 		}
+		if err := core.ValidateCredential(spec.Value); err != nil {
+			return UpdateEnvVarConfiguration{}, fmt.Errorf("value: %w", err)
+		}
 	case updateEnvVarValueStrategyGenerate:
 	default:
 		return UpdateEnvVarConfiguration{}, fmt.Errorf("invalid valueStrategy: %s", spec.ValueStrategy)
@@ -196,7 +205,11 @@ func (c *UpdateEnvVar) Execute(ctx core.ExecutionContext) error {
 		generate := true
 		request.GenerateValue = &generate
 	case updateEnvVarValueStrategySet:
-		request.Value = spec.Value
+		value, err := core.ResolveCredential(spec.Value, ctx.Secrets)
+		if err != nil {
+			return fmt.Errorf("value: %w", err)
+		}
+		request.Value = &value
 	}
 
 	envVar, err := client.UpdateEnvVar(spec.Service, spec.Key, request)

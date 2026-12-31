@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -135,6 +136,9 @@ func PublishGeneratedCanvasNodesWithOwner(
 	liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 	if err != nil {
 		return err
+	}
+	if err := canvasconfig.ValidateCredentials(options.Registry, nodes, liveVersion.Nodes); err != nil {
+		return grpcerrors.InvalidArgument(nil, err.Error())
 	}
 
 	now := time.Now()
