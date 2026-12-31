@@ -134,6 +134,11 @@ type EventContext interface {
 	Emit(payloadType string, payload any) error
 }
 
+// DeduplicatedEventContext admits a root event once per key and trigger.
+type DeduplicatedEventContext interface {
+	EmitDeduplicated(payloadType string, payload any, dedupKey string) error
+}
+
 type WebhookRequestContext struct {
 	Context       context.Context
 	Body          []byte

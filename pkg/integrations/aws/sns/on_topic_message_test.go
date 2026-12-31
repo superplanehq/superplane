@@ -118,52 +118,48 @@ func Test__OnTopicMessage__Setup(t *testing.T) {
 func Test__OnTopicMessage__HandleWebhook(t *testing.T) {
 	trigger := &OnTopicMessage{}
 
-	t.Run("notification for configured topic -> emits event", func(t *testing.T) {
-		privateKey, certPEM := createTestSigningCert(t)
-		message := signTestMessage(t, trigger, SubscriptionMessage{
-			Type:             "Notification",
-			MessageID:        "msg-123",
-			TopicArn:         "arn:aws:sns:us-east-1:123456789012:orders-events",
-			Subject:          "order.created",
-			Message:          "{\"orderId\":\"ord_123\"}",
-			Timestamp:        "2026-01-10T10:00:00Z",
-			SigningCertURL:   testSigningCertURL,
-			SignatureVersion: "2",
-		}, privateKey)
-
-		body, err := json.Marshal(message)
-		require.NoError(t, err)
-
-		eventContext := &contexts.EventContext{}
-		httpContext := &contexts.HTTPContext{
-			Responses: []*http.Response{{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader(certPEM)),
-			}},
+	t.Run("notification admission", func(t *testing.T) {
+		key, certPEM := createTestSigningCert(t)
+		now := time.Now()
+		current := now.UTC().Format(time.RFC3339Nano)
+		for _, tc := range []struct {
+			name      string
+			messageID string
+			timestamp string
+			status    int
+		}{
+			{"current", "msg-123", current, http.StatusOK},
+			{"end of retry schedule", "msg-123", now.Add(-60 * time.Minute).UTC().Format(time.RFC3339Nano), http.StatusOK},
+			{"within clock tolerance", "msg-123", now.Add(4 * time.Minute).UTC().Format(time.RFC3339Nano), http.StatusOK},
+			{"expired", "msg-123", now.Add(-91 * time.Minute).UTC().Format(time.RFC3339Nano), http.StatusBadRequest},
+			{"malformed timestamp", "msg-123", "invalid", http.StatusBadRequest},
+			{"too far in future", "msg-123", now.Add(6 * time.Minute).UTC().Format(time.RFC3339Nano), http.StatusBadRequest},
+			{"blank message ID", " \t", current, http.StatusBadRequest},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				message := signedTestNotification(t, key, tc.messageID, tc.timestamp)
+				events := &notificationEventRecorder{}
+				status, err := deliverTestNotification(testMessageBody(t, message), certPEM, events)
+				require.Equal(t, tc.status, status)
+				if tc.status != http.StatusOK {
+					require.Error(t, err)
+					assert.Empty(t, events.Payloads)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, []contexts.Payload{{Type: "aws.sns.topic.message", Data: message}}, events.Payloads)
+			})
 		}
+	})
 
-		status, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
-			Body: body,
-			Configuration: map[string]any{
-				"region":   "us-east-1",
-				"topicArn": "arn:aws:sns:us-east-1:123456789012:orders-events",
-			},
-			Events: eventContext,
-			HTTP:   httpContext,
-			Logger: log.NewEntry(log.New()),
-		})
-
-		require.NoError(t, err)
-		assert.Equal(t, http.StatusOK, status)
-		require.Len(t, eventContext.Payloads, 1)
-		assert.Equal(t, "aws.sns.topic.message", eventContext.Payloads[0].Type)
-
-		payload, ok := eventContext.Payloads[0].Data.(SubscriptionMessage)
-		require.True(t, ok)
-		assert.Equal(t, "arn:aws:sns:us-east-1:123456789012:orders-events", payload.TopicArn)
-		assert.Equal(t, "order.created", payload.Subject)
-		assert.Equal(t, "{\"orderId\":\"ord_123\"}", payload.Message)
-		assert.Equal(t, "2026-01-10T10:00:00Z", payload.Timestamp)
+	t.Run("notification requires deduplicated emission", func(t *testing.T) {
+		key, certPEM := createTestSigningCert(t)
+		message := signedTestNotification(t, key, "msg-123", time.Now().UTC().Format(time.RFC3339Nano))
+		events := &contexts.EventContext{}
+		status, err := deliverTestNotification(testMessageBody(t, message), certPEM, events)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusInternalServerError, status)
+		assert.Empty(t, events.Payloads)
 	})
 
 	t.Run("subscription confirmation for different topic -> ignored", func(t *testing.T) {
@@ -174,7 +170,7 @@ func Test__OnTopicMessage__HandleWebhook(t *testing.T) {
 			TopicArn:         "arn:aws:sns:us-east-1:123456789012:different-topic",
 			Message:          "confirm",
 			SubscribeURL:     "https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription",
-			Timestamp:        "2026-01-10T10:00:00Z",
+			Timestamp:        time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339),
 			Token:            "token-123",
 			SigningCertURL:   testSigningCertURL,
 			SignatureVersion: "2",
@@ -213,7 +209,7 @@ func Test__OnTopicMessage__HandleWebhook(t *testing.T) {
 			TopicArn:         "arn:aws:sns:us-east-1:123456789012:orders-events",
 			Message:          "confirm",
 			SubscribeURL:     "https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription",
-			Timestamp:        "2026-01-10T10:00:00Z",
+			Timestamp:        time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339),
 			Token:            "token-456",
 			SigningCertURL:   testSigningCertURL,
 			SignatureVersion: "2",
@@ -270,6 +266,49 @@ func Test__OnTopicMessage__HandleWebhook(t *testing.T) {
 }
 
 const testSigningCertURL = "https://sns.us-east-1.amazonaws.com/test.pem"
+const testTopicArn = "arn:aws:sns:us-east-1:123456789012:orders-events"
+
+type notificationEventRecorder struct {
+	contexts.EventContext
+}
+
+func (e *notificationEventRecorder) EmitDeduplicated(payloadType string, payload any, _ string) error {
+	return e.Emit(payloadType, payload)
+}
+
+func signedTestNotification(t *testing.T, key *rsa.PrivateKey, messageID, timestamp string) SubscriptionMessage {
+	t.Helper()
+	return signTestMessage(t, &OnTopicMessage{}, SubscriptionMessage{
+		Type:           "Notification",
+		MessageID:      messageID,
+		TopicArn:       testTopicArn,
+		Subject:        "order.created",
+		Message:        `{"orderId":"ord_123"}`,
+		Timestamp:      timestamp,
+		SigningCertURL: testSigningCertURL,
+	}, key)
+}
+
+func testMessageBody(t *testing.T, message SubscriptionMessage) []byte {
+	t.Helper()
+	body, err := json.Marshal(message)
+	require.NoError(t, err)
+	return body
+}
+
+func deliverTestNotification(body, certPEM []byte, events core.EventContext) (int, error) {
+	status, _, err := (&OnTopicMessage{}).HandleWebhook(core.WebhookRequestContext{
+		Body:          body,
+		Configuration: map[string]any{"region": "us-east-1", "topicArn": testTopicArn},
+		Events:        events,
+		HTTP: &contexts.HTTPContext{Responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(certPEM)),
+		}}},
+		Logger: log.NewEntry(log.New()),
+	})
+	return status, err
+}
 
 func createTestSigningCert(t *testing.T) (*rsa.PrivateKey, []byte) {
 	t.Helper()
