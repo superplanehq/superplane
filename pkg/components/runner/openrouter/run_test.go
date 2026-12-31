@@ -1924,6 +1924,7 @@ function mockChild(spec) {
   return child;
 }
 const helpers = {
+  openCodeVersion() { return 1; },
   ensureOpenCodeModelCatalog() {
     return catalogSource;
   },
