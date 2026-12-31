@@ -37,6 +37,11 @@ func HandleCanvasDeleted(messageBody []byte, wsHub *ws.Hub) error {
 	return handleCanvasState(messageBody, wsHub, CanvasDeletedEvent)
 }
 
+// NotifyCanvasDeleted sends the last event for this canvas and closes its topic.
+func NotifyCanvasDeleted(canvasID string, wsHub *ws.Hub) error {
+	return broadcastCanvasState(canvasID, wsHub, CanvasDeletedEvent)
+}
+
 func HandleCanvasMemoryUpdated(messageBody []byte, wsHub *ws.Hub) error {
 	return handleCanvasState(messageBody, wsHub, CanvasMemoryUpdatedEvent)
 }
@@ -83,7 +88,10 @@ func handleCanvasState(messageBody []byte, wsHub *ws.Hub, eventName string) erro
 	if canvasID == "" {
 		return fmt.Errorf("missing canvas id in %s message", eventName)
 	}
+	return broadcastCanvasState(canvasID, wsHub, eventName)
+}
 
+func broadcastCanvasState(canvasID string, wsHub *ws.Hub, eventName string) error {
 	wsEvent, err := json.Marshal(CanvasStateWebsocketEvent{
 		Event: eventName,
 		Payload: CanvasStatePayload{
@@ -95,7 +103,11 @@ func handleCanvasState(messageBody []byte, wsHub *ws.Hub, eventName string) erro
 		return fmt.Errorf("failed to marshal %s websocket event: %w", eventName, err)
 	}
 
-	wsHub.BroadcastToWorkflow(canvasID, wsEvent)
+	if eventName == CanvasDeletedEvent {
+		wsHub.BroadcastAndCloseTopic(canvasID, wsEvent)
+	} else {
+		wsHub.BroadcastToWorkflow(canvasID, wsEvent)
+	}
 	log.Debugf("Broadcasted %s event to workflow %s", eventName, canvasID)
 
 	return nil
