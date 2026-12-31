@@ -54,7 +54,7 @@ func (c *UpdateMonitor) Documentation() string {
 
 ## Output
 
-Returns the updated monitor configuration after the change is applied.`
+Returns the updated monitor configuration. The output omits probe headers.`
 }
 
 func (c *UpdateMonitor) Icon() string {
@@ -244,7 +244,7 @@ func (c *UpdateMonitor) Execute(ctx core.ExecutionContext) error {
 		UpdateMonitorPayloadType,
 		[]any{map[string]any{
 			"accountId": accountID,
-			"monitor":   monitor,
+			"monitor":   formatMonitorOutput(monitor),
 			"monitorId": monitorID,
 		}},
 	)
