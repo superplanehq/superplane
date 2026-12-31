@@ -153,24 +153,14 @@ func keepWorkspaceThinkingLevel(previousComponent, previousSource string, rewrit
 	if rewrite.Component == models.CursorRunnerComponent {
 		return false
 	}
-	if previousComponent == "runnerClaudeCode" && previousSource == runner.CredentialsSourceSubscription {
-		switch strings.ToLower(strings.TrimSpace(level)) {
-		case runner.ThinkingLevelXHigh, runner.ThinkingLevelMax:
-			_, err := normalizeFactoryAgentThinking(rewrite.Component, rewrite.CredentialsSource, level)
-			return err == nil
-		}
-	}
-	switch rewrite.Component {
-	case "runnerClaudeCode":
-		// A Codex effort does not carry over to a Claude subscription model.
+	wasClaudeSubscription := previousComponent == "runnerClaudeCode" && previousSource == runner.CredentialsSourceSubscription
+	if rewrite.Component == "runnerClaudeCode" && rewrite.CredentialsSource == runner.CredentialsSourceSubscription && !wasClaudeSubscription {
+		// Keep only shared levels when entering a Claude subscription.
 		_, err := runner.NormalizeThinkingLevel(level)
 		return err == nil
-	case "runnerCodex":
-		_, err := runner.NormalizeCodexThinkingLevel(level)
-		return err == nil
-	default:
-		return true
 	}
+	_, err := normalizeFactoryAgentThinking(rewrite.Component, rewrite.CredentialsSource, level)
+	return err == nil
 }
 
 func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite) bool {
