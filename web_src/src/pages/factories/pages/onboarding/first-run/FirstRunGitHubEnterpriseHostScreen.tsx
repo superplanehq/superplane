@@ -1,4 +1,5 @@
 import { LoadingButton } from "@/components/ui/loading-button";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useState, type ReactNode } from "react";
@@ -58,14 +59,18 @@ function ConnectError({ message }: { message?: string }) {
 
 function GitHubEnterpriseAppPhase({
   connecting,
+  connectError,
   chrome,
   sphere,
   onResumeSetup,
+  onRestartSetup,
 }: {
   connecting: boolean;
+  connectError?: string;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onResumeSetup?: () => void;
+  onRestartSetup?: () => void;
 }) {
   return (
     <GitHubEnterpriseShell chrome={chrome} sphere={sphere} headline={copy.finishHeadline} body={copy.finishBody}>
@@ -78,6 +83,12 @@ function GitHubEnterpriseAppPhase({
       >
         {connecting ? copy.opening : copy.finishAction}
       </LoadingButton>
+      {onRestartSetup && (
+        <Button type="button" variant="outline" className="mt-2 w-full" disabled={connecting} onClick={onRestartSetup}>
+          {copy.restartAction}
+        </Button>
+      )}
+      <ConnectError message={connectError} />
     </GitHubEnterpriseShell>
   );
 }
@@ -223,6 +234,7 @@ export function FirstRunGitHubEnterpriseHostScreen({
   onContinueHost,
   onContinueOrganization,
   onResumeSetup,
+  onRestartSetup,
 }: {
   initialHost?: string;
   connecting?: boolean;
@@ -233,12 +245,20 @@ export function FirstRunGitHubEnterpriseHostScreen({
   onContinueHost: (host: string) => void;
   onContinueOrganization: (owner: string) => void;
   onResumeSetup?: () => void;
+  onRestartSetup?: () => void;
 }) {
   const [host, setHost] = useState(initialHost);
   const [owner, setOwner] = useState("");
   if (phase === "app") {
     return (
-      <GitHubEnterpriseAppPhase connecting={connecting} chrome={chrome} sphere={sphere} onResumeSetup={onResumeSetup} />
+      <GitHubEnterpriseAppPhase
+        connecting={connecting}
+        connectError={connectError}
+        chrome={chrome}
+        sphere={sphere}
+        onResumeSetup={onResumeSetup}
+        onRestartSetup={onRestartSetup}
+      />
     );
   }
   if (phase === "organization") {

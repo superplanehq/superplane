@@ -168,17 +168,18 @@ type WebhookOptions struct {
 }
 
 type SyncContext struct {
-	Context         context.Context
-	Logger          *logrus.Entry
-	Configuration   any
-	BaseURL         string
-	WebhooksBaseURL string
-	OrganizationID  string
-	ActorUserID     string
-	HTTP            HTTPContext
-	DialTCP         TCPDialer
-	Integration     IntegrationContext
-	OIDC            oidc.Provider
+	Context          context.Context
+	Logger           *logrus.Entry
+	Configuration    any
+	BaseURL          string
+	WebhooksBaseURL  string
+	OrganizationID   string
+	ActorUserID      string
+	BrowserAccountID uuid.UUID
+	HTTP             HTTPContext
+	DialTCP          TCPDialer
+	Integration      IntegrationContext
+	OIDC             oidc.Provider
 }
 
 type IntegrationCleanupContext struct {

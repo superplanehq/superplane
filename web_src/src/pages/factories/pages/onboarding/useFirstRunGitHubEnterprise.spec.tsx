@@ -9,6 +9,7 @@ import { useFirstRunGitHubEnterprise } from "./useFirstRunGitHubEnterprise";
 
 const createMutate = vi.hoisted(() => vi.fn());
 const nextStepMutate = vi.hoisted(() => vi.fn());
+const previousStepMutate = vi.hoisted(() => vi.fn());
 const openRedirectPrompt = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => ({ data: [] as Array<{ metadata?: { id?: string; name?: string } }> }));
 const described = vi.hoisted(
@@ -27,6 +28,7 @@ vi.mock("@/hooks/useIntegrations", () => ({
   useCreateIntegration: () => ({ mutateAsync: createMutate }),
   useConnectedIntegrations: () => connected,
   useNextIntegrationSetupStep: () => ({ mutateAsync: nextStepMutate }),
+  usePreviousIntegrationSetupStep: () => ({ mutateAsync: previousStepMutate }),
   useIntegration: () => described,
 }));
 
@@ -48,7 +50,7 @@ function CurrentPath() {
 }
 
 function Harness({ integrationId, host }: { integrationId?: string; host?: string }) {
-  const { connect, submitOwner, resume } = useFirstRunGitHubEnterprise({
+  const { connect, submitOwner, resume, restart } = useFirstRunGitHubEnterprise({
     organizationId: "org-1",
     factoryId: "factory-1",
     factoryKey: "pay-k7m2xqab",
@@ -65,6 +67,9 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
       </button>
       <button type="button" onClick={() => resume(RETURN_TO)}>
         resume
+      </button>
+      <button type="button" onClick={() => void restart()}>
+        restart
       </button>
     </>
   );
@@ -87,6 +92,7 @@ describe("useFirstRunGitHubEnterprise", () => {
     window.localStorage.clear();
     createMutate.mockReset();
     nextStepMutate.mockReset();
+    previousStepMutate.mockReset();
     openRedirectPrompt.mockReset();
     connected.data = [];
     described.data = null;
@@ -130,14 +136,17 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
 
-  it("reopens GitHub from a pending App create step", async () => {
+  it.each([
+    CREATE_APP_STEP,
+    { name: "installApp", redirectPrompt: { url: "https://acme.ghe.com/apps/superplane/installations/new" } },
+  ])("reopens GitHub from the $name step", async (step) => {
     const user = userEvent.setup();
-    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    described.data = { status: { setupState: { currentStep: step } } };
     renderEnterprise("int-ghe");
 
     await user.click(screen.getByRole("button", { name: "resume" }));
 
-    expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(step);
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
@@ -150,6 +159,30 @@ describe("useFirstRunGitHubEnterprise", () => {
     await user.click(screen.getByRole("button", { name: "resume" }));
 
     expect(openRedirectPrompt).not.toHaveBeenCalled();
+    expect(screen.getByText("/org-1/workspaces/pay-k7m2xqab/setup")).toBeInTheDocument();
+  });
+
+  it("restarts app creation on onboarding and opens the newly issued form", async () => {
+    const user = userEvent.setup();
+    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    const newStep = {
+      ...CREATE_APP_STEP,
+      redirectPrompt: { ...CREATE_APP_STEP.redirectPrompt, formFields: { state: "new-attempt" } },
+    };
+    previousStepMutate.mockResolvedValue({
+      data: { integration: { status: { setupState: { currentStep: { name: "selectOwner" } } } } },
+    });
+    nextStepMutate.mockResolvedValue({ data: { integration: { status: { setupState: { currentStep: newStep } } } } });
+    renderEnterprise("int-ghe");
+
+    await user.click(screen.getByRole("button", { name: "restart" }));
+
+    expect(previousStepMutate).toHaveBeenCalledWith({ integrationId: "int-ghe" });
+    expect(openRedirectPrompt).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "submit owner" }));
+
+    expect(openRedirectPrompt).toHaveBeenCalledExactlyOnceWith(newStep);
     expect(screen.getByText("/org-1/workspaces/pay-k7m2xqab/setup")).toBeInTheDocument();
   });
 });

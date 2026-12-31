@@ -44,6 +44,7 @@ export const FIRST_RUN_COPY = {
     organizationContinue: "Create GitHub App",
     opening: "Opening GitHub…",
     finishHeadline: "Finish setting up the GitHub App",
+    restartAction: "Restart GitHub App setup",
     finishBody:
       "Create and install the GitHub App on your GitHub Enterprise Cloud. SuperPlane then lists the repositories.",
     finishAction: "Continue GitHub App setup",
