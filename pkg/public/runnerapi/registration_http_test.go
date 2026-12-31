@@ -147,19 +147,44 @@ func TestRegisterRunnerConsumesGrantAndReturnsCredential(t *testing.T) {
 	assert.NotContains(t, reloaded.Tags.Data(), "hostname")
 	require.NotNil(t, reloaded.RegisteredAt)
 
-	authenticated, err := models.FindRunnerByAccessTokenHash(
-		database.DB(t.Context()),
-		crypto.HashToken(body.AccessToken),
-	)
-	require.NoError(t, err)
-	assert.Equal(t, runner.ID, authenticated.ID)
-
 	reloadedOther, err := models.FindRunnerRegistration(database.DB(t.Context()), otherRunner.ID)
 	require.NoError(t, err)
 	assert.Nil(t, reloadedOther.ConsumedAt)
 
 	retry := executeRegistrationRequest(t, server, token, runner.RunnerVersion)
 	assert.Equal(t, http.StatusUnauthorized, retry.Code)
+	retry = executeRegistrationRequest(t, server, token, "different-version")
+	assert.Equal(t, http.StatusUnauthorized, retry.Code)
+
+	reloaded, err = models.FindRunner(database.DB(t.Context()), runner.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerStateIdle, reloaded.State)
+	authenticated, err := models.FindRunnerByAccessTokenHash(
+		database.DB(t.Context()),
+		crypto.HashToken(body.AccessToken),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, runner.ID, authenticated.ID)
+}
+
+func TestRegisterRunnerRejectsRevokedGrantWithoutTerminatingPendingRunner(t *testing.T) {
+	support.Setup(t)
+	signer := jwt.NewSigner("registration-secret")
+	runner, registration, fleet := createRegistrationFixture(t)
+	token, err := MintRegistrationToken(signer, runner, registration, fleet.Slug, nil)
+	require.NoError(t, err)
+	server, err := NewServer(signer, &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+
+	db := database.DB(t.Context())
+	require.NoError(t, db.Model(registration).Update("revoked_at", time.Now()).Error)
+
+	response := executeRegistrationRequest(t, server, token, "different-version")
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+
+	reloaded, err := models.FindRunner(db, runner.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerStatePending, reloaded.State)
 }
 
 func TestRegisterRunnerRejectsVersionMismatchAndTerminatesRunner(t *testing.T) {
