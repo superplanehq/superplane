@@ -1,0 +1,17 @@
+- generic [ref=e6]:
+  - generic [ref=e7]:
+    - generic [ref=e8]:
+      - generic [ref=e9]: secret-key
+      - generic [ref=e10]: Special field type
+      - generic [ref=e11]: "Go: FieldTypeSecretKey"
+    - generic [ref=e12]:
+      - generic [ref=e13]: Credential
+      - paragraph [ref=e14]: Saved value
+      - textbox "Credential expression" [ref=e22]:
+        - /placeholder: "{{ expression }}"
+      - generic [ref=e16]:
+        - button "Select secret" [active] [ref=e23] [cursor=pointer]
+        - button "Clear value" [ref=e18] [cursor=pointer]
+  - generic [ref=e19]:
+    - paragraph [ref=e20]: Current value
+    - generic [ref=e21]: "{ \"$superplane.keep\": \"field:demo\" }"
