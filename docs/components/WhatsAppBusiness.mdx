@@ -1,0 +1,141 @@
+---
+title: "WhatsApp Business"
+---
+
+Send and receive WhatsApp Business messages
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Triggers
+
+<CardGrid>
+  <LinkCard title="Message Received" href="#message-received" description="Start a workflow when a WhatsApp message is received" />
+</CardGrid>
+
+## Actions
+
+<CardGrid>
+  <LinkCard title="Send Message" href="#send-message" description="Send a WhatsApp text or template message" />
+</CardGrid>
+
+## Instructions
+
+## Setup
+
+1. **Create a Meta app**:
+   - In the [Meta for Developers dashboard](https://developers.facebook.com/apps/), create an app and add the **WhatsApp** product.
+   - In **WhatsApp → API Setup**, connect your WhatsApp Business phone number and copy the **Phone Number ID**.
+
+2. **Create an access token**:
+   - In **Business Settings → Users → System users**, create a system user with your WhatsApp Business account assigned.
+   - Generate a token with the **whatsapp_business_messaging** permission and copy it.
+
+3. **Configure the webhook**:
+   - In **WhatsApp → Configuration**, set the callback URL to the webhook URL shown after you save this integration.
+   - Set the **Verify Token** to the value you enter below, and subscribe to the **messages** webhook field.
+
+4. **Add the app secret**:
+   - Copy the app secret from **App Settings → Basic**. SuperPlane uses it to verify the signature of every webhook request.
+
+<a id="message-received"></a>
+
+## Message Received
+
+**Trigger key:** `whatsapp.onMessageReceived`
+
+The Message Received trigger starts a workflow execution when an incoming WhatsApp message reaches your webhook.
+
+### Use Cases
+
+- **Customer support**: Triage and route incoming customer messages
+- **Order updates**: Process replies to order or appointment notifications
+- **Lead capture**: Store new inbound inquiries in a CRM or database
+- **Alerts**: Start an escalation workflow from a phone message
+
+### Configuration
+
+This trigger has no node configuration. The integration webhook settings control which messages reach SuperPlane.
+
+### Setup
+
+1. Save the WhatsApp Business integration and copy the webhook URL shown in SuperPlane.
+2. In the Meta app dashboard, open **WhatsApp → Configuration**.
+3. Set the callback URL to the webhook URL and the verify token to your configured **Webhook Verify Token**.
+4. Subscribe to the **messages** webhook field.
+
+### Event Data
+
+Each event includes:
+- **id**: WhatsApp message ID
+- **from**: Sender phone number
+- **fromName**: Sender profile name when the webhook includes it
+- **type**: Message type, such as `text`
+- **text**: Message text for text messages
+- **timestamp**: Message timestamp from WhatsApp
+- **phoneNumberId**: The WhatsApp phone number ID that received the message
+
+### Example Data
+
+```json
+{
+  "data": {
+    "from": "15551234567",
+    "fromName": "Jane Doe",
+    "id": "wamid.HBgLMTU1NTEyMzQ1NjcVAgASGBQzQUZCMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+    "phoneNumberId": "123456789012345",
+    "text": "Hello from WhatsApp",
+    "timestamp": "1700000000",
+    "type": "text"
+  },
+  "timestamp": "2026-01-16T12:05:00Z",
+  "type": "whatsapp.message.received"
+}
+```
+
+<a id="send-message"></a>
+
+## Send Message
+
+**Component key:** `whatsapp.sendMessage`
+
+The Send Message component sends a WhatsApp message with the WhatsApp Business Cloud API.
+
+### Use Cases
+
+- **Alerts**: Send operational alerts to an on-call phone number
+- **Notifications**: Notify customers about orders, appointments, or incident status
+- **Template updates**: Send approved template messages for out-of-session customer updates
+
+### Configuration
+
+- **To**: Recipient phone number in international format, digits only with the country code
+- **Message Type**: `Text` or `Template`
+- **Text**: Message body, used when the message type is `Text`
+- **Template Name**: Approved template name, used when the message type is `Template`
+- **Language Code**: Template language code such as `en_US`
+- **Template Parameters**: Values for the template body variables in order, for example `{{1}}`, `{{2}}`
+
+### Output
+
+Returns the message ID, recipient phone number, message type, and the text or template name.
+
+### Notes
+
+- Free-form text messages are allowed only inside the 24-hour customer service window. Use an approved template for messages outside that window.
+- The access token must have the `whatsapp_business_messaging` permission for the configured phone number.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "messageId": "wamid.HBgLMTU1NTEyMzQ1NjcVAgASGBQzQUZCMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+    "text": "Hello from SuperPlane",
+    "to": "15551234567",
+    "type": "text"
+  },
+  "timestamp": "2026-01-16T12:00:00Z",
+  "type": "whatsapp.message.sent"
+}
+```
+

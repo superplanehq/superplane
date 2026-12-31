@@ -1,0 +1,10 @@
+{
+  "data": {
+    "messageId": "wamid.HBgLMTU1NTEyMzQ1NjcVAgASGBQzQUZCMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+    "to": "15551234567",
+    "type": "text",
+    "text": "Hello from SuperPlane"
+  },
+  "timestamp": "2026-01-16T12:00:00Z",
+  "type": "whatsapp.message.sent"
+}

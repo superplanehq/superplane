@@ -1,0 +1,13 @@
+{
+  "data": {
+    "id": "wamid.HBgLMTU1NTEyMzQ1NjcVAgASGBQzQUZCMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+    "from": "15551234567",
+    "fromName": "Jane Doe",
+    "type": "text",
+    "text": "Hello from WhatsApp",
+    "timestamp": "1700000000",
+    "phoneNumberId": "123456789012345"
+  },
+  "timestamp": "2026-01-16T12:05:00Z",
+  "type": "whatsapp.message.received"
+}

@@ -36,6 +36,7 @@ const INTEGRATION_TYPE_DISPLAY_NAMES: Record<string, string> = {
   sentry: "Sentry",
   coolify: "Coolify",
   teams: "Teams",
+  whatsapp: "WhatsApp",
   hetzner: "Hetzner",
   servicenow: "ServiceNow",
 };
