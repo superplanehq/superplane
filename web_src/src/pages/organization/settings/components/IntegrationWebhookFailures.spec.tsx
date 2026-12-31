@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
 import type { OrganizationsIntegration } from "@/api-client";
 import { factoryIntakesKey, useFactoryIntakes } from "@/hooks/useFactoryIntakeData";
-import { useIntegration } from "@/hooks/useIntegrations";
+import { integrationKeys, useIntegration } from "@/hooks/useIntegrations";
 import { WebhookSetupListener } from "@/hooks/useWebhookSetupWebsocket";
 import { IntegrationWebhookFailures } from "./IntegrationWebhookFailures";
 
@@ -130,6 +130,14 @@ function renderDetails() {
   );
 }
 
+function receiveWebhookSetupChanged() {
+  const socket = sockets.at(-1);
+  expect(typeof socket?.onmessage).toBe("function");
+  act(() => {
+    socket?.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ event: "webhook_setup_changed" }) }));
+  });
+}
+
 it("identifies hooks for the limited event and follows a retry through setup completion", async () => {
   renderDetails();
   await screen.findByRole("alert");
@@ -156,11 +164,7 @@ it("identifies hooks for the limited event and follows a retry through setup com
   );
   integration.status!.webhookFailures = [];
   integration.status!.webhookSetups![0].state = "ready";
-  const socket = sockets.at(-1);
-  expect(typeof socket?.onmessage).toBe("function");
-  act(() => {
-    socket?.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ event: "webhook_setup_changed" }) }));
-  });
+  receiveWebhookSetupChanged();
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.queryByTestId("broken-integrations-banner")).not.toBeInTheDocument());
   await waitFor(() =>
@@ -168,6 +172,56 @@ it("identifies hooks for the limited event and follows a retry through setup com
   );
   fireEvent.click(screen.getByText("Webhook setup"));
   expect(screen.getByText("Registered")).toBeVisible();
+});
+
+it("refreshes webhook status after an older integration request finishes without aborting it", async () => {
+  renderDetails();
+  await screen.findByRole("alert");
+  const intakeKey = factoryIntakesKey("org-1", "factory-1");
+  await waitFor(() =>
+    expect(queryClient.getQueryData(intakeKey)).toEqual([{ id: "intake-1", webhookSetupState: "failed" }]),
+  );
+
+  const fetch = client.getConfig().fetch!;
+  const holdDetailResponse = vi.fn(
+    (request: Request) =>
+      new Promise<Response>((resolve, reject) => {
+        const olderResponse = Response.json({ integration });
+        releaseDetailResponse = () => resolve(olderResponse);
+        request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+      }),
+  );
+  let releaseDetailResponse!: () => void;
+  client.setConfig({
+    fetch: (request) => {
+      if (
+        request instanceof Request &&
+        request.url.endsWith("/integrations/integration-1") &&
+        holdDetailResponse.mock.calls.length === 0
+      ) {
+        return holdDetailResponse(request);
+      }
+      return fetch(request);
+    },
+  });
+
+  act(() => {
+    void queryClient.refetchQueries({ queryKey: integrationKeys.integration("org-1", "integration-1"), exact: true });
+  });
+  await waitFor(() => expect(holdDetailResponse).toHaveBeenCalledTimes(1));
+  const [{ signal }] = holdDetailResponse.mock.calls[0];
+
+  integration.status!.webhookFailures = [];
+  integration.status!.webhookSetups![0].state = "ready";
+  receiveWebhookSetupChanged();
+  expect(signal.aborted).toBe(false);
+  await waitFor(() =>
+    expect(queryClient.getQueryData(intakeKey)).toEqual([{ id: "intake-1", webhookSetupState: "ready" }]),
+  );
+
+  await act(async () => releaseDetailResponse());
+  fireEvent.click(screen.getByText("Webhook setup"));
+  expect(await screen.findByText("Registered")).toBeVisible();
 });
 
 it("keeps the repair available if the retry request fails", async () => {
