@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { usePermissions } from "@/contexts/usePermissions";
 import { useWebSocket } from "@/lib/reactUseWebsocket";
@@ -16,24 +16,59 @@ export function WebhookSetupListener({
   const { canAct } = usePermissions();
   const queryClient = useQueryClient();
   const enabled = Boolean(organizationId) && (canAct("integrations", "read") || canAct("factories", "read"));
+  const refreshRef = useRef<(() => void) | null>(null);
 
-  const refresh = useCallback(() => {
-    // The workspace board uses the route slug, while other views can use the UUID.
-    for (const organizationKey of new Set([organizationId, organizationSlug])) {
-      if (!organizationKey) continue;
+  useLayoutEffect(() => {
+    if (!enabled) return;
 
-      void queryClient.invalidateQueries({
-        queryKey: integrationKeys.connected(organizationKey),
-        predicate: ({ queryKey }) =>
-          queryKey[3] === "workspace" || queryKey.length <= integrationKeys.integration(organizationKey, "").length,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["factories", organizationKey],
-        predicate: ({ queryKey }) => queryKey.length === 4 && queryKey[3] === "intakes",
-      });
-    }
-  }, [organizationId, organizationSlug, queryClient]);
+    const pendingFollowUps = new Set<Promise<unknown>>();
+    const refreshQueries = (filters: QueryFilters) => {
+      // An older response can clear invalidation even though it predates the update.
+      const fetchingQueries = queryClient
+        .getQueryCache()
+        .findAll({ ...filters, type: "active", fetchStatus: "fetching" });
+      for (const query of fetchingQueries) {
+        const request = query.promise;
+        if (!request || query.isStatic() || pendingFollowUps.has(request)) continue;
 
+        pendingFollowUps.add(request);
+        const refreshAfterRequest = () => {
+          if (!pendingFollowUps.delete(request)) return;
+          void queryClient.invalidateQueries(
+            { predicate: (candidate) => candidate === query },
+            { cancelRefetch: false },
+          );
+        };
+        void request.then(refreshAfterRequest, refreshAfterRequest);
+      }
+
+      void queryClient.invalidateQueries(filters, { cancelRefetch: false });
+    };
+
+    refreshRef.current = () => {
+      // The workspace board uses the route slug, while other views can use the UUID.
+      for (const organizationKey of new Set([organizationId, organizationSlug])) {
+        if (!organizationKey) continue;
+
+        refreshQueries({
+          queryKey: integrationKeys.connected(organizationKey),
+          predicate: ({ queryKey }) =>
+            queryKey[3] === "workspace" || queryKey.length <= integrationKeys.integration(organizationKey, "").length,
+        });
+        refreshQueries({
+          queryKey: ["factories", organizationKey],
+          predicate: ({ queryKey }) => queryKey.length === 4 && queryKey[3] === "intakes",
+        });
+      }
+    };
+
+    return () => {
+      refreshRef.current = null;
+      pendingFollowUps.clear();
+    };
+  }, [enabled, organizationId, organizationSlug, queryClient]);
+
+  const refresh = useCallback(() => refreshRef.current?.(), []);
   const onMessage = useCallback(
     (message: MessageEvent<string>) => {
       try {
