@@ -142,8 +142,18 @@ function sanitizeValue(value, redact) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), sanitizeValue(item, redact)]));
 }
 
-function sanitizeLogText(value, env = process.env) {
-  return sanitizeText(value, createTextRedactor(env));
+function sanitizeLogText(value, env = process.env, options = {}) {
+  const text = sanitizeText(value, createTextRedactor(env));
+  if (!options.incomplete) return text;
+  // A later output batch may complete a registered credential.
+  for (const secret of secretValues(env)) {
+    for (let length = Math.min(text.length, secret.length - 1); length > 0; length--) {
+      if (text.endsWith(secret.slice(0, length))) {
+        return text.slice(0, -length) + "[REDACTED]";
+      }
+    }
+  }
+  return text;
 }
 
 function sanitizeText(value, redact) {

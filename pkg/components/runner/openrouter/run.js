@@ -2367,7 +2367,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
     const module = loadActivityStreamModule();
     const safeText = oversized
       ? "[OpenCode content exceeds the log limit]"
-      : module.sanitizeLogText ? module.sanitizeLogText(text) : text;
+      : module.sanitizeLogText ? module.sanitizeLogText(text, process.env, { incomplete: true }) : text;
     emitContent(kind, part, safeText);
     if (!activity.enabled) {
       for (const chunk of safeText.trimEnd().match(/[\s\S]{1,8192}/gu) || []) println(chunk);
@@ -2488,7 +2488,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
         case "text": {
           const text = typeof part.text === "string" ? part.text : "";
           const id = part.id || part.partID;
-          const continuation = version === 2 && lastTextID && roundOpen;
+          const continuation = version === 2 && Boolean(lastTextID);
           if (!text || (!continuation && !text.trim())) break;
 
           // V1 sends snapshots. V2 sends deltas, including whitespace.

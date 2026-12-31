@@ -480,6 +480,14 @@ case "$1" in
         process.stderr.write(process.env.FIXTURE_TOKEN + "x".repeat(65522) + "\n");
       '
     fi
+    if [ -n "$SPLIT_BOUNDARY" ]; then
+      node -e '
+        const token=process.env.FIXTURE_TOKEN;
+        console.log(JSON.stringify({type: "text", part: {id: "t", text: token.slice(0,9)}}));
+        console.log(JSON.stringify({type: "reasoning", part: {id: "r", text: token.slice(9)}}));
+      '
+      exit 0
+    fi
     if [ -n "$SPLIT_REPLY" ]; then
       node -e '
         const credential = process.env.FIXTURE_TOKEN;
@@ -493,6 +501,7 @@ case "$1" in
     fi
     node -e '
       for (const [id,text] of [["p1","hello "],["p1","hello "],["p2","world"]]) {
+        if (id === "p2") console.log(JSON.stringify({type: "step_finish", part: {reason: "stop"}}));
         console.log(JSON.stringify({type: "text", part: {type: "text", id, text}}));
       }
     '
@@ -603,6 +612,12 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		_, output, err := runPrompt("LARGE_STDERR", "FIXTURE_TOKEN=fixture42PrivateValue")
 		require.NoError(t, err, "%s", output)
 		require.NotContains(t, string(output), "PrivateValue")
+	})
+
+	t.Run("redacts a credential prefix across event types", func(t *testing.T) {
+		_, output, err := runPrompt("SPLIT_BOUNDARY", "FIXTURE_TOKEN=fixture42PrivateValue")
+		require.NoError(t, err)
+		require.NotContains(t, string(output), "fixture42")
 	})
 
 	t.Run("reply delivery failure ends activity", func(t *testing.T) {
