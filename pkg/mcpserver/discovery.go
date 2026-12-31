@@ -3,8 +3,10 @@ package mcpserver
 func ProtectedResourceMetadata(origin string) map[string]any {
 	resource := ResourceURL(origin)
 	return map[string]any{
-		"resource":              resource,
-		"authorization_servers": []string{origin},
+		"resource":                 resource,
+		"authorization_servers":    []string{origin},
+		"scopes_supported":         SupportedScopes,
+		"bearer_methods_supported": []string{"header"},
 	}
 }
 
@@ -24,5 +26,6 @@ func AuthorizationServerMetadata(origin string) map[string]any {
 }
 
 func WWWAuthenticate(origin string) string {
-	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `"`
+	// Without a scope hint, MCP clients can request every advertised scope.
+	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `", scope="` + defaultScope + `"`
 }
