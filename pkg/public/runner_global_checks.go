@@ -2,8 +2,10 @@ package public
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
@@ -77,7 +79,11 @@ func (s *Server) handleRunnerListChecks(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
-	target, ok := s.runnerOwnerTarget(runneraction.ScopeChecksWrite)(w, r)
+	scope, ok := s.authenticateRunner(w, r, runneraction.ScopeChecksWrite)
+	if !ok {
+		return
+	}
+	target, ok := s.runnerTaskTarget(w, r, scope)
 	if !ok {
 		return
 	}
@@ -85,7 +91,12 @@ func (s *Server) handleRunnerAddChecks(w http.ResponseWriter, r *http.Request) {
 	if err := decodeRunnerJSON(w, r, &request, runnerChecksBodyMaxBytes); err != nil {
 		return
 	}
-	params, err := models.AgentCheckParams(agentCheckInputs(request.Checks), &factoryevents.RunRef{ID: target.canvasRunID})
+	redact := s.loadCheckRedactor(r, scope)
+	if redact == nil {
+		http.Error(w, "Cannot verify credential protection for this run", http.StatusForbidden)
+		return
+	}
+	params, err := runnerAgentCheckParams(request.Checks, &factoryevents.RunRef{ID: target.canvasRunID}, redact)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -126,10 +137,17 @@ func (s *Server) handleRunnerRemoveChecks(w http.ResponseWriter, r *http.Request
 	_ = writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
-func agentCheckInputs(inputs []runnerCheckInput) []models.AgentCheckInput {
-	result := make([]models.AgentCheckInput, 0, len(inputs))
-	for _, input := range inputs {
-		result = append(result, models.AgentCheckInput{
+func runnerAgentCheckParams(inputs []runnerCheckInput, run *factoryevents.RunRef, redact func(string) string) ([]models.FactoryWorkOrderCheckParams, error) {
+	raw := make([]models.AgentCheckInput, 0, len(inputs))
+	for i, input := range inputs {
+		// Reject keys that need redaction so they cannot collide with other keys.
+		if redact(input.Key) != input.Key {
+			return nil, errors.New("check keys cannot contain credentials")
+		}
+		if len(strings.TrimSpace(input.Name)) > models.MaxFactoryWorkOrderCheckNameBytes {
+			return nil, fmt.Errorf("checks[%d].name must be at most %d bytes", i, models.MaxFactoryWorkOrderCheckNameBytes)
+		}
+		raw = append(raw, models.AgentCheckInput{
 			Key:      input.Key,
 			Name:     input.Name,
 			Score:    input.Score,
@@ -138,7 +156,42 @@ func agentCheckInputs(inputs []runnerCheckInput) []models.AgentCheckInput {
 			Reason:   input.Reason,
 		})
 	}
-	return result
+	params, err := models.AgentCheckParams(raw, run)
+	if err != nil {
+		return nil, err
+	}
+	for i := range params {
+		params[i].Name = truncateRedactedCheckText(strings.TrimSpace(redact(inputs[i].Name)), models.MaxFactoryWorkOrderCheckNameBytes)
+		params[i].Summary = redactCheckReason(inputs[i].Reason, redact)
+	}
+	return params, nil
+}
+
+func redactCheckReason(reason string, redact func(string) string) string {
+	text := strings.TrimSpace(redact(reason))
+	remaining := models.MaxAgentCheckReasonLength
+	for offset := range text {
+		if remaining == 0 {
+			return truncateRedactedCheckText(text, offset)
+		}
+		remaining--
+	}
+	return text
+}
+
+func truncateRedactedCheckText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	// If the cut crosses a redaction marker, omit the whole marker.
+	const marker = "[REDACTED]"
+	if start := strings.LastIndexByte(text[:limit], '['); start >= 0 && limit-start < len(marker) && strings.HasPrefix(text[start:], marker) {
+		limit = start
+	}
+	return strings.TrimSpace(text[:limit])
 }
 
 func runnerCheckViews(checks []models.FactoryWorkOrderCheck) []runnerCheckView {
