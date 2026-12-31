@@ -21,15 +21,62 @@ func TestTaskRunPageLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.DefaultTaskRunHistoryLimit, limit)
 
-	limit, err = taskRunPageLimit(float64(500))
-	require.NoError(t, err)
-	assert.Equal(t, models.MaxTaskRunHistoryLimit, limit)
+	for _, valid := range []struct {
+		name string
+		raw  any
+		want int
+	}{
+		{name: "min endpoint float", raw: float64(1), want: 1},
+		{name: "max endpoint float", raw: float64(models.MaxTaskRunHistoryLimit), want: models.MaxTaskRunHistoryLimit},
+		{name: "mid int", raw: 50, want: 50},
+	} {
+		t.Run(valid.name, func(t *testing.T) {
+			got, err := taskRunPageLimit(valid.raw)
+			require.NoError(t, err)
+			assert.Equal(t, valid.want, got)
+		})
+	}
 
-	_, err = taskRunPageLimit(float64(0))
-	require.Error(t, err)
-	limit, err = taskRunPageLimit("12")
-	require.NoError(t, err)
-	assert.Equal(t, 12, limit)
+	for _, invalid := range []struct {
+		name string
+		raw  any
+	}{
+		{name: "zero", raw: float64(0)},
+		{name: "negative", raw: float64(-1)},
+		{name: "fractional", raw: float64(1.5)},
+		{name: "above max", raw: float64(models.MaxTaskRunHistoryLimit + 1)},
+		{name: "large above max", raw: float64(999)},
+		{name: "overflow float", raw: float64(1e30)},
+		{name: "numeric string", raw: "5"},
+		{name: "boolean", raw: true},
+		{name: "array", raw: []any{5}},
+		{name: "object", raw: map[string]any{"limit": 5}},
+	} {
+		t.Run(invalid.name, func(t *testing.T) {
+			_, err := taskRunPageLimit(invalid.raw)
+			require.Error(t, err)
+			assert.Equal(t, "limit must be from 1 to 200", err.Error())
+		})
+	}
+}
+
+func TestGetTaskReportToolSchemaLimitBounds(t *testing.T) {
+	var found *Tool
+	for _, def := range Tools() {
+		if def.Name == "get_task_report" {
+			found = &def
+			break
+		}
+	}
+	require.NotNil(t, found)
+
+	props, ok := found.InputSchema["properties"].(map[string]any)
+	require.True(t, ok)
+	limitSchema, ok := props["limit"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "integer", limitSchema["type"])
+	assert.Equal(t, 1, limitSchema["minimum"])
+	assert.Equal(t, models.MaxTaskRunHistoryLimit, limitSchema["maximum"])
 }
 
 func TestListTasksMatchesSourceURL(t *testing.T) {
