@@ -21,6 +21,12 @@ const (
 	managerLabel  = "superplane.fleet-manager-id"
 	fleetLabel    = "superplane.fleet-id"
 	runnerLabel   = "superplane.runner-id"
+
+	// Daytona queues a create that finds no free capacity, for up to a day by default.
+	// The registration token of a runner expires after 10 minutes. A sandbox that starts
+	// later runs for its full lifetime without a task. This limit is one minute shorter,
+	// so that the runner has time to start and register.
+	createTimeoutSeconds = 540
 )
 
 type Config struct {
@@ -94,14 +100,15 @@ type lifecyclePolicy struct {
 }
 
 type sandboxCreate struct {
-	Image           string            `json:"image"`
-	Architecture    string            `json:"cpu_arch"`
-	Region          string            `json:"region_id"`
-	Environment     map[string]string `json:"env"`
-	Labels          map[string]string `json:"labels"`
-	IdempotencyKey  string            `json:"idempotency_key"`
-	LifecyclePolicy lifecyclePolicy   `json:"lifecycle_policy"`
-	WaitSeconds     int               `json:"wait_seconds"`
+	Image                string            `json:"image"`
+	Architecture         string            `json:"cpu_arch"`
+	Region               string            `json:"region_id"`
+	Environment          map[string]string `json:"env"`
+	Labels               map[string]string `json:"labels"`
+	IdempotencyKey       string            `json:"idempotency_key"`
+	LifecyclePolicy      lifecyclePolicy   `json:"lifecycle_policy"`
+	CreateTimeoutSeconds int               `json:"create_timeout_seconds"`
+	WaitSeconds          int               `json:"wait_seconds"`
 }
 
 type sandbox struct {
@@ -132,6 +139,7 @@ func (p *Provider) Create(ctx context.Context, request provider.CreateRequest) (
 			OnTimeout:         "delete",
 			IdleExpirySeconds: -1,
 		},
+		CreateTimeoutSeconds: createTimeoutSeconds,
 	})
 	if err != nil {
 		return provider.Resource{}, fmt.Errorf("encode Daytona create request: %w", err)
