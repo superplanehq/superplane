@@ -33,6 +33,8 @@ func TestCreateReplaysLostResponseWithSameBootstrap(t *testing.T) {
 		assert.Equal(t, "img_runner", payload["image"])
 		assert.Equal(t, "amd64", payload["cpu_arch"])
 		assert.Equal(t, float64(0), payload["wait_seconds"])
+		// Daytona must give up before the runner's 10-minute registration token expires.
+		assert.Equal(t, float64(540), payload["create_timeout_seconds"])
 		assert.Equal(t, "runner-1", payload["idempotency_key"])
 		assert.Equal(t, "region-1", payload["region_id"])
 		assert.Equal(t, map[string]any{

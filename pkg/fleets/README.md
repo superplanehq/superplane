@@ -378,6 +378,11 @@ deadline, even if a task is active. The project's limits apply.
 Start with zero warm capacity for runners that must have their full lifetime
 available when they take a task.
 
+Daytona queues a sandbox when it has no free capacity. Fleet Manager gives the
+sandbox nine minutes to start, because a runner must register within ten
+minutes. If the sandbox does not start in time, its create fails. Fleet Manager
+then creates a new runner if a task still waits.
+
 Allow outbound HTTPS from the sandbox to the Runner API and the services
 that its tasks use. For local development, use a SuperPlane URL that Daytona
 can reach. Docker execution also requires a Docker daemon inside the sandbox.
