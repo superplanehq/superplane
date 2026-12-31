@@ -335,6 +335,8 @@ fs.writeFileSync(
   `
 exports.codexExecEnv = (env = process.env) => ({...env, CODEX_API_KEY: env.OPENAI_API_KEY});
 exports.claudeChildEnv = (_, env) => ({...env, ANTHROPIC_API_KEY: "fixture"});
+exports.openCodeVersion = () => 2;
+exports.validateOpenCodeConfig = () => {};
 exports.openCodeProcessEnv = (_, env) => env;
 exports.buildOpenCodeConfig = () => ({});
 exports.openRouterModelId = model => "openrouter/" + model;
