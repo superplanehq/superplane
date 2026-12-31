@@ -34,6 +34,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useOrganizationSettingsPaths } from "@/lib/organizationSettingsPaths";
+import { ORG_ROLE_OPTIONS, orgRoleDescription } from "@/lib/orgRoles";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import {
   AlertDialog,
@@ -428,12 +429,16 @@ function CreateApiKeyDialog({
                 <SelectValue placeholder="Select a role" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="org_operator">Operator</SelectItem>
-                <SelectItem value="org_maintainer">Maintainer</SelectItem>
-                <SelectItem value="org_admin">Admin</SelectItem>
+                {ORG_ROLE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
-            <p className="text-[12px] text-muted-foreground">Sets what this key can do within its access scope.</p>
+            <p className="text-[12px] text-muted-foreground">
+              {orgRoleDescription(form.role) ?? "Sets what this key can do within its access scope."}
+            </p>
           </div>
           <div className="space-y-2">
             <Label htmlFor="factory-settings-api-key-access">Access</Label>
