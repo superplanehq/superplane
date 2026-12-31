@@ -22,6 +22,7 @@ const (
 	CodexSubscriptionRefreshPath  = "/api/v1/runner/codex-subscription/refresh"
 	CodexOAuthClientID            = "app_EMoamEEZ73f0CkXaXp7hrann"
 	CodexOAuthTokenURL            = "https://auth.openai.com/oauth/token"
+	CodexDeviceSignInURL          = "https://auth.openai.com/codex/device"
 	CodexAccessRefreshWindow      = 10 * time.Minute
 	maxCodexAuthBundleBytes       = 256 * 1024
 )
