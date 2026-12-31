@@ -111,8 +111,7 @@ export function useFirstRunGitHubEnterprise(args: {
 
   const restart = async () => {
     if (!integrationId || currentStepName !== "createApp") return;
-    const response = await previousSetupStep.mutateAsync({ integrationId });
-    if (response.error) throw response.error;
+    await previousSetupStep.mutateAsync({ integrationId });
   };
 
   return { connect, submitOwner, resume, restart, ready, currentStepName };
