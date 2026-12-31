@@ -185,6 +185,11 @@ func (p *OnPRReviewComment) HandleWebhook(ctx core.WebhookRequestContext) (int, 
 		return http.StatusOK, nil, nil
 	}
 
+	if !prFeedbackAuthorAuthorized(ctx, config.Repository, eventType, data, bypassFilter) {
+		ctx.Logger.Info("Ignoring event - author access is not confirmed")
+		return http.StatusOK, nil, nil
+	}
+
 	if err := ctx.Events.Emit("github.prReviewComment", data); err != nil {
 		ctx.Logger.Errorf("Failed to emit event: %v", err)
 		return http.StatusInternalServerError, nil, fmt.Errorf("error emitting event: %v", err)

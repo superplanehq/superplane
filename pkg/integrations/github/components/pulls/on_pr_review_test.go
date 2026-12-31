@@ -55,7 +55,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		body := []byte(reviewBody)
 		headers := signedHeaders(body, "test-secret", eventType)
 		events := &contexts.EventContext{}
-		httpCtx := reviewCommentsHTTPContext(`[{"id":1,"body":"@superplaneagent fix","user":{"login":"jules"}}]`)
+		httpCtx := reviewCommentsHTTPContext(`[{"id":1,"body":"@superplaneagent fix","user":{"login":"jules"}}]`, collaboratorPermissionResponse())
 
 		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
 			"repository":    "hello",
@@ -65,7 +65,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.Equal(t, http.StatusOK, code)
 		assert.NoError(t, err)
 		assert.Equal(t, 1, events.Count())
-		require.Len(t, httpCtx.Requests, 1)
+		require.Len(t, httpCtx.Requests, 2)
 		assert.NotContains(t, events.Payloads[0].Data, "review_comment")
 		assert.Contains(t, httpCtx.Requests[0].URL.Path, "/pulls/42/reviews/987/comments")
 	})
@@ -85,6 +85,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 			events := &contexts.EventContext{}
 			httpCtx := reviewCommentsHTTPContext(
 				`[{"id":1,"body":"optional nit"},{"id":2,"body":"Please @superplaneagent rename this","html_url":"https://github.com/testhq/hello/pull/42#discussion_r2","user":{"login":"jules"}}]`,
+				collaboratorPermissionResponse(),
 			)
 
 			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
@@ -108,7 +109,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 			want  int
 		}{{"topLevel", 0}, {"", 1}} {
 			events := &contexts.EventContext{}
-			httpCtx := reviewCommentsHTTPContext(`[{"id":2,"in_reply_to_id":1,"body":"@superplaneagent please explain","user":{"login":"jules"}}]`)
+			httpCtx := reviewCommentsHTTPContext(`[{"id":2,"in_reply_to_id":1,"body":"@superplaneagent please explain","user":{"login":"jules"}}]`, collaboratorPermissionResponse())
 			code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
 				"repository": "hello", "contentFilter": "@superplaneagent", "commentScope": tc.scope,
 			}))
@@ -128,7 +129,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 			{"id":3,"body":"three"},
 			{"id":4,"body":"four"},
 			{"id":5,"body":"five"}
-		]`)
+		]`, collaboratorPermissionResponse())
 
 		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
 			"repository": "hello",
@@ -152,7 +153,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		page1 := mocks.GitHubResponse(http.StatusOK, `[{"id":1,"body":"page one"}]`)
 		page1.Header.Set("Link", `<https://api.github.com/repos/testhq/hello/pulls/42/reviews/987/comments?page=2>; rel="next"`)
 		page2 := mocks.GitHubResponse(http.StatusOK, `[{"id":2,"body":"@superplaneagent page two"}]`)
-		httpCtx := &contexts.HTTPContext{Responses: []*http.Response{page1, page2}}
+		httpCtx := &contexts.HTTPContext{Responses: []*http.Response{page1, page2, collaboratorPermissionResponse()}}
 
 		code, _, err := trigger.HandleWebhook(reviewWebhookContext(body, headers, events, httpCtx, map[string]any{
 			"repository":    "hello",
@@ -162,7 +163,7 @@ func Test__OnPRReview__HandleWebhook(t *testing.T) {
 		assert.Equal(t, http.StatusOK, code)
 		assert.NoError(t, err)
 		assert.Equal(t, 1, events.Count())
-		require.Len(t, httpCtx.Requests, 2)
+		require.Len(t, httpCtx.Requests, 3)
 	})
 
 	t.Run("a team mention does not target the organization login", func(t *testing.T) {
@@ -456,7 +457,7 @@ func TestOnPRReviewAddressAllBots(t *testing.T) {
 				body,
 				signedHeaders(body, "test-secret", "pull_request_review"),
 				events,
-				reviewCommentsHTTPContext(`[]`),
+				reviewCommentsHTTPContext(`[]`, collaboratorPermissionResponse()),
 				configuration,
 			))
 			assert.Equal(t, http.StatusOK, code)
@@ -485,9 +486,9 @@ func reviewWebhookContext(
 	}
 }
 
-func reviewCommentsHTTPContext(body string) *contexts.HTTPContext {
+func reviewCommentsHTTPContext(body string, following ...*http.Response) *contexts.HTTPContext {
 	return &contexts.HTTPContext{
-		Responses: []*http.Response{mocks.GitHubResponse(http.StatusOK, body)},
+		Responses: append([]*http.Response{mocks.GitHubResponse(http.StatusOK, body)}, following...),
 	}
 }
 
