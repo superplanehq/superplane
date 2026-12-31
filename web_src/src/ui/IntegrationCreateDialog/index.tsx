@@ -4,13 +4,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Settings } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
-import { isTeamsManifestDownload } from "@/lib/browserAction";
+import { GitHubAppSetupPageDialog } from "@/ui/GitHubAppSetupPageLink";
 import { hiddenFieldsForHostedJira } from "@/lib/integrations";
 import { configurationWithSetupReturnPath } from "@/lib/integrationSetupReturn";
+import { integrationDetailPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { getApiErrorMessage } from "@/lib/errors";
 import { getIntegrationWebhookUrl } from "@/lib/integrationUtils";
@@ -19,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { useUpdateIntegration } from "@/hooks/useIntegrations";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
 import {
-  areRequiredCreateFieldsFilled,
+  legacySetupForm,
   selectCreateStepFields,
   selectVisibleFields,
   selectWebhookStepFields,
@@ -31,8 +32,8 @@ import { navigateSetupTab, openSetupTab, useBrowserActionSetup } from "./useBrow
 import type {
   ConfigurationField,
   IntegrationsIntegrationDefinition,
-  OrganizationsBrowserAction,
   OrganizationsCreateIntegrationResponse,
+  OrganizationsIntegration,
 } from "@/api-client";
 
 export type IntegrationCreatePayload = {
@@ -65,11 +66,8 @@ export interface IntegrationCreateDialogProps {
   /** Optional custom description for the webhook completion step. */
   webhookStepDescription?: ReactNode;
   /** Pre-created integration state for resuming a flow started inline (e.g. browser action after inline creation). */
-  initialCreatedIntegrationId?: string;
-  initialBrowserAction?: OrganizationsBrowserAction;
+  initialIntegration?: OrganizationsIntegration;
   initialWebhookSetup?: { id: string; webhookUrl: string; config: Record<string, unknown> };
-  /** Existing configuration to pre-populate when resuming a pending integration flow. */
-  initialConfiguration?: Record<string, unknown>;
   /** Where to send the browser after the external provider redirects back (e.g. workspace setup). */
   setupReturnTo?: string;
   /** Names already taken in the organization, used to keep generated names unique. */
@@ -78,35 +76,23 @@ export interface IntegrationCreateDialogProps {
 
 const NO_EXISTING_NAMES: Set<string> = new Set();
 const NO_HIDDEN_FIELDS: string[] = [];
-const SLACK_CREDENTIALS = ["botToken", "signingSecret"];
 
-function selectSetupFields(
-  providerName: string | undefined,
-  fields: ConfigurationField[],
-  browserAction: OrganizationsBrowserAction | undefined,
-  actionLaunched: boolean,
+function useDialogDisplay(
+  organizationId: string,
+  definition: IntegrationsIntegrationDefinition | null | undefined,
+  endBeforeHeading: string | undefined,
+  integrationId?: string,
+  fallbackHref?: string,
 ) {
-  if (isTeamsManifestDownload(browserAction)) return [];
-  if (providerName !== "slack") return fields;
-  return fields.flatMap((field) => {
-    if (!SLACK_CREDENTIALS.includes(field.name ?? "")) return [field];
-    return actionLaunched ? [{ ...field, required: true }] : [];
-  });
-}
-
-function legacySetupForm(
-  providerName: string | undefined,
-  fields: ConfigurationField[],
-  browserAction: OrganizationsBrowserAction | undefined,
-  actionLaunched: boolean,
-  configuration: Record<string, unknown>,
-) {
-  const setupFields = selectSetupFields(providerName, fields, browserAction, actionLaunched);
-  const setupFieldsReady = areRequiredCreateFieldsFilled(setupFields, configuration);
-  // Teams can start with no credentials to get the Azure Portal action.
-  const needsAzurePortal =
-    providerName === "teams" && !browserAction && !(configuration.appId && configuration.appPassword);
-  return { setupFields, setupFieldsReady, canStart: setupFieldsReady || needsAzurePortal };
+  const basePath = useIntegrationsBasePath(organizationId);
+  const providerName = definition?.name;
+  const raw = definition?.instructions?.trim() ?? "";
+  const index = endBeforeHeading ? raw.indexOf(endBeforeHeading) : -1;
+  return {
+    displayName: getIntegrationTypeDisplayName(undefined, providerName) || providerName,
+    resolvedHomeHref: integrationId && organizationId ? integrationDetailPath(basePath, integrationId) : fallbackHref,
+    selectedInstructions: index >= 0 ? raw.slice(0, index).trim() : raw,
+  };
 }
 
 export function IntegrationCreateDialog({
@@ -125,10 +111,8 @@ export function IntegrationCreateDialog({
   initialStepFieldNames,
   hiddenFieldNames = NO_HIDDEN_FIELDS,
   webhookStepDescription,
-  initialCreatedIntegrationId,
-  initialBrowserAction,
+  initialIntegration,
   initialWebhookSetup,
-  initialConfiguration,
   setupReturnTo,
   existingIntegrationNames = NO_EXISTING_NAMES,
 }: IntegrationCreateDialogProps) {
@@ -142,17 +126,16 @@ export function IntegrationCreateDialog({
   const [isCreatePending, setIsCreatePending] = useState(false);
   const [createError, setCreateError] = useState<unknown>(null);
   const [createdIntegrationId, setCreatedIntegrationId] = useState<string | undefined>(undefined);
-  const prevOpenRef = useRef(false);
 
-  const resolvedIntegrationId = pendingWebhookSetup?.id ?? createdIntegrationId ?? initialCreatedIntegrationId;
+  const resolvedIntegrationId = pendingWebhookSetup?.id ?? createdIntegrationId ?? initialIntegration?.metadata?.id;
+  const { displayName, resolvedHomeHref, selectedInstructions } = useDialogDisplay(
+    organizationId,
+    integrationDefinition,
+    instructionsEndBeforeHeading,
+    resolvedIntegrationId,
+    integrationHomeHref,
+  );
   const updateIntegrationMutation = useUpdateIntegration(organizationId, resolvedIntegrationId ?? "");
-
-  const selectedInstructions = useMemo(() => {
-    const raw = integrationDefinition?.instructions?.trim();
-    if (!raw || !instructionsEndBeforeHeading) return raw ?? "";
-    const idx = raw.indexOf(instructionsEndBeforeHeading);
-    return idx >= 0 ? raw.slice(0, idx).trim() : raw;
-  }, [integrationDefinition?.instructions, instructionsEndBeforeHeading]);
 
   const { createStepFields, webhookStepFields } = useMemo(() => {
     const visibleFields = selectVisibleFields(
@@ -200,6 +183,9 @@ export function IntegrationCreateDialog({
   const {
     browserAction,
     actionLaunched,
+    checkingForm,
+    restartNeeded,
+    setRestartNeeded,
     setupError,
     resetBrowserAction,
     launchBrowserAction,
@@ -216,27 +202,17 @@ export function IntegrationCreateDialog({
     handleClose,
   });
 
-  useEffect(() => {
-    const justOpened = open && !prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (!justOpened) return;
-
+  const initializeDialog = useEffectEvent(() => {
     setIntegrationName(defaultName);
-    setConfiguration(initialConfiguration ? { ...initialConfiguration } : {});
-    resetBrowserAction(initialBrowserAction ?? undefined);
+    setConfiguration({ ...initialIntegration?.spec?.configuration });
+    resetBrowserAction(initialIntegration?.status?.browserAction);
     setPendingWebhookSetup(initialWebhookSetup ?? null);
-    setCreatedIntegrationId(initialCreatedIntegrationId ?? undefined);
+    setCreatedIntegrationId(initialIntegration?.metadata?.id);
     setCreatedName(undefined);
-  }, [
-    open,
-    defaultName,
-    initialBrowserAction,
-    initialWebhookSetup,
-    initialCreatedIntegrationId,
-    initialConfiguration,
-    resetBrowserAction,
-    setCreatedName,
-  ]);
+  });
+  useEffect(() => {
+    if (open) initializeDialog();
+  }, [open]);
 
   const { setupFields, setupFieldsReady, canStart } = legacySetupForm(
     integrationDefinition?.name,
@@ -297,6 +273,12 @@ export function IntegrationCreateDialog({
       const browserAction = integration?.status?.browserAction;
       const webhookUrl = getIntegrationWebhookUrl(integration?.status?.metadata);
 
+      if (integration?.status?.githubAppSetupRestartNeeded && integration.metadata?.id) {
+        setCreatedIntegrationId(integration.metadata.id);
+        setRestartNeeded(true);
+        return;
+      }
+
       // Capability-based integrations (e.g. GitHub) return a setup wizard step, not a
       // browserAction. Hand off to the setup wizard instead of closing into a dead end.
       if (integration?.status?.setupState?.currentStep && integration.metadata?.id) {
@@ -356,6 +338,7 @@ export function IntegrationCreateDialog({
     onCreated,
     onCapabilitySetupRequired,
     resetBrowserAction,
+    setRestartNeeded,
     setCreatedName,
     setupReturnTo,
     resolvedIntegrationId,
@@ -376,15 +359,10 @@ export function IntegrationCreateDialog({
     }
   }, [pendingWebhookSetup, configuration, updateIntegrationMutation, handleClose, onCreated, effectiveIntegrationName]);
 
+  const restartHref =
+    restartNeeded || initialIntegration?.status?.githubAppSetupRestartNeeded ? resolvedHomeHref : undefined;
+  if (restartHref) return <GitHubAppSetupPageDialog open={open} onOpenChange={handleOpenChange} href={restartHref} />;
   if (!integrationDefinition) return null;
-
-  const displayName =
-    getIntegrationTypeDisplayName(undefined, integrationDefinition.name) || integrationDefinition.name;
-  const resolvedHomeHref =
-    resolvedIntegrationId && organizationId
-      ? `/${organizationId}/settings/integrations/${resolvedIntegrationId}`
-      : integrationHomeHref;
-
   return (
     <Dialog open={open} onOpenChange={isCreatePending && opensSlackOnSubmit ? undefined : handleOpenChange}>
       <DialogContent
@@ -426,6 +404,7 @@ export function IntegrationCreateDialog({
               browserAction={browserAction}
               providerName={integrationDefinition.name}
               onFollowAction={launchBrowserAction}
+              actionDisabled={checkingForm}
               actionLaunched={actionLaunched}
               className="mt-2"
             />

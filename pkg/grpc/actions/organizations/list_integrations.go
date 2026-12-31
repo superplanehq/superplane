@@ -51,7 +51,7 @@ func ListIntegrations(ctx context.Context, registry *registry.Registry, orgID, f
 	}
 	protos := []*pb.Integration{}
 	for _, integration := range integrations {
-		proto, err := serializeIntegration(registry, &integration, []models.CanvasNodeReference{})
+		proto, err := serializeIntegration(ctx, db, registry, &integration, nil)
 
 		//
 		// If we have an issue serializing an integration,

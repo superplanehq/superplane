@@ -113,6 +113,27 @@ describe("connectPrivateGitHubApp", () => {
     expect(goTo).not.toHaveBeenCalled();
   });
 
+  it("opens the integration page without selecting a connection that needs a restart", async () => {
+    const goTo = vi.fn();
+    const onCreated = vi.fn();
+    const create = vi.fn().mockResolvedValue({
+      integration: { metadata: { id: "pending-github" }, status: { githubAppSetupRestartNeeded: true } },
+    });
+
+    await connectPrivateGitHubApp({
+      useWizard: false,
+      organizationId: "org-1",
+      goTo,
+      existingNames: new Set(),
+      connected: [],
+      create,
+      onCreated,
+    });
+
+    expect(goTo).toHaveBeenCalledWith("/org-1/settings/integrations/pending-github");
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
   it("creates a private app for GitHub Enterprise and opens the wizard", async () => {
     const goTo = vi.fn();
     const onCreated = vi.fn();

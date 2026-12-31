@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -22,15 +23,19 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -127,6 +132,32 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	t.Cleanup(func() { logger.SetOutput(previous) })
 
 	const createLegacy = `{"integrationName":"github","name":"legacy","configuration":{"privateApp":true,"organization":"testhq"}}`
+	const restartLegacy = `{"restartGithubAppSetup":true}`
+	statusFrom := func(res *httptest.ResponseRecorder) *pb.Integration_Status {
+		t.Helper()
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var body struct {
+			Integration  json.RawMessage
+			Integrations []json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
+		if body.Integration == nil {
+			require.Len(t, body.Integrations, 1)
+			body.Integration = body.Integrations[0]
+		}
+		var integration pb.Integration
+		require.NoError(t, protojson.Unmarshal(body.Integration, &integration))
+		return integration.GetStatus()
+	}
+	requireRestart := func(res *httptest.ResponseRecorder, hiddenState string) {
+		t.Helper()
+		status := statusFrom(res)
+		require.Nil(t, status.GetBrowserAction())
+		require.True(t, status.GetGithubAppSetupRestartNeeded())
+		require.NotContains(t, status.GetMetadata().GetFields(), "state")
+		require.NotContains(t, res.Body.String(), hiddenState)
+		require.NotContains(t, res.Body.String(), r.Account.ID.String())
+	}
 	spoof := map[string]string{"Authorization": "Bearer " + personalToken, "X-Browser-Account-ID": r.Account.ID.String(), "Grpc-Metadata-X-Browser-Account-ID": r.Account.ID.String()}
 	res := request(http.MethodPost, orgPath, createLegacy, initiator, spoof, false)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
@@ -148,6 +179,18 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	res = request(http.MethodPatch, legacyPath, `{"name":"legacy-renamed"}`, initiator, nil, false)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
+	// Attempts issued before the callback change could store their state in metadata.
+	metadata := load(legacy.ID).Metadata.Data()
+	metadata["state"] = first.CreationState
+	require.NoError(t, db.Model(legacy).Update("metadata", datatypes.NewJSONType(metadata)).Error)
+	status := statusFrom(request(http.MethodGet, legacyPath, "", initiator, nil, false))
+	require.Equal(t, first.CreationState, status.GetBrowserAction().GetFormFields()["state"])
+	require.WithinDuration(t, first.ExpiresAt, status.GetBrowserAction().GetExpiresAt().AsTime(), time.Second)
+	require.False(t, status.GetGithubAppSetupRestartNeeded())
+	requireRestart(request(http.MethodGet, legacyPath, "", otherMember, nil, false), first.CreationState)
+	requireRestart(request(http.MethodGet, orgPath, "", otherMember, nil, false), first.CreationState)
+	requireRestart(request(http.MethodPatch, legacyPath, `{}`, otherMember, nil, false), first.CreationState)
+	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
 
 	for _, path := range []string{"/redirect", "/nested/redirect"} {
 		require.Equal(t, http.StatusUnauthorized, callback(legacy.ID, path, first.CreationState, "", false).Code)
@@ -157,6 +200,16 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, res.Code)
 	require.NotEqual(t, recovery, res.Body.String())
 	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgAdmin, org.String(), models.DomainTypeOrganization))
+	const readerRole = "manifest-integration-reader"
+	require.NoError(t, r.AuthService.CreateCustomRole(org.String(), &authorization.RoleDefinition{
+		Name: readerRole, DisplayName: "Integration reader", DomainType: models.DomainTypeOrganization,
+		Permissions: []*authorization.Permission{{Resource: "integrations", Action: "read"}},
+	}))
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), readerRole, org.String(), models.DomainTypeOrganization))
+	requireRestart(request(http.MethodGet, legacyPath, "", otherMember, nil, false), first.CreationState)
+	res = request(http.MethodPatch, legacyPath, restartLegacy, otherMember, nil, false)
+	require.Equal(t, http.StatusForbidden, res.Code, res.Body.String())
+	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
 	res = callback(legacy.ID, "/redirect", "different-state", otherMember, false)
 	require.Equal(t, http.StatusForbidden, res.Code)
 	require.NotEqual(t, recovery, res.Body.String())
@@ -170,15 +223,48 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	}
 	require.NoError(t, db.Model(first).Update("expires_at", time.Now().Add(-time.Minute)).Error)
 	require.Equal(t, recovery, callback(legacy.ID, "/redirect", first.CreationState, initiator, false).Body.String())
+	requireRestart(request(http.MethodGet, legacyPath, "", initiator, nil, false), first.CreationState)
 	res = request(http.MethodPatch, legacyPath, `{}`, initiator, spoof, false)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Equal(t, first.CreationState, attempt(legacy.ID).CreationState)
-	res = request(http.MethodPatch, legacyPath, `{}`, otherMember, nil, false)
+	res = request(http.MethodPatch, legacyPath, `{}`, initiator, nil, false)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	legacy = load(legacy.ID)
+	previousForm := attempt(legacy.ID)
+	require.NotEqual(t, first.CreationState, previousForm.CreationState)
+	require.True(t, previousForm.ExpiresAt.After(time.Now()))
+	res = request(http.MethodPatch, legacyPath, restartLegacy, initiator, spoof, false)
+	require.NotEqual(t, http.StatusOK, res.Code)
+	require.Equal(t, previousForm.CreationState, attempt(legacy.ID).CreationState)
+
+	t.Run("restart respects hosted App eligibility", func(t *testing.T) {
+		t.Setenv(common.EnvGitHubAppID, "123")
+		t.Setenv(common.EnvGitHubAppSlug, "superplane")
+		t.Setenv(common.EnvGitHubAppPrivateKey, string(key))
+		t.Setenv(common.EnvGitHubAppWebhookSecret, "test-webhook-secret")
+		require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactories))
+		res := request(http.MethodPatch, legacyPath, `{"configuration":{"privateApp":false}}`, initiator, nil, false)
+		const catalogMessage = "select a repository from the global GitHub App catalog"
+		require.Contains(t, statusFrom(res).GetStateDescription(), catalogMessage)
+		res = request(http.MethodPatch, legacyPath, restartLegacy, initiator, nil, false)
+		require.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+		require.Contains(t, res.Body.String(), catalogMessage)
+		require.Equal(t, previousForm.CreationState, attempt(legacy.ID).CreationState)
+	})
+	res = request(http.MethodPatch, legacyPath, `{"configuration":{"privateApp":true}}`, initiator, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+
+	res = request(http.MethodPatch, legacyPath, restartLegacy, otherMember, nil, false)
+	status = statusFrom(res)
 	live := attempt(legacy.ID)
-	require.NotEqual(t, first.CreationState, live.CreationState)
+	require.NotEqual(t, previousForm.CreationState, live.CreationState)
 	require.Equal(t, other.ID, live.AccountID)
-	require.Equal(t, recovery, callback(legacy.ID, "/redirect", first.CreationState, initiator, false).Body.String())
+	require.Equal(t, live.CreationState, status.GetBrowserAction().GetFormFields()["state"])
+	restarted := load(legacy.ID)
+	require.Equal(t, legacy.InstallationName, restarted.InstallationName)
+	require.Equal(t, legacy.Configuration.Data(), restarted.Configuration.Data())
+	require.Equal(t, recovery, callback(legacy.ID, "/redirect", previousForm.CreationState, initiator, false).Body.String())
+	requireRestart(request(http.MethodGet, legacyPath, "", initiator, nil, false), live.CreationState)
 	otherIntegration, err := models.CreateIntegration(uuid.New(), org, "github", "other integration", nil)
 	require.NoError(t, err)
 	require.Equal(t, recovery, callback(otherIntegration.ID, "/redirect", live.CreationState, otherMember, false).Body.String())
@@ -246,11 +332,14 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 		t.Fatal("conversion did not start")
 	}
 	require.Equal(t, http.StatusBadRequest, callback(legacy.ID, "/redirect", live.CreationState, otherMember, false).Code)
+	restartWhileClaimed := request(http.MethodPatch, legacyPath, restartLegacy, initiator, nil, false)
 	close(resume)
 	res = <-done
-	require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
 	close(releaseSnapshot)
-	require.Equal(t, http.StatusBadRequest, (<-snapshotResponse).Code)
+	snapshot := <-snapshotResponse
+	require.Equal(t, http.StatusConflict, restartWhileClaimed.Code, restartWhileClaimed.Body.String())
+	require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
+	require.Equal(t, http.StatusBadRequest, snapshot.Code)
 	r.Registry.Integrations["github"] = provider
 	require.EqualValues(t, 3, exchanges.Load())
 	installURL, err := url.Parse(res.Header().Get("Location"))
@@ -265,6 +354,11 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	require.Equal(t, installURL.String(), saved.BrowserAction.Data().URL)
 	require.Equal(t, "GET", saved.BrowserAction.Data().Method)
 	require.NotEqual(t, recovery, callback(legacy.ID, "/redirect", live.CreationState, otherMember, false).Body.String())
+	res = request(http.MethodPatch, legacyPath, restartLegacy, otherMember, nil, false)
+	require.NotEqual(t, http.StatusOK, res.Code)
+	status = statusFrom(request(http.MethodGet, legacyPath, "", otherMember, nil, false))
+	require.Equal(t, installURL.String(), status.GetBrowserAction().GetUrl())
+	require.False(t, status.GetGithubAppSetupRestartNeeded())
 	res = request(http.MethodPatch, legacyPath, `{"name":"legacy-installed-app"}`, newSession, nil, false)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Equal(t, saved.Metadata.Data(), load(legacy.ID).Metadata.Data())
