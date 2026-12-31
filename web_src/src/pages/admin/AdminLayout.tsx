@@ -11,6 +11,7 @@ import {
   BookOpen,
   Building,
   CreditCard,
+  Gift,
   KeyRound,
   Network,
   Shield,
@@ -36,6 +37,7 @@ const adminPageLinks: AdminPageLink[] = [
   { label: "Encryption", to: "/admin/encryption", icon: KeyRound },
   { label: "License", to: "/admin/license", icon: KeyRound },
   { label: "Billing plans", to: "/admin/billing-plans", icon: BookOpen },
+  { label: "Sponsorships", to: "/admin/sponsorships", icon: Gift },
   { label: "Credits", to: "/admin/credits", icon: CreditCard },
   { label: "Features", to: "/admin/features", icon: BookOpen },
   { label: "Price Books", to: "/admin/price-books", icon: BookOpen },
@@ -66,7 +68,7 @@ function AdminLayout() {
   const billingProductEnabled = useBillingProductEnabled();
   const links = billingProductEnabled
     ? adminPageLinks
-    : adminPageLinks.filter((link) => link.to !== "/admin/polar-webhooks");
+    : adminPageLinks.filter((link) => !["/admin/polar-webhooks", "/admin/sponsorships"].includes(link.to));
 
   if (loading) {
     return (

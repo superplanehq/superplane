@@ -3,12 +3,25 @@ package enterprise
 import (
 	"context"
 
+	"github.com/superplanehq/superplane/pkg/authorization"
+	admin "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 )
+
+type AdminSponsorships interface {
+	ListSponsorships(context.Context, *admin.ListSponsorshipsRequest) (*admin.ListSponsorshipsResponse, error)
+	CreateSponsorship(context.Context, *admin.CreateSponsorshipRequest) (*admin.CreateSponsorshipResponse, error)
+	RevokeSponsorship(context.Context, *admin.RevokeSponsorshipRequest) (*admin.SponsorshipResponse, error)
+	ExtendSponsorship(context.Context, *admin.ExtendSponsorshipRequest) (*admin.SponsorshipResponse, error)
+	EndSponsorship(context.Context, *admin.EndSponsorshipRequest) (*admin.SponsorshipResponse, error)
+}
 
 // BillingOperations implements organization billing RPCs. Billing source is covered
 // by the Enterprise license; operations do not require a runtime license.
 type BillingOperations interface {
+	AdminSponsorships
+	PreviewSponsorship(context.Context, authorization.UserAccessQuery, *pb.PreviewSponsorshipRequest) (*pb.PreviewSponsorshipResponse, error)
+	RedeemSponsorship(context.Context, authorization.UserAccessQuery, string, *pb.RedeemSponsorshipRequest) (*pb.RedeemSponsorshipResponse, error)
 	DescribeOrganizationWorkspaceUsage(ctx context.Context, orgID string, req *pb.DescribeOrganizationWorkspaceUsageRequest) (*pb.DescribeOrganizationWorkspaceUsageResponse, error)
 	DescribeOrganizationSpendingReport(ctx context.Context,
 		orgID string,

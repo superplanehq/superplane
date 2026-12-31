@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,20 +57,30 @@ var (
 
 // OrganizationLLMCreditGrant is one append-only credit addition.
 type OrganizationLLMCreditGrant struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	Kind           string
-	AmountMicros   int64
-	Note           string
-	ActorAccountID *uuid.UUID
-	PolarOrderID   *string
-	PolarRefundID  *string
-	CreatedAt      time.Time
-	ExpiresAt      *time.Time
+	ID                uuid.UUID
+	OrganizationID    uuid.UUID
+	Kind              string
+	AmountMicros      int64
+	Note              string
+	ActorAccountID    *uuid.UUID
+	PolarOrderID      *string
+	PolarRefundID     *string
+	CreatedAt         time.Time
+	ExpiresAt         *time.Time
+	WelcomeCreditGaps []welcomeCreditGap `gorm:"serializer:json;type:jsonb" json:"-"`
+}
+
+type welcomeCreditGap struct {
+	ExpiredAt  time.Time `json:"expired_at"`
+	ReopenedAt time.Time `json:"reopened_at"`
 }
 
 func (g OrganizationLLMCreditGrant) IsExpired(now time.Time) bool {
 	return g.ExpiresAt != nil && !g.ExpiresAt.After(now)
+}
+
+func (g OrganizationLLMCreditGrant) isSponsorship() bool {
+	return g.Kind == LLMCreditGrantKindIncluded && g.PolarOrderID != nil && strings.HasPrefix(*g.PolarOrderID, sponsorshipGrantPrefix)
 }
 
 func (OrganizationLLMCreditGrant) TableName() string {
@@ -127,9 +138,20 @@ func GrantWelcomeCredit(tx *gorm.DB, orgID, accountID uuid.UUID) error {
 }
 
 func SetWelcomeGrantExpiresAt(tx *gorm.DB, orgID uuid.UUID, endsAt time.Time) error {
-	return tx.Model(&OrganizationLLMCreditGrant{}).
-		Where("organization_id = ? AND kind = ?", orgID, LLMCreditGrantKindWelcome).
-		Update("expires_at", endsAt.UTC()).Error
+	welcome, err := findWelcomeGrant(tx, orgID)
+	if err != nil || welcome == nil {
+		return err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	endsAt = endsAt.UTC()
+	if welcome.IsExpired(now) && endsAt.After(now) {
+		// Reopening the grant must not change which credit paid for usage in the gap.
+		welcome.WelcomeCreditGaps = append(welcome.WelcomeCreditGaps, welcomeCreditGap{
+			ExpiredAt: *welcome.ExpiresAt, ReopenedAt: now,
+		})
+	}
+	welcome.ExpiresAt = &endsAt
+	return tx.Model(welcome).Select("expires_at", "welcome_credit_gaps").Updates(welcome).Error
 }
 
 func AddAdminLLMCreditGrant(tx *gorm.DB, orgID uuid.UUID, amountMicros int64, note string, actorAccountID *uuid.UUID) (*OrganizationLLMCreditGrant, error) {
@@ -217,7 +239,7 @@ func AdjustOrganizationLLMCreditBalance(tx *gorm.DB, adjustment CreditBalanceAdj
 					return ErrCreditExpiration
 				}
 			}
-			delta, err = includedCreditDeltaForTarget(inner, adjustment.OrganizationID, adjustment.TargetMicros, now)
+			delta, err = includedCreditDeltaForTarget(inner, adjustment.OrganizationID, adjustment.TargetMicros, current, now)
 			if err != nil {
 				return err
 			}
@@ -355,6 +377,15 @@ func trialCreditDeltaForTarget(tx *gorm.DB, orgID uuid.UUID, target int64, now t
 	grants, err := ListOrganizationLLMCreditGrants(tx, orgID)
 	if err != nil {
 		return 0, err
+	}
+	if slices.ContainsFunc(grants, OrganizationLLMCreditGrant.isSponsorship) {
+		// A new trial grant cannot take over usage paid by a sponsorship.
+		// Recheck the balance after restoring an expired welcome grant.
+		credit, err := DescribeOrganizationLLMCredit(tx, orgID)
+		if err != nil {
+			return 0, err
+		}
+		return target - credit.WelcomeRemainingMicros, nil
 	}
 	billed, err := sumHostedBilledMicros(tx, orgID, nil)
 	if err != nil {
@@ -704,12 +735,11 @@ func DescribeOrganizationLLMCredit(tx *gorm.DB, orgID uuid.UUID) (OrganizationLL
 		return OrganizationLLMCreditSummary{}, err
 	}
 
-	billedAtOrBefore, err := billedMicrosAtExpiredGrants(tx, orgID, grants, now)
+	history, err := billedMicrosAtSpendPairs(tx, grantSpendPairs(grants, now, false))
 	if err != nil {
 		return OrganizationLLMCreditSummary{}, err
 	}
-
-	spend := allocateHostedCreditSpend(grants, billedMicros, billedAtOrBefore, now)
+	spend := allocateHostedCreditSpend(grants, billedMicros, history[orgID], now)
 
 	var grantMicros int64
 	for _, grant := range grants {
@@ -855,7 +885,7 @@ func SyncIncludedLLMCreditGrant(tx *gorm.DB, sync IncludedUsageSync) error {
 		if err != nil {
 			return err
 		}
-		// New catalog policies are stored until automatic delivery is implemented.
+		// Sponsorships grant credits on the redemption anniversary, independent of subscription periods.
 		if plan == nil || (plan.Catalog.Key != "business_legacy" && plan.Catalog.Key != BillingPlanBusinessManual) || plan.Catalog.CreditAmountCents == 0 {
 			return nil
 		}
@@ -933,6 +963,9 @@ func ExpireOpenIncludedGrants(tx *gorm.DB, orgID uuid.UUID) error {
 		return err
 	}
 	for _, grant := range grants {
+		if grant.isSponsorship() {
+			continue
+		}
 		updates := map[string]any{"expires_at": now}
 		if grant.PolarOrderID != nil {
 			if canceled := canceledIncludedOrderID(*grant.PolarOrderID, grant.ID); canceled != "" {
@@ -957,10 +990,14 @@ func canceledIncludedOrderID(polarOrderID string, grantID uuid.UUID) string {
 	return canceledIncludedGrantPrefix + trimmed + ":" + grantID.String()
 }
 
-func includedCreditDeltaForTarget(tx *gorm.DB, orgID uuid.UUID, target int64, now time.Time) (int64, error) {
+func includedCreditDeltaForTarget(tx *gorm.DB, orgID uuid.UUID, target, current int64, now time.Time) (int64, error) {
 	grants, err := ListOrganizationLLMCreditGrants(tx, orgID)
 	if err != nil {
 		return 0, err
+	}
+	if slices.ContainsFunc(grants, OrganizationLLMCreditGrant.isSponsorship) {
+		// A new adjustment cannot take over usage from earlier sponsorship periods.
+		return target - current, nil
 	}
 	billed, err := sumHostedBilledMicros(tx, orgID, nil)
 	if err != nil {

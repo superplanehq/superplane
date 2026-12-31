@@ -21,6 +21,11 @@ describe("withOrganizationHeader", () => {
     expect(options.headers["x-organization-id"]).toBe("org-from-url");
   });
 
+  it("keeps the organization header for an existing sponsorships slug", () => {
+    setPathname("/sponsorships/settings");
+    expect(withOrganizationHeader().headers["x-organization-id"]).toBe("sponsorships");
+  });
+
   it("does not treat the onboarding route as an organization", () => {
     setPathname("/onboarding");
 

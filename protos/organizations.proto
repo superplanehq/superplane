@@ -27,6 +27,14 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Organizations {
+  rpc PreviewSponsorship(PreviewSponsorshipRequest) returns (PreviewSponsorshipResponse) {
+    option (google.api.http) = { post: "/api/v1/sponsorships/preview" body: "*" };
+  }
+
+  rpc RedeemSponsorship(RedeemSponsorshipRequest) returns (RedeemSponsorshipResponse) {
+    option (google.api.http) = { post: "/api/v1/organizations/{id}/sponsorships/redeem" body: "*" };
+  }
+
   rpc ListRunnerFleetTasks(ListRunnerFleetTasksRequest) returns (ListRunnerFleetTasksResponse) {
     option (google.api.http) = {
       get: "/api/v1/organizations/{id}/fleets/{fleet_id}/tasks"
@@ -1685,3 +1693,27 @@ message CancelInvitationRequest {
 message CancelInvitationResponse {}
 
 message AcceptInvitationRequest { string token = 1; }
+
+message PreviewSponsorshipRequest {
+  string token = 1;
+}
+
+message PreviewSponsorshipResponse {
+  string plan_name = 1;
+  int32 months = 2;
+  int64 credit_amount_cents = 3;
+  repeated SponsorshipOrganization organizations = 4;
+}
+
+message SponsorshipOrganization {
+  string id = 1;
+  string name = 2;
+  string slug = 3;
+}
+
+message RedeemSponsorshipRequest {
+  string id = 1;
+  string token = 2;
+}
+
+message RedeemSponsorshipResponse {}

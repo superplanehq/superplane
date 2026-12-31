@@ -51,6 +51,7 @@ export function sanitizeAuthUrl(value: string, redirectDepth = 0): string {
   if (!match) return value;
 
   const [, origin = "", path = "", query = "", fragment = ""] = match;
+  if (/^\/?invitations\/sponsorship\/redeem\/?$/i.test(path)) return origin + path;
   const cleanPath = path.replace(INVITATION_PATH, "$1[redacted]");
   return (
     origin +

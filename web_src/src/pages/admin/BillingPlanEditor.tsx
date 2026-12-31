@@ -17,7 +17,12 @@ import {
 } from "@/components/ui/dialog";
 import { BillingHelp } from "./BillingHelp";
 import { PolarProductSelect } from "./PolarProductSelect";
-import type { BillingPlan, FeatureDefinition } from "./billingPlansApi";
+import {
+  hasMonthlySponsorshipCredits,
+  supportsSponsorshipCredits,
+  type BillingPlan,
+  type FeatureDefinition,
+} from "./billingPlansApi";
 type PlanFieldsProps = { plan: BillingPlan; onChange: (plan: BillingPlan) => void };
 type PlanPricingProps = PlanFieldsProps & { assigned: boolean };
 
@@ -288,6 +293,30 @@ function PlanPolicies({ plan, assigned, onChange }: PlanPricingProps) {
                       : undefined
                 }
               />
+            )}
+            {section === "Pricing" && supportsSponsorshipCredits(plan) && (
+              <div className="space-y-2">
+                <Label htmlFor="plan-sponsorship">Monthly sponsorship credits (USD)</Label>
+                <Input
+                  id="plan-sponsorship"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  defaultValue={hasMonthlySponsorshipCredits(plan) ? centsToDollarInput(plan.credit_amount_cents) : ""}
+                  onChange={(event) => {
+                    const cents = dollarInputToCents(event.target.value);
+                    update({
+                      credit_amount_cents: cents,
+                      credit_frequency: cents ? "billing_period" : "none",
+                      credit_expiration: cents ? "period_end" : "never",
+                      credit_validity_days: null,
+                    });
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Enter an amount to offer this plan for sponsorships. Changes apply at the next monthly refresh.
+                </p>
+              </div>
             )}
           </div>
         </section>

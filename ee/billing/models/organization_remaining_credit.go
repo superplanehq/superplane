@@ -49,11 +49,7 @@ func loadHostedCreditSpend(tx *gorm.DB, ids []uuid.UUID, withTrialHistory bool) 
 		return nil, err
 	}
 	now := time.Now()
-	pairs := expiredGrantSpendPairs(grants, now)
-	if withTrialHistory {
-		pairs = append(pairs, trialGrantCreationPairs(grants, pairs)...)
-	}
-	atExpiry, err := billedMicrosAtSpendPairs(tx, pairs)
+	atExpiry, err := billedMicrosAtSpendPairs(tx, grantSpendPairs(grants, now, withTrialHistory))
 	if err != nil {
 		return nil, err
 	}
@@ -140,56 +136,37 @@ func billedMicrosAtSpendPairs(tx *gorm.DB, pairs []hostedCreditExpiry) (map[uuid
 	return billedAtExpiry, nil
 }
 
-func expiredGrantSpendPairs(grants []OrganizationLLMCreditGrant, now time.Time) []hostedCreditExpiry {
+func grantSpendPairs(grants []OrganizationLLMCreditGrant, now time.Time, withTrialHistory bool) []hostedCreditExpiry {
 	seen := map[expirySpendKey]struct{}{}
 	pairs := make([]hostedCreditExpiry, 0)
-	for _, grant := range grants {
-		if !grant.IsExpired(now) || grant.ExpiresAt == nil {
-			continue
-		}
-		at := grant.ExpiresAt.UTC()
-		key := expirySpendKey{organizationID: grant.OrganizationID, nanos: at.UnixNano()}
+	add := func(orgID uuid.UUID, boundary, queryAt time.Time) {
+		key := expirySpendKey{organizationID: orgID, nanos: boundary.UnixNano()}
 		if _, ok := seen[key]; ok {
-			continue
+			return
 		}
 		seen[key] = struct{}{}
-		pairs = append(pairs, hostedCreditExpiry{
-			OrganizationID: grant.OrganizationID,
-			At:             at,
-			Nanos:          key.nanos,
-		})
+		pairs = append(pairs, hostedCreditExpiry{OrganizationID: orgID, At: queryAt, Nanos: key.nanos})
 	}
-	return pairs
-}
-
-// trialGrantCreationPairs returns the creation time of each grant of an
-// organization that has trial credit, except times that are already in known.
-// Lifetime trial spend splits usage at these times. Usage at the creation time
-// itself belongs to the new grant, so the billed amount covers usage strictly
-// before it: the query time is one microsecond (the database precision) earlier.
-func trialGrantCreationPairs(grants []OrganizationLLMCreditGrant, known []hostedCreditExpiry) []hostedCreditExpiry {
-	hasTrial := map[uuid.UUID]bool{}
+	needsHistory := map[uuid.UUID]bool{}
 	for _, grant := range grants {
-		if grantCreditBucket(grant.Kind) == creditBucketWelcome {
-			hasTrial[grant.OrganizationID] = true
+		if grant.isSponsorship() || withTrialHistory && grantCreditBucket(grant.Kind) == creditBucketWelcome {
+			needsHistory[grant.OrganizationID] = true
+		}
+		if grant.IsExpired(now) {
+			add(grant.OrganizationID, *grant.ExpiresAt, *grant.ExpiresAt)
 		}
 	}
-	seen := map[expirySpendKey]struct{}{}
-	for _, pair := range known {
-		seen[expirySpendKey{organizationID: pair.OrganizationID, nanos: pair.Nanos}] = struct{}{}
-	}
-	pairs := make([]hostedCreditExpiry, 0)
 	for _, grant := range grants {
-		if !hasTrial[grant.OrganizationID] {
+		if !needsHistory[grant.OrganizationID] {
 			continue
 		}
-		at := grant.CreatedAt.UTC()
-		key := expirySpendKey{organizationID: grant.OrganizationID, nanos: at.UnixNano()}
-		if _, ok := seen[key]; ok {
-			continue
+		// Usage at a creation or reopening belongs to the new period. Query
+		// through the preceding microsecond, the database timestamp precision.
+		add(grant.OrganizationID, grant.CreatedAt, grant.CreatedAt.Add(-time.Microsecond))
+		for _, gap := range grant.WelcomeCreditGaps {
+			add(grant.OrganizationID, gap.ExpiredAt, gap.ExpiredAt)
+			add(grant.OrganizationID, gap.ReopenedAt, gap.ReopenedAt.Add(-time.Microsecond))
 		}
-		seen[key] = struct{}{}
-		pairs = append(pairs, hostedCreditExpiry{OrganizationID: grant.OrganizationID, At: at.Add(-time.Microsecond), Nanos: key.nanos})
 	}
 	return pairs
 }
