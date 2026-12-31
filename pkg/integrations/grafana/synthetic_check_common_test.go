@@ -114,13 +114,13 @@ func TestSyntheticCheckToSpecBase_preservesExactGrafanaFrequency(t *testing.T) {
 	assert.Equal(t, int64(2), base.Frequency)
 	assert.Equal(t, int64(1500), *base.FrequencyMilliseconds)
 
-	payload, err := buildSyntheticCheckPayload(base)
+	payload, err := buildSyntheticCheckPayload(base, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1500), payload.Frequency)
 
 	base.Frequency = 1000
 	base.FrequencyMilliseconds = nil
-	payload, err = buildSyntheticCheckPayload(base)
+	payload, err = buildSyntheticCheckPayload(base, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1000000), payload.Frequency)
 }

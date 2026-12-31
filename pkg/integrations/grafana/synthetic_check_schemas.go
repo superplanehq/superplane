@@ -219,7 +219,7 @@ func syntheticCheckRequestObjectSchema() []configuration.Field {
 						{
 							Name:        "password",
 							Label:       "Password",
-							Type:        configuration.FieldTypeString,
+							Type:        configuration.FieldTypeSecretKey,
 							Required:    true,
 							Sensitive:   true,
 							Description: "Basic auth password",
@@ -231,7 +231,7 @@ func syntheticCheckRequestObjectSchema() []configuration.Field {
 		{
 			Name:        "bearerToken",
 			Label:       "Bearer Token",
-			Type:        configuration.FieldTypeString,
+			Type:        configuration.FieldTypeSecretKey,
 			Required:    false,
 			Togglable:   true,
 			Sensitive:   true,

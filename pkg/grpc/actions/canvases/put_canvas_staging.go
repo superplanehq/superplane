@@ -1,8 +1,10 @@
 package canvases
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 
@@ -91,7 +93,7 @@ func StageCanvasFiles(ctx context.Context, db *gorm.DB, canvas *models.Canvas, o
 			}
 			seen[operation.path] = true
 			if operation.path == CanvasYAMLRepositoryPath {
-				operation.content, err = resolveCanvasKeepMarkers(options.Registry, canvas, liveVersion, rows, operation.content)
+				operation.content, err = validateStagedCanvas(options.Registry, canvas, liveVersion, rows, operation.content)
 				if err != nil {
 					return grpcerrors.InvalidArgument(nil, err.Error())
 				}
@@ -164,30 +166,45 @@ func matchesLiveCanvas(canvas *models.Canvas, version *models.CanvasVersion, con
 	}) && slices.Equal(draft.Spec.Edges, live.Spec.Edges)
 }
 
-func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion, rows []models.WorkflowStagedFile, content string) (string, error) {
+func validateStagedCanvas(reg *registry.Registry, canvas *models.Canvas, version *models.CanvasVersion, rows []models.WorkflowStagedFile, content string) (string, error) {
+	if reg == nil {
+		reg = registry.RegisteredComponents()
+	}
 	var raw any
-	if err := yamlv3.Unmarshal([]byte(content), &raw); err != nil {
+	decoder := yamlv3.NewDecoder(bytes.NewBufferString(content))
+	if err := decoder.Decode(&raw); err != nil && err != io.EOF {
 		return "", fmt.Errorf("invalid canvas YAML")
 	}
-	if configuration.RejectKeepMarkers("", raw) == nil {
-		// Marker-free drafts can be incomplete. Commit performs normal YAML validation.
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return "", fmt.Errorf("canvas YAML must contain one document")
+	}
+	if raw == nil {
 		return content, nil
 	}
+	hasMarkers := configuration.RejectKeepMarkers("", raw) != nil
 	draft, err := yaml.CanvasDraftFromYAML([]byte(content))
 	if err != nil {
-		return "", fmt.Errorf("invalid canvas YAML with saved value markers")
+		return "", fmt.Errorf("invalid canvas YAML")
 	}
 	baseline, err := effectiveSpecYAML(canvas, version, canvas.OrganizationID.String(), rows, CanvasYAMLRepositoryPath)
 	if err != nil {
 		return "", fmt.Errorf("cannot load draft base")
 	}
-	stored, err := yaml.CanvasDraftFromYAML([]byte(baseline))
-	if err != nil {
+	stored, parseErr := yaml.CanvasDraftFromYAML([]byte(baseline))
+	var storedNodes []models.Node
+	if parseErr == nil {
+		storedNodes = draftCredentialNodes(stored)
+	}
+	if !hasMarkers {
+		return content, canvasconfig.ValidateCredentials(reg, draftCredentialNodes(draft), storedNodes)
+	}
+	if parseErr != nil {
 		return "", fmt.Errorf("cannot load draft base")
 	}
 	byID := map[string]models.Node{}
 	ambiguous := map[string]bool{}
-	for _, node := range stored.Nodes() {
+	for _, node := range storedNodes {
 		if _, exists := byID[node.ID]; exists {
 			ambiguous[node.ID] = true
 		}
@@ -206,11 +223,25 @@ func resolveCanvasKeepMarkers(reg *registry.Registry, canvas *models.Canvas, ver
 			return "", err
 		}
 	}
+	if err := canvasconfig.ValidateCredentials(reg, draftCredentialNodes(draft), storedNodes); err != nil {
+		return "", err
+	}
 	resolved, err := draft.ToYAML()
 	if err != nil || yamlv3.Unmarshal([]byte(resolved), &raw) != nil || configuration.RejectKeepMarkers("", raw) != nil {
 		return "", fmt.Errorf("invalid canvas YAML with saved value markers")
 	}
 	return resolved, nil
+}
+
+func draftCredentialNodes(draft *yaml.Canvas) []models.Node {
+	nodes := draft.Nodes()
+	for i, node := range draft.Spec.Nodes {
+		if nodes[i].Type == "" && node.Component != "" {
+			// A draft can name an action before the author finishes its node type.
+			nodes[i].Ref.Component = &models.ComponentRef{Name: node.Component}
+		}
+	}
+	return nodes
 }
 
 type stagedSpecOperation struct {

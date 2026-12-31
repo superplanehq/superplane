@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/configuration/canvasconfig"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
@@ -74,11 +75,6 @@ func CommitCanvasStaging(
 			// Existing nodes must still resolve after the workspace switches providers.
 			registry = contexts.FactoryActionRegistry(registry)
 		}
-		specOps := stagedSpecOperations(stagedFiles)
-		if len(specOps) == 0 {
-			return grpcerrors.FailedPrecondition(nil, "no staged changes to commit")
-		}
-
 		//
 		// Create the new version, starting from the specs from the live version,
 		// and applying the spec operations on it.
@@ -89,7 +85,7 @@ func CommitCanvasStaging(
 			canvas.OrganizationID.String(),
 			locked,
 			liveVersion,
-			specOps,
+			stagedFiles,
 			userID,
 			commitMessage,
 		)
@@ -208,10 +204,15 @@ func createNewCanvasVersionFromLive(
 	organizationID string,
 	canvas *models.Canvas,
 	liveVersion *models.CanvasVersion,
-	operations []*pb.CanvasRepositoryFileOperation,
+	stagedFiles []models.WorkflowStagedFile,
 	userID uuid.UUID,
 	commitMessage string,
 ) (*models.CanvasVersion, error) {
+	// Only rows read under the staging lock can grandfather credentials during commit.
+	operations := stagedSpecOperations(stagedFiles)
+	if len(operations) == 0 {
+		return nil, grpcerrors.FailedPrecondition(nil, "no staged changes to commit")
+	}
 
 	//
 	// Start new version with the live version's nodes, edges, console panels, and console layout.
@@ -260,6 +261,9 @@ func createNewCanvasVersionFromLive(
 			nodes, edges, err := canvas.ParseInTransaction(registry, organizationID, tx)
 			if err != nil {
 				return nil, grpcerrors.InvalidArgument(nil, "invalid canvas yaml")
+			}
+			if err := canvasconfig.ValidateCredentials(registry, nodes, canvas.Nodes()); err != nil {
+				return nil, grpcerrors.InvalidArgument(nil, err.Error())
 			}
 
 			newNodes := injectMetadataIntoNodes(liveVersion.Nodes, nodes)

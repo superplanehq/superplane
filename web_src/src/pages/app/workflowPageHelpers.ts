@@ -13,6 +13,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { CanvasEdge, CanvasNode, SidebarData } from "@/ui/CanvasPage";
 import type { LogEntry } from "@/ui/CanvasLogSidebar";
 import { getColorClass } from "@/lib/colors";
+import { isLegacySavedNodeValue } from "@/lib/saved-node-values";
+import { getGrafanaCredentialFields } from "./lib/grafana-credential-fields";
 import { prepareAnnotationNode } from "./lib/canvas-annotation-node";
 import { prepareComponentNode, prepareTriggerNode } from "./lib/canvas-node-preparation";
 import type { TriggerActionModal, User } from "./mappers/types";
@@ -25,6 +27,7 @@ import {
 } from "./utils";
 
 export const NO_INCOMING_CONNECTIONS_WARNING = "This node has no incoming connections and will never be triggered.";
+export const SAVED_CREDENTIAL_WARNING = "This node uses a saved credential. Replace it with an organization secret.";
 
 type CanvasRunsPage = {
   totalCount?: number;
@@ -179,18 +182,37 @@ export function withDerivedNodeWarnings(
   const componentsByName = componentsByDefinedName(components);
 
   return nodes.map((node) => {
-    if (
-      node.type !== "TYPE_ACTION" ||
+    if (node.type !== "TYPE_ACTION") return node;
+    const schema = componentsByName.get(node.component ?? "")?.configuration ?? [];
+    const legacy = hasLegacyCredential(node.configuration, getGrafanaCredentialFields(node, schema));
+    const warning =
       node.warningMessage ||
-      hasValidIncomingConnection(node, edges, nodesById, componentsByName)
-    ) {
-      return node;
-    }
+      (hasValidIncomingConnection(node, edges, nodesById, componentsByName)
+        ? undefined
+        : NO_INCOMING_CONNECTIONS_WARNING);
+    if (!legacy && warning === node.warningMessage) return node;
+    const warnings = [warning, legacy ? SAVED_CREDENTIAL_WARNING : undefined];
+    return { ...node, warningMessage: warnings.filter(Boolean).join("\n") };
+  });
+}
 
-    return {
-      ...node,
-      warningMessage: NO_INCOMING_CONNECTIONS_WARNING,
-    };
+function hasLegacyCredential(configuration: unknown, fields: ActionsAction["configuration"]): boolean {
+  if (!configuration || typeof configuration !== "object" || !fields) return false;
+  return Object.entries(configuration).some(([key, value]) => {
+    const field = fields.find((entry) => entry.name?.toLowerCase() === key.toLowerCase());
+    if (!field) return false;
+    const nested = field.typeOptions?.object?.schema;
+    if (isLegacySavedNodeValue(value)) {
+      return (
+        (field.sensitive && field.type === "secret-key") ||
+        Boolean(
+          nested?.some(
+            (child) => child.sensitive || child.typeOptions?.object?.schema?.some((descendant) => descendant.sensitive),
+          ),
+        )
+      );
+    }
+    return hasLegacyCredential(value, nested);
   });
 }
 

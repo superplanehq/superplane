@@ -523,8 +523,14 @@ The Update Env Var component updates a Render service environment variable.
 - **Value Strategy**:
   - `Set value`: provide the `Value` field
   - `Generate value`: request Render to generate a new value
-- **Value**: New env var value (sensitive). Required when using `Set value`
-- **Emit Value**: When enabled, include the env var `value` in output. Disabled by default to avoid leaking secrets.
+- **Value**: Organization secret key or expression. Required when you select **Set value**.
+- **Emit Value**: Include the environment variable value in run output. Leave this option off for credentials unless downstream steps need the value.
+
+### Replace a saved value
+
+Issue a new credential at the provider that validates it. Store it as an organization secret, select its key in **Value**, and publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs and consumers no longer need it.
 
 ### Output
 

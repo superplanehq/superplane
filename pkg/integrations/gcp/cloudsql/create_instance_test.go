@@ -25,12 +25,25 @@ func Test__CreateInstance__Setup(t *testing.T) {
 	})
 
 	t.Run("valid -> ok", func(t *testing.T) {
-		require.NoError(t, setup(map[string]any{"name": "i1", "databaseVersion": "POSTGRES_16", "region": "us-central1", "tier": "db-f1-micro"}))
+		require.NoError(t, setup(map[string]any{"name": "i1", "databaseVersion": "POSTGRES_16", "region": "us-central1", "tier": "db-f1-micro",
+			"rootPassword": map[string]any{"secret": "database", "key": "password"}}))
 	})
 }
 
 func Test__CreateInstance__Execute(t *testing.T) {
 	c := &CreateInstance{}
+	t.Run("missing key fails before creating the instance", func(t *testing.T) {
+		state := &contexts.ExecutionStateContext{}
+		withFactory(&mockClient{postFunc: func(context.Context, string, any) ([]byte, error) {
+			t.Fatal("sent an instance creation request without a password")
+			return nil, nil
+		}})
+		require.NoError(t, c.Execute(core.ExecutionContext{
+			Configuration: map[string]any{"name": "instance", "rootPassword": map[string]any{"secret": "database", "key": "password"}},
+			Secrets:       &contexts.SecretsContext{}, ExecutionState: state,
+		}))
+		assert.Contains(t, state.FailureMessage, "cannot read the selected organization secret key")
+	})
 
 	runnableInstance := []byte(`{"name":"my-instance","state":"RUNNABLE","databaseVersion":"POSTGRES_16","region":"us-central1","connectionName":"my-project:us-central1:my-instance","selfLink":"https://x/my-instance","settings":{"tier":"db-f1-micro","dataDiskSizeGb":"10","edition":"ENTERPRISE"},"ipAddresses":[{"type":"PRIMARY","ipAddress":"34.41.10.20"}]}`)
 	creatingInstance := []byte(`{"name":"my-instance","state":"PENDING_CREATE"}`)
@@ -60,7 +73,9 @@ func Test__CreateInstance__Execute(t *testing.T) {
 			Configuration: map[string]any{
 				"name": "my-instance", "databaseVersion": "POSTGRES_16",
 				"region": "us-central1", "tier": "db-f1-micro", "diskSizeGb": 10, "edition": "ENTERPRISE",
+				"rootPassword": map[string]any{"secret": "database", "key": "password"},
 			},
+			Secrets:        &contexts.SecretsContext{Values: map[string][]byte{"database/password": []byte("dummy-root-password")}},
 			Metadata:       metadata,
 			Requests:       requests,
 			ExecutionState: state,
@@ -71,6 +86,7 @@ func Test__CreateInstance__Execute(t *testing.T) {
 		assert.False(t, state.Passed)
 		assert.Contains(t, postURL, "/projects/my-project/instances")
 		assert.Equal(t, "my-instance", postBody["name"])
+		assert.Equal(t, "dummy-root-password", postBody["rootPassword"])
 
 		// First poll: still creating -> re-schedules, nothing emitted yet.
 		reqs := &contexts.RequestContext{}
