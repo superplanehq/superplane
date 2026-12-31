@@ -44,7 +44,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 	limit = min(limit, config.MaxPayloadSize())
 	environment := withoutEnvironmentName(params.Environment, "SUPERPLANE_RESULT_SIZE_LIMIT")
 	environment = append(environment, runnerapi.EnvironmentVariable{
-		Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: strconv.Itoa(max(0, min(config.MaxWebhookPayloadSize, limit)-1024)),
+		Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: strconv.Itoa(max(0, min(config.MaxWebhookPayloadSize, limit)-min(1024, limit/2))),
 	})
 	payload := runnerapi.TaskPayload{
 		ID:                      id.String(),

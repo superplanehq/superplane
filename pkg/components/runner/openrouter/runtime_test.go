@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -452,6 +453,10 @@ case "$1" in
       '
       exit 0
     fi
+    if [ -n "$HTML_ACTIVITY" ]; then
+      node -e 'console.log(JSON.stringify({type:"text",part:{id:"p1",text:"<".repeat(24*1024)}}))'
+      exit 0
+    fi
     if [ -n "$HTML_REPLY" ]; then
       node -e '
         console.log(JSON.stringify({type: "text", part: {id: "p1", text: "<".repeat(20000)+"a".repeat(430*1024)}}));
@@ -501,10 +506,11 @@ case "$1" in
     fi
     node -e '
       for (const [id,text] of [["p1","hello "],["p1","hello "],["p2","world"]]) {
-        if (id === "p2") console.log(JSON.stringify({type: "step_finish", part: {reason: "stop"}}));
+        if (id === "p2") console.log(JSON.stringify({type: "step_finish", part: {reason: "stop", tokens: {input: 1, output: 1}}}));
         console.log(JSON.stringify({type: "text", part: {type: "text", id, text}}));
       }
     '
+    if [ -n "$LATE_EXIT" ]; then exit 7; fi
     echo '{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}'
     ;;
   *) exit 1 ;;
@@ -618,6 +624,36 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		_, output, err := runPrompt("SPLIT_BOUNDARY", "FIXTURE_TOKEN=fixture42PrivateValue")
 		require.NoError(t, err)
 		require.NotContains(t, string(output), "fixture42")
+	})
+
+	t.Run("planning reply uses message endpoint limit", func(t *testing.T) {
+		recorder := filepath.Join(dir, "delivered.txt")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "agent_message.js"), []byte("exports.recordAgentMessage = async text => {require('fs').writeFileSync("+strconv.Quote(recorder)+",text)};"), 0600))
+		_, output, err := runPrompt("LOG_REPLY", "SUPERPLANE_RESULT_SIZE_LIMIT=7168", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture")
+		require.NoError(t, err, "%s", output)
+		reply, err := os.ReadFile(recorder)
+		require.NoError(t, err)
+		require.Len(t, reply, 20*8192)
+	})
+	t.Run("late reply after a completed turn", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "agent_message.js"), []byte("exports.recordAgentMessage = async () => {};"), 0600))
+		result, output, err := runPrompt("LATE_EXIT", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture")
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, "hello hello world", resultPayload(t, result)["result"])
+	})
+
+	t.Run("activity records fit Go log encoding", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "agent_message.js"), []byte("exports.recordAgentMessage = async () => {};"), 0600))
+		_, output, err := runPrompt("HTML_ACTIVITY", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture")
+		require.NoError(t, err)
+		for _, line := range strings.Split(string(output), "\n") {
+			if !json.Valid([]byte(line)) {
+				continue
+			}
+			encoded, err := json.Marshal(json.RawMessage(line))
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(encoded), 128*1024)
+		}
 	})
 
 	t.Run("reply delivery failure ends activity", func(t *testing.T) {

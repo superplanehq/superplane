@@ -302,7 +302,9 @@ function createActivityStream(options = {}) {
       return;
     }
     pendingLines.delete(key);
-    emit(record);
+    // Leave room for Go JSON escaping and log metadata.
+    const chunks = String(record.text || "").match(/[\s\S]{1,8192}/gu) || [""];
+    for (const text of chunks) emit({ ...record, text });
   }
 
   function flushLines() {

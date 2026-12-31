@@ -1475,6 +1475,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
     const activityModule = loadActivityStreamModule();
     const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
+    const planningReply = safePayload.result;
     // Match Go's HTML escaping in the finished event.
     const oversizedResult = () => Buffer.byteLength(
       JSON.stringify(safePayload).replace(/[<>&\u2028\u2029]/g, "\\u0000") + "\n",
@@ -1485,16 +1486,18 @@ async function runPrompt(promptFile, model, helpers = {}) {
     }
     if (oversizedResult()) delete safePayload.modelCallOutcomes;
     if (oversizedResult()) {
-      failed = true;
-      exitCode = 1;
       safePayload.result = "";
-      printLiveLogLine("OpenCode result payload exceeds the runner limit");
+      if (!planning) {
+        failed = true;
+        exitCode = 1;
+        printLiveLogLine("OpenCode result payload exceeds the runner limit");
+      }
     }
     fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
     accumulateLLMUsage({ ...safePayload, modelCallOutcomes: payload.modelCallOutcomes });
     fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
     if (planning) {
-      await recordAgentMessage(safePayload.result);
+      await recordAgentMessage(planningReply);
     }
     activity.end(failed ? "failed" : "passed");
     await activity.flush();
@@ -2499,7 +2502,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
           lastTextID = id;
           if (version === 2) replyBytes += Buffer.byteLength(text);
           lastText = replyBytes > MAX_REPLY_BYTES ? "" : lastText + text;
-          if (!roundOpen) beginRound(undefined, version === 2 ? {} : { message: lastText });
+          if (!roundOpen && !continuation) beginRound(undefined, version === 2 ? {} : { message: lastText });
           if (version === 2) {
             queueContent("assistant", part, text);
           } else {
