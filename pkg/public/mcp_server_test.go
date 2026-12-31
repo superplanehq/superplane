@@ -1353,6 +1353,13 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 		return factory
 	}
 	first := workspace(r.Organization.ID)
+	query := mcpAuthorizationQuery()
+	query.Set("scope", "work_orders:update")
+	update := submitMCPAuthorization(server, token, http.MethodGet, query)
+	require.Equal(t, http.StatusOK, update.Code)
+	assert.Contains(t, update.Body.String(), "Run Merge confidence on eligible pull requests")
+	assert.Contains(t, update.Body.String(), "publish results or update a pull request comment")
+
 	otherOrg, err := models.CreateOrganization(support.RandomName("org"), "Other")
 	require.NoError(t, err)
 	other := workspace(otherOrg.ID)
@@ -1369,7 +1376,6 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	const read = "work_orders:read"
 	const writes = "work_orders:create work_orders:update"
 	const all = read + " " + writes
-	query := mcpAuthorizationQuery()
 	query.Set("scope", read+" "+all)
 	initial := submitMCPAuthorization(server, token, http.MethodGet, query)
 	require.Equal(t, http.StatusOK, initial.Code)
@@ -1382,6 +1388,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.Contains(t, review.Body.String(), "Deny access</button>")
 	assert.Contains(t, review.Body.String(), "Create tasks")
 	assert.Contains(t, review.Body.String(), "Update task assignments")
+	assert.Contains(t, review.Body.String(), "Merge confidence")
 	assert.Contains(t, review.Body.String(), "Create workspace labels")
 	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
@@ -1398,6 +1405,7 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	require.Equal(t, http.StatusOK, review.Code)
 	assert.Empty(t, review.Header().Get("Location"))
 	assert.Contains(t, review.Body.String(), "Read tasks")
+	assert.NotContains(t, review.Body.String(), "Merge confidence")
 	assert.NotContains(t, review.Body.String(), "Create tasks")
 	assert.NotContains(t, review.Body.String(), "Create workspace labels")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))

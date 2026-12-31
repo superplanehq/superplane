@@ -68,7 +68,10 @@ func ConsentCapabilities(scopes []string) []string {
 		capabilities = append(capabilities, "Create tasks in the selected workspaces.")
 	}
 	if update {
-		capabilities = append(capabilities, "Update task assignments and send messages to task agents in the selected workspaces.")
+		capabilities = append(capabilities,
+			"Update task assignments and send messages to task agents in the selected workspaces.",
+			"Run Merge confidence on eligible pull requests. Depending on workspace settings, SuperPlane can publish results or update a pull request comment.",
+		)
 	}
 	if create || update {
 		capabilities = append(capabilities, "Create workspace labels and apply them to tasks.")
