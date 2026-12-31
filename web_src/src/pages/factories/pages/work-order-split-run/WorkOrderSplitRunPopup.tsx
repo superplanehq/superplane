@@ -61,8 +61,8 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
   const refinementEnabled = factoryPlanningEnabled(factoryQuery.data);
   const refinementFeature = { isLoading: factoryQuery.isPending };
   const isAnalyzing = fixture.footer.note?.headline === SPLIT_RUN_ANALYZING_NOTE.headline;
-  const canLookupSession = Boolean(organizationId && factoryId && orderId);
   const hasLookupIdentity = Boolean(factoryId && orderId);
+  const canLookupSession = Boolean(organizationId && hasLookupIdentity);
   const popupData = useSplitRunPopupData({ organizationId, factoryId, orderId, fixture });
   const fileUpload = useWorkOrderFileUpload({
     organizationId: organizationId ?? "",
