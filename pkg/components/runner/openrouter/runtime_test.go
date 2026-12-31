@@ -444,6 +444,11 @@ case "$1" in
       console.log(JSON.stringify([{type: "document", path, info}]));
     ' ;;
   run)
+    if [ -n "$HTML_REPLY" ]; then
+      node -e '
+        console.log(JSON.stringify({type: "text", part: {id: "p1", text: "<".repeat(20000)+"a".repeat(430*1024)}}));
+      '
+    fi
     if [ -n "$LARGE_REPLY$ESCAPED_REPLY" ]; then
       node -e '
         const text = process.env.ESCAPED_REPLY
@@ -545,6 +550,13 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.LessOrEqual(t, len(data), 512*1024)
 		require.Empty(t, resultPayload(t, result)["result"])
 	})
+	t.Run("Go escaped reply exceeds event limit", func(t *testing.T) {
+		result, output, err := runPrompt("HTML_REPLY")
+		require.Error(t, err)
+		require.Contains(t, string(output), "payload exceeds")
+		require.Empty(t, resultPayload(t, result)["result"])
+	})
+
 	t.Run("oversized telemetry preserves usage", func(t *testing.T) {
 		result, output, promptErr := runPrompt("LARGE_TELEMETRY")
 		require.NoError(t, promptErr, "%s", output)

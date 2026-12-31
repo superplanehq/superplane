@@ -1475,7 +1475,10 @@ async function runPrompt(promptFile, model, helpers = {}) {
     telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
     const activityModule = loadActivityStreamModule();
     const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
-    const oversizedResult = () => Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_RESULT_BYTES;
+    // Match Go's HTML escaping in the finished event.
+    const oversizedResult = () => Buffer.byteLength(
+      JSON.stringify(safePayload).replace(/[<>&\u2028\u2029]/g, "\\u0000") + "\n",
+    ) > MAX_RESULT_BYTES;
     if (oversizedResult()) {
       // Detailed history is optional. Preserve replies and aggregate usage.
       delete safePayload.telemetry;

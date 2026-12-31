@@ -5,6 +5,14 @@ const fs = require("fs");
 const MAX_RESULT_BYTES = 512 * 1024 - 1024;
 const path = require("path");
 
+// encoding/json escapes these characters when it embeds the result in an event.
+function encodedResultSize(value) {
+  const json = JSON.stringify(value);
+  const escaped = json.replace(/[<>&\u2028\u2029]/g, (character) =>
+    "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+  return Buffer.byteLength(escaped + "\n");
+}
+
 function sidecarPath(taskDir) {
   return path.join(taskDir, "llm_usage.json");
 }
@@ -184,7 +192,7 @@ function mergeResult(resultFile, taskDir) {
   }
   // Leave 1 KiB for the webhook envelope. Sidecar telemetry can span many
   // prompts, so keep aggregate usage when the detailed history will not fit.
-  const oversized = () => Buffer.byteLength(JSON.stringify(merged) + "\n") > MAX_RESULT_BYTES;
+  const oversized = () => encodedResultSize(merged) > MAX_RESULT_BYTES;
   if (oversized()) {
     delete merged.telemetry;
     delete merged.modelCallOutcomes;
