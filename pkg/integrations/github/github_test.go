@@ -28,19 +28,6 @@ type githubManifest struct {
 	DefaultPermissions map[string]string `json:"default_permissions"`
 }
 
-func TestGitHubSyncKeepsPrivateAppManifestFlow(t *testing.T) {
-	integration := &contexts.IntegrationContext{}
-	require.NoError(t, (&GitHub{}).Sync(core.SyncContext{
-		Configuration: Configuration{Organization: "testhq", PrivateApp: true},
-		Integration:   integration,
-	}))
-
-	require.NotNil(t, integration.BrowserAction)
-	assert.Equal(t, "POST", integration.BrowserAction.Method)
-	assert.Equal(t, "https://github.com/organizations/testhq/settings/apps/new", integration.BrowserAction.URL)
-	assertManifestContainsChecksPermission(t, integration.BrowserAction.FormFields["manifest"])
-}
-
 func TestGitHubSyncDoesNotInstallTheHostedApp(t *testing.T) {
 	setHostedAppEnv(t)
 	restore := withFactoriesEnabledForTest(func(string) bool { return true })

@@ -1115,6 +1115,13 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if isGitHubManifestCallback(r, integrationInstance) {
+		var allowed bool
+		r, allowed = s.authorizeGitHubManifestCallback(w, r, integrationInstance)
+		if !allowed {
+			return
+		}
+	}
 	s.dispatchIntegrationRequest(w, r, integrationInstance)
 }
 
@@ -1141,6 +1148,12 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 	if !deliver {
 		return
 	}
+	var httpCtx core.HTTPContext = s.registry.HTTPContext()
+	manifestCallback := isGitHubManifestCallback(r, integrationInstance)
+	if manifestCallback && s.githubAppManifestHTTP != nil {
+		httpCtx = s.githubAppManifestHTTP
+	}
+	withoutGitHubApp := githubCallbackWithoutApp(integrationInstance)
 	integration.HandleRequest(core.HTTPRequestContext{
 		Logger:           logging.ForIntegration(*integrationInstance),
 		Request:          request,
@@ -1148,7 +1161,7 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		BaseURL:          s.BaseURL,
 		WebhooksBaseURL:  s.WebhooksBaseURL,
 		OrganizationID:   integrationInstance.OrganizationID.String(),
-		HTTP:             s.registry.HTTPContext(),
+		HTTP:             httpCtx,
 		Capabilities:     capabilityCtx,
 		IntegrationSetup: contexts.NewIntegrationSetupContext(integrationInstance),
 		Integration: contexts.NewIntegrationContext(
@@ -1161,8 +1174,16 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 		),
 	})
 
+	if manifestCallback {
+		return // Manifest completion commits its own fresh snapshot and secrets.
+	}
 	integrationInstance.Capabilities = capabilityCtx.States()
-	updated, err := integrationInstance.UpdateCallbackState(database.DB(r.Context()))
+	db := database.DB(r.Context())
+	if withoutGitHubApp {
+		// A callback loaded before conversion must not restore its old setup snapshot.
+		db = withoutSavedGitHubApp(db)
+	}
+	updated, err := integrationInstance.UpdateCallbackState(db)
 	if err != nil {
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)

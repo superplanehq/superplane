@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -220,6 +221,7 @@ func TestGitHubSyncRefusesEnterpriseHost(t *testing.T) {
 func TestGitHubClientUsesEnterpriseURLs(t *testing.T) {
 	host, err := common.ParseHost("acme.ghe.com")
 	require.NoError(t, err)
+	privateKey := string(githubPrivateKeyPEM(t))
 
 	httpCtx := &rewriteHTTP{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -228,7 +230,7 @@ func TestGitHubClientUsesEnterpriseURLs(t *testing.T) {
 		case r.URL.Path == "/graphql":
 			_, _ = w.Write([]byte(`{"data":{"viewer":{"login":"octocat"}}}`))
 		case strings.HasPrefix(r.URL.Path, "/app-manifests/") && strings.HasSuffix(r.URL.Path, "/conversions"):
-			_, _ = w.Write([]byte(`{"id":99,"slug":"superplane","pem":"pem","webhook_secret":"whsec"}`))
+			_, _ = w.Write([]byte(`{"id":99,"slug":"superplane","pem":` + strconv.Quote(privateKey) + `,"webhook_secret":"whsec","client_id":"cid","client_secret":"secret"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -280,7 +282,7 @@ func TestGitHubClientUsesEnterpriseURLs(t *testing.T) {
 	assert.Equal(t, "https://ghes.corp/api/graphql", ghes.GraphQLURL())
 	assert.Equal(t, "https://ghes.corp/api/v3/", ghes.APIURL())
 
-	appData, err := (&GitHub{}).createAppFromManifest(httpCtx, host, "code1")
+	appData, err := (&GitHub{}).createAppFromManifest(t.Context(), httpCtx, host, "code1")
 	require.NoError(t, err)
 	assert.Equal(t, int64(99), appData.ID)
 	assert.Contains(t, strings.Join(httpCtx.urls, "\n"), "https://api.acme.ghe.com/app-manifests/code1/conversions")
