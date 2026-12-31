@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -334,4 +335,28 @@ func readJSONFile(t *testing.T, path string) map[string]any {
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(body, &parsed))
 	return parsed
+}
+
+func TestMergeLLMUsageBoundsDetailedTelemetry(t *testing.T) {
+	taskDir := t.TempDir()
+	writeLLMUsageScript(t, taskDir)
+	result := filepath.Join(taskDir, "result.json")
+	require.NoError(t, os.WriteFile(result, []byte("{\"result\":\"done\"}"), 0600))
+	data, err := json.Marshal(map[string]any{"series": []any{
+		map[string]any{"telemetry": map[string]any{
+			"num_turns": 1,
+			"usage":     map[string]any{"input_tokens": 12},
+			"turns":     []any{map[string]any{"message": strings.Repeat("x", 523100)}},
+		}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(taskDir, "turn_telemetry_series.json"), data, 0600))
+	runAccumulate(t, taskDir, map[string]any{"usage": map[string]any{"input_tokens": 12}})
+	runMerge(t, taskDir, result)
+	data, err = os.ReadFile(result)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(data), 512*1024-1024)
+	merged := readJSONFile(t, result)
+	require.Equal(t, "done", merged["result"])
+	require.Equal(t, float64(12), merged["usage"].(map[string]any)["input_tokens"])
 }
