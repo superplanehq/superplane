@@ -360,3 +360,18 @@ func TestMergeLLMUsageBoundsDetailedTelemetry(t *testing.T) {
 	require.Equal(t, "done", merged["result"])
 	require.Equal(t, float64(12), merged["usage"].(map[string]any)["input_tokens"])
 }
+
+func TestMergeLLMUsagePreservesResultAtLimit(t *testing.T) {
+	taskDir := t.TempDir()
+	writeLLMUsageScript(t, taskDir)
+	result := filepath.Join(taskDir, "result.json")
+	data, err := json.Marshal(map[string]any{"result": strings.Repeat("a", 523230)})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(result, data, 0600))
+	runAccumulate(t, taskDir, map[string]any{"usage": map[string]any{"input_tokens": 12}})
+	runMerge(t, taskDir, result)
+	actual, err := os.ReadFile(result)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(actual), 523264)
+	require.Equal(t, string(data), strings.TrimSpace(string(actual)))
+}

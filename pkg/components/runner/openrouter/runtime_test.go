@@ -444,6 +444,14 @@ case "$1" in
       console.log(JSON.stringify([{type: "document", path, info}]));
     ' ;;
   run)
+    if [ -n "$LOG_REPLY$WORKER_REPLY" ]; then
+      node -e '
+        for (let i=0; i<20; i++) {
+          console.log(JSON.stringify({type: "text", part: {id: "p1", text: "a".repeat(8192)}}));
+        }
+      '
+      exit 0
+    fi
     if [ -n "$HTML_REPLY" ]; then
       node -e '
         console.log(JSON.stringify({type: "text", part: {id: "p1", text: "<".repeat(20000)+"a".repeat(430*1024)}}));
@@ -557,6 +565,22 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.Empty(t, resultPayload(t, result)["result"])
 	})
 
+	t.Run("worker payload limit", func(t *testing.T) {
+		result, output, err := runPrompt("WORKER_REPLY", "SUPERPLANE_RESULT_SIZE_LIMIT=64512")
+		require.Error(t, err)
+		require.Contains(t, string(output), "payload exceeds")
+		require.Empty(t, resultPayload(t, result)["result"])
+	})
+	t.Run("reply logs fit record limits", func(t *testing.T) {
+		result, output, err := runPrompt("LOG_REPLY")
+		require.NoError(t, err)
+		require.Len(t, resultPayload(t, result)["result"].(string), 20*8192)
+		require.GreaterOrEqual(t, strings.Count(string(output), "a"), 20*8192)
+		for _, line := range strings.Split(string(output), "\n") {
+			require.LessOrEqual(t, len(line), 128*1024)
+		}
+	})
+
 	t.Run("oversized telemetry preserves usage", func(t *testing.T) {
 		result, output, promptErr := runPrompt("LARGE_TELEMETRY")
 		require.NoError(t, promptErr, "%s", output)
@@ -569,6 +593,10 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.NoError(t, err, "%s", output)
 		require.LessOrEqual(t, len(data), 512*1024)
 		require.Greater(t, resultPayload(t, result)["usage"].(map[string]any)["input_tokens"].(float64), float64(0))
+		require.NotEmpty(t, resultPayload(t, result)["modelCallOutcomes"])
+		history, historyErr := os.ReadFile(filepath.Join(dir, "turn_telemetry_series.json"))
+		require.NoError(t, historyErr)
+		require.LessOrEqual(t, len(history), 512*1024-1024)
 	})
 
 	t.Run("oversized stderr suppresses partial lines", func(t *testing.T) {

@@ -2,7 +2,7 @@
 "use strict";
 
 const fs = require("fs");
-const MAX_RESULT_BYTES = 512 * 1024 - 1024;
+const MAX_RESULT_BYTES = Number(process.env.SUPERPLANE_RESULT_SIZE_LIMIT || 512 * 1024 - 1024);
 const path = require("path");
 
 // encoding/json escapes these characters when it embeds the result in an event.
@@ -195,8 +195,11 @@ function mergeResult(resultFile, taskDir) {
   const oversized = () => encodedResultSize(merged) > MAX_RESULT_BYTES;
   if (oversized()) {
     delete merged.telemetry;
-    delete merged.modelCallOutcomes;
   }
+  if (oversized()) delete merged.modelCallOutcomes;
+  // A usage annotation must not replace a valid result with an invalid file.
+  // The usage sidecar still retains the measurements if there is no room.
+  if (oversized()) return;
   fs.writeFileSync(resultFile, `${JSON.stringify(merged)}\n`);
 }
 

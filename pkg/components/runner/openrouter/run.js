@@ -15,7 +15,7 @@ const { isDeepStrictEqual, promisify } = require("node:util");
 
 // Match the runner's default result file limit.
 const MAX_REPLY_BYTES = 512 * 1024;
-const MAX_RESULT_BYTES = MAX_REPLY_BYTES - 1024;
+const MAX_RESULT_BYTES = Number(process.env.SUPERPLANE_RESULT_SIZE_LIMIT || MAX_REPLY_BYTES - 1024);
 const TOOL_RESULT_MAX_CHARS = 800;
 const TOOL_RESULT_MAX_LINES = 24;
 const DEFAULT_WAIT_CAP_MS = 3_600_000;
@@ -1482,8 +1482,8 @@ async function runPrompt(promptFile, model, helpers = {}) {
     if (oversizedResult()) {
       // Detailed history is optional. Preserve replies and aggregate usage.
       delete safePayload.telemetry;
-      delete safePayload.modelCallOutcomes;
     }
+    if (oversizedResult()) delete safePayload.modelCallOutcomes;
     if (oversizedResult()) {
       failed = true;
       exitCode = 1;
@@ -1491,7 +1491,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
       printLiveLogLine("OpenCode result payload exceeds the runner limit");
     }
     fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
-    accumulateLLMUsage(safePayload);
+    accumulateLLMUsage({ ...safePayload, modelCallOutcomes: payload.modelCallOutcomes });
     fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
     if (planning) {
       await recordAgentMessage(safePayload.result);
@@ -2369,7 +2369,9 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
       ? "[OpenCode content exceeds the log limit]"
       : module.sanitizeLogText ? module.sanitizeLogText(text) : text;
     emitContent(kind, part, safeText);
-    if (!activity.enabled) println(safeText.trimEnd());
+    if (!activity.enabled) {
+      for (const chunk of safeText.trimEnd().match(/[\s\S]{1,8192}/gu) || []) println(chunk);
+    }
   }
 
   function queueContent(kind, part, text) {

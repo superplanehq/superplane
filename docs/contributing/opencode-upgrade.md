@@ -22,7 +22,8 @@ catalog. The runner images already include curl. OpenRouter needs HTTPS access t
 models.opencode.ai for the model catalog. The API and workers need no new
 Secret keys or environment variables. Launchpad staging configuration includes this
 catalog host. Launchpad production configuration permits public task egress. Hosted and self-hosted
-Helm charts need no new values.
+Helm charts need no new values. The API supplies SUPERPLANE_RESULT_SIZE_LIMIT
+from the configured payload limit. Deploy the API and worker scripts together.
 
 Run local CLI integration tests with SUPERPLANE_TEST_OPENCODE_BIN set to the
 installed executable. These tests use a local mock provider. They verify real
