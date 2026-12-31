@@ -381,6 +381,7 @@ func (s *OrganizationService) CreateIntegration(ctx context.Context, req *pb.Cre
 		req.IntegrationName,
 		req.Name,
 		req.Configuration,
+		s.authorizationService,
 	)
 }
 

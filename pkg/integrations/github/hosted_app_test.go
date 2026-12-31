@@ -16,21 +16,21 @@ func Test__UseHostedApp(t *testing.T) {
 	t.Run("false when env is empty", func(t *testing.T) {
 		restore := withFactoriesEnabledForTest(func(string) bool { return true })
 		t.Cleanup(restore)
-		assert.False(t, UseHostedApp("11111111-1111-1111-1111-111111111111"))
+		assert.False(t, UseHostedApp(nil, "11111111-1111-1111-1111-111111111111"))
 	})
 
 	t.Run("false when factories is off", func(t *testing.T) {
 		setHostedAppEnv(t)
 		restore := withFactoriesEnabledForTest(func(string) bool { return false })
 		t.Cleanup(restore)
-		assert.False(t, UseHostedApp("11111111-1111-1111-1111-111111111111"))
+		assert.False(t, UseHostedApp(nil, "11111111-1111-1111-1111-111111111111"))
 	})
 
 	t.Run("true when env is set and factories is on", func(t *testing.T) {
 		setHostedAppEnv(t)
 		restore := withFactoriesEnabledForTest(func(string) bool { return true })
 		t.Cleanup(restore)
-		assert.True(t, UseHostedApp("11111111-1111-1111-1111-111111111111"))
+		assert.True(t, UseHostedApp(nil, "11111111-1111-1111-1111-111111111111"))
 	})
 }
 

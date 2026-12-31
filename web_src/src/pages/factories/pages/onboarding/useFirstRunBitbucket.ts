@@ -168,3 +168,22 @@ export function useFirstRunBitbucket(args: {
     grantAccess,
   };
 }
+
+export function useBitbucketIdentitySwitch(args: {
+  blocking: FirstRunBlocking;
+  selectIdentity: (providerUserId: string) => Promise<unknown>;
+  clearRepository: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const select = (providerUserId: string) =>
+    args.blocking.run("switching-bitbucket-account", async () => {
+      setFailed(false);
+      try {
+        await args.selectIdentity(providerUserId);
+        args.clearRepository();
+      } catch {
+        setFailed(true);
+      }
+    });
+  return { failed, select };
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
+	"gorm.io/gorm"
 )
 
 type jiraWithTestHTTP struct{ jira.Jira }
@@ -40,6 +41,54 @@ func Test__UpdateIntegration(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 	baseURL := "http://localhost"
+
+	t.Run("hosted GitHub rename works with one database connection", func(t *testing.T) {
+		db := database.Conn()
+		const installationID = 101
+		require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+			Provider: models.ProviderGitHub, InstallationID: installationID, AccountLogin: "acme", AccountType: "Organization",
+		}))
+		integration, err := models.FindOrCreateVCSProviderBinding(db, r.Organization.ID, models.ProviderGitHub, installationID, "acme")
+		require.NoError(t, err)
+
+		limitIntegrationTestPool(t)
+		requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		name := support.RandomName("github")
+		updated, err := UpdateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integration.ID.String(), nil, name)
+		require.NoError(t, err)
+		assert.Equal(t, name, updated.GetIntegration().GetMetadata().GetName())
+		assert.Equal(t, models.IntegrationStateReady, updated.GetIntegration().GetStatus().GetState())
+	})
+
+	t.Run("GitHub owner change without a browser invalidates the attempt but rename preserves it", func(t *testing.T) {
+		orgID := r.Organization.ID.String()
+		browser := authentication.WithBrowserAccount(ctx, r.Account.ID)
+		config, err := structpb.NewStruct(map[string]any{"privateApp": true, "organization": "old-owner"})
+		require.NoError(t, err)
+		created, err := CreateIntegration(browser, r.Registry, nil, baseURL, baseURL, orgID, "github", support.RandomName("github"), config, r.AuthService)
+		require.NoError(t, err)
+		id := uuid.MustParse(created.GetIntegration().GetMetadata().GetId())
+		originalAction := created.GetIntegration().GetStatus().GetBrowserAction()
+		require.NotEmpty(t, originalAction.GetFormFields()["state"])
+
+		rename, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), nil, support.RandomName("github"))
+		require.NoError(t, err)
+		assert.Equal(t, originalAction.GetFormFields()["state"], rename.GetIntegration().GetStatus().GetBrowserAction().GetFormFields()["state"])
+		attempt, err := models.FindGitHubAppManifestAttempt(database.Conn(), id)
+		require.NoError(t, err)
+		assert.Equal(t, originalAction.GetFormFields()["state"], attempt.CreationState)
+
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{"organization": "new-owner"}, "")
+		require.NoError(t, err)
+		assert.Nil(t, updated.GetIntegration().GetStatus().GetBrowserAction())
+		assert.Equal(t, "new-owner", updated.GetIntegration().GetSpec().GetConfiguration().GetFields()["organization"].GetStringValue())
+		stored, err := models.FindIntegration(r.Organization.ID, id)
+		require.NoError(t, err)
+		assert.Nil(t, stored.BrowserAction)
+		_, err = models.FindGitHubAppManifestAttempt(database.Conn(), id)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	})
 
 	t.Run("connected Jira keeps its OAuth app and allows secret rotation", func(t *testing.T) {
 		r.Registry.Integrations["jira"] = &jiraWithTestHTTP{}
@@ -377,4 +426,13 @@ func Test__UpdateIntegration(t *testing.T) {
 		_, exists = updateResponse.Integration.Spec.Configuration.AsMap()["adminKey"]
 		assert.False(t, exists, "serialized configuration must not return a redacted cleared secret")
 	})
+}
+
+func limitIntegrationTestPool(t *testing.T) {
+	t.Helper()
+	pool, err := database.Conn().DB()
+	require.NoError(t, err)
+	maxConnections := pool.Stats().MaxOpenConnections
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { pool.SetMaxOpenConns(maxConnections) })
 }

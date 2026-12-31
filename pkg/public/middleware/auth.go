@@ -356,6 +356,13 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 				return
 			}
 
+			if supportSessionInfo == nil && user.IsHuman() && user.AccountID != nil && !isActiveSupportSession(jwtSigner, r) {
+				session, err := authentication.AccountSessionFromRequest(r, jwtSigner)
+				if err == nil && session.ID != "" && session.AccountID == user.AccountID.String() {
+					ctx = authentication.WithBrowserAccount(ctx, *user.AccountID)
+				}
+			}
+
 			authentication.MaybeRefreshAccountSession(w, r, jwtSigner)
 
 			r = r.WithContext(ctx)
