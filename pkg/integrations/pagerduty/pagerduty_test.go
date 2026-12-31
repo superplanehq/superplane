@@ -325,3 +325,29 @@ func Test__Pagerduty__Sync(t *testing.T) {
 		assert.Equal(t, "Test Service", metadata.Services[0].Name)
 	})
 }
+
+func TestAppOAuthMaintenanceWindowGrant(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		integration := &contexts.IntegrationContext{Configuration: map[string]any{
+			"region": "us", "subdomain": "example", "authType": AuthTypeAppOAuth,
+			"clientId": "test-client", "clientSecret": "test-secret", "maintenanceWindowWrite": enabled,
+		}}
+		transport := callTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "identity.pagerduty.com" {
+				require.NoError(t, req.ParseForm())
+				scopes := strings.Fields(req.Form.Get("scope"))
+				require.Contains(t, scopes, "services.read")
+				if enabled {
+					require.Contains(t, scopes, "services.write")
+				} else {
+					require.NotContains(t, scopes, "services.write")
+				}
+				return pagerDutyResponse(200, `{"access_token":"access-test","expires_in":3600}`), nil
+			}
+			require.Equal(t, "Bearer access-test", req.Header.Get("Authorization"))
+			return pagerDutyResponse(200, `{"services":[]}`), nil
+		})
+		require.NoError(t, (&PagerDuty{}).Sync(core.SyncContext{Configuration: integration.Configuration, HTTP: transport, Integration: integration}))
+		require.Equal(t, "ready", integration.State)
+	}
+}
