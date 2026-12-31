@@ -110,6 +110,18 @@ func (c *Client) GetBranchHead(repository, branch string) (string, error) {
 	return c.ResolveBranch(context.Background(), repository, branch)
 }
 
+// stateFilter matches any of the states inside a q expression.
+func stateFilter(states []string) string {
+	clauses := make([]string, 0, len(states))
+	for _, state := range states {
+		clauses = append(clauses, fmt.Sprintf("state=%q", state))
+	}
+	if len(clauses) == 1 {
+		return clauses[0]
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")"
+}
+
 func (c *Client) ListPullRequests(repository string, opts PullRequestListOptions) ([]map[string]any, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
@@ -128,11 +140,17 @@ func (c *Client) ListPullRequests(repository string, opts PullRequestListOptions
 	if opts.DestinationBranch != "" {
 		filters = append(filters, fmt.Sprintf("destination.branch.name=%q", opts.DestinationBranch))
 	}
+	// Bitbucket ignores the state parameter when q is present, so the states
+	// move into q whenever there is another filter.
 	if len(filters) > 0 {
+		if len(opts.States) > 0 {
+			filters = append(filters, stateFilter(opts.States))
+		}
 		query.Set("q", strings.Join(filters, " AND "))
-	}
-	for _, state := range opts.States {
-		query.Add("state", state)
+	} else {
+		for _, state := range opts.States {
+			query.Add("state", state)
+		}
 	}
 	if strings.TrimSpace(opts.Sort) != "" {
 		query.Set("sort", strings.TrimSpace(opts.Sort))
@@ -694,13 +712,20 @@ type mergedPullWalk struct {
 
 func mergedPullRequestsEndpoint(path string, until time.Time) string {
 	query := url.Values{}
-	query.Set("state", PullRequestStateMerged)
 	query.Set("sort", "-updated_on")
 	query.Set("pagelen", "50")
-	if !until.IsZero() {
+	if until.IsZero() {
+		query.Set("state", PullRequestStateMerged)
+	} else {
 		// Keep fractional seconds. RFC3339 drops them, so a bound of
 		// 10:05:00.500Z would be sent as 10:05:00Z and skip older pulls.
-		query.Set("q", fmt.Sprintf("updated_on < %s", until.UTC().Format(time.RFC3339Nano)))
+		// The state goes into q because Bitbucket ignores the state
+		// parameter when q is present.
+		query.Set("q", fmt.Sprintf(
+			"%s AND updated_on < %s",
+			stateFilter([]string{PullRequestStateMerged}),
+			until.UTC().Format(time.RFC3339Nano),
+		))
 	}
 	return fmt.Sprintf("%s/repositories/%s/pullrequests?%s", baseURL, path, query.Encode())
 }

@@ -56,8 +56,8 @@ func Test__FindPullRequest__Execute(t *testing.T) {
 		require.Len(t, httpCtx.Requests, 1)
 		request := httpCtx.Requests[0]
 		assert.Equal(t, "/2.0/repositories/acme/widgets/pullrequests", request.URL.Path)
-		assert.Equal(t, `source.branch.name="feat/retry" AND destination.branch.name="main"`, request.URL.Query().Get("q"))
-		assert.Equal(t, []string{"OPEN"}, request.URL.Query()["state"])
+		assert.Equal(t, `source.branch.name="feat/retry" AND destination.branch.name="main" AND state="OPEN"`, request.URL.Query().Get("q"))
+		assert.Empty(t, request.URL.Query()["state"])
 		assert.Equal(t, "Bearer workspace-token", request.Header.Get("Authorization"))
 
 		assert.Equal(t, FindPullRequestFoundChannel, state.Channel)
