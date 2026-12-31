@@ -135,7 +135,9 @@ function readPromptSeries(taskDir) {
     return [];
   }
   try {
+    if (fs.statSync(seriesPath(taskDir)).size > 512 * 1024 - 1024) return null;
     const parsed = JSON.parse(fs.readFileSync(seriesPath(taskDir), "utf8"));
+    if (parsed?.truncated) return null;
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.series)) {
       return [];
     }
@@ -150,8 +152,11 @@ function appendPromptSeries(taskDir, name, telemetry) {
     return;
   }
   const series = readPromptSeries(taskDir);
+  if (!series) return;
   series.push({ name: name || "", telemetry });
-  fs.writeFileSync(seriesPath(taskDir), `${JSON.stringify({ series })}\n`);
+  const encoded = JSON.stringify({ series }) + "\n";
+  fs.writeFileSync(seriesPath(taskDir), Buffer.byteLength(encoded) <= 512 * 1024 - 1024
+    ? encoded : JSON.stringify({ series: [], truncated: true }) + "\n");
 }
 
 function saveState(taskDir, state) {

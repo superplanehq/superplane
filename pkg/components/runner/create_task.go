@@ -3,6 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -40,6 +41,11 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 	if limit <= 0 {
 		limit = config.MaxWebhookPayloadSize
 	}
+	limit = min(limit, config.MaxPayloadSize())
+	environment := withoutEnvironmentName(params.Environment, "SUPERPLANE_RESULT_SIZE_LIMIT")
+	environment = append(environment, runnerapi.EnvironmentVariable{
+		Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: strconv.Itoa(max(0, min(config.MaxWebhookPayloadSize, limit)-min(1024, limit/2))),
+	})
 	payload := runnerapi.TaskPayload{
 		ID:                      id.String(),
 		RunMode:                 strings.TrimSpace(params.RunMode),
@@ -47,7 +53,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		MessageChain:            params.MessageChain,
 		Commands:                runnermodels.CommandList(params.Commands),
 		SetupCommands:           params.SetupCommands,
-		Environment:             params.Environment,
+		Environment:             environment,
 		ClaudeSubscription:      params.ClaudeSubscription,
 		CursorSubscription:      params.CursorSubscription,
 		IsolateRefinementEnv:    params.IsolateRefinementEnv,

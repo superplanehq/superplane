@@ -133,7 +133,11 @@ export async function serve(dir, { client, env = process.env, promptFile } = {})
     const child = spawn(process.execPath, [path.join(dir, "review/job.mjs"), stage, job.operation_id], {
       env: childEnv,
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    child.on("message", ({ last_event, tool, idle_ms }) => {
+      if (active?.child !== child) return;
+      console.error("RoboRev OpenCode progress", JSON.stringify({ stage, last_event, tool, idle_ms }));
     });
     previous = { id: job.operation_id, instructions };
     active = { job, child, work };
