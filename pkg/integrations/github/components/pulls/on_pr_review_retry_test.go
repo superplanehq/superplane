@@ -75,8 +75,23 @@ func TestRateLimitedReviewDelivery(t *testing.T) {
 	require.True(t, delay.RunAt.After(reset))
 	require.Zero(t, events.Count())
 
-	hook.HTTP = &contexts.HTTPContext{Responses: []*http.Response{mocks.GitHubResponse(http.StatusOK, `[{"body":"Please @agent fix this"}]`)}}
-	_, err = trigger.HandleHook(hook)
-	require.NoError(t, err)
-	require.Equal(t, 1, events.Count())
+	const permissionPath = "/repos/testhq/hello/collaborators/user/permission"
+	for _, tc := range []struct {
+		permission string
+		want       int
+	}{
+		{`{"permission":"read","role_name":"read"}`, 0},
+		{`{"permission":"write","role_name":"write"}`, 1},
+	} {
+		httpCtx := &contexts.HTTPContext{Responses: []*http.Response{
+			mocks.GitHubResponse(http.StatusOK, `[{"body":"Please @agent fix this"}]`),
+			mocks.GitHubResponse(http.StatusOK, tc.permission),
+		}}
+		hook.HTTP = httpCtx
+		_, err = trigger.HandleHook(hook)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, events.Count())
+		require.Len(t, httpCtx.Requests, 2)
+		require.Equal(t, permissionPath, httpCtx.Requests[1].URL.Path)
+	}
 }

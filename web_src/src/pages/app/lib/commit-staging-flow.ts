@@ -9,6 +9,11 @@ type CommitMutation = {
 };
 type DraftSpec = CanvasesCanvas["spec"] | null;
 
+async function flushPendingCanvasEdits(flushNodeSettings?: () => Promise<void>, flushFiles?: () => Promise<void>) {
+  await flushNodeSettings?.();
+  await flushFiles?.();
+}
+
 async function invalidatePostCommitCaches(
   queryClient: QueryClient,
   organizationId: string,
@@ -133,8 +138,7 @@ export async function executeCommitStaging({
   registerIgnoredCanvasUpdatedEcho?: () => () => void;
   onCommittedVersionId?: (versionId: string) => void;
 }): Promise<boolean> {
-  await flushNodeSettings?.();
-  await flushRepositoryFileStaging?.();
+  await flushPendingCanvasEdits(flushNodeSettings, flushRepositoryFileStaging);
   const isReady = await ensureVersionActionDraftReady("Unable to prepare staged changes for commit");
   if (!isReady) {
     return false;

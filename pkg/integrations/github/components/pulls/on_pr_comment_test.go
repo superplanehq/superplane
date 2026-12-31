@@ -63,7 +63,7 @@ func Test__OnPRComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("issue_comment for PR with created action -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"created","issue":{"pull_request":{"url":"https://api.github.com/repos/test/test/pulls/1"},"number":1},"comment":{"body":"comment on PR conversation"}}`)
+		body := []byte(`{"action":"created","issue":{"pull_request":{"url":"https://api.github.com/repos/test/test/pulls/1"},"number":1},"comment":{"body":"comment on PR conversation","user":{"login":"octocat","type":"User"}}}`)
 		headers := signedHeaders(body, "test-secret", eventType)
 
 		events := &contexts.EventContext{}
@@ -74,8 +74,10 @@ func Test__OnPRComment__HandleWebhook(t *testing.T) {
 			Configuration: map[string]any{
 				"repository": "test",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -126,7 +128,7 @@ func Test__OnPRComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("content filter matches -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"created","issue":{"pull_request":{"url":"https://api.github.com/repos/test/test/pulls/1"}},"comment":{"body":"/solve this PR"}}`)
+		body := []byte(`{"action":"created","issue":{"pull_request":{"url":"https://api.github.com/repos/test/test/pulls/1"}},"comment":{"body":"/solve this PR","user":{"login":"octocat","type":"User"}}}`)
 		headers := signedHeaders(body, "test-secret", eventType)
 
 		events := &contexts.EventContext{}
@@ -138,8 +140,10 @@ func Test__OnPRComment__HandleWebhook(t *testing.T) {
 				"repository":    "test",
 				"contentFilter": "/solve",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -370,6 +374,8 @@ func TestOnPRCommentEdits(t *testing.T) {
 					Configuration: map[string]any{"repository": "test", "contentFilter": tc.filter},
 					Webhook:       &contexts.NodeWebhookContext{Secret: "test-secret"},
 					Events:        events,
+					Integration:   mocks.IntegrationContextForNewSetupFlow(),
+					HTTP:          collaboratorHTTPContext(),
 				})
 				require.NoError(t, err)
 				assert.Equal(t, http.StatusOK, code)
@@ -427,6 +433,8 @@ func TestOnPRCommentAddressAllBots(t *testing.T) {
 				Configuration: configuration,
 				Webhook:       &contexts.NodeWebhookContext{Secret: "test-secret"},
 				Events:        events,
+				Integration:   mocks.IntegrationContextForNewSetupFlow(),
+				HTTP:          collaboratorHTTPContext(),
 			})
 			assert.Equal(t, http.StatusOK, code)
 			assert.NoError(t, err)
