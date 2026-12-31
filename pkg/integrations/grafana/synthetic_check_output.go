@@ -1,6 +1,14 @@
 package grafana
 
-import "net/url"
+import (
+	"net"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var syntheticCheckHostname = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // syntheticCheckOutput lists the provider fields that can appear in execution events.
 type syntheticCheckOutput struct {
@@ -106,7 +114,14 @@ func projectSyntheticCheckHTTP(settings *SyntheticCheckHTTPSettings) *syntheticC
 	return output
 }
 
+// syntheticCheckTargetForOutput removes credentials, paths, and queries from a target.
+// TCP, DNS, and ping checks use a host or a host and port instead of a URL.
 func syntheticCheckTargetForOutput(target string) string {
+	target = strings.TrimSpace(target)
+	if !strings.Contains(target, "://") {
+		return syntheticCheckHostForOutput(target)
+	}
+
 	parsed, err := url.Parse(target)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return ""
@@ -114,4 +129,28 @@ func syntheticCheckTargetForOutput(target string) string {
 
 	safe := url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
 	return safe.String()
+}
+
+func syntheticCheckHostForOutput(target string) string {
+	if net.ParseIP(target) != nil {
+		return target
+	}
+
+	host := target
+	if strings.Contains(target, ":") {
+		var port string
+		var err error
+		host, port, err = net.SplitHostPort(target)
+		if err != nil {
+			return ""
+		}
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return ""
+		}
+	}
+
+	if net.ParseIP(host) == nil && !syntheticCheckHostname.MatchString(host) {
+		return ""
+	}
+	return target
 }

@@ -50,7 +50,7 @@ Returns a combined payload containing:
 - **metrics**: best-effort operational metrics. When available, **lastOutcome** matches the **Up**, **Partial**, or **Down** output channel.
 
 The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
-The target includes only the scheme and host. An invalid target appears as an empty string.
+The target includes only the scheme and host. TCP, DNS, and ping checks keep the host and port. An invalid target appears as an empty string.
 Alerts include the name, threshold, and period. The output omits runbook URLs.`
 }
 

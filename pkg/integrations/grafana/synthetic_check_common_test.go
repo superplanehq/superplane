@@ -154,3 +154,21 @@ func grafanaGetCheckResponses(reachability string) []*http.Response {
 		grafanaSyntheticHTTPResponse(`{"results":{"A":{"frames":[{"data":{"values":[[1],[1715768700]]}}]}}}`),
 	}
 }
+
+func TestSyntheticCheckTargetForOutput(t *testing.T) {
+	for target, expected := range map[string]string{
+		syntheticCheckTargetWithCredentials:        "https://api.example.com",
+		"api.example.com:443":                      "api.example.com:443",
+		"api.example.com":                          "api.example.com",
+		"192.0.2.10:443":                           "192.0.2.10:443",
+		"[2001:db8::1]:443":                        "[2001:db8::1]:443",
+		"2001:db8::1":                              "2001:db8::1",
+		"dummy-user:dummy-password@db.example:443": "",
+		"dummy-user:dummy-password":                "",
+		"api.example.com:443/path?token=dummy":     "",
+		"api.example.com?token=dummy":              "",
+		"tcp://dummy-user:dummy-password@db:5432":  "",
+	} {
+		assert.Equal(t, expected, syntheticCheckTargetForOutput(target), target)
+	}
+}

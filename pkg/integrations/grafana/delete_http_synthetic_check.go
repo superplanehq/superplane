@@ -38,7 +38,7 @@ func (d *DeleteHTTPSyntheticCheck) Documentation() string {
 
 ## Output
 
-Returns a confirmation for the deleted check. The target includes only the URL scheme and host, with the port if present.`
+Returns a confirmation for the deleted check. The target includes only the URL scheme and host, with the port if present. TCP, DNS, and ping checks keep the host and port.`
 }
 
 func (d *DeleteHTTPSyntheticCheck) Icon() string {
