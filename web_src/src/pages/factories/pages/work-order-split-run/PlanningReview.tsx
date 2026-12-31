@@ -311,17 +311,7 @@ function PlanToggle({
 
 /** The matrix while the agent writes. An unread dot when the plan changed and the pane is closed. */
 function PlanStatusMark({ isAnalyzing, planStatus }: { isAnalyzing: boolean; planStatus?: PlanChipStatus }) {
-  if (isAnalyzing) {
-    return (
-      <ConfidenceAnalyzingIndicator
-        testId="split-run-intent-plan-chip-analyzing"
-        showTooltip={false}
-        decorative
-        className="shrink-0"
-      />
-    );
-  }
-  if (planStatus !== "updated") {
+  if (isAnalyzing || planStatus !== "updated") {
     return null;
   }
   return (
