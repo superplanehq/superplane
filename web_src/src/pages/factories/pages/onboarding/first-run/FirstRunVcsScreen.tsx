@@ -179,6 +179,11 @@ function FirstRunVcsChoices({
         onContinueHost={(host) => void flow.connectGitHubEnterprise(host)}
         onContinueOrganization={(owner) => void flow.connectGitHubEnterpriseOrganization(owner)}
         onResumeSetup={() => void flow.resumeGitHubEnterpriseSetup()}
+        onRestartSetup={
+          flow.githubEnterpriseCurrentStepName === "createApp"
+            ? () => void flow.restartGitHubEnterpriseSetup()
+            : undefined
+        }
       />
     );
   }

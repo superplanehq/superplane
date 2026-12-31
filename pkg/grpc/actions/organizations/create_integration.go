@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
@@ -38,6 +40,7 @@ func CreateIntegration(
 	orgID string,
 	integrationName, name string,
 	appConfig *structpb.Struct,
+	permissionCheckers ...authorization.PermissionChecker,
 ) (*pb.CreateIntegrationResponse, error) {
 	integration, err := registry.GetIntegration(integrationName)
 	if err != nil {
@@ -113,6 +116,14 @@ func CreateIntegration(
 	//
 	// Otherwise, use the old flow.
 	//
+	if integrationName == "github" && authentication.BrowserAccountID(ctx) != uuid.Nil {
+		if len(permissionCheckers) != 1 || permissionCheckers[0] == nil {
+			return nil, grpcerrors.Internal(nil, "Could not verify GitHub App setup permission.")
+		}
+		if err := authorizeLegacyGitHubAppCreation(ctx, permissionCheckers[0], org); err != nil {
+			return nil, err
+		}
+	}
 	configuration, err := encryptConfigurationIfNeeded(ctx, registry, integration, configMap, integrationID, nil)
 	if err != nil {
 		integrationLogger.WithError(err).Error("failed to encrypt sensitive configuration")
@@ -130,6 +141,25 @@ func CreateIntegration(
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	return syncIntegration(ctx, registry, baseURL, webhooksBaseURL, oidcProvider, orgID, newIntegration, integration, userID)
+}
+
+func authorizeLegacyGitHubAppCreation(ctx context.Context, auth authorization.PermissionChecker, orgID uuid.UUID) error {
+	const denied = "You need permission to update integrations to set up a GitHub App."
+	member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), orgID, authentication.BrowserAccountID(ctx))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.PermissionDenied(nil, denied)
+	}
+	if err != nil {
+		return grpcerrors.Internal(err, "Could not verify GitHub App setup permission.")
+	}
+	allowed, err := auth.CheckOrganizationPermission(ctx, member.ID.String(), orgID.String(), "integrations", "update")
+	if err != nil {
+		return grpcerrors.Internal(err, "Could not verify GitHub App setup permission.")
+	}
+	if !allowed {
+		return grpcerrors.PermissionDenied(nil, denied)
+	}
+	return nil
 }
 
 // These providers verify credentials without writing setup state or secrets.
@@ -213,45 +243,69 @@ func syncIntegration(
 
 	sentry.EnableHostedInstallBind(registry.Encryptor)
 
-	integrationCtx := contexts.NewIntegrationContext(
-		database.Conn(),
-		nil,
-		newIntegration,
-		registry.Encryptor,
-		registry,
-		nil,
-	)
+	db := database.DB(ctx)
+	syncAndSave := func(db *gorm.DB, httpCtx core.HTTPContext) error {
+		integrationCtx := contexts.NewIntegrationContext(
+			db,
+			nil,
+			newIntegration,
+			registry.Encryptor,
+			registry,
+			nil,
+		)
 
-	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
-	network := registry.HTTPContext()
-	syncErr := integrationImpl.Sync(core.SyncContext{
-		Context:         ctx,
-		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            network.ForRequest(ctx),
-		DialTCP:         network.DialTCP,
-		Integration:     integrationCtx,
-		Configuration:   newIntegration.Configuration.Data(),
-		BaseURL:         baseURL,
-		WebhooksBaseURL: webhooksBaseURL,
-		OrganizationID:  orgID,
-		ActorUserID:     actorUserID,
-		OIDC:            oidcProvider,
-	})
-	if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
-		return nil, grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
-	}
-
-	err := database.Conn().Save(newIntegration).Error
-	if err != nil {
-		return nil, grpcerrors.Internal(err, "failed to save integration after sync")
-	}
-
-	if syncErr != nil {
-		newIntegration.SetErrorState(syncErr.Error())
-		err = database.Conn().Save(newIntegration).Error
-		if err != nil {
-			return nil, grpcerrors.Internal(err, "failed to save integration after sync")
+		logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
+		network := registry.HTTPContext()
+		syncErr := integrationImpl.Sync(core.SyncContext{
+			Context:          ctx,
+			Logger:           logging.ForIntegration(*newIntegration),
+			HTTP:             httpCtx,
+			DialTCP:          network.DialTCP,
+			Integration:      integrationCtx,
+			Configuration:    newIntegration.Configuration.Data(),
+			BaseURL:          baseURL,
+			WebhooksBaseURL:  webhooksBaseURL,
+			OrganizationID:   orgID,
+			ActorUserID:      actorUserID,
+			BrowserAccountID: authentication.BrowserAccountID(ctx),
+			OIDC:             oidcProvider,
+		})
+		if syncErr != nil && requiresVerifiedAPIKey(newIntegration.AppName) {
+			return grpcerrors.InvalidArgument(syncErr, "Unable to verify the API key. Check the key and try again.")
 		}
+		if newIntegration.AppName != "github" {
+			if err := db.Save(newIntegration).Error; err != nil {
+				return grpcerrors.Internal(err, "failed to save integration after sync")
+			}
+			if syncErr == nil {
+				return nil
+			}
+		}
+
+		if syncErr != nil {
+			newIntegration.SetErrorState(syncErr.Error())
+		}
+		if err := db.Save(newIntegration).Error; err != nil {
+			return grpcerrors.Internal(err, "failed to save integration after sync")
+		}
+		return nil
+	}
+
+	var err error
+	if newIntegration.AppName == "github" {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			fresh, err := models.LockActiveIntegration(tx, newIntegration.OrganizationID, newIntegration.ID)
+			if err != nil {
+				return grpcerrors.Internal(err, "failed to lock integration for setup")
+			}
+			newIntegration = fresh
+			return syncAndSave(tx, registry.HTTPContextInTransaction(tx))
+		})
+	} else {
+		err = syncAndSave(db, registry.HTTPContext().ForRequest(ctx))
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})

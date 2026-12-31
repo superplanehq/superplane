@@ -31,6 +31,7 @@ import {
 } from "./firstRunScreens";
 import {
   connectGitHubEnterpriseAction,
+  restartGitHubEnterpriseAction,
   submitGitHubEnterpriseOwnerAction,
   useGitHubEnterpriseChoice,
 } from "./useGitHubEnterpriseChoice";
@@ -53,7 +54,7 @@ import {
 import { githubConnectReturnPath } from "./onboardingGitHubConnect";
 import { continueFromRepositoryAction, saveSelectedRepository } from "./firstRunRepositoryActions";
 import { useFirstRunBlockingAction, type FirstRunBlocking } from "./useFirstRunBlockingAction";
-import { useFirstRunBitbucket } from "./useFirstRunBitbucket";
+import { useBitbucketIdentitySwitch, useFirstRunBitbucket } from "./useFirstRunBitbucket";
 import {
   githubOnboardingMessage,
   navigateGitHubWindow,
@@ -434,23 +435,22 @@ export function useFirstRunSetupFlow(model: OnboardingPageModel) {
     githubEnterpriseReady: githubEnterpriseApp.ready,
     setShowGitHubEnterpriseHost,
   });
-  const [bitbucketSwitchFailed, setBitbucketSwitchFailed] = useState(false);
-  const selectBitbucketIdentity = (providerUserId: string) =>
-    blocking.run("switching-bitbucket-account", async () => {
-      setBitbucketSwitchFailed(false);
-      try {
-        await bitbucketConnect.selectIdentity(providerUserId);
-        model.setup.clearRepository();
-      } catch {
-        setBitbucketSwitchFailed(true);
-      }
-    });
+  const bitbucketIdentity = useBitbucketIdentitySwitch({
+    blocking,
+    selectIdentity: bitbucketConnect.selectIdentity,
+    clearRepository: model.setup.clearRepository,
+  });
   return {
     ...navigation,
     ...commands,
+    restartGitHubEnterpriseSetup: restartGitHubEnterpriseAction({
+      ...enterprise,
+      blocking,
+      restartGitHubEnterpriseApp: githubEnterpriseApp.restart,
+    }),
     ...modelTransition,
     finishSetup: () => blocking.run("finishing-setup", modelTransition.continueAfterModelAccess),
-    selectBitbucketIdentity,
+    selectBitbucketIdentity: bitbucketIdentity.select,
     vcsHost: model.setup.vcsHost,
     githubEnterprise,
     githubEnterpriseHost,
@@ -471,7 +471,7 @@ export function useFirstRunSetupFlow(model: OnboardingPageModel) {
     bitbucketProviderUserId: bitbucketConnect.providerUserId,
     bitbucketIdentities: bitbucketConnect.identities,
     bitbucketLoadError: bitbucketConnect.loadError,
-    bitbucketSwitchFailed,
+    bitbucketSwitchFailed: bitbucketIdentity.failed,
     bitbucketLookupFailed: bitbucketConnect.lookupFailed,
     bitbucketLookupRetrying: bitbucketConnect.lookupRetrying,
     retryBitbucketLookup: bitbucketConnect.retryLookup,

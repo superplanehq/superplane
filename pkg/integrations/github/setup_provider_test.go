@@ -11,14 +11,34 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/licensing"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support/contexts"
 	"github.com/superplanehq/superplane/test/support/logger"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
+
+type manifestSetupTestHTTP struct {
+	core.HTTPContext
+	db *gorm.DB
+}
+
+func (h manifestSetupTestHTTP) DB() *gorm.DB { return h.db }
+
+func manifestSetupTestIntegration(t *testing.T) uuid.UUID {
+	t.Helper()
+	org, err := models.CreateOrganization(uuid.NewString(), "")
+	require.NoError(t, err)
+	id := uuid.New()
+	_, err = models.CreateIntegration(id, org.ID, "github", "manifest", nil)
+	require.NoError(t, err)
+	return id
+}
 
 func Test__GitHub__SetupProvider__FirstStep(t *testing.T) {
 	g := &SetupProvider{}
@@ -375,15 +395,16 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 				common.PropertyOwner:          "acme",
 				common.PropertyHost:           "acme.ghe.com",
 			}},
-			Logger:          log,
-			OrganizationID:  "11111111-1111-1111-1111-111111111111",
-			HTTP:            httpCtx,
-			Properties:      intCtx.Properties(),
-			Capabilities:    capCtx,
-			Configuration:   map[string]any{"factoryOnboarding": true},
-			IntegrationID:   uuid.New(),
-			BaseURL:         "https://app.superplane.test",
-			WebhooksBaseURL: "https://hooks.superplane.test",
+			Logger:           log,
+			OrganizationID:   "11111111-1111-1111-1111-111111111111",
+			HTTP:             manifestSetupTestHTTP{HTTPContext: httpCtx, db: database.DB(t.Context())},
+			Properties:       intCtx.Properties(),
+			Capabilities:     capCtx,
+			Configuration:    map[string]any{"factoryOnboarding": true},
+			IntegrationID:    manifestSetupTestIntegration(t),
+			BrowserAccountID: uuid.New(),
+			BaseURL:          "https://app.superplane.test",
+			WebhooksBaseURL:  "https://hooks.superplane.test",
 		})
 		require.NoError(t, err)
 		require.NotNil(t, next)
@@ -413,15 +434,16 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 					common.PropertyOwner:          "acme",
 					common.PropertyHost:           "acme.ghe.com",
 				}},
-				Logger:          log,
-				OrganizationID:  "11111111-1111-1111-1111-111111111111",
-				HTTP:            httpCtx,
-				Properties:      intCtx.Properties(),
-				Capabilities:    capCtx,
-				Configuration:   map[string]any{"factoryOnboarding": true},
-				IntegrationID:   uuid.New(),
-				BaseURL:         "https://app.superplane.test",
-				WebhooksBaseURL: "https://hooks.superplane.test",
+				Logger:           log,
+				OrganizationID:   "11111111-1111-1111-1111-111111111111",
+				HTTP:             manifestSetupTestHTTP{HTTPContext: httpCtx, db: database.DB(t.Context())},
+				Properties:       intCtx.Properties(),
+				Capabilities:     capCtx,
+				Configuration:    map[string]any{"factoryOnboarding": true},
+				IntegrationID:    manifestSetupTestIntegration(t),
+				BrowserAccountID: uuid.New(),
+				BaseURL:          "https://app.superplane.test",
+				WebhooksBaseURL:  "https://hooks.superplane.test",
 			})
 		}
 		first, err := submit()
@@ -541,18 +563,20 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 		capCtx := &contexts.CapabilityContext{
 			RequestedCapabilties: []string{"github.getRepositoryPermission"},
 		}
-		integrationID := uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+		integrationID := manifestSetupTestIntegration(t)
 
 		next, err := g.OnStepSubmit(core.SetupStepContext{
 			Step: core.StepInfo{Name: SetupStepSelectAuthMethod, Inputs: map[string]any{
 				common.PropertyAuthMethod: common.AuthMethodApp,
 			}},
-			Logger:          log,
-			Properties:      intCtx.Properties(),
-			Capabilities:    capCtx,
-			IntegrationID:   integrationID,
-			BaseURL:         "https://app.superplane.test",
-			WebhooksBaseURL: "https://hooks.superplane.test",
+			Logger:           log,
+			Properties:       intCtx.Properties(),
+			Capabilities:     capCtx,
+			IntegrationID:    integrationID,
+			BrowserAccountID: uuid.New(),
+			HTTP:             manifestSetupTestHTTP{db: database.DB(t.Context())},
+			BaseURL:          "https://app.superplane.test",
+			WebhooksBaseURL:  "https://hooks.superplane.test",
 		})
 		require.NoError(t, err)
 		require.NotNil(t, next)
@@ -563,8 +587,9 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 		assert.Equal(t, "https://github.com/settings/apps/new", next.RedirectPrompt.URL)
 		assert.Contains(t, next.RedirectPrompt.FormData["manifest"], "SuperPlane")
 		assert.Contains(t, next.RedirectPrompt.FormData["manifest"], integrationID.String())
+		assert.NotEmpty(t, next.RedirectPrompt.FormData["state"])
 		_, err = intCtx.Properties().GetString(common.PropertyAppState)
-		require.NoError(t, err)
+		require.Error(t, err)
 	})
 
 	t.Run("selectAuthMethod GitHub App uses organization app URL when owner type is org", func(t *testing.T) {
@@ -585,12 +610,14 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 			Step: core.StepInfo{Name: SetupStepSelectAuthMethod, Inputs: map[string]any{
 				common.PropertyAuthMethod: common.AuthMethodApp,
 			}},
-			Logger:          log,
-			Properties:      intCtx.Properties(),
-			Capabilities:    capCtx,
-			IntegrationID:   uuid.New(),
-			BaseURL:         "https://app.superplane.test",
-			WebhooksBaseURL: "https://hooks.superplane.test",
+			Logger:           log,
+			Properties:       intCtx.Properties(),
+			Capabilities:     capCtx,
+			IntegrationID:    manifestSetupTestIntegration(t),
+			BrowserAccountID: uuid.New(),
+			HTTP:             manifestSetupTestHTTP{db: database.DB(t.Context())},
+			BaseURL:          "https://app.superplane.test",
+			WebhooksBaseURL:  "https://hooks.superplane.test",
 		})
 		require.NoError(t, err)
 		require.NotNil(t, next.RedirectPrompt)
@@ -704,12 +731,12 @@ func Test__GitHub__SetupProvider__OnStepSubmit(t *testing.T) {
 		assert.Contains(t, capCtx.EnabledCapabilities, "github.runWorkflow")
 	})
 
-	t.Run("setup app step submit is a no-op", func(t *testing.T) {
+	t.Run("setup app redirect cannot be submitted as a completed step", func(t *testing.T) {
 		next, err := g.OnStepSubmit(core.SetupStepContext{
 			Step:   core.StepInfo{Name: SetupStepCreateApp},
 			Logger: log,
 		})
-		require.NoError(t, err)
+		require.Error(t, err)
 		require.Nil(t, next)
 	})
 }
