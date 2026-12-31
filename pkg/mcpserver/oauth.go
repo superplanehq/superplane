@@ -126,6 +126,8 @@ func parseScopes(values []string) ([]string, *OAuthError) {
 	}
 	var scopes []string
 	for scope := range strings.SplitSeq(values[0], " ") {
+		if scope == "" { continue }
+		
 		if !slices.Contains(SupportedScopes, scope) {
 			return nil, invalidScope()
 		}
@@ -133,6 +135,8 @@ func parseScopes(values []string) ([]string, *OAuthError) {
 			scopes = append(scopes, scope)
 		}
 	}
+	if len(scopes) == 0 { return nil, invalidScope() }
+	
 	return scopes, nil
 }
 
