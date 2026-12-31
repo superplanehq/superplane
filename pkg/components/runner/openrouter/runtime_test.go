@@ -588,12 +588,17 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 	})
 	t.Run("reply logs fit record limits", func(t *testing.T) {
 		result, output, err := runPrompt("LOG_REPLY")
-		require.NoError(t, err)
-		require.Len(t, resultPayload(t, result)["result"].(string), 20*8192)
-		require.GreaterOrEqual(t, strings.Count(string(output), "a"), 20*8192)
+		require.NoError(t, err, "%s", output)
+		want := strings.Repeat("a", 20*8192)
+		require.Equal(t, want, resultPayload(t, result)["result"])
+		var loggedReply strings.Builder
 		for _, line := range strings.Split(string(output), "\n") {
 			require.LessOrEqual(t, len(line), 128*1024)
+			if strings.Trim(line, "a") == "" {
+				loggedReply.WriteString(line)
+			}
 		}
+		require.Equal(t, want, loggedReply.String())
 	})
 
 	t.Run("oversized telemetry preserves usage", func(t *testing.T) {

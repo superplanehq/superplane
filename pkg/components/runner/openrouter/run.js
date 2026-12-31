@@ -1185,18 +1185,25 @@ function ensureXdgDirs(taskDir) {
   }
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
+  let exitCode;
   if (args.length < 1) {
     writeStderr("usage: node run.js <prompt-file> [model] [thinking]\n");
-    process.exit(2);
-  }
-  runPrompt(args[0], args[1] || "", { thinking: args[2] || "" })
-    .then((code) => process.exit(code))
-    .catch((err) => {
+    exitCode = 2;
+  } else {
+    try {
+      exitCode = await runPrompt(args[0], args[1] || "", { thinking: args[2] || "" });
+    } catch (err) {
       writeStderr(`${err && err.message ? err.message : err}\n`);
-      process.exit(1);
-    });
+      exitCode = 1;
+    }
+  }
+  // Let both streams finish queued log writes before forcing exit.
+  await Promise.all([process.stdout, process.stderr].map((stream) =>
+    new Promise((resolve) => stream.write("", resolve)),
+  ));
+  process.exit(exitCode);
 }
 
 async function runPrompt(promptFile, model, helpers = {}) {
@@ -2317,13 +2324,13 @@ function promptSeriesName(promptFile) {
 function writeStdout(chunk) {
   const activity = loadActivityStreamModule();
   const safe = activity.sanitizeLogText ? activity.sanitizeLogText(chunk) : String(chunk);
-  fs.writeSync(1, safe);
+  process.stdout.write(safe);
 }
 
 function writeStderr(chunk) {
   const activity = loadActivityStreamModule();
   const safe = activity.sanitizeLogText ? activity.sanitizeLogText(chunk) : String(chunk);
-  fs.writeSync(2, safe);
+  process.stderr.write(safe);
 }
 
 function writeLiveLogRecord(rec) {
