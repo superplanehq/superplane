@@ -1437,8 +1437,6 @@ async function runPrompt(promptFile, model, helpers = {}) {
   }
 
   formatter.flush(failed);
-  activity.end(failed ? "failed" : "passed");
-  await activity.flush();
   const sessionSteps = newSessionStepUsages(
     readSessionStepUsages(sp),
     sessionStepsBefore,
@@ -1469,6 +1467,14 @@ async function runPrompt(promptFile, model, helpers = {}) {
   telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
   const activityModule = loadActivityStreamModule();
   const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
+  if (Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_REPLY_BYTES) {
+    failed = true;
+    exitCode = 1;
+    safePayload.result = "";
+    printLiveLogLine("OpenCode result payload exceeds 512 KiB");
+  }
+  activity.end(failed ? "failed" : "passed");
+  await activity.flush();
   fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
@@ -1649,6 +1655,7 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
   clearInterval(heartbeat);
   await Promise.all([stdoutDone, stderrDone]);
 
+  formatter.flushContent();
   const snapshot = formatter.snapshot();
   return {
     exitCode,
@@ -2313,6 +2320,32 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
   let contentSequence = 0;
   let lastTextID = "";
   let replyBytes = 0;
+  let pendingContent = null;
+
+  function flushContent() {
+    if (!pendingContent) return;
+    const { kind, part, text, oversized } = pendingContent;
+    pendingContent = null;
+    const module = loadActivityStreamModule();
+    const safeText = oversized
+      ? "[OpenCode content exceeds the log limit]"
+      : module.sanitizeLogText ? module.sanitizeLogText(text) : text;
+    emitContent(kind, part, safeText);
+    if (!activity.enabled) println(safeText.trimEnd());
+  }
+
+  function queueContent(kind, part, text) {
+    const id = part.id || part.partID;
+    if (pendingContent && (pendingContent.kind !== kind || pendingContent.id !== id)) flushContent();
+    if (!pendingContent) pendingContent = { kind, id, part, text: "", bytes: 0, oversized: false };
+    pendingContent.bytes += Buffer.byteLength(text);
+    if (pendingContent.bytes > MAX_REPLY_BYTES) {
+      pendingContent.text = "";
+      pendingContent.oversized = true;
+      return;
+    }
+    pendingContent.text += text;
+  }
   const toolOutputText = new Map();
   let sessionID = "";
   let resultFailed = false;
@@ -2362,7 +2395,9 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
   }
 
   return {
+    flushContent,
     beginSpawn() {
+      flushContent();
       resultFailed = false;
       errorText = "";
       announcedStart = false;
@@ -2395,6 +2430,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
       this.handleEvent(event);
     },
     handleEvent(event) {
+      if (version === 2 && !["text", "reasoning"].includes(event.type)) flushContent();
       rememberSession(event);
       lastEvent = event;
       const type = String(event.type || "");
@@ -2422,14 +2458,22 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
           lastTextID = id;
           if (version === 2) replyBytes += Buffer.byteLength(text);
           lastText = replyBytes > MAX_REPLY_BYTES ? "" : lastText + text;
-          if (!roundOpen) beginRound(undefined, { message: lastText });
-          emitContent("assistant", part, text);
-          if (!activity.enabled) println(text.trimEnd());
+          if (!roundOpen) beginRound(undefined, version === 2 ? {} : { message: lastText });
+          if (version === 2) {
+            queueContent("assistant", part, text);
+          } else {
+            emitContent("assistant", part, text);
+            if (!activity.enabled) println(text.trimEnd());
+          }
           break;
         }
         case "reasoning": {
           const thinking = typeof part.text === "string" ? part.text : "";
           if (thinking && (version === 2 || thinking.trim())) {
+            if (version === 2) {
+              queueContent("reasoning", part, thinking);
+              break;
+            }
             emitContent("reasoning", part, thinking);
             if (!activity.enabled) {
               println("Thinking");
@@ -2453,7 +2497,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
             cost = Number(cost || 0) + Number(part.cost);
           }
           if (!roundOpen) {
-            beginRound(stepUsage, { message: lastText });
+            beginRound(stepUsage, version === 2 ? {} : { message: lastText });
           } else {
             tracker.mergeCurrentUsage(stepUsage);
           }
@@ -2479,6 +2523,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
       }
     },
     flush(failed) {
+      flushContent();
       tools.flush(Boolean(failed));
     },
     snapshot() {

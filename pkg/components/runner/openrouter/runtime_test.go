@@ -444,11 +444,26 @@ case "$1" in
       console.log(JSON.stringify([{type: "document", path, info}]));
     ' ;;
   run)
-    if [ -n "$LARGE_REPLY" ]; then
+    if [ -n "$LARGE_REPLY$ESCAPED_REPLY" ]; then
       node -e '
-        const part = {id: "p1", text: "a".repeat(128 * 1024)};
-        for (let i=0; i<5; i++) console.log(JSON.stringify({type: "text", part}));
+        const text = process.env.ESCAPED_REPLY
+          ? String.fromCharCode(34).repeat(3840)
+          : "a".repeat(8192);
+        for (let i = 0; i < 80; i++) {
+          console.log(JSON.stringify({type: "text", part: {id: "p1", text}}));
+        }
       '
+    fi
+    if [ -n "$SPLIT_REPLY" ]; then
+      node -e '
+        const credential = process.env.FIXTURE_TOKEN;
+        for (const type of ["text", "reasoning"]) {
+          for (const text of [credential.slice(0, 9), credential.slice(9)]) {
+            console.log(JSON.stringify({type, part: {id: type, text}}));
+          }
+        }
+      '
+      exit 0
     fi
     for chunk in 'hello ' 'hello ' 'world'; do
       printf '{"type":"text","part":{"type":"text","id":"p1","text":"%s"}}\n' "$chunk"
@@ -476,7 +491,7 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		{"action":"superplane_global_*","resource":"*","effect":"allow"}
 	]}`, string(out))
 
-	runPrompt := func(flag string) (string, []byte, error) {
+	runPrompt := func(flag string, env ...string) (string, []byte, error) {
 		result := filepath.Join(dir, flag+"result.json")
 		cmd := exec.Command("node", "run.js", filepath.Join(dir, "prompt.txt"), "fixture")
 		cmd.Env = append(os.Environ(), "SUPERPLANE_TASK_DIR="+dir, "SUPERPLANE_RESULT_FILE="+result,
@@ -484,6 +499,7 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		if flag != "" {
 			cmd.Env = append(cmd.Env, flag+"=1")
 		}
+		cmd.Env = append(cmd.Env, env...)
 		output, err := cmd.CombinedOutput()
 		return result, output, err
 	}
@@ -504,6 +520,32 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.Contains(t, string(output), "reply exceeds")
 		require.Empty(t, resultPayload(t, result)["result"])
 	})
+	t.Run("serialized reply exceeds result limit", func(t *testing.T) {
+		result, output, err := runPrompt("ESCAPED_REPLY")
+		require.Error(t, err)
+		require.Contains(t, string(output), "payload exceeds")
+		data, err := os.ReadFile(result)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(data), 512*1024)
+		require.Empty(t, resultPayload(t, result)["result"])
+	})
+	for _, mode := range []string{"stdout", "activity"} {
+		t.Run("redacts split text in "+mode, func(t *testing.T) {
+			var env []string
+			if mode == "activity" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "agent_message.js"), []byte("exports.recordAgentMessage = async () => {};"), 0600))
+				env = []string{"SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture"}
+			}
+			const token = "fixture42PrivateValue"
+			env = append(env, "FIXTURE_TOKEN="+token)
+			result, output, err := runPrompt("SPLIT_REPLY", env...)
+			require.NoError(t, err, "%s", output)
+			require.Equal(t, "[REDACTED]", resultPayload(t, result)["result"])
+			require.NotContains(t, string(output), token[:9])
+			require.NotContains(t, string(output), token[9:])
+			require.Contains(t, string(output), "[REDACTED]")
+		})
+	}
 }
 
 func TestOpenCodeV2CatalogUsesTaskProxy(t *testing.T) {
