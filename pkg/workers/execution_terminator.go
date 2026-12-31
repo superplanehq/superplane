@@ -9,6 +9,7 @@ import (
 	"github.com/renderedtext/go-tackle"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -219,6 +220,10 @@ func (w *ExecutionTerminator) cancelComponent(
 	execution *models.CanvasNodeExecution,
 	runCancellations *RunCancellationNotifier,
 ) error {
+	if err := configuration.RejectKeepMarkers(execution.NodeID, execution.Configuration.Data()); err != nil {
+		logger.Error(err)
+		return nil
+	}
 	node, err := models.FindUnscopedCanvasNode(tx, execution.WorkflowID, execution.NodeID)
 	if err != nil {
 		return err

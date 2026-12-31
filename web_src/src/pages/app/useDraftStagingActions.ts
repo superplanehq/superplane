@@ -43,6 +43,7 @@ type UseDraftStagingActionsOptions = {
   setStagingResetNonce: Dispatch<SetStateAction<number>>;
   consoleMutationGenerationRef: MutableRefObject<number>;
   setIsPreparingVersionAction: Dispatch<SetStateAction<boolean>>;
+  flushNodeSettings?: () => Promise<void>;
   flushRepositoryFileStaging?: () => Promise<void>;
   cancelPendingCanvasSaves?: () => void;
   onCanvasDraftRestoredToCommitted?: (version: CanvasesCanvasVersion) => void;
@@ -63,6 +64,7 @@ function useCommitStagingAction(options: UseDraftStagingActionsOptions) {
     setStagingResetNonce,
     consoleMutationGenerationRef,
     setIsPreparingVersionAction,
+    flushNodeSettings,
     flushRepositoryFileStaging,
     onCommittedVersionId,
     registerIgnoredCanvasUpdatedEcho,
@@ -102,6 +104,7 @@ function useCommitStagingAction(options: UseDraftStagingActionsOptions) {
             setDraftCanvasSpec,
             setStagingResetNonce,
             ensureVersionActionDraftReady,
+            flushNodeSettings,
             flushRepositoryFileStaging,
             registerIgnoredCanvasUpdatedEcho,
             onCommittedVersionId,
@@ -123,6 +126,7 @@ function useCommitStagingAction(options: UseDraftStagingActionsOptions) {
       consoleMutationGenerationRef,
       draftCanvasSpecsRef,
       ensureVersionActionDraftReady,
+      flushNodeSettings,
       flushRepositoryFileStaging,
       onCommittedVersionId,
       organizationId,

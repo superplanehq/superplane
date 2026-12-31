@@ -35,6 +35,7 @@ export type FactoryConfigureSaveDeps = {
   getCurrentWorkflowSnapshot: () => CanvasesCanvas | null | undefined;
   setSavePending: (pending: boolean) => void;
   updateCanvasVersionMutation: UpdateCanvasVersionMutation;
+  flushNodeSettings?: () => Promise<void>;
   draftCanvasSpecsRef: MutableRefObject<Map<string, CanvasesCanvas["spec"] | null>>;
   setDraftCanvasSpec: Dispatch<SetStateAction<CanvasesCanvas["spec"] | null>>;
   setLastSavedWorkflowSnapshot: (workflow: CanvasesCanvas | null) => void;
@@ -132,16 +133,15 @@ export async function runFactoryConfigureSave(deps: FactoryConfigureSaveDeps): P
     deps.setEditSessionActive(true);
   }
 
-  const snapshot = deps.getCurrentWorkflowSnapshot();
-  if (!snapshot?.spec) {
-    showErrorToast("Nothing to save");
-    return;
-  }
-  const workflow = withCanvasMetadataName(snapshot, deps.canvasName);
-
   deps.setSavePending(true);
   try {
-    await stageAndCommitFactoryConfigure(deps, savingVersionId, workflow);
+    await deps.flushNodeSettings?.();
+    const snapshot = deps.getCurrentWorkflowSnapshot();
+    if (!snapshot?.spec) {
+      showErrorToast("Nothing to save");
+      return;
+    }
+    await stageAndCommitFactoryConfigure(deps, savingVersionId, withCanvasMetadataName(snapshot, deps.canvasName));
   } catch (error) {
     showErrorToast(getApiErrorMessage(error, "Failed to stage canvas changes"));
   } finally {

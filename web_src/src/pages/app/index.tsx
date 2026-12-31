@@ -1,4 +1,5 @@
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
+import { useDuplicateCanvasNode } from "./useDuplicateCanvasNode";
 import { useNodeExecutionStore } from "@/stores/nodeExecutionStore";
 import { useQueryClient } from "@tanstack/react-query";
 import debounce from "lodash.debounce";
@@ -84,6 +85,7 @@ import {
 import type { EventState, EventStateMap } from "@/ui/componentBase";
 import type { TabData } from "@/ui/componentSidebar/SidebarEventItem/SidebarEventItem";
 import type { SidebarEvent } from "@/ui/componentSidebar/types";
+import { SettingsSaveContext, type NodeSettingsSave } from "@/ui/componentSidebar/SettingsSaveContext";
 import { IntegrationCreateDialog } from "@/ui/IntegrationCreateDialog";
 import { ACTIVE_RUN_API_STATES } from "@/ui/Runs/runPresentation";
 import type { CanvasEchoRelease, CanvasSaveResult, QueuedCanvasSaveRequest } from "./canvasSaveTypes";
@@ -100,6 +102,7 @@ import { useRunInspectionNavigation } from "./useRunInspectionNavigation";
 import { canEditCanvasMemory, shouldLoadCanvasMemoryEntries } from "./lib/canvas-memory-access";
 import { CanvasPageModals } from "./CanvasPageModals";
 import { resolveEditableWorkflowSnapshot } from "./lib/editable-workflow-snapshot";
+import { reconcileSavedCanvasWorkflow } from "./lib/saved-canvas-workflow";
 import {
   resolveCanvasForView,
   syncLoadedVersionToCanvasDetail,
@@ -218,18 +221,6 @@ function getCanvasVersionEditPermissionState({
 
 function whenAllowed<T>(allowed: boolean, value: T): T | undefined {
   return allowed ? value : undefined;
-}
-
-function duplicateNodeBaseName(node: ComponentsNode): string {
-  const trimmedName = node.name?.trim();
-  if (trimmedName) return trimmedName;
-  if ((node.type === "TYPE_TRIGGER" || node.type === "TYPE_ACTION") && node.component) return node.component;
-  return "node";
-}
-
-function offsetDuplicateNodePosition(position: ComponentsNode["position"]) {
-  const offset = 50;
-  return { x: (position?.x || 0) + offset, y: (position?.y || 0) + offset };
 }
 
 /** Factory apps keep nodes always expanded — omit collapse toggle. */
@@ -371,6 +362,19 @@ export function AppPage({
   const [isCanvasSaveInFlight, setIsCanvasSaveInFlight] = useState(false);
   const [isCanvasSaveQueued, setIsCanvasSaveQueued] = useState(false);
   const [_isPreparingVersionAction, setIsPreparingVersionAction] = useState(false);
+  const nodeSettingsSaveRef = useRef<NodeSettingsSave>(null);
+  const [hasPendingNodeSettings, setHasPendingNodeSettings] = useState(false);
+  const settingsSave = useMemo(
+    () => ({
+      saveRef: nodeSettingsSaveRef,
+      hasPendingSettings: hasPendingNodeSettings,
+      setHasPendingSettings: setHasPendingNodeSettings,
+    }),
+    [hasPendingNodeSettings],
+  );
+  const flushNodeSettings = useCallback(async () => {
+    await nodeSettingsSaveRef.current?.flush();
+  }, []);
   const [stagingResetNonce, setStagingResetNonce] = useState(0);
   const flushRepositoryFileStagingRef = useRef<(() => Promise<void>) | null>(null);
   const flushRepositoryFileStaging = useCallback(async () => {
@@ -752,6 +756,7 @@ export function AppPage({
         return;
       }
 
+      canvasRef.current = updatedWorkflow;
       queryClient.setQueryData(canvasKeys.detail(organizationId, canvasId), updatedWorkflow);
 
       if (!isEditing || !activeCanvasVersionId || !updatedWorkflow.spec) {
@@ -1041,59 +1046,18 @@ export function AppPage({
   useDefaultAppTab({ canvasId, urlViewFlags, searchParams });
 
   const syncCurrentCanvasWithSavedVersion = useCallback(
-    (workflow: CanvasesCanvas, version?: CanvasesCanvasVersion) => {
-      if (!organizationId || !canvasId || !version?.spec) {
-        return;
-      }
-
-      // Mark the saved version as already applied so the version sync effect
-      // (which replaces canvas spec with loadedCanvasVersion.spec) doesn't
-      // overwrite the merged positions we set below.
-      const versionId = version.metadata?.id;
-      lastAppliedVersionSnapshotRef.current =
-        versionId && versionId === activeCanvasVersionIdRef.current
-          ? `${versionId}:${version.metadata?.updatedAt || ""}`
-          : lastAppliedVersionSnapshotRef.current;
-
-      queryClient.setQueryData<CanvasesCanvas | undefined>(canvasKeys.detail(organizationId, canvasId), (current) => {
-        if (!current || getWorkflowSaveSignature(current) !== getWorkflowSaveSignature(workflow)) {
-          return current;
-        }
-
-        const currentPositionsByNodeId = new Map(
-          (current.spec?.nodes ?? [])
-            .filter((node) => node.id && node.position)
-            .map((node) => [node.id, node.position]),
-        );
-
-        const mergedNodes = (version.spec?.nodes ?? []).map((serverNode) => {
-          const localPosition = currentPositionsByNodeId.get(serverNode.id);
-          if (localPosition) {
-            return { ...serverNode, position: localPosition };
-          }
-          return serverNode;
-        });
-
-        return {
-          ...current,
-          metadata: {
-            ...current.metadata,
-            name: workflow.metadata?.name ?? current.metadata?.name,
-            description: workflow.metadata?.description ?? current.metadata?.description,
-          },
-          spec: { ...current.spec, ...version.spec, nodes: mergedNodes },
-        };
-      });
-    },
-    [organizationId, canvasId, queryClient],
-  );
-
-  const saveMatchesCurrentCanvas = useCallback(
-    (workflow: CanvasesCanvas) => {
-      const currentWorkflow = getCurrentWorkflowSnapshot();
-      return getWorkflowSaveSignature(currentWorkflow) === getWorkflowSaveSignature(workflow);
-    },
-    [getCurrentWorkflowSnapshot],
+    (workflow: CanvasesCanvas, version?: CanvasesCanvasVersion) =>
+      reconcileSavedCanvasWorkflow({
+        submitted: workflow,
+        version,
+        current: getCurrentWorkflowSnapshot(),
+        recordSaved: setLastSavedWorkflowSnapshot,
+        applySaved: (saved) => {
+          if (version) setActiveCanvasVersion(version);
+          applyLocalWorkflowUpdate(saved);
+        },
+      }),
+    [applyLocalWorkflowUpdate, getCurrentWorkflowSnapshot, setLastSavedWorkflowSnapshot],
   );
 
   const processQueuedCanvasSave = useCallback(
@@ -1128,7 +1092,10 @@ export function AppPage({
           canvasYaml: materializeCanvasSpec(request.workflow),
         });
 
-        if (canvasSaveSessionRef.current !== saveSession) {
+        if (
+          canvasSaveSessionRef.current !== saveSession ||
+          activeCanvasVersionIdRef.current !== request.savingVersionId
+        ) {
           request.resolve({
             status: "stale",
             workflow: request.workflow,
@@ -1139,14 +1106,14 @@ export function AppPage({
           return;
         }
 
-        syncCurrentCanvasWithSavedVersion(request.workflow, response?.data?.version);
+        const matchesCurrentCanvas = syncCurrentCanvasWithSavedVersion(request.workflow, response?.data?.version);
 
         request.resolve({
           status: "saved",
           workflow: request.workflow,
           savingVersionId: request.savingVersionId,
           response,
-          matchesCurrentCanvas: saveMatchesCurrentCanvas(request.workflow),
+          matchesCurrentCanvas,
           hasQueuedFollowUp: !!queuedCanvasSaveRef.current,
         });
       } catch (error) {
@@ -1154,12 +1121,7 @@ export function AppPage({
         request.reject(error);
       }
     },
-    [
-      registerIgnoredCanvasUpdatedEcho,
-      saveMatchesCurrentCanvas,
-      syncCurrentCanvasWithSavedVersion,
-      updateCanvasVersionMutation,
-    ],
+    [registerIgnoredCanvasUpdatedEcho, syncCurrentCanvasWithSavedVersion, updateCanvasVersionMutation],
   );
 
   const drainCanvasSaveQueue = useCallback(async () => {
@@ -1263,9 +1225,7 @@ export function AppPage({
             activeCanvasVersionId,
             canvasContentVersionIdRef,
             enqueueCanvasSave,
-            setActiveCanvasVersion,
             applyLocalWorkflowUpdate,
-            setLastSavedWorkflowSnapshot,
           }),
         isReadOnly ? 2000 : 100,
       ),
@@ -1278,7 +1238,6 @@ export function AppPage({
       isEditing,
       enqueueCanvasSave,
       applyLocalWorkflowUpdate,
-      setLastSavedWorkflowSnapshot,
     ],
   );
 
@@ -1875,17 +1834,9 @@ export function AppPage({
           return result;
         }
 
-        if (result.response?.data?.version && savingVersionID && activeCanvasVersionIdRef.current === savingVersionID) {
-          setActiveCanvasVersion(result.response.data.version);
-        }
-        if (activeCanvasVersionIdRef.current !== (savingVersionID || "")) {
-          return result;
-        }
-
         if (options?.showToast !== false) {
           showSuccessToast("Canvas changes saved");
         }
-        setLastSavedWorkflowSnapshot(targetWorkflow);
 
         return result;
       } catch (error: unknown) {
@@ -1900,14 +1851,7 @@ export function AppPage({
         }
       }
     },
-    [
-      organizationId,
-      canvasId,
-      activeCanvasVersionId,
-      canStageCanvasVersion,
-      enqueueCanvasSave,
-      setLastSavedWorkflowSnapshot,
-    ],
+    [organizationId, canvasId, activeCanvasVersionId, canStageCanvasVersion, enqueueCanvasSave],
   );
 
   const commitTopologyMutation = useTopologyMutationCommit({
@@ -2144,12 +2088,11 @@ export function AppPage({
       integrationRef?: ComponentsIntegrationRef,
       concurrency?: ComponentsConcurrencySpec,
     ) => {
-      if (!canvas || !organizationId || !canvasId) return;
-
-      // Save snapshot before making changes
-
+      const current =
+        canvasContentVersionIdRef.current === activeCanvasVersionId ? getCurrentWorkflowSnapshot() : canvas;
+      if (!current || !organizationId || !canvasId) return;
       // Update the node's configuration, name, and app installation ref in local cache only
-      const updatedNodes = canvasNodes.map((node) => {
+      const updatedNodes = (current.spec?.nodes ?? []).map((node) => {
         if (node.id === nodeId) {
           // Handle widget nodes like any other node - store in configuration
           if (node.type === "TYPE_WIDGET") {
@@ -2172,15 +2115,15 @@ export function AppPage({
       });
 
       const updatedWorkflow = {
-        ...canvas,
+        ...current,
         spec: {
-          ...canvas.spec,
+          ...current.spec,
           nodes: updatedNodes,
         },
       };
 
       // Update local cache
-      applyLocalWorkflowUpdate(updatedWorkflow);
+      if (activeCanvasVersionIdRef.current === activeCanvasVersionId) applyLocalWorkflowUpdate(updatedWorkflow);
 
       if (!isReadOnly) {
         // Bind the save to the version this closure's `canvas` represents.
@@ -2196,7 +2139,7 @@ export function AppPage({
     },
     [
       canvas,
-      canvasNodes,
+      getCurrentWorkflowSnapshot,
       organizationId,
       canvasId,
       activeCanvasVersionId,
@@ -2249,6 +2192,7 @@ export function AppPage({
               nodes: updatedNodes,
             },
           };
+          applyLocalWorkflowUpdate(updatedWorkflow);
           const saveResult = await handleSaveWorkflow(updatedWorkflow, { showToast: false });
           if (saveResult?.status !== "saved") {
             return;
@@ -2262,7 +2206,7 @@ export function AppPage({
         },
         isReadOnly ? 2000 : 100,
       ),
-    [organizationId, canvasId, getCurrentWorkflowSnapshot, handleSaveWorkflow, isReadOnly],
+    [organizationId, canvasId, getCurrentWorkflowSnapshot, handleSaveWorkflow, isReadOnly, applyLocalWorkflowUpdate],
   );
 
   const handleAnnotationBlur = useCallback(() => {
@@ -2678,7 +2622,11 @@ export function AppPage({
       if (!canvas || !organizationId || !canvasId) return;
 
       await commitTopologyMutation((workflow) => {
-        const { newNodes, nodeIdMap } = buildDuplicatedNodes(workflow.spec?.nodes || [], nodeIds);
+        const { newNodes, nodeIdMap } = buildDuplicatedNodes(
+          workflow.spec?.nodes || [],
+          nodeIds,
+          (nodeId) => getNodeEditData(nodeId)?.configurationFields,
+        );
         if (newNodes.length === 0) return { workflow, changed: false };
 
         const duplicatedNodeIds = new Set(nodeIds);
@@ -2686,7 +2634,7 @@ export function AppPage({
         return appendWorkflowFragment(workflow, newNodes, newEdges);
       });
     },
-    [canvas, organizationId, canvasId, commitTopologyMutation],
+    [canvas, organizationId, canvasId, commitTopologyMutation, getNodeEditData],
   );
 
   const handleEdgeDelete = useCallback(
@@ -2812,36 +2760,10 @@ export function AppPage({
     [canvasId],
   );
 
-  const handleNodeDuplicate = useCallback(
-    async (nodeId: string) => {
-      if (!canvas || !organizationId || !canvasId) return;
-
-      await commitTopologyMutation((workflow) => {
-        const nodeToDuplicate = workflow.spec?.nodes?.find((node) => node.id === nodeId);
-        if (!nodeToDuplicate) return { workflow, changed: false };
-
-        const existingNodeNames = (workflow.spec?.nodes || []).map((node) => node.name || "").filter(Boolean);
-        const baseName = duplicateNodeBaseName(nodeToDuplicate);
-        const uniqueNodeName = generateUniqueNodeName(baseName, existingNodeNames);
-        const newNodeId = generateNodeId(baseName, uniqueNodeName);
-        const duplicateNode: ComponentsNode = {
-          ...nodeToDuplicate,
-          id: newNodeId,
-          name: uniqueNodeName,
-          position: offsetDuplicateNodePosition(nodeToDuplicate.position),
-          isCollapsed: false,
-        };
-
-        return {
-          workflow: appendWorkflowFragment(workflow, [duplicateNode]),
-          options: { addedNodeId: newNodeId },
-        };
-      });
-    },
-    [canvas, organizationId, canvasId, commitTopologyMutation],
-  );
+  const handleNodeDuplicate = useDuplicateCanvasNode(commitTopologyMutation, getNodeEditData);
 
   const cancelPendingCanvasSaves = useCallback(() => {
+    nodeSettingsSaveRef.current?.discard();
     canvasSaveSessionRef.current += 1;
     clearQueuedCanvasSave();
   }, [clearQueuedCanvasSave]);
@@ -2894,6 +2816,7 @@ export function AppPage({
       setStagingResetNonce,
       consoleMutationGenerationRef,
       setIsPreparingVersionAction,
+      flushNodeSettings,
       flushRepositoryFileStaging,
       cancelPendingCanvasSaves,
       onCanvasDraftRestoredToCommitted: handleCanvasDraftRestoredToCommitted,
@@ -3286,6 +3209,11 @@ export function AppPage({
     activeCanvasVersionId,
     getCurrentWorkflowSnapshot,
     updateCanvasVersionMutation,
+    flushNodeSettings: async () => {
+      await flushNodeSettings();
+      await waitForLocalCanvasChangesToSettle();
+    },
+    discardNodeSettings: () => nodeSettingsSaveRef.current?.discard(),
     handleCommitStaging,
     handleResetStaging,
     handleExitEditSession,
@@ -3382,11 +3310,12 @@ export function AppPage({
           renderer,
           node,
           configuration,
+          liveCanvas,
           context: Object.keys(context).length > 0 ? context : undefined,
         });
       };
     },
-    [canvasNodesById],
+    [canvasNodesById, liveCanvas],
   );
 
   const appFiles = useMemo(
@@ -3606,7 +3535,7 @@ export function AppPage({
   });
 
   return (
-    <>
+    <SettingsSaveContext.Provider value={settingsSave}>
       <div className="relative h-full w-full">
         <WorkflowPageModeOverlays
           key={`overlays:${stableCanvasViewKey}:reset-${stagingResetNonce}`}
@@ -3835,6 +3764,6 @@ export function AppPage({
         organizationId={organizationId ?? ""}
         onClose={canvasIntegrationRequest.closeIntegration}
       />
-    </>
+    </SettingsSaveContext.Provider>
   );
 }
