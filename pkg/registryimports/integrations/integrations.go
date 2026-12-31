@@ -24,6 +24,7 @@ import (
 	_ "github.com/superplanehq/superplane/pkg/integrations/gcp"
 	_ "github.com/superplanehq/superplane/pkg/integrations/github"
 	_ "github.com/superplanehq/superplane/pkg/integrations/gitlab"
+	_ "github.com/superplanehq/superplane/pkg/integrations/googlechat"
 	_ "github.com/superplanehq/superplane/pkg/integrations/grafana"
 	_ "github.com/superplanehq/superplane/pkg/integrations/harness"
 	_ "github.com/superplanehq/superplane/pkg/integrations/hetzner"
