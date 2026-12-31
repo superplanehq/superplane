@@ -17,6 +17,7 @@ export interface IntegrationInstructionsProps {
   browserAction?: OrganizationsBrowserAction;
   providerName?: string;
   onFollowAction?: () => void;
+  actionDisabled?: boolean;
   actionLaunched?: boolean;
   /** Optional class name for the wrapper */
   className?: string;
@@ -28,6 +29,7 @@ function SetupActionButton({
   browserAction,
   providerName,
   onFollowAction,
+  actionDisabled,
   actionLaunched,
 }: IntegrationInstructionsProps) {
   if (!browserAction?.url) return null;
@@ -38,6 +40,7 @@ function SetupActionButton({
     <Button
       type="button"
       variant={actionLaunched ? "link" : "default"}
+      disabled={actionDisabled}
       onClick={onFollowAction ?? (() => followBrowserAction(browserAction, providerName))}
     >
       {isDownload ? <Download className="size-4" /> : <ExternalLink className="size-4" />}
@@ -55,6 +58,7 @@ export function IntegrationInstructions({
   browserAction,
   providerName,
   onFollowAction,
+  actionDisabled,
   actionLaunched,
   className,
   tone = "default",
@@ -117,6 +121,7 @@ export function IntegrationInstructions({
           browserAction={browserAction}
           providerName={providerName}
           onFollowAction={onFollowAction}
+          actionDisabled={actionDisabled}
           actionLaunched={actionLaunched}
         />
       </div>

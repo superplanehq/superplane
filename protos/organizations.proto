@@ -1418,6 +1418,8 @@ message UpdateIntegrationRequest {
   string integration_id = 2;
   google.protobuf.Struct configuration = 3;
   string name = 4;
+  // Replace the pending legacy private GitHub App creation form.
+  bool restart_github_app_setup = 5;
 }
 
 message UpdateIntegrationResponse {
@@ -1527,6 +1529,7 @@ message Integration {
     repeated IntegrationWebhookFailure webhook_failures = 11;
     // Returned when describing a GitHub integration.
     repeated IntegrationWebhookSetup webhook_setups = 12;
+    bool github_app_setup_restart_needed = 13;
   }
 
   message SetupState {
@@ -1617,6 +1620,7 @@ message BrowserAction {
   map<string, string> form_fields = 3;
   string description = 4;
   bool open_in_new_tab = 5;
+  google.protobuf.Timestamp expires_at = 6;
 }
 
 // Event messages for organization lifecycle events

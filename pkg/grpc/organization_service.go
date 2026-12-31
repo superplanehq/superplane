@@ -402,6 +402,8 @@ func (s *OrganizationService) UpdateIntegration(ctx context.Context, req *pb.Upd
 		req.IntegrationId,
 		configuration,
 		req.Name,
+		req.GetRestartGithubAppSetup(),
+		s.authorizationService,
 	)
 }
 

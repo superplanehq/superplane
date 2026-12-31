@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -27,6 +29,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -120,7 +123,7 @@ func CreateIntegration(
 		if len(permissionCheckers) != 1 || permissionCheckers[0] == nil {
 			return nil, grpcerrors.Internal(nil, "Could not verify GitHub App setup permission.")
 		}
-		if err := authorizeLegacyGitHubAppCreation(ctx, permissionCheckers[0], org); err != nil {
+		if err := authorizeLegacyGitHubAppSetup(ctx, permissionCheckers[0], org); err != nil {
 			return nil, err
 		}
 	}
@@ -143,7 +146,7 @@ func CreateIntegration(
 	return syncIntegration(ctx, registry, baseURL, webhooksBaseURL, oidcProvider, orgID, newIntegration, integration, userID)
 }
 
-func authorizeLegacyGitHubAppCreation(ctx context.Context, auth authorization.PermissionChecker, orgID uuid.UUID) error {
+func authorizeLegacyGitHubAppSetup(ctx context.Context, auth authorization.PermissionChecker, orgID uuid.UUID) error {
 	const denied = "You need permission to update integrations to set up a GitHub App."
 	member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), orgID, authentication.BrowserAccountID(ctx))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -220,7 +223,7 @@ func setupIntegration(ctx context.Context, registry *registry.Registry, setupPro
 		return nil, grpcerrors.Internal(err, "failed to setup integration next setup step")
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, database.DB(ctx), registry, newIntegration, nil)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -308,7 +311,7 @@ func syncIntegration(
 		return nil, err
 	}
 
-	proto, err := serializeIntegration(registry, newIntegration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, db, registry, newIntegration, nil)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -318,7 +321,7 @@ func syncIntegration(
 	}, nil
 }
 
-func serializeIntegration(registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
+func serializeIntegration(ctx context.Context, db *gorm.DB, registry *registry.Registry, instance *models.Integration, nodeRefs []models.CanvasNodeReference) (*pb.Integration, error) {
 	integration, err := registry.GetIntegration(instance.AppName)
 	if err != nil {
 		return nil, err
@@ -361,15 +364,8 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		},
 	}
 
-	if instance.BrowserAction != nil {
-		browserAction := instance.BrowserAction.Data()
-		proto.Status.BrowserAction = &pb.BrowserAction{
-			OpenInNewTab: browserAction.OpenInNewTab,
-			Description:  browserAction.Description,
-			Url:          browserAction.URL,
-			Method:       browserAction.Method,
-			FormFields:   browserAction.FormFields,
-		}
+	if err := serializeBrowserAction(ctx, db, registry, instance, proto.Status); err != nil {
+		return nil, err
 	}
 
 	for _, nodeRef := range nodeRefs {
@@ -408,7 +404,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		})
 	}
 
-	secrets, err := models.ListIntegrationSecrets(instance.ID)
+	secrets, err := models.ListIntegrationSecretsInTransaction(db, instance.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +420,52 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	appendHostedGitHubInstallationURL(instance, proto)
 
 	return proto, nil
+}
+
+func serializeBrowserAction(ctx context.Context, db *gorm.DB, registry *registry.Registry, instance *models.Integration, status *pb.Integration_Status) error {
+	if instance.BrowserAction != nil {
+		action := instance.BrowserAction.Data()
+		status.BrowserAction = &pb.BrowserAction{
+			OpenInNewTab: action.OpenInNewTab,
+			Description:  action.Description,
+			Url:          action.URL,
+			Method:       action.Method,
+			FormFields:   action.FormFields,
+		}
+	}
+	if instance.AppName != "github" || !instance.IsLegacy() {
+		return nil
+	}
+
+	creationPending := github.LegacyManifestCreationPending(instance, contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil))
+	action := status.BrowserAction
+	if !creationPending && action.GetMethod() != http.MethodPost {
+		return nil
+	}
+
+	// Older creation forms also stored their state in metadata. Installation uses its own state.
+	delete(status.Metadata.Fields, "state")
+	status.BrowserAction = nil
+	status.GithubAppSetupRestartNeeded = creationPending
+	accountID := authentication.BrowserAccountID(ctx)
+	if !creationPending || accountID == uuid.Nil || action.GetMethod() != http.MethodPost || action.GetUrl() == "" || action.FormFields["manifest"] == "" {
+		return nil
+	}
+
+	attempt, err := models.FindGitHubAppManifestAttempt(db, instance.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if attempt.AccountID == accountID && attempt.ExpiresAt.After(time.Now()) &&
+		attempt.CreationState != "" && action.FormFields["state"] == attempt.CreationState {
+		action.ExpiresAt = timestamppb.New(attempt.ExpiresAt)
+		status.BrowserAction = action
+		status.GithubAppSetupRestartNeeded = false
+	}
+	return nil
 }
 
 func integrationParameterValueToString(value any) string {
