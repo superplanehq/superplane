@@ -2,6 +2,7 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,7 +22,62 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/eventdistributer"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
+
+func TestPublicFactoryBoardRejectsMalformedWorkspaceReferences(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+
+	_, line := openPublicLine(t, r, true)
+	for _, test := range []struct {
+		name      string
+		workspace string
+		line      string
+	}{
+		{"reported references", "aaaaaa", "aaaaa"},
+		{"too long with valid line", "aaaaaa", line.ID.String()},
+		{"too short", "a", line.ID.String()},
+		{"non-letter key", "ab1", line.ID.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := "/organizations/" + r.Organization.Slug + "/workspaces/" + test.workspace + "/lines/" + test.line
+			for _, route := range []string{"/api/v1/public" + path + "/board", "/ws/public" + path} {
+				response := execRequest(server, requestParams{method: http.MethodGet, path: route})
+				assert.Equal(t, http.StatusNotFound, response.Code, route)
+			}
+		})
+	}
+}
+
+func TestPublicFactoryBoardReturnsInternalErrorForWorkspaceLookupFailure(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, _, _ := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, line := openPublicLine(t, r, true)
+
+	const forcedError = "workspace lookup connection refused"
+	const callbackName = "test:public-board-workspace-lookup-failure"
+	db := database.Conn()
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*models.Factory); !ok {
+			return
+		}
+		tx.AddError(errors.New(forcedError))
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Query().Remove(callbackName))
+	})
+
+	for _, path := range []string{publicBoardPath(r, factory, line), publicBoardSocketPath(r, factory, line)} {
+		response := execRequest(server, requestParams{method: http.MethodGet, path: path})
+		assert.Equal(t, http.StatusInternalServerError, response.Code, path)
+		assert.NotContains(t, response.Body.String(), forcedError)
+	}
+}
 
 func TestPublicFactoryBoardHidesPrivateWorkspace(t *testing.T) {
 	r := support.Setup(t)
