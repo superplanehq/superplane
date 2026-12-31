@@ -42,11 +42,15 @@ func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 		require.NoError(t, r.AuthService.AssignRole(key.ID.String(), role, orgID, models.DomainTypeOrganization))
 		return token
 	}
-	for _, resource := range []string{"factories", "work_orders"} {
-		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
-			Name: resource + "-only", DomainType: models.DomainTypeOrganization,
-			Permissions: []*authorization.Permission{{Resource: resource, Action: "read"}},
-		}))
+	resources := []string{"factories", "work_orders", "canvases"}
+	for _, excluded := range resources {
+		role := &authorization.RoleDefinition{Name: "read-without-" + excluded, DomainType: models.DomainTypeOrganization}
+		for _, resource := range resources {
+			if resource != excluded {
+				role.Permissions = append(role.Permissions, &authorization.Permission{Resource: resource, Action: "read"})
+			}
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, role))
 	}
 	scopedToken := func(scopes ...string) string {
 		token, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
@@ -63,12 +67,15 @@ func TestFactoryWebSocketRequiresReadPermissionsAndScope(t *testing.T) {
 	}{
 		{name: "authorized browser session", allowed: true},
 		{name: "authorized API key", token: apiKeyToken(models.RoleOrgOperator, nil), allowed: true},
-		{name: "API key without work order read", token: apiKeyToken("factories-only", nil)},
-		{name: "API key without factory read", token: apiKeyToken("work_orders-only", nil)},
+		{name: "API key without work order read", token: apiKeyToken("read-without-work_orders", nil)},
+		{name: "API key without factory read", token: apiKeyToken("read-without-factories", nil)},
+		{name: "API key without canvas read", token: apiKeyToken("read-without-canvases", nil)},
 		{name: "canvas-restricted API key", token: apiKeyToken(models.RoleOrgAdmin, []string{canvas.ID.String()})},
-		{name: "scoped token with both read permissions", token: scopedToken("factories:read", "work_orders:read"), allowed: true},
-		{name: "scoped token without work order read", token: scopedToken("factories:read")},
-		{name: "scoped token without factory read", token: scopedToken("work_orders:read")},
+		{name: "scoped token with all read permissions", token: scopedToken("factories:read", "work_orders:read", "canvases:read"), allowed: true},
+		{name: "scoped token without work order read", token: scopedToken("factories:read", "canvases:read")},
+		{name: "scoped token without factory read", token: scopedToken("work_orders:read", "canvases:read")},
+		{name: "scoped token without canvas read", token: scopedToken("factories:read", "work_orders:read")},
+		{name: "scoped token limited to one canvas", token: scopedToken("factories:read", "work_orders:read", "canvases:read:"+canvas.ID.String())},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			headers := http.Header{}
