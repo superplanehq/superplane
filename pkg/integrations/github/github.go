@@ -239,6 +239,10 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 	if err == nil && attempt.ExpiresAt.After(time.Now()) && metadata.Owner == config.Organization {
 		return nil
 	}
+	return g.startLegacyManifestSetup(tx, ctx, config)
+}
+
+func (g *GitHub) startLegacyManifestSetup(tx *gorm.DB, ctx core.SyncContext, config Configuration) error {
 	state, err := startManifestAttempt(tx, ctx.Integration.ID(), ctx.BrowserAccountID)
 	if err != nil {
 		return err

@@ -10,9 +10,11 @@ import (
 	"github.com/mitchellh/mapstructure"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/github"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -35,6 +37,8 @@ func UpdateIntegration(
 	integrationID string,
 	configuration map[string]any,
 	name string,
+	restartGitHubAppSetup bool,
+	permissionCheckers ...authorization.PermissionChecker,
 ) (*pb.UpdateIntegrationResponse, error) {
 	org, err := resolveOrganizationID(ctx, orgID)
 	if err != nil {
@@ -46,11 +50,25 @@ func UpdateIntegration(
 		return nil, grpcerrors.InvalidArgument(err, "invalid integration ID")
 	}
 
+	db := database.DB(ctx)
+	if restartGitHubAppSetup {
+		if authentication.BrowserAccountID(ctx) == uuid.Nil {
+			return nil, grpcerrors.FailedPrecondition(nil, "Restart GitHub App setup in a signed-in browser.")
+		}
+		if len(permissionCheckers) != 1 || permissionCheckers[0] == nil {
+			return nil, grpcerrors.Internal(nil, "Could not verify GitHub App setup permission.")
+		}
+		// The gateway can cache a previous grant after a role change.
+		if err := authorizeLegacyGitHubAppSetup(ctx, permissionCheckers[0], org); err != nil {
+			return nil, err
+		}
+		return restartLegacyGitHubAppSetup(ctx, db, registry, org, ID, baseURL, webhooksBaseURL)
+	}
+
 	instance, err := models.FindIntegration(org, ID)
 	if err != nil {
 		return nil, grpcerrors.NotFound(err, "integration not found")
 	}
-	db := database.DB(ctx)
 	if instance.AppName == "github" {
 		err = db.Transaction(func(tx *gorm.DB) error {
 			fresh, err := models.LockActiveIntegration(tx, org, ID)
@@ -66,10 +84,46 @@ func UpdateIntegration(
 	if err != nil {
 		return nil, err
 	}
-	proto, err := serializeIntegration(registry, instance, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, db, registry, instance, nil)
 	if err != nil {
 		log.Errorf("failed to serialize integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
+	}
+	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
+}
+
+func restartLegacyGitHubAppSetup(ctx context.Context, db *gorm.DB, registry *registry.Registry, org, id uuid.UUID, baseURL, webhooksBaseURL string) (*pb.UpdateIntegrationResponse, error) {
+	var proto *pb.Integration
+	err := db.Transaction(func(tx *gorm.DB) error {
+		instance, err := models.LockActiveIntegration(tx, org, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return grpcerrors.NotFound(err, "integration not found")
+		}
+		if err != nil {
+			return err
+		}
+		provider := &github.GitHub{}
+		if err := provider.RestartLegacyManifestSetup(tx, instance, core.SyncContext{
+			BaseURL:          baseURL,
+			WebhooksBaseURL:  webhooksBaseURL,
+			BrowserAccountID: authentication.BrowserAccountID(ctx),
+			Integration:      contexts.NewIntegrationContext(tx, nil, instance, registry.Encryptor, registry, nil),
+		}); err != nil {
+			return err
+		}
+		instance.State = models.IntegrationStatePending
+		instance.StateDescription = ""
+		if err := tx.Save(instance).Error; err != nil {
+			return err
+		}
+		proto, err = serializeIntegration(ctx, tx, registry, instance, nil)
+		return err
+	})
+	if err != nil {
+		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+			return nil, err
+		}
+		return nil, grpcerrors.Internal(err, "Could not restart GitHub App setup.")
 	}
 	return &pb.UpdateIntegrationResponse{Integration: proto}, nil
 }

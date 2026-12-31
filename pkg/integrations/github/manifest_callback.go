@@ -78,6 +78,35 @@ func startManifestAttempt(tx *gorm.DB, integrationID, accountID uuid.UUID) (stri
 	return state, attempt.Replace(tx)
 }
 
+func LegacyManifestCreationPending(instance *models.Integration, integration core.IntegrationContext) bool {
+	if instance.AppName != "github" || !instance.IsLegacy() || instance.State == models.IntegrationStateReady {
+		return false
+	}
+	var config Configuration
+	var metadata common.Metadata
+	if mapstructure.Decode(instance.Configuration.Data(), &config) != nil || mapstructure.Decode(integration.GetMetadata(), &metadata) != nil {
+		return false
+	}
+	host, err := common.ParseHost(config.Host)
+	return err == nil && host.IsDotCom() && !metadata.HostedApp && metadata.InstallationID == "" &&
+		!gitHubAppAlreadyCreated(core.HTTPRequestContext{Integration: integration})
+}
+
+// RestartLegacyManifestSetup replaces the form while the caller holds the integration lock.
+func (g *GitHub) RestartLegacyManifestSetup(tx *gorm.DB, instance *models.Integration, ctx core.SyncContext) error {
+	if err := requireManifestBrowser(ctx.BrowserAccountID); err != nil {
+		return err
+	}
+	if !LegacyManifestCreationPending(instance, ctx.Integration) {
+		return grpcerrors.FailedPrecondition(nil, "This integration does not have a pending GitHub App setup.")
+	}
+	var config Configuration
+	if err := mapstructure.Decode(instance.Configuration.Data(), &config); err != nil {
+		return err
+	}
+	return g.startLegacyManifestSetup(tx, ctx, config)
+}
+
 func (g *GitHub) afterAppCreation(ctx core.HTTPRequestContext) {
 	requestCtx := ctx.Request.Context()
 	access, ok := requestCtx.Value(manifestCallbackKey{}).(manifestCallbackAccess)
