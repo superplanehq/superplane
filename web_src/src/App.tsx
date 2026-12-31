@@ -23,6 +23,7 @@ import { UserNotificationsListener } from "./hooks/useUserNotificationsWebsocket
 import { WebhookSetupListener } from "./hooks/useWebhookSetupWebsocket";
 import { resolveOrganizationUidRedirect } from "./lib/organizationPath";
 import { isReservedAppPathSegment } from "./lib/reservedAppPaths";
+import { queryRetry } from "./lib/queryRetry";
 import { useConsumeIntegrationSetupReturnOnArrival } from "./hooks/useConsumeIntegrationSetupReturnOnArrival";
 import { useOrganization } from "./hooks/useOrganizationData";
 import { useExperimentalFeature } from "./hooks/useExperimentalFeature";
@@ -129,7 +130,7 @@ import { usePageObservability } from "./hooks/usePageObservability";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: queryRetry,
       staleTime: 5 * 60 * 1000, // 5 minutes
       gcTime: 10 * 60 * 1000, // 10 minutes
     },
