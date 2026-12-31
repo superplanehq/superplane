@@ -32,7 +32,10 @@ func (c *UpdateHTTPSyntheticCheck) Documentation() string {
 
 ## Output
 
-Returns the updated Grafana synthetic check.`
+Returns the updated check in **check**, including its ID, status, and safe settings.
+The output omits authentication settings, request headers, the request body, and TLS certificates and keys.
+The target includes only the scheme and host. An invalid target appears as an empty string.
+Alerts include the name, threshold, and period. The output omits runbook URLs.`
 }
 
 func (c *UpdateHTTPSyntheticCheck) Icon() string {
@@ -112,10 +115,11 @@ func (c *UpdateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 	}
 	updated.Alerts = alerts
 
+	checkOutput := projectSyntheticCheck(updated)
 	output := map[string]any{
-		"check":    updated,
+		"check":    checkOutput,
 		"checkUrl": buildSyntheticCheckWebURL(ctx.Integration, updated.ID),
-		"alerts":   alerts,
+		"alerts":   checkOutput.Alerts,
 	}
 
 	return ctx.ExecutionState.Emit(
