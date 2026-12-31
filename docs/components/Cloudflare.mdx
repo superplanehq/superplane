@@ -358,7 +358,7 @@ The Create Monitor component creates a Cloudflare Load Balancing health monitor.
 
 ### Output
 
-Emits the created monitor and, when configured, the attached pool.
+Returns the created monitor and, when configured, the attached pool. The output omits probe headers.
 
 ### Example Output
 
@@ -1089,7 +1089,7 @@ The Get Monitor component fetches the current configuration of a Cloudflare Load
 
 ### Output
 
-Returns the full monitor configuration including type, path, port, intervals, and health thresholds.
+Returns the monitor configuration, including type, path, port, intervals, and health thresholds. The output omits probe headers.
 
 ### Example Output
 
@@ -1532,7 +1532,7 @@ The Update Monitor component modifies an existing Cloudflare Load Balancing heal
 
 ### Output
 
-Returns the updated monitor configuration after the change is applied.
+Returns the updated monitor configuration. The output omits probe headers.
 
 ### Example Output
 

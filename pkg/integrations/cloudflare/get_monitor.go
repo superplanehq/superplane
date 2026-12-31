@@ -46,7 +46,7 @@ func (c *GetMonitor) Documentation() string {
 
 ## Output
 
-Returns the full monitor configuration including type, path, port, intervals, and health thresholds.`
+Returns the monitor configuration, including type, path, port, intervals, and health thresholds. The output omits probe headers.`
 }
 
 func (c *GetMonitor) Icon() string {
@@ -124,7 +124,7 @@ func (c *GetMonitor) Execute(ctx core.ExecutionContext) error {
 		GetMonitorPayloadType,
 		[]any{map[string]any{
 			"accountId": accountID,
-			"monitor":   monitor,
+			"monitor":   formatMonitorOutput(monitor),
 			"monitorId": monitorID,
 		}},
 	)

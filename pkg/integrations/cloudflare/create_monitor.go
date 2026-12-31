@@ -99,7 +99,7 @@ func (c *CreateMonitor) Documentation() string {
 
 ## Output
 
-Emits the created monitor and, when configured, the attached pool.`
+Returns the created monitor and, when configured, the attached pool. The output omits probe headers.`
 }
 
 func (c *CreateMonitor) Icon() string {
@@ -491,7 +491,7 @@ func (c *CreateMonitor) Execute(ctx core.ExecutionContext) error {
 
 	payload := map[string]any{
 		"accountId": accountID,
-		"monitor":   monitor,
+		"monitor":   formatMonitorOutput(monitor),
 		"monitorId": monitor.ID,
 	}
 
