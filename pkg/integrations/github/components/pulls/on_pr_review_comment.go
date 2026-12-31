@@ -185,7 +185,11 @@ func (p *OnPRReviewComment) HandleWebhook(ctx core.WebhookRequestContext) (int, 
 		return http.StatusOK, nil, nil
 	}
 
-	if !prFeedbackAuthorAuthorized(ctx, config.Repository, eventType, data, bypassFilter) {
+	authorized, err := prFeedbackAuthorAuthorized(ctx, config.Repository, eventType, data, bypassFilter)
+	if err != nil {
+		return http.StatusInternalServerError, nil, err
+	}
+	if !authorized {
 		ctx.Logger.Info("Ignoring event - author access is not confirmed")
 		return http.StatusOK, nil, nil
 	}

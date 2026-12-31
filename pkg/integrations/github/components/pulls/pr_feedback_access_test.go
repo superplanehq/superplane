@@ -24,24 +24,33 @@ func TestPRFeedbackAuthorAccess(t *testing.T) {
 		t.Run(delivery.name, func(t *testing.T) {
 			for _, access := range []struct {
 				name, permission string
-				want             int
+				status, want     int
 			}{
-				{"no repository access", `{"permission":"none","role_name":"none"}`, 0},
-				{"repository collaborator", `{"permission":"write","role_name":"write"}`, 1},
+				{"no repository access", `{"permission":"none","role_name":"none"}`, http.StatusOK, 0},
+				{"repository collaborator", `{"permission":"write","role_name":"write"}`, http.StatusOK, 1},
+				{"permission lookup failure", `{"message":"Resource not accessible"}`, http.StatusForbidden, 0},
 			} {
 				t.Run(access.name, func(t *testing.T) {
 					body := []byte(delivery.body)
 					events := &contexts.EventContext{}
+					const permissionPath = "/repos/testhq/hello/collaborators/jules/permission"
+					response := mocks.GitHubResponse(access.status, access.permission)
+					response.Request = &http.Request{Method: http.MethodGet, URL: &url.URL{Path: permissionPath}}
 					httpCtx := &contexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
-						"/repos/testhq/hello/collaborators/jules/permission": {mocks.GitHubResponse(http.StatusOK, access.permission)},
-						"/repos/testhq/hello/pulls/42/reviews/987/comments":  {mocks.GitHubResponse(http.StatusOK, `[]`)},
+						permissionPath: {response},
+						"/repos/testhq/hello/pulls/42/reviews/987/comments": {mocks.GitHubResponse(http.StatusOK, `[]`)},
 					}}
 					status, _, err := delivery.trigger.HandleWebhook(reviewWebhookContext(body, signedHeaders(body, "test-secret", delivery.event), events, httpCtx, map[string]any{
 						"repository": "{{ workspace().repositories }}", "contentFilter": "@reviewer", "commentScope": "replies",
 					}))
-					require.NoError(t, err)
-					require.Equal(t, http.StatusOK, status)
 					require.Equal(t, access.want, events.Count())
+					if access.status == http.StatusOK {
+						require.NoError(t, err)
+						require.Equal(t, http.StatusOK, status)
+						return
+					}
+					require.ErrorContains(t, err, "Resource not accessible")
+					require.Equal(t, http.StatusInternalServerError, status)
 				})
 			}
 		})
@@ -51,22 +60,19 @@ func TestPRFeedbackAuthorAccess(t *testing.T) {
 func TestPRCommentRepositoryPermission(t *testing.T) {
 	for _, access := range []struct {
 		name, permission string
-		status, want     int
+		want             int
 	}{
-		{"public read", `{"permission":"read","role_name":"read"}`, http.StatusOK, 0},
-		{"triage with legacy read permission", `{"permission":"read","role_name":"triage"}`, http.StatusOK, 1},
-		{"empty permission", `{}`, http.StatusOK, 0},
-		{"unknown permission", `{"permission":"unknown"}`, http.StatusOK, 0},
-		{"permission lookup failure", `{"message":"Resource not accessible"}`, http.StatusForbidden, 0},
+		{"public read", `{"permission":"read","role_name":"read"}`, 0},
+		{"triage with legacy read permission", `{"permission":"read","role_name":"triage"}`, 1},
+		{"empty permission", `{}`, 0},
+		{"unknown permission", `{"permission":"unknown"}`, 0},
 	} {
 		t.Run(access.name, func(t *testing.T) {
 			body := []byte(`{"action":"edited","issue":{"pull_request":{}},"comment":{"body":"@reviewer please","user":{"login":"jules","type":"User"}},"sender":{"login":"maintainer","type":"User"}}`)
 			events := &contexts.EventContext{}
 			const permissionPath = "/repos/testhq/hello/collaborators/jules/permission"
-			response := mocks.GitHubResponse(access.status, access.permission)
-			response.Request = &http.Request{Method: http.MethodGet, URL: &url.URL{Path: permissionPath}}
 			httpCtx := &contexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
-				permissionPath: {response},
+				permissionPath: {mocks.GitHubResponse(http.StatusOK, access.permission)},
 			}}
 			status, _, err := (&OnPRComment{}).HandleWebhook(reviewWebhookContext(body, signedHeaders(body, "test-secret", "issue_comment"), events, httpCtx, map[string]any{
 				"repository": "testhq/hello", "contentFilter": "@reviewer",

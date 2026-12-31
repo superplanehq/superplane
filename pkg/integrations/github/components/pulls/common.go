@@ -362,30 +362,28 @@ func prCommentAuthorDecision(config prCommentTriggerConfiguration, eventType str
 var prFeedbackRepositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$`)
 
 // Trusted bots need a repository and author identity but skip the permission lookup.
-func prFeedbackAuthorAuthorized(ctx core.WebhookRequestContext, configuredRepository, eventType string, data map[string]any, trustedBot bool) bool {
+func prFeedbackAuthorAuthorized(ctx core.WebhookRequestContext, configuredRepository, eventType string, data map[string]any, trustedBot bool) (bool, error) {
 	repository := strings.TrimSpace(common.EventRepository(data, configuredRepository))
 	login := authorLogin(eventType, data)
 	if !prFeedbackRepositoryName.MatchString(repository) || login == "" {
-		return false
+		return false, nil
 	}
 	if trustedBot {
-		return true
+		return true, nil
 	}
 	if ctx.Integration == nil || ctx.HTTP == nil {
-		return false
+		return false, nil
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		ctx.Logger.Warnf("Cannot verify PR feedback author access: %v", err)
-		return false
+		return false, fmt.Errorf("create GitHub client for PR feedback permission lookup: %w", err)
 	}
 	permission, _, err := client.GetRepositoryPermissionLevel(context.Background(), repository, login)
 	if err != nil {
-		ctx.Logger.Warnf("Cannot verify PR feedback author access: %v", err)
-		return false
+		return false, fmt.Errorf("look up PR feedback author permission: %w", err)
 	}
-	return common.RepositoryPermissionAllowsTriage(permission)
+	return common.RepositoryPermissionAllowsTriage(permission), nil
 }
 
 func authorLogin(eventType string, data map[string]any) string {
