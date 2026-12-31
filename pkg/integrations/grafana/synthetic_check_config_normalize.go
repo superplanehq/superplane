@@ -2,6 +2,7 @@ package grafana
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
@@ -77,6 +78,13 @@ func liftFlatKeysIntoSection(m map[string]any, sectionKey string, keys []string)
 	section := map[string]any{}
 	for _, k := range keys {
 		if v, ok := m[k]; ok {
+			if k == "bearerToken" {
+				// Legacy flat tokens could be saved as numbers.
+				switch v.(type) {
+				case json.Number, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+					v = fmt.Sprint(v)
+				}
+			}
 			section[k] = v
 			delete(m, k)
 		}

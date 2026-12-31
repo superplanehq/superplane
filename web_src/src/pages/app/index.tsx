@@ -133,7 +133,7 @@ import { useFactoryConfigureInitialLayout } from "./useFactoryConfigureInitialLa
 import { resolveFactoryEmbedCanvasChrome, resolveFactoryEmbedSidebars } from "./factoryEmbedCanvasChrome";
 import { buildDuplicatedEdges, buildDuplicatedNodes } from "./lib/duplicate-nodes";
 import { getNodeIntegrationName, overlayIntegrationWarnings } from "./lib/node-integrations";
-import { getGrafanaCredentialFields } from "./lib/grafana-credential-fields";
+import { getGrafanaCredentialFields, preserveGrafanaFlatSettings } from "./lib/grafana-credential-fields";
 import { renderCanvasNodeCustomField } from "./lib/render-canvas-node-custom-field";
 import { buildCanvasYamlExportPayload, materializeCanvasSpec } from "./lib/workflow-spec-files";
 import { getCustomFieldRenderer, getState, getStateMap } from "./mappers";
@@ -2106,7 +2106,11 @@ export function AppPage({
 
           return {
             ...node,
-            configuration: updatedConfiguration,
+            configuration: preserveGrafanaFlatSettings(
+              node,
+              allComponentsByName.get(node.component)?.configuration ?? [],
+              updatedConfiguration,
+            ),
             name: updatedNodeName,
             integration: integrationRef,
             concurrency,
@@ -2140,6 +2144,7 @@ export function AppPage({
     },
     [
       canvas,
+      allComponentsByName,
       getCurrentWorkflowSnapshot,
       organizationId,
       canvasId,

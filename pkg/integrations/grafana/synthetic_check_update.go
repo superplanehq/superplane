@@ -3,10 +3,12 @@ package grafana
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -55,8 +57,17 @@ func prepareSyntheticCheckUpdate(
 
 	if isExpressionValue(id) {
 		if forSetup {
+			request := toStringMap(raw["request"])
+			if auth, ok := request["basicAuth"].(string); ok {
+				text := strings.TrimSpace(auth)
+				if text != "" && configuration.ExpressionPlaceholderRegex.FindString(text) == text {
+					// The workflow resolves the entire Basic Auth object before execution.
+					request = maps.Clone(request)
+					delete(request, "basicAuth")
+				}
+			}
 			var patch SyntheticCheckSpecBase
-			if err := overlaySyntheticCredentials(&patch, toStringMap(raw["request"])); err != nil {
+			if err := overlaySyntheticCredentials(&patch, request); err != nil {
 				return SyntheticCheckSpecBase{}, id, raw, nil, nil, err
 			}
 			return SyntheticCheckSpecBase{}, id, raw, nil, nil, validateSyntheticCredentials(patch.BasicAuth, patch.BearerToken)

@@ -169,4 +169,23 @@ describe("SecretKeyFieldRenderer", () => {
     await user.click(screen.getByRole("button", { name: "Clear value" }));
     expect(changes).toHaveBeenLastCalledWith(null);
   });
+
+  it("can explicitly clear an optional credential with no saved override", async () => {
+    const user = userEvent.setup();
+    const changes = vi.fn();
+    render(
+      <SensitiveSecretKeyField
+        field={{ name: "bearerToken", label: "Bearer Token", type: "secret-key", sensitive: true, togglable: true }}
+        value={undefined}
+        savedValue={undefined}
+        organizationId="org-123"
+        isRequired={false}
+        onChange={changes}
+      />,
+    );
+
+    expect(changes).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Clear value" }));
+    expect(changes).toHaveBeenCalledWith(null);
+  });
 });

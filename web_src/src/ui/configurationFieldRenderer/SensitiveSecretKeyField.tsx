@@ -60,7 +60,7 @@ export function SensitiveSecretKeyField({
       <CredentialActions
         keep={keep}
         savedValue={savedValue}
-        value={value}
+        canClear={canClearCredential(value, field.togglable, isRequired)}
         onChange={onChange}
         setSecretMode={() => setMode("secret")}
       >
@@ -81,6 +81,10 @@ export function SensitiveSecretKeyField({
   );
 }
 
+function canClearCredential(value: unknown, togglable: boolean | undefined, isRequired: boolean): boolean {
+  return value != null || (value === undefined && togglable === true && !isRequired);
+}
+
 function shouldShowExpression(
   allowExpressions: boolean | undefined,
   mode: "secret" | "expression" | undefined,
@@ -92,14 +96,14 @@ function shouldShowExpression(
 function CredentialActions({
   keep,
   savedValue,
-  value,
+  canClear,
   onChange,
   setSecretMode,
   children,
 }: {
   keep: boolean;
   savedValue: unknown;
-  value: unknown;
+  canClear: boolean;
   onChange: Props["onChange"];
   setSecretMode: () => void;
   children: ReactNode;
@@ -116,7 +120,7 @@ function CredentialActions({
           Keep saved value
         </Button>
       )}
-      {value != null && (
+      {canClear && (
         <Button type="button" variant="outline" size="sm" onClick={() => replace(null)}>
           Clear value
         </Button>

@@ -20,7 +20,10 @@ func Test__UpdateHTTPSyntheticCheck__Setup__AllowsExpression(t *testing.T) {
 	err := component.Setup(core.SetupContext{
 		Configuration: map[string]any{
 			"syntheticCheck": "{{ $['Create HTTP Synthetic Check'].data.check.id }}",
-			"bearerToken":    map[string]any{"secret": "probe", "key": "token"},
+			"request": map[string]any{
+				"basicAuth":   "{{ root().data.auth }}",
+				"bearerToken": map[string]any{"secret": "probe", "key": "token"},
+			},
 		},
 		HTTP:     httpContext,
 		Metadata: metadata,
@@ -33,6 +36,39 @@ func Test__UpdateHTTPSyntheticCheck__Setup__AllowsExpression(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, httpContext.Requests)
+}
+
+func TestUpdateHTTPSyntheticCheckBearerTokenOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		patch map[string]any
+		want  string
+	}{
+		{"legacy numeric token", map[string]any{"bearerToken": float64(123456)}, "123456"},
+		{"explicit clear", map[string]any{"request": map[string]any{"bearerToken": nil}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+				grafanaSyntheticDataSourceResponse(),
+				grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
+				grafanaSyntheticHTTPResponse(syntheticCheckWithCredentials),
+				grafanaSyntheticHTTPResponse(`{}`),
+			}}
+			tc.patch["syntheticCheck"] = "101"
+			err := (&UpdateHTTPSyntheticCheck{}).Execute(core.ExecutionContext{
+				Configuration:  tc.patch,
+				HTTP:           httpContext,
+				Integration:    &contexts.IntegrationContext{Configuration: map[string]any{"baseURL": "https://grafana.example.com", "apiToken": "grafana-token"}},
+				ExecutionState: &contexts.ExecutionStateContext{},
+			})
+			require.NoError(t, err)
+			require.Len(t, httpContext.Requests, 4)
+			var payload SyntheticCheck
+			require.NoError(t, json.NewDecoder(httpContext.Requests[2].Body).Decode(&payload))
+			require.NotNil(t, payload.Settings.HTTP)
+			assert.Equal(t, tc.want, payload.Settings.HTTP.BearerToken)
+		})
+	}
 }
 
 func Test__UpdateHTTPSyntheticCheck__Execute__RejectsUnresolvedExpression(t *testing.T) {
