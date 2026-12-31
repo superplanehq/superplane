@@ -28,7 +28,7 @@ export function SensitiveSecretKeyField({
   const [mode, setMode] = useState<"secret" | "expression">();
   const keep = isSavedNodeValue(value);
   const label = field.label || field.name;
-  const showExpression = allowExpressions && expressionMode(mode, value);
+  const showExpression = shouldShowExpression(allowExpressions, mode, value);
 
   if (readOnly) {
     return (
@@ -81,8 +81,12 @@ export function SensitiveSecretKeyField({
   );
 }
 
-function expressionMode(mode: "secret" | "expression" | undefined, value: unknown): boolean {
-  return mode ? mode === "expression" : typeof value === "string";
+function shouldShowExpression(
+  allowExpressions: boolean | undefined,
+  mode: "secret" | "expression" | undefined,
+  value: unknown,
+): boolean {
+  return Boolean(allowExpressions) && (mode ? mode === "expression" : typeof value === "string");
 }
 
 function CredentialActions({
