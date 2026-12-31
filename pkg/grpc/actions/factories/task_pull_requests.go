@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -547,13 +548,25 @@ func attachTaskPullRequest(
 	return pullRequest, created, nil
 }
 
+var githubIssueReference = regexp.MustCompile(`^[\w.-]+/[\w.-]+#\d+$`)
+
+// closingReference is what follows the closing keyword: the owner/repo#N
+// form for a GitHub issue, and the origin URL for any other tracker, such as
+// Linear, whose GitHub integration closes issues named by their URL.
+func closingReference(origin *models.WorkOrderOrigin) string {
+	if githubIssueReference.MatchString(origin.Label) {
+		return origin.Label
+	}
+	return origin.URL
+}
+
 // taskPullRequestBody adds the task link and the SuperPlane footer to the
 // description that the agent wrote. GitHub also gets the closing keyword.
 // Bitbucket does not render HTML, so its footer uses a Markdown rule.
 func taskPullRequestBody(baseURL string, factory *models.Factory, order *models.FactoryWorkOrder, body, provider string) string {
 	sections := []string{}
-	if origin := order.Origin(); origin != nil && origin.Label != "" && provider == models.ProviderGitHub {
-		sections = append(sections, "Closes "+origin.Label)
+	if origin := order.Origin(); origin != nil && provider == models.ProviderGitHub {
+		sections = append(sections, "Closes "+closingReference(origin))
 	}
 	path := order.URLPath(factory.RouteSegment())
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
