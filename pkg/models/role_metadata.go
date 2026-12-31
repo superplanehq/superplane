@@ -86,6 +86,14 @@ func FindRoleMetadata(tx *gorm.DB, roleName, domainType, domainID string) (*Role
 	return &metadata, nil
 }
 
+func ListRoleMetadataNames(db *gorm.DB, domainType, domainID string) ([]string, error) {
+	var names []string
+	err := db.Model(&RoleMetadata{}).
+		Where("domain_type = ? AND domain_id = ?", domainType, domainID).
+		Pluck("role_name", &names).Error
+	return names, err
+}
+
 func FindGroupMetadata(groupName, domainType, domainID string) (*GroupMetadata, error) {
 	var metadata GroupMetadata
 	err := database.Conn().Where("group_name = ? AND domain_type = ? AND domain_id = ?", groupName, domainType, domainID).First(&metadata).Error
