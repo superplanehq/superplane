@@ -218,6 +218,19 @@ func processSubmittedReview(ctx core.WebhookRequestContext, config prCommentTrig
 		return http.StatusOK, nil, nil
 	}
 
+	// Check current access here so a queued review uses permissions at retry time.
+	authorized, err := prFeedbackAuthorAuthorized(ctx, config.Repository, eventType, data, bypassFilter)
+	if err != nil {
+		if delay := reviewRateLimit(err); delay != nil {
+			return http.StatusServiceUnavailable, nil, delay
+		}
+		return http.StatusInternalServerError, nil, err
+	}
+	if !authorized {
+		ctx.Logger.Info("Ignoring event - author access is not confirmed")
+		return http.StatusOK, nil, nil
+	}
+
 	commentMaps, err := reviewCommentsAsMaps(comments)
 	if err != nil {
 		ctx.Logger.Errorf("Failed to encode review comments: %v", err)

@@ -44,7 +44,7 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("pull_request_review_comment created action -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"created","comment":{"body":"some review comment"},"pull_request":{"number":1}}`)
+		body := []byte(`{"action":"created","comment":{"body":"some review comment","user":{"login":"octocat","type":"User"}},"pull_request":{"number":1}}`)
 		headers := signedHeaders(body, "test-secret", eventType)
 
 		events := &contexts.EventContext{}
@@ -55,8 +55,10 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 			Configuration: map[string]any{
 				"repository": "test",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -86,7 +88,7 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("pull_request_review submitted -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"submitted","review":{"body":"LGTM"},"pull_request":{"number":1}}`)
+		body := []byte(`{"action":"submitted","review":{"body":"LGTM","user":{"login":"octocat","type":"User"}},"pull_request":{"number":1}}`)
 		headers := signedHeaders(body, "test-secret", "pull_request_review")
 
 		events := &contexts.EventContext{}
@@ -97,8 +99,10 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 			Configuration: map[string]any{
 				"repository": "test",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -130,7 +134,7 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 	}
 
 	t.Run("content filter matches review comment -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"created","comment":{"body":"/deploy please"},"pull_request":{"number":1}}`)
+		body := []byte(`{"action":"created","comment":{"body":"/deploy please","user":{"login":"octocat","type":"User"}},"pull_request":{"number":1}}`)
 		headers := signedHeaders(body, "test-secret", eventType)
 
 		events := &contexts.EventContext{}
@@ -142,8 +146,10 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 				"repository":    "test",
 				"contentFilter": "/deploy",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -152,7 +158,7 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("content filter matches review submission -> event is emitted", func(t *testing.T) {
-		body := []byte(`{"action":"submitted","review":{"body":"/deploy now"},"pull_request":{"number":1}}`)
+		body := []byte(`{"action":"submitted","review":{"body":"/deploy now","user":{"login":"octocat","type":"User"}},"pull_request":{"number":1}}`)
 		headers := signedHeaders(body, "test-secret", "pull_request_review")
 
 		events := &contexts.EventContext{}
@@ -164,8 +170,10 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 				"repository":    "test",
 				"contentFilter": "/deploy",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -218,7 +226,7 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 	})
 
 	t.Run("replies scope accepts mentioned replies", func(t *testing.T) {
-		body := []byte(`{"action":"created","comment":{"body":"@superplaneagent please","in_reply_to_id":99,"user":{"type":"User"}},"pull_request":{"number":1}}`)
+		body := []byte(`{"action":"created","comment":{"body":"@superplaneagent please","in_reply_to_id":99,"user":{"login":"octocat","type":"User"}},"pull_request":{"number":1}}`)
 		headers := signedHeaders(body, "test-secret", eventType)
 
 		events := &contexts.EventContext{}
@@ -231,8 +239,10 @@ func Test__OnPRReviewComment__HandleWebhook(t *testing.T) {
 				"commentScope":  "replies",
 				"contentFilter": "@superplaneagent",
 			},
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Events:  events,
+			Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Events:      events,
+			Integration: mocks.IntegrationContextForNewSetupFlow(),
+			HTTP:        collaboratorHTTPContext(),
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -466,8 +476,10 @@ func TestOnPRReviewCommentEdits(t *testing.T) {
 						"repository": "test", "contentFilter": tc.filter,
 						"commentScope": "replies", "includeReviewSubmissions": false,
 					},
-					Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-					Events:  events,
+					Webhook:     &contexts.NodeWebhookContext{Secret: "test-secret"},
+					Events:      events,
+					Integration: mocks.IntegrationContextForNewSetupFlow(),
+					HTTP:        collaboratorHTTPContext(),
 				})
 				require.NoError(t, err)
 				assert.Equal(t, http.StatusOK, code)
@@ -587,6 +599,8 @@ func TestOnPRReviewCommentAddressAllBots(t *testing.T) {
 				Configuration: configuration,
 				Webhook:       &contexts.NodeWebhookContext{Secret: "test-secret"},
 				Events:        events,
+				Integration:   mocks.IntegrationContextForNewSetupFlow(),
+				HTTP:          collaboratorHTTPContext(),
 			})
 			assert.Equal(t, http.StatusOK, code)
 			assert.NoError(t, err)

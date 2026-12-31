@@ -359,14 +359,37 @@ func prCommentAuthorDecision(config prCommentTriggerConfiguration, eventType str
 	return false, allowed
 }
 
-func authorLogin(eventType string, data map[string]any) string {
-	user := authorUser(eventType, data)
-	if user == nil {
-		return ""
+var prFeedbackRepositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$`)
+
+// Trusted bots need a repository and author identity but skip the permission lookup.
+func prFeedbackAuthorAuthorized(ctx core.WebhookRequestContext, configuredRepository, eventType string, data map[string]any, trustedBot bool) (bool, error) {
+	repository := strings.TrimSpace(common.EventRepository(data, configuredRepository))
+	login := authorLogin(eventType, data)
+	if !prFeedbackRepositoryName.MatchString(repository) || login == "" {
+		return false, nil
+	}
+	if trustedBot {
+		return true, nil
+	}
+	if ctx.Integration == nil || ctx.HTTP == nil {
+		return false, nil
 	}
 
+	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
+	if err != nil {
+		return false, fmt.Errorf("create GitHub client for PR feedback permission lookup: %w", err)
+	}
+	permission, _, err := client.GetRepositoryPermissionLevel(context.Background(), repository, login)
+	if err != nil {
+		return false, fmt.Errorf("look up PR feedback author permission: %w", err)
+	}
+	return common.RepositoryPermissionAllowsTriage(permission), nil
+}
+
+func authorLogin(eventType string, data map[string]any) string {
+	user := authorUser(eventType, data)
 	login, _ := user["login"].(string)
-	return login
+	return strings.TrimSpace(login)
 }
 
 func isAllowedBot(eventType string, data map[string]any, allowed []string) bool {
@@ -396,25 +419,13 @@ func normalizeBotName(name string) string {
 }
 
 func authorUser(eventType string, data map[string]any) map[string]any {
+	field := "comment"
 	if eventType == "pull_request_review" {
-		if review, ok := data["review"].(map[string]any); ok {
-			if user, ok := review["user"].(map[string]any); ok {
-				return user
-			}
-		}
+		field = "review"
 	}
-
-	if comment, ok := data["comment"].(map[string]any); ok {
-		if user, ok := comment["user"].(map[string]any); ok {
-			return user
-		}
-	}
-
-	if sender, ok := data["sender"].(map[string]any); ok {
-		return sender
-	}
-
-	return nil
+	feedback, _ := data[field].(map[string]any)
+	user, _ := feedback["user"].(map[string]any)
+	return user
 }
 
 func int64FromJSON(value any) (int64, bool) {
