@@ -196,7 +196,7 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		if !common.HostFromIntegration(ctx.Integration).IsDotCom() {
 			return fmt.Errorf("GitHub Enterprise cannot use SuperPlane's public GitHub App")
 		}
-		if _, err := models.FindVCSProviderIntegrationBinding(database.Conn(), ctx.Integration.ID()); err != nil {
+		if _, err := models.FindVCSProviderIntegrationBinding(common.SetupDB(ctx.HTTP), ctx.Integration.ID()); err != nil {
 			return fmt.Errorf("failed to resolve hosted GitHub App binding: %w", err)
 		}
 		return nil
@@ -221,7 +221,7 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		_, err := setLegacyInstallAction(ctx.Integration, metadata)
 		return err
 	}
-	if UseHostedApp(ctx.OrganizationID) && !config.PrivateApp {
+	if UseHostedApp(ctx.HTTP, ctx.OrganizationID) && !config.PrivateApp {
 		return fmt.Errorf("select a repository from the global GitHub App catalog")
 	}
 
@@ -1087,7 +1087,7 @@ func integrationCallbackReturnPath(ctx core.HTTPRequestContext) string {
 	if path := integrationSetupReturnPath(ctx.Request); path != "" {
 		return path
 	}
-	if factoriesEnabled(ctx.OrganizationID) {
+	if factoriesEnabled(ctx.HTTP, ctx.OrganizationID) {
 		return "/onboarding"
 	}
 

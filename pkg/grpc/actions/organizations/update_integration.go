@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -114,6 +115,11 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 		return grpcerrors.Internal(err, "failed to encrypt sensitive configuration")
 	}
 
+	if instance.AppName == "github" && authentication.BrowserAccountID(ctx) == uuid.Nil {
+		if err := invalidateLegacyGitHubManifest(db, instance, configuration); err != nil {
+			return grpcerrors.Internal(err, "Could not clear the previous GitHub App setup.")
+		}
+	}
 	maps.Copy(existingConfig, configuration)
 	instance.Configuration = datatypes.NewJSONType(existingConfig)
 
@@ -163,6 +169,26 @@ func updateIntegration(ctx context.Context, db *gorm.DB, registry *registry.Regi
 		return grpcerrors.Internal(err, "failed to save integration")
 	}
 
+	return nil
+}
+
+func invalidateLegacyGitHubManifest(tx *gorm.DB, instance *models.Integration, configuration map[string]any) error {
+	owner, changed := configuration["organization"]
+	previousOwner, _ := instance.Configuration.Data()["organization"].(string)
+	if !changed || owner == previousOwner || (owner == nil && previousOwner == "") {
+		return nil
+	}
+	var metadata githubcommon.Metadata
+	if err := mapstructure.Decode(instance.Metadata.Data(), &metadata); err != nil {
+		return err
+	}
+	if metadata.HostedApp || metadata.GitHubApp.ID != 0 || metadata.InstallationID != "" {
+		return nil
+	}
+	if err := instance.DeleteGitHubAppManifestAttempt(tx); err != nil {
+		return err
+	}
+	instance.BrowserAction = nil
 	return nil
 }
 

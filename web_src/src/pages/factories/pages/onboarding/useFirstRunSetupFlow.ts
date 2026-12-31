@@ -31,6 +31,7 @@ import {
 } from "./firstRunScreens";
 import {
   connectGitHubEnterpriseAction,
+  restartGitHubEnterpriseAction,
   submitGitHubEnterpriseOwnerAction,
   useGitHubEnterpriseChoice,
 } from "./useGitHubEnterpriseChoice";
@@ -448,6 +449,11 @@ export function useFirstRunSetupFlow(model: OnboardingPageModel) {
   return {
     ...navigation,
     ...commands,
+    restartGitHubEnterpriseSetup: restartGitHubEnterpriseAction({
+      ...enterprise,
+      blocking,
+      restartGitHubEnterpriseApp: githubEnterpriseApp.restart,
+    }),
     ...modelTransition,
     finishSetup: () => blocking.run("finishing-setup", modelTransition.continueAfterModelAccess),
     selectBitbucketIdentity,

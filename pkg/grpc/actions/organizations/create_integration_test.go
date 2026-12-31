@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/githubenterprise"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -401,10 +403,10 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Contains(t, response.Integration.Status.BrowserAction.Url, "/api/v1/sentry/app/install?state=")
 	})
 
-	t.Run("github keeps legacy create when privateApp is set and setup flow feature is off", func(t *testing.T) {
-		org, err := models.CreateOrganization(support.RandomName("org"), "")
-		require.NoError(t, err)
+	t.Run("legacy private GitHub App creation works with one database connection", func(t *testing.T) {
+		org := r.Organization
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+		t.Cleanup(func() { require.NoError(t, models.DisableExperimentalFeature(org.ID, features.FeatureFactories)) })
 
 		t.Setenv("SUPERPLANE_GITHUB_APP_ID", "99")
 		t.Setenv("SUPERPLANE_GITHUB_APP_SLUG", "superplane")
@@ -415,12 +417,40 @@ func Test__CreateIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		name := support.RandomName("integration")
-		response, err := CreateIntegration(authentication.WithBrowserAccount(ctx, r.Account.ID), r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig)
+		limitIntegrationTestPool(t)
+		requestCtx, cancel := context.WithTimeout(authentication.WithBrowserAccount(ctx, r.Account.ID), 5*time.Second)
+		defer cancel()
+		response, err := CreateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig, r.AuthService)
 		require.NoError(t, err)
 		require.NotNil(t, response.Integration)
 		assert.Nil(t, response.Integration.Status.SetupState)
 		require.NotNil(t, response.Integration.Status.BrowserAction)
 		assert.Equal(t, "POST", response.Integration.Status.BrowserAction.Method)
+	})
+
+	t.Run("legacy GitHub create requires permission to finish setup", func(t *testing.T) {
+		orgID := r.Organization.ID.String()
+		const role = "integration-creator"
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, &authorization.RoleDefinition{
+			Name: role, DisplayName: "Integration creator", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "integrations", Action: "create"}},
+		}))
+		account, err := models.CreateAccount("GitHub creator", support.RandomName("github-creator")+"@example.com")
+		require.NoError(t, err)
+		member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), role, orgID, models.DomainTypeOrganization))
+		allowed, err := r.AuthService.CheckOrganizationPermission(ctx, member.ID.String(), orgID, "integrations", "create")
+		require.NoError(t, err)
+		require.True(t, allowed)
+		requestCtx := authentication.WithBrowserAccount(authentication.SetUserIdInMetadata(t.Context(), member.ID.String()), account.ID)
+		name := support.RandomName("github")
+		config, err := structpb.NewStruct(map[string]any{"privateApp": true})
+		require.NoError(t, err)
+		_, err = CreateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, orgID, "github", name, config, r.AuthService)
+		require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+		_, err = models.FindIntegrationByName(database.Conn(), r.Organization.ID, name)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	})
 
 	t.Run("github uses setup provider when privateApp is set even if hosted install is on", func(t *testing.T) {

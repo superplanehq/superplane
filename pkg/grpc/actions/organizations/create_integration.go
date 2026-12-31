@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
@@ -38,6 +40,7 @@ func CreateIntegration(
 	orgID string,
 	integrationName, name string,
 	appConfig *structpb.Struct,
+	permissionCheckers ...authorization.PermissionChecker,
 ) (*pb.CreateIntegrationResponse, error) {
 	integration, err := registry.GetIntegration(integrationName)
 	if err != nil {
@@ -113,6 +116,14 @@ func CreateIntegration(
 	//
 	// Otherwise, use the old flow.
 	//
+	if integrationName == "github" && authentication.BrowserAccountID(ctx) != uuid.Nil {
+		if len(permissionCheckers) != 1 || permissionCheckers[0] == nil {
+			return nil, grpcerrors.Internal(nil, "Could not verify GitHub App setup permission.")
+		}
+		if err := authorizeLegacyGitHubAppCreation(ctx, permissionCheckers[0], org); err != nil {
+			return nil, err
+		}
+	}
 	configuration, err := encryptConfigurationIfNeeded(ctx, registry, integration, configMap, integrationID, nil)
 	if err != nil {
 		integrationLogger.WithError(err).Error("failed to encrypt sensitive configuration")
@@ -130,6 +141,25 @@ func CreateIntegration(
 
 	userID, _ := authentication.GetUserIdFromMetadata(ctx)
 	return syncIntegration(ctx, registry, baseURL, webhooksBaseURL, oidcProvider, orgID, newIntegration, integration, userID)
+}
+
+func authorizeLegacyGitHubAppCreation(ctx context.Context, auth authorization.PermissionChecker, orgID uuid.UUID) error {
+	const denied = "You need permission to update integrations to set up a GitHub App."
+	member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), orgID, authentication.BrowserAccountID(ctx))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return grpcerrors.PermissionDenied(nil, denied)
+	}
+	if err != nil {
+		return grpcerrors.Internal(err, "Could not verify GitHub App setup permission.")
+	}
+	allowed, err := auth.CheckOrganizationPermission(ctx, member.ID.String(), orgID.String(), "integrations", "update")
+	if err != nil {
+		return grpcerrors.Internal(err, "Could not verify GitHub App setup permission.")
+	}
+	if !allowed {
+		return grpcerrors.PermissionDenied(nil, denied)
+	}
+	return nil
 }
 
 // These providers verify credentials without writing setup state or secrets.
