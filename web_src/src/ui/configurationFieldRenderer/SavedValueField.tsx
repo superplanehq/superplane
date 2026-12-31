@@ -12,6 +12,7 @@ export function SavedValueField({
   readOnly,
   error,
   onChange,
+  replaceWithObject = false,
 }: {
   label?: string;
   value: unknown;
@@ -20,6 +21,7 @@ export function SavedValueField({
   readOnly: boolean;
   error?: string;
   onChange: (value: unknown) => void;
+  replaceWithObject?: boolean;
 }) {
   const inputId = useId();
   const keep = isSavedNodeValue(value);
@@ -31,16 +33,25 @@ export function SavedValueField({
         <p className="text-sm text-muted-foreground">{keep ? "Saved value" : "No saved value"}</p>
       ) : (
         <>
-          <Input
-            id={inputId}
-            type="password"
-            data-sensitive-field
-            autoComplete="new-password"
-            className="ph-no-capture"
-            value={typeof value === "string" ? value : ""}
-            placeholder={keep ? "Saved value" : placeholder}
-            onChange={(event) => onChange(event.target.value || null)}
-          />
+          {replaceWithObject ? (
+            <div className="flex items-center gap-2">
+              <p className="text-sm text-muted-foreground">Saved value</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => onChange({})}>
+                Replace saved value
+              </Button>
+            </div>
+          ) : (
+            <Input
+              id={inputId}
+              type="password"
+              data-sensitive-field
+              autoComplete="new-password"
+              className="ph-no-capture"
+              value={typeof value === "string" ? value : ""}
+              placeholder={keep ? "Saved value" : placeholder}
+              onChange={(event) => onChange(event.target.value || null)}
+            />
+          )}
           <div className="flex gap-2">
             {!keep && hasSavedValue && (
               <Button type="button" variant="outline" size="sm" onClick={() => onChange(savedValue)}>

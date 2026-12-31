@@ -21,7 +21,7 @@ type CreateVMConfiguration struct {
 	Size               string `json:"size" mapstructure:"size"`
 	PublicIPName       string `json:"publicIpName" mapstructure:"publicIpName"`
 	AdminUsername      string `json:"adminUsername" mapstructure:"adminUsername"`
-	AdminPassword      string `json:"adminPassword" mapstructure:"adminPassword"`
+	AdminPassword      any    `json:"adminPassword" mapstructure:"adminPassword"`
 	NetworkInterfaceID string `json:"networkInterfaceId" mapstructure:"networkInterfaceId"`
 	OSDiskType         string `json:"osDiskType" mapstructure:"osDiskType"`
 	CustomData         string `json:"customData" mapstructure:"customData"`
@@ -65,10 +65,16 @@ The Create Virtual Machine component creates a new Azure VM with full configurat
 - **Location**: The Azure region (e.g., "eastus", "westeurope")
 - **Size**: The VM size (e.g., "Standard_B1s", "Standard_D2s_v3")
 - **Admin Username**: Administrator username for the VM
-- **Admin Password**: Administrator password for the VM (must meet Azure complexity requirements)
+- **Admin Password**: Organization secret key for the VM administrator password. The password must meet Azure complexity requirements.
 - **Virtual Network / Subnet**: The network for the VM
 - **Network Interface ID**: Optional existing NIC (overrides VNet/Subnet)
 - **OS Image**: Select from common presets (Ubuntu, Debian, Windows Server)
+
+## Replace a saved password
+
+Create a new password that meets the Azure requirements. Store it as an organization secret, select its key in **Admin Password**, and publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs no longer need it.
 
 ## Output
 
@@ -202,10 +208,9 @@ func (c *CreateVMComponent) Configuration() []configuration.Field {
 		{
 			Name:        "adminPassword",
 			Label:       "Admin Password",
-			Type:        configuration.FieldTypeString,
+			Type:        configuration.FieldTypeSecretKey,
 			Required:    true,
-			Description: "Administrator password (12+ characters, mixed case, numbers, symbols)",
-			Placeholder: "••••••••••••",
+			Description: "Organization secret key for the VM administrator password",
 			Sensitive:   true,
 		},
 		{
@@ -281,8 +286,11 @@ func (c *CreateVMComponent) Setup(ctx core.SetupContext) error {
 	if config.AdminUsername == "" {
 		return fmt.Errorf("admin username is required")
 	}
-	if config.AdminPassword == "" {
+	if config.AdminPassword == nil || config.AdminPassword == "" {
 		return fmt.Errorf("admin password is required")
+	}
+	if err := core.ValidateCredential(config.AdminPassword); err != nil {
+		return fmt.Errorf("adminPassword: %w", err)
 	}
 	if config.VirtualNetworkName == "" {
 		return fmt.Errorf("virtual network is required")
@@ -298,6 +306,13 @@ func (c *CreateVMComponent) Execute(ctx core.ExecutionContext) error {
 	config := CreateVMConfiguration{}
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return fmt.Errorf("failed to decode configuration: %w", err)
+	}
+	password, err := core.ResolveCredential(config.AdminPassword, ctx.Secrets)
+	if err != nil {
+		return fmt.Errorf("adminPassword: %w", err)
+	}
+	if password == "" {
+		return fmt.Errorf("admin password is required")
 	}
 
 	provider, err := newProvider(ctx.Integration)
@@ -319,7 +334,7 @@ func (c *CreateVMComponent) Execute(ctx core.ExecutionContext) error {
 		Size:               config.Size,
 		PublicIPName:       config.PublicIPName,
 		AdminUsername:      config.AdminUsername,
-		AdminPassword:      config.AdminPassword,
+		AdminPassword:      password,
 		NetworkInterfaceID: config.NetworkInterfaceID,
 		VirtualNetworkName: config.VirtualNetworkName,
 		SubnetName:         config.SubnetName,

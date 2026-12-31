@@ -10,6 +10,10 @@ export function isSavedNodeValue(value: unknown): boolean {
   return isRecord(value) && typeof value[keepMarkerKey] === "string";
 }
 
+export function isLegacySavedNodeValue(value: unknown): boolean {
+  return isRecord(value) && typeof value[keepMarkerKey] === "string" && value[keepMarkerKey].startsWith("field:");
+}
+
 export function omitCopiedNodeSettings(node: SuperplaneComponentsNode, fields?: ConfigurationField[]) {
   if (isSavedNodeValue(node.configuration)) {
     return { node: { ...node, configuration: undefined }, omitted: "configuration" as const };

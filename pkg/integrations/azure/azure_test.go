@@ -3,8 +3,10 @@ package azure
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -148,6 +150,54 @@ func TestListResourceGroupLocations_NotFound(t *testing.T) {
 	resources, err := listResourceGroupLocations(newTestListCtx(), provider, "my-rg")
 	assert.NoError(t, err)
 	assert.Empty(t, resources)
+}
+
+func TestCreateVMComponent_RequiresSecretKeyBeforeProviderCalls(t *testing.T) {
+	component := &CreateVMComponent{}
+	config := map[string]any{
+		"name": "vm", "resourceGroup": "group", "size": "Standard_B1s", "adminUsername": "admin",
+		"virtualNetworkName": "network", "subnetName": "subnet",
+		"adminPassword": map[string]any{"secret": "azure", "key": "password"},
+	}
+	require.NoError(t, component.Setup(core.SetupContext{Configuration: config}))
+	err := component.Execute(core.ExecutionContext{Configuration: config, Secrets: &contexts.SecretsContext{}})
+	require.ErrorContains(t, err, "adminPassword: cannot read the selected organization secret key")
+}
+
+type azureTestTransport func(*http.Request) (*http.Response, error)
+
+func (transport azureTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestCreateVMComponentSendsResolvedAdminPassword(t *testing.T) {
+	previousTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+	var vmRequest map[string]any
+	http.DefaultTransport = azureTestTransport(func(request *http.Request) (*http.Response, error) {
+		response := `{"location":"eastus"}`
+		if request.Method == http.MethodPut {
+			assert.Contains(t, request.URL.Path, "/virtualMachines/vm")
+			assert.NoError(t, json.NewDecoder(request.Body).Decode(&vmRequest))
+			response = `{"id":"/virtualMachines/vm","name":"vm","properties":{"provisioningState":"Succeeded"}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})
+	component := &CreateVMComponent{}
+	err := component.Execute(core.ExecutionContext{
+		Configuration: map[string]any{
+			"name": "vm", "resourceGroup": "group", "size": "Standard_B1s", "adminUsername": "admin",
+			"networkInterfaceId": "/networkInterfaces/nic", "adminPassword": map[string]any{"secret": "azure", "key": "password"},
+		},
+		Integration: &contexts.IntegrationContext{
+			Configuration:  map[string]any{"tenantId": "tenant", "clientId": "client", "subscriptionId": "sub"},
+			CurrentSecrets: map[string]core.IntegrationSecret{secretAccessToken: {Name: secretAccessToken, Value: []byte("dummy-arm-token")}},
+		},
+		Secrets: &contexts.SecretsContext{Values: map[string][]byte{"azure/password": []byte("Dummy-VM-Password123!")}},
+		Logger:  logrus.NewEntry(logrus.New()), ExecutionState: &contexts.ExecutionStateContext{},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Dummy-VM-Password123!", vmRequest["properties"].(map[string]any)["osProfile"].(map[string]any)["adminPassword"])
 }
 
 func TestCreateVMComponent_LocationField(t *testing.T) {
