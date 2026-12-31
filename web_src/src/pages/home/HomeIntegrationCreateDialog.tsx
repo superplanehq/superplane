@@ -97,10 +97,8 @@ export function HomeIntegrationCreateDialog({
         onClose();
         onCapabilitySetup(integrationName, integrationId);
       }}
-      initialBrowserAction={resumePendingForDialog?.status?.browserAction}
-      initialCreatedIntegrationId={resumePendingForDialog?.metadata?.id}
+      initialIntegration={resumePendingForDialog}
       initialWebhookSetup={dialogMode === "create" ? undefined : initialWebhookSetup}
-      initialConfiguration={resumePendingForDialog?.spec?.configuration as Record<string, unknown> | undefined}
       setupReturnTo={setupReturnTo}
       existingIntegrationNames={existingIntegrationNames}
       hiddenFieldNames={hiddenFieldNames}

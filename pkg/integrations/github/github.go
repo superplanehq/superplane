@@ -221,8 +221,8 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		_, err := setLegacyInstallAction(ctx.Integration, metadata)
 		return err
 	}
-	if UseHostedApp(ctx.HTTP, ctx.OrganizationID) && !config.PrivateApp {
-		return fmt.Errorf("select a repository from the global GitHub App catalog")
+	if err := checkLegacyManifestEligibility(ctx, config); err != nil {
+		return err
 	}
 
 	if ctx.BrowserAccountID == uuid.Nil {

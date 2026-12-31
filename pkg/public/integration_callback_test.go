@@ -27,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/jwt"
@@ -236,6 +237,23 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 	require.NotEqual(t, http.StatusOK, res.Code)
 	require.Equal(t, previousForm.CreationState, attempt(legacy.ID).CreationState)
 
+	t.Run("restart respects hosted App eligibility", func(t *testing.T) {
+		t.Setenv(common.EnvGitHubAppID, "123")
+		t.Setenv(common.EnvGitHubAppSlug, "superplane")
+		t.Setenv(common.EnvGitHubAppPrivateKey, string(key))
+		t.Setenv(common.EnvGitHubAppWebhookSecret, "test-webhook-secret")
+		require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactories))
+		res := request(http.MethodPatch, legacyPath, `{"configuration":{"privateApp":false}}`, initiator, nil, false)
+		const catalogMessage = "select a repository from the global GitHub App catalog"
+		require.Contains(t, statusFrom(res).GetStateDescription(), catalogMessage)
+		res = request(http.MethodPatch, legacyPath, restartLegacy, initiator, nil, false)
+		require.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+		require.Contains(t, res.Body.String(), catalogMessage)
+		require.Equal(t, previousForm.CreationState, attempt(legacy.ID).CreationState)
+	})
+	res = request(http.MethodPatch, legacyPath, `{"configuration":{"privateApp":true}}`, initiator, nil, false)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+
 	res = request(http.MethodPatch, legacyPath, restartLegacy, otherMember, nil, false)
 	status = statusFrom(res)
 	live := attempt(legacy.ID)
@@ -314,11 +332,14 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 		t.Fatal("conversion did not start")
 	}
 	require.Equal(t, http.StatusBadRequest, callback(legacy.ID, "/redirect", live.CreationState, otherMember, false).Code)
+	restartWhileClaimed := request(http.MethodPatch, legacyPath, restartLegacy, initiator, nil, false)
 	close(resume)
 	res = <-done
-	require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
 	close(releaseSnapshot)
-	require.Equal(t, http.StatusBadRequest, (<-snapshotResponse).Code)
+	snapshot := <-snapshotResponse
+	require.Equal(t, http.StatusConflict, restartWhileClaimed.Code, restartWhileClaimed.Body.String())
+	require.Equal(t, http.StatusSeeOther, res.Code, res.Body.String())
+	require.Equal(t, http.StatusBadRequest, snapshot.Code)
 	r.Registry.Integrations["github"] = provider
 	require.EqualValues(t, 3, exchanges.Load())
 	installURL, err := url.Parse(res.Header().Get("Location"))

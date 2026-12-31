@@ -104,8 +104,10 @@ func restartLegacyGitHubAppSetup(ctx context.Context, db *gorm.DB, registry *reg
 		}
 		provider := &github.GitHub{}
 		if err := provider.RestartLegacyManifestSetup(tx, instance, core.SyncContext{
+			HTTP:             registry.HTTPContextInTransaction(tx),
 			BaseURL:          baseURL,
 			WebhooksBaseURL:  webhooksBaseURL,
+			OrganizationID:   org.String(),
 			BrowserAccountID: authentication.BrowserAccountID(ctx),
 			Integration:      contexts.NewIntegrationContext(tx, nil, instance, registry.Encryptor, registry, nil),
 		}); err != nil {

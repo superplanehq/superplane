@@ -1,5 +1,6 @@
 import type { OrganizationsIntegration } from "@/api-client";
 import { client } from "@/api-client/client.gen";
+import { ConfigureIntegrationDialog } from "@/ui/ConfigureIntegrationDialog";
 import { TooltipProvider } from "@/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -39,6 +40,7 @@ function withForm(state: string, expiresAt = new Date(Date.now() + 60_000).toISO
 const originalClientConfig = client.getConfig();
 let integration = unavailable;
 let restart: (request: Request) => Promise<Response>;
+let describeStatus: number;
 
 function renderDetails() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -61,6 +63,7 @@ function renderDetails() {
 describe("Legacy private GitHub App setup", () => {
   beforeEach(() => {
     integration = unavailable;
+    describeStatus = 200;
     canUpdate = true;
     restart = async () => Response.json({}, { status: 500 });
     client.setConfig({
@@ -68,7 +71,12 @@ describe("Legacy private GitHub App setup", () => {
       fetch: async (input) => {
         const request = input instanceof Request ? input : new Request(String(input));
         if (request.url.endsWith("/organizations/org-1/integrations/integration-1")) {
-          return request.method === "PATCH" ? restart(request) : Response.json({ integration });
+          return request.method === "PATCH"
+            ? restart(request)
+            : Response.json(
+                { integration: describeStatus === 200 ? integration : undefined },
+                { status: describeStatus },
+              );
         }
         if (request.url.endsWith("/integrations")) {
           return Response.json({ integrations: [{ name: "github", label: "GitHub" }] });
@@ -109,6 +117,52 @@ describe("Legacy private GitHub App setup", () => {
     await screen.findByText("This GitHub App setup cannot continue.");
     expect(screen.queryByRole("button", { name: "Restart GitHub App setup" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open GitHub" })).not.toBeInTheDocument();
+  });
+
+  it("shows the new form from a successful restart even when the detail read fails", async () => {
+    restart = async () => {
+      describeStatus = 500;
+      return Response.json({ integration: withForm("new-form") });
+    };
+    renderDetails();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Restart GitHub App setup" }));
+    await screen.findByRole("button", { name: "Open GitHub" });
+    expect(screen.queryByRole("button", { name: "Restart GitHub App setup" })).not.toBeInTheDocument();
+  });
+
+  it("shows that the integration is missing when checking the form returns 404", async () => {
+    integration = withForm("old-form");
+    renderDetails();
+
+    const open = await screen.findByRole("button", { name: "Open GitHub" });
+    describeStatus = 404;
+    fireEvent.click(open);
+
+    await screen.findByText("Integration not found");
+    expect(screen.queryByRole("button", { name: "Open GitHub" })).not.toBeInTheDocument();
+  });
+
+  it("does not submit an invalidated form from the configuration dialog", async () => {
+    integration = withForm("old-form");
+    const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ConfigureIntegrationDialog organizationId="org-1" integrationId="integration-1" onClose={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const open = await screen.findByRole("button", { name: "Open GitHub" });
+    integration = unavailable;
+    fireEvent.click(open);
+
+    expect(await screen.findByRole("link", { name: "Open integration page" })).toHaveAttribute(
+      "href",
+      "/org-1/settings/integrations/integration-1",
+    );
+    expect(submitted).not.toHaveBeenCalled();
   });
 
   it("does not submit a cached form after another session restarts setup", async () => {

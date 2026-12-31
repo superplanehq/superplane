@@ -92,6 +92,13 @@ func LegacyManifestCreationPending(instance *models.Integration, integration cor
 		!gitHubAppAlreadyCreated(core.HTTPRequestContext{Integration: integration})
 }
 
+func checkLegacyManifestEligibility(ctx core.SyncContext, config Configuration) error {
+	if !config.PrivateApp && UseHostedApp(ctx.HTTP, ctx.OrganizationID) {
+		return grpcerrors.FailedPrecondition(nil, "select a repository from the global GitHub App catalog")
+	}
+	return nil
+}
+
 // RestartLegacyManifestSetup replaces the form while the caller holds the integration lock.
 func (g *GitHub) RestartLegacyManifestSetup(tx *gorm.DB, instance *models.Integration, ctx core.SyncContext) error {
 	if err := requireManifestBrowser(ctx.BrowserAccountID); err != nil {
@@ -103,6 +110,16 @@ func (g *GitHub) RestartLegacyManifestSetup(tx *gorm.DB, instance *models.Integr
 	var config Configuration
 	if err := mapstructure.Decode(instance.Configuration.Data(), &config); err != nil {
 		return err
+	}
+	if err := checkLegacyManifestEligibility(ctx, config); err != nil {
+		return err
+	}
+	attempt, err := models.FindGitHubAppManifestAttempt(tx, instance.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err == nil && attempt.ClaimUntil != nil && attempt.ClaimUntil.After(time.Now()) {
+		return grpcerrors.Conflict(nil, "GitHub App setup is in progress. Wait a moment and try again.")
 	}
 	return g.startLegacyManifestSetup(tx, ctx, config)
 }

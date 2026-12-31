@@ -19,6 +19,38 @@ describe("IntegrationCreateDialog", () => {
   beforeEach(() => updateIntegration.mockReset());
   afterEach(() => vi.restoreAllMocks());
 
+  it("sends users to the integration page instead of attaching a GitHub App that needs a restart", async () => {
+    const onCreated = vi.fn();
+    updateIntegration.mockResolvedValueOnce({
+      data: {
+        integration: {
+          metadata: { id: "github-1", name: "GitHub" },
+          status: { state: "pending", githubAppSetupRestartNeeded: true },
+        },
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{ metadata: { id: "github-1" } }}
+          onCreateIntegration={vi.fn()}
+          onCreated={onCreated}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("link", { name: "Open integration page" })).toHaveAttribute(
+      "href",
+      "/org-1/settings/integrations/github-1",
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "opens factory Slack setup and keeps credentials after a sync error (popup blocked: %s)",
     async (popupBlocked) => {
@@ -110,8 +142,10 @@ describe("IntegrationCreateDialog", () => {
           organizationId="org-1"
           defaultName="linear"
           integrationDefinition={{ name: "linear" }}
-          initialCreatedIntegrationId="linear-1"
-          initialBrowserAction={{ url: applicationForm, method: "GET" }}
+          initialIntegration={{
+            metadata: { id: "linear-1" },
+            status: { browserAction: { url: applicationForm, method: "GET" } },
+          }}
           onCreateIntegration={vi.fn()}
           onOpenChange={onOpenChange}
         />
@@ -138,8 +172,10 @@ describe("IntegrationCreateDialog", () => {
           organizationId="org-1"
           defaultName="aws"
           integrationDefinition={{ name: "aws" }}
-          initialCreatedIntegrationId="aws-1"
-          initialBrowserAction={{ description: "Configure your IAM role." }}
+          initialIntegration={{
+            metadata: { id: "aws-1" },
+            status: { browserAction: { description: "Configure your IAM role." } },
+          }}
           onCreateIntegration={vi.fn()}
           onCreated={onCreated}
           onOpenChange={vi.fn()}
@@ -292,7 +328,7 @@ describe("IntegrationCreateDialog", () => {
           open
           organizationId="org-1"
           defaultName="bitbucket"
-          initialCreatedIntegrationId="bitbucket-1"
+          initialIntegration={{ metadata: { id: "bitbucket-1" } }}
           integrationDefinition={{
             name: "bitbucket",
             label: "Bitbucket",

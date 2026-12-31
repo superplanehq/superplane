@@ -7,6 +7,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useGitHubAppFormCheck } from "@/hooks/useGitHubAppFormCheck";
 import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
 import { followBrowserAction } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -352,7 +353,7 @@ function LegacySetupInstructions({
 }) {
   const restart = useUpdateIntegration(organizationId, integrationId);
   const [expiredForm, setExpiredForm] = useState<string>();
-  const [checkingForm, setCheckingForm] = useState(false);
+  const { checkForm, checkingForm } = useGitHubAppFormCheck(refreshIntegration);
   const browserAction = status?.browserAction;
   const expiresAt = browserAction?.expiresAt;
 
@@ -363,21 +364,8 @@ function LegacySetupInstructions({
   }, [expiresAt]);
 
   const openGitHubCreationForm = async () => {
-    setCheckingForm(true);
-    try {
-      const latest = await refreshIntegration();
-      const action = latest?.status?.browserAction;
-      if (!action?.expiresAt) return;
-      if (Date.parse(action.expiresAt) <= Date.now()) {
-        setExpiredForm(action.expiresAt);
-        return;
-      }
-      followBrowserAction(action, providerName);
-    } catch {
-      showErrorToast("SuperPlane could not check GitHub App setup. Try again.");
-    } finally {
-      setCheckingForm(false);
-    }
+    const action = await checkForm();
+    if (action) followBrowserAction(action, providerName);
   };
 
   if (status?.githubAppSetupRestartNeeded || (expiresAt && expiresAt === expiredForm)) {
@@ -400,7 +388,7 @@ function LegacySetupInstructions({
         ) : null}
         {restart.isError ? (
           <p role="alert" className="text-destructive">
-            SuperPlane could not restart GitHub App setup. Try again.
+            {getApiErrorMessage(restart.error, "SuperPlane could not restart GitHub App setup. Try again.")}
           </p>
         ) : null}
       </section>

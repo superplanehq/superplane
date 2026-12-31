@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { OrganizationsBrowserAction, OrganizationsIntegration } from "@/api-client";
-import type { useUpdateIntegration } from "@/hooks/useIntegrations";
+import { describeIntegration, type useUpdateIntegration } from "@/hooks/useIntegrations";
+import { useGitHubAppFormCheck } from "@/hooks/useGitHubAppFormCheck";
 import { followBrowserAction, isRedirectBrowserAction, isTeamsManifestDownload } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
 import { configurationWithSetupReturnPath, rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
@@ -54,20 +55,36 @@ export function useBrowserActionSetup({
   const [browserAction, setBrowserAction] = useState<OrganizationsBrowserAction | undefined>(undefined);
   const [actionLaunched, setActionLaunched] = useState(false);
   const [setupError, setSetupError] = useState<string>();
+  const [restartNeeded, setRestartNeeded] = useState(false);
+  const { checkForm, checkingForm } = useGitHubAppFormCheck(() =>
+    integrationId ? describeIntegration(organizationId, integrationId) : Promise.resolve(null),
+  );
 
   const resetBrowserAction = useCallback((next?: OrganizationsBrowserAction, launched = false) => {
     setBrowserAction(next);
     setActionLaunched(launched);
     setSetupError(undefined);
+    setRestartNeeded(false);
   }, []);
 
-  const launchBrowserAction = () => {
-    const redirects = isRedirectBrowserAction(browserAction, providerName);
+  const launchBrowserAction = async () => {
+    let action = browserAction;
+    if (action?.expiresAt && integrationId) {
+      const current = await checkForm();
+      if (current === null) setRestartNeeded(true);
+      if (!current) return;
+      action = current;
+    }
+    const redirects = isRedirectBrowserAction(action, providerName);
     if (redirects) rememberIntegrationSetupReturn(organizationId, returnTo, integrationId);
-    if (followBrowserAction(browserAction, providerName) && !redirects) setActionLaunched(true);
+    if (followBrowserAction(action, providerName) && !redirects) setActionLaunched(true);
   };
 
   const applySetupResult = (status: OrganizationsIntegration["status"], confirmsTeamsInstallation: boolean) => {
+    if (status?.githubAppSetupRestartNeeded) {
+      setRestartNeeded(true);
+      return false;
+    }
     const nextAction = status?.browserAction;
     const ready = status?.state === "ready";
     // Sentry can report ready before the manual webhook step. Teams can retain its ZIP after confirmation.
@@ -108,6 +125,9 @@ export function useBrowserActionSetup({
   return {
     browserAction,
     actionLaunched,
+    checkingForm,
+    restartNeeded,
+    setRestartNeeded,
     setupError,
     resetBrowserAction,
     launchBrowserAction,
