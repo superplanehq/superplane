@@ -30,6 +30,12 @@ func (c *UpdateHTTPSyntheticCheck) Documentation() string {
 - **Synthetic Check**: The synthetic check to update (required)
 - **Job**, **Labels**, **Request**, **Schedule**, **Response validation**, and **Per-Check Alerts** are **togglable**. Enable a section only when you want to change it; disabled sections keep the values currently stored in Grafana.
 
+## Replace a saved credential
+
+Create a new password or token for the endpoint that Grafana checks. Store it as an organization secret. Select its key in **Basic Auth** > **Password** or **Bearer Token** and publish the canvas. To remove authentication from the check, clear **Basic Auth** or **Bearer Token**. If you omit either setting, Grafana keeps its current value.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs and existing checks no longer need it.
+
 ## Output
 
 Returns the updated check in **check**, including its ID, status, and safe settings.
@@ -84,7 +90,7 @@ func (c *UpdateHTTPSyntheticCheck) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	payload, err := buildSyntheticCheckPayload(merged)
+	payload, err := buildSyntheticCheckPayload(merged, ctx.Secrets)
 	if err != nil {
 		return err
 	}

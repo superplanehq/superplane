@@ -28,6 +28,32 @@ func (r SecretKeyRef) IsSet() bool {
 	return r.Secret != "" && r.Key != ""
 }
 
+// DecodeSecretKeyRef accepts a reference with exactly two literal identifiers.
+func DecodeSecretKeyRef(value any) (SecretKeyRef, error) {
+	var ref SecretKeyRef
+	switch v := value.(type) {
+	case SecretKeyRef:
+		ref = v
+	case map[string]any:
+		if len(v) == 2 {
+			ref.Secret, _ = v["secret"].(string)
+			ref.Key, _ = v["key"].(string)
+		}
+	case map[string]string:
+		if len(v) == 2 {
+			ref = SecretKeyRef{Secret: v["secret"], Key: v["key"]}
+		}
+	}
+	if !IsReferenceIdentifier(ref.Secret) || !IsReferenceIdentifier(ref.Key) {
+		return SecretKeyRef{}, fmt.Errorf("invalid organization secret key reference")
+	}
+	return ref, nil
+}
+
+func IsReferenceIdentifier(value string) bool {
+	return strings.TrimSpace(value) != "" && !strings.ContainsAny(value, "{}\r\n")
+}
+
 /*
  * IntegrationRef identifies a connected integration instance by installation name.
  */

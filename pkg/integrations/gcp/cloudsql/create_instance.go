@@ -41,7 +41,7 @@ type CreateInstanceSpec struct {
 	DiskSizeGb         int          `json:"diskSizeGb" mapstructure:"diskSizeGb"`
 	DataDiskType       string       `json:"dataDiskType" mapstructure:"dataDiskType"`
 	Edition            string       `json:"edition" mapstructure:"edition"`
-	RootPassword       string       `json:"rootPassword" mapstructure:"rootPassword"`
+	RootPassword       any          `json:"rootPassword" mapstructure:"rootPassword"`
 	AvailabilityType   string       `json:"availabilityType" mapstructure:"availabilityType"`
 	AutomatedBackups   *bool        `json:"automatedBackups" mapstructure:"automatedBackups"`
 	PublicIP           *bool        `json:"publicIp" mapstructure:"publicIp"`
@@ -103,13 +103,19 @@ func (c *CreateInstance) Documentation() string {
 - **Disk Type**: SSD (default) or HDD
 - **Edition**: Enterprise or Enterprise Plus
 - **Availability**: Zonal (single zone, default) or Regional (adds a standby in another zone for high availability)
-- **Root Password**: Initial password for the default admin user (optional, stored as a secret)
+- **Root Password**: Optional organization secret key for the initial password of the default admin user.
 - **Assign Public IP**: Whether to give the instance a public IPv4 address (default yes)
 - **SSL Mode**: How the instance enforces SSL/TLS on incoming connections (optional)
 - **Authorized Networks**: CIDR ranges allowed to connect over the public IP (optional)
 - **Automated Backups**: Enable daily automated backups (optional)
 - **Deletion Protection**: Prevent the instance from being deleted until protection is removed (optional)
 - **Labels**: Key-value labels applied to the instance (optional)
+
+## Replace a saved password
+
+Create a new password for the default admin user. Store it as an organization secret, select its key in **Root Password**, and publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs no longer need it.
 
 ## Output
 
@@ -232,10 +238,10 @@ func (c *CreateInstance) Configuration() []configuration.Field {
 		{
 			Name:        "rootPassword",
 			Label:       "Root Password",
-			Type:        configuration.FieldTypeString,
+			Type:        configuration.FieldTypeSecretKey,
 			Required:    false,
 			Sensitive:   true,
-			Description: "Initial password for the default admin user (optional)",
+			Description: "Organization secret key for the initial password of the default admin user",
 		},
 		{
 			Name:        "publicIp",
@@ -367,6 +373,9 @@ func (c *CreateInstance) Setup(ctx core.SetupContext) error {
 	if strings.TrimSpace(spec.Tier) == "" {
 		return fmt.Errorf("tier is required")
 	}
+	if err := core.ValidateCredential(spec.RootPassword); err != nil {
+		return fmt.Errorf("rootPassword: %w", err)
+	}
 	return ctx.Metadata.Set(InstanceNodeMetadata{Instance: strings.TrimSpace(spec.Name)})
 }
 
@@ -429,7 +438,11 @@ func (c *CreateInstance) Execute(ctx core.ExecutionContext) error {
 		"databaseVersion": strings.TrimSpace(spec.DatabaseVersion),
 		"settings":        settings,
 	}
-	if pw := spec.RootPassword; pw != "" {
+	pw, err := core.ResolveCredential(spec.RootPassword, ctx.Secrets)
+	if err != nil {
+		return ctx.ExecutionState.Fail("error", "rootPassword: "+err.Error())
+	}
+	if pw != "" {
 		body["rootPassword"] = pw
 	}
 

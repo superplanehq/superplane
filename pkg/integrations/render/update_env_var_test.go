@@ -47,6 +47,18 @@ func Test__Render_UpdateEnvVar__Setup(t *testing.T) {
 
 func Test__Render_UpdateEnvVar__Execute(t *testing.T) {
 	component := &UpdateEnvVar{}
+	reference := map[string]any{"secret": "database", "key": "url"}
+	config := map[string]any{"service": "srv-123", "key": "DATABASE_URL", "value": reference}
+	require.NoError(t, component.Setup(core.SetupContext{Configuration: config}))
+	t.Run("missing secret key -> no update", func(t *testing.T) {
+		httpCtx := &contexts.HTTPContext{}
+		err := component.Execute(core.ExecutionContext{
+			HTTP: httpCtx, Configuration: config, Secrets: &contexts.SecretsContext{},
+			Integration: &contexts.IntegrationContext{Configuration: map[string]any{"apiKey": "rnd_test"}},
+		})
+		require.ErrorContains(t, err, "cannot read the selected organization secret key")
+		assert.Empty(t, httpCtx.Requests)
+	})
 
 	t.Run("set strategy -> updates env var and does not emit value by default", func(t *testing.T) {
 		httpCtx := &contexts.HTTPContext{
@@ -66,12 +78,8 @@ func Test__Render_UpdateEnvVar__Execute(t *testing.T) {
 			HTTP:           httpCtx,
 			Integration:    &contexts.IntegrationContext{Configuration: map[string]any{"apiKey": "rnd_test"}},
 			ExecutionState: executionState,
-			Configuration: map[string]any{
-				"service":       "srv-123",
-				"key":           "DATABASE_URL",
-				"valueStrategy": "set",
-				"value":         "postgres://example",
-			},
+			Configuration:  config,
+			Secrets:        &contexts.SecretsContext{Values: map[string][]byte{"database/url": []byte("postgres://example")}},
 		})
 
 		require.NoError(t, err)

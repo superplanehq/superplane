@@ -838,10 +838,16 @@ The Create Virtual Machine component creates a new Azure VM with full configurat
 - **Location**: The Azure region (e.g., "eastus", "westeurope")
 - **Size**: The VM size (e.g., "Standard_B1s", "Standard_D2s_v3")
 - **Admin Username**: Administrator username for the VM
-- **Admin Password**: Administrator password for the VM (must meet Azure complexity requirements)
+- **Admin Password**: Organization secret key for the VM administrator password. The password must meet Azure complexity requirements.
 - **Virtual Network / Subnet**: The network for the VM
 - **Network Interface ID**: Optional existing NIC (overrides VNet/Subnet)
 - **OS Image**: Select from common presets (Ubuntu, Debian, Windows Server)
+
+### Replace a saved password
+
+Create a new password that meets the Azure requirements. Store it as an organization secret, select its key in **Admin Password**, and publish the canvas.
+
+Prefer a secret reference for credentials. If you use an expression, SuperPlane stores its evaluated value in execution history even though the API masks it. Old canvas versions, execution history, and backups can still contain plaintext. Keep access and retention controls in place. Revoke the old credential after in-flight runs no longer need it.
 
 ### Output
 

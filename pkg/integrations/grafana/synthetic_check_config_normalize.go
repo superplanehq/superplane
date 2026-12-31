@@ -1,6 +1,11 @@
 package grafana
 
-import "github.com/mitchellh/mapstructure"
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/mitchellh/mapstructure"
+)
 
 var (
 	syntheticCheckRequestFlatKeys = []string{
@@ -99,6 +104,13 @@ func flattenSyntheticCheckConfigMap(m map[string]any) map[string]any {
 	mergeStringMapInto(out, m["request"])
 	mergeStringMapInto(out, m["schedule"])
 	mergeStringMapInto(out, m["validation"])
+	for key, value := range out {
+		if strings.EqualFold(key, "basicAuth") && value != nil {
+			if auth := toStringMap(value); auth != nil {
+				out[key] = auth
+			}
+		}
+	}
 
 	return out
 }
@@ -121,6 +133,10 @@ func toStringMap(v any) map[string]any {
 		return m
 	}
 	var out map[string]any
+	if text, ok := v.(string); ok {
+		_ = json.Unmarshal([]byte(text), &out)
+		return out
+	}
 	_ = mapstructure.Decode(v, &out)
 	return out
 }
