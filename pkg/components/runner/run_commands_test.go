@@ -506,7 +506,8 @@ func TestRunnerExecuteSendsOnlyPagerDefaultsWithoutConfiguredEnvironment(t *test
 
 	var req runnerapi.TaskPayload
 	require.NoError(t, json.Unmarshal(body, &req))
-	require.Len(t, req.Environment, len(pagerDefaults))
+	require.Len(t, req.Environment, len(pagerDefaults)+1)
+	assert.Contains(t, req.Environment, runnerapi.EnvironmentVariable{Name: "SUPERPLANE_RESULT_SIZE_LIMIT", Value: "523264"})
 	for _, variable := range pagerDefaults {
 		assert.Contains(t, req.Environment, runnerapi.EnvironmentVariable{Name: variable.Name, Value: variable.Value})
 	}

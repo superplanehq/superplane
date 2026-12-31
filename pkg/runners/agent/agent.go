@@ -385,7 +385,7 @@ func (a *Agent) execute(
 		resultLimit = defaultMaxOutputBytes
 	}
 	if task.WebhookPayloadSizeLimit > 0 {
-		resultLimit = min(resultLimit, max(0, task.WebhookPayloadSizeLimit-1024))
+		resultLimit = min(resultLimit, max(0, task.WebhookPayloadSizeLimit-min(1024, task.WebhookPayloadSizeLimit/2)))
 	}
 	result, resultTooLarge := readTaskResultFile(resultPath, resultLimit, a.Config.Log)
 	if _, ok := errors.AsType[*taskMemoryError](runErr); ok {

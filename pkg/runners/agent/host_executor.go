@@ -87,6 +87,7 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 				exitCode, runErr = 1, err
 			}
 		}()
+		defer sandbox.monitorMemory(task.ID)()
 		workDir = sandbox.work
 		env = withHomeEnv(env, workDir)
 		if resultHostPath != "" {

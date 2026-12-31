@@ -153,3 +153,9 @@ SuperPlane acknowledges the completion and then sends `shutdown`.
 
 The runner waits up to 30 seconds for this sequence. A second signal or the
 timeout stops the runner immediately.
+
+## OpenCode runtime upgrades
+
+See [the OpenCode upgrade procedure](../../docs/contributing/opencode-upgrade.md)
+for V1/V2 compatibility, memory diagnostics, image requirements, staging
+comparisons, and rollout order.
