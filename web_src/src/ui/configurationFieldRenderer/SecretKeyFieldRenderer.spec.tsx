@@ -6,6 +6,7 @@ import { useQueries } from "@tanstack/react-query";
 import type { ConfigurationField, SuperplaneSecretsSecret } from "@/api-client";
 import { useSecrets } from "@/hooks/useSecrets";
 import { SecretKeyFieldRenderer, type SecretKeyRefValue } from "./SecretKeyFieldRenderer";
+import { SensitiveSecretKeyField } from "./SensitiveSecretKeyField";
 
 vi.mock("@tanstack/react-query", () => ({
   useQueries: vi.fn(),
@@ -126,5 +127,65 @@ describe("SecretKeyFieldRenderer", () => {
 
     expect(screen.getByRole("combobox")).toHaveTextContent("None");
     expect(screen.getByRole("combobox")).not.toHaveAttribute("data-placeholder");
+  });
+
+  it("replaces a saved credential with a secret or expression and can clear it", async () => {
+    const user = userEvent.setup();
+    const saved = { "$superplane.keep": "field:saved" };
+    const changes = vi.fn();
+    function Editor() {
+      const [value, setValue] = React.useState<unknown>(saved);
+      return (
+        <SensitiveSecretKeyField
+          field={{ ...createField(), sensitive: true }}
+          value={value}
+          savedValue={saved}
+          organizationId="org-123"
+          isRequired={false}
+          allowExpressions
+          onChange={(next) => {
+            changes(next);
+            setValue(next);
+          }}
+        />
+      );
+    }
+    render(<Editor />);
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByText("secret-1 / api-token"));
+    expect(changes).toHaveBeenLastCalledWith({ secret: "secret-1", key: "api-token" });
+    await user.click(screen.getByRole("button", { name: "Keep saved value" }));
+    expect(changes).toHaveBeenLastCalledWith(saved);
+    await user.click(screen.getByRole("button", { name: "Use expression" }));
+    const expression = screen.getByRole("textbox", { name: "Passphrase expression" });
+    await user.paste("plain text");
+    await user.tab();
+    expect(changes).toHaveBeenLastCalledWith(saved);
+    await user.click(expression);
+    await user.clear(expression);
+    await user.paste("{{ root().data.token }}");
+    await user.tab();
+    expect(changes).toHaveBeenLastCalledWith("{{ root().data.token }}");
+    await user.click(screen.getByRole("button", { name: "Clear value" }));
+    expect(changes).toHaveBeenLastCalledWith(null);
+  });
+
+  it("can explicitly clear an optional credential with no saved override", async () => {
+    const user = userEvent.setup();
+    const changes = vi.fn();
+    render(
+      <SensitiveSecretKeyField
+        field={{ name: "bearerToken", label: "Bearer Token", type: "secret-key", sensitive: true, togglable: true }}
+        value={undefined}
+        savedValue={undefined}
+        organizationId="org-123"
+        isRequired={false}
+        onChange={changes}
+      />,
+    );
+
+    expect(changes).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Clear value" }));
+    expect(changes).toHaveBeenCalledWith(null);
   });
 });

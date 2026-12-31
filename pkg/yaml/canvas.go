@@ -247,24 +247,27 @@ func parseCanvasYAML(raw []byte, requireMetadata bool) (*Canvas, error) {
 		return nil, fmt.Errorf("invalid canvas yaml: %w", err)
 	}
 
-	if resource.APIVersion == "" {
+	if resource.APIVersion == "" && requireMetadata {
 		return nil, errors.New("canvas yaml must include an apiVersion")
 	}
 
-	if resource.APIVersion != APIVersion {
+	if resource.APIVersion != "" && resource.APIVersion != APIVersion {
 		return nil, fmt.Errorf("unsupported apiVersion %q (expected %q)", resource.APIVersion, APIVersion)
 	}
 
-	if resource.Kind == "" {
+	if resource.Kind == "" && requireMetadata {
 		return nil, errors.New("canvas yaml must include a kind")
 	}
 
-	if resource.Kind != KindCanvas {
+	if resource.Kind != "" && resource.Kind != KindCanvas {
 		return nil, errors.New("canvas yaml must include a kind of canvas")
 	}
 
 	if resource.Spec == nil {
-		return nil, errors.New("canvas yaml must include a spec block")
+		if requireMetadata {
+			return nil, errors.New("canvas yaml must include a spec block")
+		}
+		resource.Spec = &CanvasSpec{}
 	}
 
 	if requireMetadata && resource.Metadata == nil {

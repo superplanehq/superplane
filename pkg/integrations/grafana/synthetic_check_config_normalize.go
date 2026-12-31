@@ -1,6 +1,12 @@
 package grafana
 
-import "github.com/mitchellh/mapstructure"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/mitchellh/mapstructure"
+)
 
 var (
 	syntheticCheckRequestFlatKeys = []string{
@@ -72,6 +78,13 @@ func liftFlatKeysIntoSection(m map[string]any, sectionKey string, keys []string)
 	section := map[string]any{}
 	for _, k := range keys {
 		if v, ok := m[k]; ok {
+			if k == "bearerToken" {
+				// Legacy flat tokens could be saved as numbers.
+				switch v.(type) {
+				case json.Number, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+					v = fmt.Sprint(v)
+				}
+			}
 			section[k] = v
 			delete(m, k)
 		}
@@ -99,6 +112,13 @@ func flattenSyntheticCheckConfigMap(m map[string]any) map[string]any {
 	mergeStringMapInto(out, m["request"])
 	mergeStringMapInto(out, m["schedule"])
 	mergeStringMapInto(out, m["validation"])
+	for key, value := range out {
+		if strings.EqualFold(key, "basicAuth") && value != nil {
+			if auth := toStringMap(value); auth != nil {
+				out[key] = auth
+			}
+		}
+	}
 
 	return out
 }
@@ -121,6 +141,10 @@ func toStringMap(v any) map[string]any {
 		return m
 	}
 	var out map[string]any
+	if text, ok := v.(string); ok {
+		_ = json.Unmarshal([]byte(text), &out)
+		return out
+	}
 	_ = mapstructure.Decode(v, &out)
 	return out
 }

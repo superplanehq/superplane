@@ -20,6 +20,10 @@ func Test__UpdateHTTPSyntheticCheck__Setup__AllowsExpression(t *testing.T) {
 	err := component.Setup(core.SetupContext{
 		Configuration: map[string]any{
 			"syntheticCheck": "{{ $['Create HTTP Synthetic Check'].data.check.id }}",
+			"request": map[string]any{
+				"basicAuth":   "{{ root().data.auth }}",
+				"bearerToken": map[string]any{"secret": "probe", "key": "token"},
+			},
 		},
 		HTTP:     httpContext,
 		Metadata: metadata,
@@ -32,6 +36,39 @@ func Test__UpdateHTTPSyntheticCheck__Setup__AllowsExpression(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, httpContext.Requests)
+}
+
+func TestUpdateHTTPSyntheticCheckBearerTokenOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		patch map[string]any
+		want  string
+	}{
+		{"legacy numeric token", map[string]any{"bearerToken": float64(123456)}, "123456"},
+		{"explicit clear", map[string]any{"request": map[string]any{"bearerToken": nil}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+				grafanaSyntheticDataSourceResponse(),
+				grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
+				grafanaSyntheticHTTPResponse(syntheticCheckWithCredentials),
+				grafanaSyntheticHTTPResponse(`{}`),
+			}}
+			tc.patch["syntheticCheck"] = "101"
+			err := (&UpdateHTTPSyntheticCheck{}).Execute(core.ExecutionContext{
+				Configuration:  tc.patch,
+				HTTP:           httpContext,
+				Integration:    &contexts.IntegrationContext{Configuration: map[string]any{"baseURL": "https://grafana.example.com", "apiToken": "grafana-token"}},
+				ExecutionState: &contexts.ExecutionStateContext{},
+			})
+			require.NoError(t, err)
+			require.Len(t, httpContext.Requests, 4)
+			var payload SyntheticCheck
+			require.NoError(t, json.NewDecoder(httpContext.Requests[2].Body).Decode(&payload))
+			require.NotNil(t, payload.Settings.HTTP)
+			assert.Equal(t, tc.want, payload.Settings.HTTP.BearerToken)
+		})
+	}
 }
 
 func Test__UpdateHTTPSyntheticCheck__Execute__RejectsUnresolvedExpression(t *testing.T) {
@@ -82,11 +119,10 @@ func Test__UpdateHTTPSyntheticCheck__Execute(t *testing.T) {
 		Configuration: map[string]any{
 			"syntheticCheck": "101",
 			"job":            "API health",
-			"request": map[string]any{
-				"target": "https://api.example.com/health",
-				"method": "GET",
-				"body":   "  {\"ping\": true}\n",
-			},
+			"target":         "https://api.example.com/health",
+			"method":         "GET",
+			"body":           "  {\"ping\": true}\n",
+			"bearerToken":    map[string]any{"secret": "probe", "key": "token"},
 			"schedule": map[string]any{
 				"probes":    []string{"1", "2"},
 				"timeout":   5000,
@@ -100,7 +136,8 @@ func Test__UpdateHTTPSyntheticCheck__Execute(t *testing.T) {
 				},
 			},
 		},
-		HTTP: httpContext,
+		HTTP:    httpContext,
+		Secrets: &contexts.SecretsContext{Values: map[string][]byte{"probe/token": []byte("dummy-probe-token")}},
 		Integration: &contexts.IntegrationContext{
 			Configuration: map[string]any{
 				"baseURL":  "https://grafana.example.com",
@@ -121,6 +158,7 @@ func Test__UpdateHTTPSyntheticCheck__Execute(t *testing.T) {
 	assert.Equal(t, "medium", requestPayload["alertSensitivity"])
 	assert.Equal(t, false, requestPayload["basicMetricsOnly"])
 	settings := requestPayload["settings"].(map[string]any)["http"].(map[string]any)
+	assert.Equal(t, "dummy-probe-token", settings["bearerToken"])
 	assert.Equal(t, "  {\"ping\": true}\n", settings["body"])
 	assert.Equal(t, "V6", settings["ipVersion"])
 	assert.Equal(t, "gzip", settings["compression"])
@@ -133,6 +171,21 @@ func Test__UpdateHTTPSyntheticCheck__Execute(t *testing.T) {
 	assert.Equal(t, "content-type", headerNotMatch["header"])
 	assert.Equal(t, "application/json", headerNotMatch["regexp"])
 	assert.Equal(t, true, headerNotMatch["allowMissing"])
+}
+
+func TestUpdateHTTPSyntheticCheckMissingKeyDoesNotMutate(t *testing.T) {
+	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+		grafanaSyntheticDataSourceResponse(), grafanaSyntheticCheckGetResponse(syntheticCheckWithCredentials),
+	}}
+	err := (&UpdateHTTPSyntheticCheck{}).Execute(core.ExecutionContext{
+		Configuration: map[string]any{"syntheticCheck": "101", "bearerToken": map[string]any{"secret": "probe", "key": "token"}},
+		HTTP:          httpContext, Secrets: &contexts.SecretsContext{},
+		Integration: &contexts.IntegrationContext{Configuration: map[string]any{"baseURL": "https://grafana.example.com", "apiToken": "grafana-token"}},
+	})
+	require.ErrorContains(t, err, "cannot read the selected organization secret key")
+	for _, request := range httpContext.Requests {
+		assert.Equal(t, http.MethodGet, request.Method)
+	}
 }
 
 func Test__UpdateHTTPSyntheticCheck__Execute__PreservesOmittedSettings(t *testing.T) {

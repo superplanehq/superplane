@@ -3,10 +3,12 @@ package grafana
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
@@ -55,7 +57,20 @@ func prepareSyntheticCheckUpdate(
 
 	if isExpressionValue(id) {
 		if forSetup {
-			return SyntheticCheckSpecBase{}, id, raw, nil, nil, nil
+			request := toStringMap(raw["request"])
+			if auth, ok := request["basicAuth"].(string); ok {
+				text := strings.TrimSpace(auth)
+				if text != "" && configuration.ExpressionPlaceholderRegex.FindString(text) == text {
+					// The workflow resolves the entire Basic Auth object before execution.
+					request = maps.Clone(request)
+					delete(request, "basicAuth")
+				}
+			}
+			var patch SyntheticCheckSpecBase
+			if err := overlaySyntheticCredentials(&patch, request); err != nil {
+				return SyntheticCheckSpecBase{}, id, raw, nil, nil, err
+			}
+			return SyntheticCheckSpecBase{}, id, raw, nil, nil, validateSyntheticCredentials(patch.BasicAuth, patch.BearerToken)
 		}
 		return SyntheticCheckSpecBase{}, "", raw, nil, nil, errors.New("synthetic check id must be resolved before execution")
 	}
@@ -152,8 +167,7 @@ func syntheticCheckToSpecBase(check *SyntheticCheck) (SyntheticCheckSpecBase, er
 		base.Body = &b
 	}
 	if http.BearerToken != "" {
-		t := http.BearerToken
-		base.BearerToken = &t
+		base.BearerToken = http.BearerToken
 	}
 	if http.BasicAuth != nil {
 		base.BasicAuth = &SyntheticCheckBasicAuthInput{
@@ -302,24 +316,23 @@ func overlaySyntheticRequest(base *SyntheticCheckSpecBase, req map[string]any) e
 			base.NoFollowRedirects = &v
 		}
 	}
+	return overlaySyntheticCredentials(base, req)
+}
+
+func overlaySyntheticCredentials(base *SyntheticCheckSpecBase, req map[string]any) error {
 	if _, ok := req["basicAuth"]; ok {
 		if req["basicAuth"] == nil {
 			base.BasicAuth = nil
 		} else {
 			var auth SyntheticCheckBasicAuthInput
-			if err := mapstructure.Decode(req["basicAuth"], &auth); err != nil {
+			if err := mapstructure.Decode(toStringMap(req["basicAuth"]), &auth); err != nil {
 				return fmt.Errorf("request.basicAuth: %w", err)
 			}
 			base.BasicAuth = &auth
 		}
 	}
-	if _, ok := req["bearerToken"]; ok {
-		if req["bearerToken"] == nil {
-			base.BearerToken = nil
-		} else {
-			s := strings.TrimSpace(fmt.Sprint(req["bearerToken"]))
-			base.BearerToken = &s
-		}
+	if token, ok := req["bearerToken"]; ok {
+		base.BearerToken = token
 	}
 	return nil
 }
