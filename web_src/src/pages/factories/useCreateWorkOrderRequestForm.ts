@@ -18,6 +18,7 @@ import { derivedWorkOrderTitle, MAX_DERIVED_WORK_ORDER_TITLE_LENGTH } from "./li
 
 export function useCreateWorkOrderRequestForm({
   open,
+  confirmDiscard,
   description,
   isCreating,
   isUploading,
@@ -27,6 +28,7 @@ export function useCreateWorkOrderRequestForm({
   initialAttachedFiles,
 }: {
   open: boolean;
+  confirmDiscard: boolean;
   description: string;
   isCreating: boolean;
   isUploading: boolean;
@@ -43,7 +45,8 @@ export function useCreateWorkOrderRequestForm({
   const busy = isCreating || isUploading;
   const derivedTitle = derivedWorkOrderTitle(description);
   const titleValue = titleDirty ? title : derivedTitle;
-  const canCreate = Boolean(description.trim() || titleValue.trim() || attachedFiles.length) && !busy;
+  const hasDraft = Boolean(description.trim() || title.trim() || attachedFiles.length);
+  const canCreate = hasDraft && !busy;
 
   const createDraft = useCallback(
     (): CreateWorkOrderRequestDraft => ({
@@ -65,16 +68,18 @@ export function useCreateWorkOrderRequestForm({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || !canCreate) {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || (!canCreate && !confirmDiscard)) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
+      // Do not let the submit shortcut activate a confirmation button either.
+      if (confirmDiscard) return;
       onCreate(createDraft());
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [canCreate, createDraft, onCreate, open]);
+  }, [canCreate, confirmDiscard, createDraft, onCreate, open]);
 
   const handleTitleChange = (next: string) => {
     setTitleDirty(true);
@@ -118,6 +123,7 @@ export function useCreateWorkOrderRequestForm({
   return {
     attachedFiles,
     busy,
+    hasDraft,
     canAttach: !busy,
     pendingFiles: attachedFiles.filter((file) => !isVisualUploadedWorkOrderFile(file)),
     canCreate,

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -10,6 +10,10 @@ import {
 } from "./__fixtures__/factoryPageResponses";
 import { CreateWorkOrderDialog } from "./CreateWorkOrderDialog";
 import { FactoriesLayoutContext } from "./layout/factoriesLayoutContext";
+
+const { filesCreateFactoryFile } = vi.hoisted(() => ({ filesCreateFactoryFile: vi.fn() }));
+
+vi.mock("@/api-client", () => ({ filesCreateFactoryFile }));
 
 vi.mock("@/hooks/useFactoryData", () => ({
   useCreateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -79,34 +83,39 @@ function stubClientRects(target: object) {
 
 afterEach(async () => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
   });
 });
 
-describe("CreateWorkOrderDialog skill slash", () => {
+function renderComposer(onClose = vi.fn()) {
+  const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: true, confidence: true });
+  render(
+    <FactoriesLayoutContext.Provider
+      value={{
+        organizationId: "org-1",
+        factoryId: PRIMARY_FACTORY_ID,
+        factoryKey: PRIMARY_FACTORY_KEY,
+        factory,
+        factories: [factory],
+        openCreateWorkOrder: vi.fn(),
+      }}
+    >
+      <CreateWorkOrderDialog open onClose={onClose} onCreated={vi.fn()} />
+    </FactoriesLayoutContext.Provider>,
+  );
+}
+
+describe("CreateWorkOrderDialog description editor", () => {
   beforeEach(() => {
-    vi.unstubAllGlobals();
+    filesCreateFactoryFile.mockReset();
   });
 
   it("inserts a skill command when Planning is off", async () => {
     const user = userEvent.setup();
-    const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: true, confidence: true });
-
-    render(
-      <FactoriesLayoutContext.Provider
-        value={{
-          organizationId: "org-1",
-          factoryId: PRIMARY_FACTORY_ID,
-          factoryKey: PRIMARY_FACTORY_KEY,
-          factory,
-          factories: [factory],
-          openCreateWorkOrder: vi.fn(),
-        }}
-      >
-        <CreateWorkOrderDialog open onClose={vi.fn()} onCreated={vi.fn()} />
-      </FactoriesLayoutContext.Provider>,
-    );
+    renderComposer();
 
     const input = await screen.findByTestId("work-order-description-input");
     await user.click(input);
@@ -118,5 +127,40 @@ describe("CreateWorkOrderDialog skill slash", () => {
     await waitFor(() => {
       expect(input).toHaveTextContent("/oypirate");
     });
+  });
+
+  it("keeps an empty composer open on Escape until the attachment upload finishes", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    filesCreateFactoryFile.mockResolvedValue({
+      data: { file: { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", uploadUrl: "https://files.example/bug.png" } },
+    });
+    let finishUpload = () => {};
+    const pendingUpload = new Promise<Response>((resolve) => {
+      finishUpload = () => resolve(new Response(null, { status: 204 }));
+    });
+    const upload = vi.fn().mockReturnValue(pendingUpload);
+    vi.stubGlobal("fetch", upload);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+    renderComposer(onClose);
+
+    const input = await screen.findByTestId("work-order-description-input");
+    await user.click(input);
+    fireEvent.paste(input, {
+      clipboardData: {
+        files: [new File(["png"], "bug.png", { type: "image/png" })],
+        getData: () => "",
+      },
+    });
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    finishUpload();
+    await screen.findByRole("img", { name: "bug.png" });
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   });
 });

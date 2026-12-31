@@ -222,7 +222,7 @@ describe("CreateWorkOrderRequestDialog", () => {
     expect(screen.getByTestId("create-work-order-request-title")).toHaveValue("Refunds fail on retry.");
   });
 
-  it("adds attach-only images to the create payload", async () => {
+  it("keeps an attachment-only draft for creation if the user cancels discard", async () => {
     const user = userEvent.setup();
     const onCreate = vi.fn();
     const onDescriptionChange = vi.fn();
@@ -238,7 +238,6 @@ describe("CreateWorkOrderRequestDialog", () => {
     ]);
 
     renderRequestDialog({
-      description: "Refunds fail.",
       onCreate,
       onDescriptionChange,
       onUploadFiles,
@@ -248,12 +247,15 @@ describe("CreateWorkOrderRequestDialog", () => {
       screen.getByTestId("create-work-order-request-image-input"),
       new File(["receipt"], "receipt.png", { type: "image/png" }),
     );
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog", { name: "Discard draft?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
     await user.click(screen.getByTestId("create-work-order-request-create"));
 
     expect(onDescriptionChange).not.toHaveBeenCalled();
     expect(onCreate).toHaveBeenCalledWith({
-      title: "Refunds fail.",
-      description: "Refunds fail.\n\n![receipt.png](sp-file://file-2)",
+      title: CREATE_WORK_ORDER_REQUEST_COPY.title,
+      description: "![receipt.png](sp-file://file-2)",
     });
   });
 
