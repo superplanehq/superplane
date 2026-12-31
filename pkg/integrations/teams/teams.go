@@ -307,8 +307,7 @@ func (t *Teams) HandleRequest(ctx core.HTTPRequestContext) {
 }
 
 func (t *Teams) handleMessage(ctx core.HTTPRequestContext, activity Activity) {
-	ctx.Logger.Infof("handling message activity: id=%s, from=%s, conversation=%s, text=%q",
-		activity.ID, activity.From.Name, activity.Conversation.ID, activity.Text)
+	ctx.Logger.Infof("handling message activity: id=%s, conversation=%s", activity.ID, activity.Conversation.ID)
 
 	subscriptions, err := ctx.Integration.ListSubscriptions()
 	if err != nil {
