@@ -182,7 +182,8 @@ describe("useFirstRunGitHubEnterprise", () => {
 
     await user.click(screen.getByRole("button", { name: "submit owner" }));
 
-    expect(openRedirectPrompt).toHaveBeenCalledExactlyOnceWith(newStep);
+    expect(openRedirectPrompt).toHaveBeenCalledTimes(1);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(newStep);
     expect(screen.getByText("/org-1/workspaces/pay-k7m2xqab/setup")).toBeInTheDocument();
   });
 });
