@@ -545,34 +545,27 @@ The On Topic Message trigger starts a workflow execution when a message is publi
 
 ### How it works
 
-During setup, SuperPlane creates a webhook endpoint for this trigger and subscribes it to the selected SNS topic using HTTPS. SNS sends notification payloads to the webhook endpoint, which then emits workflow events.
+During setup, SuperPlane creates an HTTPS webhook and subscribes it to the selected SNS topic. SuperPlane confirms new and replacement subscriptions with a signed request so that removal requires AWS authentication. Workflow events contain notification data and omit subscription management fields.
+
+If you use a custom AWS role, grant it the `sns:ConfirmSubscription` permission on the selected topic ARN.
 
 ### Example Data
 
 ```json
 {
   "data": {
-    "account": "123456789012",
-    "detail": {
-      "message": "{\"orderId\":\"ord_123\",\"status\":\"created\"}",
-      "messageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
-      "subject": "order.created",
-      "timestamp": "2026-01-10T10:00:00Z",
-      "topicArn": "arn:aws:sns:us-east-1:123456789012:orders-events"
-    },
-    "message": "{\"orderId\":\"ord_123\",\"status\":\"created\"}",
-    "messageAttributes": {
+    "Message": "{\"orderId\":\"ord_123\",\"status\":\"created\"}",
+    "MessageAttributes": {
       "eventType": {
         "Type": "String",
         "Value": "order.created"
       }
     },
-    "messageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
-    "region": "us-east-1",
-    "subject": "order.created",
-    "timestamp": "2026-01-10T10:00:00Z",
-    "topicArn": "arn:aws:sns:us-east-1:123456789012:orders-events",
-    "type": "Notification"
+    "MessageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
+    "Subject": "order.created",
+    "Timestamp": "2026-01-10T10:00:00Z",
+    "TopicArn": "arn:aws:sns:us-east-1:123456789012:orders-events",
+    "Type": "Notification"
   },
   "timestamp": "2026-01-10T10:00:02.000000000Z",
   "type": "aws.sns.topic.message"

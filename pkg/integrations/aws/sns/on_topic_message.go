@@ -57,7 +57,9 @@ func (t *OnTopicMessage) Documentation() string {
 
 ## How it works
 
-During setup, SuperPlane creates a webhook endpoint for this trigger and subscribes it to the selected SNS topic using HTTPS. SNS sends notification payloads to the webhook endpoint, which then emits workflow events.`
+During setup, SuperPlane creates an HTTPS webhook and subscribes it to the selected SNS topic. SuperPlane confirms new and replacement subscriptions with a signed request so that removal requires AWS authentication. Workflow events contain notification data and omit subscription management fields.
+
+If you use a custom AWS role, grant it the ` + "`sns:ConfirmSubscription`" + ` permission on the selected topic ARN.`
 }
 
 func (t *OnTopicMessage) Icon() string {
@@ -190,69 +192,29 @@ func (t *OnTopicMessage) HandleWebhook(ctx core.WebhookRequestContext) (int, *co
 }
 
 func (t *OnTopicMessage) confirmSubscription(ctx core.WebhookRequestContext, config OnTopicMessageConfiguration, message SubscriptionMessage) (int, *core.WebhookResponseBody, error) {
-	if strings.TrimSpace(message.TopicArn) != config.TopicArn {
+	if strings.TrimSpace(message.TopicArn) != strings.TrimSpace(config.TopicArn) {
 		ctx.Logger.Infof("message topic ARN %s does not match configured topic ARN %s, ignoring", message.TopicArn, config.TopicArn)
 		return http.StatusOK, nil, nil
 	}
 
-	if message.SubscribeURL == "" {
-		ctx.Logger.Errorf("missing SubscribeURL")
-		return http.StatusBadRequest, nil, fmt.Errorf("missing SubscribeURL")
-	}
-
-	subscribeURL, err := url.Parse(message.SubscribeURL)
+	topicArn, err := requireTopicArn(config.TopicArn)
 	if err != nil {
-		ctx.Logger.Errorf("invalid SubscribeURL: %v", err)
-		return http.StatusBadRequest, nil, fmt.Errorf("invalid SubscribeURL: %w", err)
+		return http.StatusInternalServerError, nil, fmt.Errorf("invalid SNS topic configuration: %w", err)
 	}
 
-	if subscribeURL.Scheme != "https" {
-		ctx.Logger.Errorf("SubscribeURL must use https")
-		return http.StatusBadRequest, nil, fmt.Errorf("SubscribeURL must use https")
-	}
-
-	host := strings.ToLower(subscribeURL.Hostname())
-	if host == "" {
-		ctx.Logger.Errorf("SubscribeURL host is required")
-		return http.StatusBadRequest, nil, fmt.Errorf("SubscribeURL host is required")
-	}
-
-	if !strings.HasSuffix(host, ".amazonaws.com") && !strings.HasSuffix(host, ".amazonaws.com.cn") {
-		ctx.Logger.Errorf("SubscribeURL host must be an AWS SNS domain")
-		return http.StatusBadRequest, nil, fmt.Errorf("SubscribeURL host must be an AWS SNS domain")
-	}
-
-	req, err := http.NewRequest(http.MethodGet, subscribeURL.String(), nil)
+	region, err := requireRegion(config.Region)
 	if err != nil {
-		ctx.Logger.Errorf("failed to create request to confirm subscription: %v", err)
-		return http.StatusInternalServerError, nil, fmt.Errorf("failed to create request: %w", err)
+		return http.StatusInternalServerError, nil, fmt.Errorf("invalid SNS region configuration: %w", err)
 	}
 
-	response, err := ctx.HTTP.Do(req)
+	credentials, err := common.CredentialsFromInstallation(ctx.Integration)
 	if err != nil {
-		ctx.Logger.Errorf("failed to confirm SNS subscription: %v", err)
-		return http.StatusInternalServerError, nil, fmt.Errorf("failed to confirm SNS subscription: %w", err)
+		return http.StatusInternalServerError, nil, fmt.Errorf("failed to load AWS credentials from integration: %w", err)
 	}
 
-	defer response.Body.Close()
-
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		responseBody, readErr := io.ReadAll(response.Body)
-		if readErr != nil {
-			ctx.Logger.Errorf("failed to read response body: %v", readErr)
-			return http.StatusInternalServerError, nil, fmt.Errorf(
-				"SNS subscription confirmation failed with status %d and unreadable body: %v",
-				response.StatusCode,
-				readErr,
-			)
-		}
-
-		ctx.Logger.Errorf("SNS subscription confirmation failed with status %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
-		return http.StatusInternalServerError, nil, fmt.Errorf(
-			"SNS subscription confirmation failed with status %d: %s",
-			response.StatusCode,
-			strings.TrimSpace(string(responseBody)),
-		)
+	client := NewClient(ctx.HTTP, credentials, region)
+	if err := client.ConfirmSubscription(topicArn, message.Token); err != nil {
+		return http.StatusInternalServerError, nil, err
 	}
 
 	ctx.Logger.Info("Subscription confirmation was successful")
@@ -271,7 +233,15 @@ func (t *OnTopicMessage) emitTopicNotification(ctx core.WebhookRequestContext, m
 		return http.StatusOK, nil, nil
 	}
 
-	if err := ctx.Events.Emit("aws.sns.topic.message", message); err != nil {
+	if err := ctx.Events.Emit(topicMessageEventType, map[string]any{
+		"Type":              message.Type,
+		"MessageId":         message.MessageID,
+		"TopicArn":          message.TopicArn,
+		"Subject":           message.Subject,
+		"Message":           message.Message,
+		"Timestamp":         message.Timestamp,
+		"MessageAttributes": message.MessageAttributes,
+	}); err != nil {
 		return http.StatusInternalServerError, nil, fmt.Errorf("failed to emit topic message event: %w", err)
 	}
 
