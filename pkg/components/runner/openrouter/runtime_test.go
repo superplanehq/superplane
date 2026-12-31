@@ -462,6 +462,11 @@ case "$1" in
         }
       '
     fi
+    if [ -n "$LARGE_STDERR" ]; then
+      node -e '
+        process.stderr.write(process.env.FIXTURE_TOKEN + "x".repeat(65522) + "\n");
+      '
+    fi
     if [ -n "$SPLIT_REPLY" ]; then
       node -e '
         const credential = process.env.FIXTURE_TOKEN;
@@ -473,9 +478,11 @@ case "$1" in
       '
       exit 0
     fi
-    for chunk in 'hello ' 'hello ' 'world'; do
-      printf '{"type":"text","part":{"type":"text","id":"p1","text":"%s"}}\n' "$chunk"
-    done
+    node -e '
+      for (const [id,text] of [["p1","hello "],["p1","hello "],["p2","world"]]) {
+        console.log(JSON.stringify({type: "text", part: {type: "text", id, text}}));
+      }
+    '
     echo '{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}'
     ;;
   *) exit 1 ;;
@@ -540,10 +547,28 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 	})
 	t.Run("oversized telemetry preserves usage", func(t *testing.T) {
 		result, output, _ := runPrompt("LARGE_TELEMETRY")
+		merge := exec.Command("node", filepath.Join(dir, "llm_usage.js"), "merge")
+		merge.Env = append(os.Environ(), "SUPERPLANE_TASK_DIR="+dir, "SUPERPLANE_RESULT_FILE="+result)
+		mergedOutput, mergeErr := merge.CombinedOutput()
+		require.NoError(t, mergeErr, "%s", mergedOutput)
 		data, err := os.ReadFile(result)
 		require.NoError(t, err, "%s", output)
 		require.LessOrEqual(t, len(data), 512*1024)
 		require.Greater(t, resultPayload(t, result)["usage"].(map[string]any)["input_tokens"].(float64), float64(0))
+	})
+
+	t.Run("oversized stderr suppresses partial lines", func(t *testing.T) {
+		_, output, err := runPrompt("LARGE_STDERR", "FIXTURE_TOKEN=fixture42PrivateValue")
+		require.NoError(t, err, "%s", output)
+		require.NotContains(t, string(output), "PrivateValue")
+	})
+
+	t.Run("reply delivery failure ends activity", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "agent_message.js"), []byte("exports.recordAgentMessage = async () => {throw Error('delivery rejected')};"), 0600))
+		_, output, err := runPrompt("", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis", "SUPERPLANE_PLANNING_SESSION_ID=fixture")
+		require.Error(t, err)
+		require.Contains(t, string(output), "delivery rejected")
+		require.Contains(t, string(output), "\"type\":\"activity_end\",\"status\":\"failed\"")
 	})
 
 	for _, mode := range []string{"stdout", "activity"} {
@@ -627,7 +652,7 @@ proxy.on("connect", (req, client, head) => {
   try {
     for (const name of ["HTTP_PROXY", "http_proxy"]) {
       const env = {PATH: process.env.PATH,
-        CURL_CA_BUNDLE: root+"/cert.pem",
+        NODE_EXTRA_CA_CERTS: root+"/cert.pem",
         OPENCODE_MODELS_URL: "https://catalog.invalid:"+catalog.address().port,
         [name]: "http://127.0.0.1:"+proxy.address().port};
       assert.equal(await ensureOpenCodeModelCatalog(path.join(root,name),"fixture",env,()=>({}),2), "cache");

@@ -180,6 +180,13 @@ function mergeResult(resultFile, taskDir) {
   if (sidecarHasOutcomes(sidecar)) {
     merged.modelCallOutcomes = sidecar.modelCallOutcomes;
   }
+  // The daemon reads at most 512 KiB. Sidecar telemetry can span many
+  // prompts, so keep aggregate usage when the detailed history will not fit.
+  const oversized = () => Buffer.byteLength(JSON.stringify(merged) + "\n") > 512 * 1024;
+  if (oversized()) {
+    delete merged.telemetry;
+    delete merged.modelCallOutcomes;
+  }
   fs.writeFileSync(resultFile, `${JSON.stringify(merged)}\n`);
 }
 

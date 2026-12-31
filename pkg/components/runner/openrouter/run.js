@@ -1483,14 +1483,14 @@ async function runPrompt(promptFile, model, helpers = {}) {
       delete safePayload.modelCallOutcomes;
       printLiveLogLine("OpenCode result payload exceeds 512 KiB");
     }
-    activity.end(failed ? "failed" : "passed");
-    await activity.flush();
     fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
     accumulateLLMUsage(safePayload);
     fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
     if (planning) {
       await recordAgentMessage(safePayload.result);
     }
+    activity.end(failed ? "failed" : "passed");
+    await activity.flush();
     formatTurnResult({
       is_error: failed,
       num_turns:
@@ -1597,12 +1597,16 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
       return;
     }
     let pending = "";
+    let discarding = false;
     let finished = false;
     const flush = () => {
-      if (pending) {
-        writeStderr(pending);
-        pending = "";
+      if (pending && !discarding) {
+        const module = loadActivityStreamModule();
+        const safe = module.sanitizeLogText ? module.sanitizeLogText(pending) : pending;
+        stderrText = (stderrText + safe).slice(-512 * 1024);
+        writeStderr(safe);
       }
+      pending = "";
     };
     const finish = () => {
       if (finished) return;
@@ -1610,13 +1614,25 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
       flush();
       resolve();
     };
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      const text = String(chunk);
-      stderrText = (stderrText + text).slice(-512 * 1024);
-      pending = (pending + text).slice(-64 * 1024);
-      const lines = pending.split(/\r?\n/);
-      pending = lines.pop() || "";
-      for (const line of lines) writeStderr(`${line}\n`);
+      const lines = String(chunk).split("\n");
+      for (let index = 0; index < lines.length; index++) {
+        if (!discarding) {
+          pending += lines[index];
+          if (pending.length > 64 * 1024) {
+            pending = "";
+            discarding = true;
+          }
+        }
+        if (index < lines.length - 1) {
+          if (!discarding) {
+            pending += "\n";
+            flush();
+          }
+          discarding = false;
+        }
+      }
     });
     child.stderr.on("end", finish);
     child.stderr.on("error", finish);
@@ -2058,9 +2074,9 @@ function readSessionStepUsagesFromSqliteNative(dbPath) {
         )
         .get();
       const query = hasV2
-        ? "SELECT id, data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
+        ? "SELECT id, json_object('type', 'assistant', 'tokens', json_extract(data, '$.tokens'), 'cost', json_extract(data, '$.cost')) AS data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
         : "SELECT id, data FROM part WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish') ORDER BY time_created, id";
-      const rows = db.prepare(query).all();
+      const rows = db.prepare(query).iterate();
       return stepUsagesFromRows(dbPath, rows);
     } finally {
       db.close();
@@ -2087,7 +2103,7 @@ function readSessionStepUsagesFromSqliteCli(dbPath) {
       "-json",
       dbPath,
       hasV2
-        ? "SELECT id, data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
+        ? "SELECT id, json_object('type', 'assistant', 'tokens', json_extract(data, '$.tokens'), 'cost', json_extract(data, '$.cost')) AS data FROM session_message WHERE type='assistant' ORDER BY time_created, session_id, seq"
         : `SELECT id, data FROM part
        WHERE json_extract(data, '$.type') IN ('step-finish', 'step_finish')
        ORDER BY time_created, id`,
@@ -2351,7 +2367,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
 
   function queueContent(kind, part, text) {
     const id = part.id || part.partID;
-    if (pendingContent && (pendingContent.kind !== kind || pendingContent.id !== id)) flushContent();
+    if (pendingContent && (pendingContent.kind !== kind)) flushContent();
     if (!pendingContent) pendingContent = { kind, id, part, text: "", bytes: 0, oversized: false };
     pendingContent.bytes += Buffer.byteLength(text);
     if (pendingContent.bytes > MAX_REPLY_BYTES) {
@@ -2453,6 +2469,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
         event.part && typeof event.part === "object" ? event.part : {};
       switch (type) {
         case "step_start":
+          lastTextID = "";
           if (!announcedStart) {
             announcedStart = true;
             println("OpenCode started");
@@ -2462,7 +2479,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride, version
         case "text": {
           const text = typeof part.text === "string" ? part.text : "";
           const id = part.id || part.partID;
-          const continuation = version === 2 && id && id === lastTextID;
+          const continuation = version === 2 && lastTextID && roundOpen;
           if (!text || (!continuation && !text.trim())) break;
 
           // V1 sends snapshots. V2 sends deltas, including whitespace.
@@ -3098,23 +3115,38 @@ async function downloadModelCatalog(url, env) {
   // its own proxy after that point, including on hosts outside EC2.
   const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
   if (proxy) {
-    const { stdout } = await promisify(execFile)(
-      "curl",
-      [
-        "-q", "--fail", "--silent", "--location", "--globoff",
-        "--proto", "=http,https", "--proto-redir", "=https", "--url", url,
-      ],
-      {
-        env: {
-          ...env,
-          http_proxy: env.http_proxy || env.HTTP_PROXY,
-          https_proxy: env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY,
+    let caDirectory;
+    let caBundle;
+    if (env.NODE_EXTRA_CA_CERTS && !env.CURL_CA_BUNDLE) {
+      caDirectory = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "opencode-ca-"));
+      caBundle = path.join(caDirectory, "bundle.pem");
+      const roots = env.SSL_CERT_FILE
+        ? fs.readFileSync(env.SSL_CERT_FILE, "utf8")
+        : require("node:tls").rootCertificates.join("\n");
+      fs.writeFileSync(caBundle, roots + "\n" + fs.readFileSync(env.NODE_EXTRA_CA_CERTS, "utf8"), { mode: 0o600 });
+    }
+    try {
+      const { stdout } = await promisify(execFile)(
+        "curl",
+        [
+          "-q", "--fail", "--silent", "--location", "--globoff",
+          "--proto", "=http,https", "--proto-redir", "=https", "--url", url,
+        ],
+        {
+          env: {
+            ...env,
+            ...(caBundle ? { CURL_CA_BUNDLE: caBundle } : {}),
+            http_proxy: env.http_proxy || env.HTTP_PROXY,
+            https_proxy: env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY,
+          },
+          timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
+          maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
         },
-        timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
-        maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
-      },
-    );
-    return stdout;
+      );
+      return stdout;
+    } finally {
+      if (caDirectory) fs.rmSync(caDirectory, { recursive: true, force: true });
+    }
   }
   const response = await fetch(url, { signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS) });
   if (!response.ok) {
