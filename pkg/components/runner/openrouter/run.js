@@ -15,6 +15,7 @@ const { isDeepStrictEqual, promisify } = require("node:util");
 
 // Match the runner's default result file limit.
 const MAX_REPLY_BYTES = 512 * 1024;
+const MAX_RESULT_BYTES = MAX_REPLY_BYTES - 1024;
 const TOOL_RESULT_MAX_CHARS = 800;
 const TOOL_RESULT_MAX_LINES = 24;
 const DEFAULT_WAIT_CAP_MS = 3_600_000;
@@ -1474,14 +1475,17 @@ async function runPrompt(promptFile, model, helpers = {}) {
     telemetry.attachToResult(payload, { name: promptSeriesName(promptFile) });
     const activityModule = loadActivityStreamModule();
     const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
-    if (Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_REPLY_BYTES) {
+    const oversizedResult = () => Buffer.byteLength(JSON.stringify(safePayload) + "\n") > MAX_RESULT_BYTES;
+    if (oversizedResult()) {
+      // Detailed history is optional. Preserve replies and aggregate usage.
+      delete safePayload.telemetry;
+      delete safePayload.modelCallOutcomes;
+    }
+    if (oversizedResult()) {
       failed = true;
       exitCode = 1;
       safePayload.result = "";
-      // Keep aggregate usage when detailed turn history exceeds the transport.
-      if (safePayload.telemetry) safePayload.telemetry.turns = [];
-      delete safePayload.modelCallOutcomes;
-      printLiveLogLine("OpenCode result payload exceeds 512 KiB");
+      printLiveLogLine("OpenCode result payload exceeds the runner limit");
     }
     fs.writeFileSync(resultFile, `${JSON.stringify(safePayload)}\n`);
     accumulateLLMUsage(safePayload);

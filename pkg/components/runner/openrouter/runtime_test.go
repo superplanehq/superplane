@@ -546,7 +546,9 @@ process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.
 		require.Empty(t, resultPayload(t, result)["result"])
 	})
 	t.Run("oversized telemetry preserves usage", func(t *testing.T) {
-		result, output, _ := runPrompt("LARGE_TELEMETRY")
+		result, output, promptErr := runPrompt("LARGE_TELEMETRY")
+		require.NoError(t, promptErr, "%s", output)
+		require.Equal(t, "hello hello world", resultPayload(t, result)["result"])
 		merge := exec.Command("node", filepath.Join(dir, "llm_usage.js"), "merge")
 		merge.Env = append(os.Environ(), "SUPERPLANE_TASK_DIR="+dir, "SUPERPLANE_RESULT_FILE="+result)
 		mergedOutput, mergeErr := merge.CombinedOutput()

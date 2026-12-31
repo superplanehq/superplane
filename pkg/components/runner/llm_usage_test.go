@@ -346,7 +346,7 @@ func TestMergeLLMUsageBoundsDetailedTelemetry(t *testing.T) {
 		map[string]any{"telemetry": map[string]any{
 			"num_turns": 1,
 			"usage":     map[string]any{"input_tokens": 12},
-			"turns":     []any{map[string]any{"message": strings.Repeat("x", 600*1024)}},
+			"turns":     []any{map[string]any{"message": strings.Repeat("x", 523100)}},
 		}},
 	}})
 	require.NoError(t, err)
@@ -355,7 +355,7 @@ func TestMergeLLMUsageBoundsDetailedTelemetry(t *testing.T) {
 	runMerge(t, taskDir, result)
 	data, err = os.ReadFile(result)
 	require.NoError(t, err)
-	require.LessOrEqual(t, len(data), 512*1024)
+	require.LessOrEqual(t, len(data), 512*1024-1024)
 	merged := readJSONFile(t, result)
 	require.Equal(t, "done", merged["result"])
 	require.Equal(t, float64(12), merged["usage"].(map[string]any)["input_tokens"])

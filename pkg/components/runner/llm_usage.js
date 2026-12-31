@@ -2,6 +2,7 @@
 "use strict";
 
 const fs = require("fs");
+const MAX_RESULT_BYTES = 512 * 1024 - 1024;
 const path = require("path");
 
 function sidecarPath(taskDir) {
@@ -103,6 +104,7 @@ function readPromptSeries(taskDir) {
     return [];
   }
   try {
+    if (fs.statSync(file).size > MAX_RESULT_BYTES) return [];
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.series)) {
       return [];
@@ -180,9 +182,9 @@ function mergeResult(resultFile, taskDir) {
   if (sidecarHasOutcomes(sidecar)) {
     merged.modelCallOutcomes = sidecar.modelCallOutcomes;
   }
-  // The daemon reads at most 512 KiB. Sidecar telemetry can span many
+  // Leave 1 KiB for the webhook envelope. Sidecar telemetry can span many
   // prompts, so keep aggregate usage when the detailed history will not fit.
-  const oversized = () => Buffer.byteLength(JSON.stringify(merged) + "\n") > 512 * 1024;
+  const oversized = () => Buffer.byteLength(JSON.stringify(merged) + "\n") > MAX_RESULT_BYTES;
   if (oversized()) {
     delete merged.telemetry;
     delete merged.modelCallOutcomes;
