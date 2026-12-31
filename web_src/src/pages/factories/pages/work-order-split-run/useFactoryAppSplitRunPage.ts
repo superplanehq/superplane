@@ -102,7 +102,7 @@ export function useFactoryAppSplitRunPage() {
     isAnalyzing,
     columnApps,
     columnAppCheckRuns,
-  } = useSplitRunWorkOrderExtras(organizationId, factoryId, order, liveWorkOrder.data);
+  } = useSplitRunWorkOrderExtras(organizationId, factoryId, order, liveWorkOrder.data ?? undefined);
   const { resolveUser } = useOrgUserLookup(organizationId);
   const lineStages = factory?.lines?.find((line) => line.id === query.lineId)?.stages;
   const fixture = useMemo(

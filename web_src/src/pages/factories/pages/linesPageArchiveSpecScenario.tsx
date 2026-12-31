@@ -30,7 +30,7 @@ export async function expectArchiveAfterBoardRefresh() {
     data: { orders: !archived && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
   }));
   const describe = vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockImplementation(async () => {
-    if (archived) throw new Error("Not Found");
+    if (archived) throw Object.assign(new Error("Task not found"), { status: 404 });
     return { ...response, data: { order } };
   });
   const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({

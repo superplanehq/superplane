@@ -75,7 +75,7 @@ export function WorkOrderDetailPanel({
   const actions = useWorkOrderDetailActions(organizationId, factoryId, orderId);
   // Memoize so derived arrays (e.g. `assigneeIds`) keep a stable reference
   // across re-renders/refetches that don't actually change `order`.
-  const derived = useMemo(() => getWorkOrderDetailDerived(order), [order]);
+  const derived = useMemo(() => getWorkOrderDetailDerived(order ?? undefined), [order]);
 
   usePageTitle(workOrderDetailTitle(order, factory), { enabled: chrome === "page" });
 
