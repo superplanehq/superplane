@@ -17,7 +17,8 @@ task-specific data directories. V2 does not provide LSP diagnostics. Use the
 repository's compiler, lint, and typecheck commands.
 
 The runtime needs the existing provider credentials, provider endpoint,
-proxy variables, and TLS certificates. OpenRouter needs HTTPS access to
+proxy variables, and TLS certificates. Proxied runners use curl to fetch the
+catalog. The runner images already include curl. OpenRouter needs HTTPS access to
 models.opencode.ai for the model catalog. The API and workers need no new
 Secret keys or environment variables. Launchpad staging configuration includes this
 catalog host. Launchpad production configuration permits public task egress. Hosted and self-hosted
@@ -51,7 +52,8 @@ task ID, current bytes, peak bytes, limit, OOM kills, and up to three processes
 ordered by RSS. Process records contain PID, process name, and RSS bytes.
 They contain no command arguments or environment values. The task completion
 log retains the final memory measurement. OpenCode logs its installed version
-and emits a progress heartbeat with its last event and tool name.
+and emits a progress heartbeat with its last event and tool name. Managed
+RoboRev jobs send separate progress updates to the prompt every minute.
 
 ## Release and rollback
 

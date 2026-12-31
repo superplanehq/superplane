@@ -426,3 +426,108 @@ main()
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 }
+
+func TestOpenCodeV2KeepsReviewJSONAndReplyTextIntact(t *testing.T) {
+	dir := t.TempDir()
+	writeTaskHelpers(t, dir)
+	for name, data := range map[string]string{"prompt_count": "0", "prompt.txt": "Reply"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode"), []byte(`#!/bin/sh
+case "$1" in
+  --version) echo 'opencode v2.7.0' ;;
+  debug)
+    node -e '
+      const path = process.env.OPENCODE_CONFIG;
+      const info = JSON.parse(require("node:fs").readFileSync(path));
+      if (process.env.DROP_PERMISSIONS) delete info.permissions;
+      console.log(JSON.stringify([{type: "document", path, info}]));
+    ' ;;
+  run)
+    if [ -n "$LARGE_REPLY" ]; then
+      node -e '
+        const part = {id: "p1", text: "a".repeat(128 * 1024)};
+        for (let i=0; i<5; i++) console.log(JSON.stringify({type: "text", part}));
+      '
+    fi
+    for chunk in 'hello ' 'hello ' 'world'; do
+      printf '{"type":"text","part":{"type":"text","id":"p1","text":"%s"}}\n' "$chunk"
+    done
+    echo '{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}'
+    ;;
+  *) exit 1 ;;
+esac
+`), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".agents", "skills"), 0700))
+	probe := exec.Command("node", "-e", `
+const run = require("./run.js");
+const config = run.buildOpenCodeConfig({
+  version: run.openCodeVersion(),
+  cwd: process.argv[1],
+  env: {SUPERPLANE_REVIEW_PROMPT: "1"},
+});
+process.stdout.write(JSON.stringify({skills: config.skills, permissions: config.permissions}));
+`, dir)
+	out, err := probe.Output()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"permissions":[
+		{"action":"*","resource":"*","effect":"deny"},
+		{"action":"superplane_global_*","resource":"*","effect":"allow"}
+	]}`, string(out))
+
+	runPrompt := func(flag string) (string, []byte, error) {
+		result := filepath.Join(dir, flag+"result.json")
+		cmd := exec.Command("node", "run.js", filepath.Join(dir, "prompt.txt"), "fixture")
+		cmd.Env = append(os.Environ(), "SUPERPLANE_TASK_DIR="+dir, "SUPERPLANE_RESULT_FILE="+result,
+			"CUSTOM_LLM_API_TYPE=openai-compatible", "CUSTOM_LLM_API_KEY=fixture", "CUSTOM_LLM_BASE_URL=http://127.0.0.1:1")
+		if flag != "" {
+			cmd.Env = append(cmd.Env, flag+"=1")
+		}
+		output, err := cmd.CombinedOutput()
+		return result, output, err
+	}
+	t.Run("missing permissions without diagnostics", func(t *testing.T) {
+		result, output, err := runPrompt("DROP_PERMISSIONS")
+		require.Error(t, err)
+		require.Contains(t, string(output), "OpenCode configuration")
+		require.NoFileExists(t, result)
+	})
+	t.Run("repeated fragments", func(t *testing.T) {
+		result, output, err := runPrompt("")
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, "hello hello world", resultPayload(t, result)["result"])
+	})
+	t.Run("oversized reply", func(t *testing.T) {
+		result, output, err := runPrompt("LARGE_REPLY")
+		require.Error(t, err)
+		require.Contains(t, string(output), "reply exceeds")
+		require.Empty(t, resultPayload(t, result)["result"])
+	})
+}
+
+func TestOpenCodeV2CatalogUsesTaskProxy(t *testing.T) {
+	command := exec.Command("node", "-e", `
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const { ensureOpenCodeModelCatalog } = require("./run.js");
+const proxy = http.createServer((req, res) => {
+  assert.equal(req.url, "http://catalog.invalid/experimental/v2.0/api.json?type=chat");
+  res.end(JSON.stringify({openrouter: {models: {fixture: {id: "fixture"}}}}));
+});
+proxy.listen(0, "127.0.0.1", async () => {
+  const env = {
+    PATH: process.env.PATH,
+    OPENCODE_MODELS_URL: "http://catalog.invalid",
+    HTTP_PROXY: "http://127.0.0.1:" + proxy.address().port,
+  };
+  try {
+    const source = await ensureOpenCodeModelCatalog(process.argv[1], "fixture", env, () => ({}), 2);
+    assert.equal(source, "cache");
+  } finally {
+    proxy.close();
+  }
+});`, t.TempDir())
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+}

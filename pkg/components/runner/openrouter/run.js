@@ -10,8 +10,11 @@
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
-const { spawn, spawnSync } = require("child_process");
+const { execFile, spawn, spawnSync } = require("child_process");
+const { isDeepStrictEqual, promisify } = require("node:util");
 
+// Match the runner's default result file limit.
+const MAX_REPLY_BYTES = 512 * 1024;
 const TOOL_RESULT_MAX_CHARS = 800;
 const TOOL_RESULT_MAX_LINES = 24;
 const DEFAULT_WAIT_CAP_MS = 3_600_000;
@@ -969,7 +972,7 @@ function buildOpenCodeConfig({
   if (envFlag(env, "SUPERPLANE_REVIEW_PROMPT")) {
     // Only RoboRev reads the checkout. Do not load instructions from the PR.
     config.permission = { "*": "deny", [`${GLOBAL_MCP_SERVER}_*`]: "allow" };
-    return version === 2 ? convertOpenCodeConfig(config, cwd) : config;
+    return version === 2 ? convertOpenCodeConfig(config) : config;
   }
   const references = workspaceRepositoryReferences(taskDir, env);
   if (Object.keys(references).length > 0) config.references = references;
@@ -1319,6 +1322,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
       writeSessionID(sp, sessionID);
     },
     activity,
+    version,
   );
   const loadSessionUsage = helpers.readSessionUsage || readSessionUsage;
   const sessionUsageBefore = loadSessionUsage(sp);
@@ -2299,13 +2303,16 @@ function println(text = "") {
   writeStdout(`${text}\n`);
 }
 
-function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
+function createOpenCodeFormatter(telemetry, onSession, activityOverride, version = 1) {
   const tracker = telemetry || loadTurnTelemetry();
   const activity =
     activityOverride ||
     loadActivityStreamModule().createActivityStream({ provider: "openrouter" });
   const tools = createToolTracker(tracker);
-  const contentText = new Map();
+  const snapshots = version === 1 && activity.enabled ? new Map() : null;
+  let contentSequence = 0;
+  let lastTextID = "";
+  let replyBytes = 0;
   const toolOutputText = new Map();
   let sessionID = "";
   let resultFailed = false;
@@ -2339,12 +2346,30 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
     roundOpen = true;
   }
 
+  function emitContent(kind, part, text) {
+    if (!activity.enabled) return;
+    const id = String(part.id || part.partID || kind + "-" + ++contentSequence);
+    const previous = snapshots?.get(id);
+    const delta = previous && text.startsWith(previous)
+      ? text.slice(previous.length)
+      : text;
+    snapshots?.set(id, text);
+    activity.startContent(kind, id, {
+      startedAt: openCodePartTime(part, "start"),
+    });
+    activity.appendContent(kind, id, delta);
+    activity.endContent(id, { endedAt: openCodePartTime(part, "end") });
+  }
+
   return {
     beginSpawn() {
       resultFailed = false;
       errorText = "";
       announcedStart = false;
       lastText = "";
+      lastTextID = "";
+      replyBytes = 0;
+      snapshots?.clear();
       usage = emptyUsage();
       cost = 0;
       roundOpen = false;
@@ -2384,41 +2409,28 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           beginRound(undefined, {});
           break;
         case "text": {
-          const text = openCodePartText(contentText, part);
-          if (text.trim()) {
-            lastText = text.replace(/\s+$/, "");
-            if (!roundOpen) {
-              beginRound(undefined, { message: lastText });
-            }
-            const contentID = emitOpenCodeContent(
-              activity,
-              contentText,
-              "assistant",
-              part,
-              lastText,
-            );
-            activity.endContent(contentID, {
-              endedAt: openCodePartTime(part, "end"),
-            });
-            if (!activity.enabled) {
-              println(lastText);
-            }
+          const text = typeof part.text === "string" ? part.text : "";
+          const id = part.id || part.partID;
+          const continuation = version === 2 && id && id === lastTextID;
+          if (!text || (!continuation && !text.trim())) break;
+
+          // V1 sends snapshots. V2 sends deltas, including whitespace.
+          if (!continuation) {
+            lastText = "";
+            replyBytes = 0;
           }
+          lastTextID = id;
+          if (version === 2) replyBytes += Buffer.byteLength(text);
+          lastText = replyBytes > MAX_REPLY_BYTES ? "" : lastText + text;
+          if (!roundOpen) beginRound(undefined, { message: lastText });
+          emitContent("assistant", part, text);
+          if (!activity.enabled) println(text.trimEnd());
           break;
         }
         case "reasoning": {
-          const thinking = openCodePartText(contentText, part);
-          if (thinking.trim()) {
-            const contentID = emitOpenCodeContent(
-              activity,
-              contentText,
-              "reasoning",
-              part,
-              thinking,
-            );
-            activity.endContent(contentID, {
-              endedAt: openCodePartTime(part, "end"),
-            });
+          const thinking = typeof part.text === "string" ? part.text : "";
+          if (thinking && (version === 2 || thinking.trim())) {
+            emitContent("reasoning", part, thinking);
             if (!activity.enabled) {
               println("Thinking");
               println(truncateText(thinking.trim()));
@@ -2468,58 +2480,28 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
     },
     flush(failed) {
       tools.flush(Boolean(failed));
-      for (const [id] of contentText) {
-        activity.endContent(id);
-      }
     },
     snapshot() {
+      const oversized = replyBytes > MAX_REPLY_BYTES;
       return {
         sessionID,
-        resultFailed,
-        errorText,
+        resultFailed: resultFailed || oversized,
+        errorText: oversized ? "OpenCode reply exceeds 512 KiB" : errorText,
         usage,
         cost,
-        lastEvent,
+        lastEvent: oversized ? {} : lastEvent,
         roundOpen,
         successfulRoundtrips,
         successfulRoundtripTimes,
       };
     },
     lastText() {
-      return lastText;
+      return lastText.trimEnd();
     },
     resultFailed() {
       return resultFailed;
     },
   };
-}
-
-function openCodePartText(seenText, part) {
-  const text = typeof part.text === "string" ? part.text : "";
-  const id = String(part.id || part.partID || "");
-  const previous = id ? seenText.get(id) : undefined;
-  if (previous && !text.startsWith(previous)) {
-    return previous + text;
-  }
-  return text;
-}
-
-function emitOpenCodeContent(activity, seenText, kind, part, nextText) {
-  const id = String(part.id || part.partID || `${kind}-${seenText.size + 1}`);
-  const previous = seenText.get(id) || "";
-  if (!activity.enabled) {
-    seenText.set(id, nextText);
-    return id;
-  }
-  const delta = nextText.startsWith(previous)
-    ? nextText.slice(previous.length)
-    : nextText;
-  activity.startContent(kind, id, {
-    startedAt: openCodePartTime(part, "start"),
-  });
-  activity.appendContent(kind, id, delta);
-  seenText.set(id, nextText);
-  return id;
 }
 
 function openCodePartTime(part, key) {
@@ -2930,6 +2912,22 @@ function validateOpenCodeConfig(taskDir, env) {
   );
   if (invalid.length)
     throw new Error(invalid.map(configDiagnosticLine).join("\n"));
+
+  // OpenCode can exit successfully after dropping rules. Its diagnostics
+  // log may be absent, so check the parsed document before running tools.
+  let expected, loaded;
+  try {
+    expected = JSON.parse(fs.readFileSync(env.OPENCODE_CONFIG, "utf8")).permissions;
+    loaded = JSON.parse(result.stdout).find(
+      (item) => item.type === "document" && item.path === env.OPENCODE_CONFIG,
+    )?.info?.permissions;
+  } catch {
+    // Parse errors can include credentials from the configuration.
+    throw new Error("OpenCode configuration could not be verified");
+  }
+  if (!Array.isArray(expected) || !expected.length || !isDeepStrictEqual(loaded, expected)) {
+    throw new Error("OpenCode configuration did not load the required permissions");
+  }
 }
 
 function openCodeVersion(env = process.env) {
@@ -2952,7 +2950,7 @@ function openCodeVersion(env = process.env) {
       "Unsupported OpenCode runtime. Install OpenCode 1.18.31 or @opencode/cli 2.7.0 on the runner.",
     );
   }
-  printLiveLogLine("OpenCode version " + text);
+  writeStderr("OpenCode version " + text + "\n");
   return Number(match[1]);
 }
 
@@ -3035,6 +3033,41 @@ function repositoryDirectories(cwd) {
   }
 }
 
+async function downloadModelCatalog(url, env) {
+  // Node fetch reads proxy settings at process startup. A task can supply
+  // its own proxy after that point, including on hosts outside EC2.
+  const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
+  if (proxy) {
+    const { stdout } = await promisify(execFile)(
+      "curl",
+      [
+        "-q", "--fail", "--silent", "--location", "--globoff",
+        "--proto", "=http,https", "--proto-redir", "=https", "--url", url,
+      ],
+      {
+        env: { ...env, http_proxy: env.http_proxy || env.HTTP_PROXY },
+        timeout: MODEL_CATALOG_REFRESH_TIMEOUT_MS,
+        maxBuffer: MODEL_CATALOG_REFRESH_MAX_BUFFER,
+      },
+    );
+    return stdout;
+  }
+  const response = await fetch(url, { signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS) });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("Model catalog unavailable");
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MODEL_CATALOG_REFRESH_MAX_BUFFER)
+      throw new Error("Model catalog exceeds its size limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function ensureOpenCodeV2Catalog(taskDir, model, env, run = spawnSync) {
   if (customLLMFromEnv(env) || !model) return "config";
   const catalogPath = openCodeModelCatalogPath(taskDir);
@@ -3043,28 +3076,15 @@ async function ensureOpenCodeV2Catalog(taskDir, model, env, run = spawnSync) {
       env.OPENCODE_MODELS_URL || "https://models.opencode.ai",
     ).replace(/\/$/, "");
     try {
-      const response = await fetch(
-        base + "/experimental/v2.0/api.json?type=chat",
-        { signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS) },
-      );
-      if (response.ok) {
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of response.body) {
-          size += chunk.byteLength;
-          if (size > MODEL_CATALOG_REFRESH_MAX_BUFFER)
-            throw new Error("Model catalog exceeds its size limit");
-          chunks.push(chunk);
-        }
-        const body = Buffer.concat(chunks).toString("utf8");
-        const parsed = JSON.parse(body);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-          throw new Error("Invalid model catalog");
-        fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
-        fs.writeFileSync(catalogPath + ".partial", body, { mode: 0o600 });
-        fs.renameSync(catalogPath + ".partial", catalogPath);
-      }
-    } catch {}
+      const body = await downloadModelCatalog(base + "/experimental/v2.0/api.json?type=chat", env);
+      const parsed = JSON.parse(body);
+      if (!parsed?.openrouter?.models) throw new Error("Invalid model catalog");
+      fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+      fs.writeFileSync(catalogPath + ".partial", body, { mode: 0o600 });
+      fs.renameSync(catalogPath + ".partial", catalogPath);
+    } catch {
+      // Offline runners can still use the bundled catalog below.
+    }
   }
   if (modelCatalogIncludes(catalogPath, model)) {
     env.OPENCODE_MODELS_PATH = catalogPath;

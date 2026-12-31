@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createInterface } from "node:readline";
 import { checkoutPath } from "./github.mjs";
 import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
@@ -340,12 +341,45 @@ export function minimumSeverity() {
   return severity[level];
 }
 
-function runWithTimeout(args, options) {
+// RoboRev streams OpenCode JSON lines. Send only progress metadata to
+// the prompt, keeping the review text and credentials in the job.
+function observeOpenCodeReview(child) {
+  let lastEvent = "waiting", tool = null, updated = Date.now();
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  lines.on("line", (line) => {
+    if (!line.startsWith("{")) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!["step_start", "step_finish", "reasoning", "text", "tool_use", "error"].includes(event?.type)) return;
+    lastEvent = event.type;
+    tool = ["read", "grep", "glob", "list"].includes(event.part?.tool) ? event.part.tool : null;
+    updated = Date.now();
+  });
+  const timer = setInterval(() => {
+    if (process.connected) {
+      process.send({ last_event: lastEvent, tool, idle_ms: Date.now() - updated }, () => {});
+    }
+  }, 60000);
+  timer.unref();
+  child.once("close", () => {
+    clearInterval(timer);
+    lines.close();
+  });
+}
+
+function runWithTimeout(args, options, agent) {
   return new Promise((resolve, reject) => {
     const child = execFile("timeout", args, options, (error, stdout, stderr) => {
       if (error) return reject(Object.assign(error, { stdout, stderr }));
       resolve(stdout);
     });
+    if (agent === "opencode" && process.connected && process.env.SUPERPLANE_REVIEW_JOB_DIR) {
+      observeOpenCodeReview(child);
+    }
     child.stdin?.end();
     // In foreground mode a model can outlive timeout and hold both pipes.
     // Release them on failure so the host can reap the entire job group.
@@ -455,6 +489,7 @@ export async function runReview({ base, head, deadline }, guidelines) {
           minimumSeverity(),
         ],
         { ...options, env, cwd: checkout },
+        agent,
       );
     } catch (error) {
       if (error.stdout) {
