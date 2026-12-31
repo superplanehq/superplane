@@ -134,8 +134,8 @@ function preparePrompt(promptPath, planning, fresh, taskTools) {
   const input = fs.readFileSync(promptPath, "utf8");
   if (!planning) {
     // local.fs overlays /tmp with a fresh in-memory tree on every send.
-    // Use the checkout's read-only diff mount for restricted reviewers.
-    if (!taskTools) return input.replaceAll("/tmp/pr.diff", "/superplane-input/pr.diff");
+    // Use the checkout's read-only evidence mount for restricted reviewers.
+    if (!taskTools) return input.replace(/\/tmp\/(pr\.diff|merge-confidence\.snapshot)\b/g, "/superplane-input/$1");
     return input.replace(/\/tmp\/(pr\.diff|proposal\.json|review-request\.json)\b/g,
       (_, name) => path.join(taskDir, "cursor-" + name));
   }

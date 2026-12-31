@@ -18,6 +18,23 @@ start. The stored PR selects the work order. Owner and subscription model checks
 remain mandatory. Permanent rejections retain their task note and failed run.
 Transient failures retain transaction retry behavior.
 
+## GitHub assessment snapshot
+
+The managed preparation step resolves the live PR target and head. It pins the
+target tip and checks that the head matches the run. The runner uses a detached
+local merge for the diff, tests, and other code evidence. Publication still
+uses the original head SHA. A conflict, moved head, or unavailable revision
+stops the checks and leaves the assessment incomplete. See the preparation
+step log for the cause. With no checks enabled, the runner skips merge preparation.
+
+Correctness and Blast radius use deployment records and statuses for release
+prerequisites. A workspace can approve a repository-specific rollout source in
+the Merge confidence automation's Additional instructions. For SuperPlane,
+this source is Ground Control in `.superplane/super.yml`.
+
+To install the updated managed steps in an existing GitHub automation, use
+admin reset. Reset keeps enabled checks, custom checks, and publication settings.
+
 ## Runner credentials
 
 The feature owner prepares runner credentials with the caller's transaction.
