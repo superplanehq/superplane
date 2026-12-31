@@ -55,7 +55,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		name := support.RandomName("github")
-		updated, err := UpdateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integration.ID.String(), nil, name)
+		updated, err := UpdateIntegration(requestCtx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integration.ID.String(), nil, name, false)
 		require.NoError(t, err)
 		assert.Equal(t, name, updated.GetIntegration().GetMetadata().GetName())
 		assert.Equal(t, models.IntegrationStateReady, updated.GetIntegration().GetStatus().GetState())
@@ -72,14 +72,15 @@ func Test__UpdateIntegration(t *testing.T) {
 		originalAction := created.GetIntegration().GetStatus().GetBrowserAction()
 		require.NotEmpty(t, originalAction.GetFormFields()["state"])
 
-		rename, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), nil, support.RandomName("github"))
+		rename, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), nil, support.RandomName("github"), false)
 		require.NoError(t, err)
-		assert.Equal(t, originalAction.GetFormFields()["state"], rename.GetIntegration().GetStatus().GetBrowserAction().GetFormFields()["state"])
+		assert.Nil(t, rename.GetIntegration().GetStatus().GetBrowserAction())
+		assert.True(t, rename.GetIntegration().GetStatus().GetGithubAppSetupRestartNeeded())
 		attempt, err := models.FindGitHubAppManifestAttempt(database.Conn(), id)
 		require.NoError(t, err)
 		assert.Equal(t, originalAction.GetFormFields()["state"], attempt.CreationState)
 
-		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{"organization": "new-owner"}, "")
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{"organization": "new-owner"}, "", false)
 		require.NoError(t, err)
 		assert.Nil(t, updated.GetIntegration().GetStatus().GetBrowserAction())
 		assert.Equal(t, "new-owner", updated.GetIntegration().GetSpec().GetConfiguration().GetFields()["organization"].GetStringValue())
@@ -118,7 +119,7 @@ func Test__UpdateIntegration(t *testing.T) {
 
 		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientId": "app-b", "clientSecret": "secret-b",
-		}, "")
+		}, "", false)
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 		unchanged := load()
 		assert.Equal(t, instance.Configuration.Data(), unchanged.Configuration.Data())
@@ -126,7 +127,7 @@ func Test__UpdateIntegration(t *testing.T) {
 
 		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id.String(), map[string]any{
 			"clientSecret": "rotated-secret-a",
-		}, "")
+		}, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, models.IntegrationStateReady, updated.GetIntegration().GetStatus().GetState())
 		rotated := contexts.NewIntegrationContext(db, nil, load(), r.Encryptor, r.Registry, nil)
@@ -161,7 +162,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update the integration configuration
 		//
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2", "new_key": "new_value"}, "")
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2", "new_key": "new_value"}, "", false)
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 		require.NotNil(t, updateResponse.Integration)
@@ -218,7 +219,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update the integration configuration (this should fail)
 		//
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2"}, "")
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key": "value2"}, "", false)
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 
@@ -253,14 +254,14 @@ func Test__UpdateIntegration(t *testing.T) {
 		created, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "dummy", support.RandomName("integration"), nil)
 		require.NoError(t, err)
 		id := created.GetIntegration().GetMetadata().GetId()
-		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, nil, "")
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, nil, "", false)
 		require.NoError(t, err)
 		status := updated.GetIntegration().GetStatus()
 		assert.Equal(t, models.IntegrationStateError, status.GetState())
 		assert.Equal(t, reason, status.GetStateDescription())
 		assert.True(t, status.GetBrowserAction().GetOpenInNewTab())
 
-		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{"retry": true}, "")
+		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{"retry": true}, "", false)
 		require.NoError(t, err)
 		assert.Equal(t, models.IntegrationStatePending, updated.GetIntegration().GetStatus().GetState())
 	})
@@ -269,7 +270,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Try to update with an invalid integration ID
 		//
-		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "invalid-uuid", map[string]any{"key": "value"}, "")
+		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "invalid-uuid", map[string]any{"key": "value"}, "", false)
 		require.Error(t, err)
 		code, msg, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
@@ -281,7 +282,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Try to update a non-existent integration
 		//
-		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), uuid.NewString(), map[string]any{"key": "value"}, "")
+		_, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), uuid.NewString(), map[string]any{"key": "value"}, "", false)
 		require.Error(t, err)
 		code, msg, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
@@ -314,7 +315,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		//
 		// Update only one key
 		//
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key2": "updated_value2"}, "")
+		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, map[string]any{"key2": "updated_value2"}, "", false)
 		require.NoError(t, err)
 
 		//
@@ -345,7 +346,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		integrationID := createResponse.Integration.Metadata.Id
 
 		updatedName := support.RandomName("integration")
-		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, nil, updatedName)
+		updateResponse, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), integrationID, nil, updatedName, false)
 		require.NoError(t, err)
 		require.NotNil(t, updateResponse)
 		require.NotNil(t, updateResponse.Integration)
@@ -378,7 +379,7 @@ func Test__UpdateIntegration(t *testing.T) {
 		secondIntegration, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), "dummy", secondName, appConfig)
 		require.NoError(t, err)
 
-		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), secondIntegration.Integration.Metadata.Id, nil, firstName)
+		_, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, r.Organization.ID.String(), secondIntegration.Integration.Metadata.Id, nil, firstName, false)
 		require.Error(t, err)
 
 		code, msg, ok := grpcerrors.HandlerStatus(err)
@@ -415,6 +416,7 @@ func Test__UpdateIntegration(t *testing.T) {
 			createResponse.Integration.Metadata.Id,
 			map[string]any{"adminKey": ""},
 			"",
+			false,
 		)
 		require.NoError(t, err)
 

@@ -65,7 +65,7 @@ func NextIntegrationSetupStep(
 			if err := database.Conn().Save(integration).Error; err != nil {
 				return nil, grpcerrors.Internal(err, "failed to clear integration setup state")
 			}
-			proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+			proto, err := serializeIntegration(ctx, database.DB(ctx), registry, integration, nil)
 			if err != nil {
 				return nil, grpcerrors.Internal(err, "failed to serialize integration")
 			}
@@ -203,7 +203,7 @@ func submitStep(
 		return nil, grpcerrors.Internal(err, "failed to submit integration setup step")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, database.DB(ctx), registry, integration, nil)
 	if err != nil {
 		logrus.WithError(err).Error("failed to serialize integration")
 		return nil, err

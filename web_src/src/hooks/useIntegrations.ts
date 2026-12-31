@@ -118,6 +118,7 @@ export const useIntegration = (organizationId: string, integrationId: string) =>
           organizationId,
           path: { id: organizationId, integrationId },
           signal,
+          cache: "no-store",
           throwOnError: true,
         }),
       );
@@ -330,25 +331,26 @@ export const useUpdateIntegration = (organizationId: string, integrationId: stri
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: { name?: string; configuration?: Record<string, unknown> }) => {
+    mutationFn: async (data: {
+      name?: string;
+      configuration?: Record<string, unknown>;
+      restartGithubAppSetup?: boolean;
+    }) => {
       return await organizationsUpdateIntegration(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId },
-          body: {
-            name: data.name,
-            configuration: data.configuration,
-          },
+          body: data,
+          throwOnError: data.restartGithubAppSetup === true,
         }),
       );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
+    onSuccess: (_response, data) => {
+      // The connected key also covers the detail query.
+      const refresh = queryClient.invalidateQueries({
         queryKey: integrationKeys.connected(organizationId),
       });
-      queryClient.invalidateQueries({
-        queryKey: integrationKeys.integration(organizationId, integrationId),
-      });
+      if (data.restartGithubAppSetup) return refresh;
     },
   });
 };

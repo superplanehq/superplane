@@ -93,7 +93,7 @@ func UpdateIntegrationProperty(
 		return nil, grpcerrors.Internal(err, "failed to update integration property")
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(ctx, database.DB(ctx), registry, integration, nil)
 	if err != nil {
 		return nil, err
 	}
