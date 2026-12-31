@@ -1,0 +1,158 @@
+# Merges an OSV or Dependabot pull request after CI is green when the
+# review-request automation does not request a human review.
+apiVersion: v2
+kind: Automation
+name: Merge unreviewed dependency fixes
+icon: git-merge
+timeout: 3h
+agent:
+  skip_repository_checkout: true
+  skip_setup_commands: true
+github_pull_request_tools:
+  - list_pull_request_review_candidates
+  - merge_pull_request
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Merge when CI is green and review is not requested
+    javascript: |-
+      import superplane, { SuperPlaneError } from "@superplane/sdk";
+
+      const CI_NAME = "ci/semaphoreci/pr: CI";
+      const REVIEW_CONTEXT = "superplane/review-request";
+      const WAIT_MS = 30000;
+
+      function eligible(title) {
+        return (
+          title.startsWith("[OSV] ") ||
+          title.startsWith("[Dependabot] ") ||
+          title.startsWith("Fix Dependabot alerts for ")
+        );
+      }
+
+      function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      function ciState(statuses, runs) {
+        const status = (statuses || []).find((item) => item.context === CI_NAME);
+        if (status) return status.state === "success" ? "success" : status.state === "pending" ? "pending" : "failure";
+        const run = (runs || []).find((item) => item.name === CI_NAME);
+        if (!run || run.status !== "completed") return "pending";
+        return run.conclusion === "success" ? "success" : "failure";
+      }
+
+      function reviewDecision(status, pullRequest) {
+        if (!status) return "pending";
+        const description = status.description || "";
+        if (status.state === "pending") {
+          return description.startsWith("Waiting for one qualifying human approval") ? "requested" : "pending";
+        }
+        if (status.state !== "success") return "blocked";
+        if (description.startsWith("A qualifying human approved")) return "requested";
+        if (description === "Review request check disabled") return "blocked";
+        const requested = (pullRequest.requested_reviewers || []).length + (pullRequest.requested_teams || []).length;
+        return requested > 0 ? "requested" : "none";
+      }
+
+      const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+      if (!token) throw new Error("GITHUB_TOKEN is required.");
+      const api = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      };
+
+      async function github(path) {
+        const response = await fetch(`${api}${path}`, { headers });
+        if (!response.ok) throw new Error(`GitHub ${path} returned ${response.status}`);
+        return response.json();
+      }
+
+      async function mergeWhenReady() {
+        const deadline = Date.now() + 165 * 60 * 1000;
+        while (Date.now() < deadline) {
+          const task = await superplane.tasks.getCurrent();
+          if (!task) {
+            console.log("This run has no task.");
+            return;
+          }
+          if (!eligible(task.title || "")) {
+            console.log("Skip. This task is not an OSV or Dependabot fix.");
+            return;
+          }
+          if (task.state === "closed") {
+            console.log("Skip. The task is closed.");
+            return;
+          }
+          if (task.stage?.key !== "verify") {
+            if (task.stage?.key === "implement") {
+              console.log("Wait. The task is still in Implement.");
+              await sleep(WAIT_MS);
+              continue;
+            }
+            console.log(`Skip. The task is in ${task.stage?.key || "an unknown stage"}.`);
+            return;
+          }
+
+          const open = (task.pull_requests || []).filter((item) => item.state === "open");
+          if (open.length !== 1) {
+            console.log(`Wait. Open pull requests: ${open.length}.`);
+            await sleep(WAIT_MS);
+            continue;
+          }
+
+          const linked = open[0];
+          const pullRequest = await github(`/repos/${linked.repository}/pulls/${linked.number}`);
+          if (pullRequest.merged || pullRequest.state !== "open") {
+            console.log("Skip. The pull request is not open.");
+            return;
+          }
+          if (pullRequest.draft) {
+            console.log("Skip. The pull request is a draft.");
+            return;
+          }
+
+          const sha = pullRequest.head.sha;
+          const [status, runs] = await Promise.all([
+            github(`/repos/${linked.repository}/commits/${sha}/status`),
+            github(`/repos/${linked.repository}/commits/${sha}/check-runs?per_page=100`),
+          ]);
+          const ci = ciState(status.statuses, runs.check_runs);
+          const review = reviewDecision(
+            (status.statuses || []).find((item) => item.context === REVIEW_CONTEXT),
+            pullRequest,
+          );
+          console.log(`CI ${ci}. Review ${review}.`);
+          if (ci === "failure" || review === "requested" || review === "blocked") {
+            console.log("Stop. CI is not green, or the review automation requested a review.");
+            return;
+          }
+          if (ci === "success" && review === "none") {
+            try {
+              await superplane.pullRequests.merge({
+                pull_request_id: linked.id,
+                method: "squash",
+                expected_head_sha: sha,
+              });
+              console.log(`Merged ${linked.repository}#${linked.number}.`);
+              return;
+            } catch (error) {
+              if (error instanceof SuperPlaneError && (error.code === "conflict" || error.retryable)) {
+                console.log(error.message);
+                await sleep(WAIT_MS);
+                continue;
+              }
+              throw error;
+            }
+          }
+          await sleep(WAIT_MS);
+        }
+
+        console.log("Stop. CI did not turn green before the wait ended.");
+      }
+
+      await mergeWhenReady();
