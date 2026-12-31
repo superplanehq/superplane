@@ -48,6 +48,8 @@ await build({
     sourcemap: false,
     rolldownOptions: {
       input: entryId,
+      // The fixture serves the worker directly, so no other module reads this export.
+      preserveEntrySignatures: "allow-extension",
     },
   },
 });
