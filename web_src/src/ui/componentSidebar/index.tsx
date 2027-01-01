@@ -835,6 +835,7 @@ export const ComponentSidebar = ({
           defaultName={createIntegrationDefinition?.name ?? ""}
           integrationHomeHref={integrationHomeHref}
           onCreated={() => handleCloseCreateIntegrationDialog()}
+          canRestartGitHubAppSetup={canUpdateIntegrations ?? false}
           instructionsEndBeforeHeading={
             CREATE_INTEGRATION_DIALOG_OPTIONS[createIntegrationDefinition?.name ?? ""]?.instructionsEndBeforeHeading
           }

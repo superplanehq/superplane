@@ -1,7 +1,38 @@
-import type { ConfigurationField } from "@/api-client";
+import type { ConfigurationField, OrganizationsBrowserAction } from "@/api-client";
 import { isFieldRequired, isFieldVisible } from "@/lib/components";
+import { isTeamsManifestDownload } from "@/lib/browserAction";
 
 const WEBHOOK_SECRET_FIELD_NAMES = ["signingSecret", "webhookSigningSecret"];
+const SLACK_CREDENTIALS = ["botToken", "signingSecret"];
+
+function selectSetupFields(
+  providerName: string | undefined,
+  fields: ConfigurationField[],
+  browserAction: OrganizationsBrowserAction | undefined,
+  actionLaunched: boolean,
+) {
+  if (isTeamsManifestDownload(browserAction)) return [];
+  if (providerName !== "slack") return fields;
+  return fields.flatMap((field) => {
+    if (!SLACK_CREDENTIALS.includes(field.name ?? "")) return [field];
+    return actionLaunched ? [{ ...field, required: true }] : [];
+  });
+}
+
+export function legacySetupForm(
+  providerName: string | undefined,
+  fields: ConfigurationField[],
+  browserAction: OrganizationsBrowserAction | undefined,
+  actionLaunched: boolean,
+  configuration: Record<string, unknown>,
+) {
+  const setupFields = selectSetupFields(providerName, fields, browserAction, actionLaunched);
+  const setupFieldsReady = areRequiredCreateFieldsFilled(setupFields, configuration);
+  // Teams can start with no credentials to get the Azure Portal action.
+  const needsAzurePortal =
+    providerName === "teams" && !browserAction && !(configuration.appId && configuration.appPassword);
+  return { setupFields, setupFieldsReady, canStart: setupFieldsReady || needsAzurePortal };
+}
 
 /** Named fields the dialog may render, minus the ones the caller hides. */
 export function selectVisibleFields(

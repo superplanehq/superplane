@@ -58,19 +58,7 @@ export function followBrowserAction(action: OrganizationsBrowserAction | undefin
   }
 
   if (action.method?.toUpperCase() === "POST" && action.formFields) {
-    const form = document.createElement("form");
-    form.method = "POST";
-    form.action = action.url;
-    form.style.display = "none";
-    Object.entries(action.formFields).forEach(([key, value]) => {
-      const input = document.createElement("input");
-      input.type = "hidden";
-      input.name = key;
-      input.value = String(value);
-      form.appendChild(input);
-    });
-    document.body.appendChild(form);
-    form.submit();
+    submitBrowserActionForm(action.url, action.formFields, action.openInNewTab);
     return true;
   }
 
@@ -81,4 +69,24 @@ export function followBrowserAction(action: OrganizationsBrowserAction | undefin
 
   window.location.assign(action.url);
   return true;
+}
+
+function submitBrowserActionForm(url: string, fields: Record<string, string>, openInNewTab?: boolean) {
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = url;
+  if (openInNewTab) {
+    form.target = "_blank";
+    form.rel = "noopener noreferrer";
+  }
+  form.style.display = "none";
+  Object.entries(fields).forEach(([key, value]) => {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = key;
+    input.value = String(value);
+    form.appendChild(input);
+  });
+  document.body.appendChild(form);
+  form.submit();
 }

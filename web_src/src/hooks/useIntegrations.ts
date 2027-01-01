@@ -108,21 +108,26 @@ export const useConnectedIntegrations = (
   });
 };
 
+export async function describeIntegration(organizationId: string, integrationId: string, signal?: AbortSignal) {
+  const response = await organizationsDescribeIntegration<false>(
+    withOrganizationHeader({
+      organizationId,
+      path: { id: organizationId, integrationId },
+      signal,
+      cache: "no-store",
+      throwOnError: false,
+    }),
+  );
+  if (response.response?.status === 404) return null;
+  if (response.error) throw response.error;
+  return response.data?.integration ?? null;
+}
+
 // Hook to fetch a single integration
 export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: async ({ signal }) => {
-      const response = await organizationsDescribeIntegration(
-        withOrganizationHeader({
-          organizationId,
-          path: { id: organizationId, integrationId },
-          signal,
-          throwOnError: true,
-        }),
-      );
-      return response.data?.integration || null;
-    },
+    queryFn: ({ signal }) => describeIntegration(organizationId, integrationId, signal),
     staleTime: 2 * 60 * 1000, // 2 minutes
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: !!organizationId && !!integrationId,
@@ -330,25 +335,27 @@ export const useUpdateIntegration = (organizationId: string, integrationId: stri
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: { name?: string; configuration?: Record<string, unknown> }) => {
+    mutationFn: async (data: {
+      name?: string;
+      configuration?: Record<string, unknown>;
+      restartGithubAppSetup?: boolean;
+    }) => {
       return await organizationsUpdateIntegration(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId },
-          body: {
-            name: data.name,
-            configuration: data.configuration,
-          },
+          body: data,
+          throwOnError: data.restartGithubAppSetup === true,
         }),
       );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: integrationKeys.connected(organizationId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: integrationKeys.integration(organizationId, integrationId),
-      });
+    onSuccess: async (response, data) => {
+      const queryKey = integrationKeys.integration(organizationId, integrationId);
+      if (data.restartGithubAppSetup && response.data?.integration) {
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData(queryKey, response.data.integration);
+      }
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) });
     },
   });
 };

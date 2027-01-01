@@ -3752,12 +3752,9 @@ export function AppPage({
         onReset={() => createIntegrationMutation.reset()}
         defaultName={integrationDialogPendingInstance?.metadata?.name ?? integrationDialogDefinition?.name ?? ""}
         onCreated={(integrationId, instanceName) => void handleIntegrationCreated(integrationId, instanceName)}
-        initialBrowserAction={integrationDialogPendingInstance?.status?.browserAction}
-        initialCreatedIntegrationId={integrationDialogPendingInstance?.metadata?.id}
+        canRestartGitHubAppSetup={canUpdateIntegrations}
+        initialIntegration={integrationDialogPendingInstance}
         initialWebhookSetup={initialWebhookSetup}
-        initialConfiguration={
-          integrationDialogPendingInstance?.spec?.configuration as Record<string, unknown> | undefined
-        }
       />
       <ConfigureIntegrationDialog
         integrationId={canvasIntegrationRequest.integrationId}

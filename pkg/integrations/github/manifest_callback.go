@@ -78,6 +78,51 @@ func startManifestAttempt(tx *gorm.DB, integrationID, accountID uuid.UUID) (stri
 	return state, attempt.Replace(tx)
 }
 
+// PendingLegacyManifestConfiguration returns the configuration for an unfinished legacy GitHub App creation.
+func PendingLegacyManifestConfiguration(instance *models.Integration, integration core.IntegrationContext) (Configuration, bool) {
+	if instance.AppName != "github" || !instance.IsLegacy() || instance.State == models.IntegrationStateReady {
+		return Configuration{}, false
+	}
+	var config Configuration
+	var metadata common.Metadata
+	if mapstructure.Decode(instance.Configuration.Data(), &config) != nil || mapstructure.Decode(integration.GetMetadata(), &metadata) != nil {
+		return Configuration{}, false
+	}
+	host, err := common.ParseHost(config.Host)
+	return config, err == nil && host.IsDotCom() && !metadata.HostedApp && metadata.InstallationID == "" &&
+		!gitHubAppAlreadyCreated(core.HTTPRequestContext{Integration: integration})
+}
+
+// CheckLegacyManifestEligibility checks whether the organization can use legacy App creation for this configuration.
+func CheckLegacyManifestEligibility(httpCtx core.HTTPContext, orgID string, config Configuration) error {
+	if !config.PrivateApp && UseHostedApp(httpCtx, orgID) {
+		return grpcerrors.FailedPrecondition(nil, "select a repository from the global GitHub App catalog")
+	}
+	return nil
+}
+
+// RestartLegacyManifestSetup replaces the form while the caller holds the integration lock.
+func (g *GitHub) RestartLegacyManifestSetup(tx *gorm.DB, instance *models.Integration, ctx core.SyncContext) error {
+	if err := requireManifestBrowser(ctx.BrowserAccountID); err != nil {
+		return err
+	}
+	config, pending := PendingLegacyManifestConfiguration(instance, ctx.Integration)
+	if !pending {
+		return grpcerrors.FailedPrecondition(nil, "This integration does not have a pending GitHub App setup.")
+	}
+	if err := CheckLegacyManifestEligibility(ctx.HTTP, ctx.OrganizationID, config); err != nil {
+		return err
+	}
+	attempt, err := models.FindGitHubAppManifestAttempt(tx, instance.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err == nil && attempt.ClaimUntil != nil && attempt.ClaimUntil.After(time.Now()) {
+		return grpcerrors.Conflict(nil, "GitHub App setup is in progress. Wait a moment and try again.")
+	}
+	return g.startLegacyManifestSetup(tx, ctx, config)
+}
+
 func (g *GitHub) afterAppCreation(ctx core.HTTPRequestContext) {
 	requestCtx := ctx.Request.Context()
 	access, ok := requestCtx.Value(manifestCallbackKey{}).(manifestCallbackAccess)

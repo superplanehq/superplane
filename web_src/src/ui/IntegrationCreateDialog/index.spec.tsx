@@ -19,6 +19,110 @@ describe("IntegrationCreateDialog", () => {
   beforeEach(() => updateIntegration.mockReset());
   afterEach(() => vi.restoreAllMocks());
 
+  it("sends users to the integration page instead of attaching a GitHub App that needs a restart", async () => {
+    const onCreated = vi.fn();
+    updateIntegration.mockResolvedValueOnce({
+      data: {
+        integration: {
+          metadata: { id: "github-1", name: "GitHub" },
+          status: { state: "pending", githubAppSetupRestartNeeded: true },
+        },
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{ metadata: { id: "github-1" } }}
+          onCreateIntegration={vi.fn()}
+          onCreated={onCreated}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("link", { name: "Open integration page" })).toHaveAttribute(
+      "href",
+      "/org-1/settings/integrations/github-1",
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("restarts GitHub App setup in the canvas and attaches only after installation", async () => {
+    const user = userEvent.setup();
+    const onCreated = vi.fn();
+    const metadata = { id: "github-1", name: "GitHub" };
+    const browserAction = {
+      url: "https://github.com/settings/apps/new",
+      method: "POST",
+      formFields: { manifest: "{}", state: "new-state" },
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const pending = { metadata, status: { state: "pending", browserAction } };
+    const describeIntegration = spyOn(await import("@/hooks/useIntegrations"), "describeIntegration");
+    describeIntegration
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce({ metadata, status: { state: "ready" } });
+    const submit = spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+      expect(this.target).toBe("_blank");
+      this.remove();
+    });
+    updateIntegration.mockResolvedValueOnce({ data: { integration: pending } });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{ metadata, status: { state: "pending", githubAppSetupRestartNeeded: true } }}
+          canRestartGitHubAppSetup
+          onCreateIntegration={vi.fn()}
+          onCreated={onCreated}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Restart GitHub App setup" }));
+    expect(updateIntegration).toHaveBeenCalledWith({ restartGithubAppSetup: true });
+    expect(onCreated).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Open GitHub" }));
+    expect(submit).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Check connection" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(onCreated).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Check connection" }));
+    expect(onCreated).toHaveBeenCalledWith("github-1", "GitHub");
+  });
+
+  it("does not offer canvas restart without integration update permission", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{
+            metadata: { id: "github-1" },
+            status: { state: "pending", githubAppSetupRestartNeeded: true },
+          }}
+          canRestartGitHubAppSetup={false}
+          onCreateIntegration={vi.fn()}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restart GitHub App setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open integration page" })).not.toBeInTheDocument();
+  });
+
   it.each([false, true])(
     "opens factory Slack setup and keeps credentials after a sync error (popup blocked: %s)",
     async (popupBlocked) => {
@@ -110,8 +214,10 @@ describe("IntegrationCreateDialog", () => {
           organizationId="org-1"
           defaultName="linear"
           integrationDefinition={{ name: "linear" }}
-          initialCreatedIntegrationId="linear-1"
-          initialBrowserAction={{ url: applicationForm, method: "GET" }}
+          initialIntegration={{
+            metadata: { id: "linear-1" },
+            status: { browserAction: { url: applicationForm, method: "GET" } },
+          }}
           onCreateIntegration={vi.fn()}
           onOpenChange={onOpenChange}
         />
@@ -138,8 +244,10 @@ describe("IntegrationCreateDialog", () => {
           organizationId="org-1"
           defaultName="aws"
           integrationDefinition={{ name: "aws" }}
-          initialCreatedIntegrationId="aws-1"
-          initialBrowserAction={{ description: "Configure your IAM role." }}
+          initialIntegration={{
+            metadata: { id: "aws-1" },
+            status: { browserAction: { description: "Configure your IAM role." } },
+          }}
           onCreateIntegration={vi.fn()}
           onCreated={onCreated}
           onOpenChange={vi.fn()}
@@ -292,7 +400,7 @@ describe("IntegrationCreateDialog", () => {
           open
           organizationId="org-1"
           defaultName="bitbucket"
-          initialCreatedIntegrationId="bitbucket-1"
+          initialIntegration={{ metadata: { id: "bitbucket-1" } }}
           integrationDefinition={{
             name: "bitbucket",
             label: "Bitbucket",
