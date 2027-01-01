@@ -51,6 +51,78 @@ describe("IntegrationCreateDialog", () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
+  it("restarts GitHub App setup in the canvas and attaches only after installation", async () => {
+    const user = userEvent.setup();
+    const onCreated = vi.fn();
+    const metadata = { id: "github-1", name: "GitHub" };
+    const browserAction = {
+      url: "https://github.com/settings/apps/new",
+      method: "POST",
+      formFields: { manifest: "{}", state: "new-state" },
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const pending = { metadata, status: { state: "pending", browserAction } };
+    const describeIntegration = spyOn(await import("@/hooks/useIntegrations"), "describeIntegration");
+    describeIntegration
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce({ metadata, status: { state: "ready" } });
+    const submit = spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+      expect(this.target).toBe("_blank");
+      this.remove();
+    });
+    updateIntegration.mockResolvedValueOnce({ data: { integration: pending } });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{ metadata, status: { state: "pending", githubAppSetupRestartNeeded: true } }}
+          canRestartGitHubAppSetup
+          onCreateIntegration={vi.fn()}
+          onCreated={onCreated}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Restart GitHub App setup" }));
+    expect(updateIntegration).toHaveBeenCalledWith({ restartGithubAppSetup: true });
+    expect(onCreated).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Open GitHub" }));
+    expect(submit).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Check connection" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(onCreated).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Check connection" }));
+    expect(onCreated).toHaveBeenCalledWith("github-1", "GitHub");
+  });
+
+  it("does not offer canvas restart without integration update permission", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntegrationCreateDialog
+          open
+          organizationId="org-1"
+          integrationDefinition={{ name: "github" }}
+          initialIntegration={{
+            metadata: { id: "github-1" },
+            status: { state: "pending", githubAppSetupRestartNeeded: true },
+          }}
+          canRestartGitHubAppSetup={false}
+          onCreateIntegration={vi.fn()}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restart GitHub App setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open integration page" })).not.toBeInTheDocument();
+  });
+
   it.each([false, true])(
     "opens factory Slack setup and keeps credentials after a sync error (popup blocked: %s)",
     async (popupBlocked) => {

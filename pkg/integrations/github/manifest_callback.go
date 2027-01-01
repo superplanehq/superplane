@@ -78,22 +78,24 @@ func startManifestAttempt(tx *gorm.DB, integrationID, accountID uuid.UUID) (stri
 	return state, attempt.Replace(tx)
 }
 
-func LegacyManifestCreationPending(instance *models.Integration, integration core.IntegrationContext) bool {
+// PendingLegacyManifestConfiguration returns the configuration for an unfinished legacy GitHub App creation.
+func PendingLegacyManifestConfiguration(instance *models.Integration, integration core.IntegrationContext) (Configuration, bool) {
 	if instance.AppName != "github" || !instance.IsLegacy() || instance.State == models.IntegrationStateReady {
-		return false
+		return Configuration{}, false
 	}
 	var config Configuration
 	var metadata common.Metadata
 	if mapstructure.Decode(instance.Configuration.Data(), &config) != nil || mapstructure.Decode(integration.GetMetadata(), &metadata) != nil {
-		return false
+		return Configuration{}, false
 	}
 	host, err := common.ParseHost(config.Host)
-	return err == nil && host.IsDotCom() && !metadata.HostedApp && metadata.InstallationID == "" &&
+	return config, err == nil && host.IsDotCom() && !metadata.HostedApp && metadata.InstallationID == "" &&
 		!gitHubAppAlreadyCreated(core.HTTPRequestContext{Integration: integration})
 }
 
-func checkLegacyManifestEligibility(ctx core.SyncContext, config Configuration) error {
-	if !config.PrivateApp && UseHostedApp(ctx.HTTP, ctx.OrganizationID) {
+// CheckLegacyManifestEligibility checks whether the organization can use legacy App creation for this configuration.
+func CheckLegacyManifestEligibility(httpCtx core.HTTPContext, orgID string, config Configuration) error {
+	if !config.PrivateApp && UseHostedApp(httpCtx, orgID) {
 		return grpcerrors.FailedPrecondition(nil, "select a repository from the global GitHub App catalog")
 	}
 	return nil
@@ -104,14 +106,11 @@ func (g *GitHub) RestartLegacyManifestSetup(tx *gorm.DB, instance *models.Integr
 	if err := requireManifestBrowser(ctx.BrowserAccountID); err != nil {
 		return err
 	}
-	if !LegacyManifestCreationPending(instance, ctx.Integration) {
+	config, pending := PendingLegacyManifestConfiguration(instance, ctx.Integration)
+	if !pending {
 		return grpcerrors.FailedPrecondition(nil, "This integration does not have a pending GitHub App setup.")
 	}
-	var config Configuration
-	if err := mapstructure.Decode(instance.Configuration.Data(), &config); err != nil {
-		return err
-	}
-	if err := checkLegacyManifestEligibility(ctx, config); err != nil {
+	if err := CheckLegacyManifestEligibility(ctx.HTTP, ctx.OrganizationID, config); err != nil {
 		return err
 	}
 	attempt, err := models.FindGitHubAppManifestAttempt(tx, instance.ID)

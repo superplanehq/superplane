@@ -221,7 +221,7 @@ func (g *GitHub) Sync(ctx core.SyncContext) error {
 		_, err := setLegacyInstallAction(ctx.Integration, metadata)
 		return err
 	}
-	if err := checkLegacyManifestEligibility(ctx, config); err != nil {
+	if err := CheckLegacyManifestEligibility(ctx.HTTP, ctx.OrganizationID, config); err != nil {
 		return err
 	}
 

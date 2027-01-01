@@ -246,6 +246,9 @@ func TestPrivateGitHubManifestCallback(t *testing.T) {
 		res := request(http.MethodPatch, legacyPath, `{"configuration":{"privateApp":false}}`, initiator, nil, false)
 		const catalogMessage = "select a repository from the global GitHub App catalog"
 		require.Contains(t, statusFrom(res).GetStateDescription(), catalogMessage)
+		status := statusFrom(request(http.MethodGet, legacyPath, "", otherMember, nil, false))
+		require.Nil(t, status.GetBrowserAction())
+		require.False(t, status.GetGithubAppSetupRestartNeeded())
 		res = request(http.MethodPatch, legacyPath, restartLegacy, initiator, nil, false)
 		require.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
 		require.Contains(t, res.Body.String(), catalogMessage)

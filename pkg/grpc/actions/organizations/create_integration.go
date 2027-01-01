@@ -437,7 +437,7 @@ func serializeBrowserAction(ctx context.Context, db *gorm.DB, registry *registry
 		return nil
 	}
 
-	creationPending := github.LegacyManifestCreationPending(instance, contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil))
+	config, creationPending := github.PendingLegacyManifestConfiguration(instance, contexts.NewIntegrationContext(db, nil, instance, registry.Encryptor, registry, nil))
 	action := status.BrowserAction
 	if !creationPending && action.GetMethod() != http.MethodPost {
 		return nil
@@ -446,13 +446,26 @@ func serializeBrowserAction(ctx context.Context, db *gorm.DB, registry *registry
 	// Older creation forms also stored their state in metadata. Installation uses its own state.
 	delete(status.Metadata.Fields, "state")
 	status.BrowserAction = nil
-	status.GithubAppSetupRestartNeeded = creationPending
+	if !creationPending {
+		return nil
+	}
+	if err := restoreLiveGitHubManifestAction(ctx, db, instance.ID, action, status); err != nil {
+		return err
+	}
+	if status.BrowserAction == nil {
+		httpCtx := registry.HTTPContextInTransaction(db)
+		status.GithubAppSetupRestartNeeded = github.CheckLegacyManifestEligibility(httpCtx, instance.OrganizationID.String(), config) == nil
+	}
+	return nil
+}
+
+func restoreLiveGitHubManifestAction(ctx context.Context, db *gorm.DB, integrationID uuid.UUID, action *pb.BrowserAction, status *pb.Integration_Status) error {
 	accountID := authentication.BrowserAccountID(ctx)
-	if !creationPending || accountID == uuid.Nil || action.GetMethod() != http.MethodPost || action.GetUrl() == "" || action.FormFields["manifest"] == "" {
+	if accountID == uuid.Nil || action.GetMethod() != http.MethodPost || action.GetUrl() == "" || action.FormFields["manifest"] == "" {
 		return nil
 	}
 
-	attempt, err := models.FindGitHubAppManifestAttempt(db, instance.ID)
+	attempt, err := models.FindGitHubAppManifestAttempt(db, integrationID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
@@ -463,7 +476,6 @@ func serializeBrowserAction(ctx context.Context, db *gorm.DB, registry *registry
 		attempt.CreationState != "" && action.FormFields["state"] == attempt.CreationState {
 		action.ExpiresAt = timestamppb.New(attempt.ExpiresAt)
 		status.BrowserAction = action
-		status.GithubAppSetupRestartNeeded = false
 	}
 	return nil
 }

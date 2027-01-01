@@ -8,7 +8,6 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react
 import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
-import { GitHubAppSetupPageDialog } from "@/ui/GitHubAppSetupPageLink";
 import { hiddenFieldsForHostedJira } from "@/lib/integrations";
 import { configurationWithSetupReturnPath } from "@/lib/integrationSetupReturn";
 import { integrationDetailPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
@@ -28,6 +27,7 @@ import {
 import { createWithGeneratedName, useGeneratedIntegrationName } from "./generatedName";
 import { IntegrationCreateDialogFooter } from "./IntegrationCreateDialogFooter";
 import { IntegrationNameField } from "./IntegrationNameField";
+import { GitHubAppSetupDialog } from "./CanvasGitHubAppSetupDialog";
 import { navigateSetupTab, openSetupTab, useBrowserActionSetup } from "./useBrowserActionSetup";
 import type {
   ConfigurationField,
@@ -55,6 +55,8 @@ export interface IntegrationCreateDialogProps {
   defaultName?: string;
   integrationHomeHref?: string;
   onCreated?: (integrationId: string, instanceName: string) => void;
+  /** Canvas callers pass the user's integration update permission to keep GitHub App setup in the dialog. */
+  canRestartGitHubAppSetup?: boolean;
   /** Called when create returns a capability-based setup step that must continue in the setup wizard. */
   onCapabilitySetupRequired?: (integrationName: string, integrationId: string) => void;
   /** If set, instructions are truncated at this heading (e.g. "## Webhook integration") so only the part before is shown in the create step. */
@@ -106,6 +108,7 @@ export function IntegrationCreateDialog({
   defaultName = "",
   integrationHomeHref,
   onCreated,
+  canRestartGitHubAppSetup,
   onCapabilitySetupRequired,
   instructionsEndBeforeHeading,
   initialStepFieldNames,
@@ -212,7 +215,8 @@ export function IntegrationCreateDialog({
   });
   useEffect(() => {
     if (open) initializeDialog();
-  }, [open]);
+    else resetBrowserAction();
+  }, [open, resetBrowserAction]);
 
   const { setupFields, setupFieldsReady, canStart } = legacySetupForm(
     integrationDefinition?.name,
@@ -304,6 +308,9 @@ export function IntegrationCreateDialog({
           message: integration.status.stateDescription || "Setup failed. Check the configuration and try again.",
         };
       }
+      if (isGitHub && canRestartGitHubAppSetup !== undefined && integration?.status?.state !== "ready") {
+        throw { message: "GitHub App setup is not complete." };
+      }
       if (integration?.metadata?.id && webhookUrl) {
         setPendingWebhookSetup({
           id: integration.metadata.id,
@@ -333,6 +340,7 @@ export function IntegrationCreateDialog({
     existingIntegrationNames,
     githubBaseName,
     isGitHub,
+    canRestartGitHubAppSetup,
     onCreateIntegration,
     handleClose,
     onCreated,
@@ -359,11 +367,8 @@ export function IntegrationCreateDialog({
     }
   }, [pendingWebhookSetup, configuration, updateIntegrationMutation, handleClose, onCreated, effectiveIntegrationName]);
 
-  const restartHref =
-    restartNeeded || initialIntegration?.status?.githubAppSetupRestartNeeded ? resolvedHomeHref : undefined;
-  if (restartHref) return <GitHubAppSetupPageDialog open={open} onOpenChange={handleOpenChange} href={restartHref} />;
   if (!integrationDefinition) return null;
-  return (
+  const createDialog = (
     <Dialog open={open} onOpenChange={isCreatePending && opensSlackOnSubmit ? undefined : handleOpenChange}>
       <DialogContent
         className={cn(
@@ -516,5 +521,20 @@ export function IntegrationCreateDialog({
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+  return (
+    <GitHubAppSetupDialog
+      open={open}
+      organizationId={organizationId}
+      integrationId={resolvedIntegrationId}
+      browserAction={isGitHub ? browserAction : undefined}
+      needsRestart={restartNeeded || initialIntegration?.status?.githubAppSetupRestartNeeded === true}
+      canRestart={canRestartGitHubAppSetup}
+      settingsHref={resolvedHomeHref}
+      onOpenChange={handleOpenChange}
+      onCreated={onCreated}
+    >
+      {createDialog}
+    </GitHubAppSetupDialog>
   );
 }
