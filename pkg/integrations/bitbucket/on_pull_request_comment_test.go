@@ -2,6 +2,7 @@ package bitbucket
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,20 @@ import (
 	contexts "github.com/superplanehq/superplane/test/support/contexts"
 )
 
+const (
+	commentAuthorID = "{e401aafa-d676-4ee0-a3f1-8b94c681feaa}"
+	commentRepoID   = "{b7f10c3a-2a1e-4c36-af54-7e818f3b6e1d}"
+)
+
+func commentResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func commentRepoGrant(fullName, permission string) *http.Response {
+	return commentResponse(http.StatusOK, fmt.Sprintf(`{"values":[{"permission":%q,"user":{"uuid":%q},"repository":{"uuid":%q,"full_name":%q}}]}`,
+		permission, commentAuthorID, commentRepoID, fullName))
+}
+
 func TestForgeCommentFetchesContentBeforeMentionFilter(t *testing.T) {
 	bitbucketapp.SetSystemTokenSource(func(string) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil })
 	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
@@ -25,21 +40,27 @@ func TestForgeCommentFetchesContentBeforeMentionFilter(t *testing.T) {
 		response             string
 		wantCode, wantEvents int
 	}{
-		{"mention", http.StatusOK, `{"id":7,"content":{"raw":"@superplaneagent fix conflicts"},"user":{"nickname":"ada"},"inline":{"path":"README.md","to":3}}`, http.StatusOK, 1},
+		{"mention", http.StatusOK, `{"id":7,"content":{"raw":"@superplaneagent fix conflicts"},"user":{"nickname":"ada","uuid":"` + commentAuthorID + `"},"inline":{"path":"README.md","to":3}}`, http.StatusOK, 1},
 		{"no mention", http.StatusOK, `{"id":7,"content":{"raw":"looks good"}}`, http.StatusOK, 0},
 		{"allowed bot", http.StatusOK, `{"id":7,"content":{"raw":"Fix this race"},"user":{"type":"app_user","display_name":"open-code-review[bot]"}}`, http.StatusOK, 1},
+		{"own comment", http.StatusOK, `{"id":7,"content":{"raw":"@superplaneagent fix this"},"user":{"type":"app_user","display_name":"SuperPlane"}}`, http.StatusOK, 0},
 		{"other bot", http.StatusOK, `{"id":7,"content":{"raw":"@superplaneagent fix this"},"user":{"type":"app_user","display_name":"other[bot]"}}`, http.StatusOK, 0},
 		{"fetch failure", http.StatusServiceUnavailable, `{}`, http.StatusInternalServerError, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			payload := ForgePullRequestPayload("avi:bitbucket:created:pullrequest-comment", time.Now().Format(time.RFC3339), "{repo}", "acme/widgets", map[string]any{"id": 2}, nil)
+			payload := ForgePullRequestPayload("avi:bitbucket:created:pullrequest-comment", time.Now().Format(time.RFC3339), commentRepoID, "acme/widgets", map[string]any{"id": 2}, nil)
 			payload["comment"] = map[string]any{"id": 7}
 			body, err := json.Marshal(payload)
 			require.NoError(t, err)
 			headers := http.Header{}
 			headers.Set("X-Event-Key", ForgeEventKey("avi:bitbucket:created:pullrequest-comment"))
 			headers.Set("X-Hub-Signature", "sha256="+signBitbucketPayload("secret", body))
-			httpContext := &contexts.HTTPContext{Responses: []*http.Response{{StatusCode: test.status, Body: io.NopCloser(strings.NewReader(test.response))}}}
+			httpContext := &contexts.HTTPContext{Responses: []*http.Response{commentResponse(test.status, test.response)}}
+			wantRequests := 1
+			if test.name == "mention" {
+				httpContext.Responses = append(httpContext.Responses, commentRepoGrant("acme/widgets", "write"))
+				wantRequests++
+			}
 			events := &contexts.EventContext{}
 			code, _, err := (&OnPullRequestComment{}).HandleWebhook(core.WebhookRequestContext{
 				Body: body, Headers: headers, Webhook: &contexts.NodeWebhookContext{Secret: "secret"}, HTTP: httpContext,
@@ -53,7 +74,7 @@ func TestForgeCommentFetchesContentBeforeMentionFilter(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Len(t, httpContext.Requests, 1)
+			require.Len(t, httpContext.Requests, wantRequests)
 			assert.Equal(t, "/2.0/repositories/acme/widgets/pullrequests/2/comments/7", httpContext.Requests[0].URL.Path)
 			if test.name == "mention" {
 				comment := events.Payloads[0].Data.(map[string]any)["comment"].(map[string]any)
@@ -75,7 +96,6 @@ func TestOnPullRequestCommentAddressAllBots(t *testing.T) {
 		{name: "other bot without mention starts a run", user: map[string]any{"type": "app_user", "display_name": "open-code-review[bot]"}, body: "please fix the race", want: 1},
 		{name: "superplane comment does not start a run", user: map[string]any{"type": "app_user", "display_name": "SuperPlane", "nickname": "SuperPlane"}, body: "@superplaneagent please", want: 0},
 		{name: "human without mention does not start a run", user: map[string]any{"type": "user", "nickname": "ada"}, body: "please fix the race", want: 0},
-		{name: "human mention starts a run", user: map[string]any{"type": "user", "nickname": "ada"}, body: "@superplaneagent please", want: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,17 +225,17 @@ func Test__OnPullRequestComment__Setup(t *testing.T) {
 func TestForgeCommentInWorkspaceFetchesFromTheEventRepository(t *testing.T) {
 	bitbucketapp.SetSystemTokenSource(func(string) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil })
 	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
-	payload := ForgePullRequestPayload("avi:bitbucket:created:pullrequest-comment", time.Now().Format(time.RFC3339), "{web}", "acme/web", map[string]any{"id": 2}, nil)
+	payload := ForgePullRequestPayload("avi:bitbucket:created:pullrequest-comment", time.Now().Format(time.RFC3339), commentRepoID, "acme/web", map[string]any{"id": 2}, map[string]any{"uuid": "{157dd66b-8971-4bdf-96aa-09dc03d53280}"})
 	payload["comment"] = map[string]any{"id": 7}
 	body, err := json.Marshal(payload)
 	require.NoError(t, err)
 	headers := http.Header{}
 	headers.Set("X-Event-Key", ForgeEventKey("avi:bitbucket:created:pullrequest-comment"))
 	headers.Set("X-Hub-Signature", "sha256="+signBitbucketPayload("secret", body))
-	httpContext := &contexts.HTTPContext{Responses: []*http.Response{{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{"id":7,"content":{"raw":"@superplaneagent fix it"},"user":{"nickname":"ada"}}`)),
-	}}}
+	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+		commentResponse(http.StatusOK, `{"id":7,"content":{"raw":"@superplaneagent fix it"},"user":{"nickname":"ada","uuid":"`+commentAuthorID+`"}}`),
+		commentRepoGrant("acme/web", "write"),
+	}}
 	events := &contexts.EventContext{}
 
 	code, _, err := (&OnPullRequestComment{}).HandleWebhook(core.WebhookRequestContext{
@@ -231,8 +251,11 @@ func TestForgeCommentInWorkspaceFetchesFromTheEventRepository(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, code)
 	assert.Equal(t, 1, events.Count())
-	require.Len(t, httpContext.Requests, 1)
+	require.Len(t, httpContext.Requests, 2)
 	assert.Equal(t, "/2.0/repositories/acme/web/pullrequests/2/comments/7", httpContext.Requests[0].URL.Path)
+	assert.Equal(t, "/2.0/workspaces/acme/permissions/repositories/web", httpContext.Requests[1].URL.Path)
+	assert.Equal(t, `user.uuid="`+commentAuthorID+`"`, httpContext.Requests[1].URL.Query().Get("q"))
+	assert.Equal(t, "Bearer token", httpContext.Requests[1].Header.Get("Authorization"))
 }
 
 func Test__OnPullRequestComment__HandleWebhook(t *testing.T) {
@@ -311,41 +334,101 @@ func Test__OnPullRequestComment__HandleWebhook(t *testing.T) {
 		assert.Zero(t, eventContext.Count())
 	})
 
-	t.Run("mention filter matches the comment body", func(t *testing.T) {
-		body := pullRequestCommentFixture(t)
-		headers, eventContext := signed(t, "pullrequest:comment_created", body)
+	emptyPermissions := func() *http.Response { return commentResponse(http.StatusOK, `{"values":[]}`) }
+	workspaceRole := func(role string) *http.Response {
+		return commentResponse(http.StatusOK, fmt.Sprintf(`{"values":[{"permission":%q,"user":{"uuid":%q},"workspace":{"slug":"acme"}}]}`, role, commentAuthorID))
+	}
+	for _, tc := range []struct {
+		name, authType       string
+		responses            []*http.Response
+		wantCode, wantEvents int
+	}{
+		{"writer", AuthTypeAPIToken, []*http.Response{commentRepoGrant("acme/widgets", "write")}, http.StatusOK, 1},
+		{"repository admin", AuthTypeWorkspaceAccessToken, []*http.Response{commentRepoGrant("acme/widgets", "admin")}, http.StatusOK, 1},
+		{"workspace owner", AuthTypeAPIToken, []*http.Response{emptyPermissions(), workspaceRole("owner")}, http.StatusOK, 1},
+		{"workspace admin", AuthTypeAPIToken, []*http.Response{emptyPermissions(), workspaceRole("admin")}, http.StatusOK, 1},
+		{"reader", AuthTypeAPIToken, []*http.Response{commentRepoGrant("acme/widgets", "read"), workspaceRole("member")}, http.StatusOK, 0},
+		{"no access", AuthTypeAPIToken, []*http.Response{emptyPermissions(), emptyPermissions()}, http.StatusOK, 0},
+		{"repository lookup refused", AuthTypeRepositoryAccessToken, []*http.Response{commentResponse(http.StatusForbidden, `private response`)}, http.StatusInternalServerError, 0},
+		{"workspace lookup unavailable", AuthTypeAPIToken, []*http.Response{emptyPermissions(), commentResponse(http.StatusNotFound, `private response`)}, http.StatusInternalServerError, 0},
+		{"missing permission values", AuthTypeAPIToken, []*http.Response{commentResponse(http.StatusOK, `{}`)}, http.StatusInternalServerError, 0},
+		{"incomplete permission result", AuthTypeAPIToken, []*http.Response{commentResponse(http.StatusOK, `{"values":[],"next":"https://api.bitbucket.org/2.0/another-page"}`)}, http.StatusInternalServerError, 0},
+		{"grant for a different author", AuthTypeAPIToken, []*http.Response{commentResponse(http.StatusOK, `{"values":[{"permission":"write","user":{"uuid":"{157dd66b-8971-4bdf-96aa-09dc03d53280}"},"repository":{"uuid":"`+commentRepoID+`"}}]}`)}, http.StatusInternalServerError, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := pullRequestCommentFixture(t)
+			headers, events := signed(t, pullRequestCommentCreated, body)
+			httpContext := &contexts.HTTPContext{Responses: tc.responses}
+			code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+				Body: body, Headers: headers, Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
+				Configuration: map[string]any{"repository": "acme/widgets", "contentFilter": "@ada"},
+				Integration:   commentTokenIntegration(tc.authType), HTTP: httpContext, Events: events,
+			})
+			assert.Equal(t, tc.wantCode, code)
+			assert.Equal(t, tc.wantEvents, events.Count())
+			if tc.wantCode == http.StatusOK {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), "private response")
+			}
+			require.Len(t, httpContext.Requests, len(tc.responses))
+			for _, request := range httpContext.Requests {
+				assert.Equal(t, `user.uuid="`+commentAuthorID+`"`, request.URL.Query().Get("q"))
+				if tc.authType == AuthTypeAPIToken {
+					email, token, ok := request.BasicAuth()
+					assert.True(t, ok)
+					assert.Equal(t, "test@example.com", email)
+					assert.Equal(t, "token", token)
+				} else {
+					assert.Equal(t, "Bearer token", request.Header.Get("Authorization"))
+				}
+			}
+			assert.Equal(t, "/2.0/workspaces/acme/permissions/repositories/widgets", httpContext.Requests[0].URL.Path)
+			if len(httpContext.Requests) == 2 {
+				assert.Equal(t, "/2.0/workspaces/acme/permissions", httpContext.Requests[1].URL.Path)
+			}
+		})
+	}
 
+	t.Run("missing comment author UUID does not use the delivery actor", func(t *testing.T) {
+		body := []byte(strings.Replace(string(pullRequestCommentFixture(t)), commentAuthorID, "", 1))
+		headers, events := signed(t, pullRequestCommentCreated, body)
+		httpContext := &contexts.HTTPContext{}
 		code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
-			Body:    body,
-			Headers: headers,
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Configuration: map[string]any{
-				"repository":    "acme/widgets",
-				"contentFilter": "@ada",
-			},
-			Events: eventContext,
+			Body: body, Headers: headers, Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
+			Configuration: map[string]any{"repository": "acme/widgets", "contentFilter": "@ada"},
+			Integration:   commentTokenIntegration(AuthTypeAPIToken), HTTP: httpContext, Events: events,
 		})
-
-		assert.Equal(t, http.StatusOK, code)
-		assert.NoError(t, err)
-		assert.Equal(t, 1, eventContext.Count())
-
-		missHeaders, missEvents := signed(t, "pullrequest:comment_created", body)
-		code, _, err = trigger.HandleWebhook(core.WebhookRequestContext{
-			Body:    body,
-			Headers: missHeaders,
-			Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
-			Configuration: map[string]any{
-				"repository":    "acme/widgets",
-				"contentFilter": "@grace",
-			},
-			Events: missEvents,
-		})
-
-		assert.Equal(t, http.StatusOK, code)
-		assert.NoError(t, err)
-		assert.Zero(t, missEvents.Count())
+		require.Error(t, err)
+		assert.Equal(t, http.StatusInternalServerError, code)
+		assert.Zero(t, events.Count())
+		assert.Empty(t, httpContext.Requests)
 	})
+
+	for _, tc := range []struct {
+		name, mention string
+		factoryOnly   bool
+	}{
+		{"no matching mention", "@grace", false},
+		{"pull request not in the factory", "@ada", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := pullRequestCommentFixture(t)
+			headers, events := signed(t, pullRequestCommentCreated, body)
+			httpContext := &contexts.HTTPContext{}
+			code, _, err := trigger.HandleWebhook(core.WebhookRequestContext{
+				Body: body, Headers: headers, Webhook: &contexts.NodeWebhookContext{Secret: "test-secret"},
+				Configuration: map[string]any{"repository": "acme/widgets", "contentFilter": tc.mention, "onlyFactoryPullRequests": tc.factoryOnly},
+				Integration:   commentTokenIntegration(AuthTypeAPIToken), HTTP: httpContext, Events: events,
+				Factory: &recordingBitbucketFactory{err: core.ErrPullRequestNotFound},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, code)
+			assert.Zero(t, events.Count())
+			assert.Empty(t, httpContext.Requests)
+		})
+	}
 
 	t.Run("created comment emits inline context", func(t *testing.T) {
 		body := pullRequestCommentFixture(t)
@@ -357,6 +440,8 @@ func Test__OnPullRequestComment__HandleWebhook(t *testing.T) {
 			Webhook:       &contexts.NodeWebhookContext{Secret: "test-secret"},
 			Configuration: configuration,
 			Events:        eventContext,
+			Integration:   commentTokenIntegration(AuthTypeAPIToken),
+			HTTP:          &contexts.HTTPContext{Responses: []*http.Response{commentRepoGrant("acme/widgets", "write")}},
 		})
 
 		assert.Equal(t, http.StatusOK, code)
@@ -376,6 +461,13 @@ func Test__OnPullRequestComment__HandleWebhook(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, float64(42), pullRequest["id"])
 	})
+}
+
+func commentTokenIntegration(authType string) *contexts.IntegrationContext {
+	return &contexts.IntegrationContext{
+		Configuration: map[string]any{"email": "test@example.com", "token": "token"},
+		Metadata:      Metadata{AuthType: authType},
+	}
 }
 
 func Test__MatchBitbucketContentFilter(t *testing.T) {
