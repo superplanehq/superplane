@@ -177,7 +177,7 @@ func (c *CreateReview) Call(ctx core.ActionCallContext) (any, error) {
 
 	review, _, err := client.CreatePullRequestReview(ctx.Context, config.Repository, pullNumber, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create review: %w", err)
+		return nil, fmt.Errorf("failed to create review: %w", explainGitHubError(err))
 	}
 
 	return review, nil
