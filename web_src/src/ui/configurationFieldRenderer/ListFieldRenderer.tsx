@@ -49,8 +49,7 @@ export const ListFieldRenderer: React.FC<ExtendedFieldRendererProps> = ({
 }) => {
   const listOptions = field.typeOptions?.list;
   const persistedItems: Record<string, unknown>[] = Array.isArray(persistedValue?.value) ? persistedValue.value : [];
-  const itemDefinition = listOptions?.itemDefinition;
-  const maxItems = listOptions?.maxItems;
+  const { itemDefinition, maxItems } = listOptions ?? {};
   const useAccordion = listOptions?.accordion === true;
   const allowReorder = listOptions?.reorderable === true && !readOnly;
   const items = Array.isArray(value)
