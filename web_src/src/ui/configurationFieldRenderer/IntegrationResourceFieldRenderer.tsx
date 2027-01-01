@@ -52,6 +52,20 @@ function usesCursorModelPicker(integration: string | undefined, field: Configura
   return integration === "cursor" && resource?.type === "model" && !resource.useNameAsValue && !field.togglable;
 }
 
+function encodeResourceParameter(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    return (
+      value
+        .map((entry) => String(entry))
+        .filter((entry) => entry.length > 0)
+        .join(",") || undefined
+    );
+  }
+  if (typeof value === "string") return value || undefined;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return undefined;
+}
+
 export const IntegrationResourceFieldRenderer = ({
   field,
   value,
@@ -91,24 +105,8 @@ export const IntegrationResourceFieldRenderer = ({
         continue;
       }
 
-      if (rawValue === undefined || rawValue === null) continue;
-
-      if (Array.isArray(rawValue)) {
-        const normalized = rawValue.map((entry) => String(entry)).filter((entry) => entry.length > 0);
-        if (normalized.length === 0) continue;
-        parameters[name] = normalized.join(",");
-        continue;
-      }
-
-      if (typeof rawValue === "string") {
-        if (!rawValue.length) continue;
-        parameters[name] = rawValue;
-        continue;
-      }
-
-      if (typeof rawValue === "number" || typeof rawValue === "boolean") {
-        parameters[name] = String(rawValue);
-      }
+      const encoded = encodeResourceParameter(rawValue);
+      if (encoded !== undefined) parameters[name] = encoded;
     }
 
     return parameters;
