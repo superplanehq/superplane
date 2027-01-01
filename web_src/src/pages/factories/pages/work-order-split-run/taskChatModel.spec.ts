@@ -82,13 +82,16 @@ describe("mergeNewestTaskChatPage", () => {
       dataJson: '{"state":"answered","questions":[{"prompt":"Proceed?","answer":"Yes"}]}',
     };
     const merged = mergeNewestTaskChatPage(
-      { messages: [{ id: "old", sequence: "1" }, open] },
+      { messages: [{ id: "old", sequence: "1" }, open, { id: "shared", sequence: "200" }] },
       {
-        messages: [{ id: "new", sequence: "201" }],
+        messages: [
+          { id: "shared", sequence: "200" },
+          { id: "new", sequence: "201" },
+        ],
         refreshedMessages: [answered, { ...answered, id: "unloaded" }],
       },
     );
-    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "q", "new"]);
+    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "q", "shared", "new"]);
     const card = merged!.messages![1]!;
     expect(taskChatMessagePending(card)).toBeNull();
     expect(taskChatQuestionCard(card)?.questions[0]?.answered).toBe("Yes");
@@ -96,9 +99,24 @@ describe("mergeNewestTaskChatPage", () => {
 
   it("keeps older messages when a newer page arrives", () => {
     const merged = mergeNewestTaskChatPage(
-      { messages: [{ id: "old", sequence: "1", text: "First" }] },
-      { messages: [{ id: "new", sequence: "4", text: "Later" }] },
+      {
+        messages: [
+          { id: "old", sequence: "1" },
+          { id: "shared", sequence: "3" },
+        ],
+      },
+      {
+        messages: [
+          { id: "shared", sequence: "3" },
+          { id: "new", sequence: "4" },
+        ],
+      },
     );
-    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "new"]);
+    expect(merged?.messages?.map((message) => message.id)).toEqual(["old", "shared", "new"]);
+  });
+
+  it("drops older messages when the pages do not overlap", () => {
+    const newest = { messages: [{ id: "new", sequence: "300" }], state: "idle" };
+    expect(mergeNewestTaskChatPage({ messages: [{ id: "old", sequence: "1" }] }, newest)).toBe(newest);
   });
 });

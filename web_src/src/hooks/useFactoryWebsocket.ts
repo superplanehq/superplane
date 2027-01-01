@@ -408,12 +408,8 @@ function invalidateFactoryWorkOrdersOnReconnect(
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId),
   });
-  invalidateTaskActivity(
-    queryClient,
-    organizationId,
-    factoryId,
-    cachedWorkOrderIds(queryClient, organizationId, factoryId),
-  );
+  const orderIds = cachedWorkOrderIds(queryClient, organizationId, factoryId);
+  invalidateTaskActivity(queryClient, organizationId, factoryId, orderIds);
   void queryClient.invalidateQueries({
     predicate: (query) => isIncludeTaskRunQuery(query.queryKey),
   });

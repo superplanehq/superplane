@@ -48,6 +48,9 @@ export function mergeNewestTaskChatPage(
   const fresh = newest.messages ?? [];
   if (!current?.messages?.length || fresh.length === 0) return newest;
   const freshIds = new Set(fresh.map((message) => message.id).filter(Boolean));
+  // Without a shared message, rows can be missing between the two pages. Start
+  // again from the newest page. "Load older" then gets the rest in order.
+  if (!current.messages.some((message) => message.id && freshIds.has(message.id))) return newest;
   const refreshed = new Map(newest.refreshedMessages?.map((message) => [message.id, message]));
   const oldestFresh = fresh.reduce((oldest, message) => {
     const sequence = Number(message.sequence ?? 0);
