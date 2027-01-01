@@ -100,6 +100,31 @@ func (o *FactoryWorkOrder) unfinishedPlanningRuns(tx *gorm.DB) ([]CanvasRun, err
 	return runs, nil
 }
 
+// LatestPlanningRun returns the newest Planning run of the task, or nil.
+func (o *FactoryWorkOrder) LatestPlanningRun(tx *gorm.DB) (*CanvasRun, error) {
+	var candidates []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.*").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id = workflow_runs.id").
+		Where("ref.work_order_id = ? AND workflow_runs.node_id = ?", o.ID, FactoryAppBacklogTriggerID).
+		Order("workflow_runs.created_at DESC, workflow_runs.id DESC").Find(&candidates).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range candidates {
+		planning, err := isBacklogPlanningRun(tx, &candidates[i])
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if planning {
+			return &candidates[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // LockUnfinishedPlanningRuns waits for a finalizer that ends a Planning run.
 // It reports whether a Planning run is still open.
 func (o *FactoryWorkOrder) LockUnfinishedPlanningRuns(tx *gorm.DB) (bool, error) {

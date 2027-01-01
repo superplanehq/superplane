@@ -160,6 +160,13 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	var effects *TaskChatEffects
 	var chat *models.TaskChat
 	err = db.Transaction(func(tx *gorm.DB) error {
+		toPlanning := planningReadsTaskChat(tx, factoryModel, order)
+		if toPlanning {
+			// The finalizer locks a run before the chat. Use the same order.
+			if _, err := order.LockUnfinishedPlanningRuns(tx); err != nil {
+				return err
+			}
+		}
 		var ensureErr error
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
 		if ensureErr != nil {
@@ -175,6 +182,16 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 		}
 		if err := attachTaskChatFiles(tx, chat, message.ID, orgID, req.GetFileIds()); err != nil {
 			return err
+		}
+		if toPlanning {
+			resumed, handled, err := resumePlanningWithMessages(tx, factoryModel, order, chat)
+			if err != nil {
+				return err
+			}
+			if handled {
+				effects = resumed
+				return nil
+			}
 		}
 		events, wakeErr := wakeTaskChatAssistant(ctx, deps, tx, factoryModel, order, chat)
 		if wakeErr != nil {
@@ -857,7 +874,7 @@ func terminalTaskChatCardState(state string) bool {
 
 func recomputeTaskChatCard(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, card *taskChatCard) (string, error) {
 	if card.Type == models.TaskChatActionMoveTask {
-		preview, err := order.PreviewTaskChatMove(tx, card.Stage)
+		preview, err := previewTaskChatMove(tx, factoryModel, order, card.Stage)
 		if err != nil {
 			return "", err
 		}
@@ -932,17 +949,8 @@ func executeConfirmedCard(
 		}
 		return &started.effects, false, nil
 	case models.TaskChatActionMoveTask:
-		moved, err := order.MoveToStage(tx, card.Stage, &actor)
-		if err != nil {
-			return nil, false, err
-		}
-		effects := &TaskChatEffects{Cancellations: moved.Cancellations}
-		for _, step := range moved.Started {
-			if step != nil && step.Run != nil {
-				effects.Runs = append(effects.Runs, step.Run)
-			}
-		}
-		return effects, false, nil
+		effects, err := moveTaskFromChat(tx, factoryModel, order, card.Stage, actor)
+		return effects, false, err
 	case models.TaskChatActionStopRun:
 		runID, err := uuid.Parse(card.RunID)
 		if err != nil {
@@ -994,6 +1002,9 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 			}
 			_ = messages.NewCanvasRunMessage(run.WorkflowID.String(), run.ID.String()).PublishPending()
 		}
+	}
+	if effects != nil {
+		publishTaskChatMove(factoryModel, order, effects.move)
 	}
 	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), reason)
 }

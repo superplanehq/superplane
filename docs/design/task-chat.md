@@ -102,7 +102,11 @@ that starts another automation is a side effect, so the action is not
 An automation with no owner stage starts without a move.
 
 Leave Backlog opens the task. Enter Done closes the task, and that
-action is `always_confirm`.
+action is `always_confirm`. The card lists every open run that the close
+stops.
+
+A move from the chat starts the custom leave and entry automations of
+the columns, as a move on the board does. The card lists them.
 
 `writes_pr` is true when the automation has an exclusive pull request
 run, or a node whose access is exclusive. The check does not use a
@@ -127,7 +131,10 @@ and the question become the instructions for that run.
 A non-action answer to a Planning question starts Planning again on the
 draft, with or without the task chat feature. If the run that asked is
 still open, the answers wait until it finishes. Other non-action answers
-wake the assistant. One run has one open question.
+wake the assistant. Without the feature, a user message on a draft also
+starts Planning again, with the message and its files. The message waits
+in the same way while a Planning run is open. If Planning cannot start,
+the assistant reads the message. One run has one open question.
 The question stays open after the run ends.
 
 `start_automation` stores instructions on the run request. The dispatch

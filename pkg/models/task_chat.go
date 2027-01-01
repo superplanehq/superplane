@@ -321,6 +321,38 @@ func (c *TaskChat) ListQuestionsWithHeldAnswers(tx *gorm.DB) ([]TaskChatMessage,
 	return questions, err
 }
 
+// unreadUserMessages selects the messages that no run has read.
+func (c *TaskChat) unreadUserMessages(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&TaskChatMessage{}).Where("chat_id = ? AND kind = ? AND delivered = false", c.ID, TaskChatMessageUser)
+}
+
+func (c *TaskChat) ListUnreadUserMessages(tx *gorm.DB) ([]TaskChatMessage, error) {
+	var messages []TaskChatMessage
+	err := c.unreadUserMessages(tx).Order("sequence").Find(&messages).Error
+	return messages, err
+}
+
+// HoldUserMessages keeps the unread messages out of the assistant's turns
+// while a Planning run is open.
+func (c *TaskChat) HoldUserMessages(tx *gorm.DB) error {
+	return c.unreadUserMessages(tx).Update("data", gorm.Expr(`COALESCE(data, '{}'::jsonb) || '{"hold":true}'::jsonb`)).Error
+}
+
+func (c *TaskChat) ReleaseHeldUserMessages(tx *gorm.DB) error {
+	return c.unreadUserMessages(tx).Where("data->>'hold' = 'true'").Update("data", gorm.Expr(`data - 'hold'`)).Error
+}
+
+func (c *TaskChat) HasHeldUserMessages(tx *gorm.DB) (bool, error) {
+	var count int64
+	err := c.unreadUserMessages(tx).Where("data->>'hold' = 'true'").Count(&count).Error
+	return count > 0, err
+}
+
+// MarkUserMessagesRead records that a run received the messages up to through.
+func (c *TaskChat) MarkUserMessagesRead(tx *gorm.DB, through int64) error {
+	return c.unreadUserMessages(tx).Where("sequence <= ?", through).Update("delivered", true).Error
+}
+
 // MarkTaskChatWakeFailedThrough records a failed wake for rows up to the
 // origin. A user message sent after that origin is tried again. Notices
 // stay marked so a failure notice does not start another run.

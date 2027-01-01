@@ -304,7 +304,7 @@ func MoveTaskChatFromRunner(ctx context.Context, deps IntakeDependencies, tx *go
 	if err != nil {
 		return nil, nil, err
 	}
-	preview, err := order.PreviewTaskChatMove(tx, stage)
+	preview, err := previewTaskChatMove(tx, factoryModel, order, stage)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -347,21 +347,17 @@ func MoveTaskChatFromRunner(ctx context.Context, deps IntakeDependencies, tx *go
 		}
 		return taskChatActionBody(&card, message.ID.String()), nil, nil
 	}
-	moved, err := order.MoveToStage(tx, stageKey, &actor)
+	started, err := moveTaskFromChat(tx, factoryModel, order, stageKey, actor)
 	if err != nil {
 		return nil, nil, err
 	}
-	cancels := effects.CancelsWork() || len(moved.Cancellations) > 0
+	cancels := effects.CancelsWork() || len(started.Cancellations) > 0
 	if err := authorizeTaskChatChange(ctx, deps, actor, order.OrganizationID, cancels); err != nil {
 		return nil, nil, err
 	}
 	card.State = models.TaskChatActionDone
-	started := &TaskChatEffects{Cancellations: moved.Cancellations}
-	for _, step := range moved.Started {
-		if step != nil && step.Run != nil {
-			started.Runs = append(started.Runs, step.Run)
-			card.RunID = step.Run.ID.String()
-		}
+	for _, run := range started.Runs {
+		card.RunID = run.ID.String()
 	}
 	message, err := storeTaskChatCard(tx, chat, &card, actor)
 	if err != nil {

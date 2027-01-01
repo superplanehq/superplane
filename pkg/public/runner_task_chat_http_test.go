@@ -225,7 +225,7 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	assert.Nil(t, manifestIDs[legacyCanvas.ID.String()])
 	require.NotNil(t, manifestIDs[manifestCanvas.ID.String()])
 	assert.Equal(t, legacyCanvas.ID.String(), *manifestIDs[manifestCanvas.ID.String()])
-	for field, expected := range map[string]uuid.UUID{"automation": legacyCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
+	for field, expected := range map[string]uuid.UUID{"automation": manifestCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
 		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"` + field + `","` + field + `":"` + legacyCanvas.ID.String() + `"}`
 		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -246,7 +246,7 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	assert.Contains(t, string(card.Data), "Use [REDACTED]")
 	assert.NotContains(t, string(card.Data), credential)
 	alias := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
-		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
+		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+manifestCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusOK, alias.Code, alias.Body.String())
 	// A legacy direct-canvas request must not replay as a manifest bound to a different canvas.
 	canvasHash := models.TaskChatRunRequestHash("canvas\x00"+legacyCanvas.ID.String(), "", "", models.TaskChatActionIntentInferred)

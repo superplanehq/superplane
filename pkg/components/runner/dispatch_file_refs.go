@@ -212,10 +212,40 @@ func MintDispatchForRun(exec core.ExecutionContext, timeoutSeconds int, steps []
 			attachments = uniqueTaskAttachments(append(attachments, files...))
 		}
 	}
+	files, err := planningMessageAttachments(exec.RunID, timeoutSeconds)
+	if err != nil {
+		return MintedAgentDispatch{}, err
+	}
+	attachments = uniqueTaskAttachments(append(attachments, files...))
 	return MintedAgentDispatch{
 		Steps:       minted,
 		Attachments: attachments,
 	}, nil
+}
+
+// planningMessageAttachments returns the chat files for a Planning run that
+// reads user messages.
+func planningMessageAttachments(runID uuid.UUID, timeoutSeconds int) ([]TaskAttachment, error) {
+	if runID == uuid.Nil {
+		return nil, nil
+	}
+	ctx := context.Background()
+	db := database.DB(ctx)
+	request, err := models.FindTaskChatRunRequestByRun(db, runID)
+	if errors.Is(err, models.ErrTaskChatNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if request == nil || request.OriginMessageID == nil || !strings.HasPrefix(request.RequestID, models.PlanningMessageRequestPrefix) {
+		return nil, nil
+	}
+	chat, err := models.FindTaskChat(db, request.ChatID)
+	if err != nil {
+		return nil, err
+	}
+	return TaskChatTurnAttachments(ctx, db, chat, *request.OriginMessageID, true, blob.DispatchDownloadTTL(timeoutSeconds))
 }
 
 func TaskChatTurnAttachments(ctx context.Context, db *gorm.DB, chat *models.TaskChat, originID uuid.UUID, opening bool, ttl time.Duration) ([]TaskAttachment, error) {

@@ -48,6 +48,10 @@ type TaskChatRunInput struct {
 	Revision     datatypes.JSON `json:"revision,omitempty"`
 }
 
+// PlanningMessageRequestPrefix starts the request ID of a Planning run that
+// reads user messages. That run also receives the files of the messages.
+const PlanningMessageRequestPrefix = "planning-message:"
+
 func (request *TaskChatRunRequest) RecordRunInput(tx *gorm.DB, runID uuid.UUID) error {
 	input, err := json.Marshal(TaskChatRunInput{Instructions: request.Instructions, Revision: request.Revision})
 	if err != nil {

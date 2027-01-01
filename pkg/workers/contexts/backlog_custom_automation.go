@@ -2,6 +2,7 @@ package contexts
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -197,32 +198,12 @@ func EmitAutomaticTaskColumnCustomAutomations(tx *gorm.DB, factoryModel *models.
 	if column != models.CanvasColumnKeyImplement && column != models.CanvasColumnKeyDone {
 		return nil, nil
 	}
-	canvases, err := factoryModel.ListCanvases(tx)
-	if err != nil {
-		return nil, err
-	}
-	live := make([]models.Canvas, 0, len(canvases))
-	ids := make([]uuid.UUID, 0, len(canvases))
-	for i := range canvases {
-		if canvases[i].LiveVersionID == nil || canvases[i].ColumnKey == nil || *canvases[i].ColumnKey != column {
-			continue
-		}
-		live = append(live, canvases[i])
-		ids = append(ids, canvases[i].ID)
-	}
-	if len(live) == 0 {
-		return nil, nil
-	}
-	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(tx, ids)
+	live, err := ListColumnCustomAutomations(tx, factoryModel, column, "automatic")
 	if err != nil {
 		return nil, err
 	}
 	emitted := []models.CanvasEvent{}
 	for i := range live {
-		spec, ok := specs[live[i].ID]
-		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID || !customAutomationSpecIsAutomatic(spec.Nodes) {
-			continue
-		}
 		event, err := StartTaskColumnCustomAutomation(tx, factoryModel, &live[i], order, true)
 		if err != nil {
 			if code, _, ok := grpcerrors.HandlerStatus(err); ok && code == codes.FailedPrecondition {
@@ -248,6 +229,27 @@ func EmitColumnLeaveCustomAutomations(tx *gorm.DB, factoryModel *models.Factory,
 	if factoryModel == nil || order == nil || dedupKey == "" || !columnLeaveAllowed(column) {
 		return nil, nil
 	}
+	live, err := ListColumnCustomAutomations(tx, factoryModel, column, "leave")
+	if err != nil {
+		return nil, err
+	}
+	emitted := []models.CanvasEvent{}
+	for i := range live {
+		event, err := startColumnLeaveCustomAutomation(tx, factoryModel, &live[i], order, dedupKey)
+		if err != nil {
+			log.WithError(err).Warnf("failed to start %s leave automation %s for work order %s", column, live[i].ID, order.ID)
+			continue
+		}
+		if event != nil {
+			emitted = append(emitted, *event)
+		}
+	}
+	return emitted, nil
+}
+
+// ListColumnCustomAutomations returns the live custom automations of a column
+// that start when a task enters it ("automatic") or leaves it ("leave").
+func ListColumnCustomAutomations(tx *gorm.DB, factoryModel *models.Factory, column, mode string) ([]models.Canvas, error) {
 	canvases, err := factoryModel.ListCanvases(tx)
 	if err != nil {
 		return nil, err
@@ -268,22 +270,16 @@ func EmitColumnLeaveCustomAutomations(tx *gorm.DB, factoryModel *models.Factory,
 	if err != nil {
 		return nil, err
 	}
-	emitted := []models.CanvasEvent{}
-	for i := range live {
-		spec, ok := specs[live[i].ID]
-		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID || !customAutomationSpecHasMode(spec.Nodes, "leave") {
-			continue
+	return slices.DeleteFunc(live, func(canvas models.Canvas) bool {
+		spec, ok := specs[canvas.ID]
+		if !ok || models.FactoryAppTemplateID(spec.Nodes) != models.FactoryAppTemplateCustomAutomationID {
+			return true
 		}
-		event, err := startColumnLeaveCustomAutomation(tx, factoryModel, &live[i], order, dedupKey)
-		if err != nil {
-			log.WithError(err).Warnf("failed to start %s leave automation %s for work order %s", column, live[i].ID, order.ID)
-			continue
+		if mode == "automatic" {
+			return !customAutomationSpecIsAutomatic(spec.Nodes)
 		}
-		if event != nil {
-			emitted = append(emitted, *event)
-		}
-	}
-	return emitted, nil
+		return !customAutomationSpecHasMode(spec.Nodes, mode)
+	}), nil
 }
 
 func columnLeaveAllowed(column string) bool {

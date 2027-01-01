@@ -548,10 +548,10 @@ func TestPlanningAnswerStartsPlanningWithoutTheChatFeature(t *testing.T) {
 		}
 		if !finished {
 			require.Empty(t, planningRuns(), "the run that asked is still open")
-			require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+			require.NoError(t, ResumePlanningForHeldInput(db, asked.ID))
 			require.Empty(t, planningRuns())
 			finish()
-			require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+			require.NoError(t, ResumePlanningForHeldInput(db, asked.ID))
 		}
 		runs := planningRuns()
 		require.Len(t, runs, 1)
@@ -565,7 +565,71 @@ func TestPlanningAnswerStartsPlanningWithoutTheChatFeature(t *testing.T) {
 		var answer models.TaskChatMessage
 		require.NoError(t, db.Where("source_message_id = ? AND kind = ?", question.ID, models.TaskChatMessageAnswer).First(&answer).Error)
 		assert.True(t, answer.Delivered)
-		require.NoError(t, ResumePlanningForHeldAnswers(db, asked.ID))
+		require.NoError(t, ResumePlanningForHeldInput(db, asked.ID))
+		assert.Len(t, planningRuns(), 1)
+	}
+}
+
+func TestUserMessageStartsPlanningWithoutTheChatFeature(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	for _, finished := range []bool{true, false} {
+		r := support.Setup(t)
+		db := database.DB(t.Context())
+		factory, order := taskChatFactoryOrder(t, r, "Change the plan")
+		require.NoError(t, factory.UpdatePlanning(db, models.FactoryPlanning{Enabled: true, Confidence: true}))
+		backlog, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+			NodeID: models.FactoryAppBacklogTriggerID, Type: models.NodeTypeTrigger,
+			Ref:      datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName}}),
+			Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 4)),
+		}, {NodeID: "refine-task", Type: models.NodeTypeComponent}}, nil)
+		require.NoError(t, db.Model(backlog).Update("factory_id", factory.ID).Error)
+		first, err := models.CreateCanvasRunInTransaction(db, backlog.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		require.NoError(t, order.RecordRefinementRun(db, first.ID))
+		finish := func() {
+			require.NoError(t, db.Model(first).Updates(map[string]any{
+				"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed,
+			}).Error)
+		}
+		if finished {
+			finish()
+		}
+		send := func(text string) {
+			_, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+				FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), Text: text,
+			})
+			require.NoError(t, err)
+		}
+		planningRuns := func() []models.CanvasRun {
+			var runs []models.CanvasRun
+			require.NoError(t, db.Where("workflow_id = ? AND id <> ?", backlog.ID, first.ID).Find(&runs).Error)
+			return runs
+		}
+		send("Add retries.")
+		if !finished {
+			send("Keep the timeout.")
+			require.Empty(t, planningRuns(), "the first Planning run is still open")
+			require.NoError(t, ResumePlanningForHeldInput(db, first.ID))
+			require.Empty(t, planningRuns())
+			finish()
+			require.NoError(t, ResumePlanningForHeldInput(db, first.ID))
+		}
+		runs := planningRuns()
+		require.Len(t, runs, 1)
+		text, err := models.TaskChatDispatchInstructions(db, runs[0].ID)
+		require.NoError(t, err)
+		assert.Contains(t, text, "Add retries.")
+		if !finished {
+			assert.Contains(t, text, "Keep the timeout.")
+		}
+		chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.TaskChatStateIdle, chat.State, "the assistant does not start")
+		unread, err := chat.ListUnreadUserMessages(db)
+		require.NoError(t, err)
+		assert.Empty(t, unread)
+		require.NoError(t, ResumePlanningForHeldInput(db, first.ID))
 		assert.Len(t, planningRuns(), 1)
 	}
 }

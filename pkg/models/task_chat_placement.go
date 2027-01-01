@@ -81,6 +81,11 @@ func (o *FactoryWorkOrder) PreviewTaskChatMove(tx *gorm.DB, stageRef string) (*T
 		if err := o.previewPlacementCancellation(tx, dispatch, &effects); err != nil {
 			return nil, err
 		}
+		if stage.Kind == FactoryLineStageDone {
+			if err := o.previewCloseCancellation(tx, &effects); err != nil {
+				return nil, err
+			}
+		}
 		for _, step := range steps {
 			if step.StageKey == stage.Key && step.StartMode != "manual" {
 				effects.EntryAutomationIDs = append(effects.EntryAutomationIDs, step.AppID.String())
@@ -422,6 +427,26 @@ func (o *FactoryWorkOrder) previewPlanningCancellation(tx *gorm.DB, stage Factor
 	}
 	for _, run := range runs {
 		if run.State != CanvasRunStateCancelling {
+			effects.addCancelledRun(run.ID)
+		}
+	}
+	return nil
+}
+
+// previewCloseCancellation lists the open runs of the task in any stage. Closing
+// the task stops all of them. The assistant run is not task work.
+func (o *FactoryWorkOrder) previewCloseCancellation(tx *gorm.DB, effects *TaskChatSideEffects) error {
+	runs, err := o.ListRuns(tx)
+	if err != nil {
+		return err
+	}
+	factoryModel, err := FindFactory(tx, o.OrganizationID, o.FactoryID)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		assistant := factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == run.WorkflowID
+		if !assistant && run.State != CanvasRunStateFinished && run.State != CanvasRunStateCancelling {
 			effects.addCancelledRun(run.ID)
 		}
 	}

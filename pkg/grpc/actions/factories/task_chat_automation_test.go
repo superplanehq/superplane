@@ -873,3 +873,22 @@ func TestOperatorStartsFromTheChatWhenNothingStops(t *testing.T) {
 	require.ErrorContains(t, start(second, ""), "You cannot do that on this task")
 	require.ErrorContains(t, start(first, "stop_and_start"), "You cannot do that on this task")
 }
+
+func TestConfirmedQueuedStartBelongsToTheConfirmer(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	_, order := taskChatFactoryOrder(t, r, "Queue as the confirmer")
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	proposer := support.CreateUser(t, r, r.Organization.ID)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "req-queued-confirm", PayloadHash: "hash", ActingUserID: &proposer.ID,
+	})
+	require.NoError(t, err)
+	require.NoError(t, markTaskChatRequestQueued(db, chat, taskChatStartInput{RequestID: request.RequestID, Actor: r.User}, uuid.New(), nil))
+	require.NoError(t, db.First(request, "id = ?", request.ID).Error)
+	require.NotNil(t, request.ActingUserID)
+	assert.Equal(t, r.User, *request.ActingUserID)
+	assert.Equal(t, models.TaskChatActionQueued, request.Status)
+}

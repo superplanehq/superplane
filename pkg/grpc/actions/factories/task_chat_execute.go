@@ -42,6 +42,7 @@ type TaskChatEffects struct {
 	Cancellations    []*models.RunCancellationResult
 	Runs             []*models.CanvasRun
 	AssistantStopped bool
+	move             *taskChatMove
 }
 
 type taskChatStartInput struct {
@@ -455,6 +456,11 @@ func markTaskChatRequestQueued(tx *gorm.DB, chat *models.TaskChat, input taskCha
 	updates := map[string]any{
 		"status":    request.Status,
 		"canvas_id": request.CanvasID,
+	}
+	// A second person can confirm the action. The run belongs to that person.
+	if input.Actor != uuid.Nil {
+		request.ActingUserID = &input.Actor
+		updates["acting_user_id"] = request.ActingUserID
 	}
 	if queueItemID != nil {
 		payload := map[string]any{}
@@ -1053,7 +1059,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, false); err != nil {
 			return err
 		}
-		fresh, freshErr := taskChatCardEffects(tx, order, &card)
+		fresh, freshErr := taskChatCardEffects(tx, factoryModel, order, &card)
 		if freshErr != nil {
 			return freshErr
 		}
@@ -1144,9 +1150,9 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 	return waitingRun, nil
 }
 
-func taskChatCardEffects(tx *gorm.DB, order *models.FactoryWorkOrder, card *taskChatCard) (models.TaskChatSideEffects, error) {
+func taskChatCardEffects(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, card *taskChatCard) (models.TaskChatSideEffects, error) {
 	if card.Type == models.TaskChatActionMoveTask {
-		preview, err := order.PreviewTaskChatMove(tx, card.Stage)
+		preview, err := previewTaskChatMove(tx, factoryModel, order, card.Stage)
 		if err != nil || preview == nil {
 			return models.TaskChatSideEffects{}, err
 		}
